@@ -94,7 +94,7 @@ fn gauge_of(values: &[i64]) -> Metric {
 /// The kit of a test that reports with its own reporter: no scheduled
 /// report thread, and nothing printed to the standard output.
 fn quiet_kit() -> MetricsKit {
-  MetricsKit::with_output(MetricsKitSettings::default(), Box::new(io::sink()))
+  MetricsKit::with_output(&MetricsKitSettings::default(), Box::new(io::sink()))
 }
 
 /// The nanoseconds since the Unix epoch, the clock the report of an
@@ -401,7 +401,7 @@ fn r12_a_metric_registered_while_reporting_is_cleared() {
   let bytes = Arc::new(std::sync::Mutex::new(Vec::new()));
   let kit = Arc::new_cyclic(|weak: &Weak<MetricsKit>| {
     MetricsKit::with_output(
-      MetricsKitSettings::default(),
+      &MetricsKitSettings::default(),
       Box::new(RegisteringOutput { kit: weak.clone(), registered: false, bytes: Arc::clone(&bytes) }),
     )
   });

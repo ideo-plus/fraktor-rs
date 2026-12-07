@@ -507,7 +507,7 @@ impl Actor for Waves {
           &user,
           Props::new(move || Terminator { stopped: Arc::clone(&stopped) }),
           None,
-          SupervisorStrategy::default_strategy(),
+          &SupervisorStrategy::default_strategy(),
         );
         self.counts.created.fetch_add(1, Ordering::SeqCst);
         context.watch(&man);

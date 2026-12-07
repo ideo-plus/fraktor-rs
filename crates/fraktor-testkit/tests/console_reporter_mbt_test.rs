@@ -555,7 +555,7 @@ impl Replay {
       console: ConsoleReporterSettings { scheduled_report_interval: interval, verbose: false },
     };
     let output = Output { gate: Arc::clone(&self.gate), lock: Arc::clone(&self.writer_lock), reporting: false };
-    self.kit = Some(Arc::new(MetricsKit::with_output(settings, Box::new(output))));
+    self.kit = Some(Arc::new(MetricsKit::with_output(&settings, Box::new(output))));
     Ok(())
   }
 

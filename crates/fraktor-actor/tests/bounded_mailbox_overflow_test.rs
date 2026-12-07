@@ -315,7 +315,7 @@ fn full_bounded_mailbox_still_accepts_stop_system_message_and_cleans_up() {
       &parent,
       recording_props(&received).with_dispatcher("bounded-d"),
       Some("bounded-d"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .expect("the bounded target is spawned under the parent");
   system.run_until_idle();

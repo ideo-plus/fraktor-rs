@@ -339,12 +339,12 @@ impl Actor for RoutingReplyActor {
     match *text {
       | "complexRequest" => {
         self.reply_to = Some(request_sender);
-        let worker = context.actor_of_with_strategy(self.worker.clone(), SupervisorStrategy::default_strategy());
+        let worker = context.actor_of_with_strategy(self.worker.clone(), &SupervisorStrategy::default_strategy());
         let own = context.self_ref();
         worker.tell(WorkerJob::Work, own);
       },
       | "complexRequest2" => {
-        let worker = context.actor_of_with_strategy(self.worker.clone(), SupervisorStrategy::default_strategy());
+        let worker = context.actor_of_with_strategy(self.worker.clone(), &SupervisorStrategy::default_strategy());
         worker.tell(WorkerJob::ReplyTo(request_sender), context.self_ref());
       },
       // `case "workDone" => replyTo ! "complexReply"`. The reply actor names
@@ -425,7 +425,7 @@ impl Actor for OneForOneSupervisor {
     let pre_restarts = Arc::clone(&self.pre_restarts);
     let post_restarts = Arc::clone(&self.post_restarts);
     let child =
-      context.actor_of_with_strategy(restart_counting_child_props(pre_restarts, post_restarts), self.strategy.clone());
+      context.actor_of_with_strategy(restart_counting_child_props(pre_restarts, post_restarts), &self.strategy);
     self.child = Some(child);
   }
 
@@ -519,7 +519,7 @@ impl Actor for InterceptedActor {
 }
 
 /// Original `wrap`: reads the failure the maker reported, from the test thread.
-fn wrap(rx: mpsc::Receiver<String>) -> String {
+fn wrap(rx: &mpsc::Receiver<String>) -> String {
   rx.recv_timeout(Duration::from_secs(5)).expect("the factory reported its outcome")
 }
 
@@ -581,7 +581,7 @@ impl SmallCase {
 /// reached the caller, the stop of the failing side, the survival of the other
 /// side, and that the name is free again under the same parent
 /// (`contextStackMustBeEmpty()`).
-fn run_initialization_case(spec: &mut FraktorSpec, case: SmallCase) {
+fn run_initialization_case(spec: &mut FraktorSpec, case: &SmallCase) {
   check_initialization_case(spec, case.occurrences(), None, |spec| {
     // Both sides exist in every case but small case 2: a one-sided failure still
     // leaves the other actor running, which is what design section 1.3.1 checks
@@ -696,7 +696,7 @@ fn check_initialization_case(
     "every initialization failure names a distinct failed path: {failures_by_path:?}"
   );
   for rx in receivers {
-    let text = wrap(rx);
+    let text = wrap(&rx);
     if let Some(expected) = expected_text {
       assert_eq!(text, expected, "the failure reached the caller with the original's text");
     } else {
@@ -777,23 +777,23 @@ fn does_not_allow_actors_to_be_created_outside_of_an_actor_of() {
   // Small case 2 (`:156-166`): the outer constructor's `new Actor`. Its
   // `FailingOuterActor(message)` throws in the outer, so no inner is created
   // (design section 1.3.1, row 2).
-  run_initialization_case(&mut spec, SmallCase::new(false, true).without_inner());
+  run_initialization_case(&mut spec, &SmallCase::new(false, true).without_inner());
   // Small case 3 (`:168-175`): `FailingOuterActor(actorOf(InnerActor))`.
-  run_initialization_case(&mut spec, SmallCase::new(false, true));
+  run_initialization_case(&mut spec, &SmallCase::new(false, true));
   // Small case 4 (`:177-184`): `OuterActor(actorOf(FailingInnerActor))`.
-  run_initialization_case(&mut spec, SmallCase::new(true, false));
+  run_initialization_case(&mut spec, &SmallCase::new(true, false));
   // Small case 5 (`:186-193`): `FailingInheritingOuterActor(actorOf(InnerActor))`.
-  run_initialization_case(&mut spec, SmallCase::new(false, true));
+  run_initialization_case(&mut spec, &SmallCase::new(false, true));
   // Small cases 6, 7, 8, 10 (`:195-244`): both the outer and the inner fail.
   for _ in 0..4 {
-    run_initialization_case(&mut spec, SmallCase::new(true, true));
+    run_initialization_case(&mut spec, &SmallCase::new(true, true));
   }
   // Small case 9 (`:225-234`): `OuterActor(actorOf(new InnerActor { val a = new InnerActor }))`.
-  run_initialization_case(&mut spec, SmallCase::new(true, false));
+  run_initialization_case(&mut spec, &SmallCase::new(true, false));
   // Small case 11 (`:246-253`): `OuterActor(actorOf(FailingInheritingInnerActor))`.
-  run_initialization_case(&mut spec, SmallCase::new(true, false));
+  run_initialization_case(&mut spec, &SmallCase::new(true, false));
   // Small case 12 (`:255-263`): the second `new` in the creator fails.
-  run_initialization_case(&mut spec, SmallCase::new(true, false));
+  run_initialization_case(&mut spec, &SmallCase::new(true, false));
   // Small case 13 (`:265-274`): both actorOf calls use the user guardian.
   // Give the healthy OuterActor the reference returned for the failing inner.
   const CAUSE: &str = "Ur state be b0rked";
@@ -829,7 +829,7 @@ fn inserts_its_path_in_an_actor_initialization_exception() {
     let created = spec.system_mut().actor_of_named(props, "failingActor").expect("the name is free");
     // The factory runs when the system is driven, so the failure is raised here.
     spec.system_mut().run_until_idle();
-    (created, wrap(rx))
+    (created, wrap(&rx))
   });
   // The original's cause carries no message, so the failure reaching the caller
   // is empty.

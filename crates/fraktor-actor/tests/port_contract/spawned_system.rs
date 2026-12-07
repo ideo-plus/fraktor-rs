@@ -102,7 +102,7 @@ fn shutdown_waits_for_a_hook_that_answers_from_another_task() {
           &holder,
           Props::new(move || Hook { system_guardian: system_guardian.clone(), notified: notified.clone() }),
           Some("hook"),
-          SupervisorStrategy::default_strategy(),
+          &SupervisorStrategy::default_strategy(),
         )
         .expect("the live holder takes the hook");
       system.run_until_idle();

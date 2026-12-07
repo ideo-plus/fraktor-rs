@@ -123,7 +123,7 @@ fn shared_of(system: &ActorSystem) -> Result<Arc<SharedTables>> {
 }
 
 impl Fixture {
-  fn start(initial_routees: InitialRoutees) -> Result<Self> {
+  fn start(initial_routees: &InitialRoutees) -> Result<Self> {
     let mut system = ActorSystem::new("ScatterGatherMBT", Arc::new(ChannelBoundary::new()));
     let clock = Arc::new(ManualClock(Mutex::new(Duration::from_secs(10))));
     let dead_letters = system.dead_letters();
@@ -288,7 +288,7 @@ impl Driver for ReplyDriver {
         return self.0.as_mut().ok_or_else(|| IllegalStateException::new("trace has not started".into()))?.step(step)
       },
     };
-    self.0 = Some(Fixture::start(routees)?);
+    self.0 = Some(Fixture::start(&routees)?);
     Ok(())
   }
 }

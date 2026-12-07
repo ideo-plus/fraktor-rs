@@ -115,7 +115,7 @@ fn forward_actor_reference_when_invoking_forward_on_ask() {
   let test_actor = spec.test_actor();
   let chain = create_forwarding_chain(&mut spec);
 
-  chain.ask(EXPECTED_MESSAGE).pipe_to(test_actor);
+  chain.ask(EXPECTED_MESSAGE).pipe_to(&test_actor);
   spec.expect_msg_within(five_seconds(), EXPECTED_MESSAGE);
 
   spec.terminate();

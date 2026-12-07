@@ -340,7 +340,7 @@ fn a_weak_system_child_is_refused_while_the_user_guardian_is_going_down() {
   let error = world
     .system
     .downgrade()
-    .try_spawn_child(&world.user_guardian(), Props::empty(), Some("late"), SupervisorStrategy::default_strategy())
+    .try_spawn_child(&world.user_guardian(), Props::empty(), Some("late"), &SupervisorStrategy::default_strategy())
     .expect_err("the weak system started a child while /user was going down");
   assert_eq!(error, ActorCreationError::IllegalState(IllegalStateException::terminating()));
 
@@ -375,7 +375,7 @@ fn a_child_of_the_user_guardian_started_with_a_stopping_strategy_is_stopped_alon
     &guardian,
     member("x", None, &world.log),
     Some("x"),
-    SupervisorStrategy::stopping_strategy(),
+    &SupervisorStrategy::stopping_strategy(),
   );
   world.system.run_until_idle();
 
@@ -500,7 +500,7 @@ fn a_kill_to_the_user_guardian_stops_its_unnamed_child() {
     &guardian,
     member("e", None, &world.log),
     None,
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   world.system.run_until_idle();
 
@@ -644,7 +644,7 @@ fn start_system_branch(world: &mut World) {
       &holder,
       ordered_member("system_kept", None, &world.log),
       Some("system_kept"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .expect("the system branch child is started");
 }
@@ -828,7 +828,7 @@ fn stop_user_guardian_stops_unnamed_top_level_child_and_ends_the_system() {
     &user,
     member("e", None, &world.log),
     None,
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   world.system.run_until_idle();
 
@@ -898,7 +898,7 @@ fn context_stop_on_user_guardian_from_child_ends_the_system() {
     &a,
     guardian_stopper("b", &world.log),
     Some("b"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   world.system.run_until_idle();
 

@@ -70,7 +70,11 @@ impl StandardOutLogger {
     REFERENCE
       .call_once(|| {
         let path = ActorPath::from_string(PATH).expect("the path of the standard out logger is valid");
-        next_actor_ref(path, Arc::new(FunctionBoundary::new(Arc::new(receive)))).minimal()
+        next_actor_ref(
+          path,
+          Arc::new(FunctionBoundary::new(Arc::new(|sender: &ActorRef, message: Message| receive(sender, &message)))),
+        )
+        .minimal()
       })
       .clone()
   }
@@ -78,7 +82,7 @@ impl StandardOutLogger {
 
 /// Prints the log event `message` carries; other messages are dropped, as
 /// `StandardOutLogger.!` prints only a `LogEvent`.
-fn receive(_sender: &ActorRef, message: Message) {
+fn receive(_sender: &ActorRef, message: &Message) {
   let event: Option<&dyn LogEvent> = if let Some(event) = message.downcast_ref::<Error>() {
     Some(event)
   } else if let Some(event) = message.downcast_ref::<Warning>() {

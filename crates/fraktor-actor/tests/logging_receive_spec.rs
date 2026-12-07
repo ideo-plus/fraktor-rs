@@ -309,7 +309,7 @@ fn logging_receive_must_be_added_on_actor_if_requested() {
   let mut probe = debug_probe(&mut system);
   assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<UnhandledMessage>()));
   let actor = TestActorRef::from_props(
-    &mut system,
+    &system,
     Props::with_context(|context| SwitchingActor(LoggingReceive::apply(context, Box::new(Reply)))),
   );
   actor.tell("buh", probe.ref_handle());
@@ -327,7 +327,7 @@ fn logging_receive_must_not_duplicate_logging() {
   let mut system = receive_logging_system();
   let mut probe = debug_probe(&mut system);
   let actor = TestActorRef::from_props(
-    &mut system,
+    &system,
     Props::with_context(|context| {
       let logged = LoggingReceive::apply(context, Box::new(Reply));
       LoggedActor(LoggingReceive::apply(context, logged))
@@ -389,7 +389,7 @@ fn logging_receive_must_support_various_log_level() {
   let mut probe = TestProbe::new(&mut system);
   assert!(system.event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()));
   let actor = TestActorRef::from_props(
-    &mut system,
+    &system,
     Props::with_context(|context| {
       LoggedActor(LoggingReceive::apply_with_level(context, LogLevel::Info, Box::new(Reply)))
     }),

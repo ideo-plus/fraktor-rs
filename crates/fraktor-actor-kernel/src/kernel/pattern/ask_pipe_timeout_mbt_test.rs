@@ -126,7 +126,7 @@ impl Fixture {
     let result = Arc::new(Mutex::new(Vec::new()));
     let recorded = result.clone();
     future.pipe_to(
-      observer
+      &observer
         .function_ref("result", move |_sender: Option<&ActorRef>, message: Message| recorded.lock().push(message)),
     );
     system.run_until_idle();
@@ -151,7 +151,7 @@ impl Fixture {
       .observer
       .function_ref(name, move |_sender: Option<&ActorRef>, message: Message| received.lock().push(message));
     recipient.piped = true;
-    self.future.pipe_to(target);
+    self.future.pipe_to(&target);
   }
 
   fn step(&mut self, action: &str) -> Result {

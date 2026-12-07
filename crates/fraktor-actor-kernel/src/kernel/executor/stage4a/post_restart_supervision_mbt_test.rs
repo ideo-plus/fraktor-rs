@@ -342,7 +342,7 @@ fn spawn_child(system: &ActorSystem, parent: &ActorRef, shared: &Shared, creatio
       }
     }),
     Some("child"),
-    SupervisorStrategy::one_for_one(3).with_decider(decider),
+    &SupervisorStrategy::one_for_one(3).with_decider(decider),
   )
 }
 

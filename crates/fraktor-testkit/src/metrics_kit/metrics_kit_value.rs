@@ -266,7 +266,7 @@ pub struct MetricsKit {
 
 impl MetricsKit {
   /// Creates a kit that reports to the standard output.
-  pub fn new(settings: MetricsKitSettings) -> Self {
+  pub fn new(settings: &MetricsKitSettings) -> Self {
     Self::with_output(settings, Box::new(std::io::stdout()))
   }
 
@@ -276,7 +276,7 @@ impl MetricsKit {
   /// call the kit's `shutdown_metrics`, drop, `report_metrics` or
   /// `report_and_clear_metrics` methods from inside `write` or
   /// `flush`; registering a metric on the kit from there is fine.
-  pub fn with_output(settings: MetricsKitSettings, output: Box<dyn Write + Send>) -> Self {
+  pub fn with_output(settings: &MetricsKitSettings, output: Box<dyn Write + Send>) -> Self {
     let has_console = settings.reporters.iter().any(|kind| matches!(kind, MetricsReporterKind::Console));
     let shared = Arc::new(MetricsKitShared {
       registry: Mutex::new(RegistryState { metrics: BTreeMap::new(), candidates: Vec::new() }),

@@ -56,7 +56,7 @@ fn entries(log: &Log) -> Vec<String> {
   log.lock().unwrap().clone()
 }
 
-fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
   payload
     .downcast_ref::<&str>()
     .map(|text| (*text).to_string())
@@ -138,8 +138,8 @@ fn spawn_and_stop_from_receive_take_effect_before_the_receive_returns() {
     let system = context.system();
     let parent = context.self_ref();
     let strategy = SupervisorStrategy::default_strategy();
-    let first = system.try_spawn_child(&parent, Props::empty(), Some("kid"), strategy.clone());
-    let second = system.try_spawn_child(&parent, Props::empty(), Some("kid"), strategy);
+    let first = system.try_spawn_child(&parent, Props::empty(), Some("kid"), &strategy);
+    let second = system.try_spawn_child(&parent, Props::empty(), Some("kid"), &strategy);
     record(
       &outer_log,
       format!("spawn {} then {}", first.is_ok(), matches!(second, Err(ActorCreationError::InvalidName(_)))),
@@ -164,7 +164,10 @@ fn another_thread_is_refused_while_a_receive_drives_the_system() {
   let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
     let system = context.system();
     let refused = std::thread::scope(|scope| {
-      scope.spawn(|| catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text)).join().unwrap()
+      scope
+        .spawn(|| catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(|payload| panic_text(&*payload)))
+        .join()
+        .unwrap()
     });
     record(&outer_log, refused.unwrap_or_else(|| "accepted".to_string()));
   }));
@@ -220,8 +223,9 @@ fn another_thread_waits_while_a_receive_drives_a_system_with_prerequisites() {
   let outer_caller = Arc::clone(&caller);
   let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
     let system = context.system();
-    *outer_caller.lock().unwrap() =
-      Some(std::thread::spawn(move || catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text)));
+    *outer_caller.lock().unwrap() = Some(std::thread::spawn(move || {
+      catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(|payload| panic_text(&*payload))
+    }));
     let seen = waited.lock().unwrap().recv_timeout(HANG_LIMIT).is_ok();
     record(&outer_log, if seen { "the other thread waits" } else { "the other thread never waited" });
   }));
@@ -248,7 +252,7 @@ fn another_thread_asks_the_guardian_to_stop_while_a_receive_drives_the_system() 
     let sent = std::thread::scope(|scope| {
       scope.spawn(|| catch_unwind(AssertUnwindSafe(|| system.stop_through_guardian(&requested)))).join().unwrap()
     });
-    record(&outer_log, format!("sent {}", sent.map_or_else(panic_text, |sent| sent.to_string())));
+    record(&outer_log, format!("sent {}", sent.map_or_else(|payload| panic_text(&*payload), |sent| sent.to_string())));
   }));
   system.run_until_idle();
   outer.tell("go", system.dead_letters());
@@ -308,7 +312,10 @@ fn a_boundary_naming_one_context_does_not_let_another_thread_through() {
   let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
     let system = context.system();
     let refused = std::thread::scope(|scope| {
-      scope.spawn(|| catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text)).join().unwrap()
+      scope
+        .spawn(|| catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(|payload| panic_text(&*payload)))
+        .join()
+        .unwrap()
     });
     record(&outer_log, refused.unwrap_or_else(|| "accepted".to_string()));
   }));
@@ -356,11 +363,11 @@ fn the_system_is_free_again_after_a_nested_call_unwinds() {
   }));
   system.run_until_idle();
   outer.tell("go", system.dead_letters());
-  let unwound = catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).err().map(panic_text);
+  let unwound = catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).err().map(|payload| panic_text(&*payload));
   assert_eq!(unwound.as_deref(), Some("inner failed"));
   let from_another_thread = std::thread::spawn({
     let weak = weak.clone();
-    move || catch_unwind(AssertUnwindSafe(|| weak.run_until_idle())).err().map(panic_text)
+    move || catch_unwind(AssertUnwindSafe(|| weak.run_until_idle())).err().map(|payload| panic_text(&*payload))
   })
   .join()
   .unwrap();
@@ -460,7 +467,7 @@ fn the_last_hook_answering_from_receive_ends_the_system_after_the_receive_return
         log: hook_log.clone(),
       }),
       Some("hook"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .unwrap();
   system.run_until_idle();
@@ -512,14 +519,14 @@ fn the_end_is_published_once_after_the_last_hook_unwinds_from_receive() {
       &holder,
       Props::new(move || FailingReleasedHook { system_guardian: system_guardian.clone() }),
       Some("hook"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .unwrap();
   system.run_until_idle();
   system.terminate();
   system.run_until_idle();
   hook.tell("release", system.dead_letters());
-  let unwound = catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).err().map(panic_text);
+  let unwound = catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).err().map(|payload| panic_text(&*payload));
   assert_eq!(unwound.as_deref(), Some("hook failed after answering"));
   assert!(future.is_completed());
   assert_eq!(*wakes.0.lock().unwrap(), 1);

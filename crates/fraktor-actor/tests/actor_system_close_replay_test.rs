@@ -116,7 +116,7 @@ fn closing(name: &str, limit: Duration) -> Closing {
         move || Hook { system_guardian: system_guardian.clone(), notified: notifier.clone(), log: log.clone() }
       }),
       Some("hook"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .expect("the live holder takes the hook");
   system

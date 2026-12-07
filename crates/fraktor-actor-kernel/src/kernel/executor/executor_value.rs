@@ -433,7 +433,7 @@ impl ParentEntry {
 
   /// Records the stopping children and returns the previous wait reason for
   /// the caller to drop outside the executor lock.
-  fn wait_for_children(&mut self, reason: WaitReason, dying: Vec<ActorRef>) -> Option<WaitReason> {
+  fn wait_for_children(&mut self, reason: WaitReason, dying: &[ActorRef]) -> Option<WaitReason> {
     if matches!(reason, WaitReason::Termination) || !dying.is_empty() {
       self.dying = dying.iter().map(ActorRef::key).collect();
       self.waiting.replace(reason)
@@ -1873,8 +1873,8 @@ impl SharedTables {
       | SystemMessage::Unwatch { watchee, watcher } if target == &watcher && self.owns(target) => {
         self.unwatch(target, &watchee);
       },
-      | SystemMessage::Watch { watchee, watcher } => self.non_cell_add_watcher(target, watchee, watcher),
-      | SystemMessage::Unwatch { watchee, watcher } => self.non_cell_rem_watcher(target, watchee, watcher),
+      | SystemMessage::Watch { watchee, watcher } => self.non_cell_add_watcher(target, watchee, &watcher),
+      | SystemMessage::Unwatch { watchee, watcher } => self.non_cell_rem_watcher(target, &watchee, &watcher),
       | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
         self.deliver_non_cell_notice(target, &actor, existence_confirmed, address_terminated);
       },
@@ -1886,7 +1886,7 @@ impl SharedTables {
   }
 
   /// Handles a `Watch` for a target without a local mailbox.
-  fn non_cell_add_watcher(&self, target: &ActorRef, watchee: ActorRef, watcher: ActorRef) {
+  fn non_cell_add_watcher(&self, target: &ActorRef, watchee: ActorRef, watcher: &ActorRef) {
     if watchee == *self.dead_letters {
       return;
     }
@@ -1899,22 +1899,22 @@ impl SharedTables {
         || (target == &self.system_guardian && !s.lifecycle.is_told(Guardian::System))
         || (target == &self.root_guardian && !s.lifecycle.is_told(Guardian::Root));
       if live_function || untold_guardian {
-        if watchee != watcher
+        if watchee != *watcher
           && !s
             .non_cell_watched_by
             .iter()
-            .any(|(held, held_watcher)| Self::same_watch_target(held, &watchee) && held_watcher == &watcher)
+            .any(|(held, held_watcher)| Self::same_watch_target(held, &watchee) && held_watcher == watcher)
         {
           s.non_cell_watched_by.push((watchee.clone(), watcher.clone()));
         }
         false
       } else {
-        watcher != *self.dead_letters
+        *watcher != *self.dead_letters
       }
     });
     if answer_dwn {
       self.send_system_message(
-        &watcher,
+        watcher,
         SystemMessage::DeathWatchNotification { actor: watchee, existence_confirmed: false, address_terminated: false },
       );
     }
@@ -1923,7 +1923,7 @@ impl SharedTables {
   /// Handles an `Unwatch` for a target without a local mailbox: only a live
   /// function reference or an untold guardian holds a table to change, and
   /// every other target ignores the message.
-  fn non_cell_rem_watcher(&self, target: &ActorRef, watchee: ActorRef, watcher: ActorRef) {
+  fn non_cell_rem_watcher(&self, target: &ActorRef, watchee: &ActorRef, watcher: &ActorRef) {
     let removed: Vec<(ActorRef, ActorRef)> = self.inner.with(|s| {
       let live_function = s.function_refs.contains(target) || s.waiting_function_refs.contains(target);
       let untold_guardian = (self.builtin_user_guardian() == Some(target) && !s.lifecycle.is_told(Guardian::User))
@@ -1933,7 +1933,7 @@ impl SharedTables {
         let mut kept = Vec::with_capacity(s.non_cell_watched_by.len());
         let mut dropped = Vec::new();
         for pair in core::mem::take(&mut s.non_cell_watched_by) {
-          if Self::same_watch_target(&pair.0, &watchee) && pair.1 == watcher {
+          if Self::same_watch_target(&pair.0, watchee) && pair.1 == *watcher {
             dropped.push(pair);
           } else {
             kept.push(pair);
@@ -2142,7 +2142,7 @@ impl SharedTables {
     self.user_guardian().send_message(Message::new(delivery), sender);
   }
 
-  fn receive_user_guardian_watch_delivery(&self, delivery: &UserGuardianWatchDelivery, sender: ActorRef) -> bool {
+  fn receive_user_guardian_watch_delivery(&self, delivery: &UserGuardianWatchDelivery, sender: &ActorRef) -> bool {
     let key = delivery.notice.target().watch_key();
     let pending = self.inner.with(|s| {
       let serial_matches =
@@ -2154,7 +2154,7 @@ impl SharedTables {
       }
     });
     match pending {
-      | Some((_, Some(custom))) => self.publish_unhandled(custom, sender, self.user_guardian().clone()),
+      | Some((_, Some(custom))) => self.publish_unhandled(&custom, sender, self.user_guardian()),
       | Some((_, None)) => self.guardian_stopped(self.user_guardian()),
       | None => return false,
     }
@@ -2427,11 +2427,11 @@ impl SharedTables {
     self
       .install_actor(
         guardian,
-        mailbox,
-        path,
+        &mailbox,
+        &path,
         props,
         Some(self.root_guardian.clone()),
-        root_strategy,
+        &root_strategy,
         SpawnOrigin::External,
         ActorRefKind::Child,
         false,
@@ -2481,9 +2481,9 @@ impl SharedTables {
     let listener = self
       .try_spawn_at_with_capacities(
         props,
-        path,
+        &path,
         Some(parent),
-        strategy,
+        &strategy,
         SpawnOrigin::Inherited,
         ActorRefKind::Child,
         false,
@@ -2792,10 +2792,10 @@ impl SharedTables {
 
   /// Reports a receive timeout the scheduler rejected after `cell` handled
   /// a message.
-  fn report_receive_timeout_rejection(&self, cell: &ActorCell, message: String) {
+  fn report_receive_timeout_rejection(&self, cell: &ActorCell, message: &str) {
     let has_catcher = self.inner.with(|s| s.catcher.is_some());
     if has_catcher {
-      self.publish_child_failure(&cell.self_ref(), ILLEGAL_ARGUMENT_CAUSE, Some(&message), None);
+      self.publish_child_failure(&cell.self_ref(), ILLEGAL_ARGUMENT_CAUSE, Some(message), None);
     } else {
       panic!("{message}");
     }
@@ -2812,11 +2812,11 @@ impl SharedTables {
   fn insert_fsm_timer(
     &self,
     key: ActorKey,
-    slot: FsmTimerSlot,
+    slot: &FsmTimerSlot,
     request: FsmTimerRequest,
   ) -> Result<(), alloc::string::String> {
     let FsmTimerRequest { mode, message, delay, started_at, instance_id, generation } = request;
-    let old = self.inner.with(|s| s.remove_fsm_timer(key, &slot));
+    let old = self.inner.with(|s| s.remove_fsm_timer(key, slot));
     drop(old);
     let Some(now) = self.now_opt() else {
       return Err(alloc::string::String::from(
@@ -2860,7 +2860,7 @@ impl SharedTables {
       s.fsm_timer_index.insert((deadline, seq), (key, slot.clone()));
       #[cfg(feature = "test-support")]
       if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
-        s.track_state_extra(key, &slot);
+        s.track_state_extra(key, slot);
       }
       prev
     });
@@ -2876,7 +2876,7 @@ impl SharedTables {
     request: FsmTimerRequest,
   ) -> Result<(), alloc::string::String> {
     let slot = FsmTimerSlot::Named { instance_id: request.instance_id, name: name.to_string() };
-    self.insert_fsm_timer(key, slot, request)
+    self.insert_fsm_timer(key, &slot, request)
   }
 
   /// Registers the state timer of `key`'s actor.
@@ -2895,7 +2895,7 @@ impl SharedTables {
       instance_id,
       generation,
     };
-    self.insert_fsm_timer(key, FsmTimerSlot::State, request)
+    self.insert_fsm_timer(key, &FsmTimerSlot::State, request)
   }
 
   /// Registers one more state timer of `key`'s actor beside the one
@@ -2920,7 +2920,7 @@ impl SharedTables {
       s.next_fsm_state_extra += 1;
       s.next_fsm_state_extra
     });
-    self.insert_fsm_timer(key, FsmTimerSlot::StateExtra { id }, request)
+    self.insert_fsm_timer(key, &FsmTimerSlot::StateExtra { id }, request)
   }
 
   /// Cancels a named FSM timer of `key`'s actor.
@@ -3274,7 +3274,7 @@ impl SharedTables {
   pub(crate) fn publish_debug(&self, source: &ActorRef, message: &str) {
     let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message)
       .with_diagnostics(empty_mdc(), self.actor_log_class(source));
-    self.publish_as_cell(debug);
+    self.publish_as_cell(&debug);
   }
 
   /// Publishes a log `event` of an actor cell or of a supervisor strategy to
@@ -3289,7 +3289,7 @@ impl SharedTables {
   /// the failure unwinds as any actor's does. A log event Pekko publishes
   /// straight to `system.eventStream` goes through
   /// [`Self::publish_failure_event`] instead, which drops nothing.
-  fn publish_as_cell<E: LogEvent + Clone + Send + Sync + 'static>(&self, event: E) {
+  fn publish_as_cell<E: LogEvent + Clone + Send + Sync + 'static>(&self, event: &E) {
     let (stream, catcher) = self.inner.with(|s| (s.event_stream.clone(), s.catcher.clone()));
     if let Some(stream) = stream {
       match catcher {
@@ -3311,7 +3311,7 @@ impl SharedTables {
     }
     let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
-      sink.publish(&event);
+      sink.publish(event);
     }
   }
 
@@ -4066,7 +4066,7 @@ impl SharedTables {
       if let Some(cause) = cause_payload {
         event = event.with_captured_cause(cause);
       }
-      self.publish_failure_event(event);
+      self.publish_failure_event(&event);
       return;
     }
     let mut first = Error::with_cause_name(
@@ -4078,7 +4078,7 @@ impl SharedTables {
     if let Some(cause) = cause_payload.clone() {
       first = first.with_captured_cause(cause);
     }
-    self.publish_failure_event(first);
+    self.publish_failure_event(&first);
     // The root guardian's strategy logs `guardian failed` through its
     // LoggingAdapter and then the `Stop` through `logFailure`
     // (ActorRefProvider.scala:525-529, FaultHandling.scala:404-427).
@@ -4119,7 +4119,7 @@ impl SharedTables {
       if !self.guardian_is_down(guardian) && self.debug_settings().autoreceive() {
         self.publish_auto_receive_from(|| ((), guardian.clone()), &Message::new(delivery.notice.clone()), &sender);
       }
-      if self.receive_user_guardian_watch_delivery(delivery, sender) {
+      if self.receive_user_guardian_watch_delivery(delivery, &sender) {
         return GuardianReceipt::Completed;
       }
       return GuardianReceipt::Discarded;
@@ -4166,7 +4166,7 @@ impl SharedTables {
       }
       return GuardianReceipt::Completed;
     }
-    if guardian == &self.system_guardian && self.handle_system_guardian_message(message, sender) {
+    if guardian == &self.system_guardian && self.handle_system_guardian_message(&message, &sender) {
       return GuardianReceipt::Completed;
     }
     GuardianReceipt::Unhandled
@@ -4212,7 +4212,7 @@ impl SharedTables {
   /// registers while the user guardian runs, a hook that dies is forgotten,
   /// and the terminating guardian waits until every registered hook has
   /// answered or has stopped.
-  fn handle_system_guardian_message(&self, message: Message, sender: ActorRef) -> bool {
+  fn handle_system_guardian_message(&self, message: &Message, sender: &ActorRef) -> bool {
     let phase = self.inner.with(|s| s.lifecycle.system_guardian_phase());
     match phase {
       | SystemGuardianPhase::Active => {
@@ -4224,16 +4224,16 @@ impl SharedTables {
           if sender.is_dead_letters() {
             return false;
           }
-          if !self.can_register_termination_hook(&sender) {
+          if !self.can_register_termination_hook(sender) {
             return true;
           }
           self.inner.with(|s| {
-            if !s.termination_hooks.contains(&sender) {
+            if !s.termination_hooks.contains(sender) {
               s.termination_hooks.push(sender.clone());
             }
           });
           let guardian = self.system_guardian.clone();
-          self.watch(&guardian, &sender);
+          self.watch(&guardian, sender);
           return true;
         }
         if let Some(terminated) = message.downcast_ref::<Terminated>() {
@@ -4245,7 +4245,7 @@ impl SharedTables {
       },
       | SystemGuardianPhase::Terminating => {
         if message.is::<TerminationHookDone>() {
-          self.remove_termination_hook(&sender);
+          self.remove_termination_hook(sender);
           return true;
         }
         if let Some(terminated) = message.downcast_ref::<Terminated>() {
@@ -4442,13 +4442,20 @@ impl SharedTables {
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path)?;
     if props.has_router() {
-      return self.try_spawn_router(props, path, None, SupervisorStrategy::default_strategy(), origin, name.is_some());
+      return self.try_spawn_router(
+        &props,
+        &path,
+        None,
+        &SupervisorStrategy::default_strategy(),
+        origin,
+        name.is_some(),
+      );
     }
     self.try_spawn_at(
       props,
-      path,
+      &path,
       None,
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
       origin,
       ActorRefKind::TopLevel,
       name.is_some(),
@@ -4461,7 +4468,7 @@ impl SharedTables {
     parent: &ActorRef,
     props: Props,
     name: Option<&str>,
-    strategy: SupervisorStrategy,
+    strategy: &SupervisorStrategy,
   ) -> ActorRef {
     self.assert_can_spawn_under(parent);
     match self.try_spawn_child_with_origin(parent, props, name, strategy, SpawnOrigin::Explicit) {
@@ -4481,7 +4488,7 @@ impl SharedTables {
     let path = head.path().with_child(&self.next_child_name(head));
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
-    match self.spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Inherited) {
+    match self.spawn_child_at(head, props, &path, &SupervisorStrategy::default_strategy(), SpawnOrigin::Inherited) {
       | Ok(routee) => routee,
       | Err(ActorCreationError::Configuration(error)) => panic!("{error}"),
       | Err(error) => panic!("spawn cannot conflict on child name: {error:?}"),
@@ -4505,7 +4512,7 @@ impl SharedTables {
     parent: &ActorRef,
     props: Props,
     name: Option<&str>,
-    strategy: SupervisorStrategy,
+    strategy: &SupervisorStrategy,
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
     let path = match name {
@@ -4514,7 +4521,7 @@ impl SharedTables {
     };
     let props = self.deployed_props(props, &path);
     self.verify_configuration(&props, &path)?;
-    self.spawn_child_at(parent, props, path, strategy, origin)
+    self.spawn_child_at(parent, props, &path, strategy, origin)
   }
 
   /// Creates a child at `path` with `props` as given.
@@ -4522,13 +4529,13 @@ impl SharedTables {
     &self,
     parent: &ActorRef,
     props: Props,
-    path: ActorPath,
-    strategy: SupervisorStrategy,
+    path: &ActorPath,
+    strategy: &SupervisorStrategy,
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
-    self.require_restart_clock(&strategy);
+    self.require_restart_clock(strategy);
     if props.has_router() {
-      return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, false);
+      return self.try_spawn_router(&props, path, Some(parent.clone()), strategy, origin, false);
     }
     self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, false)
   }
@@ -4576,10 +4583,10 @@ impl SharedTables {
 
   fn try_spawn_router(
     &self,
-    props: Props,
-    path: ActorPath,
+    props: &Props,
+    path: &ActorPath,
     parent: Option<ActorRef>,
-    strategy: SupervisorStrategy,
+    strategy: &SupervisorStrategy,
     origin: SpawnOrigin,
     require_unique_name: bool,
   ) -> Result<ActorRef, ActorCreationError> {
@@ -4594,7 +4601,7 @@ impl SharedTables {
       // `try` of `ActorRefProvider.scala:745-762`, so a throw refuses the creation.
       let router = match crate::kernel::execution_host::catch_unwind(|| custom.create_router()) {
         | Ok(router) => router,
-        | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
+        | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(path, props), payload).into()),
       };
       Some((String::from(DEFAULT_DISPATCHER_ID), Some(router), Vec::new()))
     } else {
@@ -4603,7 +4610,7 @@ impl SharedTables {
     if let Some((head_dispatcher, router, paths)) = head {
       let head_dispatcher = head_dispatcher.as_str();
       let Some(router) = router else {
-        let problem = Self::router_queue_problem(&path, &props);
+        let problem = Self::router_queue_problem(path, props);
         let head_props =
           props.for_router_head(head_dispatcher, || RouterHeadActor { routed: None, mode: RouterHeadMode::Group });
         return self.try_spawn_at_reporting(
@@ -4619,7 +4626,7 @@ impl SharedTables {
       };
       let (capacities, mailbox) = match self.build_spawn_mailbox(Some(head_dispatcher), props.mailbox(), None, origin) {
         | Ok(built) => built,
-        | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
+        | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(path, props), payload).into()),
       };
       let routed = Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), router, self.dead_letters()));
       let head_props = props.for_router_head(head_dispatcher, {
@@ -4630,7 +4637,7 @@ impl SharedTables {
       let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
       let head_ref = self.install_actor(
         head_ref,
-        Arc::clone(&mailbox),
+        &mailbox,
         path,
         head_props,
         parent,
@@ -4650,10 +4657,10 @@ impl SharedTables {
 
     let router_config = props.router().cloned().expect("try_spawn_router requires a router config");
     let head_dispatcher = router_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
-    let routee_props = router_config.enrich_with_pool_dispatcher(props.without_router(), &path);
+    let routee_props = router_config.enrich_with_pool_dispatcher(props.without_router(), path);
     let routee_strategy = router_config.routee_supervisor_strategy();
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
-      let problem = Self::router_queue_problem(&path, &props);
+      let problem = Self::router_queue_problem(path, props);
       let head_props = props.for_router_head(head_dispatcher, move || RouterHeadActor {
         routed: None,
         mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()), strategy: routee_strategy.clone() },
@@ -4671,12 +4678,12 @@ impl SharedTables {
     };
     let (capacities, mailbox) = match self.build_spawn_mailbox(Some(head_dispatcher), props.mailbox(), None, origin) {
       | Ok(built) => built,
-      | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
+      | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(path, props), payload).into()),
     };
     let routees = if origin == SpawnOrigin::Attach {
       Vec::new()
     } else {
-      match self.prepare_pool_routees(&path, &props, head_dispatcher, &routee_props, router_config.nr_of_instances) {
+      match self.prepare_pool_routees(path, props, head_dispatcher, &routee_props, router_config.nr_of_instances) {
         | Ok(routees) => routees,
         | Err(error) => {
           drop(mailbox.close());
@@ -4705,7 +4712,7 @@ impl SharedTables {
     self.inner.with(|s| s.entryless_child_names.insert(head_key, ChildNames::after(first_routees)));
     let installed = self.install_actor(
       head_ref,
-      Arc::clone(&mailbox),
+      &mailbox,
       path,
       head_props,
       parent,
@@ -4810,11 +4817,11 @@ impl SharedTables {
       let routee_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
       let result = self.install_actor(
         routee_ref,
-        mailbox,
-        path,
+        &mailbox,
+        &path,
         props,
         Some(head.clone()),
-        SupervisorStrategy::default_strategy(),
+        &SupervisorStrategy::default_strategy(),
         SpawnOrigin::Inherited,
         ActorRefKind::Child,
         false,
@@ -4833,9 +4840,9 @@ impl SharedTables {
   fn try_spawn_at(
     &self,
     props: Props,
-    path: ActorPath,
+    path: &ActorPath,
     parent: Option<ActorRef>,
-    strategy: SupervisorStrategy,
+    strategy: &SupervisorStrategy,
     origin: SpawnOrigin,
     kind: ActorRefKind,
     require_unique_name: bool,
@@ -4849,9 +4856,9 @@ impl SharedTables {
   fn try_spawn_at_reporting(
     &self,
     props: Props,
-    path: ActorPath,
+    path: &ActorPath,
     parent: Option<ActorRef>,
-    strategy: SupervisorStrategy,
+    strategy: &SupervisorStrategy,
     origin: SpawnOrigin,
     kind: ActorRefKind,
     require_unique_name: bool,
@@ -4861,7 +4868,7 @@ impl SharedTables {
     let (capacities, mailbox) = match built {
       | Ok(built) => built,
       | Err(payload) => {
-        let problem = router_problem.unwrap_or_else(|| Self::queue_problem(&path, &props));
+        let problem = router_problem.unwrap_or_else(|| Self::queue_problem(path, &props));
         return Err(Self::refuse_queue(problem, payload).into());
       },
     };
@@ -4869,7 +4876,7 @@ impl SharedTables {
     let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
     let installed = self.install_actor(
       self_ref,
-      Arc::clone(&mailbox),
+      &mailbox,
       path,
       props,
       parent,
@@ -4921,9 +4928,9 @@ impl SharedTables {
   fn try_spawn_at_with_capacities(
     &self,
     props: Props,
-    path: ActorPath,
+    path: &ActorPath,
     parent: Option<ActorRef>,
-    strategy: SupervisorStrategy,
+    strategy: &SupervisorStrategy,
     origin: SpawnOrigin,
     kind: ActorRefKind,
     require_unique_name: bool,
@@ -4936,7 +4943,7 @@ impl SharedTables {
         | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
       };
     let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
-    self.install_actor(self_ref, mailbox, path, props, parent, strategy, origin, kind, require_unique_name, capacities)
+    self.install_actor(self_ref, &mailbox, path, props, parent, strategy, origin, kind, require_unique_name, capacities)
   }
 
   fn build_actor_mailbox(
@@ -5155,11 +5162,11 @@ impl SharedTables {
   fn install_actor(
     &self,
     self_ref: ActorRef,
-    mailbox: Arc<Mailbox<ActorCell>>,
-    path: ActorPath,
+    mailbox: &Arc<Mailbox<ActorCell>>,
+    path: &ActorPath,
     props: Props,
     parent: Option<ActorRef>,
-    strategy: SupervisorStrategy,
+    strategy: &SupervisorStrategy,
     origin: SpawnOrigin,
     kind: ActorRefKind,
     require_unique_name: bool,
@@ -5187,7 +5194,7 @@ impl SharedTables {
     mailbox.put_back_cell(Box::new(cell));
     let mut entry = ActorEntry {
       self_ref: self_ref.clone(),
-      mailbox: Arc::clone(&mailbox),
+      mailbox: Arc::clone(mailbox),
       log_class,
       supervision: None,
       restart_history: RestartHistory::new(),
@@ -5264,12 +5271,12 @@ impl SharedTables {
       },
     };
     if !deferred {
-      Mailbox::system_send(&mailbox, SystemMessage::Create).ok();
+      Mailbox::system_send(mailbox, SystemMessage::Create).ok();
       let parent_has_cell = parent_mailbox.is_some();
       if let Some(parent_mailbox) = parent_mailbox {
         let inherited = parent_mailbox.suspend_count();
         for _ in 0..inherited {
-          Mailbox::system_send(&mailbox, SystemMessage::Suspend).ok();
+          Mailbox::system_send(mailbox, SystemMessage::Suspend).ok();
         }
       }
       // Pekko's `ActorCell.init` sends the parent `Supervise` after `Create`.
@@ -5338,7 +5345,7 @@ impl SharedTables {
     let Some(strategy) = self.inner.with(|s| s.parent_entry(parent).map(|entry| entry.strategy.clone())) else {
       return Err(IllegalStateException::terminating().into());
     };
-    self.spawn_named_child_under(parent, props, name, strategy, SpawnOrigin::Inherited)
+    self.spawn_named_child_under(parent, props, name, &strategy, SpawnOrigin::Inherited)
   }
 
   /// Starts a named child once the checks shared by every named entry pass.
@@ -5347,7 +5354,7 @@ impl SharedTables {
     parent: &ActorRef,
     props: Props,
     name: &str,
-    strategy: SupervisorStrategy,
+    strategy: &SupervisorStrategy,
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
     let (has_entry, parent_terminating, name_taken_in_parent) = self.inner.with(|s| match s.parent_entry(parent) {
@@ -5370,11 +5377,11 @@ impl SharedTables {
     if !origin.is_deferred() {
       self.verify_configuration(&props, &path)?;
     }
-    self.require_restart_clock(&strategy);
+    self.require_restart_clock(strategy);
     if props.has_router() {
-      return self.try_spawn_router(props, path, Some(parent.clone()), strategy, origin, true);
+      return self.try_spawn_router(&props, &path, Some(parent.clone()), strategy, origin, true);
     }
-    self.try_spawn_at(props, path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, true)
+    self.try_spawn_at(props, &path, Some(parent.clone()), strategy, origin, ActorRefKind::Child, true)
   }
 
   /// Starts a child for a caller that only holds a non-owning handle and
@@ -5384,7 +5391,7 @@ impl SharedTables {
     parent: &ActorRef,
     props: Props,
     name: Option<&str>,
-    strategy: SupervisorStrategy,
+    strategy: &SupervisorStrategy,
   ) -> Result<ActorRef, ActorCreationError> {
     if let Some(name) = name {
       validate_actor_name(name)?;
@@ -5474,7 +5481,7 @@ impl SharedTables {
   /// `systemGuardianStrategy` does (`ActorRefProvider.scala:539`).
   pub(crate) fn try_spawn_system_actor(&self, props: Props, name: &str) -> Result<ActorRef, ActorCreationError> {
     let system_guardian = self.system_guardian.clone();
-    self.try_spawn_child_from_weak(&system_guardian, props, Some(name), SupervisorStrategy::default_strategy())
+    self.try_spawn_child_from_weak(&system_guardian, props, Some(name), &SupervisorStrategy::default_strategy())
   }
 
   /// Starts an actor a test wraps, attaching `handle` to its cell.
@@ -5521,9 +5528,9 @@ impl SharedTables {
       handle.set_dead_letters(self.dead_letters());
       let child = self.try_spawn_at(
         props,
-        path,
+        &path,
         None,
-        SupervisorStrategy::default_strategy(),
+        &SupervisorStrategy::default_strategy(),
         SpawnOrigin::Explicit,
         ActorRefKind::TestActor,
         name.is_some(),
@@ -5601,7 +5608,7 @@ impl SharedTables {
     };
     let path = parent.path().with_child(&label);
     let child =
-      self.try_spawn_at(props, path, Some(parent), strategy, origin, ActorRefKind::TestActor, name.is_some())?;
+      self.try_spawn_at(props, &path, Some(parent), &strategy, origin, ActorRefKind::TestActor, name.is_some())?;
     self.attach_test_handle(&child, handle);
     Ok(child)
   }
@@ -5642,7 +5649,7 @@ impl SharedTables {
     let Some(AcquireCell::Acquired(cell)) = mailbox.as_ref().map(|mailbox| mailbox.acquire_cell_for_run()) else {
       panic!("cannot receive directly while the actor cell is outside its mailbox");
     };
-    self.receive_taken(target, mailbox, cell, message, sender)
+    self.receive_taken(target, mailbox.as_ref(), cell, message, sender)
   }
 
   /// Takes an existing instance while its mailbox is suspended. This includes
@@ -5671,7 +5678,7 @@ impl SharedTables {
   fn receive_taken(
     &self,
     target: &ActorRef,
-    mailbox: Option<Arc<Mailbox<ActorCell>>>,
+    mailbox: Option<&Arc<Mailbox<ActorCell>>>,
     mut cell: Box<ActorCell>,
     message: Message,
     sender: ActorRef,
@@ -5801,7 +5808,7 @@ impl SharedTables {
     target: &ActorRef,
     ack: &portable_atomic::AtomicBool,
     message: Message,
-    reply: Arc<LockCell<SyncSetStateReply>>,
+    reply: &Arc<LockCell<SyncSetStateReply>>,
   ) -> Result<Option<Duration>, String> {
     if self.is_actor_terminated(target) {
       return Err(String::from("underlying actor is terminated"));
@@ -5812,7 +5819,7 @@ impl SharedTables {
     let sender = self.dead_letters();
     let sync_frame = self.enter_sync_frame(target.key());
     let outcome = self.receive_directly(target, message, sender);
-    self.settle_sync_set_state(target, sync_frame, outcome, &reply)
+    self.settle_sync_set_state(target, sync_frame, outcome, reply)
   }
 
   /// Runs `set_state` on the suspended machine's retained instance, as
@@ -5824,7 +5831,7 @@ impl SharedTables {
     &self,
     target: &ActorRef,
     message: Message,
-    reply: Arc<LockCell<SyncSetStateReply>>,
+    reply: &Arc<LockCell<SyncSetStateReply>>,
   ) -> Result<Result<Option<Duration>, String>, Message> {
     if self.is_actor_terminated(target) {
       return Ok(Err(String::from("underlying actor is terminated")));
@@ -5834,8 +5841,8 @@ impl SharedTables {
     };
     let sender = self.dead_letters();
     let sync_frame = self.enter_sync_frame(target.key());
-    let outcome = self.receive_taken(target, Some(mailbox), cell, message, sender);
-    Ok(self.settle_sync_set_state(target, sync_frame, outcome, &reply))
+    let outcome = self.receive_taken(target, Some(&mailbox), cell, message, sender);
+    Ok(self.settle_sync_set_state(target, sync_frame, outcome, reply))
   }
 
   /// Settles a synchronous `set_state` request from its run's outcome,
@@ -5984,10 +5991,10 @@ impl SharedTables {
       | SystemMessage::Failed(failure) => self.handle_failed(cell, mailbox, *failure),
       | SystemMessage::Terminate => self.handle_terminate(cell, mailbox),
       | SystemMessage::Supervise { child } => self.handle_supervise(&cell.self_ref(), &child),
-      | SystemMessage::Watch { watchee, watcher } => self.add_watcher(cell, watchee, watcher),
-      | SystemMessage::Unwatch { watchee, watcher } => self.rem_watcher(cell, watchee, watcher),
+      | SystemMessage::Watch { watchee, watcher } => self.add_watcher(cell, &watchee, &watcher),
+      | SystemMessage::Unwatch { watchee, watcher } => self.rem_watcher(cell, &watchee, &watcher),
       | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
-        self.watched_actor_terminated(cell, mailbox, actor, existence_confirmed, address_terminated);
+        self.watched_actor_terminated(cell, mailbox, &actor, existence_confirmed, address_terminated);
       },
     }
   }
@@ -6105,32 +6112,32 @@ impl SharedTables {
   }
 
   /// Handles `Watch` in the run of `cell` (Pekko's `DeathWatch.addWatcher`).
-  fn add_watcher(&self, cell: &mut ActorCell, watchee: ActorRef, watcher: ActorRef) {
+  fn add_watcher(&self, cell: &mut ActorCell, watchee: &ActorRef, watcher: &ActorRef) {
     let self_ref = cell.self_ref();
-    let watchee_self = watchee == self_ref;
-    let watcher_self = watcher == self_ref;
+    let watchee_self = *watchee == self_ref;
+    let watcher_self = *watcher == self_ref;
     if watchee_self && !watcher_self {
       let previous = cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher.clone());
       if previous.is_none() && self.is_debug_lifecycle() {
         self.publish_debug(&self_ref, &alloc::format!("now watched by {watcher}"));
       }
     } else if !watchee_self && watcher_self {
-      self.cell_watch(cell, &watchee);
+      self.cell_watch(cell, watchee);
     }
   }
 
   /// Handles `Unwatch` in the run of `cell` (Pekko's `DeathWatch.remWatcher`).
-  fn rem_watcher(&self, cell: &mut ActorCell, watchee: ActorRef, watcher: ActorRef) {
+  fn rem_watcher(&self, cell: &mut ActorCell, watchee: &ActorRef, watcher: &ActorRef) {
     let self_ref = cell.self_ref();
-    let watchee_self = watchee == self_ref;
-    let watcher_self = watcher == self_ref;
+    let watchee_self = *watchee == self_ref;
+    let watcher_self = *watcher == self_ref;
     if watchee_self && !watcher_self {
       let removed = cell.death_watch_mut().remove_watched_by(&watcher.watch_key());
       if removed.is_some() && self.is_debug_lifecycle() {
         self.publish_debug(&self_ref, &alloc::format!("no longer watched by {watcher}"));
       }
     } else if !watchee_self && watcher_self {
-      self.cell_unwatch(cell, &watchee);
+      self.cell_unwatch(cell, watchee);
     }
   }
 
@@ -6173,7 +6180,7 @@ impl SharedTables {
     &self,
     cell: &mut ActorCell,
     mailbox: &Mailbox<ActorCell>,
-    actor: ActorRef,
+    actor: &ActorRef,
     existence_confirmed: bool,
     address_terminated: bool,
   ) {
@@ -6199,8 +6206,8 @@ impl SharedTables {
         }
       }
     }
-    if self.is_child_in_table(&self_ref, &actor) {
-      self.handle_child_terminated(cell, mailbox, &actor);
+    if self.is_child_in_table(&self_ref, actor) {
+      self.handle_child_terminated(cell, mailbox, actor);
     }
   }
 
@@ -6309,7 +6316,7 @@ impl SharedTables {
         .cloned()
         .collect();
       let waits = !dying.is_empty();
-      let displaced = s.parent_entry_mut(parent).and_then(|entry| entry.wait_for_children(reason, dying));
+      let displaced = s.parent_entry_mut(parent).and_then(|entry| entry.wait_for_children(reason, &dying));
       (children, waits, displaced)
     });
     drop(displaced);
@@ -7852,7 +7859,7 @@ impl SharedTables {
       | ManualTask::Envelope(envelope) => self.deliver(envelope, budget),
       | ManualTask::Run(run) => self.run_mailbox(run, budget),
       | ManualTask::UserGuardianFailure { failure, table_parent, .. } => {
-        self.decide_user_failure(*failure, table_parent.as_ref());
+        self.decide_user_failure(&failure, table_parent.as_ref());
         false
       },
       | ManualTask::UserGuardianSupervise(child) => {
@@ -8011,7 +8018,7 @@ impl SharedTables {
     };
     drop(frame);
     if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
-      self.report_receive_timeout_rejection(cell, message);
+      self.report_receive_timeout_rejection(cell, &message);
     }
     self.fire_due_timers();
     match outcome {
@@ -8070,7 +8077,7 @@ impl SharedTables {
       let influences = !self.is_not_influence_receive_timeout(&message);
       let timeout_before = self.receive_timeout_before(key, influences);
       if let Err(err_message) = self.receive_timeout_after(key, influences, timeout_before) {
-        self.report_receive_timeout_rejection(cell, err_message);
+        self.report_receive_timeout_rejection(cell, &err_message);
       }
       self.fire_due_timers();
       return None;
@@ -8113,7 +8120,7 @@ impl SharedTables {
     if let Err(message) =
       timeout_check.map_or(Ok(()), |(influences, before)| self.receive_timeout_after(key, influences, before))
     {
-      self.report_receive_timeout_rejection(cell, message);
+      self.report_receive_timeout_rejection(cell, &message);
     }
     self.fire_due_timers();
     Next::Continue
@@ -8143,7 +8150,7 @@ impl SharedTables {
     };
     self.handle_invoke_failure(cell, mailbox, failure, &[]);
     if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
-      self.report_receive_timeout_rejection(cell, message);
+      self.report_receive_timeout_rejection(cell, &message);
     }
     self.fire_due_timers();
     Next::Continue
@@ -8213,7 +8220,7 @@ impl SharedTables {
     let timeout_before = self.receive_timeout_before(key, true);
     mailbox.system_enqueue(SystemMessage::Terminate).ok();
     if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
-      self.report_receive_timeout_rejection(cell, message);
+      self.report_receive_timeout_rejection(cell, &message);
     }
     self.fire_due_timers();
     Next::Continue
@@ -8255,7 +8262,7 @@ impl SharedTables {
     match cell.death_watch_mut().take_terminated(&notice.target().watch_key()) {
       | None => {
         if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
-          self.report_receive_timeout_rejection(cell, message);
+          self.report_receive_timeout_rejection(cell, &message);
         }
         self.fire_due_timers();
         None
@@ -8984,7 +8991,7 @@ impl SharedTables {
   }
 
   /// Routes an unresolved selection envelope through the dead letter rules.
-  fn deliver_selection(&self, selection: ActorSelectionMessage) {
+  fn deliver_selection(&self, selection: &ActorSelectionMessage) {
     if selection.wildcard_fan_out() {
       return;
     }
@@ -9060,7 +9067,7 @@ impl SharedTables {
   }
 
   /// Takes one subscription notice of an event stream.
-  fn take_unsubscriber_notice(&self, recipient: ActorRef, message: Message, sender: ActorRef) -> bool {
+  fn take_unsubscriber_notice(&self, recipient: &ActorRef, message: &Message, sender: &ActorRef) -> bool {
     let notice = message
       .downcast_ref::<crate::kernel::event::UnsubscriberNotice>()
       .expect("take_unsubscriber_notice is called only for a subscription notice");
@@ -9099,7 +9106,7 @@ impl SharedTables {
             subscriber: notice.subscriber.clone(),
             register: true,
           };
-          self.hold_unsubscriber_debug(bus, watching, follow_up);
+          self.hold_unsubscriber_debug(&bus, &watching, follow_up);
         }
       } else if subscribed && !death_held {
         self.watch(&notice.unsubscriber, &notice.subscriber);
@@ -9114,7 +9121,7 @@ impl SharedTables {
             subscriber: notice.subscriber.clone(),
             register: false,
           };
-          self.hold_unsubscriber_debug(bus, unwatching, follow_up);
+          self.hold_unsubscriber_debug(&bus, &unwatching, follow_up);
         }
       } else {
         self.unwatch(&notice.unsubscriber, &notice.subscriber);
@@ -9128,7 +9135,7 @@ impl SharedTables {
   }
 
   /// Holds one unsubscriber debug event for publication once the borrow ends.
-  fn hold_unsubscriber_debug(&self, bus: EventStreamBus, text: String, follow_up: UnsubscriberFollowUp) {
+  fn hold_unsubscriber_debug(&self, bus: &EventStreamBus, text: &str, follow_up: UnsubscriberFollowUp) {
     let recipients: DebugRecipients = Arc::new(LockCell::new(
       SpinLockFactory.new_lock(),
       "PendingUnsubscriberDebug::recipients",
@@ -9139,7 +9146,7 @@ impl SharedTables {
       manual: Arc::downgrade(&self.manual),
       unsubscriber,
       recipients: recipients.clone(),
-      event: Message::new(Debug::new(String::from("eventStreamUnsubscriber"), 0, &text)),
+      event: Message::new(Debug::new(String::from("eventStreamUnsubscriber"), 0, text)),
     };
     let old = self.inner.with(|s| {
       s.debug_lanes.push(DebugLane { follow_up, waiting: Vec::new(), recipients });
@@ -9152,10 +9159,10 @@ impl SharedTables {
     let (recipient, message, sender) = envelope.into_parts();
     let recipient = recipient.expect("an envelope outside a mailbox names its recipient");
     if message.downcast_ref::<crate::kernel::event::UnsubscriberNotice>().is_some() {
-      return self.take_unsubscriber_notice(recipient, message, sender);
+      return self.take_unsubscriber_notice(&recipient, &message, &sender);
     }
     if let Some(selection) = message.downcast_ref::<ActorSelectionMessage>() {
-      self.deliver_selection(selection.clone());
+      self.deliver_selection(selection);
       return true;
     }
     // A recipient whose cell is out, because it is running a message on
@@ -9185,7 +9192,7 @@ impl SharedTables {
       let started_with = self.is_user_guardian(&recipient).then(|| self.user_guardian_sender_generation());
       let receipt = self.handle_guardian_message(&recipient, message.clone(), sender.clone(), started_with);
       if receipt == GuardianReceipt::Unhandled {
-        self.publish_unhandled(message, sender, recipient);
+        self.publish_unhandled(&message, &sender, &recipient);
       }
       if let Some(started_with) = started_with.filter(|_| receipt != GuardianReceipt::Discarded) {
         self.complete_user_guardian_receive(started_with);
@@ -9226,7 +9233,7 @@ impl SharedTables {
         if self.has_entry(&parent) {
           self.send_system(&parent, SystemMessage::Failed(Box::new(failure)));
         } else {
-          self.inline_decide(cell, failure, parent);
+          self.inline_decide(cell, &failure, &parent);
         }
       },
     }
@@ -9260,15 +9267,15 @@ impl SharedTables {
   }
 
   /// Handles a child's Failed on /user's turn, after the child returns its cell.
-  fn decide_user_failure(&self, failure: Failure, table_parent: Option<&ActorRef>) {
+  fn decide_user_failure(&self, failure: &Failure, table_parent: Option<&ActorRef>) {
     let child = &failure.child;
     if !self.can_decide_user_failure(child, table_parent) {
       return;
     }
     let previous = self.inner.with(|s| s.replace_user_guardian_failure_sender(child));
     drop(previous);
-    let inputs = self.decision_inputs(self.user_guardian(), &failure, false);
-    let decision = self.choose_decision(&failure, &inputs);
+    let inputs = self.decision_inputs(self.user_guardian(), failure, false);
+    let decision = self.choose_decision(failure, &inputs);
     if !self.can_decide_user_failure(child, table_parent) {
       return;
     }
@@ -9276,7 +9283,7 @@ impl SharedTables {
       | Decision::Apply(directive, strategy, all_for_one) => {
         let local = match directive {
           | Directive::Escalate => {
-            self.guardian_failed_with_failure(self.user_guardian(), &failure);
+            self.guardian_failed_with_failure(self.user_guardian(), failure);
             return;
           },
           | Directive::Resume => LocalDirective::Resume,
@@ -9284,10 +9291,10 @@ impl SharedTables {
           | Directive::Stop => LocalDirective::Stop,
         };
         if strategy.is_logging_enabled() {
-          self.log_supervision_failure(&failure, local);
+          self.log_supervision_failure(failure, local);
         }
         if self.can_decide_user_failure(child, table_parent) {
-          self.apply_directive(table_parent, &failure, local, &strategy, all_for_one, RestartCause::of(&failure));
+          self.apply_directive(table_parent, failure, local, &strategy, all_for_one, RestartCause::of(failure));
         }
       },
       | Decision::DeciderPanicked { message, cause_type, payload } => {
@@ -9376,19 +9383,19 @@ impl SharedTables {
   /// panic here has no parent run to fail in: the panic is published, and
   /// a child with an instance is resumed with the cause of its failure,
   /// while a child whose start failed is left as it is.
-  fn inline_decide(&self, cell: &mut ActorCell, failure: Failure, parent: ActorRef) {
-    let parent_is_fn = self.inner.with(|s| s.function_refs.contains(&parent));
-    let inputs = self.decision_inputs(&parent, &failure, parent_is_fn);
-    match self.choose_decision(&failure, &inputs) {
+  fn inline_decide(&self, cell: &mut ActorCell, failure: &Failure, parent: &ActorRef) {
+    let parent_is_fn = self.inner.with(|s| s.function_refs.contains(parent));
+    let inputs = self.decision_inputs(parent, failure, parent_is_fn);
+    match self.choose_decision(failure, &inputs) {
       | Decision::Apply(directive, strategy, all_for_one) => {
         let local = match directive {
           | Directive::Escalate => {
-            if Self::same_watch_target(&parent, &self.system_guardian)
-              || Self::same_watch_target(&parent, &self.root_guardian)
+            if Self::same_watch_target(parent, &self.system_guardian)
+              || Self::same_watch_target(parent, &self.root_guardian)
             {
-              self.guardian_failed_with_failure(&parent, &failure);
+              self.guardian_failed_with_failure(parent, failure);
             } else if cell.is_created() {
-              self.send_all(SupervisionSends::resume_failed(&failure.child, RestartCause::of(&failure)));
+              self.send_all(SupervisionSends::resume_failed(&failure.child, RestartCause::of(failure)));
             }
             return;
           },
@@ -9397,10 +9404,10 @@ impl SharedTables {
           | Directive::Stop => LocalDirective::Stop,
         };
         if strategy.is_logging_enabled() {
-          self.log_supervision_failure(&failure, local);
+          self.log_supervision_failure(failure, local);
         }
-        let cause = RestartCause::of(&failure);
-        self.apply_directive(Some(&parent), &failure, local, &strategy, all_for_one, cause);
+        let cause = RestartCause::of(failure);
+        self.apply_directive(Some(parent), failure, local, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, cause_type, payload } => {
         self.publish_child_failure(
@@ -9410,7 +9417,7 @@ impl SharedTables {
           payload.map(ErrorCause::from_payload),
         );
         if cell.is_created() {
-          self.send_all(SupervisionSends::resume_failed(&failure.child, RestartCause::of(&failure)));
+          self.send_all(SupervisionSends::resume_failed(&failure.child, RestartCause::of(failure)));
         }
       },
     }
@@ -9442,7 +9449,7 @@ impl SharedTables {
     let spawn_strategy = if post_restart { None } else { inputs.spawn_strategy.clone() };
     if inputs.parent_not_top {
       if let Some(spawn) = spawn_strategy.clone() {
-        return match self.decide_catching(spawn.clone(), child, &cause) {
+        return match self.decide_catching(&spawn, child, &cause) {
           | Ok(directive) => {
             let all_for_one = if spawn.is_all_for_one() { AllForOne::Spawned } else { AllForOne::None };
             Decision::Apply(directive, spawn, all_for_one)
@@ -9455,7 +9462,7 @@ impl SharedTables {
     let all_for_one_origin = if governing_afo.is_some() { AllForOne::Governing } else { AllForOne::Spawned };
     let all_for_one = governing_afo.or_else(|| spawn_strategy.clone().filter(|strategy| strategy.is_all_for_one()));
     if let Some(strategy) = all_for_one {
-      return match self.decide_catching(strategy.clone(), child, &cause) {
+      return match self.decide_catching(&strategy, child, &cause) {
         | Ok(directive) => Decision::Apply(directive, strategy, all_for_one_origin),
         | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
       };
@@ -9475,7 +9482,7 @@ impl SharedTables {
       }
     }
     if let Some(strategy) = decider {
-      return match self.decide_catching(strategy.clone(), child, &cause) {
+      return match self.decide_catching(&strategy, child, &cause) {
         | Ok(directive) => Decision::Apply(directive, strategy, AllForOne::None),
         | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
       };
@@ -9684,7 +9691,7 @@ impl SharedTables {
   /// Asks `strategy` for the directive for `child`, catching a decider panic.
   fn decide_catching(
     &self,
-    strategy: SupervisorStrategy,
+    strategy: &SupervisorStrategy,
     child: &ActorRef,
     cause: &FailureCause,
   ) -> Result<Directive, DeciderFailure> {
@@ -9822,7 +9829,7 @@ impl SharedTables {
       }
       // `faultRecreate` logs it through `ActorCell.publish`
       // (dungeon/FaultHandling.scala:105-108).
-      self.publish_as_cell(event);
+      self.publish_as_cell(&event);
     }
     cell.set_failed_message(None);
     if !mailbox.is_suspended() {
@@ -10013,7 +10020,7 @@ impl SharedTables {
   ) {
     let event =
       Self::failure_reason(target, cause_name, message, cause_payload, (None, InitializationWrapper::Creation));
-    self.publish_failure_event(event);
+    self.publish_failure_event(&event);
   }
 
   /// Publishes the failure of `target` the way its cell or its supervisor
@@ -10030,7 +10037,7 @@ impl SharedTables {
   ) {
     let event =
       Self::failure_reason(target, cause_name, message, cause_payload, (None, InitializationWrapper::Creation));
-    self.publish_as_cell(event);
+    self.publish_as_cell(&event);
   }
 
   /// Publishes the failure a chosen `directive` answers for.
@@ -10042,7 +10049,7 @@ impl SharedTables {
     match directive {
       | LocalDirective::Resume => {
         let text = Self::log_text(failure.message.as_deref());
-        self.publish_as_cell(Warning::new(failure.child.path().to_string(), ACTOR_LOG_CLASS, text));
+        self.publish_as_cell(&Warning::new(failure.child.path().to_string(), ACTOR_LOG_CLASS, text));
       },
       | LocalDirective::Restart | LocalDirective::Stop => self.publish_supervision_failure(&failure.child, failure),
     }
@@ -10061,7 +10068,7 @@ impl SharedTables {
       failure.cause_payload.clone(),
       (failure.initialization_origin(), failure.initialization_wrapper()),
     );
-    self.publish_as_cell(event);
+    self.publish_as_cell(&event);
   }
 
   /// Publishes the failure of `target` as the wrapper Pekko builds for a
@@ -10081,7 +10088,7 @@ impl SharedTables {
     if let Some(cause) = failure.cause_payload.clone() {
       event = event.with_captured_cause(cause);
     }
-    self.publish_as_cell(event);
+    self.publish_as_cell(&event);
   }
 
   /// Returns the cause a parent's decider receives for `failure`.
@@ -10261,25 +10268,25 @@ impl SharedTables {
       | Some(cause) => alloc::format!("changing {action} into Create after {cause}"),
     };
     let event = Error::new(cell.self_ref().path().to_string(), ACTOR_LOG_CLASS, &message);
-    self.publish_failure_event(event);
+    self.publish_failure_event(&event);
   }
 
   /// Publishes one failure `event` to the system's event stream and to an
   /// installed sink, as Pekko's straight `system.eventStream.publish` does:
   /// a subscriber's failure unwinds to the caller.
-  fn publish_failure_event(&self, event: Error) {
+  fn publish_failure_event(&self, event: &Error) {
     let stream = self.inner.with(|s| s.event_stream.clone());
     if let Some(stream) = stream {
       stream.publish(event.clone());
     }
     let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
-      sink.publish(&event);
+      sink.publish(event);
     }
   }
 
   /// Publishes the report of a message an actor did not handle.
-  pub(crate) fn publish_unhandled(&self, message: Message, sender: ActorRef, recipient: ActorRef) {
+  pub(crate) fn publish_unhandled(&self, message: &Message, sender: &ActorRef, recipient: &ActorRef) {
     let unhandled = UnhandledMessage::new(message.clone(), sender.clone(), recipient.clone());
     let stream = self.inner.with(|s| s.event_stream.clone());
     if let Some(stream) = stream {
@@ -10533,7 +10540,7 @@ impl Executor {
     };
     drop(permit);
     let finish_on_drop = FinishOnDrop { pending: pending_completion };
-    let run_callbacks = || Self::run_system_termination_callbacks(callbacks, catcher);
+    let run_callbacks = || Self::run_system_termination_callbacks(callbacks, catcher.as_ref());
     let result = match result {
       | Ok(value) => {
         run_callbacks();
@@ -10555,7 +10562,7 @@ impl Executor {
 
   fn run_system_termination_callbacks(
     callbacks: Vec<SystemTerminationCallback>,
-    catcher: Option<Arc<dyn FailureCatcher>>,
+    catcher: Option<&Arc<dyn FailureCatcher>>,
   ) {
     for callback in callbacks.into_iter().rev() {
       match &catcher {

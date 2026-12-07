@@ -156,7 +156,7 @@ fn an_actor_context_must_signal_post_stop_after_voluntary_termination() {
 
     let actor = kit.spawn(behavior);
     actor.tell(Command::Stop);
-    probe.expect_message(Event::ReceivedSignal(Signal::PostStop));
+    probe.expect_message(&Event::ReceivedSignal(Signal::PostStop));
   }
 }
 
@@ -218,11 +218,11 @@ fn an_actor_context_must_not_stop_non_child_actor() {
       | _ => None,
     })));
     actor.tell(Command::Ping);
-    probe.expect_message(Event::Pong);
+    probe.expect_message(&Event::Pong);
     actor.tell(Command::StopRef(victim.to_nothing()));
-    probe.expect_message(Event::Missed);
+    probe.expect_message(&Event::Missed);
     actor.tell(Command::Ping);
-    probe.expect_message(Event::Pong);
+    probe.expect_message(&Event::Pong);
   }
 }
 
@@ -298,7 +298,7 @@ fn an_actor_context_must_watch_a_child_actor_after_its_termination() {
     let actor = kit.spawn(watching_parent(decoration, probe.actor_ref().clone()));
     let child_ref = expect_child_made(&probe);
     actor.tell(Command::Watch(child_ref.clone()));
-    probe.expect_message(Event::Pong);
+    probe.expect_message(&Event::Pong);
     child_ref.tell(Command::Stop);
     probe.expect_terminated_within(&child_ref, kit.test_kit_settings().default_timeout());
     actor.tell(Command::Watch(child_ref.clone()));
@@ -314,9 +314,9 @@ fn an_actor_context_must_unwatch_a_child_actor_before_its_termination() {
     let actor = kit.spawn(watching_parent(decoration, probe.actor_ref().clone()));
     let child_ref = expect_child_made(&probe);
     actor.tell(Command::Watch(child_ref.clone()));
-    probe.expect_message(Event::Pong);
+    probe.expect_message(&Event::Pong);
     actor.tell(Command::UnWatch(child_ref.clone()));
-    probe.expect_message(Event::Pong);
+    probe.expect_message(&Event::Pong);
     child_ref.tell(Command::Stop);
     probe.expect_no_message();
   }
@@ -342,9 +342,9 @@ fn an_actor_context_must_return_right_info_about_children() {
     actor.tell(String::from("create"));
     let children = probe.receive_message();
     actor.tell(String::from("A"));
-    probe.expect_message(Vec::new());
+    probe.expect_message(&Vec::new());
     actor.tell(String::from("all"));
-    probe.expect_message(children.clone());
+    probe.expect_message(&children);
     assert_eq!(children.len(), 1);
     assert_eq!(children[0].path().name(), "B");
   }
@@ -370,9 +370,9 @@ fn an_actor_context_must_not_have_problems_stopping_already_stopped_child() {
   }));
   let child = expect_child_made(&probe);
   actor.tell(Command::StopRef(child.to_nothing()));
-  probe.expect_message(Event::Pong);
+  probe.expect_message(&Event::Pong);
   actor.tell(Command::StopRef(child.to_nothing()));
-  probe.expect_message(Event::Pong);
+  probe.expect_message(&Event::Pong);
 }
 
 // An ActorContext must "not allow null messages" (ActorContextSpec.scala:662-669).

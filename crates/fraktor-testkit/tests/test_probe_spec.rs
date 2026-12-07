@@ -203,7 +203,7 @@ fn restart_a_failing_child_if_the_given_supervisor_says_so() {
   let mut probe = spec.test_probe();
   let child = probe.child_actor_of_with_supervisor(
     Props::new(move || FailingActor { restarts: Arc::clone(&restart_count) }),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
 
   spec.fraktor_spec.await_assert(Duration::from_secs(3), Duration::from_millis(100), || {

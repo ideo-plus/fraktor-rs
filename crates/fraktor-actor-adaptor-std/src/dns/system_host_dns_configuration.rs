@@ -164,7 +164,8 @@ fn java_lines(text: &str) -> impl Iterator<Item = &str> {
 
 // The usable name servers in `reader`, or `None` when there are none.
 fn read_name_servers(reader: impl BufRead) -> Option<Vec<SocketAddr>> {
-  let servers: Vec<SocketAddr> = nameserver_values(lossy_lines(reader)).filter_map(server_address).collect();
+  let servers: Vec<SocketAddr> =
+    nameserver_values(lossy_lines(reader)).filter_map(|value| server_address(&value)).collect();
   (!servers.is_empty()).then_some(servers)
 }
 
@@ -248,7 +249,7 @@ fn bracket_ipv6(value: &str) -> String {
 // `192.0.2.1#a#b` is dropped. User information before an `@` is skipped. The
 // host must be a bracketed IPv6 literal or contain no `:`, as a URI server
 // authority requires. The name server address parser then reads the IP literal.
-pub(super) fn server_address(value: String) -> Option<SocketAddr> {
+pub(super) fn server_address(value: &str) -> Option<SocketAddr> {
   let end = value.find(['/', '?', '#']).unwrap_or(value.len());
   let (authority, tail) = value.split_at(end);
   if !is_valid_uri_tail(tail) {

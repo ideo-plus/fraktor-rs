@@ -294,7 +294,7 @@ impl EventStream {
     }
     let unsubscriber = self.make_unsubscriber_ref();
     if let Ok(subscribers) = self.install_unsubscriber_once(unsubscriber.clone()) {
-      self.register_initial_subscribers(unsubscriber, subscribers);
+      self.register_initial_subscribers(&unsubscriber, subscribers);
     }
   }
 
@@ -361,7 +361,7 @@ impl EventStream {
   /// the initial subscribers and the initialization Debug event; a
   /// refused caller registers nothing and, with debugging on, publishes
   /// one Debug event that names the installed handle instead.
-  pub fn init_unsubscriber(&self, unsubscriber: ActorRef) -> bool {
+  pub fn init_unsubscriber(&self, unsubscriber: &ActorRef) -> bool {
     // A stream made from the handle of a system that is already gone
     // has no system: Pekko answers `false` when `sys` is null
     // (EventStream.scala:105-107), without installing the handle.
@@ -630,7 +630,7 @@ impl EventStream {
   /// [`Self::unsubscribe_all`] removes it once whether the notice
   /// arrives once or twice. A subscriber that has stopped before its
   /// notice is delivered converges the same way.
-  fn register_initial_subscribers(&self, unsubscriber: ActorRef, subscribers: Vec<ActorRef>) {
+  fn register_initial_subscribers(&self, unsubscriber: &ActorRef, subscribers: Vec<ActorRef>) {
     for subscriber in subscribers {
       self.notify_unsubscriber(unsubscriber.clone(), &subscriber, true);
     }

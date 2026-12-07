@@ -47,7 +47,7 @@ fn child_creation_refuses_a_dispatcher_whose_alias_target_is_missing() {
   let parent = system.actor_of(Props::empty());
   let props = Props::empty().with_dispatcher("aliased-dispatcher");
   let result =
-    system.downgrade().try_spawn_child(&parent, props, Some("child"), SupervisorStrategy::default_strategy());
+    system.downgrade().try_spawn_child(&parent, props, Some("child"), &SupervisorStrategy::default_strategy());
   match result {
     | Err(ActorCreationError::Configuration(_)) => {},
     | Err(other) => panic!("expected a configuration error, got {other}"),
@@ -64,14 +64,14 @@ fn a_child_of_the_user_guardian_is_created_like_a_top_level_actor() {
   let guardian = system.resolve_actor_ref(&guardian_path);
   let child = system
     .downgrade()
-    .try_spawn_child(&guardian, Props::empty(), Some("guardian-child"), SupervisorStrategy::default_strategy())
+    .try_spawn_child(&guardian, Props::empty(), Some("guardian-child"), &SupervisorStrategy::default_strategy())
     .expect("the guardian takes children");
   assert_eq!(child.path(), guardian_path.with_child("guardian-child"));
   let again = system.downgrade().try_spawn_child(
     &guardian,
     Props::empty(),
     Some("guardian-child"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   assert!(matches!(again, Err(ActorCreationError::InvalidName(_))), "the name was taken twice: {again:?}");
   let named = system.actor_of_named(Props::empty(), "guardian-child");

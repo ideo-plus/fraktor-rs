@@ -491,8 +491,8 @@ impl Model {
   // `StopAChild` asks for reaches the actor as `DeathWatchNotification`, a
   // system message handled before the next message: its hook only sets the
   // timeout.
-  fn invoke(&mut self, envelope: Envelope) {
-    let before = self.cancel_receive_timeout_if_needed(&envelope);
+  fn invoke(&mut self, envelope: &Envelope) {
+    let before = self.cancel_receive_timeout_if_needed(envelope);
     let failed = match &envelope {
       | Envelope::ReceiveTimeout(timeout) => {
         self.deliveries.push(Delivery { at: self.now, timeout: *timeout });
@@ -508,7 +508,7 @@ impl Model {
       },
       | Envelope::Manual(ManualMessage::StopAChild(_)) => false,
     };
-    self.check_receive_timeout_if_needed(&envelope, before);
+    self.check_receive_timeout_if_needed(envelope, before);
     if failed {
       self.check_receive_timeout(true);
     }
@@ -536,7 +536,7 @@ impl Model {
     loop {
       self.fire_due();
       match self.mailbox.pop_front() {
-        | Some(envelope) => self.invoke(envelope),
+        | Some(envelope) => self.invoke(&envelope),
         | None => break,
       }
     }

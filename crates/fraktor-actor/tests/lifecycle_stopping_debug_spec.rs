@@ -497,7 +497,7 @@ fn parent_stop_before_supervise_releases_child_reservation_and_function_ref() {
       handler_calls: Arc::clone(&handler_calls),
     }
   });
-  let owner = weak.try_spawn_child(&supervisor, owner_props, Some("owner"), strategy.clone()).unwrap();
+  let owner = weak.try_spawn_child(&supervisor, owner_props, Some("owner"), &strategy).unwrap();
   system.run_until_idle();
   let function_ref = function_slot.lock().unwrap().take().expect("the owner created a function ref");
   let seen = Arc::new(Mutex::new(Vec::new()));
@@ -522,7 +522,7 @@ fn parent_stop_before_supervise_releases_child_reservation_and_function_ref() {
   });
   // Stopping the nested owner queues Terminate before the spawn queues Supervise.
   system.stop(&owner);
-  let child = weak.try_spawn_child(&owner, child_props, Some("child"), strategy.clone()).unwrap();
+  let child = weak.try_spawn_child(&owner, child_props, Some("child"), &strategy).unwrap();
   assert_eq!(system.resolve_actor_ref(&child.path()), child);
   system.run_until_idle();
 
@@ -534,9 +534,9 @@ fn parent_stop_before_supervise_releases_child_reservation_and_function_ref() {
     assert!(events.lock().unwrap().iter().all(|event| event.message != "stopping"));
   }
 
-  let successor = weak.try_spawn_child(&supervisor, Props::empty(), Some("owner"), strategy.clone()).unwrap();
+  let successor = weak.try_spawn_child(&supervisor, Props::empty(), Some("owner"), &strategy).unwrap();
   let replacement =
-    weak.try_spawn_child(&successor, Props::empty(), Some("child"), strategy).expect("the child name was released");
+    weak.try_spawn_child(&successor, Props::empty(), Some("child"), &strategy).expect("the child name was released");
   function_ref.tell("late", system.dead_letters());
   system.run_until_idle();
   assert!(!system.is_actor_terminated(&replacement));
@@ -595,7 +595,7 @@ fn each_start_path_publishes_now_supervising_once_from_the_supervisor() {
 
   let weak = system.downgrade();
   let supervised = weak
-    .try_spawn_child(&parent, Props::new(|| LeafActor), Some("external"), SupervisorStrategy::default_strategy())
+    .try_spawn_child(&parent, Props::new(|| LeafActor), Some("external"), &SupervisorStrategy::default_strategy())
     .unwrap();
   system.run_until_idle();
   assert_eq!(supervising_lines(&sink_events, &supervised), vec![parent.path().to_string()]);

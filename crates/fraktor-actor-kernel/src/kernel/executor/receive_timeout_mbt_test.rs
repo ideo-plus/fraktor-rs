@@ -665,8 +665,12 @@ impl Driver for ReceiveTimeoutDriver {
         // Suspend target's user mailbox so system messages (DeathWatchNotification)
         // run without consuming any queued ReceiveTimeout user messages.
         target_mailbox.suspend();
-        let child =
-          self.executor.spawn_child(&self.actor, Props::new(|| Guardian), None, SupervisorStrategy::default_strategy());
+        let child = self.executor.spawn_child(
+          &self.actor,
+          Props::new(|| Guardian),
+          None,
+          &SupervisorStrategy::default_strategy(),
+        );
         self.executor.run_until_idle();
         self.executor.stop(&child);
         self.executor.run_until_idle();

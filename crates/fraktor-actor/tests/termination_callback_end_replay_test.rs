@@ -233,7 +233,7 @@ impl Drop for World {
 
 /// Replays `steps` and returns the first step at which the system differs
 /// from the model.
-fn first_divergence(steps: Vec<Step>, expected_inputs: &[&str]) -> Option<Divergence> {
+fn first_divergence(steps: &[Step], expected_inputs: &[&str]) -> Option<Divergence> {
   let inputs: Vec<_> = steps.iter().map(|step| step.input.as_str()).collect();
   assert_eq!(inputs.as_slice(), expected_inputs);
   let (ready, rest) = steps.split_first().expect("a run starts with its initial state");
@@ -261,43 +261,43 @@ fn first_divergence(steps: Vec<Step>, expected_inputs: &[&str]) -> Option<Diverg
   divergence
 }
 
-fn replay(steps: Vec<Step>, expected_inputs: &[&str]) {
+fn replay(steps: &[Step], expected_inputs: &[&str]) {
   assert_eq!(first_divergence(steps, expected_inputs), None);
 }
 
 #[test]
 fn termination_callback_end_replay_end_from_a_callback() {
-  replay(traces().end_from_a_callback_test, &["ready", "stop_first", "stop_second", "stop_user", "run", "return"]);
+  replay(&traces().end_from_a_callback_test, &["ready", "stop_first", "stop_second", "stop_user", "run", "return"]);
 }
 
 #[test]
 fn termination_callback_end_replay_end_from_a_callback_without_a_sibling() {
-  replay(traces().end_from_a_callback_without_a_sibling_test, &["ready", "stop_first", "stop_user", "run", "return"]);
+  replay(&traces().end_from_a_callback_without_a_sibling_test, &["ready", "stop_first", "stop_user", "run", "return"]);
 }
 
 #[test]
 fn termination_callback_end_replay_end_on_the_next_drive() {
-  replay(traces().end_on_the_next_drive_test, &["ready", "stop_first", "stop_second", "stop_user", "return", "drive"]);
+  replay(&traces().end_on_the_next_drive_test, &["ready", "stop_first", "stop_second", "stop_user", "return", "drive"]);
 }
 
 #[test]
 fn termination_callback_end_replay_no_end() {
-  replay(traces().no_end_test, &["ready", "stop_first", "stop_second", "return"]);
+  replay(&traces().no_end_test, &["ready", "stop_first", "stop_second", "return"]);
 }
 
 #[test]
 fn termination_callback_end_replay_terminate_from_a_callback() {
-  replay(traces().terminate_from_a_callback_test, &["ready", "stop_first", "stop_second", "terminate", "return"]);
+  replay(&traces().terminate_from_a_callback_test, &["ready", "stop_first", "stop_second", "terminate", "return"]);
 }
 
 #[test]
 fn termination_callback_end_replay_terminate_from_a_callback_without_a_sibling() {
-  replay(traces().terminate_from_a_callback_without_a_sibling_test, &["ready", "stop_first", "terminate", "return"]);
+  replay(&traces().terminate_from_a_callback_without_a_sibling_test, &["ready", "stop_first", "terminate", "return"]);
 }
 
 #[test]
 fn termination_callback_end_replay_terminate_then_go_on() {
-  replay(traces().terminate_then_go_on_test, &["ready", "stop_first", "terminate", "stop_second", "run", "return"]);
+  replay(&traces().terminate_then_go_on_test, &["ready", "stop_first", "terminate", "stop_second", "run", "return"]);
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn termination_callback_end_replay_rejects_each_end_inside_the_callback() {
       "terminate",
     ),
   ] {
-    let divergence = first_divergence(steps, inputs).unwrap_or_else(|| panic!("{run}: the system follows the defect"));
+    let divergence = first_divergence(&steps, inputs).unwrap_or_else(|| panic!("{run}: the system follows the defect"));
     assert_eq!(divergence.input, at, "{run}: the system differs from the defect at another step");
     assert!(divergence.model.completed && !divergence.system.completed, "{run}: {divergence:?}");
   }

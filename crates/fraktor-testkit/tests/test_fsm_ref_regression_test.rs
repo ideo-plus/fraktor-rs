@@ -202,7 +202,7 @@ fn too_far() -> String {
     .to_string()
 }
 
-fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
   if let Some(text) = payload.downcast_ref::<String>() {
     return text.clone();
   }
@@ -314,7 +314,7 @@ impl ClockWorld {
 
   /// Runs `call` and returns the text it panicked with, or `None`.
   fn panic_of(&self, call: impl FnOnce(&TestFsmRef<u8, u32>)) -> Option<String> {
-    catch_unwind(AssertUnwindSafe(|| call(&self.fsm))).err().map(panic_text)
+    catch_unwind(AssertUnwindSafe(|| call(&self.fsm))).err().map(|payload| panic_text(&*payload))
   }
 }
 
@@ -627,7 +627,7 @@ fn starting_an_absent_timer_with_zero_period_panics_in_the_caller_without_arming
 fn read_timer(fsm: &TestFsmRef<i32, ()>) -> String {
   match catch_unwind(AssertUnwindSafe(|| fsm.is_timer_active("x"))) {
     | Ok(active) => format!("ok {active}"),
-    | Err(payload) => format!("panic {}", panic_text(payload)),
+    | Err(payload) => format!("panic {}", panic_text(&*payload)),
   }
 }
 
@@ -705,7 +705,7 @@ fn a_function_reference_reads_the_machine() {
 
 // TestFSMRef.scala:71 and FSM.scala:886-912: setState transitions before scheduling.
 fn caller_panic(call: impl FnOnce()) -> String {
-  panic_text(catch_unwind(AssertUnwindSafe(call)).expect_err("expected a panic on the calling thread"))
+  panic_text(&*catch_unwind(AssertUnwindSafe(call)).expect_err("expected a panic on the calling thread"))
 }
 
 #[test]
@@ -769,7 +769,7 @@ type TimerDeliveries = Arc<Mutex<Vec<ActorRef>>>;
 // FSM.scala:141-149,596-605,625,895-899: the reservation happens inside the
 // handler, even if it throws. The timer delivers its payload with deadLetters as
 // sender, as `Timer.schedule` calls `scheduleOnce` without one.
-fn transition_timer(deliveries: TimerDeliveries, fail: bool) -> Fsm<u8, ()> {
+fn transition_timer(deliveries: &TimerDeliveries, fail: bool) -> Fsm<u8, ()> {
   let mut machine = Fsm::new();
   machine.start_with(1, ());
   for state in [1, 2] {
@@ -797,7 +797,7 @@ fn check_transition_timer(fail: bool, settle_before_read: bool) {
   system.set_clock(Arc::new(clock.clone()));
   let deliveries = TimerDeliveries::default();
   let log = deliveries.clone();
-  let fsm = TestFsmRef::new(system, move || transition_timer(log.clone(), fail));
+  let fsm = TestFsmRef::new(system, move || transition_timer(&log, fail));
   let transition = || fsm.set_state(Some(2), None, None);
   if fail {
     assert_eq!(caller_panic(transition), "boom after timer");
@@ -866,8 +866,10 @@ struct StateWriter {
 impl Actor for StateWriter {
   fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
     let &(state, data) = message.downcast_ref::<StateSnapshot>().expect("a set_state input");
-    let set_state =
-      || catch_unwind(AssertUnwindSafe(|| self.target.set_state(Some(state), Some(data), None))).map_err(panic_text);
+    let set_state = || {
+      catch_unwind(AssertUnwindSafe(|| self.target.set_state(Some(state), Some(data), None)))
+        .map_err(|payload| panic_text(&*payload))
+    };
     let result = match self.write {
       | StateWrite::InReceive => set_state(),
       | StateWrite::OnAnotherThread => std::thread::scope(|scope| scope.spawn(set_state).join().unwrap()),
@@ -966,7 +968,7 @@ fn check_clockless_transition(fail: bool, expected: &str, state: u8) {
       Arc::new(UnwindCatcher),
     );
     let fsm = TestFsmRef::new(&mut system, move || {
-      let mut machine = transition_timer(TimerDeliveries::default(), fail);
+      let mut machine = transition_timer(&TimerDeliveries::default(), fail);
       machine.when_with_state_timeout(2, Some(OVER), |_, _, _, _| None);
       machine
     });
@@ -1004,7 +1006,7 @@ fn clockless_timer_that_failed_to_register_is_not_active() {
     calling_thread_setup(),
     Arc::new(UnwindCatcher),
   );
-  let fsm = TestFsmRef::new(&mut system, || transition_timer(TimerDeliveries::default(), false));
+  let fsm = TestFsmRef::new(&mut system, || transition_timer(&TimerDeliveries::default(), false));
   assert_eq!(
     caller_panic(|| fsm.set_state(Some(2), None, None)),
     "FSM timer: a finite FSM timer needs a monotonic clock, but this system has none"

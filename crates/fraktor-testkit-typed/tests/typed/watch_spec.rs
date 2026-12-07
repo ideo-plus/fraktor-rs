@@ -204,7 +204,7 @@ use CustomTerminationMessage::{CustomTerminationMessage as Custom1, CustomTermin
 fn get_notified_of_graceful_actor_termination() {
   let setup = WatchSetup::new();
   setup.watcher.tell(setup.terminator.clone());
-  setup.watch_probe.expect_message(Done);
+  setup.watch_probe.expect_message(&Done);
   setup.terminator.tell(Stop);
   let termination = setup.received_termination_signal.receive_message();
   assert_eq!(termination, setup.terminator);
@@ -216,10 +216,10 @@ fn get_notified_of_graceful_actor_termination() {
 fn allow_idempotent_invocations_of_watch() {
   let setup = WatchSetup::new();
   setup.watcher.tell(setup.terminator.clone());
-  setup.watch_probe.expect_message(Done);
+  setup.watch_probe.expect_message(&Done);
   // shouldn't fail when watched twice
   setup.watcher.tell(setup.terminator.clone());
-  setup.watch_probe.expect_message(Done);
+  setup.watch_probe.expect_message(&Done);
   setup.terminator.tell(Stop);
   let termination = setup.received_termination_signal.receive_message();
   assert_eq!(termination, setup.terminator);
@@ -231,9 +231,9 @@ fn allow_idempotent_invocations_of_watch() {
 fn get_notified_of_actor_termination_with_a_custom_message() {
   let setup = WatchWithSetup::new();
   setup.watcher.tell(Message::StartWatchingWith(setup.terminator.clone(), Custom1));
-  setup.watch_probe.expect_message(Done);
+  setup.watch_probe.expect_message(&Done);
   setup.terminator.tell(Stop);
-  setup.received_termination_signal.expect_message(Message::Custom(Custom1));
+  setup.received_termination_signal.expect_message(&Message::Custom(Custom1));
   drop(setup.kit);
 }
 
@@ -242,12 +242,12 @@ fn get_notified_of_actor_termination_with_a_custom_message() {
 fn allow_idempotent_invocations_of_watch_with_with_matching_msgs() {
   let setup = WatchWithSetup::new();
   setup.watcher.tell(Message::StartWatchingWith(setup.terminator.clone(), Custom1));
-  setup.watch_probe.expect_message(Done);
+  setup.watch_probe.expect_message(&Done);
   // shouldn't fail when watchWith'd twice
   setup.watcher.tell(Message::StartWatchingWith(setup.terminator.clone(), Custom1));
-  setup.watch_probe.expect_message(Done);
+  setup.watch_probe.expect_message(&Done);
   setup.terminator.tell(Stop);
-  setup.received_termination_signal.expect_message(Message::Custom(Custom1));
+  setup.received_termination_signal.expect_message(&Message::Custom(Custom1));
   drop(setup.kit);
 }
 
@@ -263,9 +263,9 @@ fn allow_watch_message_definition_after_watch_using_unwatch() {
 
   watcher.tell(Message::StartWatching(terminator.clone()));
   watcher.tell(Message::StartWatchingWith(terminator.clone(), Custom1));
-  watch_probe.expect_message(Done);
+  watch_probe.expect_message(&Done);
   terminator.tell(Stop);
-  received_termination_signal.expect_message(Message::Custom(Custom1));
+  received_termination_signal.expect_message(&Message::Custom(Custom1));
 }
 
 // "allow watch message redefinition using unwatch"
@@ -280,10 +280,10 @@ fn allow_watch_message_redefinition_using_unwatch() {
 
   watcher.tell(Message::StartWatchingWith(terminator.clone(), Custom1));
   watcher.tell(Message::StartWatchingWith(terminator.clone(), Custom2));
-  watch_probe.expect_message(Done);
-  watch_probe.expect_message(Done);
+  watch_probe.expect_message(&Done);
+  watch_probe.expect_message(&Done);
   terminator.tell(Stop);
-  received_termination_signal.expect_message(Message::Custom(Custom2));
+  received_termination_signal.expect_message(&Message::Custom(Custom2));
 }
 
 // "fail when watch is used after watchWith on same subject"

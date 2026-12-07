@@ -637,7 +637,7 @@ impl World {
       self.system.actor_of_named(props, name).ok()
     } else {
       let parent_ref = if parent == ROOT { self.root().clone() } else { self.refs[parent].clone() };
-      self.system.downgrade().try_spawn_child(&parent_ref, props, Some(name), strategy(&self.shared, parent)).ok()
+      self.system.downgrade().try_spawn_child(&parent_ref, props, Some(name), &strategy(&self.shared, parent)).ok()
     };
     if let Some(actor) = spawned {
       let mut script = self.shared.lock().unwrap();

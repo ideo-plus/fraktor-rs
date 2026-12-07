@@ -263,7 +263,7 @@ fn replay(setup: &Setup) -> Outcome {
   let with_child = setup.start == "withChild";
   if with_child {
     let _child =
-      executor.spawn_child(&owner, Props::new(|| Sink), Some("child"), SupervisorStrategy::default_strategy());
+      executor.spawn_child(&owner, Props::new(|| Sink), Some("child"), &SupervisorStrategy::default_strategy());
   }
   executor.run_until_idle();
   let mailbox = executor.mailbox_of(&owner).unwrap();

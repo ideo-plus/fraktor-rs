@@ -145,7 +145,7 @@ impl World {
       (child.actor_ref(), Some(child))
     } else {
       let strategy = SupervisorStrategy::one_for_one(10).with_logging_enabled(false);
-      (spec.system().downgrade().spawn_child(&fsm.actor_ref(), Props::new(|| Idle), Some("child"), strategy), None)
+      (spec.system().downgrade().spawn_child(&fsm.actor_ref(), Props::new(|| Idle), Some("child"), &strategy), None)
     };
     spec.system_mut().run_until_idle();
     let dead_letters = spec.system().dead_letters();

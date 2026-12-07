@@ -54,7 +54,7 @@ enum Seen {
 
 type Log = Arc<Mutex<Vec<Seen>>>;
 
-fn subscribe_collector(system: &mut ActorSystem, stream: fraktor_actor_kernel::kernel::event::EventStream) -> Log {
+fn subscribe_collector(system: &mut ActorSystem, stream: &fraktor_actor_kernel::kernel::event::EventStream) -> Log {
   let log: Log = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&log);
   let collector = system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
@@ -93,7 +93,7 @@ fn a_tell_after_the_system_terminated_publishes_nothing() {
   let target = stopped_actor(&mut system_a);
   let sender = system_b.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
   let stream_a = system_a.event_stream();
-  let log = subscribe_collector(&mut system_b, stream_a);
+  let log = subscribe_collector(&mut system_b, &stream_a);
 
   target.tell("before-terminate", sender.clone());
   assert_eq!(
@@ -122,7 +122,7 @@ fn an_immediate_notice_for_a_stopped_watcher_is_routed_as_the_notice_itself() {
   let target = stopped_actor(&mut system);
   let watcher = stopped_actor(&mut system);
   let stream = system.event_stream();
-  let log = subscribe_collector(&mut system, stream);
+  let log = subscribe_collector(&mut system, &stream);
 
   // Both ends have already stopped, so `watch` answers at once with a
   // notice the stopped watcher's mailbox turns away.

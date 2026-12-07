@@ -89,7 +89,7 @@ fn fault<const SOURCE: u8>(id: u16) -> io::Error {
   io::Error::new(io::ErrorKind::Unsupported, OriginalError::<SOURCE>(id))
 }
 
-fn assert_original<const SOURCE: u8>(error: io::Error, id: u16) {
+fn assert_original<const SOURCE: u8>(error: &io::Error, id: u16) {
   assert_eq!(error.kind(), io::ErrorKind::Unsupported);
   assert_eq!(error.to_string(), SAME_MESSAGE);
   let original = error.get_ref().and_then(|inner| inner.downcast_ref::<OriginalError<SOURCE>>());
@@ -148,7 +148,7 @@ impl Write for Output {
   }
 }
 
-fn kit_with_fds(settings: MetricsKitSettings, output: Output) -> MetricsKit {
+fn kit_with_fds(settings: &MetricsKitSettings, output: Output) -> MetricsKit {
   let kit = MetricsKit::with_output(settings, Box::new(output));
   kit
     .register_file_descriptor_gauges(
@@ -168,7 +168,7 @@ fn public_gauge_paths_and_direct_report_preserve_both_large_integers() {
     assert_eq!(max.value().expect("max"), FileDescriptorValue::Max(9_223_372_036_854_775_807));
   });
 
-  let kit = kit_with_fds(MetricsKitSettings::default(), Output::default());
+  let kit = kit_with_fds(&MetricsKitSettings::default(), Output::default());
   let mut metrics = kit.registered_metrics();
   let (Metric::FileDescriptorGauge(open), Metric::FileDescriptorGauge(max)) = (&metrics[OPEN_KEY], &metrics[MAX_KEY])
   else {
@@ -219,14 +219,14 @@ fn ratio_reads_open_then_max_and_stops_at_the_first_failed_getter() {
       | Getter::Max => VecDeque::from([(Getter::Open, Ok(42)), (Getter::Max, Err(fault::<0>(id)))]),
     };
     let error = with_readings([(failed, Err(fault::<0>(id)))], || gauge.value()).expect_err("the getter failed");
-    assert_original::<0>(error, id);
+    assert_original::<0>(&error, id);
     let error = with_readings(script(), || ratio.value()).expect_err("the ratio needs both getters");
-    assert_original::<0>(error, id);
+    assert_original::<0>(&error, id);
 
     let mut output = Output::default();
     let error = with_readings(script(), || ConsoleReporter::new(false).report(&metrics, &mut output))
       .expect_err("the ratio report needs both getters");
-    assert_original::<0>(error, id);
+    assert_original::<0>(&error, id);
     output.assert_bytes(format!("{RATIO_BANNER}\n  ratio\n").as_bytes(), 0);
   }
 }
@@ -245,7 +245,7 @@ fn direct_and_manual_reports_distinguish_identical_gauge_write_and_flush_errors(
   let key_line = format!("{MAX_BANNER}\n  {MAX_KEY}\n");
   let before_newline = &key_line.as_bytes()[..key_line.len() - 1];
   let reporter = ConsoleReporter::new(false);
-  let kit = kit_with_fds(MetricsKitSettings::default(), Output::default());
+  let kit = kit_with_fds(&MetricsKitSettings::default(), Output::default());
   let mut complete = Vec::new();
   with_readings(report_readings(false), || reporter.report(&kit.registered_metrics(), &mut complete))
     .expect("get complete report");
@@ -261,17 +261,17 @@ fn direct_and_manual_reports_distinguish_identical_gauge_write_and_flush_errors(
     let error = with_readings(report_readings(fail_max), || reporter.report(&kit.registered_metrics(), &mut direct))
       .expect_err("the direct report returns its first failure");
     match writer_fault {
-      | Some(WriterFault::WriteAt(_)) => assert_original::<1>(error, 21),
-      | Some(WriterFault::Flush) => assert_original::<2>(error, 31),
-      | None => assert_original::<0>(error, 11),
+      | Some(WriterFault::WriteAt(_)) => assert_original::<1>(&error, 21),
+      | Some(WriterFault::Flush) => assert_original::<2>(&error, 31),
+      | None => assert_original::<0>(&error, 11),
     }
     direct.assert_bytes(bytes, flushes);
 
     let output = Output { fault: writer_fault, ..Output::default() };
-    let kit = kit_with_fds(MetricsKitSettings::default(), output.clone());
+    let kit = kit_with_fds(&MetricsKitSettings::default(), output.clone());
     let result = with_readings(report_readings(fail_max), || kit.report_metrics());
     if writer_fault.is_none() {
-      assert_original::<0>(result.expect_err("manual reporting propagates the gauge error"), 11);
+      assert_original::<0>(&result.expect_err("manual reporting propagates the gauge error"), 11);
     } else {
       result.expect("manual reporting suppresses write and flush failures");
     }
@@ -284,7 +284,7 @@ fn direct_and_manual_reports_distinguish_identical_gauge_write_and_flush_errors(
 fn manual_report_without_reporters_skips_every_descriptor_getter() {
   let settings = MetricsKitSettings { reporters: Vec::new(), ..MetricsKitSettings::default() };
   let output = Output::default();
-  let kit = kit_with_fds(settings, output.clone());
+  let kit = kit_with_fds(&settings, output.clone());
   with_readings([], || kit.report_metrics()).expect("no reporters");
   output.assert_bytes(b"", 0);
   assert_eq!(kit.registered_metrics().len(), 3);

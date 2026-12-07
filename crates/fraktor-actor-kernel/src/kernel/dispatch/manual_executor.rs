@@ -589,10 +589,10 @@ impl<C: MailboxCell> ManualQueue<C> {
       self.user_turn_tasks -= 1;
     }
     match &task {
-      | ManualTask::Run(run) => Self::count_out(&mut self.queued_runs, run.mailbox_address()),
+      | ManualTask::Run(run) => Self::count_out(&mut self.queued_runs, &run.mailbox_address()),
       | ManualTask::Envelope(envelope) => {
         if let Some(recipient) = envelope.recipient() {
-          Self::count_out(&mut self.queued_envelopes, recipient.key());
+          Self::count_out(&mut self.queued_envelopes, &recipient.key());
         }
       },
       | _ => {},
@@ -600,11 +600,11 @@ impl<C: MailboxCell> ManualQueue<C> {
     Some(task)
   }
 
-  fn count_out<K: Ord>(counts: &mut BTreeMap<K, usize>, key: K) {
-    if let Some(count) = counts.get_mut(&key) {
+  fn count_out<K: Ord>(counts: &mut BTreeMap<K, usize>, key: &K) {
+    if let Some(count) = counts.get_mut(key) {
       *count -= 1;
       if *count == 0 {
-        counts.remove(&key);
+        counts.remove(key);
       }
     }
   }

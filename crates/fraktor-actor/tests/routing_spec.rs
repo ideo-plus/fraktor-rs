@@ -329,7 +329,7 @@ impl Actor for StartsRouter {
     let router = context
       .actor_of(Props::new(|| Forwarder).with_router(RouterConfig::new(PoolKind::RoundRobin, 2)), "router")
       .expect("the router starts");
-    router.ask("hello").pipe_to(context.sender());
+    router.ask("hello").pipe_to(&context.sender());
   }
 }
 

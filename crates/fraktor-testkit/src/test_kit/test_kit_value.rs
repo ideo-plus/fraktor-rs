@@ -261,7 +261,7 @@ impl TestKit {
     &mut self,
     props: Props,
     name: Option<&str>,
-    strategy: fraktor_actor_kernel::kernel::supervision::SupervisorStrategy,
+    strategy: &fraktor_actor_kernel::kernel::supervision::SupervisorStrategy,
   ) -> ActorRef {
     self.base.child_actor_of(props, name, strategy)
   }

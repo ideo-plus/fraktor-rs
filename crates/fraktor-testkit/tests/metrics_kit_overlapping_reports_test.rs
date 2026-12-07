@@ -92,7 +92,7 @@ impl Reports {
   fn new() -> Self {
     let (sender, paused) = mpsc::channel();
     let writer = Writer { bytes: Vec::new(), pause_suffix: format!("ops/s = -0.00{NL}"), paused: sender };
-    let kit = Arc::new(MetricsKit::with_output(MetricsKitSettings::default(), Box::new(writer)));
+    let kit = Arc::new(MetricsKit::with_output(&MetricsKitSettings::default(), Box::new(writer)));
     Self { kit, paused }
   }
 
@@ -136,7 +136,7 @@ impl Reports {
   }
 }
 
-fn finished(report: mpsc::Receiver<thread::Result<()>>) {
+fn finished(report: &mpsc::Receiver<thread::Result<()>>) {
   report.recv_timeout(DEADLINE).expect("report returned").expect("report did not panic");
 }
 
@@ -186,7 +186,7 @@ fn earlier_success_invalidates_waiting_report_lookup_but_keeps_its_snapshot() {
   assert_eq!(average_in(&first_pause.text, "first"), Some(11.0));
   first_pause.resume();
   let second_pause = reports.next_pause();
-  finished(first_done);
+  finished(&first_done);
   assert!(reports.kit.registered_metrics().is_empty());
   let replacement = reports.average("second");
   assert!(replacement.value().is_nan(), "the successful clear invalidates the second report's lookup");
@@ -196,7 +196,7 @@ fn earlier_success_invalidates_waiting_report_lookup_but_keeps_its_snapshot() {
   assert_eq!(gauge_value_in(&second_pause.text, "first"), None);
   assert_eq!(gauge_value_in(&second_pause.text, "current-only"), None);
   second_pause.resume();
-  finished(second_done);
+  finished(&second_done);
   let registered = reports.kit.registered_metrics();
   assert_eq!(registered.keys().map(String::as_str).collect::<Vec<_>>(), ["second", "second-only", "z-fail-second"]);
   assert_eq!(reports.average("second").value(), 77.0);
@@ -221,7 +221,7 @@ fn earlier_failure_leaves_the_later_reports_lookup_available() {
   reports.wait_until_taken("second");
   first_pause.resume();
   let second_pause = reports.next_pause();
-  finished(first_done);
+  finished(&first_done);
 
   assert_eq!(reports.average("first").value(), 11.0);
   let second_again = reports.average("second");
@@ -230,7 +230,7 @@ fn earlier_failure_leaves_the_later_reports_lookup_available() {
   assert_eq!(gauge_value_in(&second_pause.text, "first"), None);
   assert_eq!(gauge_value_in(&second_pause.text, "second"), Some(11.0));
   second_pause.resume();
-  finished(second_done);
+  finished(&second_done);
   let restored = reports.average("second").value();
 
   assert_eq!(during, (22.0, 22.0), "earlier failure leaves the second report's lookup available");
@@ -262,11 +262,11 @@ fn explicit_clear_invalidates_overlapping_lookups_but_both_failures_can_restore(
 
   first_pause.resume();
   let second_pause = reports.next_pause();
-  finished(first_done);
+  finished(&first_done);
   assert_eq!(gauge_value_in(&second_pause.text, "second"), Some(44.0));
   assert_eq!(gauge_value_in(&second_pause.text, "first"), None);
   second_pause.resume();
-  finished(second_done);
+  finished(&second_done);
 
   assert_eq!((first.value(), second.value()), (11.0, 44.0));
   assert_eq!(reports.average("first").value(), 33.0);
@@ -296,10 +296,10 @@ fn a_newer_different_kind_does_not_expose_an_older_average_gauge() {
   replacement.add(33);
   first_pause.resume();
   let second_pause = reports.next_pause();
-  finished(first_done);
+  finished(&first_done);
   assert_eq!(gauge_value_in(&second_pause.text, key.as_str()), None);
   second_pause.resume();
-  finished(second_done);
+  finished(&second_done);
 
   assert_eq!(original.value(), 11.0);
   assert_eq!(reports.kit.average_gauge(&key).expect("restored gauge").value(), 33.0);
@@ -333,7 +333,7 @@ fn a_structured_key_and_its_flattened_spelling_stay_independent_during_a_failed_
   assert_eq!(gauge_value_in(&pause.text, structured_key.as_str()), Some(11.0));
   assert_eq!(gauge_value_in(&pause.text, flattened_key.as_str()), None);
   pause.resume();
-  finished(done);
+  finished(&done);
 
   let keys: Vec<_> = reports.kit.registered_metrics().into_keys().collect();
   assert_eq!(
@@ -368,11 +368,11 @@ fn a_later_report_with_a_distinct_key_does_not_hide_an_earlier_exact_match() {
   assert_eq!(gauge_value_in(&first_pause.text, structured_key.as_str()), None);
   first_pause.resume();
   let second_pause = reports.next_pause();
-  finished(first_done);
+  finished(&first_done);
   let second_value = gauge_value_in(&second_pause.text, structured_key.as_str());
   assert_eq!(gauge_value_in(&second_pause.text, flattened_key.as_str()), None);
   second_pause.resume();
-  finished(second_done);
+  finished(&second_done);
 
   assert_eq!(during, (22.0, 22.0, 55.0), "the later key does not shadow the earlier exact match");
   assert!(registered_while_waiting.is_empty(), "lookup adds no current registration");

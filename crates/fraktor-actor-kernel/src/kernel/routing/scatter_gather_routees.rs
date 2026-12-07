@@ -36,7 +36,7 @@ impl ScatterGatherRoutees {
     Self { routees, within }
   }
 
-  pub(crate) fn send(&self, message: Message, sender: ActorRef, dead_letters: &ActorRef) {
+  pub(crate) fn send(&self, message: &Message, sender: ActorRef, dead_letters: &ActorRef) {
     if self.routees.iter().all(|routee| matches!(routee, Routee::Several(_) | Routee::NoRoutee)) {
       sender.tell(Status::failure(TimeoutException::new("Timeout due to no routees")), dead_letters.clone());
       return;
@@ -48,7 +48,7 @@ impl ScatterGatherRoutees {
     };
     let request = Arc::new(ScatterGatherRequest::new(dead_letters.clone()));
     for routee in &self.routees {
-      self.ask(routee, &message, &request, &system);
+      self.ask(routee, message, &request, &system);
     }
     request.pipe_to(sender);
   }

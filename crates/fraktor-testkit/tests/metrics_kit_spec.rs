@@ -48,7 +48,7 @@ struct MetricsKitSpec {
 
 impl MetricsKitSpec {
   fn new() -> Self {
-    Self { kit: MetricsKit::new(MetricsKitSettings::default()), kit_key: MetricKey::from_string("metrics-kit") }
+    Self { kit: MetricsKit::new(&MetricsKitSettings::default()), kit_key: MetricKey::from_string("metrics-kit") }
   }
 }
 

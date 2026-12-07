@@ -111,7 +111,7 @@ impl SharedTables {
       .unwrap_or((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
   }
 
-  pub(crate) fn stash(&self, owner: ActorRef, delivery: u64, message: Message, sender: ActorRef) {
+  pub(crate) fn stash(&self, owner: &ActorRef, delivery: u64, message: Message, sender: ActorRef) {
     if let Err(error) = self.try_stash(owner, delivery, message, sender) {
       panic!("{error}");
     }
@@ -119,13 +119,13 @@ impl SharedTables {
 
   pub(crate) fn try_stash(
     &self,
-    owner: ActorRef,
+    owner: &ActorRef,
     delivery: u64,
     message: Message,
     sender: ActorRef,
   ) -> Result<(), StashOverflowException> {
     self
-      .mailbox_of(&owner)
+      .mailbox_of(owner)
       .and_then(|mailbox| {
         mailbox.with_cell_mut(|cell| {
           let (_, stash_capacity) = cell.capacities();
@@ -1038,8 +1038,8 @@ fn unstash_all_recounts_terminated_notices_without_double_counting_duplicates() 
 
   let mut death_watch = crate::kernel::executor::DeathWatch::new();
   let notice_a = Terminated::new(watchee_a.clone(), true, false);
-  executor.stash(owner.clone(), 1, Message::new(notice_a.clone()), watchee_a.clone());
-  executor.stash(owner.clone(), 2, Message::new(notice_a), watchee_a.clone());
+  executor.stash(&owner, 1, Message::new(notice_a.clone()), watchee_a.clone());
+  executor.stash(&owner, 2, Message::new(notice_a), watchee_a.clone());
   executor.unstash_all(&owner, &mut death_watch);
   assert_eq!(
     executor.queued_notices.load(Ordering::Relaxed),
@@ -1048,7 +1048,7 @@ fn unstash_all_recounts_terminated_notices_without_double_counting_duplicates() 
   );
 
   let notice_b = Terminated::new(watchee_b.clone(), true, false);
-  executor.stash(owner.clone(), 3, Message::new(notice_b), watchee_b.clone());
+  executor.stash(&owner, 3, Message::new(notice_b), watchee_b.clone());
   executor.unstash_all(&owner, &mut death_watch);
   assert_eq!(
     executor.queued_notices.load(Ordering::Relaxed),
@@ -1120,9 +1120,9 @@ fn unstash_all_accounts_for_partially_enqueued_terminated_when_reentrant_dead_le
   let mut death_watch = crate::kernel::executor::DeathWatch::new();
   let notice_a = Terminated::new(watchee_a.clone(), true, false);
   let notice_b = Terminated::new(watchee_b.clone(), true, false);
-  executor.stash(owner.clone(), 1, Message::new("overflow-trigger"), owner.clone());
-  executor.stash(owner.clone(), 2, Message::new(notice_a), watchee_a.clone());
-  executor.stash(owner.clone(), 3, Message::new(notice_b), watchee_b.clone());
+  executor.stash(&owner, 1, Message::new("overflow-trigger"), owner.clone());
+  executor.stash(&owner, 2, Message::new(notice_a), watchee_a.clone());
+  executor.stash(&owner, 3, Message::new(notice_b), watchee_b.clone());
 
   executor.unstash_all(&owner, &mut death_watch);
 
@@ -1211,7 +1211,7 @@ fn unstash_counts_terminated_accepted_by_a_custom_deque_that_refuses_the_newest(
 
   for (delivery, watchee) in [(1, &oldest), (2, &newest)] {
     let notice = Terminated::new(watchee.clone(), true, false);
-    executor.stash(owner.clone(), delivery, Message::new(notice), watchee.clone());
+    executor.stash(&owner, delivery, Message::new(notice), watchee.clone());
   }
   let mut death_watch = crate::kernel::executor::DeathWatch::new();
   executor.unstash_all(&owner, &mut death_watch);
@@ -1323,7 +1323,7 @@ fn external_child_releases_its_pending_death_watch_notification_on_start_or_abor
         &parent,
         Props::new(|| Guardian),
         Some("child"),
-        SupervisorStrategy::default_strategy(),
+        &SupervisorStrategy::default_strategy(),
       )
       .unwrap();
     executor.watch(&child, &watchee);
@@ -1379,7 +1379,7 @@ fn external_child_starts_under_a_suspended_parent_and_inherits_both_suspends() {
       &parent,
       Props::new(move || Child(Arc::clone(&child_events))),
       None,
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .unwrap();
   child.tell("buffered", executor.dead_letters());
@@ -1652,7 +1652,7 @@ fn run_recovery(
       }
     }),
     Some("parent"),
-    SupervisorStrategy::one_for_one(max_retries),
+    &SupervisorStrategy::one_for_one(max_retries),
   );
   let healthy_creations = Arc::new(Mutex::new(0));
   let values = Arc::new(Mutex::new(Vec::new()));
@@ -1667,7 +1667,7 @@ fn run_recovery(
       }
     }),
     Some("healthy"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   healthy.tell("increment", guardian.clone());
   healthy.tell("read", guardian.clone());
@@ -1790,7 +1790,7 @@ fn a_retained_child_handles_messages_with_a_fresh_behavior_after_kill_recovery()
       }
     }),
     Some("parent"),
-    SupervisorStrategy::one_for_one(3),
+    &SupervisorStrategy::one_for_one(3),
   );
   let values = Arc::new(Mutex::new(Vec::new()));
   let child = system.downgrade().spawn_child(
@@ -1800,7 +1800,7 @@ fn a_retained_child_handles_messages_with_a_fresh_behavior_after_kill_recovery()
       move || HealthyChild { value: 0, values: Arc::clone(&values) }
     }),
     Some("child"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   child.tell("increment", guardian.clone());
   child.tell("read", guardian.clone());
@@ -2025,7 +2025,7 @@ mod uid_clash_restart {
         sibling: sibling.clone(),
       }),
       Some("parent"),
-      SupervisorStrategy::one_for_one(1),
+      &SupervisorStrategy::one_for_one(1),
     )
   }
 
@@ -2075,7 +2075,7 @@ mod uid_clash_restart {
       &guardian,
       Props::new(|| Leaf),
       Some("sibling"),
-      SupervisorStrategy::one_for_one(1),
+      &SupervisorStrategy::one_for_one(1),
     );
     let received = Arc::new(Mutex::new(Vec::new()));
     let inbox = received.clone();
@@ -2245,17 +2245,17 @@ fn stashing_the_newest_stashed_delivery_again_is_refused_and_another_delivery_is
   let executor = death_watch_executor();
   let owner = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let sender = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
-  executor.stash(owner.clone(), 1, Message::new("a"), sender.clone());
+  executor.stash(&owner, 1, Message::new("a"), sender.clone());
 
   let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    executor.stash(owner.clone(), 1, Message::new("a"), sender.clone());
+    executor.stash(&owner, 1, Message::new("a"), sender.clone());
   }));
 
   assert!(again.is_err());
-  executor.stash(owner.clone(), 2, Message::new("b"), sender.clone());
+  executor.stash(&owner, 2, Message::new("b"), sender.clone());
   let mut death_watch = crate::kernel::executor::DeathWatch::new();
   executor.unstash_all(&owner, &mut death_watch);
-  executor.stash(owner.clone(), 2, Message::new("b"), sender);
+  executor.stash(&owner, 2, Message::new("b"), sender);
   assert_eq!(executor.mailbox_of(&owner).and_then(|mailbox| mailbox.with_cell(|c| c.stash().len())), Some(1));
 }
 
@@ -3080,7 +3080,7 @@ mod stage3 {
         &guardian,
         Props::new(|| Sink),
         Some("y"),
-        crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+        &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
       )
       .expect("y is free");
 
@@ -3088,7 +3088,7 @@ mod stage3 {
       &guardian,
       Props::new(|| Sink),
       Some("x"),
-      crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+      &crate::kernel::supervision::SupervisorStrategy::default_strategy(),
     );
 
     assert!(again.is_err(), "a second top-level actor named x started");
@@ -3295,7 +3295,7 @@ mod stage4a {
     collected
   }
 
-  fn spawn(system: &ActorSystem, parent: &ActorRef, node: &Node, strategy: SupervisorStrategy) -> ActorRef {
+  fn spawn(system: &ActorSystem, parent: &ActorRef, node: &Node, strategy: &SupervisorStrategy) -> ActorRef {
     system.downgrade().spawn_child(parent, node.props(), Some(node.label), strategy)
   }
 
@@ -3313,7 +3313,7 @@ mod stage4a {
       let log = new_log();
       let parent = system.actor_of(Node::new("parent", &log).supervising_with(strategy).props());
       let children = order.map(|name| {
-        spawn(&system, &parent, &Node::new(name, &log).failing_on("boom"), SupervisorStrategy::default_strategy())
+        spawn(&system, &parent, &Node::new(name, &log).failing_on("boom"), &SupervisorStrategy::default_strategy())
       });
       let [a, b] = if order[0] == "a" { children } else { [children[1].clone(), children[0].clone()] };
       system.run_until_idle();
@@ -3638,7 +3638,7 @@ mod stage4a {
     });
     let parent = system.actor_of(Node::new("parent", &log).supervising_with(strategy).props());
     let [b, a, c] = ["b", "a", "c"]
-      .map(|name| spawn(&system, &parent, &Node::new(name, &log), SupervisorStrategy::default_strategy()));
+      .map(|name| spawn(&system, &parent, &Node::new(name, &log), &SupervisorStrategy::default_strategy()));
     system.run_until_idle();
 
     system.stop(&c);
@@ -3750,12 +3750,12 @@ mod stage4a {
     let log = new_log();
     let parent = match grand {
       | Some(grand) => {
-        system.downgrade().spawn_child(grand, parent, Some("parent"), SupervisorStrategy::default_strategy())
+        system.downgrade().spawn_child(grand, parent, Some("parent"), &SupervisorStrategy::default_strategy())
       },
       | None => system.actor_of(parent),
     };
     let [b, a] =
-      ["b", "a"].map(|name| spawn(system, &parent, &Node::new(name, &log), SupervisorStrategy::default_strategy()));
+      ["b", "a"].map(|name| spawn(system, &parent, &Node::new(name, &log), &SupervisorStrategy::default_strategy()));
     system.run_until_idle();
     assert_eq!(system.executor_for_test().executor().children_of(&parent), [a.clone(), b.clone()]);
     [parent, a, b]
@@ -3805,7 +3805,7 @@ mod stage4a {
     let all = SupervisorStrategy::all_for_one(10, RestartWindow::Unbounded);
     let grand = system.actor_of(Node::new("grand", &log).supervising_with(all).props());
     let sibling =
-      spawn(&system, &grand, &Node::new("sibling", &log).failing_on("boom"), SupervisorStrategy::default_strategy());
+      spawn(&system, &grand, &Node::new("sibling", &log).failing_on("boom"), &SupervisorStrategy::default_strategy());
     let keeping = Node::new("parent", &log).on_pre_restart(|_| {});
     let [_parent, a, b] = parent_of_b_then_a(&mut system, keeping.props(), Some(&grand));
     sibling.tell("boom", sibling.clone());
@@ -3858,7 +3858,7 @@ mod stage4a {
       move || SpawnsBThenAAndFailsToStart { attempts: Arc::clone(&attempts), log: Arc::clone(&log) }
     });
     let restarting = SupervisorStrategy::one_for_one(10).with_decider(|_, _| Directive::Restart);
-    let parent = system.downgrade().spawn_child(&grand, failing, Some("parent"), restarting);
+    let parent = system.downgrade().spawn_child(&grand, failing, Some("parent"), &restarting);
     system.run_until_idle();
     assert_eq!(attempts.load(Ordering::SeqCst), 2, "the start was retried once");
     assert!(!system.is_actor_terminated(&parent));
@@ -3895,9 +3895,9 @@ mod stage4a {
     let log = new_log();
     let parent = system.actor_of(Node::new("p", &log).props());
     let first =
-      system.downgrade().try_spawn_child(&parent, Props::empty(), Some("kid"), SupervisorStrategy::default_strategy());
+      system.downgrade().try_spawn_child(&parent, Props::empty(), Some("kid"), &SupervisorStrategy::default_strategy());
     let second =
-      system.downgrade().try_spawn_child(&parent, Props::empty(), Some("kid"), SupervisorStrategy::default_strategy());
+      system.downgrade().try_spawn_child(&parent, Props::empty(), Some("kid"), &SupervisorStrategy::default_strategy());
 
     assert!(first.is_ok());
     assert!(second.is_err(), "the name of a child that has not started yet was free");
@@ -3972,7 +3972,7 @@ mod stage4a {
       &parent,
       Props::new(move || TellsTheParentWhenItStops { parent: to.clone(), log: Arc::clone(&child_log) }),
       Some("child"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     );
     system.run_until_idle();
 
@@ -4081,7 +4081,7 @@ mod stage4a {
     let log = new_log();
     let watched = system.actor_of(Node::new("watched", &log).props());
     let parent = system.actor_of(Node::new("parent", &log).props());
-    spawn(&system, &parent, &Node::new("child", &log), SupervisorStrategy::default_strategy());
+    spawn(&system, &parent, &Node::new("child", &log), &SupervisorStrategy::default_strategy());
     system.watch(&parent, &watched);
     system.run_until_idle();
 
@@ -4163,8 +4163,8 @@ mod stage4a {
     let log = new_log();
     let guardian = system.actor_of(Props::empty());
     let parent =
-      spawn(&system, &guardian, &Node::new("parent", &log).failing_on("boom"), SupervisorStrategy::default_strategy());
-    let child = spawn(&system, &parent, &Node::new("child", &log), SupervisorStrategy::default_strategy());
+      spawn(&system, &guardian, &Node::new("parent", &log).failing_on("boom"), &SupervisorStrategy::default_strategy());
+    let child = spawn(&system, &parent, &Node::new("child", &log), &SupervisorStrategy::default_strategy());
     system.run_until_idle();
 
     parent.tell("boom", parent.clone());
@@ -4184,9 +4184,9 @@ mod stage4a {
     let log = new_log();
     let guardian = system.actor_of(Props::empty());
     let all_for_one = SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded);
-    let failing = spawn(&system, &guardian, &Node::new("a", &log).failing_on("boom"), all_for_one.clone());
-    let sibling = spawn(&system, &guardian, &Node::new("b", &log), all_for_one);
-    spawn(&system, &sibling, &Node::new("b-child", &log), SupervisorStrategy::default_strategy());
+    let failing = spawn(&system, &guardian, &Node::new("a", &log).failing_on("boom"), &all_for_one);
+    let sibling = spawn(&system, &guardian, &Node::new("b", &log), &all_for_one);
+    spawn(&system, &sibling, &Node::new("b-child", &log), &SupervisorStrategy::default_strategy());
     system.run_until_idle();
 
     failing.tell("boom", failing.clone());
@@ -4231,7 +4231,7 @@ mod stage4a {
     let log = new_log();
     let guardian = system.actor_of(Props::empty());
     let actor =
-      spawn(&system, &guardian, &Node::new("a", &log).failing_on("boom"), SupervisorStrategy::stopping_strategy());
+      spawn(&system, &guardian, &Node::new("a", &log).failing_on("boom"), &SupervisorStrategy::stopping_strategy());
     system.run_until_idle();
     actor.tell("boom", actor.clone());
     actor.tell("after", actor.clone());
@@ -4251,8 +4251,8 @@ mod stage4a {
       let guardian = system.actor_of(Props::empty());
       let decides_parent = SupervisorStrategy::one_for_one(3).with_decider(move |_, _| parent_directive);
       // The parent keeps its children across its restart.
-      let parent = spawn(&system, &guardian, &Node::new("parent", &log).on_pre_restart(|_| {}), decides_parent);
-      let child = spawn(&system, &parent, &Node::new("child", &log).failing_on("boom"), panicking_decider(&asked));
+      let parent = spawn(&system, &guardian, &Node::new("parent", &log).on_pre_restart(|_| {}), &decides_parent);
+      let child = spawn(&system, &parent, &Node::new("child", &log).failing_on("boom"), &panicking_decider(&asked));
       system.run_until_idle();
 
       child.tell("boom", child.clone());
@@ -4307,7 +4307,7 @@ mod stage4a {
       &guardian,
       fails_to_start(&attempts, 1, &log),
       Some("kid"),
-      SupervisorStrategy::stopping_strategy(),
+      &SupervisorStrategy::stopping_strategy(),
     );
     child.tell("hello", child.clone());
     system.run_until_idle();
@@ -4319,7 +4319,7 @@ mod stage4a {
       &guardian,
       Props::empty(),
       Some("kid"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     );
     assert!(again.is_ok(), "the name of the stopped child is still taken");
   }
@@ -4331,13 +4331,13 @@ mod stage4a {
     let attempts = Arc::new(AtomicUsize::new(0));
     let asked = Arc::new(AtomicUsize::new(0));
     let guardian = system.actor_of(Props::empty());
-    let parent = spawn(&system, &guardian, &Node::new("parent", &log), SupervisorStrategy::default_strategy());
+    let parent = spawn(&system, &guardian, &Node::new("parent", &log), &SupervisorStrategy::default_strategy());
     system.run_until_idle();
     let child = system.downgrade().spawn_child(
       &parent,
       fails_to_start(&attempts, 1, &log),
       Some("kid"),
-      panicking_decider(&asked),
+      &panicking_decider(&asked),
     );
     // The `Terminate` waits behind the `Create`: the child fails to start and
     // closes in one run, and its parent decides afterwards.
@@ -4452,10 +4452,10 @@ mod stage4a {
         context.stop(&child);
       }
     });
-    let parent = spawn(&system, &guardian, &parent_node, SupervisorStrategy::one_for_one(5));
-    let a = spawn(&system, &parent, &Node::new("a", &log), SupervisorStrategy::default_strategy());
+    let parent = spawn(&system, &guardian, &parent_node, &SupervisorStrategy::one_for_one(5));
+    let a = spawn(&system, &parent, &Node::new("a", &log), &SupervisorStrategy::default_strategy());
     *slow.lock().unwrap() = Some(a);
-    let b = spawn(&system, &parent, &Node::new("b", &log).failing_on("boom"), panicking_decider(&asked));
+    let b = spawn(&system, &parent, &Node::new("b", &log).failing_on("boom"), &panicking_decider(&asked));
     system.run_until_idle();
 
     // The parent's restart waits for `a`; `b` fails meanwhile, and its
@@ -4526,9 +4526,9 @@ mod stage4a {
     let log = new_log();
     let guardian = system.actor_of(Props::empty());
     let all_for_one = SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded);
-    let failing = spawn(&system, &guardian, &Node::new("a", &log).failing_on("boom"), all_for_one.clone());
-    let stopping = spawn(&system, &guardian, &Node::new("b", &log), all_for_one);
-    spawn(&system, &stopping, &Node::new("b-child", &log), SupervisorStrategy::default_strategy());
+    let failing = spawn(&system, &guardian, &Node::new("a", &log).failing_on("boom"), &all_for_one);
+    let stopping = spawn(&system, &guardian, &Node::new("b", &log), &all_for_one);
+    spawn(&system, &stopping, &Node::new("b-child", &log), &SupervisorStrategy::default_strategy());
     system.run_until_idle();
 
     // `b` waits for its child to stop when `a` fails.
@@ -4555,8 +4555,8 @@ mod stage4a {
     // handled its `Create`. Every sibling is suspended and recreated, so `b`
     // handles `Create` then `Recreate`: `pre_start` twice, and a `post_restart`
     // that runs the second `pre_start` (section 11.13.5).
-    system.downgrade().spawn_child(&guardian, fails_to_start(&attempts, 1, &log), Some("a"), all_for_one.clone());
-    let unborn = spawn(&system, &guardian, &Node::new("b", &log).post_restart_runs_pre_start(), all_for_one);
+    system.downgrade().spawn_child(&guardian, fails_to_start(&attempts, 1, &log), Some("a"), &all_for_one);
+    let unborn = spawn(&system, &guardian, &Node::new("b", &log).post_restart_runs_pre_start(), &all_for_one);
     system.run_until_idle();
 
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
@@ -4581,7 +4581,7 @@ mod stage4a {
       }
     });
     let parent = system.function_ref("parent", |_: Option<&ActorRef>, _: Message| {});
-    system.downgrade().spawn_child(&parent, Props::empty(), Some("kid"), SupervisorStrategy::default_strategy());
+    system.downgrade().spawn_child(&parent, Props::empty(), Some("kid"), &SupervisorStrategy::default_strategy());
     system.run_until_idle();
     system.watch(&watcher, &parent);
 
@@ -4605,7 +4605,7 @@ mod stage4a {
       &parent,
       Node::new("c", &log).failing_on("boom").props(),
       Some("c"),
-      panicking_decider(&asked),
+      &panicking_decider(&asked),
     );
     system.run_until_idle();
 
@@ -4700,7 +4700,7 @@ mod stage4a {
         log: Arc::clone(&recorded),
       }),
       Some("child"),
-      strategy,
+      &strategy,
     );
     child.tell("ping", child.clone());
     system.run_until_idle();
@@ -4747,7 +4747,7 @@ mod stage4a {
         Node::new("retried", &recorded)
       }),
       Some("child"),
-      panicking_decider(&asked),
+      &panicking_decider(&asked),
     );
 
     arm_observation(system.executor_for_test().executor());
@@ -4763,7 +4763,7 @@ mod stage4a {
       &parent,
       Node::new("live", &log).failing_on("boom").props(),
       Some("live"),
-      panicking_decider(&asked),
+      &panicking_decider(&asked),
     );
     system.run_until_idle();
     live.tell("boom", live.clone());
@@ -4819,7 +4819,7 @@ mod stage4a {
       &parent,
       Node::new("k", &log).supervising_with(panicking_decider(&asked_for_x)).props(),
       Some("k"),
-      panicking_decider(&asked_for_k),
+      &panicking_decider(&asked_for_k),
     );
     executor.run_until_idle();
     let x = executor.spawn_named_child(&k, Node::new("x", &log).failing_on("boom").props(), "x").expect("`x`");
@@ -4870,7 +4870,7 @@ mod stage4a {
       &parent,
       Node::new("k", &log).supervising_with(parent_decider).props(),
       Some("k"),
-      ancestor_decider,
+      &ancestor_decider,
     );
     system.run_until_idle();
     let (x, y) = {
@@ -5097,8 +5097,8 @@ mod stage4a {
     let mut system = with_catcher("Issue486EnteringTerminationWait");
     let log = new_log();
     let parent = system.actor_of(Node::new("parent", &log).props());
-    let child = spawn(&system, &parent, &Node::new("child", &log), SupervisorStrategy::default_strategy());
-    let _grandchild = spawn(&system, &child, &Node::new("grandchild", &log), SupervisorStrategy::default_strategy());
+    let child = spawn(&system, &parent, &Node::new("child", &log), &SupervisorStrategy::default_strategy());
+    let _grandchild = spawn(&system, &child, &Node::new("grandchild", &log), &SupervisorStrategy::default_strategy());
     system.run_until_idle();
 
     system.stop(&parent);
@@ -5139,10 +5139,10 @@ mod stage4a {
     let stop_all = SupervisorStrategy::one_for_one(5).with_decider(|_, _| Directive::Stop);
     let grandparent = system.actor_of(Node::new("grandparent", &log).supervising_with(stop_all.clone()).props());
     let parent =
-      spawn(&system, &grandparent, &Node::new("parent", &log).supervising_with(panicking_decider(&asked)), stop_all);
-    let c1 = spawn(&system, &parent, &Node::new("c1", &log).failing_on("boom"), panicking_decider(&asked));
-    let _gc1 = spawn(&system, &c1, &Node::new("gc1", &log), SupervisorStrategy::default_strategy());
-    let _c2 = spawn(&system, &parent, &Node::new("c2", &log), SupervisorStrategy::default_strategy());
+      spawn(&system, &grandparent, &Node::new("parent", &log).supervising_with(panicking_decider(&asked)), &stop_all);
+    let c1 = spawn(&system, &parent, &Node::new("c1", &log).failing_on("boom"), &panicking_decider(&asked));
+    let _gc1 = spawn(&system, &c1, &Node::new("gc1", &log), &SupervisorStrategy::default_strategy());
+    let _c2 = spawn(&system, &parent, &Node::new("c2", &log), &SupervisorStrategy::default_strategy());
     system.run_until_idle();
 
     c1.tell("boom", c1.clone());
@@ -5294,7 +5294,7 @@ mod stage4a {
         "parent",
       )
       .unwrap();
-    let _child = spawn(&system, &parent, &Node::new("child", &log), SupervisorStrategy::default_strategy());
+    let _child = spawn(&system, &parent, &Node::new("child", &log), &SupervisorStrategy::default_strategy());
     system.run_until_idle();
 
     parent.tell("boom", parent.clone());
@@ -5332,11 +5332,11 @@ mod stage4a {
       &system,
       &grandparent,
       &Node::new("parent", &log).supervising_with(panicking_decider(&asked)),
-      SupervisorStrategy::one_for_one(5).with_decider(|_, _| Directive::Stop),
+      &SupervisorStrategy::one_for_one(5).with_decider(|_, _| Directive::Stop),
     );
-    let c1 = spawn(&system, &parent, &Node::new("c1", &log), panicking_decider(&asked));
-    let _gc1 = spawn(&system, &c1, &Node::new("gc1", &log), SupervisorStrategy::default_strategy());
-    let _c2 = spawn(&system, &parent, &Node::new("c2", &log), SupervisorStrategy::default_strategy());
+    let c1 = spawn(&system, &parent, &Node::new("c1", &log), &panicking_decider(&asked));
+    let _gc1 = spawn(&system, &c1, &Node::new("gc1", &log), &SupervisorStrategy::default_strategy());
+    let _c2 = spawn(&system, &parent, &Node::new("c2", &log), &SupervisorStrategy::default_strategy());
     system.run_until_idle();
 
     system.stop(&parent);
@@ -5429,12 +5429,12 @@ mod stage4a {
           panic!("simulated hook failure");
         },
       )),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     );
     let c1 =
-      spawn(&system, &hook_parent, &Node::new("c1", &log).failing_on("boom"), SupervisorStrategy::default_strategy());
-    let c2 = spawn(&system, &hook_parent, &Node::new("c2", &log), SupervisorStrategy::default_strategy());
-    let c3 = spawn(&system, &hook_parent, &Node::new("c3", &log), SupervisorStrategy::default_strategy());
+      spawn(&system, &hook_parent, &Node::new("c1", &log).failing_on("boom"), &SupervisorStrategy::default_strategy());
+    let c2 = spawn(&system, &hook_parent, &Node::new("c2", &log), &SupervisorStrategy::default_strategy());
+    let c3 = spawn(&system, &hook_parent, &Node::new("c3", &log), &SupervisorStrategy::default_strategy());
     system.run_until_idle();
 
     // `c1` fails and is restarted by `p`, retaining `Failed(c1)` while `p` is not failed.
@@ -5513,7 +5513,7 @@ mod stage4a {
         marker: fatal_marker.clone(),
       }),
       Some("fp"),
-      SupervisorStrategy::one_for_one(5),
+      &SupervisorStrategy::one_for_one(5),
     );
     fatal_system.run_until_idle();
 
@@ -5578,7 +5578,7 @@ mod stage4a {
       }
     });
     let grandparent = system.actor_of(grandparent_node.props());
-    let x = spawn(&system, &grandparent, &Node::new("x", &log), SupervisorStrategy::default_strategy());
+    let x = spawn(&system, &grandparent, &Node::new("x", &log), &SupervisorStrategy::default_strategy());
     *slow.lock().unwrap() = Some(x);
     // Both the strategy `p` applies to its children and the one `c` is
     // started with count the decisions asked of them, so `asked` reads every
@@ -5587,9 +5587,9 @@ mod stage4a {
       &system,
       &grandparent,
       &Node::new("p", &log).supervising_with(panicking_decider(&asked)),
-      SupervisorStrategy::one_for_one(5),
+      &SupervisorStrategy::one_for_one(5),
     );
-    let child = spawn(&system, &parent, &Node::new("c", &log).failing_on("boom"), panicking_decider(&asked));
+    let child = spawn(&system, &parent, &Node::new("c", &log).failing_on("boom"), &panicking_decider(&asked));
     system.run_until_idle();
 
     // `g` fails and suspends `p`, and `c` takes its own `boom` before
@@ -5757,7 +5757,7 @@ mod stage4a {
   fn family(
     name: &str,
     g_strategy: Option<SupervisorStrategy>,
-    x_strategy: SupervisorStrategy,
+    x_strategy: &SupervisorStrategy,
     respawns_x: bool,
   ) -> Family {
     let mut system = with_catcher(name);
@@ -5777,7 +5777,7 @@ mod stage4a {
     let g = system.actor_of(g.props());
     let x = system.downgrade().spawn_child(&g, x.props(), Some("x"), x_strategy);
     *target.lock().unwrap() = Some(x.clone());
-    let s = system.downgrade().spawn_child(&g, s.props(), Some("s"), SupervisorStrategy::default_strategy());
+    let s = system.downgrade().spawn_child(&g, s.props(), Some("s"), &SupervisorStrategy::default_strategy());
     system.run_until_idle();
     log.lock().unwrap().clear();
     Family { system, log, g, x, s, refusals }
@@ -5837,7 +5837,7 @@ mod stage4a {
   // R1
   #[test]
   fn a_restart_does_not_wait_for_a_child_the_system_stopped() {
-    let mut family = family("Mark347R1", None, SupervisorStrategy::default_strategy(), false);
+    let mut family = family("Mark347R1", None, &SupervisorStrategy::default_strategy(), false);
     family.system.stop(&family.x);
     family.g.tell("boom", family.g.clone());
     family.system.run_until_idle();
@@ -5848,7 +5848,7 @@ mod stage4a {
   // R2
   #[test]
   fn a_restart_does_not_wait_for_a_child_that_stopped_itself() {
-    let mut family = family("Mark347R2", None, SupervisorStrategy::default_strategy(), false);
+    let mut family = family("Mark347R2", None, &SupervisorStrategy::default_strategy(), false);
     family.x.tell("stop-self", family.x.clone());
     family.g.tell("boom", family.g.clone());
     family.system.run_until_idle();
@@ -5860,7 +5860,7 @@ mod stage4a {
   // marked, `s` would wait for `x` in its own restart and never finish it.
   #[test]
   fn a_restart_does_not_wait_for_a_child_its_sibling_stopped() {
-    let mut family = family("Mark347R3", None, SupervisorStrategy::default_strategy(), false);
+    let mut family = family("Mark347R3", None, &SupervisorStrategy::default_strategy(), false);
     family.s.tell("stop-target", family.s.clone());
     family.g.tell("boom", family.g.clone());
     family.system.run_until_idle();
@@ -5877,7 +5877,7 @@ mod stage4a {
   // been told. Its dead letter names `reply_to` as both sender and recipient.
   #[test]
   fn a_restart_does_not_wait_for_a_child_that_stopped_itself_with_a_reply() {
-    let mut family = family("Mark347R4", None, SupervisorStrategy::default_strategy(), false);
+    let mut family = family("Mark347R4", None, &SupervisorStrategy::default_strategy(), false);
     let (watch_log, dead_log) = (Arc::clone(&family.log), Arc::clone(&family.log));
     // The sender and the recipient of each dead letter that carries a text.
     let ends: Arc<Mutex<Vec<(ActorRef, ActorRef)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -5916,7 +5916,7 @@ mod stage4a {
   // (`ActorCell.scala:595`). It already holds.
   #[test]
   fn a_restart_does_not_wait_for_a_child_a_poison_pill_stopped() {
-    let mut family = family("Mark347R5", None, SupervisorStrategy::default_strategy(), false);
+    let mut family = family("Mark347R5", None, &SupervisorStrategy::default_strategy(), false);
     family.x.tell(PoisonPill, family.x.clone());
     family.g.tell("boom", family.g.clone());
     family.system.run_until_idle();
@@ -5929,7 +5929,7 @@ mod stage4a {
   // unique, as Pekko refuses it (`dungeon/ChildrenContainer.scala:142-144`).
   #[test]
   fn a_child_the_system_stopped_still_holds_its_name_in_the_post_restart() {
-    let mut family = family("Mark347R6", None, SupervisorStrategy::default_strategy(), true);
+    let mut family = family("Mark347R6", None, &SupervisorStrategy::default_strategy(), true);
     family.system.stop(&family.x);
     family.g.tell("boom", family.g.clone());
     family.system.run_until_idle();
@@ -5949,7 +5949,7 @@ mod stage4a {
   // K1: `g` stops `x` itself in its `receive`.
   #[test]
   fn a_restart_waits_for_a_child_the_parent_stopped() {
-    let mut family = family("Mark347K1", None, SupervisorStrategy::default_strategy(), false);
+    let mut family = family("Mark347K1", None, &SupervisorStrategy::default_strategy(), false);
     family.g.tell("stop-target", family.g.clone());
     family.g.tell("boom", family.g.clone());
     family.system.run_until_idle();
@@ -5963,7 +5963,7 @@ mod stage4a {
   #[test]
   fn a_restart_waits_for_a_child_the_parent_decided_to_stop() {
     let stop = SupervisorStrategy::one_for_one(10).with_decider(|_, _| Directive::Stop);
-    let mut family = family("Mark347K3", Some(stop), SupervisorStrategy::default_strategy(), false);
+    let mut family = family("Mark347K3", Some(stop), &SupervisorStrategy::default_strategy(), false);
     family.x.tell("boom-x", family.x.clone());
     family.g.tell("boom", family.g.clone());
     family.system.run_until_idle();
@@ -5975,7 +5975,7 @@ mod stage4a {
   #[test]
   fn a_restart_waits_for_the_children_an_all_for_one_stop_stopped() {
     let stop = SupervisorStrategy::all_for_one(10, RestartWindow::Unbounded).with_decider(|_, _| Directive::Stop);
-    let mut family = family("Mark347K4", Some(stop), SupervisorStrategy::default_strategy(), false);
+    let mut family = family("Mark347K4", Some(stop), &SupervisorStrategy::default_strategy(), false);
     family.x.tell("boom-x", family.x.clone());
     family.g.tell("boom", family.g.clone());
     family.system.run_until_idle();
@@ -5991,7 +5991,7 @@ mod stage4a {
   fn a_restart_waits_for_a_child_stopped_for_lack_of_a_restart() {
     let window =
       SupervisorStrategy::one_for_one_with_window(RestartLimit::new(1), RestartWindow::Within(Duration::from_secs(60)));
-    let mut family = family("Mark347K5", None, window, false);
+    let mut family = family("Mark347K5", None, &window, false);
     family.x.tell("boom-x", family.x.clone());
     family.system.run_until_idle();
     let first = entries(&family.log);
@@ -6149,7 +6149,7 @@ mod stage4a {
       &parent,
       FailsFirstStart::props(&log, g_with_a_child(&log)),
       Some("c1"),
-      recording_decision(&log, Directive::Restart),
+      &recording_decision(&log, Directive::Restart),
     );
     // The `Terminate` waits behind the `Create`.
     system.stop(&c1);
@@ -6176,7 +6176,7 @@ mod stage4a {
     assert!(!system.is_actor_terminated(&c1));
     assert_suspended_until_stopped_again(&mut system, &log, &dead, &c1);
     let again =
-      system.downgrade().try_spawn_child(&parent, Props::empty(), Some("c1"), SupervisorStrategy::default_strategy());
+      system.downgrade().try_spawn_child(&parent, Props::empty(), Some("c1"), &SupervisorStrategy::default_strategy());
     assert!(again.is_ok(), "the name of the stopped `c1` is still taken");
   }
 
@@ -6191,7 +6191,7 @@ mod stage4a {
       system,
       &p0,
       &Node::new("g0", log).failing_on("boom").on_pre_restart(|_| {}),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     );
     system.run_until_idle();
     log.lock().unwrap().clear();
@@ -6201,7 +6201,7 @@ mod stage4a {
       &g0,
       FailsFirstStart::props(log, g_with_a_child(log)),
       Some("c1"),
-      recording_decision(log, directive),
+      &recording_decision(log, directive),
     );
     system.stop(&c1);
     system.run_until_idle();
@@ -6368,7 +6368,7 @@ mod stage4a {
       &system,
       &p0,
       &Node::new("P", &log).failing_on("boom").on_pre_restart(|_| {}).supervising_with(strategy),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     );
     system.run_until_idle();
     let instance_count = AtomicUsize::new(0);
@@ -6559,7 +6559,7 @@ mod stage4a {
       &p,
       FailsFirstStart::props(&log, Node::new("g", &log).props()),
       Some("c1"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     );
     p.tell("stop and fail", p.clone());
     system.run_until_idle();
@@ -6646,7 +6646,7 @@ mod stage4a {
       &p,
       FailsFirstStart::props(&log, Node::new("g", &log).props()),
       Some("c1"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     );
     p.tell("stop and fail", p.clone());
     (executor, log, p, c1)
@@ -6736,8 +6736,8 @@ mod stage4a {
     let mut system = with_catcher("Stage4a348StopTwice");
     let log = new_log();
     let q = system.actor_of(Node::new("q", &log).props());
-    let k = spawn(&system, &q, &Node::new("k", &log), SupervisorStrategy::default_strategy());
-    let kk = spawn(&system, &k, &Node::new("kk", &log), SupervisorStrategy::default_strategy());
+    let k = spawn(&system, &q, &Node::new("k", &log), &SupervisorStrategy::default_strategy());
+    let kk = spawn(&system, &k, &Node::new("kk", &log), &SupervisorStrategy::default_strategy());
     system.run_until_idle();
     let notices = Arc::new(Mutex::new(Vec::new()));
     let told = Arc::clone(&notices);
@@ -7249,7 +7249,7 @@ mod closed_mailbox_system_messages {
     let (executor, _bus, reports) = executor_with_reports();
     let parent = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
     let child =
-      executor.spawn_child(&parent, Props::new(|| Sink), Some("child"), SupervisorStrategy::default_strategy());
+      executor.spawn_child(&parent, Props::new(|| Sink), Some("child"), &SupervisorStrategy::default_strategy());
     executor.run_until_idle();
     let mailbox = executor.mailbox_of(&parent).unwrap();
     let child_mailbox = executor.mailbox_of(&child).unwrap();
@@ -7881,7 +7881,7 @@ mod actor_creation_configuration {
 
       let props = Props::empty().with_mailbox("missing-mailbox");
       let result =
-        executor.try_spawn_child_from_weak(&parent, props, Some("candidate"), SupervisorStrategy::default_strategy());
+        executor.try_spawn_child_from_weak(&parent, props, Some("candidate"), &SupervisorStrategy::default_strategy());
       assert!(!executor.has_parent_entry(&parent), "configuration refusal registered the parent");
       assert!(executor.child_of(&parent, "candidate").is_none());
       assert_eq!(executor.actor_count(), actor_count);
@@ -7928,7 +7928,7 @@ mod actor_creation_configuration {
       }),
       id,
     );
-    let spawn = |props| weak.try_spawn_child(&parent, props, None, SupervisorStrategy::default_strategy());
+    let spawn = |props| weak.try_spawn_child(&parent, props, None, &SupervisorStrategy::default_strategy());
     // Inspect the refusal and run the valid control even if the call unwinds.
     let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn(invalid)));
 
@@ -7971,14 +7971,14 @@ mod actor_creation_configuration {
   fn empty_dispatcher_missing_alias_target_is_configuration_error() {
     let mut settings = DispatchSettings::new();
     settings.alias_dispatcher("", "missing-target");
-    assert_empty_dispatcher_refused_without_side_effects(settings);
+    assert_empty_dispatcher_refused_without_side_effects(&settings);
   }
 
   #[test]
   fn empty_dispatcher_alias_cycle_is_configuration_error() {
     let mut settings = DispatchSettings::new();
     settings.alias_dispatcher("", "cycle").alias_dispatcher("cycle", "");
-    assert_empty_dispatcher_refused_without_side_effects(settings);
+    assert_empty_dispatcher_refused_without_side_effects(&settings);
   }
 
   #[test]
@@ -7989,10 +7989,10 @@ mod actor_creation_configuration {
       settings.alias_dispatcher(&format!("link-{index}"), &format!("link-{}", index + 1));
     }
     settings.define_dispatcher("link-21", MailboxDefinition::bounded(3, 5));
-    assert_empty_dispatcher_refused_without_side_effects(settings);
+    assert_empty_dispatcher_refused_without_side_effects(&settings);
   }
 
-  fn assert_empty_dispatcher_refused_without_side_effects(settings: DispatchSettings) {
+  fn assert_empty_dispatcher_refused_without_side_effects(settings: &DispatchSettings) {
     #[cfg(feature = "test-support")]
     use crate::kernel::actor::test_support::ActorHandle;
 
@@ -8054,8 +8054,8 @@ mod actor_creation_configuration {
       let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match entry {
         | Entry::SystemNamed => system.actor_of_named(props, "candidate"),
         | Entry::SystemTryNone => system.try_actor_of(props, None),
-        | Entry::WeakNamed => weak.try_spawn_child(&parent, props, Some("candidate"), strategy),
-        | Entry::WeakNone => weak.try_spawn_child(&parent, props, None, strategy),
+        | Entry::WeakNamed => weak.try_spawn_child(&parent, props, Some("candidate"), &strategy),
+        | Entry::WeakNone => weak.try_spawn_child(&parent, props, None, &strategy),
         | Entry::ContextNamed => Executor::lend(system.executor_for_test(), |executor| {
           let mut stack = BehaviorStack::new();
           let mut local = crate::kernel::executor::CellLocalState::unlimited();
@@ -8196,14 +8196,14 @@ mod actor_creation_configuration {
       Err(ActorCreationError::InvalidName(InvalidActorNameException::empty_name())),
     );
     assert_eq!(
-      weak.try_spawn_child(&parent, invalid.clone(), Some("occupied"), SupervisorStrategy::default_strategy()),
+      weak.try_spawn_child(&parent, invalid.clone(), Some("occupied"), &SupervisorStrategy::default_strategy()),
       Err(ActorCreationError::InvalidName(InvalidActorNameException::name_taken("occupied"))),
     );
     system.run_until_idle();
     system.stop(&existing);
     system.run_until_idle();
     assert_eq!(
-      weak.try_spawn_child(&existing, invalid, None, SupervisorStrategy::default_strategy()),
+      weak.try_spawn_child(&existing, invalid, None, &SupervisorStrategy::default_strategy()),
       Err(ActorCreationError::IllegalState(IllegalStateException::terminating())),
     );
   }
@@ -8219,7 +8219,7 @@ mod actor_creation_configuration {
     let weak = system.downgrade();
     for name in [Some("child"), None] {
       let error = weak
-        .try_spawn_child(&parent, Props::empty(), name, SupervisorStrategy::default_strategy())
+        .try_spawn_child(&parent, Props::empty(), name, &SupervisorStrategy::default_strategy())
         .expect_err("stopped parent must refuse child creation");
       assert_eq!(error, ActorCreationError::IllegalState(IllegalStateException::terminating()));
       assert!(error.is::<IllegalStateException>());
@@ -8659,7 +8659,7 @@ mod issue_444_stop_closed_child {
 
   fn spawn_child(system: &ActorSystem, parent: &ActorRef, name: &str) -> ActorRef {
     Executor::lend(system.executor_for_test(), |executor| {
-      executor.spawn_child(parent, Props::new(|| Sink), Some(name), SupervisorStrategy::default_strategy())
+      executor.spawn_child(parent, Props::new(|| Sink), Some(name), &SupervisorStrategy::default_strategy())
     })
   }
 
@@ -8933,7 +8933,7 @@ mod stage4c2_tests {
     assert!(tree.has_child_name(&user.path(), "shared-name"));
     assert_eq!(tree.child_of(&user.path(), "shared-name"), Some(top.clone()));
     assert!(executor
-      .try_spawn_child_from_weak(&user, Props::empty(), Some("shared-name"), SupervisorStrategy::default_strategy())
+      .try_spawn_child_from_weak(&user, Props::empty(), Some("shared-name"), &SupervisorStrategy::default_strategy())
       .is_err());
 
     executor.stop(&top);
@@ -9016,7 +9016,7 @@ mod stage4c2_tests {
     // Insert a cell child with the exact same name after the function ref:
     // Pekko's getSingleChild always prefers the cell child over the function ref.
     let cell_child =
-      executor.spawn_child(&parent, Props::empty(), Some(&shared_name), SupervisorStrategy::default_strategy());
+      executor.spawn_child(&parent, Props::empty(), Some(&shared_name), &SupervisorStrategy::default_strategy());
     assert_eq!(
       tree.get_single_child(&parent, &shared_name, crate::kernel::actor_ref::UidSelector::ANY),
       Some(cell_child)
@@ -9077,9 +9077,9 @@ mod stage4c2_tests {
     });
     let dup_result = executor.try_spawn_at(
       props,
-      parent.path().with_child("dup"),
+      &parent.path().with_child("dup"),
       Some(parent.clone()),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
       SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
@@ -9102,9 +9102,9 @@ mod stage4c2_tests {
     });
     let rejected = executor.try_spawn_at(
       props,
-      parent.path().with_child("after-stop"),
+      &parent.path().with_child("after-stop"),
       Some(parent.clone()),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
       SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
@@ -9130,9 +9130,9 @@ mod stage4c2_tests {
 
     let result = executor.try_spawn_at(
       Props::empty(),
-      parent.path().with_child("orphan"),
+      &parent.path().with_child("orphan"),
       Some(parent.clone()),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
       SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
@@ -9834,7 +9834,7 @@ mod stage4c2_tests {
               &actor_b_for_a,
               &ack_b_for_a,
               Message::new("inner-set-state"),
-              Arc::clone(&reply_b_for_a),
+              &reply_b_for_a,
             );
             assert!(inner.is_ok(), "nested sync_set_state on B must succeed: {inner:?}");
             reply_a_for_actor.with(|reply| *reply = SyncSetStateReply::Processed(None));
@@ -9846,7 +9846,7 @@ mod stage4c2_tests {
 
     executor.run_until_idle();
 
-    let result = shared.receive_sync_set_state(&actor_a, &ack_a, Message::new("outer-set-state"), Arc::clone(&reply_a));
+    let result = shared.receive_sync_set_state(&actor_a, &ack_a, Message::new("outer-set-state"), &reply_a);
     assert_eq!(
       result.as_ref().map_err(String::as_str),
       Err("underlying actor is terminated"),

@@ -514,7 +514,7 @@ impl PermitDriver {
       .ok_or_else(|| std::io::Error::other(format!("no worker for thread {thread}")).into())
   }
 
-  fn outcome(ack: Ack) -> Result<i64> {
+  fn outcome(ack: &Ack) -> Result<i64> {
     match ack {
       | Ack::Entered { reused: false } | Ack::Woke => Ok(TAKEN),
       | Ack::Entered { reused: true } | Ack::PublicationLend { lent: true } => Ok(REUSED),
@@ -534,7 +534,7 @@ impl PermitDriver {
     let gates = Arc::clone(&self.gates);
     let waiters = self.queues.get(&system).map_or(0, VecDeque::len);
     match self.worker(thread)?.request_or_wait(cmd, name, gate(&gates, system), waiters)? {
-      | Some(ack) => Self::outcome(ack),
+      | Some(ack) => Self::outcome(&ack),
       | None => {
         self.queues.entry(system).or_default().push_back(thread);
         Ok(WAITING)
@@ -656,19 +656,19 @@ impl Driver for PermitDriver {
         let thread = pick_i64(step, "t")?;
         let system = pick_i64(step, "s")?;
         let ack = self.worker(thread)?.request(Cmd::PublicationSecondLend(system), "publicationSecondLend")?;
-        self.replayed(Self::outcome(ack)?)?;
+        self.replayed(Self::outcome(&ack)?)?;
       },
       | "leave" => {
         self.pause.set(true);
         let thread = pick_i64(step, "t")?;
         let ack = self.worker(thread)?.request(Cmd::Leave, "leave")?;
-        self.replayed(Self::outcome(ack)?)?;
+        self.replayed(Self::outcome(&ack)?)?;
       },
       | "unwindAll" => {
         self.pause.set(true);
         let thread = pick_i64(step, "t")?;
         let ack = self.worker(thread)?.request(Cmd::UnwindAll, "unwindAll")?;
-        self.replayed(Self::outcome(ack)?)?;
+        self.replayed(Self::outcome(&ack)?)?;
       },
       | "sleep" => {
         self.pause.set(true);

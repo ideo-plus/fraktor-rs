@@ -113,12 +113,12 @@ impl ScatterGatherReply {
     let boundary: Box<dyn ShardBoundary> =
       Box::new(Self { pending, system: Arc::downgrade(system), timeout_key, dead_letters });
     let route: Box<dyn Fn(SystemMessage, ActorRef) + Send + Sync> =
-      Box::new(move |message, recipient| Self::route_system_message(&route_pending, message, recipient));
+      Box::new(move |message, recipient| Self::route_system_message(&route_pending, message, &recipient));
     let route: SystemRoute = Arc::from(route);
     Some(ActorRef::for_temporary_reply(id, Arc::new(path), Arc::from(boundary), route))
   }
 
-  fn route_system_message(pending: &Weak<PendingReply>, message: SystemMessage, recipient: ActorRef) {
+  fn route_system_message(pending: &Weak<PendingReply>, message: SystemMessage, recipient: &ActorRef) {
     match message {
       | SystemMessage::Terminate => {
         if let Some(boundary) = recipient.boundary() {

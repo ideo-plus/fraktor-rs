@@ -78,8 +78,8 @@ fn partial_unsubscribe_emits_unregistered_watch_debug_immediately_as_in_pekko() 
   let mut debug_probe = TestProbe::new(spec.system_mut());
   let _ = spec.system().event_stream().subscribe(Some(debug_probe.ref_handle()), EventClass::of::<LoggingDebug>());
 
-  assert!(bus.subscribe(subs.clone(), a1.clone()));
-  assert!(bus.subscribe(subs.clone(), a2.clone()));
+  assert!(bus.subscribe(&subs, &a1));
+  assert!(bus.subscribe(&subs, &a2));
 
   // Unsubscribe only from `a1`; `subs` is still subscribed to `a2`.
   assert!(bus.unsubscribe(&subs, &a1));
@@ -125,9 +125,9 @@ fn termination_after_partial_unsubscribe_leaves_remaining_subscription_and_dead_
   let mut debug_probe = TestProbe::new(spec.system_mut());
   let _ = spec.system().event_stream().subscribe(Some(debug_probe.ref_handle()), EventClass::of::<LoggingDebug>());
 
-  assert!(bus.subscribe(subs.clone(), a1.clone()));
-  assert!(bus.subscribe(subs.clone(), a2.clone()));
-  assert!(bus.subscribe(control.clone(), a1.clone()));
+  assert!(bus.subscribe(&subs, &a1));
+  assert!(bus.subscribe(&subs, &a2));
+  assert!(bus.subscribe(&control, &a1));
 
   // Partial unsubscribe: Pekko unwatches `subs` here; fraktor keeps watching `subs`.
   assert!(bus.unsubscribe(&subs, &a1));

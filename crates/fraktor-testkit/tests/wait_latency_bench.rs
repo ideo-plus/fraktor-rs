@@ -63,7 +63,7 @@ fn summary(label: &str, mut waits: Vec<Duration>) {
 
 /// Another thread sends to `target` after a short pause; returns the time
 /// from the send to `expect_msg` returning, one per sample.
-fn measure(kit: &mut TestKit, target: ActorRef) -> Vec<Duration> {
+fn measure(kit: &mut TestKit, target: &ActorRef) -> Vec<Duration> {
   let mut waits = Vec::with_capacity(SAMPLES);
   for _ in 0..SAMPLES {
     let (sent_at, sent) = mpsc::channel();
@@ -90,9 +90,9 @@ fn testkit_waits_end_when_the_message_comes() {
   let mut kit = TestKit::new(system);
 
   let direct = kit.test_actor();
-  summary("to the test actor from another thread", measure(&mut kit, direct));
+  summary("to the test actor from another thread", measure(&mut kit, &direct));
 
   let to = kit.test_actor();
   let relay = kit.system_mut().actor_of(Props::new(move || Relay { to: to.clone() }));
-  summary("to an actor from another thread, relayed to the test actor", measure(&mut kit, relay));
+  summary("to an actor from another thread, relayed to the test actor", measure(&mut kit, &relay));
 }

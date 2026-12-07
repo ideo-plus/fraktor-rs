@@ -128,7 +128,7 @@ fn watch_probe(unwatch: bool) {
         notice: None,
       }),
       Some("notice-observer"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .unwrap();
   assert!(sys.event_stream().subscribe(Some(observer.clone()), EventClass::of::<UnhandledMessage>()));

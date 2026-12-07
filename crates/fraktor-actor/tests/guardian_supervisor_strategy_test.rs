@@ -279,7 +279,8 @@ fn weak_child_creation_under_a_windowed_user_guardian_requires_a_clock() {
   let mut system = system_with(boundary, windowed_strategy);
   let guardian = user_guardian(&system);
   let weak = system.downgrade();
-  let spawn = || weak.try_spawn_child(&guardian, Props::empty(), Some("child"), SupervisorStrategy::default_strategy());
+  let spawn =
+    || weak.try_spawn_child(&guardian, Props::empty(), Some("child"), &SupervisorStrategy::default_strategy());
 
   let failure = catch_unwind(AssertUnwindSafe(spawn)).expect_err("weak child creation accepted a missing clock");
   assert_eq!(panic_text(failure.as_ref()), "a finite restart window needs a monotonic clock");
@@ -318,7 +319,7 @@ fn a_child_of_the_user_guardian_under_an_escalating_user_strategy_ends_the_syste
   let mut system = system(escalating_strategy);
   let guardian = user_guardian(&system);
   let x =
-    system.downgrade().spawn_child(&guardian, member("x", &log), Some("x"), SupervisorStrategy::stopping_strategy());
+    system.downgrade().spawn_child(&guardian, member("x", &log), Some("x"), &SupervisorStrategy::stopping_strategy());
   system.run_until_idle();
 
   x.tell("die", system.dead_letters());
@@ -340,7 +341,7 @@ fn an_all_for_one_user_guardian_strategy_restarts_and_then_stops_every_top_level
   let a = system.try_actor_of(member("a", &log), Some("a")).expect("a is started");
   let c = system.try_actor_of(member("c", &log), Some("c")).expect("c is started");
   let guardian = user_guardian(&system);
-  let e = system.downgrade().spawn_child(&guardian, member("e", &log), None, SupervisorStrategy::default_strategy());
+  let e = system.downgrade().spawn_child(&guardian, member("e", &log), None, &SupervisorStrategy::default_strategy());
   system.run_until_idle();
 
   a.tell("die", system.dead_letters());
@@ -376,7 +377,7 @@ fn a_started_all_for_one_strategy_under_the_default_user_guardian_strategy_resta
     &guardian,
     member("x", &log),
     Some("x"),
-    SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded),
+    &SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded),
   );
   system.run_until_idle();
 
@@ -649,7 +650,7 @@ fn spawn_child_under_user_guardian_defers_decision_to_guardians_turn() {
   let a = system.actor_of_named(member("a", &log), "a").expect("a is started");
   let guardian = user_guardian(&system);
   let strategy = counting_restart(SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded), &calls);
-  let x = system.downgrade().spawn_child(&guardian, member("x", &log), Some("x"), strategy);
+  let x = system.downgrade().spawn_child(&guardian, member("x", &log), Some("x"), &strategy);
   system.run_until_idle();
 
   x.tell("die", system.dead_letters());

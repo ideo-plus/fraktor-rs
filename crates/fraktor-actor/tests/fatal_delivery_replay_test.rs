@@ -337,7 +337,7 @@ fn spawn_system_actor(system: &ActorSystem, name: &str, props: Props) -> ActorRe
   let guardian = system.resolve_actor_ref(&guardian);
   system
     .downgrade()
-    .try_spawn_child(&guardian, props, Some(name), SupervisorStrategy::default_strategy())
+    .try_spawn_child(&guardian, props, Some(name), &SupervisorStrategy::default_strategy())
     .expect("a live system guardian starts a child")
 }
 

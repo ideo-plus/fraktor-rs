@@ -256,8 +256,8 @@ fn spawn_and_stop_from_receive_take_effect_before_the_receive_returns() {
     let system = context.system();
     let parent = context.self_ref();
     let strategy = SupervisorStrategy::default_strategy();
-    let first = system.try_spawn_child(&parent, Props::empty(), Some("kid"), strategy.clone());
-    let second = system.try_spawn_child(&parent, Props::empty(), Some("kid"), strategy);
+    let first = system.try_spawn_child(&parent, Props::empty(), Some("kid"), &strategy);
+    let second = system.try_spawn_child(&parent, Props::empty(), Some("kid"), &strategy);
     outer_log.push(format!("spawn {} then {}", first.is_ok(), second.is_err()));
     system.watch(&parent, &sibling);
     sibling.tell("before stop", parent.clone());

@@ -211,13 +211,13 @@ fn a_message_to_a_child_under_a_failed_parent_waits_for_the_decision() {
     &guardian,
     parent("parent", &log, SupervisorStrategy::default_strategy()),
     Some("parent"),
-    SupervisorStrategy::one_for_one(3),
+    &SupervisorStrategy::one_for_one(3),
   );
   let child = system.downgrade().spawn_child(
     &failing,
     worker("child", &log),
     Some("child"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   system.run_until_idle();
 
@@ -260,13 +260,13 @@ fn a_failed_parents_own_strategy_does_not_decide_its_own_failure() {
     &guardian,
     parent("parent", &log, SupervisorStrategy::one_for_one(3).with_decider(|_, _| panic!("simulated decider panic"))),
     Some("parent"),
-    SupervisorStrategy::one_for_one(3),
+    &SupervisorStrategy::one_for_one(3),
   );
   let child = system.downgrade().spawn_child(
     &failing,
     worker("child", &log),
     Some("child"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   system.run_until_idle();
   log.lock().unwrap().clear();
@@ -333,19 +333,19 @@ fn a_child_started_with_a_strategy_is_decided_by_it_under_a_parents_all_for_one(
     &guardian,
     parent("middle", &log, SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded)),
     Some("middle"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   let failing = system.downgrade().spawn_child(
     &middle,
     worker("a", &log),
     Some("a"),
-    SupervisorStrategy::one_for_one(3).with_decider(move |_, _| {
+    &SupervisorStrategy::one_for_one(3).with_decider(move |_, _| {
       counted_asks.fetch_add(1, Ordering::SeqCst);
       Directive::Stop
     }),
   );
   let sibling =
-    system.downgrade().spawn_child(&middle, worker("b", &log), Some("b"), SupervisorStrategy::default_strategy());
+    system.downgrade().spawn_child(&middle, worker("b", &log), Some("b"), &SupervisorStrategy::default_strategy());
   system.run_until_idle();
   log.lock().unwrap().clear();
 
@@ -386,13 +386,13 @@ fn a_child_started_with_a_strategy_is_decided_by_it_over_the_parents_decider() {
       }),
     ),
     Some("middle"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   let child = system.downgrade().spawn_child(
     &middle,
     worker("a", &log),
     Some("a"),
-    SupervisorStrategy::one_for_one(3).with_decider(move |_, _| {
+    &SupervisorStrategy::one_for_one(3).with_decider(move |_, _| {
       counted_child_asks.fetch_add(1, Ordering::SeqCst);
       Directive::Stop
     }),
@@ -438,12 +438,12 @@ fn a_child_started_with_a_strategy_without_a_decider_is_decided_by_it() {
       }),
     ),
     Some("middle"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   let failing =
-    system.downgrade().spawn_child(&middle, worker("a", &log), Some("a"), SupervisorStrategy::one_for_one(3));
+    system.downgrade().spawn_child(&middle, worker("a", &log), Some("a"), &SupervisorStrategy::one_for_one(3));
   let sibling =
-    system.downgrade().spawn_child(&middle, worker("b", &log), Some("b"), SupervisorStrategy::default_strategy());
+    system.downgrade().spawn_child(&middle, worker("b", &log), Some("b"), &SupervisorStrategy::default_strategy());
   system.run_until_idle();
   log.lock().unwrap().clear();
 
@@ -490,19 +490,19 @@ fn a_child_started_with_an_all_for_one_strategy_takes_its_siblings_along() {
       }),
     ),
     Some("middle"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   let failing = system.downgrade().spawn_child(
     &middle,
     worker("a", &log),
     Some("a"),
-    SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded).with_decider(move |_, _| {
+    &SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded).with_decider(move |_, _| {
       counted_child_asks.fetch_add(1, Ordering::SeqCst);
       Directive::Restart
     }),
   );
   let sibling =
-    system.downgrade().spawn_child(&middle, worker("b", &log), Some("b"), SupervisorStrategy::default_strategy());
+    system.downgrade().spawn_child(&middle, worker("b", &log), Some("b"), &SupervisorStrategy::default_strategy());
   system.run_until_idle();
   log.lock().unwrap().clear();
 
@@ -540,7 +540,7 @@ fn a_decider_panic_on_a_childs_failure_makes_the_parent_fail() {
     &guardian,
     parent("parent", &log, SupervisorStrategy::one_for_one(3).with_decider(|_, _| panic!("simulated decider panic"))),
     Some("parent"),
-    SupervisorStrategy::one_for_one(3),
+    &SupervisorStrategy::one_for_one(3),
   );
   system.run_until_idle();
   let child = spawn_inheriting(&mut system, &failing, worker("child", &log), "child");
@@ -576,10 +576,10 @@ fn a_child_terminated_hook_failure_makes_the_parent_fail() {
       }),
     ),
     Some("parent"),
-    SupervisorStrategy::one_for_one(3),
+    &SupervisorStrategy::one_for_one(3),
   );
   let kid =
-    system.downgrade().spawn_child(&failing, worker("kid", &log), Some("kid"), SupervisorStrategy::default_strategy());
+    system.downgrade().spawn_child(&failing, worker("kid", &log), Some("kid"), &SupervisorStrategy::default_strategy());
   system.run_until_idle();
 
   system.stop(&kid);
@@ -617,7 +617,7 @@ fn a_failed_child_is_decided_in_the_parents_run_not_the_childs() {
       }),
     ),
     Some("parent"),
-    SupervisorStrategy::one_for_one(3),
+    &SupervisorStrategy::one_for_one(3),
   );
   system.run_until_idle();
   let child = spawn_inheriting(&mut system, &failing, worker("child", &log), "child");
@@ -689,13 +689,13 @@ fn an_all_for_one_restart_restarts_a_sibling_that_has_not_started() {
     &failing,
     late_starter("a", &log),
     Some("a"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   let b = system.downgrade().spawn_child(
     &failing,
     late_starter("b", &log),
     Some("b"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   // Neither `a` nor `b` has run when `a` fails, so `b` is still waiting for its
   // `Create` when the all-for-one decision restarts it.
@@ -779,7 +779,7 @@ fn a_recreate_delivered_while_the_actor_waits_for_children_runs_after_the_wait()
       SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded).with_decider(|_, _| Directive::Restart),
     ),
     Some("parent"),
-    SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded),
+    &SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded),
   );
   system.run_until_idle();
   let child = spawn_inheriting(
@@ -853,13 +853,13 @@ fn a_parents_restart_recreates_the_children_it_keeps() {
       move || KeepsItsChild { log: Arc::clone(&log) }
     }),
     Some("parent"),
-    SupervisorStrategy::one_for_one(3),
+    &SupervisorStrategy::one_for_one(3),
   );
   let child = system.downgrade().spawn_child(
     &failing,
     worker("child", &log),
     Some("child"),
-    SupervisorStrategy::default_strategy(),
+    &SupervisorStrategy::default_strategy(),
   );
   system.run_until_idle();
   log.lock().unwrap().clear();
@@ -935,7 +935,7 @@ fn a_child_created_under_a_suspended_parent_receives_the_parents_suspend() {
       move || CreatesFromPreRestart { log: Arc::clone(&log), created: Arc::clone(&created) }
     }),
     Some("parent"),
-    SupervisorStrategy::one_for_one(3),
+    &SupervisorStrategy::one_for_one(3),
   );
   system.run_until_idle();
   log.lock().unwrap().clear();
@@ -1009,7 +1009,7 @@ fn an_actor_whose_post_restart_fails_stops_before_deciding_a_kept_failed() {
       move || FailsPostRestart { log: Arc::clone(&log) }
     }),
     Some("parent"),
-    SupervisorStrategy::one_for_one(3).with_decider({
+    &SupervisorStrategy::one_for_one(3).with_decider({
       let decisions = Arc::clone(&decisions);
       move |_, _| {
         decisions.fetch_add(1, Ordering::SeqCst);
@@ -1018,7 +1018,7 @@ fn an_actor_whose_post_restart_fails_stops_before_deciding_a_kept_failed() {
     }),
   );
   let _child =
-    system.downgrade().spawn_child(&failing, worker("child", &log), Some("child"), SupervisorStrategy::one_for_one(3));
+    system.downgrade().spawn_child(&failing, worker("child", &log), Some("child"), &SupervisorStrategy::one_for_one(3));
   system.run_until_idle();
   log.lock().unwrap().clear();
   let before = decisions.load(Ordering::SeqCst);
@@ -1053,7 +1053,7 @@ fn a_child_terminated_hook_failure_publishes_twice_with_the_two_causes() {
     }),
   ));
   let kid =
-    system.downgrade().spawn_child(&failing, worker("kid", &log), Some("kid"), SupervisorStrategy::default_strategy());
+    system.downgrade().spawn_child(&failing, worker("kid", &log), Some("kid"), &SupervisorStrategy::default_strategy());
   system.run_until_idle();
   system.stop(&kid);
   system.run_until_idle();

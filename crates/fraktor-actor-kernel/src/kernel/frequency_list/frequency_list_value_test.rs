@@ -50,11 +50,11 @@ fn list_at(seconds: u64) -> (Arc<SecondsClock>, FrequencyList<&'static str>) {
 #[test]
 fn a_value_updated_exactly_at_the_boundary_stays_for_both_windows() {
   let (clock, mut list) = list_at(10);
-  list.update("oldest");
+  list.update(&"oldest");
   clock.0.store(13, Ordering::SeqCst);
-  list.update("boundary");
+  list.update(&"boundary");
   clock.0.store(15, Ordering::SeqCst);
-  list.update("recent");
+  list.update(&"recent");
 
   // now = 18, d = 5s, so the boundary is 13. "oldest" at 10 is strictly older
   // and is removed; "boundary" at 13 stays; "recent" at 15 stays.
@@ -72,7 +72,7 @@ fn a_value_updated_exactly_at_the_boundary_stays_for_both_windows() {
 #[should_panic(expected = "overall recency is not enabled")]
 fn removing_the_overall_least_recent_without_a_clock_panics() {
   let mut list = FrequencyList::<&str>::empty(false);
-  list.update("a");
+  list.update(&"a");
 
   list.remove_overall_least_recent(1);
 }
@@ -81,7 +81,7 @@ fn removing_the_overall_least_recent_without_a_clock_panics() {
 #[should_panic(expected = "overall recency is not enabled")]
 fn removing_the_overall_most_recent_without_a_clock_panics() {
   let mut list = FrequencyList::<&str>::empty(false);
-  list.update("a");
+  list.update(&"a");
 
   list.remove_overall_most_recent(1);
 }
@@ -90,7 +90,7 @@ fn removing_the_overall_most_recent_without_a_clock_panics() {
 #[should_panic(expected = "overall recency is not enabled")]
 fn removing_the_overall_least_recent_outside_a_window_without_a_clock_panics() {
   let mut list = FrequencyList::<&str>::empty(false);
-  list.update("a");
+  list.update(&"a");
 
   list.remove_overall_least_recent_outside(Duration::from_secs(1));
 }
@@ -99,7 +99,7 @@ fn removing_the_overall_least_recent_outside_a_window_without_a_clock_panics() {
 #[should_panic(expected = "overall recency is not enabled")]
 fn removing_the_overall_most_recent_within_a_window_without_a_clock_panics() {
   let mut list = FrequencyList::<&str>::empty(false);
-  list.update("a");
+  list.update(&"a");
 
   list.remove_overall_most_recent_within(Duration::from_secs(1));
 }
@@ -134,9 +134,9 @@ impl Ord for Keyed {
 fn keyed_list_with_an_equal_update() -> FrequencyList<Keyed> {
   let clock: Arc<dyn Clock> = Arc::new(SecondsClock(AtomicU64::new(0)));
   let mut list = FrequencyList::new(false, Some(clock));
-  list.update(Keyed { id: 7, label: "old" });
-  list.update(Keyed { id: 8, label: "other" });
-  list.update(Keyed { id: 7, label: "new" });
+  list.update(&Keyed { id: 7, label: "old" });
+  list.update(&Keyed { id: 8, label: "other" });
+  list.update(&Keyed { id: 7, label: "new" });
   list
 }
 
@@ -158,7 +158,7 @@ fn updating_a_held_value_keeps_the_value_first_added() {
   assert_eq!(labels(list_for_overall.remove_overall_most_recent(1).iter()), vec!["old"]);
 
   // The held value also survives another move after the equal update.
-  list.update(Keyed { id: 8, label: "newer" });
+  list.update(&Keyed { id: 8, label: "newer" });
   assert_eq!(labels(list.least_to_most_frequent()), vec!["other"]);
   assert_eq!(labels(list.overall_least_to_most_recent()), vec!["other"]);
 }
@@ -172,14 +172,14 @@ fn updating_a_held_value_keeps_the_value_first_added() {
 #[test]
 fn an_age_lowered_after_a_skipping_removal_keeps_pekkos_bucket_order() {
   let mut list = FrequencyList::<&'static str>::empty(true);
-  list.update("a");
-  list.update("b").update("b").update("b");
+  list.update(&"a");
+  list.update(&"b").update(&"b").update(&"b");
   assert_eq!(list.remove_least_frequent_skipping(1, &"a"), vec!["b"]);
-  list.update("c").update("d");
+  list.update(&"c").update(&"d");
   assert_eq!(list.least_to_most_frequent().copied().collect::<Vec<_>>(), vec!["a", "c", "d"]);
   assert_eq!(list.remove_least_frequent(1), vec!["a"]);
 
-  list.update("c");
+  list.update(&"c");
 
   assert_eq!(list.least_to_most_frequent().copied().collect::<Vec<_>>(), vec!["d", "c"]);
   assert_eq!(list.remove_least_frequent(1), vec!["d"]);

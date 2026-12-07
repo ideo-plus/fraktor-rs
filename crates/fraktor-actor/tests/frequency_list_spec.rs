@@ -120,31 +120,31 @@ fn frequency_list_must_track_frequency_of_elements() {
 
   check(&frequency, &[]);
 
-  frequency.update("a");
+  frequency.update(&"a");
   check(&frequency, &[/* 1: */ "a"]);
 
-  frequency.update("b").update("c");
+  frequency.update(&"b").update(&"c");
   check(&frequency, &[/* 1: */ "a", "b", "c"]);
 
-  frequency.update("a").update("c");
+  frequency.update(&"a").update(&"c");
   check(&frequency, &[/* 1: */ "b", /* 2: */ "a", "c"]);
 
-  frequency.update("d").update("e").update("f").update("g");
+  frequency.update(&"d").update(&"e").update(&"f").update(&"g");
   check(&frequency, &[/* 1: */ "b", "d", "e", "f", "g", /* 2: */ "a", "c"]);
 
-  frequency.update("c").update("f");
+  frequency.update(&"c").update(&"f");
   check(&frequency, &[/* 1: */ "b", "d", "e", "g", /* 2: */ "a", "f", /* 3: */ "c"]);
 
-  frequency.remove("d").remove("g").remove("b").remove("f");
+  frequency.remove(&"d").remove(&"g").remove(&"b").remove(&"f");
   check(&frequency, &[/* 1: */ "e", /* 2: */ "a", /* 3: */ "c"]);
 
-  frequency.update("e").update("h").update("i");
+  frequency.update(&"e").update(&"h").update(&"i");
   check(&frequency, &[/* 1: */ "h", "i", /* 2: */ "a", "e", /* 3: */ "c"]);
 
   assert_eq!(frequency.remove_least_frequent(3), vec!["h", "i", "a"]);
   check(&frequency, &[/* 2: */ "e", /* 3: */ "c"]);
 
-  frequency.update("j").update("k").update("l").update("m");
+  frequency.update(&"j").update(&"k").update(&"l").update(&"m");
   check(&frequency, &[/* 1: */ "j", "k", "l", "m", /* 2: */ "e", /* 3: */ "c"]);
 
   assert_eq!(frequency.remove_least_frequent_skipping(1, &"j"), vec!["k"]);
@@ -153,13 +153,13 @@ fn frequency_list_must_track_frequency_of_elements() {
   assert_eq!(frequency.remove_least_frequent_skipping(2, &"l"), vec!["j", "m"]);
   check(&frequency, &[/* 1: */ "l", /* 2: */ "e", /* 3: */ "c"]);
 
-  frequency.update("n").update("o").update("p").update("e").update("o").update("l");
+  frequency.update(&"n").update(&"o").update(&"p").update(&"e").update(&"o").update(&"l");
   check(&frequency, &[/* 1: */ "n", "p", /* 2: */ "o", "l", /* 3: */ "c", "e"]);
 
   assert_eq!(frequency.remove_most_frequent(3), vec!["e", "c", "l"]);
   check(&frequency, &[/* 1: */ "n", "p", /* 2: */ "o"]);
 
-  frequency.update("q").update("r").update("p").update("o").update("n");
+  frequency.update(&"q").update(&"r").update(&"p").update(&"o").update(&"n");
   check(&frequency, &[/* 1: */ "q", "r", /* 2: */ "p", "n", /* 3: */ "o"]);
 
   assert_eq!(frequency.remove_most_frequent_skipping(1, &"o"), vec!["n"]);
@@ -179,37 +179,37 @@ fn frequency_list_must_track_overall_recency_of_elements_when_enabled() {
   check(&frequency, &[]);
 
   clock.tick(); // time = 1
-  frequency.update("a");
+  frequency.update(&"a");
   check(&frequency, &[/* 1: */ "a"]);
   check_recency(&frequency, &["a"]);
 
   clock.tick(); // time = 2
-  frequency.update("b").update("c");
+  frequency.update(&"b").update(&"c");
   check(&frequency, &[/* 1: */ "a", "b", "c"]);
   check_recency(&frequency, &["a", "b", "c"]);
 
   clock.tick(); // time = 3
-  frequency.update("a").update("c");
+  frequency.update(&"a").update(&"c");
   check(&frequency, &[/* 1: */ "b", /* 2: */ "a", "c"]);
   check_recency(&frequency, &["b", "a", "c"]);
 
   clock.tick(); // time = 4
-  frequency.update("d").update("e").update("f");
+  frequency.update(&"d").update(&"e").update(&"f");
   check(&frequency, &[/* 1: */ "b", "d", "e", "f", /* 2: */ "a", "c"]);
   check_recency(&frequency, &["b", "a", "c", "d", "e", "f"]);
 
   clock.tick(); // time = 5
-  frequency.update("c").update("f");
+  frequency.update(&"c").update(&"f");
   check(&frequency, &[/* 1: */ "b", "d", "e", /* 2: */ "a", "f", /* 3: */ "c"]);
   check_recency(&frequency, &["b", "a", "d", "e", "c", "f"]);
 
   clock.tick(); // time = 6
-  frequency.remove("d").remove("b").remove("f");
+  frequency.remove(&"d").remove(&"b").remove(&"f");
   check(&frequency, &[/* 1: */ "e", /* 2: */ "a", /* 3: */ "c"]);
   check_recency(&frequency, &["a", "e", "c"]);
 
   clock.tick(); // time = 7
-  frequency.update("e").update("h").update("i");
+  frequency.update(&"e").update(&"h").update(&"i");
   check(&frequency, &[/* 1: */ "h", "i", /* 2: */ "a", "e", /* 3: */ "c"]);
   check_recency(&frequency, &["a", "c", "e", "h", "i"]);
 
@@ -219,7 +219,7 @@ fn frequency_list_must_track_overall_recency_of_elements_when_enabled() {
   check_recency(&frequency, &["c", "e", "h", "i"]);
 
   clock.tick(); // time = 9
-  frequency.update("i").update("j").update("k");
+  frequency.update(&"i").update(&"j").update(&"k");
   check(&frequency, &[/* 1: */ "h", "j", "k", /* 2: */ "e", "i", /* 3: */ "c"]);
   check_recency(&frequency, &["c", "e", "h", "i", "j", "k"]);
 
@@ -234,7 +234,7 @@ fn frequency_list_must_track_overall_recency_of_elements_when_enabled() {
   check_recency(&frequency, &["i", "j"]);
 
   clock.tick(); // time = 12
-  frequency.update("l").update("m");
+  frequency.update(&"l").update(&"m");
   check(&frequency, &[/* 1: */ "j", "l", "m", /* 2: */ "i"]);
   check_recency(&frequency, &["i", "j", "l", "m"]);
 
@@ -244,7 +244,7 @@ fn frequency_list_must_track_overall_recency_of_elements_when_enabled() {
   check_recency(&frequency, &["i", "j"]);
 
   clock.tick(); // time = 14
-  frequency.update("n").update("o").update("n");
+  frequency.update(&"n").update(&"o").update(&"n");
   check(&frequency, &[/* 1: */ "j", "o", /* 2: */ "i", "n"]);
   check_recency(&frequency, &["i", "j", "o", "n"]);
 }
@@ -259,21 +259,21 @@ fn frequency_list_must_support_dynamic_aging_with_least_frequently_used_eviction
   check(&aging, &[]);
 
   for _ in 1..=10 {
-    regular.update("a").update("b").update("c");
+    regular.update(&"a").update(&"b").update(&"c");
   }
   check(&regular, &[/*10*/ "a", "b", "c"]);
 
   for _ in 1..=10 {
-    aging.update("a").update("b").update("c");
+    aging.update(&"a").update(&"b").update(&"c");
   }
   check(&aging, &[/*10+0*/ "a", "b", "c"]);
 
   // age = 0
 
-  regular.update("x").update("y").update("z");
+  regular.update(&"x").update(&"y").update(&"z");
   check(&regular, &[/*1*/ "x", "y", "z", /*10*/ "a", "b", "c"]);
 
-  aging.update("x").update("y").update("z");
+  aging.update(&"x").update(&"y").update(&"z");
   check(&aging, &[/*1+0*/ "x", "y", "z", /*10+0*/ "a", "b", "c"]);
 
   assert_eq!(regular.remove_least_frequent(1), vec!["x"]);
@@ -284,10 +284,10 @@ fn frequency_list_must_support_dynamic_aging_with_least_frequently_used_eviction
 
   // age = 1 (from last removal of "x")
 
-  regular.update("x").update("y").update("z").update("z");
+  regular.update(&"x").update(&"y").update(&"z").update(&"z");
   check(&regular, &[/*1*/ "x", /*2*/ "y", /*3*/ "z", /*10*/ "a", "b", "c"]);
 
-  aging.update("x").update("y").update("z").update("z");
+  aging.update(&"x").update(&"y").update(&"z").update(&"z");
   check(&aging, &[/*1+1*/ "x", /*2+1*/ "y", /*3+1*/ "z", /*10+0*/ "a", "b", "c"]);
 
   assert_eq!(regular.remove_least_frequent(2), vec!["x", "y"]);
@@ -298,10 +298,10 @@ fn frequency_list_must_support_dynamic_aging_with_least_frequently_used_eviction
 
   // age = 3 (from last removal of "y")
 
-  regular.update("x").update("y").update("z");
+  regular.update(&"x").update(&"y").update(&"z");
   check(&regular, &[/*1*/ "x", "y", /*4*/ "z", /*10*/ "a", "b", "c"]);
 
-  aging.update("x").update("y").update("z");
+  aging.update(&"x").update(&"y").update(&"z");
   check(&aging, &[/*1+3*/ "x", "y", /*4+3*/ "z", /*10+0*/ "a", "b", "c"]);
 
   assert_eq!(regular.remove_least_frequent(3), vec!["x", "y", "z"]);
@@ -312,10 +312,10 @@ fn frequency_list_must_support_dynamic_aging_with_least_frequently_used_eviction
 
   // age = 7 (from last removal of "z")
 
-  regular.update("x").update("y").update("y").update("z").update("z").update("z");
+  regular.update(&"x").update(&"y").update(&"y").update(&"z").update(&"z").update(&"z");
   check(&regular, &[/*1*/ "x", /*2*/ "y", /*3*/ "z", /*10*/ "a", "b", "c"]);
 
-  aging.update("x").update("y").update("y").update("z").update("z").update("z");
+  aging.update(&"x").update(&"y").update(&"y").update(&"z").update(&"z").update(&"z");
   check(&aging, &[/*1+7*/ "x", /*2+7*/ "y", /*10+0*/ "a", "b", "c", /*3+7*/ "z"]);
 
   assert_eq!(regular.remove_least_frequent(2), vec!["x", "y"]);
@@ -326,10 +326,10 @@ fn frequency_list_must_support_dynamic_aging_with_least_frequently_used_eviction
 
   // age = 9 (from last removal of "y")
 
-  regular.update("x").update("y").update("z");
+  regular.update(&"x").update(&"y").update(&"z");
   check(&regular, &[/*1*/ "x", "y", /*4*/ "z", /*10*/ "a", "b", "c"]);
 
-  aging.update("x").update("y").update("z");
+  aging.update(&"x").update(&"y").update(&"z");
   check(&aging, &[/*10+0*/ "a", "b", "c", /*1+9*/ "x", "y", /*4+9*/ "z"]);
 
   assert_eq!(regular.remove_least_frequent(3), vec!["x", "y", "z"]);

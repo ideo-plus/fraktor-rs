@@ -159,7 +159,7 @@ impl Replay {
       SupervisorStrategy::default_strategy()
     };
     let props = Parent::props(duplicate, Arc::clone(&self.history));
-    let parent = self.system.downgrade().try_spawn_child(&self.supervisor, props, Some("parent"), strategy);
+    let parent = self.system.downgrade().try_spawn_child(&self.supervisor, props, Some("parent"), &strategy);
     self.parent = Some(parent.expect("reserve the externally spawned parent"));
   }
 

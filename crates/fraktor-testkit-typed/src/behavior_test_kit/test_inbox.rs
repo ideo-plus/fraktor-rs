@@ -111,12 +111,12 @@ impl<T: Send + 'static> TestInbox<T> {
   /// # Panics
   ///
   /// Panics when the inbox is empty or the message is another one.
-  pub fn expect_message(&self, expected: T) -> &Self
+  pub fn expect_message(&self, expected: &T) -> &Self
   where
     T: PartialEq + Debug,
   {
     match self.poll() {
-      | Some(message) => assert!(message == expected, "expected: {expected:?} but received {message:?}"),
+      | Some(message) => assert!(message == *expected, "expected: {expected:?} but received {message:?}"),
       | None => panic!("expected message: {expected:?} but no messages were received"),
     }
     self

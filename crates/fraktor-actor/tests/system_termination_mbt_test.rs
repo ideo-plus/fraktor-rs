@@ -434,7 +434,7 @@ impl World {
       });
       let hook = system
         .downgrade()
-        .try_spawn_child(&system_child, props, Some(name), SupervisorStrategy::default_strategy())
+        .try_spawn_child(&system_child, props, Some(name), &SupervisorStrategy::default_strategy())
         .expect("a live parent takes a hook");
       hooks.insert(name.to_string(), (hook, notified));
     }

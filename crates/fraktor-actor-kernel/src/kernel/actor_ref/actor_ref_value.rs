@@ -445,7 +445,7 @@ impl ActorRef {
       | Endpoint::Routed(routed) => routed.send_message(self, message, sender),
       | Endpoint::ScatterGather(routees) => {
         let no_sender = if sender.is_dead_letters() { sender.clone() } else { sender.detached_noop() };
-        routees.send(message, sender, &no_sender);
+        routees.send(&message, sender, &no_sender);
       },
     }
   }
@@ -453,7 +453,7 @@ impl ActorRef {
   /// Delivers a selected routee using the routing system's dead letters.
   pub(crate) fn send_to_routee(&self, message: Message, sender: ActorRef, dead_letters: &Self) {
     match &self.endpoint {
-      | Endpoint::ScatterGather(routees) => routees.send(message, sender, dead_letters),
+      | Endpoint::ScatterGather(routees) => routees.send(&message, sender, dead_letters),
       | _ => self.send_message(message, sender),
     }
   }

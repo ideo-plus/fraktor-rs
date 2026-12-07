@@ -727,7 +727,7 @@ fn an_event_stream_must_not_allow_initializing_a_terminated_unsubscriber_twice()
   let stream = spec.system().event_stream();
   let probe = TestProbe::new(spec.system_mut());
 
-  let used_as_unsubscriber = stream.init_unsubscriber(probe.ref_handle());
+  let used_as_unsubscriber = stream.init_unsubscriber(&probe.ref_handle());
   assert!(!used_as_unsubscriber);
   spec.terminate();
 }

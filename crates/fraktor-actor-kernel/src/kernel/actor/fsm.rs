@@ -456,7 +456,7 @@ where
     &mut self,
     context: &mut ActorContext<'_>,
     next: FsmState<S, D>,
-    sender: ActorRef,
+    sender: &ActorRef,
   ) -> Option<UnhandledChange<S, D>> {
     let (target, data, replies, timeout, stop_reason, unhandled) = next.into_parts();
     self.flush_timer_ops(context);
@@ -551,7 +551,7 @@ where
       return false;
     };
     let target = next.target_ref().cloned();
-    let mut final_change = guard.fsm.apply_next(guard.context, next, sender);
+    let mut final_change = guard.fsm.apply_next(guard.context, next, &sender);
     if reoffer {
       if let Some(entered) = target {
         let now_in_entered = entered != handling_state
@@ -591,7 +591,7 @@ where
     let text = alloc::format!("unhandled event {} in state {}", event.display_text(), self.state_text(&state));
     context.publish_warning(&text);
     let sender = context.sender();
-    let change = self.apply_next(context, FsmState::stay(), sender);
+    let change = self.apply_next(context, FsmState::stay(), &sender);
     self.apply_unhandled_change(change);
   }
 
@@ -618,14 +618,14 @@ where
     result
   }
 
-  fn add_listener(&mut self, context: &mut ActorContext<'_>, listener: ActorRef) {
+  fn add_listener(&mut self, context: &mut ActorContext<'_>, listener: &ActorRef) {
     // Pekko answers every subscribe with the current state, even a
     // repeated one; the set itself holds the listener once.
-    if !self.listeners.contains(&listener) {
+    if !self.listeners.contains(listener) {
       self.listeners.push(listener.clone());
     }
-    if !context.is_watching(&listener) {
-      context.watch_with(&listener, ListenerTerminated(listener.clone()));
+    if !context.is_watching(listener) {
+      context.watch_with(listener, ListenerTerminated(listener.clone()));
       self.watched_listeners.push(listener.clone());
     }
     // When the user already watches the listener, Pekko's `addListener`
@@ -637,7 +637,7 @@ where
     let self_ref = context.self_ref();
     let state = self.current.as_ref().map(|(state, _)| state.clone());
     if let Some(state) = state {
-      context.tell(&listener, CurrentState { fsm: self_ref, state });
+      context.tell(listener, CurrentState { fsm: self_ref, state });
     }
   }
 
@@ -694,7 +694,7 @@ where
     let sender = guard.context.sender();
     match guard.fsm.apply_event(guard.context, event) {
       | Some(next) => {
-        let change = guard.fsm.apply_next(guard.context, next, sender);
+        let change = guard.fsm.apply_next(guard.context, next, &sender);
         guard.fsm.apply_unhandled_change(change);
       },
       | None => guard.fsm.apply_unhandled(guard.context, event),
@@ -727,7 +727,7 @@ where
           had_target = true;
           let sender = context.sender();
           let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
-          applied = guard.fsm.make_transition(guard.context, Some(target), data, Vec::new(), sender);
+          applied = guard.fsm.make_transition(guard.context, Some(target), data, Vec::new(), &sender);
           guard.active = false;
           let flush_result = guard.fsm.flush_timer_ops_result(guard.context);
           drop(guard);
@@ -869,7 +869,7 @@ where
     let missing_reason = self.missing_state_reason(&target);
     let sender = context.sender();
     let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
-    let applied = guard.fsm.make_transition(guard.context, Some(target), data, Vec::new(), sender);
+    let applied = guard.fsm.make_transition(guard.context, Some(target), data, Vec::new(), &sender);
     guard.active = false;
     let flush_result = guard.fsm.flush_timer_ops_result(guard.context);
     drop(guard);
@@ -948,7 +948,7 @@ where
       // timers it reserved, as a constructor failure in Pekko leaves
       // them standing to fire at the stopped actor.
       let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
-      let moved = guard.fsm.make_transition(guard.context, initial, None, Vec::new(), sender);
+      let moved = guard.fsm.make_transition(guard.context, initial, None, Vec::new(), &sender);
       guard.active = false;
       let flush_result = guard.fsm.flush_timer_ops_result(guard.context);
       drop(guard);
@@ -997,7 +997,7 @@ where
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(subscribe) = message.downcast_ref::<SubscribeTransitionCallBack>() {
       let listener = subscribe.0.clone();
-      self.add_listener(context, listener);
+      self.add_listener(context, &listener);
       return;
     }
     if let Some(unsubscribe) = message.downcast_ref::<UnsubscribeTransitionCallBack>() {

@@ -35,7 +35,7 @@ fn user_guardian_watch_keeps_the_incoming_direction_during_shutdown() {
       &executor.system_guardian,
       Props::new(move || TerminationRecorder(inbox.clone())),
       Some("observer"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .unwrap();
   executor.run_until_idle();
@@ -94,8 +94,8 @@ fn user_guardian_watch_does_not_deliver_a_duplicate_or_stale_ticket() {
     "a stale watch delivery is consumed without clearing the failure sender"
   );
   assert!(executor.inner.with(|s| s.user_guardian_pending_watches.contains_key(&old.watch_key())));
-  executor.receive_user_guardian_watch_delivery(fresh_delivery, old.clone());
-  executor.receive_user_guardian_watch_delivery(fresh_delivery, old.clone());
+  executor.receive_user_guardian_watch_delivery(fresh_delivery, &old);
+  executor.receive_user_guardian_watch_delivery(fresh_delivery, &old);
   assert!(executor.inner.with(|s| s.user_guardian_pending_watches.is_empty()));
   assert!(executor.is_watching(&user, &replacement));
   assert!(!executor.guardian_is_down(&user), "a substituted PoisonPill is an ordinary custom value");
@@ -194,7 +194,7 @@ fn user_guardian_watch_closes_on_every_down_path_and_refuses_drop_reentry() {
     assert!(executor.guardian_is_down(&user));
     assert!(!executor.is_watching(&user, &target));
     assert!(executor.inner.with(|s| s.user_guardian_pending_watches.is_empty()));
-    executor.receive_user_guardian_watch_delivery(&queued, pending);
+    executor.receive_user_guardian_watch_delivery(&queued, &pending);
     executor.run_until_idle();
     if !executor.is_actor_terminated(&target) {
       assert!(registered_watchers(&executor, &target).is_empty());

@@ -208,7 +208,7 @@ fn aborting_an_external_child_releases_its_decider_outside_the_executor_locks() 
       Directive::Stop
     });
     executor.stop(&parent);
-    let child = executor.try_spawn_child_from_weak(&parent, Props::empty(), Some("child"), strategy).unwrap();
+    let child = executor.try_spawn_child_from_weak(&parent, Props::empty(), Some("child"), &strategy).unwrap();
     locks.of_mailbox(&child);
     let weak_child = child.mailbox_weak();
     executor.watch(&child, &watchee);
@@ -228,7 +228,7 @@ fn an_explicit_decider_runs_and_releases_its_capture_outside_the_executor_locks(
     let executor = executor();
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
     let top = executor.try_spawn_user(Props::empty(), Some("top")).unwrap();
-    let parent = executor.spawn_child(&top, Props::empty(), Some("parent"), SupervisorStrategy::default_strategy());
+    let parent = executor.spawn_child(&top, Props::empty(), Some("parent"), &SupervisorStrategy::default_strategy());
     executor.run_until_idle();
 
     let function_parent = executor.function_ref("function-parent", |_, _| {});
@@ -250,7 +250,7 @@ fn an_explicit_decider_runs_and_releases_its_capture_outside_the_executor_locks(
         called.fetch_add(1, Ordering::SeqCst);
         Directive::Stop
       });
-      let child = executor.spawn_child(&parent, Props::empty(), Some("child"), strategy);
+      let child = executor.spawn_child(&parent, Props::empty(), Some("child"), &strategy);
       locks.of_mailbox(&child);
       executor.run_until_idle();
       child.tell(Kill, executor.dead_letters());

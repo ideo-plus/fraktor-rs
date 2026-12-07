@@ -85,7 +85,7 @@ fn watch(reply: &TemporaryReply<RecordingSink>, address: &ActorRef, watcher: &Ac
   TemporaryReply::route_system_message(
     Some(reply),
     SystemMessage::Watch { watchee: address.clone(), watcher: watcher.clone() },
-    address.clone(),
+    address,
   );
 }
 
@@ -125,7 +125,7 @@ fn an_unwatched_watcher_is_not_told() {
   TemporaryReply::route_system_message(
     Some(&reply),
     SystemMessage::Unwatch { watchee: fixture.address.clone(), watcher: fixture.watchers[0].clone() },
-    fixture.address.clone(),
+    &fixture.address,
   );
 
   assert!(reply.finish(ReplyOutcome::TimedOut(AskTimeoutException::new(String::from("expired")))));
@@ -155,7 +155,7 @@ fn address_owning(
   let handler = move |_: &ActorRef, message: Message| received.lock().unwrap().push(message);
   let boundary = Arc::new(FunctionBoundary::new(Arc::new(handler)));
   let route: SystemRoute = Arc::new(move |message, recipient| {
-    TemporaryReply::route_system_message(reply.as_deref(), message, recipient);
+    TemporaryReply::route_system_message(reply.as_deref(), message, &recipient);
   });
   let root = fixture.address.path().root().clone();
   let path = Arc::new(ActorPath::from_root(root).with_child("temp").with_child("owner"));

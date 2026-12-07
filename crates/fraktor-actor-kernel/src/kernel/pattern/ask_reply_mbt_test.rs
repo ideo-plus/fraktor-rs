@@ -97,7 +97,7 @@ impl Fixture {
       move |_, message| replies.lock().push(message)
     });
     let future = responder.ask("question");
-    future.pipe_to(asker);
+    future.pipe_to(&asker);
     system.run_until_idle();
     let replier =
       observed.lock().replier.take().ok_or_else(|| IllegalStateException::new("ask was not delivered".into()))?;

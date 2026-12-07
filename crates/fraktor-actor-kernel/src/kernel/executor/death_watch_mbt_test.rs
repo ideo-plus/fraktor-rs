@@ -276,7 +276,7 @@ impl World {
     let names = Names::default();
     let delivered = Delivered::default();
     let p = executor.try_spawn_user(cell("p", &names, &delivered), Some("p")).unwrap();
-    let c = executor.spawn_child(&p, cell("c", &names, &delivered), Some("c"), SupervisorStrategy::default_strategy());
+    let c = executor.spawn_child(&p, cell("c", &names, &delivered), Some("c"), &SupervisorStrategy::default_strategy());
     let w = executor.try_spawn_user(cell("w", &names, &delivered), Some("w")).unwrap();
     let x = executor.try_spawn_user(cell("x", &names, &delivered), Some("x")).unwrap();
     let o = other.try_spawn_user(cell("o", &names, &delivered), Some("o")).unwrap();
@@ -345,7 +345,7 @@ impl World {
           self.actor("p"),
           cell("c", &self.names, &self.delivered),
           Some("c"),
-          SupervisorStrategy::default_strategy(),
+          &SupervisorStrategy::default_strategy(),
         );
         self.names.lock().unwrap().push((child.clone(), "c"));
         self.refs.insert("c", child);

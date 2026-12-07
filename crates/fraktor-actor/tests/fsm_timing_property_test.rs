@@ -414,7 +414,7 @@ struct Move {
 
 const B: u8 = 2;
 const MISSING: u8 = 3;
-fn states(clock: ManualClock, trace: Trace) -> Fsm<u8, ()> {
+fn states(clock: &ManualClock, trace: &Trace) -> Fsm<u8, ()> {
   let mut fsm = Fsm::new();
   fsm.start_with(0, ());
   for state in 0..=B {
@@ -531,7 +531,7 @@ impl StateModel {
 fn selected_state_timeouts_and_stop_reason_follow_transitions() {
   for seed in 1..=32 {
     let mut rng = SplitMix64::new(seed);
-    let mut w = World::new(states);
+    let mut w = World::new(|clock, trace| states(&clock, &trace));
     let mut model = StateModel::default();
     for step in 0..96 {
       let transition = match rng.below(6) {
@@ -588,7 +588,7 @@ fn selected_state_timeouts_and_stop_reason_follow_transitions() {
 fn issue368_r10_fsm_state_stop_ending_follows_recorded_stop_reason() {
   for seed in 1..=32 {
     let mut rng = SplitMix64::new(seed);
-    let mut w = World::new(states);
+    let mut w = World::new(|clock, trace| states(&clock, &trace));
     let mut model = StateModel::default();
     for step in 0..96 {
       let transition = match rng.below(6) {

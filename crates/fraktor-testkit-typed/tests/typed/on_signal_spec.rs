@@ -56,7 +56,7 @@ fn an_actor_on_signal_behavior_must_correctly_install_the_signal_handler() {
     })
   });
   kit.spawn(behavior);
-  probe.expect_message(Done);
+  probe.expect_message(&Done);
 }
 
 /// `OnSignalSpec.stopper`.
@@ -86,7 +86,7 @@ fn execute_post_stop_for_child(children: usize) {
   let probe = kit.create_test_probe_named::<Done>("post-stop-child");
   let stopper_ref = kit.spawn(stopper(probe.actor_ref().clone(), children));
   stopper_ref.tell(String::from("stop"));
-  probe.expect_message(Done);
+  probe.expect_message(&Done);
 }
 
 fn execute_post_stop_for_guardian_behavior(children: usize) {
@@ -95,7 +95,7 @@ fn execute_post_stop_for_guardian_behavior(children: usize) {
   let system = ActorSystem::new(stopper(probe.actor_ref().clone(), children), "work", Arc::new(ChannelBoundary::new()));
   system.tell(String::from("stop"));
   system.classic().downgrade().run_until_idle();
-  probe.expect_message(Done);
+  probe.expect_message(&Done);
 }
 
 #[test]

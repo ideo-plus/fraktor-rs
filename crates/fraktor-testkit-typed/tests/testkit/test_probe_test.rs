@@ -106,7 +106,7 @@ fn test_expect_message() {
   let probe = TestProbe::<&'static str>::new(kit.system());
 
   probe.actor_ref().tell("message");
-  let message_result = probe.expect_message("message");
+  let message_result = probe.expect_message(&"message");
   assert_eq!(message_result, "message");
 
   probe.actor_ref().tell("message2");

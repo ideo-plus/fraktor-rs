@@ -59,14 +59,14 @@ impl DispatcherTaskExecutor {
     drop(previous);
   }
 
-  fn publish(&self, error: Error) {
+  fn publish(&self, error: &Error) {
     let stream = self.event_stream.with(|stream| stream.clone());
     if let Some(stream) = stream {
       DispatchFailureReporting::report(&stream, error.clone());
     }
     let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
-      sink.publish(&error);
+      sink.publish(error);
     }
   }
 }
@@ -77,7 +77,7 @@ impl TaskExecutor for DispatcherTaskExecutor {
   }
 
   fn report_failure(&self, message: Option<&str>) {
-    self.publish(Error::new(DEFAULT_DISPATCHER_ID.to_string(), ACTOR_LOG_CLASS, message.unwrap_or_default()));
+    self.publish(&Error::new(DEFAULT_DISPATCHER_ID.to_string(), ACTOR_LOG_CLASS, message.unwrap_or_default()));
   }
 
   fn report_failure_with_cause(
@@ -91,6 +91,6 @@ impl TaskExecutor for DispatcherTaskExecutor {
     if let Some(cause) = cause {
       error = error.with_captured_cause(ErrorCause::from_payload(cause));
     }
-    self.publish(error);
+    self.publish(&error);
   }
 }

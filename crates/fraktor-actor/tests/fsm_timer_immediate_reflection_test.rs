@@ -86,7 +86,7 @@ impl World {
     Self { system, clock, log, dead_letters, tester }
   }
 
-  fn spawn(&mut self, strategy: SupervisorStrategy) -> ActorRef {
+  fn spawn(&mut self, strategy: &SupervisorStrategy) -> ActorRef {
     let log = self.log.clone();
     let clock = self.clock.clone();
     let props = Props::new(move || timer_machine(log.clone(), clock.clone()));
@@ -214,7 +214,7 @@ fn timer_machine(log: Log, clock: ManualClock) -> Fsm<u8, ()> {
 #[test]
 fn cancelled_kill_timer_before_panic_does_not_kill_restarted_instance() {
   let mut world = World::new();
-  let actor = world.spawn(SupervisorStrategy::default_strategy());
+  let actor = world.spawn(&SupervisorStrategy::default_strategy());
   world.send(&actor, "arm-kill");
   world.send(&actor, "cancel-kill-advance-panic");
 
@@ -227,7 +227,7 @@ fn cancelled_kill_timer_before_panic_does_not_kill_restarted_instance() {
 #[test]
 fn cancelled_timer_before_panic_does_not_fire_when_actor_continues() {
   let mut world = World::new();
-  let actor = world.spawn(SupervisorStrategy::default_strategy());
+  let actor = world.spawn(&SupervisorStrategy::default_strategy());
   world.send(&actor, "arm-pp");
   let outcome =
     world.system.downgrade().receive_directly(&actor, Message::new("cancel-pp-advance-panic"), world.tester.clone());
@@ -242,7 +242,7 @@ fn cancelled_timer_before_panic_does_not_fire_when_actor_continues() {
 #[test]
 fn started_timer_before_panic_fires_from_call_site_when_actor_continues() {
   let mut world = World::new();
-  let actor = world.spawn(SupervisorStrategy::default_strategy());
+  let actor = world.spawn(&SupervisorStrategy::default_strategy());
   let outcome =
     world.system.downgrade().receive_directly(&actor, Message::new("start-tick-advance-panic"), world.tester.clone());
   assert!(matches!(outcome, RunOutcome::Failed { .. }));
@@ -258,7 +258,7 @@ fn started_timer_before_panic_fires_from_call_site_when_actor_continues() {
 #[test]
 fn timer_started_in_state_function_counts_deadline_from_call_site() {
   let mut world = World::new();
-  let actor = world.spawn(SupervisorStrategy::default_strategy());
+  let actor = world.spawn(&SupervisorStrategy::default_strategy());
   world.send(&actor, "start-tick-advance-ok");
 
   assert_eq!(world.received("tick"), 0);
@@ -271,7 +271,7 @@ fn timer_started_in_state_function_counts_deadline_from_call_site() {
 #[test]
 fn timer_started_in_transition_handler_counts_deadline_from_call_site() {
   let mut world = World::new();
-  let actor = world.spawn(SupervisorStrategy::default_strategy());
+  let actor = world.spawn(&SupervisorStrategy::default_strategy());
   world.send(&actor, "goto-2");
 
   assert_eq!(world.received("tick"), 0);
@@ -284,7 +284,7 @@ fn timer_started_in_transition_handler_counts_deadline_from_call_site() {
 #[test]
 fn stopped_actor_with_stop_reason_delivers_timer_dead_letter_from_call_site() {
   let mut world = World::new();
-  let actor = world.spawn(SupervisorStrategy::stopping_strategy());
+  let actor = world.spawn(&SupervisorStrategy::stopping_strategy());
   world.send(&actor, "miss");
   world.send(&actor, "start-tick-advance-panic");
   assert!(world.system.is_actor_terminated(&actor));
@@ -303,7 +303,7 @@ fn stopped_actor_with_stop_reason_delivers_timer_dead_letter_from_call_site() {
 #[test]
 fn cancelled_kill_timer_in_transition_handler_before_panic_does_not_fire() {
   let mut world = World::new();
-  let actor = world.spawn(SupervisorStrategy::default_strategy());
+  let actor = world.spawn(&SupervisorStrategy::default_strategy());
   world.send(&actor, "arm-kill");
   world.send(&actor, "goto-3");
 
@@ -314,7 +314,7 @@ fn cancelled_kill_timer_in_transition_handler_before_panic_does_not_fire() {
 
 fn assert_rearm_rejection_cancels_old_kill_immediately(event: &'static str) {
   let mut world = World::new();
-  let actor = world.spawn(SupervisorStrategy::default_strategy());
+  let actor = world.spawn(&SupervisorStrategy::default_strategy());
   world.send(&actor, "arm-old-kill");
   world.send(&actor, event);
 

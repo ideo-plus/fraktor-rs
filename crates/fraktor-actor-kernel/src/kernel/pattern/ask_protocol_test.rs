@@ -112,7 +112,7 @@ fn ask_timeout_sends_the_piped_failure_outside_the_reply_slot_lock() {
   let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
   let future = ask_held(&responder);
   let (recipient, received) = recorder(&mut system, &future.slot);
-  future.pipe_to(recipient);
+  future.pipe_to(&recipient);
   advance_manual_clock(TIMEOUT);
 
   assert!(future.is_completed(), "looking at the ask after its deadline expires it");
@@ -128,7 +128,7 @@ fn a_pipe_arms_the_deadline_that_fails_its_recipient() {
   let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
   let future = ask_held(&responder);
   let (recipient, received) = recorder(&mut system, &future.slot);
-  future.pipe_to(recipient);
+  future.pipe_to(&recipient);
   assert_eq!(armed_decisions(), 1, "the pipe arms the ask's deadline");
 
   advance_manual_clock(TIMEOUT);
@@ -147,7 +147,7 @@ fn the_deadline_of_a_dropped_piped_ask_holds_its_slot_until_it_runs() {
   let future = ask_held(&responder);
   let weak_slot = Arc::downgrade(&future.slot);
   let (recipient, received) = recorder(&mut system, &future.slot);
-  future.pipe_to(recipient);
+  future.pipe_to(&recipient);
   drop(future);
   assert!(weak_slot.upgrade().is_some(), "the armed deadline keeps the slot of the dropped ask");
 
@@ -168,7 +168,7 @@ fn a_reply_stops_the_deadline_and_releases_the_slot() {
   let future = ask_held(&responder);
   let weak_slot = Arc::downgrade(&future.slot);
   let (recipient, received) = recorder(&mut system, &future.slot);
-  future.pipe_to(recipient);
+  future.pipe_to(&recipient);
   let replier = ask_sender.take();
   replier.tell("reply", responder.clone());
   assert_eq!(armed_decisions(), 0, "the reply stopped the deadline");
@@ -206,8 +206,8 @@ fn a_panicking_piped_recipient_does_not_stop_the_next_expiry_or_the_wait() {
   let panicking =
     system.function_ref("panicking", |_: Option<&ActorRef>, _: Message| panic!("piped recipient failure"));
   let (recipient, received) = recorder(&mut system, &future.slot);
-  future.pipe_to(panicking);
-  future.pipe_to(recipient);
+  future.pipe_to(&panicking);
+  future.pipe_to(&recipient);
   assert_eq!(armed_decisions(), 1, "both recipients are piped before the deadline");
   advance_manual_clock(TIMEOUT);
 
@@ -277,7 +277,7 @@ fn an_ask_pending_at_its_systems_termination_keeps_no_deadline() {
   let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
   let future = ask_held(&responder);
   let (recipient, received) = recorder(&mut observer, &future.slot);
-  future.pipe_to(recipient);
+  future.pipe_to(&recipient);
   assert_eq!(armed_decisions(), 1, "the pipe arms the ask's deadline");
 
   drop(system.terminate());
@@ -302,7 +302,7 @@ fn an_ask_past_its_deadline_at_its_systems_termination_expires() {
   let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
   let future = ask_held(&responder);
   let (recipient, received) = recorder(&mut observer, &future.slot);
-  future.pipe_to(recipient);
+  future.pipe_to(&recipient);
   advance_manual_clock(TIMEOUT);
 
   drop(system.terminate());
@@ -343,7 +343,7 @@ fn a_decision_that_runs_after_the_termination_does_not_arm_the_discarded_deadlin
     responder.tell("question", replier);
   });
   let (recipient, _received) = recorder(&mut observer, &future.slot);
-  future.pipe_to(recipient);
+  future.pipe_to(&recipient);
   let decision = KEPT.with(|kept| kept.borrow_mut().pop()).expect("the pipe arms the deadline");
 
   // The termination discards the deadline while the decision, about to run,

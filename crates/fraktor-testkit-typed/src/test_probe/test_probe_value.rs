@@ -140,7 +140,7 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   /// # Panics
   ///
   /// Panics when no message arrives in time, or the next one is another.
-  pub fn expect_message(&self, expected: M) -> M
+  pub fn expect_message(&self, expected: &M) -> M
   where
     M: PartialEq,
   {
@@ -155,7 +155,7 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   /// # Panics
   ///
   /// Panics as [`Self::expect_message`] does.
-  pub fn expect_message_within(&self, max: Duration, expected: M) -> M
+  pub fn expect_message_within(&self, max: Duration, expected: &M) -> M
   where
     M: PartialEq,
   {
@@ -164,12 +164,12 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
 
   /// Mirrors `TestProbeImpl.expectMessage_internal`, with `max` already
   /// dilated.
-  fn expect_message_for(&self, max: Duration, expected: M) -> M
+  fn expect_message_for(&self, max: Duration, expected: &M) -> M
   where
     M: PartialEq,
   {
     match self.receive_one(max) {
-      | Some(message) if message == expected => message,
+      | Some(message) if message == *expected => message,
       | Some(message) => panic!("expected {expected:?}, found {message:?}"),
       | None => panic!("timeout ({max:?}) during expectMessage while waiting for {expected:?}"),
     }

@@ -273,7 +273,7 @@ fn builtin_logger_queue_flushes_matching_log_events_on_stop_without_dead_letters
       &parent,
       Props::empty().with_mailbox("pekko.actor.mailbox.logger-queue"),
       Some("logger"),
-      SupervisorStrategy::default_strategy(),
+      &SupervisorStrategy::default_strategy(),
     )
     .expect("logger-queue must be accepted");
   system.run_until_idle();

@@ -651,12 +651,8 @@ fn r7_function_ref_parent_escalate_resumes_created_child_and_skips_uncreated_chi
   let escalate = SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Escalate);
 
   // Created child: resumes and handles subsequent messages with 0 errors published.
-  let created = system.downgrade().spawn_child(
-    &fn_parent,
-    worker_props("fn-child", "fn-boom", &log),
-    Some("fn-child"),
-    escalate.clone(),
-  );
+  let created =
+    system.downgrade().spawn_child(&fn_parent, worker_props("fn-child", "fn-boom", &log), Some("fn-child"), &escalate);
   created.tell("ping", system.dead_letters());
   created.tell("fail", system.dead_letters());
   created.tell("ping", system.dead_letters());
@@ -672,7 +668,7 @@ fn r7_function_ref_parent_escalate_resumes_created_child_and_skips_uncreated_chi
     &fn_parent,
     Props::new(move || FailingStartLeaf { log: Arc::clone(&init_log) }),
     Some("fn-init-fail"),
-    escalate,
+    &escalate,
   );
   uncreated.tell("ping", system.dead_letters());
   system.run_until_idle();
@@ -736,7 +732,7 @@ fn r8_decider_panicked_inline_function_ref_publishes_only_decider_panic() {
     &fn_parent,
     worker_props("inline-child", "inline-child-original-boom", &log),
     Some("inline-child"),
-    panicking_strategy,
+    &panicking_strategy,
   );
   child.tell("ping", system.dead_letters());
   child.tell("fail", system.dead_letters());

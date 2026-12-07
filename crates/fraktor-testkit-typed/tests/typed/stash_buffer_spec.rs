@@ -149,7 +149,7 @@ fn a_stash_buffer_must_unstash_to_returned_behaviors() {
 
   let value_inbox = TestInbox::<String>::new();
   buffer.unstash_all(&mut context, collecting(String::new(), value_inbox.actor_ref().clone()));
-  value_inbox.expect_message(text("m1m2m3"));
+  value_inbox.expect_message(&text("m1m2m3"));
   assert!(buffer.is_empty());
 }
 
@@ -178,7 +178,7 @@ fn a_stash_buffer_must_undefer_returned_behaviors_when_unstashing() {
 
   let value_inbox = TestInbox::<String>::new();
   buffer.unstash_all(&mut context, behavior(String::new(), value_inbox.actor_ref().clone()));
-  value_inbox.expect_message(text("m1m2m3"));
+  value_inbox.expect_message(&text("m1m2m3"));
   assert!(buffer.is_empty());
 }
 
@@ -211,7 +211,7 @@ fn a_stash_buffer_must_be_able_to_stash_while_unstashing() {
   // the call is made, not unstash new messages added to the buffer while
   // unstashing.
   let b2 = buffer.unstash_all(&mut context, behavior(String::new(), value_inbox.actor_ref().clone(), buffer.clone()));
-  value_inbox.expect_message(text("m1m3"));
+  value_inbox.expect_message(&text("m1m3"));
   assert_eq!(buffer.size(), 1);
   assert_eq!(buffer.head().as_deref(), Some("m2"));
 
@@ -255,12 +255,12 @@ fn a_stash_buffer_must_unstash_at_most_the_number_of_messages_in_the_buffer() {
     20,
     identity,
   );
-  value_inbox.expect_message(text("m1m3"));
+  value_inbox.expect_message(&text("m1m3"));
   assert_eq!(buffer.size(), 2);
   assert_eq!(buffer.head().as_deref(), Some("m4"));
 
   buffer.unstash(&mut context, b2, 20, identity);
-  value_inbox.expect_message(text("m1m3m4"));
+  value_inbox.expect_message(&text("m1m3m4"));
   assert_eq!(buffer.size(), 0);
 }
 
@@ -307,7 +307,7 @@ fn a_stash_buffer_must_be_able_to_clear_while_unstashing() {
   buffer.stash(text("get"));
   buffer.unstash_all(&mut context, b2);
   // clear called before processing m3 so not included
-  value_inbox.expect_message(text("m1m2"));
+  value_inbox.expect_message(&text("m1m2"));
 }
 
 // A StashBuffer must "fail quick on invalid start behavior".

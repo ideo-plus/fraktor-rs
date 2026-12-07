@@ -252,7 +252,7 @@ impl Actor for TestSupervisor {
     let Some(props) = message.downcast_ref::<Props>() else {
       return;
     };
-    let child = context.actor_of_with_strategy(props.clone(), self.strategy.clone());
+    let child = context.actor_of_with_strategy(props.clone(), &self.strategy);
     context.sender().tell(child, context.self_ref());
   }
 }
@@ -315,9 +315,9 @@ impl ActorLifeCycleSpecCase {
     ImplicitSender::self_actor_ref(&self.fraktor_spec)
   }
 
-  fn expect_report(&mut self, expected: Report) {
+  fn expect_report(&mut self, expected: &Report) {
     let found: Report = self.fraktor_spec.expect_msg_type();
-    assert_eq!(found, expected, "expected {expected:?}, found {found:?}");
+    assert_eq!(found, *expected, "expected {expected:?}, found {found:?}");
   }
 
   fn expect_str(&mut self, expected: &'static str) {
@@ -387,31 +387,31 @@ fn invoke_pre_restart_pre_start_post_restart_when_using_one_for_one_strategy() {
     ActorLifeCycleSpecCase::child_under(&supervisor, props)
   };
 
-  case.expect_report(Report::new("preStart", id, 0));
+  case.expect_report(&Report::new("preStart", id, 0));
 
   // Original: `filterException[ActorKilledException] { ... }` wraps the whole
   // body, because each Kill logs `ActorKilledException` once. The port keeps one
   // interception per Kill, each expecting exactly one occurrence.
   case.kill(&restarter);
-  case.expect_report(Report::new("preRestart", id, 0));
-  case.expect_report(Report::new("postRestart", id, 1));
+  case.expect_report(&Report::new("preRestart", id, 0));
+  case.expect_report(&Report::new("postRestart", id, 1));
   restarter.tell("status", case.self_actor_ref());
-  case.expect_report(Report::new("OK", id, 1));
+  case.expect_report(&Report::new("OK", id, 1));
 
   case.kill(&restarter);
-  case.expect_report(Report::new("preRestart", id, 1));
-  case.expect_report(Report::new("postRestart", id, 2));
+  case.expect_report(&Report::new("preRestart", id, 1));
+  case.expect_report(&Report::new("postRestart", id, 2));
   restarter.tell("status", case.self_actor_ref());
-  case.expect_report(Report::new("OK", id, 2));
+  case.expect_report(&Report::new("OK", id, 2));
 
   case.kill(&restarter);
-  case.expect_report(Report::new("preRestart", id, 2));
-  case.expect_report(Report::new("postRestart", id, 3));
+  case.expect_report(&Report::new("preRestart", id, 2));
+  case.expect_report(&Report::new("postRestart", id, 3));
   restarter.tell("status", case.self_actor_ref());
-  case.expect_report(Report::new("OK", id, 3));
+  case.expect_report(&Report::new("OK", id, 3));
 
   case.kill(&restarter);
-  case.expect_report(Report::new("postStop", id, 3));
+  case.expect_report(&Report::new("postStop", id, 3));
   case.expect_no_message();
   case.stop(&supervisor);
 }
@@ -437,27 +437,27 @@ fn default_for_pre_restart_and_post_restart_calls_post_stop_and_pre_start() {
     ActorLifeCycleSpecCase::child_under(&supervisor, props)
   };
 
-  case.expect_report(Report::new("preStart", id, 0));
+  case.expect_report(&Report::new("preStart", id, 0));
   case.kill(&restarter);
-  case.expect_report(Report::new("postStop", id, 0));
-  case.expect_report(Report::new("preStart", id, 1));
+  case.expect_report(&Report::new("postStop", id, 0));
+  case.expect_report(&Report::new("preStart", id, 1));
   restarter.tell("status", case.self_actor_ref());
-  case.expect_report(Report::new("OK", id, 1));
+  case.expect_report(&Report::new("OK", id, 1));
 
   case.kill(&restarter);
-  case.expect_report(Report::new("postStop", id, 1));
-  case.expect_report(Report::new("preStart", id, 2));
+  case.expect_report(&Report::new("postStop", id, 1));
+  case.expect_report(&Report::new("preStart", id, 2));
   restarter.tell("status", case.self_actor_ref());
-  case.expect_report(Report::new("OK", id, 2));
+  case.expect_report(&Report::new("OK", id, 2));
 
   case.kill(&restarter);
-  case.expect_report(Report::new("postStop", id, 2));
-  case.expect_report(Report::new("preStart", id, 3));
+  case.expect_report(&Report::new("postStop", id, 2));
+  case.expect_report(&Report::new("preStart", id, 3));
   restarter.tell("status", case.self_actor_ref());
-  case.expect_report(Report::new("OK", id, 3));
+  case.expect_report(&Report::new("OK", id, 3));
 
   case.kill(&restarter);
-  case.expect_report(Report::new("postStop", id, 3));
+  case.expect_report(&Report::new("postStop", id, 3));
   case.expect_no_message();
   case.stop(&supervisor);
 }
@@ -483,11 +483,11 @@ fn not_invoke_pre_restart_and_post_restart_when_never_restarted_using_one_for_on
     ActorLifeCycleSpecCase::child_under(&supervisor, props)
   };
 
-  case.expect_report(Report::new("preStart", id, 0));
+  case.expect_report(&Report::new("preStart", id, 0));
   actor.tell("status", case.self_actor_ref());
-  case.expect_report(Report::new("OK", id, 0));
+  case.expect_report(&Report::new("OK", id, 0));
   case.stop(&actor);
-  case.expect_report(Report::new("postStop", id, 0));
+  case.expect_report(&Report::new("postStop", id, 0));
   case.expect_no_message();
   case.stop(&supervisor);
 }
@@ -559,7 +559,7 @@ fn not_break_supervisor_strategy_due_to_unhandled_exception_in_pre_start() {
   let _child = ActorLifeCycleSpecCase::child_under(&supervisor, props);
 
   for expected in 0..=max_retry {
-    case.expect_report(Report::new("preStart", id, expected));
+    case.expect_report(&Report::new("preStart", id, expected));
   }
   case.expect_no_message();
   case.stop(&supervisor);

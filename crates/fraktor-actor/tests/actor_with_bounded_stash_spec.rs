@@ -139,7 +139,7 @@ fn expect_dead_letter(kit: &mut TestKit, expected: &'static str, sender: &ActorR
 }
 
 // Original: `testDeadLetters`.
-fn test_dead_letters(kit: &mut TestKit, stasher: ActorRef) {
+fn test_dead_letters(kit: &mut TestKit, stasher: &ActorRef) {
   let test_actor = kit.test_actor();
   kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
   for text in &HELLOS[..11] {
@@ -147,17 +147,17 @@ fn test_dead_letters(kit: &mut TestKit, stasher: ActorRef) {
     kit.expect_msg("ok");
   }
   stasher.tell("world", test_actor.clone());
-  expect_dead_letter(kit, "hello1", &test_actor, &stasher);
+  expect_dead_letter(kit, "hello1", &test_actor, stasher);
   // Single-threaded ManualExecutor with pushTimeOut=0 (#256): drain unstashed messages before PoisonPill.
   while kit.system_mut().run_one() {}
   stasher.tell(PoisonPill, test_actor.clone());
   for text in &HELLOS[1..11] {
-    expect_dead_letter(kit, text, &test_actor, &stasher);
+    expect_dead_letter(kit, text, &test_actor, stasher);
   }
 }
 
 // Original: `testStashOverflowException`.
-fn test_stash_overflow(kit: &mut TestKit, stasher: ActorRef) {
+fn test_stash_overflow(kit: &mut TestKit, stasher: &ActorRef) {
   let test_actor = kit.test_actor();
   kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
   for text in &HELLOS[..20] {
@@ -167,7 +167,7 @@ fn test_stash_overflow(kit: &mut TestKit, stasher: ActorRef) {
   stasher.tell("hello21", test_actor.clone());
   kit.expect_msg("STASHOVERFLOW");
   for text in &HELLOS[..20] {
-    expect_dead_letter(kit, text, &test_actor, &stasher);
+    expect_dead_letter(kit, text, &test_actor, stasher);
   }
 }
 
@@ -177,7 +177,7 @@ fn bounded_stash_dead_letters_on_unstash_overflow_via_dispatcher() {
   let mut kit = kit();
   let stasher =
     kit.system_mut().actor_of(Props::new(|| StashingActor { after_world: false }).with_dispatcher("my-dispatcher-1"));
-  test_dead_letters(&mut kit, stasher);
+  test_dead_letters(&mut kit, &stasher);
 }
 
 // Original: "end up in DeadLetters in case of a capacity violation when configured via mailbox"
@@ -186,7 +186,7 @@ fn bounded_stash_dead_letters_on_unstash_overflow_via_mailbox() {
   let mut kit = kit();
   let stasher =
     kit.system_mut().actor_of(Props::new(|| StashingActor { after_world: false }).with_mailbox("my-mailbox-1"));
-  test_dead_letters(&mut kit, stasher);
+  test_dead_letters(&mut kit, &stasher);
 }
 
 // Original: "throw a StashOverflowException in case of a stash capacity violation when configured via dispatcher"
@@ -196,7 +196,7 @@ fn bounded_stash_overflows_at_the_twenty_first_stash_via_dispatcher() {
   let stasher = kit
     .system_mut()
     .actor_of(Props::new(|| StashingActorWithOverflow { stashed: 0 }).with_dispatcher("my-dispatcher-2"));
-  test_stash_overflow(&mut kit, stasher);
+  test_stash_overflow(&mut kit, &stasher);
 }
 
 // Original: "throw a StashOverflowException in case of a stash capacity violation when configured via mailbox"
@@ -205,7 +205,7 @@ fn bounded_stash_overflows_at_the_twenty_first_stash_via_mailbox() {
   let mut kit = kit();
   let stasher =
     kit.system_mut().actor_of(Props::new(|| StashingActorWithOverflow { stashed: 0 }).with_mailbox("my-mailbox-2"));
-  test_stash_overflow(&mut kit, stasher);
+  test_stash_overflow(&mut kit, &stasher);
 }
 
 // Original: "get stash capacity from aliased dispatchers"
@@ -215,7 +215,7 @@ fn bounded_stash_resolves_stash_capacity_through_dispatcher_aliases() {
   let stasher = kit
     .system_mut()
     .actor_of(Props::new(|| StashingActor { after_world: false }).with_dispatcher("my-aliased-dispatcher-2"));
-  test_dead_letters(&mut kit, stasher);
+  test_dead_letters(&mut kit, &stasher);
   // The alias resolves the stash capacity of 20 as well: through the
   // alias, the overflow case also ends at the twenty-first stash. The
   // alias points at dispatcher-1, whose mailbox capacity is 10, so at

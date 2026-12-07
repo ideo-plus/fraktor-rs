@@ -25,7 +25,7 @@ fn stopping_a_subscriber_after_dropping_its_bus_does_not_publish_bus_debug() {
     let classifier = classifier.clone();
     move |_: &u32| classifier.clone()
   });
-  assert!(bus.subscribe(subscriber.clone(), classifier));
+  assert!(bus.subscribe(&subscriber, &classifier));
   system.run_until_idle();
   assert!(received.lock().unwrap().iter().any(|(source, _)| source == "DroppedBusDebug.Bus"));
   received.lock().unwrap().clear();

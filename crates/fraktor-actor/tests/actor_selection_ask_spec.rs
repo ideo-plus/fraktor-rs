@@ -86,7 +86,7 @@ fn r1_selection_ask_succeeds_with_wait_driver_and_manual_drive() {
     let mut recipient = TestProbe::new(&mut system);
 
     let future = selection.ask("pong");
-    future.pipe_to(recipient.ref_handle());
+    future.pipe_to(&recipient.ref_handle());
     system.run_until_idle();
     assert!(future.is_completed(), "reply should complete the ask after run_until_idle");
     let reply = future.try_await_result(Duration::ZERO).expect("reply should be ready");

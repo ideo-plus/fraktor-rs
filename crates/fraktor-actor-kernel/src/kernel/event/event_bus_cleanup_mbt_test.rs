@@ -64,7 +64,7 @@ impl ActorBusFixture {
 
   fn register(&mut self) {
     let bus = self.bus.as_mut().expect("the trace owns the actor bus");
-    assert!(bus.subscribe(self.subscriber.clone(), self.classifier.clone()));
+    assert!(bus.subscribe(&self.subscriber, &self.classifier));
   }
 
   fn registration_alive(&self) -> bool {
