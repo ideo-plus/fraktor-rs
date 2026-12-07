@@ -34,8 +34,9 @@
 //! the system did with the selection's message: the ask that ended with it,
 //! 0 when a dead letter was published instead, -2 when neither happened, and
 //! -1 when the step sent no selection. `pending` is the asks not ended yet.
-//! `registered` is read back as `pending`, so a trace in which an ended ask
-//! stays registered disagrees with the implementation.
+//! `registered` is the asks whose reply address the system's `/temp` table
+//! still finds by its name; `holder` keeps every address alive, so an ended
+//! ask is missing from it only when the table let it go.
 //!
 //! The negative controls replay the spec's broken shapes; the implementation
 //! sends both selections to dead letters, so the replay stops on `delivered`.
@@ -205,6 +206,19 @@ impl World {
     self.delivered = -1;
   }
 
+  fn registered(&self) -> Result<BTreeSet<i64>> {
+    let tree = self.holder.actor_tree().ok_or_else(|| std::io::Error::other("the holder reaches no actor tree"))?;
+    Ok(
+      self
+        .asks
+        .iter()
+        .enumerate()
+        .filter(|(_, ask)| tree.temp_actor(ask.address.path().name()).is_some())
+        .map(|(index, _)| i64::try_from(index).unwrap_or(i64::MAX) + 1)
+        .collect(),
+    )
+  }
+
   fn pending(&self) -> BTreeSet<i64> {
     self
       .asks
@@ -243,11 +257,10 @@ impl TempContainerDriver {
 impl State<TempContainerDriver> for TempContainerState {
   fn from_driver(driver: &TempContainerDriver) -> Result<Self> {
     let world = driver.world.as_ref().ok_or_else(|| std::io::Error::other("no system before init"))?;
-    let pending = world.pending();
     Ok(Self {
       started: i64::try_from(world.asks.len())?,
-      registered: pending.clone(),
-      pending,
+      pending: world.pending(),
+      registered: world.registered()?,
       delivered: world.delivered,
     })
   }

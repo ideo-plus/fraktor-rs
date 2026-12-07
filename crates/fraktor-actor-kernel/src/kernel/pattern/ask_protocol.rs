@@ -491,6 +491,13 @@ pub(crate) struct AskHandle {
   /// The contexts whose waits may drive the recipient's system, when the
   /// recipient reaches them.
   wait_drivers: Option<Arc<WaitDrivers>>,
+  /// The reply address itself, kept while the handle lives so that the
+  /// recipient can keep only its path and reply through a selection of it,
+  /// as Pekko's `/temp` container keeps the `PromiseActorRef` it registered
+  /// until the ask ends (`ActorRef.scala:740`, `ActorRefProvider.scala:612`).
+  /// The `/temp` table holds the address weakly; holding it here instead
+  /// leaves no cycle, since nothing the address reaches holds the handle.
+  _address: Option<ActorRef>,
 }
 
 impl AskHandle {
@@ -511,7 +518,7 @@ impl AskHandle {
   fn settled(outcome: AskOutcome) -> Self {
     let mut state = AskState::new(AskDeadline::Unspecified, AskTimer::LINKED);
     state.outcome = Some(outcome);
-    Self { slot: Arc::new(spin::Mutex::new(state)), reply: None, wait_drivers: None }
+    Self { slot: Arc::new(spin::Mutex::new(state)), reply: None, wait_drivers: None, _address: None }
   }
 
   fn expire_if_due(&self) {
@@ -654,8 +661,9 @@ impl ActorRef {
       slot.lock().temp = Some(temp);
     }
     let wait_drivers = self.wait_drivers();
+    let address = replier.clone();
     send(replier);
-    AskHandle { slot, reply: Some(reply), wait_drivers }
+    AskHandle { slot, reply: Some(reply), wait_drivers, _address: Some(address) }
   }
 
   /// Returns a temporary handle under this handle's root that hands each
