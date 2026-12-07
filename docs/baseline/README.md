@@ -89,8 +89,9 @@ v2.0.0 で原典に新しく入ったテストで、台帳にノードが無い�
 
 - 台帳で `verified_against: v2.0.0` なのに、上の 3 報告書の表に載っていない id（未記載）は、
   `uv run --with pyyaml python3 ledger/tools/report_ledger_1to1.py list-undocumented` が標準出力に出す。
-  一覧のファイルはリポジトリに置かない（#1416。台帳から全部導けるので、置くとノードを照合する PR が
-  毎回同じ一覧に行を足して競合する）。報告書の行と台帳が 1 対 1 かは `report_ledger_1to1.py check` が
+  一覧のファイルは作らない（#1416。台帳から全部導けるので、置くとノードを照合する PR が毎回同じ一覧に
+  行を足して競合する）。`v2.0.0-undocumented-nodes.tsv` は #1747 で消すまで残るが、どの検査も見ず、
+  古いまま止まっている。今の未記載は `list-undocumented` で見る。報告書の行と台帳が 1 対 1 かは `report_ledger_1to1.py check` が
   CI で見る
 
 ## 基準を変えるとき

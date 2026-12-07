@@ -11,7 +11,7 @@
 - 照合タグの列を持たない報告書は存在だけを見る（台帳が unported のままでも落ちない）
 - 報告書の中の、報告書の表でない表（id の列だけの決定表、コードブロックの中の行）は読まない
 - list-undocumented は id の順に標準出力へ書き、2 回目は同じ内容。category は分類器の値を使い、
-  規則外の category は拒否する。一覧のファイルはリポジトリに置かない（#1416）
+  規則外の category は拒否する。一覧のファイルを書かない（#1416）
 
 使い方:
     uv run --with pyyaml python3 ledger/tools/report_ledger_1to1_test.py
@@ -152,7 +152,6 @@ def test_check_passes_on_this_repository():
     found, summary = tool.violations(REPO, REPO / "ledger" / "nodes.yaml")
     assert found == [], found
     assert summary["reports"] == len(tool.REPORTS), summary
-    assert not (REPO / "docs" / "baseline" / "v2.0.0-undocumented-nodes.tsv").exists()
     print(f"2. このリポジトリで 0（報告書 {summary['reports']} 件 / 表 {summary['rows']} 行、"
           f"台帳の v2.0.0 {summary['tagged']} 件、未記載 {summary['undocumented']} 件）")
 
