@@ -45,12 +45,8 @@ FIXTURE = Fixture(
             "clear_misses_the_call",
             (
                 (
-                    'else if (reaction == "clear") empty(store)',
-                    'else if (reaction == "clear") { ...empty(store), buffer: store.buffer }',
-                ),
-                (
-                    'else if (reaction == "clearThenStash") add(empty(store))',
-                    'else if (reaction == "clearThenStash") add({ ...empty(store), buffer: store.buffer })',
+                    'else if (reaction == "clear" or reaction == "clearThenStash") empty(store)',
+                    'else if (reaction == "clear" or reaction == "clearThenStash") { ...empty(store), buffer: store.buffer }',
                 ),
             ),
             runs=("clearWhileUnstashingTest", "stashAfterClearInCallTest"),
