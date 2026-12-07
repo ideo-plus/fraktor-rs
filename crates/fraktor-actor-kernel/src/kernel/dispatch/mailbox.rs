@@ -31,8 +31,8 @@ use crate::kernel::{actor::test_support::ActorHandle, dispatch::DispatcherKind, 
 use crate::kernel::{
   actor_ref::ActorRef,
   dispatch::{
-    mailbox_status::MailboxStatus, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue, Next,
-    ReservationTracker, RunLimits, SystemMessage, Throughput,
+    MailboxCell, MailboxRun, MailboxStatus, ManualExecutor, ManualTask, MessageQueue, Next, ReservationTracker,
+    RunLimits, SystemMessage, Throughput,
   },
   executor::{ActorCell, TerminatedNotice, WatchKey},
   message::{Envelope, Message},
@@ -754,12 +754,8 @@ impl<C: MailboxCell> Mailbox<C> {
     self.queue.has_messages()
   }
 
-  /// Returns whether this mailbox is scheduled for a run (Pekko's `Mailbox.isScheduled`).
-  pub(crate) fn is_scheduled(&self) -> bool {
-    self.status.is_scheduled()
-  }
-
-  /// Returns whether this mailbox is scheduled and invoking a message (Pekko's `currentMessage`).
+  /// Returns whether this mailbox is currently scheduled and actively invoking
+  /// a normal message (Pekko's `isScheduled && currentMessage != null`).
   pub(crate) fn is_processing_message(&self) -> bool {
     self.status.is_scheduled() && self.processing.load(Ordering::Acquire)
   }

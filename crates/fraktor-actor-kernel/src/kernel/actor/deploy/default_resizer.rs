@@ -17,7 +17,10 @@
 //! The default resizer, as a value.
 
 use super::deploy_error::DeployError;
-use crate::kernel::routing::{Resizer, Routee};
+use crate::kernel::{
+  dispatch::MailboxStatus,
+  routing::{Resizer, Routee},
+};
 
 #[cfg(test)]
 #[path = "default_resizer_test.rs"]
@@ -261,7 +264,7 @@ impl DefaultResizer {
     let threshold = self.pressure_threshold;
     if mailbox.is_started() {
       match threshold {
-        | 1 => mailbox.is_scheduled() && mailbox.has_messages(),
+        | 1 => MailboxStatus::is_scheduled_in(mailbox.current_status()) && mailbox.has_messages(),
         | i if i < 1 => mailbox.is_processing_message(),
         | _ => reaches_threshold(mailbox.number_of_messages(), threshold),
       }

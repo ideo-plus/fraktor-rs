@@ -84,6 +84,7 @@ pub use logger_queue::LoggerQueue;
 pub(crate) use mailbox::Mailbox;
 pub(crate) use mailbox_cell::MailboxCell;
 pub(crate) use mailbox_run::MailboxRun;
+pub(crate) use mailbox_status::MailboxStatus;
 pub(crate) use manual_executor::{ManualExecutor, ReadyTask, UserTurn};
 pub(crate) use manual_task::ManualTask;
 pub use message_dispatcher::MessageDispatcher;
