@@ -5309,6 +5309,9 @@ nodes:
     - test: a_child_pool_whose_initial_resize_is_refused_is_a_configuration_error
       kind: auxiliary
       reason: "#1357 で追加した、初期の resize の routee が節の dispatcher で断られた子の Pool が、context.actor_of の ConfigurationException になることを確かめる補助試験（RoutedActorCell.start・ActorRefProvider.scala:745-762）。"
+    - test: a_pool_whose_resizer_throws_in_the_initial_resize_is_refused
+      kind: auxiliary
+      reason: "#1357 で追加した、初期の resize で isTimeForResize か resize が投げる利用者の resizer を持つ Pool が、ConfigurationException で生成を断られることを確かめる補助試験（ResizablePoolCell.preSuperStart・ActorRefProvider.scala:745-762）。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/ResolvConfParserSpec.scala
   name: actor-tests:ResolvConfParserSpec

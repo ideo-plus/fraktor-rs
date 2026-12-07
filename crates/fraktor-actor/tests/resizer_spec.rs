@@ -39,12 +39,12 @@ use fraktor_actor_kernel::kernel::{
     deploy::{
       DefaultResizer, DeployError, DeployedRouter, Deployer, DeploymentSection, ResizerSection, RouterSelection,
     },
-    Actor, ActorContext, FromConfig, PoolKind, Props, RouterConfig,
+    Actor, ActorContext, ActorCreationError, FromConfig, PoolKind, Props, RouterConfig,
   },
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   message::Message,
-  routing::{AdjustPoolSize, GetRoutees, Routee, Routees},
+  routing::{AdjustPoolSize, GetRoutees, Resizer, Routee, Routees},
   setup::ActorSystemSetup,
 };
 
@@ -390,11 +390,12 @@ fn a_top_level_pool_whose_initial_resize_is_refused_does_not_start() {
 
 struct Parent {
   outcome: Arc<std::sync::Mutex<Option<String>>>,
+  pool: fn() -> RouterConfig,
 }
 
 impl Actor for Parent {
   fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
-    let result = context.actor_of(Props::new(|| TestActor).with_router(round_robin(resizer(1, 3))), "router");
+    let result = context.actor_of(Props::new(|| TestActor).with_router((self.pool)()), "router");
     *self.outcome.lock().unwrap() = Some(match result {
       | Ok(_) => "created".to_string(),
       | Err(error) => format!("{error}"),
@@ -402,15 +403,14 @@ impl Actor for Parent {
   }
 }
 
-#[test]
-fn a_child_pool_whose_initial_resize_is_refused_is_a_configuration_error() {
-  let mut system = refusing_routee_system();
+/// The outcome of the parent's `context.actor_of` of `pool` in `system`.
+fn child_pool_outcome(system: &mut ActorSystem, pool: fn() -> RouterConfig) -> String {
   let outcome = Arc::new(std::sync::Mutex::new(None));
   let parent = system
     .actor_of_named(
       Props::new({
         let outcome = Arc::clone(&outcome);
-        move || Parent { outcome: Arc::clone(&outcome) }
+        move || Parent { outcome: Arc::clone(&outcome), pool }
       }),
       "parent",
     )
@@ -418,6 +418,62 @@ fn a_child_pool_whose_initial_resize_is_refused_is_a_configuration_error() {
   system.run_until_idle();
   parent.tell(1_u32, system.dead_letters());
   system.run_until_idle();
-  let outcome = outcome.lock().unwrap().clone().expect("the parent tried");
+  let tried = outcome.lock().unwrap().clone();
+  tried.expect("the parent tried")
+}
+
+#[test]
+fn a_child_pool_whose_initial_resize_is_refused_is_a_configuration_error() {
+  let mut system = refusing_routee_system();
+  let outcome = child_pool_outcome(&mut system, || round_robin(resizer(1, 3)));
   assert!(outcome.contains("Dispatcher [missing] not configured"), "{outcome}");
+}
+
+/// A user's resizer that throws when it is asked for the initial resize, or
+/// when it resizes.
+struct ThrowingResizer {
+  on_time_check: bool,
+}
+
+impl Resizer for ThrowingResizer {
+  fn is_time_for_resize(&self, _message_counter: u64) -> bool {
+    assert!(!self.on_time_check, "the resizer cannot tell the time");
+    true
+  }
+
+  fn resize(&self, _current_routees: &[Routee]) -> i32 {
+    panic!("the resizer cannot resize")
+  }
+}
+
+// The original's `preSuperStart` asks the resizer inside the `try` of
+// `ActorRefProvider.scala:745-762`, so a resizer that throws refuses the
+// router as `ConfigurationException`.
+#[test]
+fn a_pool_whose_resizer_throws_in_the_initial_resize_is_refused() {
+  let mut system = system();
+  let time_check = system.try_actor_of(
+    Props::new(|| TestActor)
+      .with_router(RouterConfig::new(PoolKind::RoundRobin, 1).with_resizer(ThrowingResizer { on_time_check: true })),
+    Some("time-check"),
+  );
+  assert!(matches!(time_check, Err(ActorCreationError::Configuration(_))), "{time_check:?}");
+
+  let top_level = system
+    .actor_of_named(
+      Props::new(|| TestActor)
+        .with_router(RouterConfig::new(PoolKind::RoundRobin, 1).with_resizer(ThrowingResizer { on_time_check: false })),
+      "resize",
+    )
+    .unwrap();
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&top_level), "the refused pool does not run");
+
+  // The refused top-level pool fails the user guardian, so the child pool
+  // is made in a system of its own.
+  let mut system = self::system();
+  let outcome = child_pool_outcome(&mut system, || {
+    RouterConfig::new(PoolKind::RoundRobin, 1).with_resizer(ThrowingResizer { on_time_check: false })
+  });
+  assert!(outcome.contains("configuration problem while creating"), "{outcome}");
 }

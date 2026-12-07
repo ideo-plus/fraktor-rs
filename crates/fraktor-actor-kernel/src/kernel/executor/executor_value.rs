@@ -729,6 +729,9 @@ struct PoolRoutees {
   routees: Vec<PreparedRoutee>,
   /// The recipe of the routees the initial resize adds.
   routee_props: Box<Props>,
+  /// The problem a resizer that throws in the initial resize refuses the
+  /// pool with (`ActorRefProvider.scala:759-761`).
+  problem: String,
 }
 
 /// The first routees of a pool whose head waits for its parent's `Supervise`.
@@ -4744,14 +4747,29 @@ impl SharedTables {
         },
       }
     };
+    let problem = Self::router_queue_problem(&path, &props);
     let plan_props = (origin == SpawnOrigin::Attach).then(|| (props.clone(), routee_props.clone()));
     let prepared_routee_props = routee_props.clone();
     let parent_for_plan = parent.clone();
     let endpoint = RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters());
-    let routed = Arc::new(match router_config.shared_resizer() {
-      | Some(resizer) => endpoint.with_resizer(Arc::clone(resizer)),
+    // The original asks the resizer for the initial resize in `start`, inside
+    // the `try` of `ActorRefProvider.scala:745-762`.
+    let routed = match router_config.shared_resizer() {
+      | Some(resizer) => {
+        match crate::kernel::execution_host::catch_unwind(|| endpoint.with_resizer(Arc::clone(resizer))) {
+          | Ok(routed) => routed,
+          | Err(payload) => {
+            for routee in routees {
+              drop(routee.mailbox.1.close());
+            }
+            drop(mailbox.close());
+            return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into());
+          },
+        }
+      },
       | None => endpoint,
-    });
+    };
+    let routed = Arc::new(routed);
     let head_props = props.for_router_head(head_dispatcher, {
       let routed = Arc::clone(&routed);
       move || RouterHeadActor {
@@ -4795,9 +4813,12 @@ impl SharedTables {
         routee_props,
         count: router_config.nr_of_instances,
       })),
-      | None => {
-        DeferredPool::Prepared(PoolRoutees { endpoint: routed, routees, routee_props: Box::new(prepared_routee_props) })
-      },
+      | None => DeferredPool::Prepared(PoolRoutees {
+        endpoint: routed,
+        routees,
+        routee_props: Box::new(prepared_routee_props),
+        problem,
+      }),
     };
     if deferred {
       let displaced = self.inner.with(|s| match s.actors.get_mut(&head_ref.key()) {
@@ -4897,7 +4918,7 @@ impl SharedTables {
       initial_routees.push(Routee::ActorRef(routee_ref));
     }
     pool.endpoint.set_routees(initial_routees);
-    self.initial_resize(head, &pool.endpoint, &pool.routee_props)
+    self.initial_resize(head, &pool.endpoint, &pool.routee_props, pool.problem)
   }
 
   /// Runs the initial resize of a pool with a resizer, after its first
@@ -4911,6 +4932,7 @@ impl SharedTables {
     head: &ActorRef,
     endpoint: &RoutedEndpoint,
     routee_props: &Props,
+    problem: String,
   ) -> Result<(), ConfigurationException> {
     let Some(pool) = endpoint.resizable() else {
       return Ok(());
@@ -4919,7 +4941,16 @@ impl SharedTables {
       return Ok(());
     }
     let current = endpoint.routees();
-    let requested = pool.resizer().resize(&current);
+    // The original's `start` runs `preSuperStart` inside the `try` of
+    // `ActorRefProvider.scala:745-762`, so a resizer that throws, or a routee
+    // it asks for that is refused, refuses the router.
+    let requested = match crate::kernel::execution_host::catch_unwind(|| pool.resizer().resize(&current)) {
+      | Ok(requested) => requested,
+      | Err(payload) => {
+        self.abandon_initial_routees(head, endpoint);
+        return Err(Self::refuse_queue(problem, payload));
+      },
+    };
     if requested > 0 {
       for _ in 0..requested {
         match self.try_spawn_pool_routee(head, routee_props.clone()) {
@@ -4928,16 +4959,7 @@ impl SharedTables {
             endpoint.add_routee(Routee::ActorRef(routee));
           },
           | Err(error) => {
-            // The original's `start` throws out of `preSuperStart`, and the
-            // router is not created (`ActorRefProvider.scala:745-762`).
-            let started = endpoint.routees();
-            endpoint.set_routees(Vec::new());
-            for routee in started {
-              if let Routee::ActorRef(actor_ref) = routee {
-                self.unwatch(head, &actor_ref);
-                actor_ref.tell(PoisonPill, head.clone());
-              }
-            }
+            self.abandon_initial_routees(head, endpoint);
             return Err(error);
           },
         }
@@ -4953,6 +4975,18 @@ impl SharedTables {
       }
     }
     Ok(())
+  }
+
+  /// Stops the routees a pool whose start is refused has made.
+  fn abandon_initial_routees(&self, head: &ActorRef, endpoint: &RoutedEndpoint) {
+    let started = endpoint.routees();
+    endpoint.set_routees(Vec::new());
+    for routee in started {
+      if let Routee::ActorRef(actor_ref) = routee {
+        self.unwatch(head, &actor_ref);
+        actor_ref.tell(PoisonPill, head.clone());
+      }
+    }
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -6187,7 +6221,8 @@ impl SharedTables {
   fn start_planned_pool(&self, head: &ActorRef, plan: PoolPlan) -> Result<(), ConfigurationException> {
     let PoolPlan { endpoint, props, head_dispatcher, routee_props, count, .. } = plan;
     let routees = self.prepare_pool_routees(&head.path(), &props, &head_dispatcher, &routee_props, count)?;
-    self.start_pool_routees(head, PoolRoutees { endpoint, routees, routee_props: Box::new(routee_props) })
+    let problem = Self::router_queue_problem(&head.path(), &props);
+    self.start_pool_routees(head, PoolRoutees { endpoint, routees, routee_props: Box::new(routee_props), problem })
   }
 
   /// Fails `guardian` for a routee of an attached pool that was refused:
