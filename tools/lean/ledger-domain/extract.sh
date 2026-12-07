@@ -11,6 +11,7 @@ trap 'rm -rf "$out"' EXIT
 start=crate::domain::rollup_problems::is_done
 start+=,crate::domain::rollup_problems::RollupProblems::of
 start+=,crate::domain::count_problems::CountProblems::of
+start+=,crate::domain::count_problems::CountProblems::green_counts_clean
 start+=,crate::domain::goal_tally::GoalTally::start
 start+=,crate::domain::goal_tally::GoalTally::add
 start+=,crate::domain::goal_tally::GoalTally::is_complete
