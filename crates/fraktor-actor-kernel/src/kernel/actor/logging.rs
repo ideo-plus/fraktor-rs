@@ -25,7 +25,9 @@ pub type Mdc = alloc::collections::BTreeMap<alloc::string::String, MdcValue>;
 
 mod actor_log_class;
 mod debug;
+mod default_logging_filter;
 mod error;
+mod event_origin;
 mod event_sink;
 mod info;
 mod initialize_logger;
@@ -36,13 +38,17 @@ mod log_marker;
 mod log_marker_adapter;
 mod log_publisher;
 mod logger_initialized;
+mod logging_filter;
+mod logging_filter_setup;
 mod logging_receive;
 mod mdc_value;
 mod standard_out_logger;
+mod std_out_logger;
 mod warning;
 
 pub use actor_log_class::ActorLogClass;
 pub use debug::Debug;
+pub use default_logging_filter::DefaultLoggingFilter;
 pub use error::Error;
 pub use event_sink::EventSink;
 pub use info::Info;
@@ -54,9 +60,12 @@ pub use log_marker::LogMarker;
 pub use log_marker_adapter::LogMarkerAdapter;
 pub use log_publisher::LogPublisher;
 pub use logger_initialized::LoggerInitialized;
+pub use logging_filter::LoggingFilter;
+pub use logging_filter_setup::LoggingFilterSetup;
 pub use logging_receive::LoggingReceive;
 pub use mdc_value::MdcValue;
-pub(crate) use standard_out_logger::StandardOutLogger;
+pub use standard_out_logger::StandardOutLogger;
+pub use std_out_logger::StdOutLogger;
 pub use warning::Warning;
 
 /// Returns the empty diagnostic context that an event without one carries.

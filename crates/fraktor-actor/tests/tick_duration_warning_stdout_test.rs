@@ -81,10 +81,12 @@ fn an_adjusted_tick_is_printed_to_the_standard_output_while_the_system_is_create
   else {
     return;
   };
-  let expected = format!("[WARN] [org.apache.pekko.actor.ActorSystemImpl(TickWarningStdout)] {}", expected_warning());
-  // The test harness prints the test's name on the line the warning starts.
+  // `[WARN] [<timestamp>] [<thread>] [<source>] <message>`; the test harness
+  // prints the test's name on the line the warning starts.
+  let expected = format!("] [org.apache.pekko.actor.ActorSystemImpl(TickWarningStdout)] {}", expected_warning());
   let printed = stdout.lines().filter(|line| line.contains("tick-duration")).collect::<Vec<_>>();
   assert_eq!(printed.len(), 1, "{stdout}");
+  assert!(printed[0].contains("[WARN] ["), "{stdout}");
   assert!(printed[0].ends_with(expected.as_str()), "{stdout}");
 }
 

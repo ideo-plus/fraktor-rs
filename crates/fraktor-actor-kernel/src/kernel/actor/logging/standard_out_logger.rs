@@ -14,45 +14,35 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The logger that writes to the host's standard output without a mailbox.
+//! The logger that prints log events to the host's standard output.
 
-use alloc::format;
-use alloc::string::String;
-
-use crate::kernel::actor::logging::{Error, LogEvent, LogLevel};
+use crate::kernel::actor::logging::{EventSink, LogEvent, StdOutLogger};
 use crate::kernel::execution_host;
+use crate::kernel::sync::Arc;
 
-/// Writes log events to the host's standard output on the caller's thread.
+/// Prints each log event it is given to the host's standard output.
 ///
-/// Mirrors `Logging.StandardOutLogger.print` (`event/Logging.scala:1005-1148`):
-/// the kernel prints here what reaches no logger actor, such as a report made
-/// while another is being published, or a warning raised while the system is
-/// still being created, before its loggers start.
-pub(crate) struct StandardOutLogger;
+/// Mirrors `org.apache.pekko.event.Logging.StandardOutLogger`, the logger
+/// without a mailbox that prints before the configured loggers start and
+/// what must not be handed to an actor. It prints in the format of
+/// [`StdOutLogger`], through the execution host's `write_standard_out`, which
+/// writes nothing on a host without a standard output. As an [`EventSink`] it
+/// can be the system's sink.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StandardOutLogger;
 
-impl StandardOutLogger {
-  /// Prints `event` as one line.
-  pub(crate) fn print(event: &dyn LogEvent) {
-    execution_host::write_standard_out(&Self::line(event));
+impl StdOutLogger for StandardOutLogger {
+  fn println(&self, line: &str) {
+    execution_host::write_standard_out(line);
+  }
+}
+
+impl EventSink for StandardOutLogger {
+  fn publish(&self, event: &dyn LogEvent) {
+    self.print(event);
   }
 
-  /// Formats `event` as Pekko's `StandardOutLogger` prints it, without the
-  /// timestamp and the thread, which a log event of the port does not carry.
-  /// A cause is printed as Pekko prints one without a stack trace.
-  fn line(event: &dyn LogEvent) -> String {
-    let level = match event.level() {
-      | LogLevel::Error => "ERROR",
-      | LogLevel::Warning => "WARN",
-      | LogLevel::Info => "INFO",
-      | LogLevel::Debug => "DEBUG",
-      | LogLevel::Off => "OFF",
-    };
-    let line = format!("[{level}] [{}] {}", event.log_source(), event.message());
-    let cause = event.cause_name().filter(|name| *name != Error::NO_CAUSE_NAME);
-    match (cause, event.cause_message()) {
-      | (Some(name), Some(message)) => format!("{line} ({name}: {message})"),
-      | (Some(name), None) => format!("{line} ({name})"),
-      | (None, _) => line,
-    }
+  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+    self
   }
 }
