@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
-use fraktor_actor_kernel::kernel::actor::dispatch_settings::DispatchSettings;
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
@@ -430,4 +430,19 @@ fn the_default_dispatcher_cannot_lead_to_a_pinned_one() {
     .with_setup(default_aliased_to("pinned"))
     .with_setup(Dispatchers::with_defaults().with_pinned("pinned", two_threads()));
   drop(ActorSystem::with_setup("PoolAliasedPinned", Arc::new(ChannelBoundary::new()), setup));
+}
+
+/// The default dispatcher cannot lead to the empty name, which names no
+/// dispatcher: the system refuses to start, as Pekko's
+/// `defaultGlobalDispatcher` throws `ConfigurationException` (#1630).
+#[test]
+#[should_panic(expected = "leads to the empty dispatcher name")]
+fn the_default_dispatcher_cannot_lead_to_the_empty_name() {
+  let mut settings = default_aliased_to("");
+  settings.define_dispatcher("", MailboxDefinition::new(None, None));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(settings)
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  drop(ActorSystem::with_setup("PoolAliasedEmpty", Arc::new(ChannelBoundary::new()), setup));
 }

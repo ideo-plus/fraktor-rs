@@ -3383,10 +3383,14 @@ impl SharedTables {
   ///
   /// Panics when the default dispatcher is a pinned one: the system's own
   /// actors run on it and do not run pinned yet (#1566), as
-  /// [`Dispatchers::with_pinned`] refuses the default id itself.
+  /// [`Dispatchers::with_pinned`] refuses the default id itself. Panics when
+  /// an alias of the default dispatcher leads to the empty name, which names
+  /// no dispatcher: Pekko's `defaultGlobalDispatcher` throws
+  /// `ConfigurationException` when the system starts.
   pub(crate) fn apply_dispatch_setup(&self, setup: &crate::kernel::setup::ActorSystemSetup) {
     let mut dispatchers = setup.get::<Dispatchers>().cloned().unwrap_or_default();
     let default = self.default_dispatcher_under(&dispatchers);
+    assert!(!default.is_empty(), "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the empty dispatcher name");
     let pinned =
       dispatchers.executor_registrations().iter().any(|registration| registration.pinned && registration.id == default);
     assert!(!pinned, "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the pinned dispatcher [{default}]");
