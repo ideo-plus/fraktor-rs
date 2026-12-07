@@ -32,6 +32,15 @@
 //! received, read through [`FailureCause`], with the model's, before each
 //! input and at the end of the run.
 //!
+//! The child also answers `sender()` from its `pre_restart` and its
+//! `post_stop_with_context` (#1542, Ticket669Spec). The failing message comes
+//! from a sender of its own for each value, numbered as the model numbers the
+//! sender (`cFailingSender`), and the hooks record the number of the sender
+//! they answer, compared with `cPreReplies` and `cPostStopReplies`. A hook
+//! that answers no failing message's sender records nothing, as the model
+//! records nothing without a failing message; a hook that lost the sender
+//! then shows as a missing answer.
+//!
 //! Each broken mode must first differ at the action and on the decider or
 //! the hook that the mode changes.
 
@@ -67,6 +76,8 @@ struct Seen {
   g_decider: Vec<Cause>,
   p_post: Vec<Cause>,
   c_post: Vec<Cause>,
+  c_pre_replies: Vec<i64>,
+  c_post_stop_replies: Vec<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -92,6 +103,8 @@ struct Traces {
   a_failed_post_restart_wraps_the_restart_cause_test: Vec<Step>,
   escalate_hands_the_same_value_up_and_to_the_survivor_test: Vec<Step>,
   a_throwing_decider_escalates_its_own_value_test: Vec<Step>,
+  pre_restart_replies_to_failing_sender_test: Vec<Step>,
+  post_stop_replies_to_failing_sender_test: Vec<Step>,
 }
 
 impl Traces {
@@ -108,6 +121,8 @@ impl Traces {
         self.escalate_hands_the_same_value_up_and_to_the_survivor_test,
       ),
       ("aThrowingDeciderEscalatesItsOwnValueTest", self.a_throwing_decider_escalates_its_own_value_test),
+      ("preRestartRepliesToFailingSenderTest", self.pre_restart_replies_to_failing_sender_test),
+      ("postStopRepliesToFailingSenderTest", self.post_stop_replies_to_failing_sender_test),
     ]
     .into_iter()
     .filter(|(_, steps)| !steps.is_empty())
@@ -128,6 +143,8 @@ enum Difference {
   GrandparentDecider { model: Vec<Cause>, system: Vec<Cause> },
   ParentPostRestart { model: Vec<Cause>, system: Vec<Cause> },
   ChildPostRestart { model: Vec<Cause>, system: Vec<Cause> },
+  ChildPreRestartReplies { model: Vec<i64>, system: Vec<i64> },
+  ChildPostStopReplies { model: Vec<i64>, system: Vec<i64> },
 }
 
 /// The value every failure of the replay raises.
@@ -166,6 +183,10 @@ struct Script {
   parent_post_restart: Vec<Cause>,
   child_post_restart: Vec<Cause>,
   child: Option<ActorRef>,
+  /// The senders of the failing messages, by the model's number.
+  senders: Vec<(i64, ActorRef)>,
+  child_pre_replies: Vec<i64>,
+  child_post_stop_replies: Vec<i64>,
 }
 
 type Shared = Arc<spin::Mutex<Script>>;
@@ -197,6 +218,13 @@ fn next_value(shared: &Shared) -> i64 {
   let value = script.next_value;
   script.next_value += 1;
   value
+}
+
+/// The model's number of the sender `sender`, `None` when it is none of the
+/// failing messages' senders: the hook runs without a failing message, as
+/// after a failed `post_restart`, which the model does not record.
+fn sender_number(shared: &Shared, sender: &ActorRef) -> Option<i64> {
+  shared.lock().senders.iter().find(|(_, known)| known == sender).map(|(number, _)| *number)
 }
 
 fn raise(shared: &Shared) -> ! {
@@ -237,6 +265,29 @@ impl Actor for Child {
     if message == "fail" {
       raise(&self.shared);
     }
+  }
+
+  /// Ticket669Spec's `preRestart`: answers the sender of the failing message.
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+    let sender = context.sender();
+    if let Some(number) = sender_number(&self.shared, &sender) {
+      self.shared.lock().child_pre_replies.push(number);
+    }
+    sender.tell("failure1", context.self_ref());
+  }
+
+  /// Ticket669Spec's `postStop`: answers the sender of the failing message.
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    let sender = context.sender();
+    if let Some(number) = sender_number(&self.shared, &sender) {
+      self.shared.lock().child_post_stop_replies.push(number);
+    }
+    sender.tell("failure2", context.self_ref());
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, reason: &FailureCause) {
@@ -333,8 +384,19 @@ fn first_difference(model: &Seen, shared: &Shared) -> Option<Difference> {
       system: script.parent_post_restart.clone(),
     });
   }
-  (model.c_post != script.child_post_restart)
-    .then(|| Difference::ChildPostRestart { model: model.c_post.clone(), system: script.child_post_restart.clone() })
+  if model.c_post != script.child_post_restart {
+    return Some(Difference::ChildPostRestart { model: model.c_post.clone(), system: script.child_post_restart.clone() });
+  }
+  if model.c_pre_replies != script.child_pre_replies {
+    return Some(Difference::ChildPreRestartReplies {
+      model: model.c_pre_replies.clone(),
+      system: script.child_pre_replies.clone(),
+    });
+  }
+  (model.c_post_stop_replies != script.child_post_stop_replies).then(|| Difference::ChildPostStopReplies {
+    model: model.c_post_stop_replies.clone(),
+    system: script.child_post_stop_replies.clone(),
+  })
 }
 
 /// Replays one run and returns the first observation that differs.
@@ -349,7 +411,12 @@ fn replay<'a>(run: &str, steps: &'a [Step]) -> Result<(), Rejection<'a>> {
   for (index, step) in steps.iter().enumerate() {
     let input = step.action == "childThrows";
     if input {
-      child.tell("fail", child.clone());
+      // The failing message comes from a sender numbered as the model numbers
+      // it: the value the failure raises.
+      let number = shared.lock().next_value;
+      let sender = system.function_ref(&alloc::format!("s{number}"), |_: &ActorRef, _: Message| {});
+      shared.lock().senders.push((number, sender.clone()));
+      child.tell("fail", sender);
       system.run_until_idle();
     }
     if steps.get(index + 1).is_some_and(|next| next.action != "childThrows") {
@@ -365,7 +432,7 @@ fn replay<'a>(run: &str, steps: &'a [Step]) -> Result<(), Rejection<'a>> {
 #[test]
 fn failure_cause_runs_replay_on_the_system() {
   let runs = Traces::load(include_str!("../../../../../fraktor-actor/tests/failure_cause_traces.json")).runs();
-  assert_eq!(runs.len(), 4, "every replayed run is in the fixture");
+  assert_eq!(runs.len(), 6, "every replayed run is in the fixture");
   for (run, steps) in runs {
     replay(run, &steps).unwrap_or_else(|rejection| panic!("{run}: {rejection:?}"));
   }
@@ -425,6 +492,32 @@ fn failure_cause_replay_rejects_each_broken_mode() {
         index: 3,
         action: "restartChild(true)",
         difference: Difference::ChildPostRestart { model: alloc::vec![thrown(0)], system: alloc::vec![thrown(1)] },
+      },
+    )],
+  );
+  // #1542 (Ticket669Spec): a hook that lost the failing message's sender
+  // answers the dead letters (0); the child answers sender 1.
+  assert_rejects_mode(
+    "ClearsSenderBeforePreRestart",
+    include_str!("../../../../../fraktor-actor/tests/failure_cause_clears_sender_before_pre_restart_traces.json"),
+    &[(
+      "preRestartRepliesToFailingSenderTest",
+      &Rejection {
+        index: 3,
+        action: "restartChild(true)",
+        difference: Difference::ChildPreRestartReplies { model: alloc::vec![0], system: alloc::vec![1] },
+      },
+    )],
+  );
+  assert_rejects_mode(
+    "ClearsSenderBeforePostStop",
+    include_str!("../../../../../fraktor-actor/tests/failure_cause_clears_sender_before_post_stop_traces.json"),
+    &[(
+      "postStopRepliesToFailingSenderTest",
+      &Rejection {
+        index: 3,
+        action: "stopChild",
+        difference: Difference::ChildPostStopReplies { model: alloc::vec![0], system: alloc::vec![1] },
       },
     )],
   );
