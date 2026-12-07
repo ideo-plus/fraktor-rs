@@ -45,27 +45,38 @@ use crate::{
 /// a context that runs the child in a system creates the child's actor and
 /// sends it a message of the erased type.
 pub struct ChildBehavior {
-  behavior: Arc<dyn Any + Send + Sync>,
+  behavior: Arc<dyn ErasedBehavior>,
   same_instance: fn(&dyn Any, &dyn Any) -> bool,
   describe: fn(&dyn Any, &mut fmt::Formatter<'_>) -> fmt::Result,
-  classic_props: Arc<dyn Fn() -> Props + Send + Sync>,
   tell_classic: fn(&ClassicActorRef, Box<dyn Any + Send>, ClassicActorRef),
   start: fn(&dyn Any, &mut dyn ErasedActorContext) -> Box<dyn Any + Send>,
+}
+
+/// A behavior whose message type is erased, which still makes the kernel
+/// recipe of the actor that runs it.
+trait ErasedBehavior: Send + Sync {
+  fn as_any(&self) -> &dyn Any;
+
+  fn classic_props(&self) -> Props;
+}
+
+impl<U: Send + 'static> ErasedBehavior for Behavior<U> {
+  fn as_any(&self) -> &dyn Any {
+    self
+  }
+
+  fn classic_props(&self) -> Props {
+    ActorAdapter::props(self.clone())
+  }
 }
 
 impl ChildBehavior {
   /// Erases the message type of `behavior`.
   pub fn new<U: Send + 'static>(behavior: Behavior<U>) -> Self {
-    let behavior = Arc::new(behavior);
-    let classic_props = {
-      let behavior = Arc::clone(&behavior);
-      Arc::new(move || ActorAdapter::props(Behavior::clone(&behavior)))
-    };
     Self {
-      behavior,
+      behavior: Arc::new(behavior),
       same_instance: same_instance::<U>,
       describe: describe::<U>,
-      classic_props,
       tell_classic: tell_classic::<U>,
       start: start::<U>,
     }
@@ -73,7 +84,7 @@ impl ChildBehavior {
 
   /// Returns the behavior, when its messages are of type `U`.
   pub fn downcast<U: 'static>(&self) -> Option<Behavior<U>> {
-    self.behavior.downcast_ref::<Behavior<U>>().cloned()
+    self.behavior.as_any().downcast_ref::<Behavior<U>>().cloned()
   }
 
   /// Starts the behavior in `context`, as an actor that runs it starts it,
@@ -93,7 +104,7 @@ impl ChildBehavior {
 
   /// Returns the kernel recipe of the actor that runs this behavior.
   pub(crate) fn classic_props(&self) -> Props {
-    (self.classic_props)()
+    self.behavior.classic_props()
   }
 
   /// Returns how to send a message of the erased type to the actor that
@@ -148,7 +159,6 @@ impl Clone for ChildBehavior {
       behavior: self.behavior.clone(),
       same_instance: self.same_instance,
       describe: self.describe,
-      classic_props: Arc::clone(&self.classic_props),
       tell_classic: self.tell_classic,
       start: self.start,
     }
@@ -157,7 +167,7 @@ impl Clone for ChildBehavior {
 
 impl PartialEq for ChildBehavior {
   fn eq(&self, other: &Self) -> bool {
-    (self.same_instance)(self.behavior.as_ref(), other.behavior.as_ref())
+    (self.same_instance)(self.behavior.as_any(), other.behavior.as_any())
   }
 }
 
@@ -165,6 +175,6 @@ impl Eq for ChildBehavior {}
 
 impl fmt::Debug for ChildBehavior {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    (self.describe)(self.behavior.as_ref(), formatter)
+    (self.describe)(self.behavior.as_any(), formatter)
   }
 }
