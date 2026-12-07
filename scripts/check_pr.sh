@@ -196,7 +196,7 @@ syn_checker_at_base() {
   base="$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || git merge-base HEAD refs/heads/main)"
   (
     work="$(mktemp -d)"
-    trap 'git worktree remove --force "$work/syn-check-base-$base" 2>/dev/null; rm -rf "$work"; git worktree prune' EXIT
+    trap 'git worktree remove --force "$work/syn-check-base-$base" 2>/dev/null || true; rm -rf "$work"' EXIT
     RUNNER_TEMP="$work" bash scripts/syn_check_at_base.sh "$base"
   )
 }

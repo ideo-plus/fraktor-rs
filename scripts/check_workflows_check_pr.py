@@ -46,7 +46,7 @@ STEPS = {
     "Verify PR test merge parents": (CI_ONLY, "the parents of the PR's test merge exist only in a pull_request run"),
     "Verify merge group parents": (CI_ONLY, "the group's base and head exist only in a merge_group run"),
     "Ignored tests name no issue this PR closes (#1557)": (CI_ONLY, "reads the issues the PR or the group closes from GitHub; the PR's run checks it too"),
-    "Report Quint and MBT gaps": (CI_ONLY, "a report to the job summary; it fails nothing"),
+    "Report Quint and MBT gaps": (CI_ONLY, "the report fails nothing; its test report_qnt_gaps_test.py fetches commits of main's history and runs here in the PR's run too"),
     "Light static checks (PR to main)": (LOCAL, "fast gates and the crate dependency, host definer, kernel manifest and suppression checks"),
     "npm ci": (LOCAL, "check_fast_gates.sh requires node_modules/"),
     "Pekko source": (LOCAL, "check_fast_gates.sh fetches pekko/ when it is missing"),
