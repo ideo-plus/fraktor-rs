@@ -15,6 +15,16 @@ In a resolved thread, every reply that starts with a fix word fails when
   head, nor of a head that a force push leading to the head replaced, or
 - it cites no commit, and it was written at or after --require-sha-since.
 
+Which hexadecimal words a reply cites as the fix (#2021): every one in its
+first sentence (up to the first "。" or line break), where the fix word and the
+fixing commit go ("対応済み（256db6244）。"), and every one after it that names a
+commit of this repository. A word after the first sentence that names no commit
+of this repository is a hash of something else (a commit of another
+repository, of Pekko, a digest) and is not read: #1948 was dropped from the
+queue for "…v1.0.4（944163a4b…）" after its fix. A fix cited only after the
+first sentence and never pushed anywhere is not read either, so the reply fails
+for citing no fix.
+
 The comment that opens a thread is the finding, not a reply, and is not read.
 Replies written by a bot are not read either. A resolved thread with more
 replies than one page (100) fails, since the rest is not read. An all-digit SHA counts as a citation
@@ -26,8 +36,14 @@ changed again still counts: the check asks whether the fix was pushed before
 the head, not whether its lines survive.
 
 Usage:
-  python3 scripts/check_thread_fix_commits.py --repo OWNER/NAME --pr N --head SHA \
-      --fix-words REGEX --explain-word WORD [--require-sha-since ISO8601]
+  python3 scripts/check_thread_fix_commits.py --repo OWNER/NAME --pr N [--head SHA] \
+      [--fix-words REGEX] [--explain-word WORD] [--require-sha-since ISO8601]
+
+The merge group runs it (`.github/workflows/review-thread-resolution.yml`). The
+author runs the same check on the PR before it is queued, after resolving the
+threads: `python3 scripts/check_thread_fix_commits.py --repo ideo-plus/fraktor-rs --pr N`.
+`--head` defaults to the PR head, and the words and the cutoff to those the
+workflow passes (a test keeps them equal).
 """
 
 from __future__ import annotations
@@ -41,6 +57,10 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+
+FIX_WORDS = "対応済み|対応しました|対処しました|修正済み|修正しました|直しました"
+EXPLAIN_WORD = "確認しました"
+REQUIRE_SHA_SINCE = "2026-12-07T00:00:00Z"
 
 SHA = re.compile(r"(?<![0-9A-Za-z])(?=[0-9]*[a-f])[0-9a-f]{7,40}(?![0-9A-Za-z])")
 DIGITS = re.compile(r"(?<![0-9A-Za-z])[0-9]{7,40}(?![0-9A-Za-z])")
@@ -126,9 +146,19 @@ def parse_time(text: str) -> datetime:
     return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
+FIRST_SENTENCE_END = re.compile(r"[。\n]")
+
+
 def cited_commits(body: str, exists: Callable[[str], bool]) -> list[str]:
-    """SHAs in the body. An all-digit one counts only when it names a commit, since run and issue numbers are digits too."""
-    return SHA.findall(body) + [digits for digits in DIGITS.findall(body) if exists(digits)]
+    """The SHAs the body cites as the fix: those in its first sentence, and those after it that name a commit
+    (see the module docstring). An all-digit one counts only when it names a commit, since run and issue numbers
+    are digits too."""
+    end = FIRST_SENTENCE_END.search(body)
+    first = body[: end.start()] if end else body
+    in_first = set(SHA.findall(first))
+    return [sha for sha in SHA.findall(body) if sha in in_first or exists(sha)] + [
+        digits for digits in DIGITS.findall(body) if exists(digits)
+    ]
 
 
 def violations(
@@ -212,11 +242,17 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"), required=not os.environ.get("GITHUB_REPOSITORY"))
     parser.add_argument("--pr", type=int, required=True)
-    parser.add_argument("--head", required=True)
-    parser.add_argument("--fix-words", required=True, help="regex of the words that start a reply claiming a fix")
-    parser.add_argument("--explain-word", required=True, help="the word that starts a reply that only explains")
-    parser.add_argument("--require-sha-since", type=parse_time)
+    parser.add_argument("--head", help="the head to check against (default: the PR head)")
+    parser.add_argument("--fix-words", default=FIX_WORDS, help="regex of the words that start a reply claiming a fix")
+    parser.add_argument("--explain-word", default=EXPLAIN_WORD, help="the word that starts a reply that only explains")
+    parser.add_argument("--require-sha-since", type=parse_time, default=parse_time(REQUIRE_SHA_SINCE))
     args = parser.parse_args(argv)
+    if args.head is None:
+        out = run("gh", "pr", "view", str(args.pr), "--repo", args.repo, "--json", "headRefOid", "--jq", ".headRefOid")
+        if out.returncode != 0:
+            print(f"error: PR #{args.pr} の head を取れない: {out.stderr.strip()}", file=sys.stderr)
+            return 2
+        args.head = out.stdout.strip()
     if not has_commit(args.head, args.repo):
         print(f"error: head {args.head} を GitHub からも取れない", file=sys.stderr)
         return 2
