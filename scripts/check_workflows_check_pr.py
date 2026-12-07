@@ -140,7 +140,7 @@ STUBBED_SCRIPTS = (
     "scripts/check_crate_dependencies_test.py", "scripts/check_crate_dependencies.py", "scripts/syn_check_at_base.sh",
     "scripts/check_execution_host_definers_test.py", "scripts/check_execution_host_definers.py",
     "scripts/check_kernel_source_tests_manifest_test.py", "scripts/check_kernel_source_tests_manifest.py",
-    "scripts/condition_one_coverage.py", "scripts/fsm_timer_scan_coverage.py", "scripts/check_workflows_check_pr.py",
+    "scripts/condition_one_coverage.py", "scripts/fsm_timer_scan_coverage.py",
     "tools/execution-host-link-check/check_test.py", "tools/execution-host-link-check/check.py",
     "tools/embedded-link-check/check_test.py", "tools/embedded-link-check/check.py",
 )
@@ -170,6 +170,11 @@ RECORD = (
     "#!/usr/bin/env python3\nimport os, sys\n"
     "open(os.environ['CHECK_PR_SCRIPT_LOG'], 'a').write(os.path.relpath(sys.argv[0]) + '\\n')\n"
 )
+# `--merge-group-only` answers "not listed", so the run goes on as on a machine whose entry is gone.
+NOT_LISTED = "#!/usr/bin/env python3\nimport sys\nsys.exit(1)\n"
+# The machine has the armv5te linker and qemu-user, so check_pr.sh takes the same path on every
+# machine the lint runs on; rustc prints no 64-bit atomics for armv5te.
+TOOLS = ("qemu-arm", "arm-linux-gnueabi-gcc", "rustc", "rustup")
 # The coverage stage pipes cargo into jq and needs an executable back.
 JQ = "#!/bin/sh\ncat > /dev/null\necho /bin/sh\n"
 
@@ -325,6 +330,7 @@ def check_pr_run(check_pr: Path, *args: str, scope: str = "", jobs: str = "") ->
             **{name: RECORD if name.endswith(".py") else "" for name in STUBBED_SCRIPTS},
             "scripts/select_rust_scope.py": SCOPE,
             "scripts/select_check_pr_jobs.py": JOB_SELECTION, "scripts/mbt_test_selection.py": MBT_SELECTION,
+            "scripts/check_workflows_check_pr.py": NOT_LISTED,
         }
         for name, text in stubs.items():
             (repo / name).parent.mkdir(parents=True, exist_ok=True)
@@ -336,7 +342,8 @@ def check_pr_run(check_pr: Path, *args: str, scope: str = "", jobs: str = "") ->
         write(bin_dir / "cargo", CARGO)
         write(bin_dir / "git", GIT)
         write(bin_dir / "jq", JQ)
-        write(bin_dir / "rustup", "#!/bin/sh\n")
+        for tool in TOOLS:
+            write(bin_dir / tool, "#!/bin/sh\n")
         os.symlink(sys.executable, bin_dir / "python3")
         log = root / "cargo.log"
         log.touch()

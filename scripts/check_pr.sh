@@ -204,6 +204,8 @@ if in_job condition-one-coverage || in_job fsm-timer-scan-coverage; then
   fi
   rustup component add llvm-tools
   coverage_dir="$repo_root/target/kernel-coverage"
+  # Each run reads fresh profiles, as CI's empty directory gives it.
+  rm -rf "$coverage_dir/condition-one-profiles" "$coverage_dir/fsm-timer-profiles"
   coverage_binary="$(RUSTFLAGS="-C instrument-coverage" CARGO_TARGET_DIR="$coverage_dir" cargo test -j "$jobs" --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api --no-run --message-format=json \
     | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "kernel_source_tests") | .executable')"
   test -x "$coverage_binary"

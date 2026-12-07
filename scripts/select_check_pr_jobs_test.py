@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 import unittest
-from pathlib import Path, PurePosixPath
+from fnmatch import fnmatchcase
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -137,11 +139,11 @@ class SelectJobsTest(unittest.TestCase):
                             )
 
     def test_every_path_input_exists(self):
+        tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.split()
         for job, inputs in JOBS.items():
             for pattern in inputs.paths:
                 with self.subTest(job=job, pattern=pattern):
-                    base = PurePosixPath(pattern.rstrip("*").rstrip("/"))
-                    self.assertTrue((ROOT / base).exists(), pattern)
+                    self.assertTrue(any(fnmatchcase(path, pattern) for path in tracked), pattern)
 
 
 class CheckPrRunsTheSelectedJobsTest(unittest.TestCase):

@@ -350,6 +350,14 @@ class CheckPrJobsTest(unittest.TestCase):
         self.assertEqual(subprocess.run([*command, armv5te], check=False).returncode, 0)
         self.assertEqual(subprocess.run([*command, host], check=False).returncode, 1)
 
+    def test_the_lint_does_not_depend_on_the_armv5te_tools_of_the_machine(self):
+        armv5te = "cargo test --manifest-path scripts/issue-263/irq-model/Cargo.toml --target armv5te-unknown-linux-gnueabi"
+        calls = [" ".join(call) for _, call in check_workflows_check_pr.check_pr_calls(CHECK_PR, "--all")]
+        self.assertIn(armv5te, calls)
+        self.assertEqual(self.messages(), [])
+        with mock.patch.dict(check_workflows_check_pr.MERGE_GROUP_ONLY, {}, clear=True):
+            self.assertEqual(self.messages(), [])
+
     def test_a_scope_that_selects_no_job_runs_none(self):
         calls = check_workflows_check_pr.check_pr_calls(CHECK_PR, scope="fraktor-actor-typed")
         self.assertFalse([call for _, call in calls if any("kernel-source-tests" in word or "irq-model" in word for word in call)])
