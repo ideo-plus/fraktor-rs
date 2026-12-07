@@ -7029,6 +7029,8 @@ PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足�
 - 止まり合い：許可を持つ側（送り手のスレッドの run）が、待つ側の進みを待つ kernel の道は無い。run の中の系への呼び出しは同じ文脈なので許可を使い回し、ほかの系の印の run とは W1 で互いに断る。利用者の受信が、待つスレッドの次の手を待つ場合は止まり合うが、原典で `ctdLock` を待つスレッドの次の手を待つ場合と同じである。
 - 仕様：`crates/fraktor-actor/specs/execution_permit.qnt` に `ctOwner`（印の run の持ち主）と `callCallingThread` を足し、印の間の呼び出しが待つこと（`callingThreadRunIsWaitedFor`）、印の持ち主が許可の持ち主であること（`ctOwnerHolds`）、待ちの輪が無いこと（既存の `noWaitCycle`・`waiterHoldsNothing` を印の許可に広げた）を不変条件にした。負の対照は、印を見ずに断る版（`refuses-calling-thread-waiter`）と、印の run が許可を待つ者に渡さず空ける版（`calling-thread-run-leaves-it-free`）で、kernel の MBT（`execution_permit_mbt_test.rs`）の再生が退ける。
 - 待ちは系全体の許可を待つので、原典がそのアクターだけを待つのと違う。これは #1831 の行に含める（#1224 で戻す）。
+- 印の run が取る許可は1つとして数える（`ctOwner` は系ごとに1つ）。待ちの無い系では印が `WAITING_HOLDS` に1つ数え、待ちのある系では許可そのものが数え、印は数えない。印も数えると、同じ系の許可を2つ持つと見なされ、`sleep_released` が許可を返さずに眠る（PR #1980 のレビュー。`gated_executor_test.rs` の `a_calling_thread_run_that_sleeps_gives_the_permit_to_a_waiter` と、`execution_permit.qnt` の `stepCallingThreadSleep` を固定して再生する `calling_thread_run_sleep_matches_quint`。無作為の trace はこの順にほとんど届かない）。
+- 待つ側は、許可を取れなかったときに、取る前と後で印の数と印の入った回数（`calling_thread_entries`）を読み比べ、印が無く回数も変わらないときだけ「already borrowed」で panic する。印は許可の取る前から返した後まで立つので、これで印の run が続けて許可を取る間も待ち続ける（`a_driver_keeps_waiting_while_calling_thread_runs_follow_each_other`）。待つ者の数は許可を取ってから減らす。
 
 #### 残るずれ（`docs/pekko-differences.md` に書く）
 
@@ -7040,17 +7042,19 @@ PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足�
 - 行103：`TestFSMRefSpec` の「allow access to state data」（`TestFSMRefSpec.scala:38-40`）が、`tell` の後の `settle` なしで通る（Neon の RED、`crates/fraktor-testkit/tests/test_fsm_ref_spec.rs` の `allows_access_to_state_data`）。
 - 行186：test actor を CallingThread の dispatcher に載せ、`TestProbeSpec` の「reply to futures」（:32-39）・「reply to messages」（:41-48）・「properly send and reply to messages」（:50-57）が `expect_msg_within(0, ..)` のまま、時間切れの settle に頼らずに通る。AutoPilot が `tell` から戻る前に走ることを、送った直後に AutoPilot の副作用を読む試験で確かめる。
 - testkit の dispatcher（`pekko.test.calling-thread-dispatcher`）を定義しない系（`FraktorSpec` を使わない `ActorSystem::new`）では、test actor は既定の dispatcher で動き、時間切れの待ちが系を settle する（#1213 の形）。原典では testkit の `reference.conf` が常にこの dispatcher を定義するので、定義の無い系で `TestKit` を使えない（`Dispatcher [pekko.test.calling-thread-dispatcher] not configured`）。fraktor はこの場合も動く拡張で、定義のある系の振る舞いは原典と同じ。
+- 送り手のスレッドで回す run の中でメールボックスの queue が panic したとき、その巻き戻りでの予約し直しは送り手のスレッドで回さずに積む（`submit_queued`）。回すと巻き戻りの中で同じ `dequeue` に入り直す（`calling_thread_unwind_test.rs`）。原典の `runQueue` は失敗で止まり、送り手に投げ直す（:279-306）。test actor の生成の間に止めておいた run も、生成が巻き戻ったときは積み、系の終わりには `stop_all` が集めてロックの外で捨てる。止めるかどうかの判断と止めた run の追加は、取り出しと同じロックの中で行う。
+- suspend された親が作る CallingThread の子は、`Create` のうしろに親の suspend の数だけ `Suspend` を積んでから予約する（`Children.scala:339-349` が `actor.start()` の前に `suspend` する）。`Create` を送ってから `Suspend` を送ると、子は送り手のスレッドですぐに回り、`pre_start` で自分に送ったメッセージを `Suspend` より先に処理する（`calling_thread_child_suspend_test.rs`。仕様は `actor_termination.qnt` の `noReceiveUnderAFailedParent`、負の対照 `NoSuspendInheritance`）。
 - 場面 2・3 は、本物のアクターで、受信の中で自分に送ったメッセージが送ったあとに処理されることと、suspend 中に送ったメッセージが resume を送ったスレッドで処理されることを試験で確かめる。場面 1' は、#1257 の中継のアクターの形で、送り手が失敗せず、許可を持つスレッドの後の run で処理されることを確かめる。
 
 #### Quint の確かめ（`calling_thread_dispatch.qnt`）
 
-1. **壊すと不変条件が破れる。** 設計が避ける誤りを mode にし、`run` で1つずつ破れを示す（`quint test` で 9 件通過）。
+1. **壊すと不変条件が破れる。** 設計が避ける誤りを mode にし、`run` で1つずつ破れを示す（`quint test` で 15 件通過）。
 
    | mode | 誤り | 破れる不変条件 | run |
    | --- | --- | --- | --- |
    | `AlwaysSubmit` | 送りが積むだけで、送り手が回せても回さない（#259 の前の振る舞い） | `deferredOnlyWhenPermitTaken` | `bugAlwaysSubmitTest` |
    | `NestedRun` | 再入の送りが、受信の中でアクターをもう一度回す | `echoAfterItsSender` | `bugNestedRunTest` |
-   | `RunWhileSuspended` | suspend 中の送りがアクターを回す | `nothingWhileSuspended` | `bugRunWhileSuspendedTest` |
+   | `RunWhileSuspended` | suspend 中の送りがアクターを回す | `nothingWhileSuspended` | `bugRunWhileSuspendedTest`（Rust の再生は `finishRun` で退ける） |
    | `ResumeIdle` | resume が積まれたものを回さない（原典の :217-218 を落とす） | `noStrandedMessages` | `bugResumeIdleTest` |
    | `SenderEnters` | 許可を持たない送り手が系に入って失敗する（**過去の bug #1257 の持ち込み**） | `senderNeverFails` | `bugSenderEntersTest` |
 
@@ -7069,7 +7073,7 @@ PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足�
    | `senderFailed` | 送り手のスレッドの panic（#1257 の再生の `senderFailed` と同じ） |
 
 4. **検査の大きさと、見られないもの。** `quint verify --max-steps 8` と `quint run --max-steps 12 --max-samples 3000` で違反なし。スレッドは2本、外から送るのは3通まで。見られないもの：3本以上のスレッド、bounded のキューが満ちる場合、system message の種類ごとの順（`mailbox_scheduling.qnt` が見る）、停止と閉じたメールボックス（`mailbox_close_drain.qnt`）、許可を待つ（#256 の `take_permit`）系の公平さ。
-5. **原典の振る舞いとの対応（仕様の漏れの確かめ）。** 上の「原典の3つの場面」の表の行ごとに、仕様の action と不変条件が1つ以上ある：場面 1 は `send` の回す枝と `syncSendIsProcessed`・`sendRunsOnTheSenderTest`、1' は `holdPermit` と `deferredOnlyWhenPermitTaken`・`sendFromAnotherThreadWhilePermitTakenTest`、2 は `process` の echo と `echoAfterItsSender`・`reentrantSendIsDeferredTest`、3 は `suspend`・`resume` と `nothingWhileSuspended`・`noStrandedMessages`・`suspendedSendRunsOnResumeTest`。
+5. **原典の振る舞いとの対応（仕様の漏れの確かめ）。** 上の「原典の3つの場面」の表の行ごとに、仕様の action と不変条件が1つ以上ある：場面 1 は `send` の回す枝と `syncSendIsProcessed`（同期の送りが未処理のまま戻るのは理由を記録したときだけ。PR #1980 のレビューで `invariant` に入れた）・`sendRunsOnTheSenderTest`・`syncSendStoppedBySuspendTest`、別のスレッドが回す間の送りは `sendWhileAnotherThreadRunsTest`（実行の途中で止めるので Rust では再生せず、`calling_thread_drive_test`・`calling_thread_cross_thread_stress_test` が見る）、1' は `holdPermit` と `deferredOnlyWhenPermitTaken`・`sendFromAnotherThreadWhilePermitTakenTest`、2 は `process` の echo と `echoAfterItsSender`・`reentrantSendIsDeferredTest`、3 は `suspend`・`resume` と `nothingWhileSuspended`・`noStrandedMessages`・`suspendedSendRunsOnResumeTest`。
 6. **過去の bug の持ち込み。** #1257（許可を持たない送り手が系に入って失敗する）を `SenderEnters` として持ち込み、`senderNeverFails` が破れる（上の表）。
 
 #### 実装の順と、重なる PR
