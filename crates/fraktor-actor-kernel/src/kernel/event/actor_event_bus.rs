@@ -192,14 +192,15 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
   /// Mirrors `ManagedActorClassification.publish`, which walks the
   /// `TreeSet[ActorRef]` of the classifier: the subscribers receive the event
   /// in the order of [`ActorRef::compare_to`], not in the order they
-  /// subscribed.
+  /// subscribed, and from no sender, as `refs.foreach { _ ! event }` runs
+  /// outside any actor.
   pub fn publish(&mut self, event: &E) {
     self.apply_pending_removals();
     let classifier = (self.classify)(event);
     let recipients = self.subscriptions.subscribers_of(&classifier);
     let message = Message::new(event.clone());
     for recipient in recipients {
-      recipient.tell(message.clone(), recipient.clone());
+      recipient.tell(message.clone(), recipient.no_sender());
     }
   }
 
