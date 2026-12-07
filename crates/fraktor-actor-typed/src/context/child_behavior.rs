@@ -17,7 +17,10 @@
 //! A child behavior whose message type is erased.
 
 use alloc::{boxed::Box, sync::Arc};
-use core::{any::Any, fmt};
+use core::{
+  any::{type_name, Any},
+  fmt,
+};
 
 use fraktor_actor_kernel::kernel::{actor::Props, actor_ref::ActorRef as ClassicActorRef};
 
@@ -42,12 +45,35 @@ use crate::{
 /// a context that runs the child in a system creates the child's actor and
 /// sends it a message of the erased type.
 pub struct ChildBehavior {
-  behavior: Arc<dyn Any + Send + Sync>,
+  behavior: Arc<dyn ErasedBehavior>,
   same_instance: fn(&dyn Any, &dyn Any) -> bool,
   describe: fn(&dyn Any, &mut fmt::Formatter<'_>) -> fmt::Result,
-  classic_props: fn(&dyn Any) -> Props,
   tell_classic: fn(&ClassicActorRef, Box<dyn Any + Send>, ClassicActorRef),
-  start: fn(&dyn Any, &mut dyn ErasedActorContext) -> Box<dyn Any + Send>,
+}
+
+/// A behavior whose message type is erased, which still starts in a context
+/// and makes the kernel recipe of the actor that runs it.
+trait ErasedBehavior: Send + Sync {
+  fn as_any(&self) -> &dyn Any;
+
+  fn start(&self, context: &mut dyn ErasedActorContext) -> Box<dyn Any + Send>;
+
+  fn classic_props(&self) -> Props;
+}
+
+impl<U: Send + 'static> ErasedBehavior for Behavior<U> {
+  fn as_any(&self) -> &dyn Any {
+    self
+  }
+
+  fn start(&self, context: &mut dyn ErasedActorContext) -> Box<dyn Any + Send> {
+    let mut view = ErasedContextView::<U>::new(context);
+    Box::new(self.clone().start(&mut view).validate_as_initial())
+  }
+
+  fn classic_props(&self) -> Props {
+    ActorAdapter::props(self.clone())
+  }
 }
 
 impl ChildBehavior {
@@ -57,15 +83,13 @@ impl ChildBehavior {
       behavior: Arc::new(behavior),
       same_instance: same_instance::<U>,
       describe: describe::<U>,
-      classic_props: classic_props::<U>,
       tell_classic: tell_classic::<U>,
-      start: start::<U>,
     }
   }
 
   /// Returns the behavior, when its messages are of type `U`.
   pub fn downcast<U: 'static>(&self) -> Option<Behavior<U>> {
-    self.behavior.downcast_ref::<Behavior<U>>().cloned()
+    self.behavior.as_any().downcast_ref::<Behavior<U>>().cloned()
   }
 
   /// Starts the behavior in `context`, as an actor that runs it starts it,
@@ -80,12 +104,12 @@ impl ChildBehavior {
   /// Panics with the behavior's own panic when it fails to start, and when
   /// the started behavior is `same` or `unhandled`.
   pub fn start(&self, context: &mut dyn ErasedActorContext) -> Box<dyn Any + Send> {
-    (self.start)(self.behavior.as_ref(), context)
+    self.behavior.start(context)
   }
 
   /// Returns the kernel recipe of the actor that runs this behavior.
   pub(crate) fn classic_props(&self) -> Props {
-    (self.classic_props)(self.behavior.as_ref())
+    self.behavior.classic_props()
   }
 
   /// Returns how to send a message of the erased type to the actor that
@@ -95,27 +119,18 @@ impl ChildBehavior {
   }
 }
 
-fn classic_props<U: Send + 'static>(behavior: &dyn Any) -> Props {
-  match behavior.downcast_ref::<Behavior<U>>() {
-    | Some(behavior) => ActorAdapter::props(behavior.clone()),
-    | None => unreachable!("a child behavior keeps the behavior it was created with"),
-  }
-}
-
+/// Sends `message` to the child's actor.
+///
+/// # Panics
+///
+/// Panics when `message` is not of the child's message type `U`: the
+/// reference [`ActorContext::spawn_child`](crate::context::ActorContext::spawn_child)
+/// returns takes any message, and a caller that restores the child's type
+/// sends only messages of that type.
 fn tell_classic<U: Send + 'static>(target: &ClassicActorRef, message: Box<dyn Any + Send>, sender: ClassicActorRef) {
   match message.downcast::<U>() {
     | Ok(message) => target.tell(CarriedMessage::new(*message), sender),
-    | Err(_) => unreachable!("the reference of a child is typed with the child's message type"),
-  }
-}
-
-fn start<U: Send + 'static>(behavior: &dyn Any, context: &mut dyn ErasedActorContext) -> Box<dyn Any + Send> {
-  match behavior.downcast_ref::<Behavior<U>>() {
-    | Some(behavior) => {
-      let mut view = ErasedContextView::<U>::new(context);
-      Box::new(behavior.clone().start(&mut view).validate_as_initial())
-    },
-    | None => unreachable!("a child behavior keeps the behavior it was created with"),
+    | Err(_) => panic!("a child whose messages are of type {} was sent a message of another type", type_name::<U>()),
   }
 }
 
@@ -139,16 +154,14 @@ impl Clone for ChildBehavior {
       behavior: self.behavior.clone(),
       same_instance: self.same_instance,
       describe: self.describe,
-      classic_props: self.classic_props,
       tell_classic: self.tell_classic,
-      start: self.start,
     }
   }
 }
 
 impl PartialEq for ChildBehavior {
   fn eq(&self, other: &Self) -> bool {
-    (self.same_instance)(self.behavior.as_ref(), other.behavior.as_ref())
+    (self.same_instance)(self.behavior.as_any(), other.behavior.as_any())
   }
 }
 
@@ -156,6 +169,6 @@ impl Eq for ChildBehavior {}
 
 impl fmt::Debug for ChildBehavior {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    (self.describe)(self.behavior.as_ref(), formatter)
+    (self.describe)(self.behavior.as_any(), formatter)
   }
 }

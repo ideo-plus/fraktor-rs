@@ -50,8 +50,8 @@ use crate::kernel::executor::{CellLocalState, DeferredReply, SharedTables};
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::scheduler::{Scheduler, TaskExecutor};
 use crate::kernel::supervision::SupervisorStrategy;
-use crate::kernel::sync::lock;
 use crate::kernel::sync::Arc;
+use crate::kernel::sync::LockCell;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -77,7 +77,7 @@ pub struct ActorContext<'a> {
   stack: &'a mut BehaviorStack,
   local: &'a mut CellLocalState,
   current_message: Option<(Message, u64)>,
-  delivery_mdc: Option<Arc<spin::Mutex<Mdc>>>,
+  delivery_mdc: Option<Arc<LockCell<Mdc>>>,
   death_pact: Option<DeathPactException>,
 }
 
@@ -245,14 +245,16 @@ impl<'a> ActorContext<'a> {
   /// Records the diagnostic context of a `DiagnosticActorLogging` actor's
   /// logger for the message being handled, which the actor may change as it
   /// handles the message.
-  pub(crate) fn set_delivery_mdc(&mut self, mdc: Arc<spin::Mutex<Mdc>>) {
+  pub(crate) fn set_delivery_mdc(&mut self, mdc: Arc<LockCell<Mdc>>) {
     self.delivery_mdc = Some(mdc);
   }
 
   /// Returns the diagnostic context of the message being handled, when the
   /// actor is a `DiagnosticActorLogging` one.
   pub(crate) fn delivery_mdc(&self) -> Option<Mdc> {
-    self.delivery_mdc.as_ref().map(|mdc| lock(mdc).clone())
+    self.delivery_mdc.as_ref().map(|mdc| {
+      mdc.try_with(|mdc| mdc.clone()).unwrap_or_else(|| panic!("already borrowed: re-entrant or concurrent use"))
+    })
   }
 
   pub(crate) fn event_stream(&self) -> Option<EventStream> {

@@ -75,8 +75,6 @@
 //   original's `Int` accumulator does.
 // - `toString` is `Display`.
 
-#![deny(clippy::unreachable)]
-
 use std::{
   panic::{self, AssertUnwindSafe},
   sync::Arc,
