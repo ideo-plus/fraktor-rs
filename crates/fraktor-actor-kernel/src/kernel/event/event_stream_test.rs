@@ -43,7 +43,7 @@ mod event_stream_unsubscribe_order_mbt_test;
 mod event_stream_unsubscriber_mbt_test;
 
 fn installed_unsubscriber(stream: &EventStream) -> ActorRef {
-  stream.setup.lock().unsubscriber.clone().expect("the stream has an unsubscriber")
+  stream.setup.with(|setup| setup.unsubscriber.clone()).expect("the stream has an unsubscriber")
 }
 
 #[test]

@@ -342,7 +342,7 @@ impl World {
   }
 
   fn unsubscriber(&self) -> Option<ActorRef> {
-    self.stream.setup.lock().unsubscriber.clone()
+    self.stream.setup.with(|setup| setup.unsubscriber.clone())
   }
 
   fn settle_registration_notices(&mut self) {
