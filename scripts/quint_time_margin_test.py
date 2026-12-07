@@ -151,6 +151,32 @@ class GuidelineTests(unittest.TestCase):
         self.assertEqual([e["timeout_sec"] for e in cut], [120, 300])
 
 
+class SavedLogModeTests(unittest.TestCase):
+    """A saved log is judged by --mode, never by its file name (CodeRabbit on #1944)."""
+
+    def run_main(self, name, *mode):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "quint-verify").mkdir()
+            (root / "quint-verify/stash_buffer.json").write_text(
+                '{"spec": "%s", "main": "stash_buffer", "invariant": "invariant", "max_steps": 4, "timeout_sec": 60}' % STASH,
+                encoding="utf-8")
+            log = root / name
+            log.write_text(STASH_BUFFER_CUT.replace("60.04", "55.00"), encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                quint_time_margin.main(["--log", str(log), *mode, "--summary", str(root / "s.md"), "--root", str(root)])
+            return out.getvalue().count("::warning title=Quint の時間が目安に近い")
+
+    def test_the_file_name_does_not_choose_the_rule(self):
+        self.assertEqual(self.run_main("full.log"), self.run_main("Quint Verify (Full).log"))
+        self.assertEqual(self.run_main("full.log", "--mode", "full"), self.run_main("Quint Verify (Full).log", "--mode", "full"))
+
+    def test_the_mode_chooses_the_rule(self):
+        self.assertEqual(self.run_main("x.log", "--mode", "pr"), 1)
+        self.assertEqual(self.run_main("x.log", "--mode", "full"), 0)
+
+
 class CliTests(unittest.TestCase):
     def test_writes_warnings_and_the_summary(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -159,7 +185,7 @@ class CliTests(unittest.TestCase):
             summary = Path(directory) / "summary.md"
             out = io.StringIO()
             with redirect_stdout(out):
-                code = quint_time_margin.main(["--log", str(log), "--summary", str(summary)])
+                code = quint_time_margin.main(["--log", str(log), "--mode", "full", "--summary", str(summary)])
             self.assertEqual(code, 0)
             self.assertEqual(out.getvalue().count("::warning"), 1)
             self.assertIn("| `crates/fraktor-actor/specs/execution_permit.qnt` | 4 | 60.56 | — | 90 | 67% | PASS |",
@@ -172,7 +198,7 @@ class CliTests(unittest.TestCase):
             summary = Path(directory) / "summary.md"
             out = io.StringIO()
             with redirect_stdout(out):
-                code = quint_time_margin.main(["--log", str(Path(directory) / "missing.log"), "--log", str(log),
+                code = quint_time_margin.main(["--log", str(Path(directory) / "missing.log"), "--log", str(log), "--mode", "full",
                                                "--summary", str(summary)])
             self.assertEqual(code, 0)
             self.assertIn("::warning title=Quint の時間を読めなかった::missing.log", out.getvalue())
@@ -190,7 +216,7 @@ class FormatTests(unittest.TestCase):
             log.write_text(EXECUTION_PERMIT_59.replace("| crates/", "|| crates/"), encoding="utf-8")
             out = io.StringIO()
             with redirect_stdout(out):
-                code = quint_time_margin.main(["--log", str(log), "--summary", str(Path(directory) / "s.md")])
+                code = quint_time_margin.main(["--log", str(log), "--mode", "full", "--summary", str(Path(directory) / "s.md")])
             self.assertEqual(code, 0)
             self.assertIn("::warning title=Quint の時間を読めなかった::Quint Verify (Full).log", out.getvalue())
             written = (Path(directory) / "s.md").read_text(encoding="utf-8")
@@ -206,7 +232,7 @@ class PartialTests(unittest.TestCase):
             summary = Path(directory) / "s.md"
             out = io.StringIO()
             with redirect_stdout(out):
-                code = quint_time_margin.main(["--log", str(log), "--summary", str(summary)])
+                code = quint_time_margin.main(["--log", str(log), "--mode", "full", "--summary", str(summary)])
             return code, out.getvalue(), summary.read_text(encoding="utf-8")
 
     def test_a_spec_missing_from_the_table_is_not_counted_within_half(self):

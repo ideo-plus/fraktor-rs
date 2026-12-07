@@ -165,23 +165,30 @@ def unreadable(name: str, reason: object) -> None:
     print(f"::warning title=Quint の時間を読めなかった::{name}：{reason}（#1593）")
 
 
-def sources(args: argparse.Namespace) -> list[tuple[str, Callable[[], str]]]:
-    """Each job log to read, by name, with a loader; reading one job's log fails for that job only."""
+def sources(args: argparse.Namespace) -> list[tuple[str, Callable[[], str], bool]]:
+    """Each job log to read, by name, with a loader and whether it is a full job.
+
+    Reading one job's log fails for that job only. A run's job is full by its
+    name; a saved log is full only when `--mode full` says so, never by its
+    file name, so the same log gets the same verdict under any name.
+    """
     if args.log:
-        return [(path.name, lambda path=path: path.read_text(encoding="utf-8", errors="replace")) for path in args.log]
+        return [(path.name, lambda path=path: path.read_text(encoding="utf-8", errors="replace"), args.mode == "full")
+                for path in args.log]
     env = os.environ
     token, repository = env["GITHUB_TOKEN"], env["GITHUB_REPOSITORY"]
     finished = [job for job in jobs(repository, env["GITHUB_RUN_ID"], env.get("GITHUB_RUN_ATTEMPT", "1"), token)
                 if job["name"].startswith(JOB_PREFIX) and job["name"] != GATE
                 and job.get("conclusion") in ("success", "failure")]
-    return [(job["name"], lambda job_id=job["id"]: job_log(repository, job_id, token)) for job in finished]
+    return [(job["name"], lambda job_id=job["id"]: job_log(repository, job_id, token), FULL_JOB in job["name"])
+            for job in finished]
 
 
-def check(name: str, load: Callable[[], str], rows: list[tuple[str, Timing]], unread: list[str],
+def check(name: str, load: Callable[[], str], full: bool, rows: list[tuple[str, Timing]], unread: list[str],
           guidelines: dict[str, int] | None) -> None:
     try:
         log = load()
-        found = timings(log, None if FULL_JOB in name else guidelines)
+        found = timings(log, None if full else guidelines)
     except Exception as error:  # noqa: BLE001 - a warning must never fail the run
         unreadable(name, error)
         unread.append(name)
@@ -198,6 +205,8 @@ def check(name: str, load: Callable[[], str], rows: list[tuple[str, Timing]], un
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--log", type=Path, action="append", default=[], help="a job log to read instead of the run's")
+    parser.add_argument("--mode", choices=("pr", "full"), default="pr",
+                        help="how to judge the --log files: Quint Verify (PR) against the guideline, or a full job")
     parser.add_argument("--summary", type=Path, default=os.environ.get("GITHUB_STEP_SUMMARY") or None)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="the checkout whose quint-verify/ holds the guidelines")
@@ -215,8 +224,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:  # noqa: BLE001 - a warning must never fail the run
         unreadable("ジョブの一覧", error)
         listed, unread = [], ["ジョブの一覧"]
-    for name, load in listed:
-        check(name, load, rows, unread, guidelines)
+    for name, load, full in listed:
+        check(name, load, full, rows, unread, guidelines)
     print(f"目安に近い本: {len(rows)}、判定できなかったジョブ: {len(unread)}")
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as output:
