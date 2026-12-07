@@ -122,6 +122,10 @@ uv run --with pyyaml python3 ledger/tools/check_needs.py \
 人による承認を記録する `approved_by`（承認した人間。空白以外の文字列）と
 `approved_at`（承認日。`YYYY-MM-DD` の暦日）を持つ。
 
+- 除外と作らない区分の1要素の要件は `excluded_approvals.is_valid_case_record` の1か所にある（#1611）。
+  `name` は前後に空白を持たない空白以外の文字列、`reason`（作らない区分は `alternative` も）は空白以外の
+  文字列で、承認記録を持つこと。ゴールの関門（`rollup.py`）、台帳の検査（`ledger_node_check`）、
+  `count_excluded` と `count_not_built`、引き継ぎの検査（`lineage.py`）は、どれもこの関数で要素を判定する
 - 承認を記録するのは人間だけである。run は承認者を推測・捏造・代行しない
 - `approved_by` と `approved_at` のどちらかが欠けた要素、空欄・null の要素は未承認として扱う。
   `approved_at` は暦日だけを受理し、時刻を含む timestamp は受理しない

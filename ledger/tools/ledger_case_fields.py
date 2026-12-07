@@ -27,30 +27,17 @@ def _is_int(value):
 
 
 def _approved_names(records, kind):
-    """Return (stripped names, True) for valid approved records, else (None, False)."""
+    """Return (names, True) when every record passes is_valid_case_record (#1611) and the
+    names are unique, else (None, False)."""
     import excluded_approvals
 
     if records is None:
         return [], True
     if not isinstance(records, list):
         return None, False
-    names = []
-    for record in records:
-        if not isinstance(record, dict):
-            return None, False
-        name = record.get("name")
-        if not (isinstance(name, str) and name.strip()):
-            return None, False
-        names.append(name.strip())
-        if kind == "excluded":
-            valid = (isinstance(record.get("reason"), str) and bool(record["reason"].strip())
-                     and excluded_approvals.is_approved_by_human(record))
-        else:
-            valid = (all(isinstance(record.get(k), str) and bool(record[k].strip())
-                         for k in ("name", "reason", "alternative"))
-                     and excluded_approvals.is_approved_by_human(record))
-        if not valid:
-            return None, False
+    if not all(excluded_approvals.is_valid_case_record(record, kind) for record in records):
+        return None, False
+    names = [record["name"] for record in records]
     if len(names) != len(set(names)):
         return None, False
     return names, True

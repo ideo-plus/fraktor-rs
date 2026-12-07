@@ -43,12 +43,12 @@ mod tests;
 /// error events take.
 pub(crate) struct DispatcherTaskExecutor {
   event_stream: LockCell<Option<EventStream>>,
-  event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
+  event_sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>,
 }
 
 impl DispatcherTaskExecutor {
   /// Creates an executor that publishes to the sink held in `event_sink`.
-  pub(crate) fn new(event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>) -> Self {
+  pub(crate) fn new(event_sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>) -> Self {
     let event_stream = LockCell::new(SpinLockFactory.new_lock(), "DispatcherTaskExecutor::event_stream", None);
     Self { event_stream, event_sink }
   }
@@ -64,7 +64,7 @@ impl DispatcherTaskExecutor {
     if let Some(stream) = stream {
       DispatchFailureReporting::report(&stream, error.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&error);
     }
