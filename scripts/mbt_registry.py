@@ -184,6 +184,27 @@ def load_quint(tree):
     return {"specs": specs}
 
 
+def _spec_weight(entry):
+    """Heuristic weight for balancing Quint verify shards by expected runtime."""
+    return int(entry.get("timeout_sec", 60)) * 10 + int(entry.get("full_timeout_sec", 90))
+
+
+def shard_quint_specs(specs, shard_index, total_shards):
+    """Partition ``specs`` into ``total_shards`` balanced buckets (LPT greedy) and return bucket ``shard_index``."""
+    if total_shards < 1:
+        raise ValueError("`--shards` は 1 以上でなければならない")
+    if shard_index < 0 or shard_index >= total_shards:
+        raise ValueError(f"`--shard` は 0 以上 {total_shards} 未満でなければならない")
+    ordered = sorted(specs, key=lambda entry: (-_spec_weight(entry), entry["spec"]))
+    totals = [0] * total_shards
+    buckets = [[] for _ in range(total_shards)]
+    for entry in ordered:
+        target = min(range(total_shards), key=lambda idx: (totals[idx], len(buckets[idx]), idx))
+        buckets[target].append(entry)
+        totals[target] += _spec_weight(entry)
+    return sorted(buckets[shard_index], key=lambda entry: entry["spec"])
+
+
 def dump(tree):
     """All three registries in one canonical document, for comparing two layouts."""
     quint = sorted(load_quint(tree)["specs"], key=lambda entry: entry["spec"])
@@ -204,6 +225,8 @@ def main(argv=None):
     manifest_parser = commands.add_parser("quint-manifest")
     manifest_parser.add_argument("output", type=Path)
     manifest_parser.add_argument("--spec", help="keep only this spec, for one job of a per-spec matrix")
+    manifest_parser.add_argument("--shard", type=int, help="0-based shard index for balanced PR verification")
+    manifest_parser.add_argument("--shards", type=int, help="total number of shards for balanced PR verification")
     commands.add_parser("check")
     args = parser.parse_args(argv)
     try:
@@ -216,10 +239,16 @@ def main(argv=None):
             manifest = load_quint(tree)
             if not manifest["specs"]:
                 raise ValueError("Quint の検査の登録が1件も無い")
+            if args.spec is not None and (args.shard is not None or args.shards is not None):
+                raise ValueError("`--spec` と `--shard`/`--shards` は同時に指定できない")
+            if (args.shard is None) != (args.shards is None):
+                raise ValueError("`--shard` と `--shards` は両方指定しなければならない")
             if args.spec is not None:
                 manifest["specs"] = [entry for entry in manifest["specs"] if entry["spec"] == args.spec]
                 if not manifest["specs"]:
                     raise ValueError(f"`{args.spec}` は Quint の検査に登録されていない")
+            elif args.shard is not None:
+                manifest["specs"] = shard_quint_specs(manifest["specs"], args.shard, args.shards)
             write_json(args.output, manifest)
         else:
             tree = WorkTree(args.root)

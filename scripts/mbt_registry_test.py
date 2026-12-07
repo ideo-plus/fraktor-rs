@@ -250,5 +250,63 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(mbt_registry.load_targets(self.tree)["retired"], {"bug-9": "#9 の対象を別の run へ移管"})
 
 
+class ShardBalancingTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+
+    def _entry(self, name, timeout_sec, full_timeout_sec):
+        return {
+            "spec": f"crates/c/specs/{name}.qnt",
+            "main": name,
+            "invariant": "invariant",
+            "max_steps": 5,
+            "timeout_sec": timeout_sec,
+            "full_max_steps": 8,
+            "full_timeout_sec": full_timeout_sec,
+        }
+
+    def test_shards_partition_every_spec_once_and_spread_heavy_specs(self):
+        entries = [
+            self._entry("heavy_a", 300, 900),
+            self._entry("heavy_b", 90, 900),
+            self._entry("heavy_c", 60, 300),
+            self._entry("heavy_d", 60, 180),
+            self._entry("light_1", 60, 90),
+            self._entry("light_2", 60, 90),
+            self._entry("light_3", 60, 90),
+            self._entry("light_4", 60, 90),
+        ]
+        for entry in entries:
+            stem = Path(entry["spec"]).stem
+            write(self.root, f"{mbt_registry.QUINT_DIR}/{stem}.json", entry)
+
+        seen = []
+        heavy_shards = {}
+        for shard in range(4):
+            out = self.root / f"out/shard-{shard}.json"
+            self.assertEqual(
+                mbt_registry.main(["--root", str(self.root), "quint-manifest", str(out), "--shard", str(shard), "--shards", "4"]),
+                0,
+            )
+            specs = [e["spec"] for e in json.loads(out.read_text())["specs"]]
+            seen.extend(specs)
+            for heavy in ("heavy_a", "heavy_b", "heavy_c", "heavy_d"):
+                if f"crates/c/specs/{heavy}.qnt" in specs:
+                    heavy_shards[heavy] = shard
+
+        self.assertEqual(sorted(seen), sorted(e["spec"] for e in entries))
+        self.assertEqual(len(set(heavy_shards.values())), 4)
+
+    def test_invalid_shard_arguments_fail(self):
+        write(self.root, f"{mbt_registry.QUINT_DIR}/s.json", self._entry("s", 60, 90))
+        out = self.root / "out/manifest.json"
+        for extra in (["--shard", "0"], ["--shards", "4"], ["--shard", "4", "--shards", "4"], ["--shard", "-1", "--shards", "4"],
+                      ["--shard", "0", "--shards", "0"], ["--spec", "crates/c/specs/s.qnt", "--shard", "0", "--shards", "4"]):
+            with self.subTest(extra=extra):
+                self.assertEqual(mbt_registry.main(["--root", str(self.root), "quint-manifest", str(out), *extra]), 1)
+                self.assertFalse(out.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -77,24 +77,29 @@ jobs:
         run: python3 scripts/quint_full_frame.py --base HEAD^1 --output "$RUNNER_TEMP/quint-full.json" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   quint-verify-pr:
-    name: Quint Verify (PR)
+    name: Quint Verify (PR, shard ${{ matrix.shard + 1 }}/4)
     needs: changes
     if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.should_run == 'true'
-    runs-on: ubuntu-latest
-    # A registry change verifies every spec: about 10 minutes in run
-    # 47662272250, with execution_permit.qnt cut at 90 seconds. Its bound is
-    # 300 seconds now (#1569); 30 minutes fits that on a runner twice as slow.
-    timeout-minutes: 30
+    # Run shards on self-hosted ARM64 runners for merge_group and same-repo PRs;
+    # fall back to ubuntu-latest for fork PRs.
+    runs-on: ${{ (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # The action reads one manifest; scripts/mbt_registry.py assembles it
-      # from quint-verify/ (#1341, #1417). Generated outside the repository, a
-      # changed entry does not show up in the action's own diff, so an empty
-      # base-ref makes it verify every spec, as a changed quint-verify.json did.
+      # The action reads one manifest; scripts/mbt_registry.py assembles a
+      # time-balanced shard from quint-verify/ (#1341, #1417, #1709). Generated
+      # outside the repository, a changed entry does not show up in the action's
+      # own diff, so an empty base-ref makes it verify every spec in the shard.
       - name: Assemble the Quint verify manifest
-        run: python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json"
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json" --shard "$SHARD" --shards 4
       - uses: j5ik2o/ci/actions/quint-verify@e6ce08875c4739bdb65e8cb88fa7e376c135471a
         with:
           manifest: ${{ runner.temp }}/quint-verify.json
