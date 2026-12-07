@@ -179,11 +179,6 @@ impl<T: Send + 'static> StubbedActorContext<T> {
     }
   }
 
-  /// Returns whether this context has a child named `name`.
-  pub(crate) fn has_child(&self, name: &str) -> bool {
-    self.children.contains_key(name)
-  }
-
   /// Returns the names of the children, in order.
   ///
   /// Mirrors `StubbedActorContext.childrenNames`.

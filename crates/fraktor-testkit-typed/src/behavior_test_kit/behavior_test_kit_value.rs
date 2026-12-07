@@ -223,12 +223,10 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// Panics when the behavior spawned no child named `name`, as Pekko does,
   /// and as [`StubbedActorContext::child_inbox_named`] does.
   pub fn child_inbox_named<U: Send + 'static>(&mut self, name: &str) -> &TestInbox<U> {
-    if !self.context.has_child(name) {
-      panic!("Child not created: {name}. Children created: [{}]", self.context.children_names().join(","));
-    }
+    let children = self.context.children_names().join(",");
     match self.context.child_inbox_named(name) {
       | Some(inbox) => inbox,
-      | None => unreachable!("the child {name} was just found"),
+      | None => panic!("Child not created: {name}. Children created: [{children}]"),
     }
   }
 

@@ -54,7 +54,7 @@ def _tests(repo_root, file):
     return resolved, parse_rust_tests(resolved) or []
 
 
-def _carried_names(cases):
+def carried_names(cases):
     """The non-blank names of `cases.carried`, as `ledger_node_check._check_carried` collects them."""
     return [entry["name"].strip() for entry in _list(cases.get("carried"))
             if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip()]
@@ -77,7 +77,7 @@ def ignored_counted_tests(node, repo_root):
     not_counted = rust.get(NOT_COUNTED)
     deducted = set(_check_not_counted(not_counted if isinstance(not_counted, list) else None,
                                       [test.name for test in main_tests], "", [],
-                                      repo_root=repo_root, carried=bool(_carried_names(cases))))
+                                      repo_root=repo_root, carried=bool(carried_names(cases))))
     found += [IgnoredTest("main", f"{main_file}::{test.name}") for test in main_tests
               if test.ignored and test.name not in deducted]
     for entry in _list(rust.get(OUTSIDE)):

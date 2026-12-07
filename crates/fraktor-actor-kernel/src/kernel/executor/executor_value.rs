@@ -1317,6 +1317,8 @@ impl ExecutorState {
 /// [`ActorContext`] and [`MailboxCell`] so an actor run does not hold `&mut Executor`.
 pub(crate) struct SharedTables {
   id: ExecutorId,
+  /// The system's uid, drawn at startup (Pekko's `provider.systemUid`).
+  system_uid: crate::kernel::actor_system::SystemUid,
   boundary: Arc<dyn ShardBoundary>,
   manual: Arc<ManualExecutor<ActorCell>>,
   tree: Arc<ActorTree>,
@@ -1610,6 +1612,7 @@ impl Executor {
     tree.insert_function_ref(&root, String::from("deadLetters"), dead_letters.as_ref().clone());
     let shared = Arc::new(SharedTables {
       id: ExecutorId::next(),
+      system_uid: crate::kernel::actor_system::SystemUid::draw(),
       boundary,
       manual,
       tree,
@@ -2219,6 +2222,11 @@ impl SharedTables {
   pub(crate) fn set_self_handle(&self, handle: Weak<GatedExecutor>) {
     let previous = self.inner.with(|s| s.self_handle.replace(handle));
     drop(previous);
+  }
+
+  /// Returns the uid the system drew at startup.
+  pub(crate) fn system_uid(&self) -> i64 {
+    self.system_uid.value()
   }
 
   /// Returns a non-owning handle to the system this executor runs.
