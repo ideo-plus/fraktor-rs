@@ -1,18 +1,20 @@
 mod fn_context;
 mod lowering;
 mod scan;
+mod trait_paths;
 mod user_call;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use syn::{
-  Block, GenericArgument, GenericParam, Generics, ImplItemFn, ItemFn, ItemImpl, ItemStruct, ItemTrait, ItemType, PathArguments,
-  ReturnType, Signature, TraitItemFn, Type, TypeParamBound,
+  Block, GenericArgument, GenericParam, Generics, ImplItemFn, ItemFn, ItemImpl, ItemMod, ItemStruct, ItemTrait, ItemType,
+  ItemUse, PathArguments, ReturnType, Signature, TraitItemFn, Type, TypeParamBound,
   visit::{self, Visit},
 };
 
 use crate::{check_context::CheckContext, paths, rule::Rule, sink::Sink, source_file::SourceFile};
 use fn_context::FnContext;
+use trait_paths::TraitPaths;
 use scan::Scan;
 
 /// Forbids calling code the caller does not own while a lock guard is alive:
@@ -38,7 +40,8 @@ impl Rule for LockCallback {
     };
     let mut facts = FileFacts::default();
     facts.visit_file(ast);
-    let mut items = Items { facts: &facts, outer: Vec::new(), in_raw_lock_impl: false, target: None, sink };
+    let mut items =
+      Items { facts: &facts, outer: Vec::new(), in_raw_lock_impl: false, target: None, module: Vec::new(), sink };
     items.visit_file(ast);
   }
 }
@@ -52,13 +55,17 @@ struct FileFacts {
   /// The fields of every struct, with the struct that declares each. A
   /// positional field is named by its index.
   owned_fields: Vec<OwnedField>,
-  /// The generics of every struct, by struct name.
-  struct_generics: BTreeMap<String, Generics>,
+  /// The generics of every struct, by struct name, with the module that
+  /// declares the struct, where its bounds are resolved.
+  struct_generics: BTreeMap<String, (Vec<String>, Generics)>,
   /// The type aliases of the file, by name (`type SharedSink = Arc<dyn EventSink>`).
   aliases: BTreeMap<String, Alias>,
-  /// The last segments of the supertraits of every trait of the file, by
-  /// trait name (`trait Callback: Fn()` maps `Callback` to `Fn`).
-  supertraits: BTreeMap<String, Vec<String>>,
+  /// The traits, modules and imports of the file, to resolve a trait bound to
+  /// the trait it names (`trait Callback: Fn()` gives `Callback` the
+  /// supertrait `Fn`).
+  traits: TraitPaths,
+  /// The module the visit is in, as the path of `mod` names from the file.
+  module: Vec<String>,
 }
 
 /// A field and the struct that declares it.
@@ -137,7 +144,7 @@ impl<'ast> Visit<'ast> for FileFacts {
       let name = field.ident.as_ref().map_or_else(|| index.to_string(), ToString::to_string);
       self.owned_fields.push(OwnedField { owner: item.ident.to_string(), name, ty: field.ty.clone() });
     }
-    self.struct_generics.insert(item.ident.to_string(), item.generics.clone());
+    self.struct_generics.insert(item.ident.to_string(), (self.module.clone(), item.generics.clone()));
     visit::visit_item_struct(self, item);
   }
 
@@ -152,12 +159,23 @@ impl<'ast> Visit<'ast> for FileFacts {
       .supertraits
       .iter()
       .filter_map(|bound| match bound {
-        | TypeParamBound::Trait(bound) => bound.path.segments.last().map(|segment| segment.ident.to_string()),
+        | TypeParamBound::Trait(bound) => Some(bound.path.clone()),
         | _ => None,
       })
       .collect();
-    self.supertraits.insert(item.ident.to_string(), supertraits);
+    self.traits.add_trait(&self.module, &item.ident.to_string(), supertraits);
     visit::visit_item_trait(self, item);
+  }
+
+  fn visit_item_mod(&mut self, item: &'ast ItemMod) {
+    self.module.push(item.ident.to_string());
+    self.traits.add_module(&self.module);
+    visit::visit_item_mod(self, item);
+    self.module.pop();
+  }
+
+  fn visit_item_use(&mut self, item: &'ast ItemUse) {
+    self.traits.add_use(&self.module, &item.tree);
   }
 }
 
@@ -214,6 +232,8 @@ struct Items<'a, 's> {
   in_raw_lock_impl: bool,
   /// The struct of the file that the innermost `impl` is for.
   target: Option<ImplTarget>,
+  /// The module the visit is in, where the bounds of its items are resolved.
+  module: Vec<String>,
   sink: &'s mut Sink,
 }
 
@@ -221,7 +241,7 @@ impl<'a> Items<'a, '_> {
   fn scan(&mut self, signature: &'a Signature, body: &'a Block) {
     let mut generics = self.outer.clone();
     generics.push(&signature.generics);
-    let cx = FnContext::new(&generics, signature, body, self.facts, self.target.clone());
+    let cx = FnContext::new(&generics, signature, body, self.facts, self.target.clone(), &self.module);
     Scan::new(&cx, self.sink).block(body, false);
   }
 }
@@ -241,6 +261,12 @@ impl<'a> Visit<'a> for Items<'a, '_> {
     self.outer.pop();
     self.target = enclosing_target;
     self.in_raw_lock_impl = enclosing;
+  }
+
+  fn visit_item_mod(&mut self, item: &'a ItemMod) {
+    self.module.push(item.ident.to_string());
+    visit::visit_item_mod(self, item);
+    self.module.pop();
   }
 
   fn visit_item_trait(&mut self, item: &'a ItemTrait) {

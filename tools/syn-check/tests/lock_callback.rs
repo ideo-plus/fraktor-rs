@@ -165,6 +165,17 @@ fn an_unexpanded_alias_is_not_the_container_it_names() {
   assert_eq!(lines("alias_container_shadowing.rs"), Vec::<usize>::new());
 }
 
+/// #2007：trait の境界は、同じ名前の別の trait でなく、mod の道・`self`・`super`・`use` で指す trait の
+/// 親を読む。35：`closures::Callback: Fn()` で縛った型引数。50：`use super::closures::Callback as Handler`
+/// で縛った型引数。71：`cloned::Message: Clone` の `cloned`。同じ名前の `plain::Callback`（25）と
+/// `opaque::Message`（61）は、閉包の trait や `Clone` を親に持たないので報告しない。宣言の並びを入れ替えても
+/// 同じ。
+#[test]
+fn trait_bounds_are_resolved_to_the_trait_they_name() {
+  assert_eq!(lines("trait_identity_plain_first.rs"), vec![35, 50, 71]);
+  assert_eq!(lines("trait_identity_closures_first.rs"), vec![35, 50, 71]);
+}
+
 /// 試験のファイル（`*_test.rs`）は対象外。
 #[test]
 fn test_files_are_out_of_scope() {
