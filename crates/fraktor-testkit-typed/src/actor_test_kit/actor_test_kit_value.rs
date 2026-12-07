@@ -37,8 +37,8 @@ use fraktor_actor_typed::{
 };
 
 use crate::{
-  actor_test_kit::TestKitCommand, system_driver::SystemDriver, test_kit_settings::TestKitSettings,
-  test_probe::TestProbe,
+  actor_test_kit::TestKitCommand, system_driver::SystemDriver, system_name_scrubbing::scrub_actor_system_name,
+  test_kit_settings::TestKitSettings, test_probe::TestProbe,
 };
 
 /// A test kit that runs typed actors in an actor system of its own.
@@ -54,13 +54,17 @@ pub struct ActorTestKit {
 }
 
 impl ActorTestKit {
-  /// Creates a test kit whose system is named `name`.
+  /// Creates a test kit whose system is named after `name`, with the
+  /// package name dropped and the invalid characters replaced, so that
+  /// `"scala.collection.immutable.Vector"` names it `Vector`.
   ///
-  /// Mirrors `ActorTestKit(name)`.
+  /// Mirrors `ActorTestKit(name)`, which scrubs `name` with
+  /// `TestKitUtils.scrubActorSystemName`.
   ///
   /// # Panics
   ///
-  /// Panics when `name` is not a valid system name.
+  /// Panics when the scrubbed name is not a valid system name: when it is
+  /// empty or starts with `-` or `_`.
   pub fn new(name: &str) -> Self {
     Self::with_settings(name, TestKitSettings::new())
   }
@@ -73,7 +77,8 @@ impl ActorTestKit {
   ///
   /// Panics as [`Self::new`] does.
   pub fn with_settings(name: &str, settings: TestKitSettings) -> Self {
-    let system = ActorSystem::new(TestKitCommand::guardian(), name, Arc::new(ChannelBoundary::new()));
+    let name = scrub_actor_system_name(name);
+    let system = ActorSystem::new(TestKitCommand::guardian(), &name, Arc::new(ChannelBoundary::new()));
     attach_wait_driver(system.classic());
     let driver = SystemDriver::new(system.classic().downgrade());
     Self { system, driver, settings }

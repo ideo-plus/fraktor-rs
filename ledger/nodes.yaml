@@ -60,10 +60,10 @@ nodes:
     module: actor-testkit-typed
     class: ActorTestKitSpec
     test_cases_approx: 19
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典19件のうち6件（L58, L66, L74, L83, L93, L103）を actor_test_kit_spec.rs へ移植して通る（L58・L66 は #1661 で直した scrubActorSystemName の整形）。残る13件は ScalaTest/呼び出しスタック由来の自動命名6件（L37, L51, L162, L166, L173, L190）、既存 ActorSystem からの構築（L41）、HOCON 設定（L110, L115）、classic TestProbe との名前重複回避（L127）、createUnhandledMessageProbe・createDeadLetterProbe・createDroppedMessageProbe（L134, L141, L147、#1396）を待つ。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'receive-message', 'log-capturing']
     premise_flags: []
@@ -71,13 +71,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 19
+    ported: 6
+    passing: 6
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/actor_test_kit_spec.rs
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/ActorTestKitTest.java
   name: actor-testkit-typed:ActorTestKitTest
@@ -86,10 +86,10 @@ nodes:
     module: actor-testkit-typed
     class: ActorTestKitTest
     test_cases_approx: 4
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典4件のうち L49（systemNameShouldComeFromGivenClassName、#1661 で直した scrubActorSystemName の整形）と L60（testKitShouldSpawnActor）を actor_test_kit_java_test.rs へ移植して通る。残る2件（L34 JUnit 拡張由来名・L39 呼び出しスタック由来名）は未移植のまま総数に含める。'
   needs:
     testkit: ['actor-test-kit', 'log-capturing']
     premise_flags: []
@@ -98,13 +98,13 @@ nodes:
     - actor-typed
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 4
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/actor_test_kit_java_test.rs
   goal: null
 - id: actor-testkit-typed/src/test/scala/docs/org/apache/pekko/actor/testkit/typed/scaladsl/AsyncTestingExampleSpec.scala
   name: actor-testkit-typed:AsyncTestingExampleSpec
@@ -2110,7 +2110,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典246件のうち群1の43件（#290）、範囲操作など22件（#704）と、今の公開 API で書ける35件と公開 API（contains・map・Hash・ByteStringBuilder::is_empty）を足して7件（#190）を移植した。続いて検索と照合の公開 API を足して15件を移植した。未移植124件は docs/design/issue-190-bytestring-cases.md に記載。うち117件は公開 API が無く、API の群ごとに続きの PR で足して移す。Java 直列化の7件は fraktor の直列化で同じ振る舞いを作る enhancement（#1400、#1185 待ち）に分けた。群1の L2280 の !isReadOnly は環境の違いとして整理済み（#428）。
+    reason: 原典246件のうち群1の43件（#290）、範囲操作など22件（#704）と、今の公開 API で書ける35件と公開 API（contains・map・Hash・ByteStringBuilder::is_empty）を足して7件（#190）を移植した。続いて検索と照合の公開 API を足して15件、範囲付きの decodeString を足して5件、コピー元の位置付きの copyToArray を足して5件、位置を指定した整数の読み取りを足して7件、toArrayUnsafe を足して1件、バイト列との等価を足して1件、copyToBuffer を足して4件、ByteIterator の読み出しを足して20件、ByteStringBuilder の書き込みを足して74件を移植した。原典の負の位置・長さ（lastIndexOf・lastIndexOfSlice の終端 -1、copyToArray の負の引数、sizeHint(-1)）は usize で負の値を作れないことを、各 API の rustdoc の compile_fail の doctest で示す（docs/design/issue-190-bytestring-cases.md）。未移植7件は docs/design/issue-190-bytestring-cases.md に記載。Java 直列化の7件は fraktor の直列化で同じ振る舞いを作る enhancement（#1400、#1185 待ち）に分けた。群1の L2280 の !isReadOnly は環境の違いとして整理済み（#428）。
   needs:
     testkit: []
     premise_flags: ['java-serialization']
@@ -2119,8 +2119,8 @@ nodes:
     coverage: approx
   cases:
     total: 246
-    ported: 122
-    passing: 122
+    ported: 239
+    passing: 239
     excluded: []
   rust:
     crate: fraktor-actor
@@ -2186,6 +2186,9 @@ nodes:
     - test: fixed_cases::byte_strings_search::slice_searches_do_not_reread_the_bytes_for_each_candidate
       kind: auxiliary
       reason: "#1497 のレビュー指摘（部分列の検索が候補ごとに先頭から読み直す）の回帰試験。原典のケースではない。"
+    - test: a_byte_string_builder::result_hands_over_the_buffer_only_when_more_than_half_of_it_is_used
+      kind: auxiliary
+      reason: "#190 のビルダーの一時配列の増え方（16 から倍々）と、半分を超えたときだけ写さずに渡すこと（原典の ensureTempSize と clearTempForResult）を確かめる補助の試験。原典のケースではない（docs/design/issue-190-bytestring-cases.md）。"
   goal: G0issue190
 - id: actor-tests/src/test/java/org/apache/pekko/util/ByteStringTest.java
   name: actor-tests:ByteStringTest
@@ -6996,10 +6999,10 @@ nodes:
     module: actor-typed-tests
     class: ActorSystemSpec
     test_cases_approx: 1
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典3件のうち L56（Scala の Using / Rust の Drop による自動終了）を typed_actor_system_spec.rs へ移植して通る。残る2件は未移植のまま総数に含める：L32（typed ActorSystem の settings.toString での username 伏せ字）、L50（typed ActorSystem::close）。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec']
     premise_flags: []
@@ -7007,13 +7010,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/typed_actor_system_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/internal/ActorSystemSpec.scala
   name: actor-typed-tests:ActorSystemSpec
@@ -7022,10 +7025,10 @@ nodes:
     module: actor-typed-tests
     class: ActorSystemSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典12件のうち今の typed ActorSystem API で移せる6件（L74, L92, L103, L126, L141, L180）を actor_system_spec.rs へ移植し、6件すべて通る。残る6件は未移植のまま総数に含める：L137 は原典で pending、L147（uptime）・L155（threadFactory）・L165（executionContext）・L187（user guardian 向け MailboxSelector）は #1662、L172（null のメッセージ、Rust では None の送信の拒否）は #1663 で追う。'
   needs:
     testkit: ['test-probe', 'expect-message', 'receive-message', 'test-inbox', 'log-capturing']
     premise_flags: ['thread-sleep', 'eventually']
@@ -7033,13 +7036,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 6
+    passing: 6
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/actor_system_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/ActorSystemTest.java
   name: actor-typed-tests:ActorSystemTest
@@ -7048,7 +7051,7 @@ nodes:
     module: actor-typed-tests
     class: ActorSystemTest
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -7060,14 +7063,15 @@ nodes:
     - actor-typed
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/actor_system_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/ActorThreadSpec.scala
   name: actor-typed-tests:ActorThreadSpec
   kind: test
