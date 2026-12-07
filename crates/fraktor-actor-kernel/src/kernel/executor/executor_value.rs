@@ -8405,16 +8405,16 @@ impl SharedTables {
     }
   }
 
-  fn stop_all(&self) {
-    let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
-    self.routes_closed.store(true, Ordering::SeqCst);
-    // The scatter-gather deadlines that are due run as they would have at
-    // their time; the rest are discarded without running, and their reply
-    // addresses stay pending, as Pekko's scheduler close runs only the tasks
-    // that are `TaskRunOnClose` and an ask's timeout is not one
-    // (`LightArrayRevolverScheduler.scala` L188-210, `AskSupport.scala`
-    // L727-741). An expiry runs outside the executor's lock, under the
-    // catcher, so an asker that panics does not cut the termination short.
+  /// Ends the deadlines of the reply addresses when the system terminates.
+  /// The scatter-gather deadlines that are due run as they would have at
+  /// their time; the rest are discarded without running, and their reply
+  /// addresses stay pending, as Pekko's scheduler close runs only the tasks
+  /// that are `TaskRunOnClose` and an ask's timeout is not one
+  /// (`LightArrayRevolverScheduler.scala` L188-210, `AskSupport.scala`
+  /// L727-741). An expiry runs outside the executor's lock, under the
+  /// catcher, so an asker that panics does not cut the termination short.
+  /// The deadlines of the asks that ride on this system end the same way.
+  fn end_reply_deadlines_at_termination(&self) {
     let pending = self.inner.with(|state| !state.scatter_gather_timeouts.is_empty());
     let now = if pending { self.now_opt() } else { None };
     let (due, discarded, catcher) = self.inner.with(|state| {
@@ -8446,6 +8446,12 @@ impl SharedTables {
         | None => run(),
       }
     }
+  }
+
+  fn stop_all(&self) {
+    let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
+    self.routes_closed.store(true, Ordering::SeqCst);
+    self.end_reply_deadlines_at_termination();
     self.close_user_guardian_watch();
     let unsubscriber_deaths = self.inner.with(|s| core::mem::take(&mut s.unsubscriber_deaths));
     drop(unsubscriber_deaths);
