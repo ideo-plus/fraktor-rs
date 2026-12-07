@@ -1,0 +1,19 @@
+{
+  "issue": 1851,
+  "tracking_issue": 1851,
+  "behavior": "TestActor の SetAutoPilot（KeepRunning/NoAutoPilot の連鎖とキュー投入）および Spawn（子生成・任意監督戦略登録・子 ref のキュー投入）の遷移・不変条件・負の対照を test_actor_auto_receive.qnt に記述する（Pekko v2.0.0 TestKit.scala:130-142・TestProbeSpec.scala:59-91,126-149）",
+  "spec": "crates/fraktor-testkit/specs/test_actor_auto_receive.qnt",
+  "module": "test_actor_auto_receive",
+  "run": "autoPilotChainsUntilNoAutoPilotTest",
+  "replay": "test-actor-auto-receive",
+  "evidence": {
+    "operation": "test_actor_auto_receive.qnt で setAutoPilot・sendAutoPilotStop・spawnChild の正の証人と、停止後継続（sendMessageBugAutoPilotContinues）・キュー未投入（spawnChildBugOmitsQueue）の負の対照を実行する",
+    "observation": "正の証人 2 本と quint run（1000 traces）・quint verify（6 秒）が invariant を保ち、負の対照 2 本は autoPilotMatchesContract・queueMatchesContract と invariant を破る",
+    "pending": {
+      "reach": "autoPilotChainsUntilNoAutoPilotTest と spawnEnqueuesChildWithStrategyTest を quint test で通し、既存の Rust MBT 8 本も通したが、CI の run の記録はまだない",
+      "quint": "bugAutoPilotContinuesAfterStopTest と bugSpawnOmitsQueueTest が not(invariant) で破れることと quint verify（6 秒）を手元で確認した。CI の run の記録はまだない",
+      "rust": "既存の test_actor_auto_receive_mbt_test（8/8）が再生成 fixture で通ることを手元で確認したが、CI の run の記録はまだない",
+      "before_fix": "修正前の test_actor_auto_receive.qnt には SetAutoPilot と Spawn の遷移・不変条件が未記述だった。CI の run の記録はまだない"
+    }
+  }
+}

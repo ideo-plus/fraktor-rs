@@ -39,10 +39,17 @@ FIXTURE = Fixture(
         Mutant(
             "identify_is_a_message",
             (
-                ("identified' = if (running) identified + 1 else identified,", "identified' = identified,"),
                 (
-                    "queued' = queued,\n    running' = running,",
-                    "queued' = if (running) queued + 1 else queued,\n    running' = running,",
+                    "    identified' = if (running) identified + 1 else identified,\n"
+                    "    unidentified' = if (running) unidentified else unidentified + 1,\n"
+                    "    liveIdentifies' = if (running) liveIdentifies + 1 else liveIdentifies,\n"
+                    "    stoppedIdentifies' = if (running) stoppedIdentifies else stoppedIdentifies + 1,\n"
+                    "    queued' = queued,",
+                    "    identified' = identified,\n"
+                    "    unidentified' = if (running) unidentified else unidentified + 1,\n"
+                    "    liveIdentifies' = if (running) liveIdentifies + 1 else liveIdentifies,\n"
+                    "    stoppedIdentifies' = if (running) stoppedIdentifies else stoppedIdentifies + 1,\n"
+                    "    queued' = if (running) queued + 1 else queued,",
                 ),
             ),
             runs=("identifyIsAnsweredByTheTargetTest", "stopLeavesTheQueueToDeadLettersTest"),
@@ -50,7 +57,7 @@ FIXTURE = Fixture(
         # The behavior before #1192: Kill enters the queue and the target keeps running.
         Mutant(
             "kill_is_a_message",
-            (("action sendKill = stopLogging(1)", "action sendKill = sendMessage"),),
+            (("action sendKill = stopLogging(1, true)", "action sendKill = sendMessage"),),
             runs=("killStopsTheWatchedTargetTest",),
         ),
         # The behavior before #1192: the stopped target keeps its queue from dead letters.
@@ -73,7 +80,7 @@ FIXTURE = Fixture(
                     "action sendIdentifyFromAnotherThread = failFromAnotherThread",
                 ),
                 (
-                    "action sendKillFromAnotherThread = stopLogging(1)",
+                    "action sendKillFromAnotherThread = stopLogging(1, true)",
                     "action sendKillFromAnotherThread = failFromAnotherThread\n\n"
                     "  action failFromAnotherThread = all {\n"
                     "    sent < 4,\n"
@@ -82,6 +89,11 @@ FIXTURE = Fixture(
                     "    running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,\n"
                     "    terminated' = terminated, identified' = identified, unidentified' = unidentified,\n"
                     "    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,\n"
+                    "    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,\n"
+                    "    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,\n"
+                    "    expectedAutoPilotHandled' = expectedAutoPilotHandled,\n"
+                    "    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,\n"
+                    "    expectedQueued' = expectedQueued,\n"
                     "  }",
                 ),
             ),
@@ -111,8 +123,8 @@ FIXTURE = Fixture(
         Mutant(
             "kill_is_silent",
             (
-                ("action sendKill = stopLogging(1)", "action sendKill = stopLogging(0)"),
-                ("action sendKillFromAnotherThread = stopLogging(1)", "action sendKillFromAnotherThread = stopLogging(0)"),
+                ("action sendKill = stopLogging(1, true)", "action sendKill = stopLogging(0, true)"),
+                ("action sendKillFromAnotherThread = stopLogging(1, true)", "action sendKillFromAnotherThread = stopLogging(0, true)"),
             ),
             runs=("killStopsTheWatchedTargetTest", "killFromAnotherThreadStopsTheWatchedTargetTest"),
         ),
