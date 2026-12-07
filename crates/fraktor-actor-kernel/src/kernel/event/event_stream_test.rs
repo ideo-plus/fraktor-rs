@@ -38,6 +38,7 @@ use crate::kernel::tests::ChannelBoundary;
 
 mod event_stream_init_mbt_test;
 mod event_stream_logging_mbt_test;
+mod event_stream_stdout_logger_mbt_test;
 mod event_stream_subscriptions_mbt_test;
 mod event_stream_unsubscribe_order_mbt_test;
 mod event_stream_unsubscriber_mbt_test;

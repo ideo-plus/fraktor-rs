@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Replays the runs of `specs/stdout_logger.qnt` on a real [`EventStream`]
+//! (#1187), and rejects the runs of each mutant of the spec.
+//!
+//! Each run gets a stream made from a system. The compared state is read from
+//! the stream: `subs` (the levels whose channel reaches the standard out
+//! logger) and `level` (the saved level, 0 when none is saved).
+
+use alloc::{
+  collections::BTreeSet,
+  format,
+  string::{String, ToString},
+  vec::Vec,
+};
+
+use serde::Deserialize;
+
+use super::super::EventStream;
+use crate::kernel::{
+  actor::logging::{LogLevel, StandardOutLogger},
+  actor_system::ActorSystem,
+  sync::Arc,
+  tests::ChannelBoundary,
+};
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct Row {
+  action: String,
+  subs: BTreeSet<i64>,
+  level: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Runs {
+  system_life_test: Option<Vec<Row>>,
+  default_loggers_take_it_off_test: Option<Vec<Row>>,
+  default_loggers_naming_it_keep_it_test: Option<Vec<Row>>,
+}
+
+fn runs(fixture: &str) -> Vec<(&'static str, Vec<Row>)> {
+  let runs: Runs = itf::from_str(fixture).expect("decode the stdout logger traces");
+  [
+    ("systemLifeTest", runs.system_life_test),
+    ("defaultLoggersTakeItOffTest", runs.default_loggers_take_it_off_test),
+    ("defaultLoggersNamingItKeepItTest", runs.default_loggers_naming_it_keep_it_test),
+  ]
+  .into_iter()
+  .filter_map(|(name, rows)| rows.map(|rows| (name, rows)))
+  .collect()
+}
+
+const LEVELS: [(i64, LogLevel); 4] =
+  [(1, LogLevel::Error), (2, LogLevel::Warning), (3, LogLevel::Info), (4, LogLevel::Debug)];
+
+fn observe(stream: &EventStream, action: &str) -> Row {
+  let stdout = StandardOutLogger::actor_ref();
+  let subs = LEVELS
+    .iter()
+    .filter(|(_, level)| stream.bus.recipients(level.event_class()).contains(&stdout))
+    .map(|(id, _)| *id)
+    .collect();
+  let level =
+    stream.log_level().and_then(|saved| LEVELS.iter().find(|(_, level)| *level == saved)).map_or(0, |(id, _)| *id);
+  Row { action: action.to_string(), subs, level }
+}
+
+/// Replays `rows`, answering the first row the stream departs from.
+fn replay(rows: &[Row]) -> Result<(), String> {
+  let system = ActorSystem::new("StdoutLoggerMbt", Arc::new(ChannelBoundary::new()));
+  let stream = EventStream::new(system.downgrade(), false);
+  for (index, row) in rows.iter().enumerate() {
+    match row.action.as_str() {
+      | "init" => {},
+      | "startStdoutLogger" => stream.start_stdout_logger(LogLevel::Warning),
+      | "endStartupLoggingWith(\"none\")" => stream.end_startup_logging(LogLevel::Info),
+      | "startDefaultLoggersWith(\"none\", false)" => stream.start_default_loggers(&[], LogLevel::Info),
+      | "startDefaultLoggersWith(\"none\", true)" => {
+        stream.start_default_loggers(&[StandardOutLogger::actor_ref()], LogLevel::Info);
+      },
+      | "stopDefaultLoggersWith(\"none\")" => drop(stream.stop_default_loggers()),
+      | other => return Err(format!("step {index}: no call for `{other}`")),
+    }
+    let observed = observe(&stream, &row.action);
+    if observed != *row {
+      return Err(format!("step {index}: expected {row:?}, observed {observed:?}"));
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn stdout_logger_replays_the_runs() {
+  let runs = runs(include_str!("../../../../fraktor-actor/tests/stdout_logger_traces.json"));
+  assert_eq!(runs.len(), 3, "the fixture holds the three runs");
+  for (run, rows) in runs {
+    if let Err(departure) = replay(&rows) {
+      panic!("{run} {departure}");
+    }
+  }
+}
+
+// Negative control: each mutant, written by scripts/quint_run_fixtures.py,
+// breaks one of the three points, and what the real stream does is not its run.
+#[test]
+fn stdout_logger_rejects_each_mutant() {
+  for (mutant, fixture) in [
+    ("keep_after_start", include_str!("../../../../fraktor-actor/tests/stdout_logger_keep_after_start_traces.json")),
+    ("default_keeps", include_str!("../../../../fraktor-actor/tests/stdout_logger_default_keeps_traces.json")),
+    ("no_resetup", include_str!("../../../../fraktor-actor/tests/stdout_logger_no_resetup_traces.json")),
+  ] {
+    let runs = runs(fixture);
+    assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
+    for (run, rows) in runs {
+      let departure = replay(&rows).expect_err(&format!("{mutant} {run}: the stream follows the mutant"));
+      assert!(departure.starts_with("step "), "{mutant} {run}: {departure}");
+    }
+  }
+}

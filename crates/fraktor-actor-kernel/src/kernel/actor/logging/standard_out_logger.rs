@@ -16,9 +16,20 @@
 
 //! The logger that prints log events to the host's standard output.
 
-use crate::kernel::actor::logging::{EventSink, LogEvent, StdOutLogger};
+use crate::kernel::actor::logging::{Debug, Error, EventSink, Info, LogEvent, StdOutLogger, Warning};
+use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor_ref::{next_actor_ref, ActorRef};
 use crate::kernel::execution_host;
+use crate::kernel::executor::FunctionBoundary;
+use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
+
+/// The path of the logger's reference, which belongs to no system
+/// (`Logging.scala`: `RootActorPath(Address("pekko", "all-systems"), "/StandardOutLogger")`).
+const PATH: &str = "pekko://all-systems/StandardOutLogger";
+
+/// The one reference of the logger, shared by every event stream.
+static REFERENCE: spin::Once<ActorRef> = spin::Once::new();
 
 /// Prints each log event it is given to the host's standard output.
 ///
@@ -44,5 +55,39 @@ impl EventSink for StandardOutLogger {
 
   fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
     self
+  }
+}
+
+impl StandardOutLogger {
+  /// Returns the logger's reference, which an event stream subscribes while
+  /// the system starts and while its default loggers stop.
+  ///
+  /// Mirrors `StandardOutLogger` as the `MinimalActorRef` it is in Pekko:
+  /// outside every system, it prints each log event it is told on the spot,
+  /// and has no mailbox.
+  pub(crate) fn actor_ref() -> ActorRef {
+    REFERENCE
+      .call_once(|| {
+        let path = ActorPath::from_string(PATH).expect("the path of the standard out logger is valid");
+        next_actor_ref(path, Arc::new(FunctionBoundary::new(Arc::new(receive))))
+      })
+      .clone()
+  }
+}
+
+/// Prints the log event `message` carries; other messages are dropped, as
+/// `StandardOutLogger.!` prints only a `LogEvent`.
+fn receive(_sender: &ActorRef, message: Message) {
+  let event: Option<&dyn LogEvent> = if let Some(event) = message.downcast_ref::<Error>() {
+    Some(event)
+  } else if let Some(event) = message.downcast_ref::<Warning>() {
+    Some(event)
+  } else if let Some(event) = message.downcast_ref::<Info>() {
+    Some(event)
+  } else {
+    message.downcast_ref::<Debug>().map(|event| event as &dyn LogEvent)
+  };
+  if let Some(event) = event {
+    StandardOutLogger.print(event);
   }
 }

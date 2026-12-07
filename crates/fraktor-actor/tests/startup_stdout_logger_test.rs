@@ -14,18 +14,20 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-// RED test for #1187 (docs/pekko-differences.md row 185):
-// Pekko v2.0.0 `ActorSystem.scala:985` calls `eventStream.startStdoutLogger(settings)`
-// before `createScheduler()` (`ActorSystem.scala:996`), so a tick-duration
-// adjustment warning emitted during `LightArrayRevolverScheduler` startup
-// (`LightArrayRevolverScheduler.scala:62-87`) is printed to stdout by
-// `StandardOutLogger` (`event/Logging.scala:85-205, 1005-1148`).
+// #1187 (docs/pekko-differences.md row 185): Pekko v2.0.0 `ActorSystem.scala:985`
+// calls `eventStream.startStdoutLogger(settings)` before `createScheduler()`
+// (`ActorSystem.scala:996`), so a tick-duration adjustment warning emitted during
+// `LightArrayRevolverScheduler` startup (`LightArrayRevolverScheduler.scala:62-87`)
+// is printed to stdout by `StandardOutLogger` (`event/Logging.scala:85-205, 1005-1148`).
+// `startDefaultLoggers` takes the logger off once the system has started, and
+// `stopDefaultLoggers` sets it up again while the system shuts down.
 
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::logging::Warning;
 use fraktor_actor_kernel::kernel::actor::SchedulerSettings;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
@@ -73,4 +75,51 @@ fn startup_tick_warning_reaches_stdout_via_standard_out_logger() {
     stdout.contains(expected),
     "expected startup tick warning on stdout via StandardOutLogger (ActorSystem.scala:985,996), got stdout: {stdout:?}",
   );
+}
+
+/// Runs `case` in a child process of this test binary and returns what it
+/// printed to its standard output.
+fn stdout_of(test: &str, case: &str) -> String {
+  let output = Command::new(std::env::current_exe().expect("test executable"))
+    .arg("--exact")
+    .arg(test)
+    .arg("--nocapture")
+    .env(CHILD_ENV, case)
+    .output()
+    .expect("spawn child test process");
+  assert!(output.status.success(), "child process failed: {}", String::from_utf8_lossy(&output.stderr));
+  String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+const AFTER_START: &str = "a warning published after the system has started";
+const AFTER_TERMINATION: &str = "a warning published while the system shuts down";
+
+// `startDefaultLoggers` unsubscribes `StandardOutLogger` once the system has
+// started (`event/Logging.scala:173-175`): a warning published then is not
+// printed by it.
+#[test]
+fn the_standard_out_logger_leaves_once_the_system_has_started() {
+  if std::env::var_os(CHILD_ENV).is_some() {
+    let mut system = ActorSystem::new("StdoutAfterStart", Arc::new(ChannelBoundary::new()));
+    system.event_stream().publish(Warning::new("test".to_string(), 0, AFTER_START));
+    drop(system.terminate());
+    return;
+  }
+  let stdout = stdout_of("the_standard_out_logger_leaves_once_the_system_has_started", "1");
+  assert!(!stdout.contains(AFTER_START), "got stdout: {stdout:?}");
+}
+
+// `stopDefaultLoggers` sets `StandardOutLogger` up again while the system shuts
+// down (`event/Logging.scala:183-205`): a warning published then is printed.
+#[test]
+fn the_standard_out_logger_returns_while_the_system_shuts_down() {
+  if std::env::var_os(CHILD_ENV).is_some() {
+    let mut system = ActorSystem::new("StdoutAfterTermination", Arc::new(ChannelBoundary::new()));
+    let stream = system.event_stream();
+    drop(system.terminate());
+    stream.publish(Warning::new("test".to_string(), 0, AFTER_TERMINATION));
+    return;
+  }
+  let stdout = stdout_of("the_standard_out_logger_returns_while_the_system_shuts_down", "1");
+  assert!(stdout.contains(AFTER_TERMINATION), "got stdout: {stdout:?}");
 }
