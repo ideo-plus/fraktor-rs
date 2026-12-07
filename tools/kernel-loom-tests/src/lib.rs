@@ -28,3 +28,5 @@ pub use kernel_crate::kernel;
 pub mod bounded_wait;
 #[cfg(loom)]
 pub mod loom_lock_factory;
+#[cfg(loom)]
+pub mod shutdown_wake;

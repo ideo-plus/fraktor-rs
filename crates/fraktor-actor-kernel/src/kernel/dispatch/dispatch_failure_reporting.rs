@@ -19,8 +19,8 @@
 use alloc::vec::Vec;
 use core::any::Any;
 
-use crate::kernel::actor::logging::LogEvent;
-use crate::kernel::event::{EventStream, StandardOutLogger};
+use crate::kernel::actor::logging::{LogEvent, StandardOutLogger, StdOutLogger};
+use crate::kernel::event::EventStream;
 
 #[cfg(test)]
 #[path = "dispatch_failure_reporting_test.rs"]
@@ -81,7 +81,7 @@ impl DispatchFailureReporting {
     };
     match Publishing::enter(context) {
       | Some(_publishing) => event_stream.publish(event),
-      | None => StandardOutLogger::print(&event),
+      | None => StandardOutLogger.print(&event),
     }
   }
 }
