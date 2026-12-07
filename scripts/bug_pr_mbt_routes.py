@@ -12,7 +12,7 @@ Rust replay.
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from unicodedata import normalize
 
 import mbt_registry
@@ -272,3 +272,30 @@ def route_evidence(base, head, route, base_route, shared):
     if not evidence and ambiguous is not None:
         return [], f"`{route.source}` の {ambiguous}"
     return evidence, None
+
+
+def base_route_of(route, base_row, renames, base):
+    """The head route read in base: its own run, key and test, with each file traced to its base path."""
+    def base_path(key):
+        path = getattr(route, key)
+        if path is None or path in renames:
+            return renames.get(path, path)
+        if base_row is not None and getattr(base_row, key) is not None and base.read(path) is None:
+            return getattr(base_row, key)
+        return path
+
+    return replace(route, **{key: base_path(key) for key in ("spec", "fixture", "source")})
+
+
+def route_match_kind(name, route, test_paths):
+    """Return 'specific' for target/run/module::run, 'broad' for replay/test, or None."""
+    stem = name[:-5] if name.endswith(".json") else name
+    qualified_run = f"{route.module}::{route.run}" if route.run else None
+    if stem in (route.target, route.run, qualified_run):
+        return "specific"
+    if stem == route.replay:
+        return "broad"
+    test_name = rust_test_path(name)
+    if bool(test_name) and test_paths.get(route.target, ())[-len(test_name):] == test_name:
+        return "broad"
+    return None

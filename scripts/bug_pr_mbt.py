@@ -25,14 +25,14 @@ import subprocess
 import sys
 import traceback
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import mbt_registry  # noqa: E402
 from bug_pr_mbt_github import BUG_LABEL, Indeterminate, fetch_pull_request, fetch_pull_request_labels, fetch_queue_entries, gh_graphql, parse_queue_ref  # noqa: E402
-from bug_pr_mbt_routes import catalog_routes, replay_key, route_evidence, rust_test_path  # noqa: E402
+from bug_pr_mbt_routes import base_route_of, catalog_routes, replay_key, route_evidence, route_match_kind, rust_test_path  # noqa: E402
 
 LIST_MARKER = r"^ {0,3}(?:[-*+]\s+|\d+\.\s+)?"
 EXEMPTION = re.compile(LIST_MARKER + r"MBT\s*対象外\s*#(\d+)\b\s*[:：]?\s*(.*)$")
@@ -116,37 +116,6 @@ def renamed_paths(base, head):
         else:
             index += 2
     return renames
-
-
-def base_route_of(route, base_row, renames, base):
-    """The head route read in base: its own run, key and test, with each file traced to its base path.
-
-    A file is traced by Git's rename detection, or, when base has no file at the head path,
-    by the path the target's base row gave for it.
-    """
-    def base_path(key):
-        path = getattr(route, key)
-        if path is None or path in renames:
-            return renames.get(path, path)
-        if base_row is not None and getattr(base_row, key) is not None and base.read(path) is None:
-            return getattr(base_row, key)
-        return path
-
-    return replace(route, **{key: base_path(key) for key in ("spec", "fixture", "source")})
-
-
-def route_match_kind(name, route, test_paths):
-    """Return 'specific' for target/run/module::run, 'broad' for replay/test, or None."""
-    stem = name[:-5] if name.endswith(".json") else name
-    qualified_run = f"{route.module}::{route.run}" if route.run else None
-    if stem in (route.target, route.run, qualified_run):
-        return "specific"
-    if stem == route.replay:
-        return "broad"
-    test_name = rust_test_path(name)
-    if bool(test_name) and test_paths.get(route.target, ())[-len(test_name):] == test_name:
-        return "broad"
-    return None
 
 
 def judge_claim(issue, names, base, head, routes, base_routes):
