@@ -99,6 +99,8 @@ def test_a_triple_quoted_string_outside_a_name_is_read() -> None:
     assert _read(interpolated) == ({("A must", "x"), ("A must", "y")}, None), _read(interpolated)
     braces = _spec('    "x" in { val s = s"""${"{"}""" }\n    "y" in {}\n')
     assert _read(braces) == ({("A must", "x"), ("A must", "y")}, None), _read(braces)
+    escaped = _spec('    "x" in { val s = s$"""$${""" }\n    "y" in {}\n')
+    assert _read(escaped) == ({("A must", "x"), ("A must", "y")}, None), _read(escaped)
     unprefixed = _spec('    "x" in { val pattern = """${""" }\n    "y" in {}\n')
     assert _read(unprefixed) == ({("A must", "x"), ("A must", "y")}, None), _read(unprefixed)
 

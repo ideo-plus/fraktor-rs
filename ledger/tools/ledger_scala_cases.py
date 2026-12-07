@@ -107,16 +107,23 @@ def _skip_blank_and_comments(text, i):
 
 
 def _open_interpolation(text, start, end):
-    """Whether an interpolated expression `${` opened in text[start:end] is still open at end.
+    """Whether an interpolated expression `${` opened in text[start:end] is still open at end
+    (`$$` is a literal `$`).
 
     Then the `\"\"\"` at end is a string inside the expression, not the close of the outer
     string. Braces inside the expression's own string and character literals are not counted.
     """
     i = start
     while True:
-        i = text.find("${", i, end)
+        i = text.find("$", i, end)
         if i < 0:
             return False
+        if text.startswith("$$", i):
+            i += 2
+            continue
+        if not text.startswith("${", i):
+            i += 1
+            continue
         depth, j = 0, i + 1
         while j < end:
             if text[j] == '"':
