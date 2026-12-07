@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import mbt_registry  # noqa: E402
 from bug_pr_mbt_github import BUG_LABEL, Indeterminate, fetch_pull_request, fetch_pull_request_labels, fetch_queue_entries, gh_graphql, parse_queue_ref  # noqa: E402
-from bug_pr_mbt_routes import base_route_of, catalog_routes, replay_key, route_evidence, route_match_kind, rust_test_path  # noqa: E402
+from bug_pr_mbt_routes import base_route_of, catalog_routes, collect_claim_matches, replay_key, route_evidence, rust_test_path  # noqa: E402
 
 LIST_MARKER = r"^ {0,3}(?:[-*+]\s+|\d+\.\s+)?"
 EXEMPTION = re.compile(LIST_MARKER + r"MBT\s*対象外\s*#(\d+)\b\s*[:：]?\s*(.*)$")
@@ -128,45 +128,48 @@ def judge_claim(issue, names, base, head, routes, base_routes):
         for route in routes.values()
     }
     shared_tests = Counter(key for key in replay_keys.values() if key is not None)
-    specific_routes, broad_routes, other_issues = [], [], set()
-    seen_specific, seen_broad = set(), set()
-    for name in names:
-        for route in routes.values():
-            kind = route_match_kind(name, route, test_paths)
-            if kind is None:
-                continue
-            if route.issue != issue:
-                other_issues.add(f"#{route.issue}")
-            elif kind == "specific" and route.target not in seen_specific:
-                seen_specific.add(route.target)
-                specific_routes.append(route)
-            elif kind == "broad" and route.target not in seen_broad:
-                seen_broad.add(route.target)
-                broad_routes.append(route)
-    own_routes = specific_routes or broad_routes
-    if not own_routes:
+    specific_routes, uncovered_groups, other_issues = collect_claim_matches(issue, names, routes, test_paths)
+    if not specific_routes and not uncovered_groups:
         label = " ".join(names[:3]) + (" ..." if len(names) > 3 else "")
         if other_issues:
             where = f"{'・'.join(sorted(other_issues))} の対象で #{issue} の対象ではない"
         else:
             where = "対象一覧にない"
         return IssueVerdict(issue, "missing", (f"`{label}` は{where}",))
-    passed_details, failed_details = [], []
-    for route in own_routes:
-        shared = shared_tests[replay_keys[route.target]] > 1
-        base_route = base_route_of(route, base_routes.get(route.target), renames, base)
-        evidence, problem = route_evidence(base, head, route, base_route, shared)
-        if problem or not evidence:
-            failed_details.append(f"`{route.target}`: {problem or 'この PR の差分に経路の内容の追加・変更がない'}")
+    checked = {}
+    def eval_route(route):
+        if route.target not in checked:
+            shared = shared_tests[replay_keys[route.target]] > 1
+            base_route = base_route_of(route, base_routes.get(route.target), renames, base)
+            evidence, problem = route_evidence(base, head, route, base_route, shared)
+            if problem or not evidence:
+                checked[route.target] = (False, f"`{route.target}`: {problem or 'この PR の差分に経路の内容の追加・変更がない'}")
+            else:
+                checked[route.target] = (True, f"`{route.target}`: {'、'.join(evidence)} を変更")
+        return checked[route.target]
+
+    details, failed = [], False
+    seen_details = set()
+    def record(ok, text):
+        if text not in seen_details:
+            seen_details.add(text)
+            details.append(text)
+        return ok
+
+    for route in specific_routes:
+        if not record(*eval_route(route)):
+            failed = True
+    for group in uncovered_groups:
+        results = [eval_route(route) for route in group]
+        passed = [text for ok, text in results if ok]
+        if passed:
+            for text in passed:
+                record(True, text)
         else:
-            passed_details.append(f"`{route.target}`: {'、'.join(evidence)} を変更")
-    if specific_routes:
-        if failed_details:
-            return IssueVerdict(issue, "missing", tuple(passed_details + failed_details))
-        return IssueVerdict(issue, "ok", tuple(passed_details))
-    if passed_details:
-        return IssueVerdict(issue, "ok", tuple(passed_details))
-    return IssueVerdict(issue, "missing", tuple(failed_details))
+            failed = True
+            for _, text in results:
+                record(False, text)
+    return IssueVerdict(issue, "missing" if failed else "ok", tuple(details))
 
 
 def judge(number, bug_issues, body, base, head):

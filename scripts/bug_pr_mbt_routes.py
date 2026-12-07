@@ -299,3 +299,26 @@ def route_match_kind(name, route, test_paths):
     if bool(test_name) and test_paths.get(route.target, ())[-len(test_name):] == test_name:
         return "broad"
     return None
+
+
+def collect_claim_matches(issue, names, routes, test_paths):
+    """Group matched routes for `issue` into specific matches and uncovered broad token groups."""
+    specific_routes, broad_groups, other_issues = [], [], set()
+    seen_specific = set()
+    for name in names:
+        broad_for_name = []
+        for route in routes.values():
+            kind = route_match_kind(name, route, test_paths)
+            if kind is None:
+                continue
+            if route.issue != issue:
+                other_issues.add(f"#{route.issue}")
+            elif kind == "specific" and route.target not in seen_specific:
+                seen_specific.add(route.target)
+                specific_routes.append(route)
+            elif kind == "broad":
+                broad_for_name.append(route)
+        if broad_for_name:
+            broad_groups.append(broad_for_name)
+    uncovered = [group for group in broad_groups if not any(route.target in seen_specific for route in group)]
+    return specific_routes, uncovered, other_issues

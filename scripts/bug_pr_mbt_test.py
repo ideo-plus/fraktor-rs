@@ -240,6 +240,14 @@ class BugPullRequestTests(unittest.TestCase):
                 self.assertTrue(self.verdict(body).passed, body)
         self.assert_missing(self.verdict("MBT #1：bug-1-sibling（再生 `a`）"), "経路の内容の追加・変更がない")
 
+    def test_separate_broad_names_for_the_same_issue_are_each_checked(self):
+        self.repo.write(f"{mbt_registry.TARGETS_DIR}/bug-1-b.json", dict(TARGETS["targets"]["bug-2"], issue=1))
+        self.base = self.repo.commit("add second target for issue 1 with replay b")
+        self.repo.write(FIXTURE, {**FIXTURES, "aTest": [0, 1, 1]})
+        for body in ("MBT #1：a_replay b_replay", "MBT #1：bug-1 b_replay"):
+            with self.subTest(body=body):
+                self.assert_missing(self.verdict(body), "経路の内容の追加・変更がない")
+
     def test_a_comment_only_change_does_not_satisfy(self):
         self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = /* checked */ init.then(step) // one step")
         self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); // aTest')

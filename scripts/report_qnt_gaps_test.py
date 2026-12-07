@@ -368,6 +368,7 @@ class EvidencePolicyTests(unittest.TestCase):
 
     def test_pr_time_pending_evidence_passes_and_rejects_regression_or_missing_structure(self):
         target = self.targets["bug-430"]
+        orig = json.loads(json.dumps(target["evidence"]))
         target["evidence"] = {
             "operation": target["evidence"]["operation"],
             "observation": target["evidence"]["observation"],
@@ -395,6 +396,17 @@ class EvidencePolicyTests(unittest.TestCase):
         self.assertEqual(missing_run.returncode, 1)
         self.assertNotIn("（未測）", missing_run.stdout)
         target["run"] = saved_run
+
+        # Once required evidence URLs are filled without tracking_issue, pending before_fix must fail
+        self.write_targets()
+        self.base = self.snapshot()
+        target["evidence"]["reach"] = orig["reach"]
+        target["evidence"]["quint"] = orig["quint"]
+        target["evidence"]["rust"] = orig["rust"]
+        target["evidence"]["pending"] = {"before_fix": "まだ未測"}
+        filled = self.report("--enforce")
+        self.assertEqual(filled.returncode, 1, filled.stdout + filled.stderr)
+        self.assertIn("修正前の失敗の証跡か、未測の理由と追跡先が必要", filled.stdout)
 
     def test_regressing_recorded_ci_url_to_pending_fails(self):
         self.write_targets()

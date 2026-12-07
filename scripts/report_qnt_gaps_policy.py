@@ -22,11 +22,6 @@ def tracked(target):
     return type(target.tracking_issue) is int and target.tracking_issue > 0
 
 
-def pending_before_fix(target):
-    reasons = target.evidence.get("pending", {})
-    return not target.evidence.get("before_fix") and tracked(target) and has_text(reasons, "before_fix")
-
-
 def pending_kind(name, check, kind):
     if check.structure_gap is not None:
         return False
@@ -68,7 +63,7 @@ def candidate_gaps(name, check, previous):
             else:
                 required.append(f"{item}。基点からの不足の追跡先がない")
     if gaps["before_fix"] is not None:
-        was_pending = previous is not None and pending_before_fix(previous.target)
+        was_pending = previous is not None and pending_kind(name, previous, "before_fix")
         if previous is not None and previous.evidence_gaps["before_fix"] is None:
             required.append("修正前の失敗の証跡を失った")
         elif (changed or was_pending) and not pending_kind(name, check, "before_fix"):
