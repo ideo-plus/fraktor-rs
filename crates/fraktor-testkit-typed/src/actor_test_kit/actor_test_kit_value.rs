@@ -264,10 +264,11 @@ impl ActorTestKit {
     }));
     let max = self.settings.default_timeout();
     let taken = || spawned.lock().unwrap_or_else(PoisonError::into_inner).is_some();
-    if !self.driver.run_until(max, taken) {
-      panic!("timeout ({max:?}) during spawn waiting for the test kit's guardian");
-    }
+    self.driver.run_until(max, taken);
     let actor = spawned.lock().unwrap_or_else(PoisonError::into_inner).take();
-    actor.expect("the guardian answered")
+    match actor {
+      | Some(actor) => actor,
+      | None => panic!("timeout ({max:?}) during spawn waiting for the test kit's guardian"),
+    }
   }
 }

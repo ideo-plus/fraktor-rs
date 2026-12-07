@@ -7,7 +7,6 @@
 
 list-undocumented は、台帳で v2.0.0 と照合済みで報告書に載らない id（未記載）を標準出力に出す。
 一覧はファイルに書かない（#1416。置くと、ノードを照合する PR が毎回同じ一覧に行を足して競合する）。
-docs/baseline/v2.0.0-undocumented-nodes.tsv は #1747 で消すまで、どの検査も見ないまま古いまま残る。
 category は、`verified_against: v2.0.0` を付けた commit が原典を切り替えた commit 以前なら
 `before-baseline`、以降なら `no-report`（対象の報告書に載っていない。`pekko-v2.0.0-migration/` の記録は
 対象外）。git の履歴から決められない id は `unclassified`。

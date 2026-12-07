@@ -125,6 +125,11 @@ impl ActorPath {
     &self.root
   }
 
+  /// Returns whether this is the root path of a system, with no element.
+  pub(crate) fn is_root(&self) -> bool {
+    self.elements.is_empty()
+  }
+
   /// Returns the names from the root to this path.
   pub fn elements(&self) -> Vec<String> {
     if self.elements.is_empty() {

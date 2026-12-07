@@ -31,6 +31,7 @@
 
 use std::env;
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 
 /// The source file that declares the slice of link-time registrations.
@@ -42,19 +43,20 @@ const SLICE_PREFIX: &str = "pub static ";
 /// The type of the slice, after the name.
 const SLICE_SUFFIX: &str = ": [LibraryExtension];";
 
-fn main() {
+fn main() -> io::Result<()> {
   println!("cargo:rerun-if-changed={SLICE_SOURCE}");
-  let source = fs::read_to_string(SLICE_SOURCE).expect("the slice's source file is readable");
+  let source = fs::read_to_string(SLICE_SOURCE)?;
   let slice = source
     .lines()
     .find_map(|line| line.trim().strip_prefix(SLICE_PREFIX)?.strip_suffix(SLICE_SUFFIX))
-    .expect("the source file declares the slice of link-time registrations");
+    .ok_or_else(|| io::Error::other(format!("{SLICE_SOURCE} declares no slice of link-time registrations")))?;
   let script = format!(
     "SECTIONS\n{{\n  linkme_{slice} : ALIGN(4)\n  {{\n    __start_linkme_{slice} = .;\n    \
      KEEP(*(linkme_{slice}))\n    __stop_linkme_{slice} = .;\n  }} > FLASH\n\n  linkm2_{slice} :\n  {{\n    \
      KEEP(*(linkm2_{slice}))\n  }} > FLASH\n}}\nINSERT AFTER .rodata;\n"
   );
-  let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
-  fs::write(out.join("fraktor-ext.x"), script).expect("the linker script is written");
+  let out = PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("cargo sets no OUT_DIR"))?);
+  fs::write(out.join("fraktor-ext.x"), script)?;
   println!("cargo:rustc-link-search={}", out.display());
+  Ok(())
 }

@@ -18,11 +18,12 @@
 
 use std::convert::Infallible;
 
-use fraktor_actor_typed::actor_ref::ActorRef;
+use fraktor_actor_typed::{actor_ref::ActorRef, timer::TimerKey};
 
 use crate::behavior_test_kit::{
-  ask_initiated::AskInitiated, message_adapter::MessageAdapter, spawned::Spawned, spawned_adapter::SpawnedAdapter,
-  spawned_anonymous::SpawnedAnonymous, spawned_anonymous_adapter::SpawnedAnonymousAdapter,
+  ask_initiated::AskInitiated, message_adapter::MessageAdapter, scheduled::Scheduled, spawned::Spawned,
+  spawned_adapter::SpawnedAdapter, spawned_anonymous::SpawnedAnonymous,
+  spawned_anonymous_adapter::SpawnedAnonymousAdapter, timer_scheduled::TimerScheduled,
 };
 
 /// Something observable a behavior did through its context, which a
@@ -65,6 +66,18 @@ pub enum Effect<T: 'static> {
   ///
   /// Mirrors `Effect.WatchedWith`.
   WatchedWith(ActorRef<Infallible>, T),
+  /// The behavior scheduled a one-shot message through `schedule_once`.
+  ///
+  /// Mirrors `Effect.Scheduled`.
+  Scheduled(Scheduled),
+  /// The behavior started a timer through `TimerScheduler`.
+  ///
+  /// Mirrors `Effect.TimerScheduled`.
+  TimerScheduled(TimerScheduled<T>),
+  /// The behavior cancelled an active timer through `TimerScheduler`.
+  ///
+  /// Mirrors `Effect.TimerCancelled`.
+  TimerCancelled(TimerKey),
   /// The behavior spawned a named message adapter.
   ///
   /// Mirrors `Effect.SpawnedAdapter`.
@@ -83,7 +96,7 @@ pub enum Effect<T: 'static> {
   AskInitiated(AskInitiated<T>),
 }
 
-impl<T> Effect<T> {
+impl<T: 'static> Effect<T> {
   /// Returns this effect with the message it carries mapped by `map`.
   pub(crate) fn map_message<U: 'static>(self, map: impl Fn(T) -> U + Send + Sync + 'static) -> Effect<U> {
     match self {
@@ -98,6 +111,9 @@ impl<T> Effect<T> {
       | Self::Watched(other) => Effect::Watched(other),
       | Self::Unwatched(other) => Effect::Unwatched(other),
       | Self::WatchedWith(other, message) => Effect::WatchedWith(other, map(message)),
+      | Self::Scheduled(scheduled) => Effect::Scheduled(scheduled),
+      | Self::TimerScheduled(timer) => Effect::TimerScheduled(timer.map_message(map)),
+      | Self::TimerCancelled(key) => Effect::TimerCancelled(key),
     }
   }
 }

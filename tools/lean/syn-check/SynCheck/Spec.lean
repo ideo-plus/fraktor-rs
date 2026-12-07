@@ -14,13 +14,16 @@ def ClosureTrait : Trait → Prop
   | .Fn | .FnMut | .FnOnce => True
   | .Other => False
 
-/-- A generic in scope named `n` is bounded by a closure trait. -/
-def ClosureGeneric (cx : Context) (n : U32) : Prop :=
-  ∃ g ∈ cx.generics.val, g.«name» = n ∧ ∃ t ∈ g.bounds.val, ClosureTrait t
+/-- One of the generics `gs` named `n` is bounded by a closure trait. -/
+def ClosureGeneric (gs : List Generic) (n : U32) : Prop :=
+  ∃ g ∈ gs, g.«name» = n ∧ ∃ t ∈ g.bounds.val, ClosureTrait t
 
-def ForeignNode (cx : Context) : TyNode → Prop
+/-- A subterm of the type of the field `d` holds foreign code: a trait object, a closure bound, or
+a name of a generic bounded by a closure trait, either in scope or a type parameter of the struct
+that declares `d`. -/
+def ForeignNode (cx : Context) (d : FieldDecl) : TyNode → Prop
   | .TraitObject => True
-  | .Ident n => ClosureGeneric cx n
+  | .Ident n => ClosureGeneric cx.generics.val n ∨ ClosureGeneric d.generics.val n
   | .Bound t => ClosureTrait t
   | .Other => False
 
@@ -28,7 +31,7 @@ def ForeignNode (cx : Context) : TyNode → Prop
 that holds code the caller does not own. -/
 def HoldsForeign (cx : Context) (f : FieldRef) : Prop :=
   ∃ d ∈ cx.fields.val, d.«name» = f.«name» ∧ (∀ o, f.owner = some o → d.owner = o) ∧
-    ∃ node ∈ d.ty.val, ForeignNode cx node
+    ∃ node ∈ d.ty.val, ForeignNode cx d node
 
 /-- The bindings that write through a lock: a guard, a borrow into one, a section's place. -/
 def GuardBinding : BindingKind → Prop
@@ -39,10 +42,12 @@ def GuardBinding : BindingKind → Prop
 def Bare (p : Place) : Prop :=
   (∀ s ∈ p.steps.val, s = .Paren ∨ s = .Group) ∧ p.root ≠ .Other
 
-/-- A step that keeps the place inside the value the root names. -/
+/-- A step that keeps the place inside the value the root names: every step but `-` and `!`. A
+method call does by lifetime elision: `as_mut`, `get_mut` and `unwrap` borrow from the receiver
+(#1607). -/
 def PlaceStep : Step → Prop
-  | .Field _ | .Unnamed | .Index | .Deref | .Paren => True
-  | _ => False
+  | .OtherUnary => False
+  | _ => True
 
 /-- Binding `j` is the last binding named `n`. -/
 def Innermost (bs : List Binding) (n : U32) (j : Nat) : Prop :=

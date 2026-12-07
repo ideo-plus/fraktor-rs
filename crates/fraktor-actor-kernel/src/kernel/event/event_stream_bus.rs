@@ -153,6 +153,10 @@ impl EventStreamBus {
   /// the subscribers of the carried event rather than the subscribers of
   /// `Message`. Every other value is published to the subscribers of its own
   /// class.
+  ///
+  /// Each subscriber receives the event from no sender, as Pekko's
+  /// `EventStream.publish` sends `subscriber ! event` from outside any actor
+  /// (`EventStream.scala:51-54`).
   pub fn publish<E: Any + Send + Sync>(&self, event: E) {
     Self::publish_through(&self.state, event);
   }
@@ -174,7 +178,7 @@ impl EventStreamBus {
     };
     let recipients = state.with(|state| state.recipients_of(class));
     for recipient in recipients {
-      recipient.tell(message.clone(), recipient.clone());
+      recipient.tell(message.clone(), recipient.no_sender());
     }
   }
 
@@ -358,14 +362,16 @@ impl BusState {
   }
 
   /// Creates the channel of `class` when it is unknown, seeded with the
-  /// subscribers of the most specific known super-class channels.
+  /// subscribers of the most specific known super-class channels, and
+  /// returns the index of the channel.
   ///
   /// Mirrors `SubclassifiedIndex.innerAddKey`: a new key inherits from the
   /// super-classes it is integrated under, not from every transitive ancestor.
-  fn ensure(&mut self, class: EventClass) {
-    if self.channel_index(class).is_some() {
-      return;
+  fn ensure(&mut self, class: EventClass) -> usize {
+    if let Some(index) = self.channel_index(class) {
+      return index;
     }
+    let index = self.channels.len();
     self.channels.push((class, Vec::new()));
     let mut inherited = Vec::new();
     for parent in self.direct_parents(class) {
@@ -374,9 +380,8 @@ impl BusState {
         push_unique(&mut inherited, subscriber);
       }
     }
-    if let Some(index) = self.channel_index(class) {
-      self.channels[index].1 = inherited;
-    }
+    self.channels[index].1 = inherited;
+    index
   }
 
   fn descendants_of(&self, class: EventClass) -> Vec<EventClass> {
@@ -389,13 +394,7 @@ impl BusState {
   }
 
   fn insert(&mut self, class: EventClass, subscriber: &ActorRef) -> bool {
-    let index = match self.channel_index(class) {
-      | Some(index) => index,
-      | None => {
-        self.ensure(class);
-        self.channel_index(class).expect("the channel was just created")
-      },
-    };
+    let index = self.ensure(class);
     if self.channels[index].1.iter().any(|existing| existing == subscriber) {
       return false;
     }

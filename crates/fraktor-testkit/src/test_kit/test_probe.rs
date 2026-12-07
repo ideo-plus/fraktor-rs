@@ -95,7 +95,10 @@ impl TestProbe {
   /// Panics when no message has been taken yet, as Pekko's `lastMessage`
   /// yields `NullMessage` and any use of it fails.
   pub fn last_message(&self) -> &ReceivedMessage {
-    self.base.last_message().expect("no message has been received yet")
+    match self.base.last_message() {
+      | Some(message) => message,
+      | None => panic!("no message has been received yet"),
+    }
   }
 
   /// Installs the pilot that runs for each message before it is queued.

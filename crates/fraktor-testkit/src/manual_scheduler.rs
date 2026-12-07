@@ -158,7 +158,9 @@ impl ManualScheduler {
   /// registrations unchanged. Work created by callbacks is checked before its
   /// own execution. Also panics if a scheduled callback is already executing.
   pub fn time_passes(&self, amount: Duration) {
-    let _advance = self.shared.begin_advance().expect("time_passes must not be called from a scheduled callback");
+    let Some(_advance) = self.shared.begin_advance() else {
+      panic!("time_passes must not be called from a scheduled callback");
+    };
     let target = add("the advanced time", self.shared.now(), amount);
     self.shared.validate_advance(target);
     self.drain_until(target);

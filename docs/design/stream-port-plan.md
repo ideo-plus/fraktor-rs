@@ -3,7 +3,7 @@
 - 状態：計画。製品のコードは書いていない。実装を始める時期は、準備がそろった時点で元帥がオーナーに伺う。オーナーの言葉（2026-12-07）は「準備だけですね。stream」「MBT,Quint,Lean,SRS,EARS,Gherkinそろってからかな。」で、この issue でも段1でも製品のコードの実装は始めない。
 - 固定の版：原典 Apache Pekko v2.0.0（`9fbd2283b1cf701c90a1223bf621942c191db61f`）、fraktor-ng-rs main `185e492f4`。原典は `git -C ~/Sources/github.com/j5ik2o/pekko show v2.0.0:<path>` で読んだ。以下の原典の `file:line` は、`stream/src/main/scala/org/apache/pekko/stream/` からの相対で書く（別のモジュールはパスを全部書く）。
 - 材料：
-  - 棚卸し（Neon、`/Users/j5ik2o/.orca/bots/fraktor-ng-rs/work/reports/pekko-stream-inventory-20261207.md`。台本 `ledger/tools/stream_inventory.py` はブランチ `chore/stream-ledger-baseline` の `b6be8ca12`、未 push）。以下「棚卸し」。
+  - 棚卸し：[stream-inventory-v2.0.0.md](stream-inventory-v2.0.0.md)（台本 `ledger/tools/stream_inventory.py`、台帳同期は #1915 で main へ取り込み済み）。以下「棚卸し」。
   - actor の分け方：`docs/design/issue-931-crate-split.md`、`docs/design/issue-930-actor-dependency-directions.md`、#1760（`fraktor-actor-kernel-domain`）。
   - 検証の鎖の試行：#1826（ブランチ `j5ik2o/gulper-2` の `docs/design/srs-ears-gherkin-pilot.md` と `specs/requirements/death_watch/`。main にはまだ無い）。
   - 試作：§6。作業ツリーの中だけで書いて流し、コミットしていない。
@@ -16,7 +16,7 @@
 4. **段の中の利用者の関数の失敗は、既定は原典と同じ `map(f)` の形で、std では panic を捕まえて decider に渡す。** 失敗を `Result` で返す `try_map` などは、既定を変えない拡張として足す（元帥の判断2、§2.3）。
 5. **順方向で起こしても、条件は Pekko 互換と原典の Spec の移植である（オーナー 2026-12-07）。** 各段は、その範囲の原典の Spec を先に RED で移し、実装で通す。段の完了は、そのケースが移植されて通ること（か、オーナーが承認した除外）で決まる。SRS・EARS・Gherkin・Quint は原典のケースに結び、移植の代わりにしない（§4.1、§5）。
 6. **最初に通す1本は `SourceSpec` の「Single Source must produce element」（`stream-tests/.../scaladsl/SourceSpec.scala:56-64`）。** `request(1)` の後に1件と完了が届くことを見る（要求の前に届かないことは Quint と MBT で見る、§5.1）。その前に、その範囲の SRS・EARS・Gherkin、Quint、MBT の再生、Lean にかける判定、それらを見る検査をそろえる（§5）。
-7. **量。** 原典の Spec・Test は 300 ファイル、棚卸しの台本で拾えたケースは 3,044（棚卸し §1.1）。段1〜12 に 2,673、決めずに案だけ出す Java の DSL・JVM 固有・Reactive Streams の相互運用・TCK に 371 を割り当てた（§5.2）。既存の台本 `ledger_scala_cases.py` が読めない 148 ファイル（1,754 ケース）は「数え未確認」として段ごとに分けて書いた（#1846 で直す）。起動に要る actor の未移植の機能は 4 件（棚卸し §3.1）。
+7. **量。** 原典の Spec・Test は 300 ファイル、棚卸しの台本で拾えたケースは 3,044（[棚卸し §1.1](stream-inventory-v2.0.0.md#11-モジュール別集計)）。段1〜12 に 2,673、決めずに案だけ出す Java の DSL・JVM 固有・Reactive Streams の相互運用・TCK に 371 を割り当てた（§5.2）。既存の台本 `ledger_scala_cases.py` が読めない 148 ファイル（1,754 ケース）は「数え未確認」として段ごとに分けて書いた（#1846 で直す）。起動に要る actor の未移植の機能は 4 件（[棚卸し §3.1](stream-inventory-v2.0.0.md#31-機能群ごとの依存fraktor-rs-状態未移植-actor-機能数)）。
 
 ---
 
@@ -348,14 +348,14 @@ Rust の形：島の actor は shell の `Vec` を持ち、子の shell は acto
 
 ### 3.2 決めずに案だけ出すもの（除外はオーナーへの伺い）
 
-ケースごとの目的・Rust で達成している根拠・代わりの試験は、棚卸し §4 の表を元にする。ここでは束ごとの案だけを書く。除外にするかどうかは、元帥経由でオーナーに伺う。この文書と段の issue では外さない。
+ケースごとの目的・Rust で達成している根拠・代わりの試験は、[棚卸し §4](stream-inventory-v2.0.0.md#4-jvmscala-固有の候補の一覧伺いの材料除外の是非は決めない) の表を元にする。ここでは束ごとの案だけを書く。除外にするかどうかは、元帥経由でオーナーに伺う。この文書と段の issue では外さない。
 
 | 束（ファイル・ケース） | 守る目的 | 案 | Rust での根拠と、穴が残るときの代わり |
 |:---|:---|:---|:---|
 | Java の DSL の試験（34・314。`stream-tests/src/test/java`、`stream-typed/src/test/java`） | `scaladsl` と同じ意味が Java の API から届くこと | 案J1：「設計で畳む」（actor-testkit-typed の Java の試験の前例。2026-12-06 にオーナーが承認、`ledger/nodes.yaml` の `ActorTestKitApiTest` などの `excluded`）。畳み先は `scaladsl` の同じケース。案J2：Java 固有の型（`CompletionStage`・`Optional`・`japi.function`）の写しを持つケースだけを Rust の型の試験で移す | DSL は1つなので、振る舞いは `scaladsl` のケースが見る。コンパイルだけを見る5ファイル（`@Test` 0）は、型の境界の組み合わせを `trybuild` のコンパイル通過で見る案 |
 | Reactive Streams の公開の相互運用（5・8：`PublisherSinkSpec`・`SubscriberSinkSpec`・`SubscriberSourceSpec`・`SourceFromPublisherSpec`・`FlowPublisherSinkSpec`） | 外の `Publisher`・`Subscriber` と流れをつなげること | 案R1：§2.6 の内部の規約を公開の trait にし、`Sink::as_publisher` などを写す（既定は原典と同じ。使わない利用者から何も変わらない）。案R2：公開の相互運用は `futures::Stream`・`Sink` との変換を拡張として足し、原典の5ファイルは R1 の範囲で移す | 段1の `Sink.asPublisher` は内部の規約で足りる。外の crate との相互運用は拡張で、既定を変えない |
-| Reactive Streams の TCK（24・0。継承のケースで、静的には 0） | 規則 1.x〜4.x（要求の積算、取り消しの後に送らない、終わりは1回、同期の再入の上限）に従うこと | 案T1：TCK の規則ごとに Quint の不変条件と Rust の試験に写す（§4.2 の `boundary_demand.qnt`）。案T2：外す（目的を Quint と境目の試験で達成している根拠を付けて伺う） | JVM の `reactive-streams-tck` は Rust で流せない。代わりは規則ごとの試験。ケースの数は `reactive-streams-tck` 1.0.4 の版を読んで数える（棚卸し §5.2 の1） |
-| JVM 固有（8・49：`DslConsistencySpec`・`DslFactoriesConsistencySpec`（反射）、`SinkAsJavaStreamSpec`・`StreamConvertersSpec`（`java.util.stream`）、`SourceLocationAttributeSpec`、`StreamAttributeDocSpec`、`TLSUtilsSpec`、`ForComprehensionsCompileSpec`） | 反射での DSL の網羅、Java の Stream との橋渡し、ラムダの位置、文書の例 | 案X1：目的ごとに Rust の手段（`Iterator` との橋渡し、DSL の網羅は手書きの一覧の試験）で移す。案X2：目的を Rust で達成している根拠を付けて外す | 棚卸し §4 の行ごとの根拠を使う |
+| Reactive Streams の TCK（24・0。継承のケースで、静的には 0） | 規則 1.x〜4.x（要求の積算、取り消しの後に送らない、終わりは1回、同期の再入の上限）に従うこと | 案T1：TCK の規則ごとに Quint の不変条件と Rust の試験に写す（§4.2 の `boundary_demand.qnt`）。案T2：外す（目的を Quint と境目の試験で達成している根拠を付けて伺う） | JVM の `reactive-streams-tck` は Rust で流せない。代わりは規則ごとの試験。ケースの数は `reactive-streams-tck` 1.0.4 の版を読んで数える（[棚卸し §5.2 の 1](stream-inventory-v2.0.0.md#52-未確認点)） |
+| JVM 固有（8・49：`DslConsistencySpec`・`DslFactoriesConsistencySpec`（反射）、`SinkAsJavaStreamSpec`・`StreamConvertersSpec`（`java.util.stream`）、`SourceLocationAttributeSpec`、`StreamAttributeDocSpec`、`TLSUtilsSpec`、`ForComprehensionsCompileSpec`） | 反射での DSL の網羅、Java の Stream との橋渡し、ラムダの位置、文書の例 | 案X1：目的ごとに Rust の手段（`Iterator` との橋渡し、DSL の網羅は手書きの一覧の試験）で移す。案X2：目的を Rust で達成している根拠を付けて外す | [棚卸し §4](stream-inventory-v2.0.0.md#4-jvmscala-固有の候補の一覧伺いの材料除外の是非は決めない) の行ごとの根拠を使う |
 | io（段10の 27・291 のうち TLS 85、TCP 31、ファイル 22、`InputStream`・`OutputStream` 47、圧縮 56） | OS の入出力との橋渡し | 外さずに段10で std・tokio の adaptor に移す案を既定にする。TLS は原典が JDK の `SSLEngine` に強く依存するので、`rustls` などで同じ観察を得られるかを段10の前に試す | `TlsEngineSelectionSpec` の2件（JVM のシステムプロパティ）だけは X1・X2 の扱い |
 | `InstrumentationPointsSpec`（1。段2に数えた） | OpenTelemetry の Java agent が `processPush` の名前を見つけられること | 案：`tracing` の span で push の境目を見る試験に置き換える | JVM のバイトコードの計装は Rust に無い |
 
@@ -461,11 +461,11 @@ c.expectComplete()
 
 ### 5.2 段の表
 
-量は原典の Spec のケースの数で見積もる（オーナー 2026-12-07）。ケースの数は棚卸しの台本（`stream_inventory.py specs`、静的に拾えた数）の Spec ごとの数を、この文書の段に振り分けた。振り分けの結果は §6.4。数は原典 v2.0.0 の `9fbd2283b1` のもの。「数え未確認」は、既存の台本 `ledger_scala_cases.py` が読めない（`accounted=False`）148 ファイルで、棚卸しの台本の数を #1846 の直しで確かめるまで未確認とする。ループやヘルパで作るケースと、親の Spec を継ぐケースは静的な数に入らない（棚卸し §5.2 の1）。
+量は原典の Spec のケースの数で見積もる（オーナー 2026-12-07）。ケースの数は棚卸しの台本（`stream_inventory.py specs`、静的に拾えた数）の Spec ごとの数を、この文書の段に振り分けた。振り分けの結果は §6.4。数は原典 v2.0.0 の `9fbd2283b1` のもの。「数え未確認」は、既存の台本 `ledger_scala_cases.py` が読めない（`accounted=False`）148 ファイルで、棚卸しの台本の数を #1846 の直しで確かめるまで未確認とする。ループやヘルパで作るケースと、親の Spec を継ぐケースは静的な数に入らない（[棚卸し §5.2 の 1](stream-inventory-v2.0.0.md#52-未確認点)）。
 
 | 段 | 範囲 | Spec のファイル・ケース | うち数え未確認（ファイル・ケース） | 依存する actor の未移植の機能 | 先に入る段 | issue |
 |:---|:---|---:|---:|:---|:---|:---|
-| 0 | ケースの数え方の直し（`ledger_scala_cases.py` が Scala 266 のうち 148 を読めない、棚卸し §1.2）と、stream のノードの台帳への同期（中将の PR） | — | — | 0 | — | #1846（別の担当） |
+| 0 | ケースの数え方の直し（`ledger_scala_cases.py` が Scala 266 のうち 148 を読めない、[棚卸し §1.2](stream-inventory-v2.0.0.md#12-既存台本ledger_scala_casespyの不足点と数え未確認1846)）と、stream のノードの台帳への同期（#1915 で反映済み） | — | — | 0 | — | #1846（別の担当） |
 | 1 | 最初の1本：domain・kernel の核（shape・stage・interpreter・境目の規約・単一の島の materializer・module の phase と仮の publisher）、`Source.single`・`Sink.asPublisher`、stream-testkit | 4・25（testkit）＋1（`SourceSpec` の1件。数は段4に含む） | 1・3 | 1（internal dispatcher、#256） | 0 | #1884 |
 | 2 | interpreter（`impl/fusing` の Spec と `GraphStageLogicSpec`） | 11・130 | 9・95 | 0 | 1 | #1886 |
 | 3 | materializer・Attributes・materialized value・fusing と非同期の境界 | 19・285 | 10・202 | 2（`ClassicActorSystemProvider`、#256） | 2 | #1888 |
@@ -481,7 +481,7 @@ c.expectComplete()
 | — | 決めずに案だけ（§3.2）：Java の DSL 34・314、JVM 固有 8・49、Reactive Streams の相互運用 5・8、TCK 24・0 | 71・371 | 4・5（Java は Scala の台本の対象外） | — | — | 伺い |
 | 計 | | 300・3,044 | 148・1,754 | | | |
 
-- 未移植の actor の機能は棚卸し §3.1 の 8 項目を段に割り当てた。段1の #256 は、`SystemMaterializer` の guardian を internal dispatcher で動かす原典の振る舞い（`SystemMaterializer.scala:65-71`）のためである。
+- 未移植の actor の機能は[棚卸し §3.1](stream-inventory-v2.0.0.md#31-機能群ごとの依存fraktor-rs-状態未移植-actor-機能数) の 8 項目を段に割り当てた。段1の #256 は、`SystemMaterializer` の guardian を internal dispatcher で動かす原典の振る舞い（`SystemMaterializer.scala:65-71`）のためである。
 - 段1〜段12の各段の入口の条件は、(a) 先に入る段、(b) 依存する actor の機能、(c) §4.1 の鎖のその段の範囲（SRS・EARS・Gherkin、Quint、MBT の形、Lean にかける判定、§4.6 の検査）がそろっていること、の3つである。
 - 各段は、その範囲の原典の Spec（台帳の stream の行）を先に RED で移し、実装で通す。Gherkin と Quint は移植の代わりにならない。
 - 段の完了の条件は、その範囲の原典の Spec のケースが移植されて通ること、か、オーナーが承認した除外である。原典との差を観測するケースと `#[ignore]` の残るケースは移植済みに数えない。
@@ -489,7 +489,7 @@ c.expectComplete()
 
 ### 5.3 actor の側の issue
 
-棚卸し §3.1 の未移植 8 項目のうち、issue の無い2つを立てた。棚卸しが issue 無しとした `pattern.extended.ask` は、既存の #1776（classic の `ExplicitAsk`。原典 `actor/src/main/scala/org/apache/pekko/pattern/AskSupport.scala:170` の `ExplicitAskSupport`）が受け持つので、新しくは立てない。
+[棚卸し §3.1](stream-inventory-v2.0.0.md#31-機能群ごとの依存fraktor-rs-状態未移植-actor-機能数) の未移植 8 項目のうち、issue の無い2つを立てた。棚卸しが issue 無しとした `pattern.extended.ask` は、既存の #1776（classic の `ExplicitAsk`。原典 `actor/src/main/scala/org/apache/pekko/pattern/AskSupport.scala:170` の `ExplicitAskSupport`）が受け持つので、新しくは立てない。
 
 | 機能 | 使う段 | issue | マイルストーン |
 |:---|:---|:---|:---|
@@ -542,7 +542,7 @@ test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 
 ### 6.4 段の振り分けの台本
 
-段の数は、棚卸しの台本の Spec ごとのケースの数（`uv run --with pyyaml python3 ledger/tools/stream_inventory.py specs --json <出力>`、ブランチ `chore/stream-ledger-baseline` の `b6be8ca12`）を、Spec の名前で段に振り分けて足した。合計は台本の合計（300 ファイル、3,044 ケース）と一致する。振り分けの結果は次のとおりで、段の issue はこの一覧をその段の範囲とする。`SourceSpec` は段4に数え、段1はその中の1件だけを移す。
+段の数は、棚卸しの台本の Spec ごとのケースの数（`uv run --with pyyaml python3 ledger/tools/stream_inventory.py specs --json <出力>`、#1915 で main へ取り込み済み）を、Spec の名前で段に振り分けて足した。合計は台本の合計（300 ファイル、3,044 ケース）と一致する。振り分けの結果は次のとおりで、段の issue はこの一覧をその段の範囲とする。`SourceSpec` は段4に数え、段1はその中の1件だけを移す。
 
 | 段 | Spec（静的に拾えたケースの数） |
 |:---|:---|

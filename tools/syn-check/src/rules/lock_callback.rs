@@ -6,7 +6,8 @@ mod user_call;
 use std::collections::{BTreeMap, BTreeSet};
 
 use syn::{
-  Block, Generics, ImplItemFn, ItemFn, ItemImpl, ItemStruct, ItemTrait, ReturnType, Signature, TraitItemFn, Type,
+  Block, GenericArgument, GenericParam, Generics, ImplItemFn, ItemFn, ItemImpl, ItemStruct, ItemTrait, ItemType, PathArguments,
+  ReturnType, Signature, TraitItemFn, Type, TypeParamBound,
   visit::{self, Visit},
 };
 
@@ -37,7 +38,7 @@ impl Rule for LockCallback {
     };
     let mut facts = FileFacts::default();
     facts.visit_file(ast);
-    let mut items = Items { facts: &facts, outer: Vec::new(), in_raw_lock_impl: false, self_struct: None, sink };
+    let mut items = Items { facts: &facts, outer: Vec::new(), in_raw_lock_impl: false, target: None, sink };
     items.visit_file(ast);
   }
 }
@@ -48,17 +49,78 @@ struct FileFacts {
   /// The functions that return a lock guard, such as
   /// `fn lock(&self) -> MutexGuard<'_, State>`.
   guard_fns: BTreeSet<String>,
-  /// The declared types of the named fields of every struct, by field name.
-  fields: BTreeMap<String, Vec<Type>>,
-  /// The named fields of every struct, with the struct that declares each.
+  /// The fields of every struct, with the struct that declares each. A
+  /// positional field is named by its index.
   owned_fields: Vec<OwnedField>,
+  /// The generics of every struct, by struct name.
+  struct_generics: BTreeMap<String, Generics>,
+  /// The type aliases of the file, by name (`type SharedSink = Arc<dyn EventSink>`).
+  aliases: BTreeMap<String, Alias>,
+  /// The last segments of the supertraits of every trait of the file, by
+  /// trait name (`trait Callback: Fn()` maps `Callback` to `Fn`).
+  supertraits: BTreeMap<String, Vec<String>>,
 }
 
-/// A named field and the struct that declares it.
+/// A field and the struct that declares it.
 struct OwnedField {
   owner: String,
   name: String,
   ty: Type,
+}
+
+/// A type alias: its type and const parameters in order, and the type it
+/// stands for.
+struct Alias {
+  params: Vec<Param>,
+  ty: Type,
+}
+
+/// A type or const parameter of an alias or a struct, in the order of the
+/// declaration, which is the order of the arguments that fill them. Lifetime
+/// parameters take no place: their arguments are left out of the list too.
+struct Param {
+  name: String,
+  /// The default of a type parameter (`T = Box<dyn EventSink>`).
+  default: Option<Type>,
+}
+
+/// The type and const parameters of `generics`, in order.
+fn positional_params(generics: &Generics) -> Vec<Param> {
+  generics
+    .params
+    .iter()
+    .filter_map(|param| match param {
+      | GenericParam::Type(param) => Some(Param { name: param.ident.to_string(), default: param.default.clone() }),
+      | GenericParam::Const(param) => Some(Param { name: param.ident.to_string(), default: None }),
+      | GenericParam::Lifetime(_) => None,
+    })
+    .collect()
+}
+
+/// The type and const arguments of a path segment, in order: `Some` for a
+/// type, `None` for a const (`{ N }`). A bare `N` parses as a type, and takes
+/// its place like any other argument.
+fn positional_args(arguments: &PathArguments) -> Vec<Option<Type>> {
+  match arguments {
+    | PathArguments::AngleBracketed(arguments) => arguments
+      .args
+      .iter()
+      .filter_map(|argument| match argument {
+        | GenericArgument::Type(ty) => Some(Some(ty.clone())),
+        | GenericArgument::Const(_) => Some(None),
+        | _ => None,
+      })
+      .collect(),
+    | _ => Vec::new(),
+  }
+}
+
+/// The struct of the file that an `impl` is for, and the type and const
+/// arguments the `impl` gives it (`G` in `impl<G: Fn()> Renamed<G>`).
+#[derive(Clone)]
+struct ImplTarget {
+  name: String,
+  args: Vec<Option<Type>>,
 }
 
 impl<'ast> Visit<'ast> for FileFacts {
@@ -71,17 +133,31 @@ impl<'ast> Visit<'ast> for FileFacts {
   }
 
   fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
-    for field in &item.fields {
-      if let Some(name) = &field.ident {
-        self.fields.entry(name.to_string()).or_default().push(field.ty.clone());
-        self.owned_fields.push(OwnedField {
-          owner: item.ident.to_string(),
-          name: name.to_string(),
-          ty: field.ty.clone(),
-        });
-      }
+    for (index, field) in item.fields.iter().enumerate() {
+      let name = field.ident.as_ref().map_or_else(|| index.to_string(), ToString::to_string);
+      self.owned_fields.push(OwnedField { owner: item.ident.to_string(), name, ty: field.ty.clone() });
     }
+    self.struct_generics.insert(item.ident.to_string(), item.generics.clone());
     visit::visit_item_struct(self, item);
+  }
+
+  fn visit_item_type(&mut self, item: &'ast ItemType) {
+    let params = positional_params(&item.generics);
+    self.aliases.insert(item.ident.to_string(), Alias { params, ty: item.ty.as_ref().clone() });
+    visit::visit_item_type(self, item);
+  }
+
+  fn visit_item_trait(&mut self, item: &'ast ItemTrait) {
+    let supertraits = item
+      .supertraits
+      .iter()
+      .filter_map(|bound| match bound {
+        | TypeParamBound::Trait(bound) => bound.path.segments.last().map(|segment| segment.ident.to_string()),
+        | _ => None,
+      })
+      .collect();
+    self.supertraits.insert(item.ident.to_string(), supertraits);
+    visit::visit_item_trait(self, item);
   }
 }
 
@@ -101,6 +177,16 @@ fn names_lock_guard(ty: &Type) -> bool {
   let mut finder = Finder(false);
   finder.visit_type(ty);
   finder.0
+}
+
+/// The struct an `impl` is for, by the last segment of its self type, with the
+/// type arguments of that segment.
+fn impl_target(self_ty: &Type) -> Option<ImplTarget> {
+  let Type::Path(path) = self_ty else {
+    return None;
+  };
+  let segment = path.path.segments.last()?;
+  Some(ImplTarget { name: segment.ident.to_string(), args: positional_args(&segment.arguments) })
 }
 
 /// The one place the rule does not look: the bodies of `lock` and `try_lock`
@@ -127,7 +213,7 @@ struct Items<'a, 's> {
   /// Whether the innermost `impl` implements `RawLock`.
   in_raw_lock_impl: bool,
   /// The struct of the file that the innermost `impl` is for.
-  self_struct: Option<String>,
+  target: Option<ImplTarget>,
   sink: &'s mut Sink,
 }
 
@@ -135,7 +221,7 @@ impl<'a> Items<'a, '_> {
   fn scan(&mut self, signature: &'a Signature, body: &'a Block) {
     let mut generics = self.outer.clone();
     generics.push(&signature.generics);
-    let cx = FnContext::new(&generics, signature, body, self.facts, self.self_struct.clone());
+    let cx = FnContext::new(&generics, signature, body, self.facts, self.target.clone());
     Scan::new(&cx, self.sink).block(body, false);
   }
 }
@@ -148,16 +234,12 @@ impl<'a> Visit<'a> for Items<'a, '_> {
       .and_then(|(_, path, _)| path.segments.last())
       .is_some_and(|segment| segment.ident == RAW_LOCK_TRAIT);
     let enclosing = core::mem::replace(&mut self.in_raw_lock_impl, implements_raw_lock);
-    let self_struct = match item.self_ty.as_ref() {
-      | Type::Path(path) => path.path.segments.last().map(|segment| segment.ident.to_string()),
-      | _ => None,
-    }
-    .filter(|name| self.facts.owned_fields.iter().any(|field| &field.owner == name));
-    let enclosing_struct = core::mem::replace(&mut self.self_struct, self_struct);
+    let target = impl_target(&item.self_ty).filter(|target| self.facts.struct_generics.contains_key(&target.name));
+    let enclosing_target = core::mem::replace(&mut self.target, target);
     self.outer.push(&item.generics);
     visit::visit_item_impl(self, item);
     self.outer.pop();
-    self.self_struct = enclosing_struct;
+    self.target = enclosing_target;
     self.in_raw_lock_impl = enclosing;
   }
 

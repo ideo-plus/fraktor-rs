@@ -74,7 +74,7 @@ impl CoordinatedShutdownFuture {
       if slot.outcome.is_some() {
         (Some(outcome), Vec::new())
       } else {
-        slot.outcome = Some(outcome);
+        slot.outcome.get_or_insert(outcome);
         (None, core::mem::take(&mut slot.wakers))
       }
     });

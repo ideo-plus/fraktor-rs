@@ -16,7 +16,13 @@ crates/fraktor-actor-kernel with blocking-api and a host of their own, with
 and without the deadline timer.
 
 Usage: python3 tools/execution-host-link-check/check.py [--only deadline]
-       [--profiles debug,release] [--label TEXT]
+       [--profiles debug,release] [--label TEXT] [--also-link-target TRIPLE]
+
+`--also-link-target` links every scenario a second time for another target
+of the same system, link only, since the machine cannot run it: on macOS the
+Intel runner links aarch64-apple-darwin with the same ld64 (#1974). Each of
+those links must come to what the scenario's own link came to, so the
+duplicate scenarios of #999 show the same silent choice on both targets.
 
 On Windows, binaries carry `.exe`, and `nm` is not run: the definitions and
 the objects are not inspected, and the rows say so.
@@ -33,11 +39,14 @@ import os
 import platform
 import subprocess
 import sys
+from dataclasses import replace
 
 from deadline_rows import deadline_scenarios, run_deadline_binaries, run_probe
 from link_common import (
+    BUILD_FAILED,
     DUPLICATE,
     HERE,
+    LINK_FAILED,
     LINKED,
     LINKS_CONFLICT,
     LINKS_VALUE,
@@ -186,11 +195,34 @@ def check(scenario: Scenario, profile: str, symbol: str) -> tuple[str, str]:
     return run_binaries(scenario, profile, symbol)
 
 
+NOT_LINKED = (MISSING, DUPLICATE, LINKS_CONFLICT, LINK_FAILED, BUILD_FAILED)
+
+
+def link_outcome(observed: str) -> str:
+    """What the link came to, from a row's observed value: anything that ran, or ran wrongly, linked.
+
+    A link error can carry a detail after its kind (`link failed without naming
+    the symbol: also names ...`), so the kind is matched at the start.
+    """
+    return observed if observed.startswith(NOT_LINKED) else LINKED
+
+
+def other_target_verdict(own_observed: str, other_observed: str) -> str:
+    """Whether the link for the other target came to what the scenario's own link came to."""
+    return "ok" if link_outcome(other_observed) == link_outcome(own_observed) else "unexpected"
+
+
+def other_target(scenario: Scenario, target: str) -> Scenario:
+    """The scenario linked for `target`, link only."""
+    return replace(scenario, target=target, kind="host")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", choices=("deadline",), help="run only the scenarios under deadline/")
     parser.add_argument("--profiles", default=",".join(PROFILES), help="the profiles to build, comma-separated")
     parser.add_argument("--label", default="", help="added to the system's name in each row, e.g. the linker flags")
+    parser.add_argument("--also-link-target", help="also link each scenario for this target, link only (#1974)")
     arguments = parser.parse_args()
     profiles = tuple(profile for profile in arguments.profiles.split(",") if profile)
     system = f"{platform.system()} {arguments.label}".strip()
@@ -204,9 +236,11 @@ def main() -> int:
     ]
     failed = 0
     chosen = deadline_scenarios() if arguments.only == "deadline" else scenarios()
+    own: dict[tuple[str, str], str] = {}
     for scenario in chosen:
         for profile in profiles:
             observed, detail = check(scenario, profile, symbol)
+            own[(scenario.name, profile)] = observed
             result = verdict(scenario, observed)
             failed += result == "unexpected"
             mark = f"**{result}**" if result == "unexpected" else result
@@ -214,6 +248,21 @@ def main() -> int:
             rows.append(
                 f"| {scenario.name} | {system} | {profile} | {expected} | {observed} | {mark} | {detail.replace('|', '/')} |"
             )
+    if arguments.also_link_target:
+        target = arguments.also_link_target
+        for scenario in chosen:
+            if scenario.target:
+                continue
+            for profile in profiles:
+                observed, detail = check(other_target(scenario, target), profile, symbol)
+                expected = link_outcome(own[(scenario.name, profile)])
+                result = other_target_verdict(own[(scenario.name, profile)], observed)
+                failed += result == "unexpected"
+                mark = f"**{result}**" if result == "unexpected" else result
+                rows.append(
+                    f"| {scenario.name} | {system} {target} link only | {profile} | {expected} | {observed} | {mark}"
+                    f" | {detail.replace('|', '/')} |"
+                )
     report = "\n".join(rows) + "\n"
     print(report)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
