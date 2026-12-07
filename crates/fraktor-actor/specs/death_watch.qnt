@@ -749,6 +749,15 @@ module death_watch {
     phase.get("c") == Closed,
     not(childHeld),
     actorUid.get("c") < 2,
+    // The old cell's mailbox is drained before the new child exists: the
+    // executor closes it (`queued_to_dead_letters`) and handles what was left
+    // before the parent learns of the end, so nothing carries over.
+    sys.get("c") == List(),
+    normal.get("c") == List(),
+    // No watcher still holds the old child's Terminated: terminatedQueued is
+    // keyed by name, so a pending one would match the new child's. Keying it
+    // by (actor, uid) to lift this is #1735.
+    Cells.forall(s => not(terminatedQueued.get(s).contains("c"))),
     phase' = phase.set("c", Open),
     actorUid' = actorUid.set("c", actorUid.get("c") + 1),
     childHeld' = true,

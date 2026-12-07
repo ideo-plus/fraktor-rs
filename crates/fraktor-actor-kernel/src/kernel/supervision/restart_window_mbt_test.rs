@@ -155,11 +155,23 @@ impl Replay {
 type Departure = (usize, String, Observed, Observed);
 
 fn replay(steps: &[Step]) -> Result<(), Departure> {
+  replay_by(steps, |expected, observed| expected == observed)
+}
+
+/// Replays `steps`, comparing only the answers to the crashes (whether the
+/// actor lives, how many restarts and stops), not the history behind them.
+fn replay_answers(steps: &[Step]) -> Result<(), Departure> {
+  replay_by(steps, |expected, observed| {
+    (expected.alive, expected.restarts, expected.stops) == (observed.alive, observed.restarts, observed.stops)
+  })
+}
+
+fn replay_by(steps: &[Step], same: impl Fn(&Observed, &Observed) -> bool) -> Result<(), Departure> {
   let mut replay = Replay::new(&steps.first().expect("a run has steps").w);
   for (index, step) in steps.iter().enumerate() {
     replay.apply(&step.action);
     let observed = replay.observe();
-    if observed != step.w.expected() {
+    if !same(&step.w.expected(), &observed) {
       return Err((index, step.action.clone(), step.w.expected(), observed));
     }
   }
@@ -230,8 +242,9 @@ fn restart_window_rejects_each_broken_mode() {
     let runs = runs(json);
     assert_eq!(runs.len(), 1, "{mode}: the fixture holds the mode's run");
     for (run, steps) in runs {
-      // Each mode changes the answer to a crash.
-      match replay(&steps) {
+      // Each mode changes the answer to a crash, not only the history
+      // behind it: the replay compares the answers alone, to the end.
+      match replay_answers(&steps) {
         | Err((_, action, _, _)) if action == "crash" => {},
         | Err(departure) => panic!("{mode} {run}: departs elsewhere: {departure:?}"),
         | Ok(()) => panic!("{mode} {run}: the history follows the broken mode"),

@@ -133,6 +133,13 @@
 - Neon の `uidClashPreRestartWitnessTest` と `ignoreUidOnDwnTest` は、古い子の知らせが `w` に届く前に、入力（watch の付け替え）を挟む。death_watch の再生は、入力のたびに待つものを処理するので、この順を作れない。
 - そこで、executor が取る順の run `uidClashRecreatedChildIsWatchedAfreshTest` を足して再生した。`p` が再起動し、古い子の知らせを何も watch していない状態で受け、同じ名前で子を作り直して、新しい子を watch する。再生は `recreateChild` を `Executor::spawn_child` で行う。
 - `IgnoreUidOnDWN` を Rust の再生で退けるには、知らせを待たせたまま入力を入れる段が要る。この作業は #1715 で追う（`actor_termination` の再生の `Pace::Stepped` と同じ形）。
+- `recreateChild` の前提（PR #1725 のレビュー）：古い子のメールボックス（`sys`・`normal`）が空になってから作り直す。executor は古いメールボックスを閉じて（`queued_to_dead_letters`）残りを処理してから親に知らせるので、古い個体へのメッセージが新しい子へ引き継がれることはない。また、どの watcher も古い子の `Terminated` を待っていないことも前提にした。`terminatedQueued` は名前で照合するので、待っている古い知らせが新しい子のものと取り違えられるからである。この前提は経路を狭めているので、`(actor, uid)` の鍵にして外す作業を #1735 で追う。
+
+### PR #1725 のレビューで切り出したもの
+
+- `handleChildTerminated` のフックの中での同じ名前の子の生成（`SupervisorMiscSpec` L143）：今の run は、フックのあとで子を作り直す。フックの中で作る手と再生の口は #1733 で足す。
+- `runSysPostStopFail` が `handleTerminate` の規則（退避、watcher への知らせ、名前の解放）を通らない点：#1734 で直す。
+- `restart_window` の負の対照は、履歴の値でなく、crash への答え（生死、再起動と停止の数）の食い違いで、run の最後まで見て退けるようにした（PR #1725 のレビュー）。
 
 ### 登録
 
