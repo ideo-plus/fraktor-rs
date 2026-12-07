@@ -128,7 +128,7 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
 ```
 
 - **なぜ `TimeoutException` を再利用するか**: `fraktor_actor_kernel::kernel::routing::TimeoutException` がすでに `no_std`・`Clone`・`Debug`・`PartialEq`・`Eq`・`Display`・`Error`・`.message(&self) -> &str` を備えており、Pekko の `Failure(new TimeoutException(msg))`（`Effect.scala:74`）と 1 対 1 に対応する。
-- **`ActorContextAdapter`（kernel 側）の扱い**: `#1334` の「やらないこと」に従い、kernel 側 `ActorContextAdapter` では上記 3 メソッドを `unimplemented!("tracked separately from #1334")` とする。
+- **`ActorContextAdapter`（kernel 側）の扱い**: `#1334` の「やらないこと」に従い、kernel 側 `ActorContextAdapter` では上記 3 メソッドを panic とし、実際の系での実装は #1942 で追う（差の一覧の一時的の行）。
 
 ---
 
