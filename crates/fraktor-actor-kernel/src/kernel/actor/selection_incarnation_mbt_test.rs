@@ -22,6 +22,9 @@
 //! `child` as it starts; the child reports `k` for every message it gets.
 //!
 //! - `spawn`: creates the next incarnation of `anchor`.
+//! - `spawnDrawingNext`: creates the next incarnation of `anchor`, and draws
+//!   the identifier of the one after it before this one creates its child,
+//!   as a creation on another thread does (#1952).
 //! - `stop`: stops the live incarnation and runs until it terminated.
 //! - `makeSelection`: the live incarnation makes
 //!   `context.actor_selection_from_string("child")`, which the driver holds.
@@ -31,7 +34,8 @@
 //! - `makeSelectionFromRef(k)`: the driver holds
 //!   `ActorSelection::from_path(<handle of k>, "child")`.
 //! - `sendDirect(k)`: a message to `ActorSelection::from_path(<handle of k>, "")`.
-//! - `sendToParent(k)` and `bugSendToParent(k)`: a message to
+//! - `sendToParent(k)`, `bugSendToParent(k)` and `bugIdOrderSendToParent(k)`:
+//!   a message to
 //!   `ActorSelection::from_path(<handle of the child of k>, "..")`.
 //! - `sendUpFromMissing` and `bugSendUpFromMissing`: a message to
 //!   `ActorSelection::from_path(<resolved /user/anchor/missing>, "..")`.
@@ -43,8 +47,9 @@
 //! nothing. The other fields are the driver's own record of the trace.
 //!
 //! The negative controls replay the spec's broken sends, which reach
-//! whichever incarnation holds the path; the selection reaches dead letters
-//! instead, so the replay stops on `delivered`.
+//! whichever incarnation holds the path, or the one that drew its identifier
+//! before the child; the selection reaches dead letters instead, so the
+//! replay stops on `delivered`.
 
 use alloc::{format, string::String, vec::Vec};
 use std::sync::{mpsc, Mutex};
@@ -60,6 +65,7 @@ use crate::kernel::{
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   event::EventClass,
+  executor::Executor,
   message::Message,
   sync::Arc,
   tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
@@ -163,7 +169,7 @@ impl World {
     }
   }
 
-  fn spawn(&mut self) -> Result {
+  fn spawn(&mut self, draws_next: bool) -> Result {
     let incarnation = i64::try_from(self.child_uids.len())? + 1;
     let (children_to, children) = mpsc::channel();
     let received = self.received_to.clone();
@@ -180,6 +186,9 @@ impl World {
         "anchor",
       )
       .map_err(|error| std::io::Error::other(format!("the anchor does not start: {error:?}")))?;
+    if draws_next {
+      Executor::lend(self.system.executor_for_test(), |executor| executor.draw_actor_id_ahead(anchor.path()));
+    }
     self.system.run_until_idle();
     let child = children.try_recv().map_err(|_| std::io::Error::other("the anchor created no child"))?;
     self.child_uids.push(child.uid());
@@ -314,7 +323,8 @@ impl Driver for SelectionIncarnationDriver {
         self.world = Some(World::new());
         Ok(())
       },
-      | "spawn" => self.world()?.spawn(),
+      | "spawn" => self.world()?.spawn(false),
+      | "spawnDrawingNext" => self.world()?.spawn(true),
       | "stop" => self.world()?.stop(),
       | "makeSelection" => self.world()?.make_selection(),
       | "sendHeld" | "bugSendHeld" => self.world()?.send_held(),
@@ -334,7 +344,7 @@ impl Driver for SelectionIncarnationDriver {
         self.world()?.send_up_from_missing();
         Ok(())
       },
-      | "sendToParent" | "bugSendToParent" => {
+      | "sendToParent" | "bugSendToParent" | "bugIdOrderSendToParent" => {
         let incarnation = pick_i64(step, "k")?;
         self.world()?.send_to_parent(incarnation)
       },
@@ -375,7 +385,7 @@ fn bug_config(step: &str) -> Config<RunConfig> {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_deliver_to_a_later_incarnation() {
-  assert_all_rejected(["stepBugHeld", "stepBugUid", "stepBugParent", "stepBugMissing"].map(|step| {
+  assert_all_rejected(["stepBugHeld", "stepBugUid", "stepBugParent", "stepBugIdOrder", "stepBugMissing"].map(|step| {
     rejected_as_named(
       step,
       SelectionIncarnationDriver::default(),

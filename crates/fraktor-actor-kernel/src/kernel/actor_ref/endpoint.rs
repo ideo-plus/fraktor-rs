@@ -41,6 +41,9 @@ pub(crate) struct RoutedBoundary {
   /// The tables of the system that created the handle, when it is a function
   /// reference of that system.
   pub(crate) owner: Option<Weak<SharedTables>>,
+  /// The key of the actor that created the handle, when it is a function
+  /// reference created under that actor.
+  pub(crate) parent_key: Option<(u64, u32)>,
 }
 
 impl RoutedBoundary {

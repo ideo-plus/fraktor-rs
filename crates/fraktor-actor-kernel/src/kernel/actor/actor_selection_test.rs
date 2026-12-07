@@ -41,6 +41,7 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
+#[cfg(feature = "test-support")]
 mod selection_incarnation_mbt_test;
 mod temp_container_mbt_test;
 
@@ -624,10 +625,6 @@ fn a_selection_from_a_path_that_resolved_to_no_actor_reaches_dead_letters_instea
   assert_eq!(*generations.dead.lock(), ["/user/p/missing", "/user/p/missing"]);
 }
 
-// #1952: When a later incarnation `p2` draws its actor id before `p1` spawns
-// child `c`, then `p1` and `c` stop and `p2` reserves `/user/p`, `parent_of(c)`
-// must not return `p2` (Pekko LocalActorRef.getParent returns `c`'s creating
-// parent `p1`, which is stopped).
 #[test]
 fn parent_of_a_stopped_child_does_not_return_a_later_parent_incarnation_with_an_earlier_id() {
   let system = ActorSystem::new("ParentInterleave", Arc::new(ChannelBoundary::new()));
@@ -635,27 +632,88 @@ fn parent_of_a_stopped_child_does_not_return_a_later_parent_incarnation_with_an_
   let user_path = system.dead_letters().path().root().with_child("user");
   let p_path = user_path.with_child("p");
   let c_path = p_path.with_child("c");
-  let boundary: Arc<dyn crate::kernel::executor::ShardBoundary> = Arc::from(
-    alloc::boxed::Box::new(crate::kernel::executor::NoOpBoundary)
-      as alloc::boxed::Box<dyn crate::kernel::executor::ShardBoundary>,
-  );
+  let boundary: Arc<dyn crate::kernel::executor::ShardBoundary> =
+    Arc::from(alloc::boxed::Box::new(crate::kernel::executor::NoOpBoundary)
+      as alloc::boxed::Box<dyn crate::kernel::executor::ShardBoundary>);
 
   let p1 = ActorRef::new(100, 1, Arc::new(p_path.clone()), Arc::clone(&boundary));
   tree.try_insert_cell(&user_path, String::from("p"), p1.clone()).expect("p1 reserves /user/p");
 
-  // Thread 2 draws p2's actor id (101) before p1 spawns c (id 102).
+  // p2 draws its identifier (101) on another thread before p1 creates c (102).
   let p2 = ActorRef::new(101, 2, Arc::new(p_path.clone()), Arc::clone(&boundary));
-  let c = ActorRef::new(102, 3, Arc::new(c_path), boundary);
+  let route: crate::kernel::actor_ref::SystemRoute = Arc::new(|_, _| {});
+  let c = ActorRef::new(102, 3, Arc::new(c_path), boundary).with_system_route(route).with_parent(&p1);
   tree.try_insert_cell(&p_path, String::from("c"), c.clone()).expect("c reserves /user/p/c");
+  assert_eq!(tree.parent_of(&c), Some(p1.clone()), "c names p1 while p1 is recorded");
 
-  // c and p1 stop; p2 then reserves /user/p with id 101 < 102.
   tree.remove_cell(&p_path, &c);
+  assert_eq!(tree.parent_of(&c), Some(p1.clone()), "a stopped c still names its living creator");
   tree.remove_cell(&user_path, &p1);
-  tree.try_insert_cell(&user_path, String::from("p"), p2.clone()).expect("p2 reserves /user/p");
+  tree.try_insert_cell(&user_path, String::from("p"), p2).expect("p2 reserves /user/p");
 
-  assert_eq!(
-    tree.parent_of(&c),
-    None,
-    "stopped child c resolved .. to later incarnation p2 whose id (101) was drawn before c (102)"
-  );
+  assert_eq!(tree.parent_of(&c), None, "stopped child c resolved .. to the later incarnation p2");
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn a_selection_from_a_stopped_child_does_not_reach_a_later_parent_that_drew_its_id_before_the_child() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let child_seen = Arc::clone(&seen);
+  let child = Props::new(move || SelfRecorder { seen: Arc::clone(&child_seen), child: None });
+  let parent_seen = Arc::clone(&seen);
+  let family = Props::new(move || SelfRecorder { seen: Arc::clone(&parent_seen), child: Some(child.clone()) });
+  let first = generations.system.actor_of_named(family.clone(), "p").expect("the first parent starts");
+  // The second incarnation draws its identifier before the first one
+  // creates its child, as a creation on another thread does.
+  crate::kernel::executor::Executor::lend(generations.system.executor_for_test(), |executor| {
+    executor.draw_actor_id_ahead(first.path());
+  });
+  generations.system.run_until_idle();
+  let stale = generations.system.resolve_actor_ref(&first.path().with_child("c"));
+  generations.system.stop(&first);
+  generations.system.run_until_idle();
+  let second = generations.system.actor_of_named(family, "p").expect("the second parent starts");
+  generations.system.run_until_idle();
+  assert_ne!(first, second);
+
+  generations.send(&ActorSelection::from_path(stale.clone(), ".."), &second);
+  generations.send(&ActorSelection::from_path(stale.clone(), "../c"), &second);
+  generations.send(&ActorSelection::from_path(stale, "../.."), &second);
+
+  assert!(seen.lock().is_empty(), "a later incarnation got the message: {:?}", seen.lock());
+  assert_eq!(generations.dead.lock().len(), 3);
+}
+
+#[test]
+fn every_kind_of_created_actor_records_the_actor_that_created_it() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let (parent, child) = spawn_family(&mut generations, &seen);
+  let router = generations
+    .system
+    .actor_of_named(Props::new(|| NoOp).with_router(RouterConfig::new(PoolKind::RoundRobin, 2)), "router")
+    .expect("the router starts");
+  generations.system.run_until_idle();
+  let system = &mut generations.system;
+  let root = system.dead_letters().path().parent();
+  let user = system.resolve_actor_ref(&root.with_child("user"));
+  let system_guardian = system.resolve_actor_ref(&root.with_child("system"));
+  let tree = system.dead_letters().system_tables().expect("the system is alive").actor_tree();
+  let routees = tree.children_of(&router.path());
+  let function = crate::kernel::executor::Executor::lend(system.executor_for_test(), |executor| {
+    executor.add_function_ref(&parent, |_, _| {})
+  })
+  .as_actor_ref();
+  let system_function = system.function_ref("probe", |_, _| {});
+
+  assert_eq!(parent.parent_key(), Some(user.key()), "a top-level actor");
+  assert_eq!(child.parent_key(), Some(parent.key()), "a child");
+  assert_eq!(router.parent_key(), Some(user.key()), "a router head");
+  assert_eq!(routees.len(), 2);
+  for routee in &routees {
+    assert_eq!(routee.parent_key(), Some(router.key()), "a pool routee");
+  }
+  assert_eq!(function.parent_key(), Some(parent.key()), "a function reference");
+  assert_eq!(system_function.parent_key(), Some(system_guardian.key()), "a system function reference");
 }

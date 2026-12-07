@@ -49,6 +49,17 @@ mod unnamed_child_names_test;
 mod unsubscriber_delivery_order_mbt_test;
 mod user_guardian_watch_test;
 
+#[cfg(feature = "test-support")]
+impl Executor {
+  /// Draws the identifier of the next actor created at `path` now, so that
+  /// actors created before it carry larger identifiers, as when another
+  /// thread draws it and reserves the path later (#1952).
+  pub(crate) fn draw_actor_id_ahead(&self, path: ActorPath) {
+    let id = next_actor_id();
+    self.inner.with(|s| s.ids_drawn_ahead.push((path, id)));
+  }
+}
+
 impl crate::kernel::executor::CellLocalState {
   pub(crate) fn unlimited() -> Self {
     Self::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
