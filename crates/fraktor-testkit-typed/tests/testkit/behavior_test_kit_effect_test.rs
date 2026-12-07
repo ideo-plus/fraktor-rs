@@ -99,6 +99,8 @@ fn reading_a_child_with_another_message_type_fails() {
   assert!(fails(|| {
     testkit.child_inbox_named::<String>("child0");
   }));
+  // The child stays readable with its own message type.
+  assert!(!testkit.child_inbox_named::<Infallible>("child0").has_messages());
 }
 
 #[test]

@@ -72,11 +72,19 @@ impl StubbedChild {
   ///
   /// Panics when the messages of the child are not of type `U`.
   pub(crate) fn test_kit<U: Send + 'static>(&mut self) -> &mut BehaviorTestKit<U> {
-    if let Some((started, context)) = self.started.take() {
-      let (Some(initial), Ok(current)) = (self.behavior.downcast::<U>(), started.downcast::<Behavior<U>>()) else {
+    if self.started.is_some() {
+      // The types are checked before the started state is taken, so a read
+      // with another type leaves the child readable with its own.
+      let Some(initial) = self.behavior.downcast::<U>() else {
         panic!("{:?} does not take messages of {}", self.actor_ref, type_name::<U>());
       };
-      self.test_kit = Some(Box::new(context.into_test_kit(initial, *current)));
+      if let Some((started, context)) = self.started.take() {
+        let current = match started.downcast::<Behavior<U>>() {
+          | Ok(current) => *current,
+          | Err(_) => unreachable!("a child starts with a behavior of the type its behavior has"),
+        };
+        self.test_kit = Some(Box::new(context.into_test_kit(initial, current)));
+      }
     }
     match self.test_kit.as_mut().and_then(|test_kit| test_kit.downcast_mut::<BehaviorTestKit<U>>()) {
       | Some(test_kit) => test_kit,
