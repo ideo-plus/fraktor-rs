@@ -753,7 +753,7 @@ fn unsupported_platform_reports_each_gauge_separately() {
 
   let output = Output::default();
   let capture = Arc::clone(&output.capture);
-  let kit = MetricsKit::with_output(MetricsKitSettings::default(), Box::new(output));
+  let kit = MetricsKit::with_output(&MetricsKitSettings::default(), Box::new(output));
   kit.measure_file_descriptors(&MetricKey::from_string("sample")).expect("register FD gauges");
   assert_eq!(
     kit.report_metrics().expect_err("an unsupported count stops the manual report").kind(),

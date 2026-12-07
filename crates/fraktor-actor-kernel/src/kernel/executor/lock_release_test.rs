@@ -209,6 +209,7 @@ fn aborting_an_external_child_releases_its_decider_outside_the_executor_locks() 
     });
     executor.stop(&parent);
     let child = executor.try_spawn_child_from_weak(&parent, Props::empty(), Some("child"), &strategy).unwrap();
+    drop(strategy);
     locks.of_mailbox(&child);
     let weak_child = child.mailbox_weak();
     executor.watch(&child, &watchee);
@@ -251,6 +252,7 @@ fn an_explicit_decider_runs_and_releases_its_capture_outside_the_executor_locks(
         Directive::Stop
       });
       let child = executor.spawn_child(&parent, Props::empty(), Some("child"), &strategy);
+      drop(strategy);
       locks.of_mailbox(&child);
       executor.run_until_idle();
       child.tell(Kill, executor.dead_letters());
