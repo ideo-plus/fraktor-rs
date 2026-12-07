@@ -68,19 +68,59 @@ struct OwnedField {
   ty: Type,
 }
 
-/// A type alias: the names of its type parameters, in order, and the type it
+/// A type alias: its type and const parameters in order, and the type it
 /// stands for.
 struct Alias {
-  params: Vec<String>,
+  params: Vec<Param>,
   ty: Type,
 }
 
-/// The struct of the file that an `impl` is for, and the type arguments the
-/// `impl` gives it (`G` in `impl<G: Fn()> Renamed<G>`).
+/// A type or const parameter of an alias or a struct, in the order of the
+/// declaration, which is the order of the arguments that fill them. Lifetime
+/// parameters take no place: their arguments are left out of the list too.
+struct Param {
+  name: String,
+  /// The default of a type parameter (`T = Box<dyn EventSink>`).
+  default: Option<Type>,
+}
+
+/// The type and const parameters of `generics`, in order.
+fn positional_params(generics: &Generics) -> Vec<Param> {
+  generics
+    .params
+    .iter()
+    .filter_map(|param| match param {
+      | GenericParam::Type(param) => Some(Param { name: param.ident.to_string(), default: param.default.clone() }),
+      | GenericParam::Const(param) => Some(Param { name: param.ident.to_string(), default: None }),
+      | GenericParam::Lifetime(_) => None,
+    })
+    .collect()
+}
+
+/// The type and const arguments of a path segment, in order: `Some` for a
+/// type, `None` for a const (`{ N }`). A bare `N` parses as a type, and takes
+/// its place like any other argument.
+fn positional_args(arguments: &PathArguments) -> Vec<Option<Type>> {
+  match arguments {
+    | PathArguments::AngleBracketed(arguments) => arguments
+      .args
+      .iter()
+      .filter_map(|argument| match argument {
+        | GenericArgument::Type(ty) => Some(Some(ty.clone())),
+        | GenericArgument::Const(_) => Some(None),
+        | _ => None,
+      })
+      .collect(),
+    | _ => Vec::new(),
+  }
+}
+
+/// The struct of the file that an `impl` is for, and the type and const
+/// arguments the `impl` gives it (`G` in `impl<G: Fn()> Renamed<G>`).
 #[derive(Clone)]
 struct ImplTarget {
   name: String,
-  args: Vec<Type>,
+  args: Vec<Option<Type>>,
 }
 
 impl<'ast> Visit<'ast> for FileFacts {
@@ -102,15 +142,7 @@ impl<'ast> Visit<'ast> for FileFacts {
   }
 
   fn visit_item_type(&mut self, item: &'ast ItemType) {
-    let params = item
-      .generics
-      .params
-      .iter()
-      .filter_map(|param| match param {
-        | GenericParam::Type(param) => Some(param.ident.to_string()),
-        | _ => None,
-      })
-      .collect();
+    let params = positional_params(&item.generics);
     self.aliases.insert(item.ident.to_string(), Alias { params, ty: item.ty.as_ref().clone() });
     visit::visit_item_type(self, item);
   }
@@ -154,18 +186,7 @@ fn impl_target(self_ty: &Type) -> Option<ImplTarget> {
     return None;
   };
   let segment = path.path.segments.last()?;
-  let args = match &segment.arguments {
-    | PathArguments::AngleBracketed(arguments) => arguments
-      .args
-      .iter()
-      .filter_map(|argument| match argument {
-        | GenericArgument::Type(ty) => Some(ty.clone()),
-        | _ => None,
-      })
-      .collect(),
-    | _ => Vec::new(),
-  };
-  Some(ImplTarget { name: segment.ident.to_string(), args })
+  Some(ImplTarget { name: segment.ident.to_string(), args: positional_args(&segment.arguments) })
 }
 
 /// The one place the rule does not look: the bodies of `lock` and `try_lock`

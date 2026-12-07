@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use syn::{
-  Expr, GenericArgument, Member, PathArguments, Type, TypeParamBound, UnOp,
+  Expr, Member, PathArguments, Type, TypeParamBound, UnOp,
   visit::{self, Visit},
 };
 use syn_check_judge::replaced_drop::{
@@ -10,7 +10,9 @@ use syn_check_judge::replaced_drop::{
 };
 
 use super::{
+  Alias,
   fn_context::FnContext,
+  positional_args,
   user_call::{FieldUse, strip_parens},
 };
 
@@ -203,6 +205,14 @@ enum Part {
   Param(usize),
 }
 
+fn param_names(alias: &Alias) -> Vec<String> {
+  alias.params.iter().map(|param| param.name.clone()).collect()
+}
+
+fn param_set(alias: &Alias) -> BTreeSet<String> {
+  alias.params.iter().map(|param| param.name.clone()).collect()
+}
+
 /// Adds `part` unless an equal part is there. The judge only asks whether any
 /// part holds foreign code, so a repeated part adds nothing, and keeping one of
 /// each keeps an alias used twice per level (`type A2 = (A1, A1)`) from
@@ -271,25 +281,31 @@ fn parts(
         | Some(None) => Vec::new(),
         | None => {
           self.aliases.parts.insert(name.to_string(), None);
-          let hidden: BTreeSet<String> = alias.params.iter().cloned().collect();
-          let body = parts(&alias.ty, &alias.params, &hidden, self.cx, self.aliases, self.names);
+          let body = parts(&alias.ty, &param_names(alias), &param_set(alias), self.cx, self.aliases, self.names);
           self.aliases.parts.insert(name.to_string(), Some(body.clone()));
           body
         },
       };
-      let arguments: Vec<Vec<Part>> = match arguments {
-        | PathArguments::AngleBracketed(arguments) => arguments
-          .args
-          .iter()
-          .filter_map(|argument| match argument {
-            | GenericArgument::Type(argument) => {
-              Some(parts(argument, self.params, self.hidden, self.cx, self.aliases, self.names))
-            },
-            | _ => None,
-          })
-          .collect(),
-        | _ => Vec::new(),
-      };
+      let given = positional_args(arguments);
+      let mut arguments: Vec<Vec<Part>> = Vec::new();
+      for (index, param) in alias.params.iter().enumerate() {
+        let filled = match (given.get(index), &param.default) {
+          | (Some(Some(argument)), _) => parts(argument, self.params, self.hidden, self.cx, self.aliases, self.names),
+          // A default is written in the alias, where earlier parameters are in
+          // scope; their arguments take their places.
+          | (None, Some(default)) => {
+            parts(default, &param_names(alias), &param_set(alias), self.cx, self.aliases, self.names)
+              .into_iter()
+              .flat_map(|part| match part {
+                | Part::Param(earlier) => arguments.get(earlier).cloned().unwrap_or_default(),
+                | node => vec![node],
+              })
+              .collect()
+          },
+          | _ => Vec::new(),
+        };
+        arguments.push(filled);
+      }
       let mut expanded = Vec::new();
       for part in body {
         match part {

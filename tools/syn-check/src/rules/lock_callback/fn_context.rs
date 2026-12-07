@@ -7,7 +7,7 @@ use syn::{
   visit::{self, Visit},
 };
 
-use super::{Alias, FileFacts, ImplTarget, OwnedField, user_call::FieldUse};
+use super::{Alias, FileFacts, ImplTarget, OwnedField, positional_args, positional_params, user_call::FieldUse};
 
 /// What the scan of one function body knows besides the body: the trait
 /// bounds of the generics in scope, what the file declares (the functions that
@@ -130,34 +130,25 @@ impl<'a> FnContext<'a> {
     };
     let mut by_param = with_supertraits(bounds_by_param(&[generics]), self.facts);
     if let Some(target) = self.target.as_ref().filter(|target| target.name == owner) {
-      let params = generics.params.iter().filter_map(|param| match param {
-        | GenericParam::Type(param) => Some(param.ident.to_string()),
-        | _ => None,
-      });
-      for (param, arg) in params.zip(&target.args) {
-        let Type::Path(path) = arg else {
+      for (param, arg) in positional_params(generics).into_iter().zip(&target.args) {
+        let Some(Type::Path(path)) = arg else {
           continue;
         };
         if let Some(bounds) = path.path.get_ident().and_then(|ident| self.by_param.get(&ident.to_string())) {
-          by_param.entry(param).or_default().extend(bounds.iter().cloned());
+          by_param.entry(param.name).or_default().extend(bounds.iter().cloned());
         }
       }
     }
     by_param
   }
 
-  /// The names of the type parameters of the struct `owner`.
+  /// The names of the type and const parameters of the struct `owner`.
   pub(super) fn struct_params(&self, owner: &str) -> Vec<String> {
-    self.facts.struct_generics.get(owner).map_or_else(Vec::new, |generics| {
-      generics
-        .params
-        .iter()
-        .filter_map(|param| match param {
-          | GenericParam::Type(param) => Some(param.ident.to_string()),
-          | _ => None,
-        })
-        .collect()
-    })
+    self
+      .facts
+      .struct_generics
+      .get(owner)
+      .map_or_else(Vec::new, |generics| positional_params(generics).into_iter().map(|param| param.name).collect())
   }
 
   /// The same-file alias named `name`.
@@ -232,23 +223,16 @@ fn carried_traits(
         && depth < MAX_ALIAS_DEPTH
         && let Some(alias) = aliases.get(&last.ident.to_string())
       {
-        let arguments: Vec<&Type> = match &last.arguments {
-          | PathArguments::AngleBracketed(arguments) => arguments
-            .args
-            .iter()
-            .filter_map(|argument| match argument {
-              | GenericArgument::Type(inner) => Some(inner),
-              | _ => None,
-            })
-            .collect(),
-          | _ => Vec::new(),
-        };
-        let in_alias: BTreeMap<String, BTreeSet<String>> = alias
-          .params
-          .iter()
-          .zip(arguments)
-          .map(|(param, argument)| (param.clone(), carried_traits(argument, by_param, aliases, depth)))
-          .collect();
+        let arguments = positional_args(&last.arguments);
+        let mut in_alias: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (index, param) in alias.params.iter().enumerate() {
+          let carried = match (arguments.get(index), &param.default) {
+            | (Some(Some(argument)), _) => carried_traits(argument, by_param, aliases, depth),
+            | (None, Some(default)) => carried_traits(default, &in_alias, aliases, depth + 1),
+            | _ => BTreeSet::new(),
+          };
+          in_alias.insert(param.name.clone(), carried);
+        }
         return carried_traits(&alias.ty, &in_alias, aliases, depth + 1);
       }
       if !BY_VALUE_CONTAINERS.contains(&last.ident.to_string().as_str()) {

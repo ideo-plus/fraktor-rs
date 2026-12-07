@@ -94,3 +94,38 @@ impl Deep {
     *self.deep.lock().unwrap() = value;
   }
 }
+
+pub type Defaulted<T = Box<dyn EventSink>> = Option<T>;
+
+pub struct DefaultArgument {
+  defaulted: Mutex<Defaulted>,
+  overridden: Mutex<Defaulted<u32>>,
+}
+
+impl DefaultArgument {
+  pub fn reset(&self) {
+    *self.defaulted.lock().unwrap() = None;
+  }
+
+  pub fn reset_overridden(&self) {
+    *self.overridden.lock().unwrap() = None;
+  }
+}
+
+pub const N: usize = 2;
+pub type Array<const L: usize, T> = [T; L];
+
+pub struct ConstArgument {
+  bare: Mutex<Array<N, Box<dyn EventSink>>>,
+  braced: Mutex<Array<{ N }, Box<dyn EventSink>>>,
+}
+
+impl ConstArgument {
+  pub fn set_bare(&self, value: Array<N, Box<dyn EventSink>>) {
+    *self.bare.lock().unwrap() = value;
+  }
+
+  pub fn set_braced(&self, value: Array<{ N }, Box<dyn EventSink>>) {
+    *self.braced.lock().unwrap() = value;
+  }
+}

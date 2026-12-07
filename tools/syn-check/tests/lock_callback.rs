@@ -111,10 +111,13 @@ fn writes_through_a_method_call_on_a_bound_guard_are_reported() {
 /// `Wrapped<Box<dyn EventSink>>` の引数。報告しないもの：別名 `Slot<T>` の型引数 `T` は同じ名前の別名
 /// `T` と取り違えない（14）、構造体の型引数 `T` は同じ名前の別名より先に効く（24）、別名の中で使わない
 /// 型引数に渡した `dyn`（36）。24 段の別名の連鎖（94）は、別名ごとに一度だけ展開するので時間がかからない。
+/// 107：省いた引数の既定の型 `T = Box<dyn EventSink>`（明示した `Defaulted<u32>` の 111 は報告しない）。
+/// 125・129：const の型引数を先に持つ別名 `Array<const L: usize, T>` の `T` を、裸の `N` と `{ N }` の
+/// どちらでも宣言の位置で引く。
 #[test]
 fn aliases_are_read_with_their_arguments_in_place() {
   let started = std::time::Instant::now();
-  assert_eq!(lines("alias_shadowing.rs"), vec![46, 58]);
+  assert_eq!(lines("alias_shadowing.rs"), vec![46, 58, 107, 125, 129]);
   assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
 }
 
@@ -122,14 +125,16 @@ fn aliases_are_read_with_their_arguments_in_place() {
 /// を `impl` が `U` と書く。20：名前の無い欄 `self.0`。32：型引数つきの別名 `Items<T>`。44：親に
 /// `Clone` を持つ trait `Message`。72：別名 `Items<M>` の引数の `M: Clone`（別名の型引数の名前と違う）。
 /// `Arc<T>` を写すだけの欄（54・62）と、別名の型引数と同じ名前の関係の無い `T: Clone` がある
-/// `Items<Arc<U>>`（82）は報告しない。
+/// `Items<Arc<U>>`（82）は報告しない。94・104：const の型引数を先に持つ構造体を `impl` が `Fixed<N, U>` と
+/// 書くとき、`U` の境界を宣言の位置の `T`・`F` に渡す。
 #[test]
 fn the_clone_holes_of_issue_1848_are_reported() {
   let found = violations("clone_holes.rs");
-  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![12, 20, 32, 44, 72]);
-  for (_, message) in &found {
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![12, 20, 32, 44, 72, 94, 104]);
+  for (_, message) in &found[..6] {
     assert!(message.contains("`cloned`（`Clone` の実装）"), "{message}");
   }
+  assert!(found[6].1.contains("`action` の古い値の `Drop`"), "{}", found[6].1);
 }
 
 /// 試験のファイル（`*_test.rs`）は対象外。

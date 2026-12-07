@@ -82,3 +82,25 @@ impl<T: Clone, U> Unrelated<U> {
     self.unrelated.lock().unwrap().front().cloned().is_some()
   }
 }
+
+pub const N: usize = 2;
+
+pub struct Fixed<const L: usize, T> {
+  fixed: Mutex<VecDeque<T>>,
+}
+
+impl<U: Clone> Fixed<N, U> {
+  pub fn has_head(&self) -> bool {
+    self.fixed.lock().unwrap().front().cloned().is_some()
+  }
+}
+
+pub struct FixedClosure<const L: usize, F> {
+  action: Mutex<Option<F>>,
+}
+
+impl<G: Fn()> FixedClosure<N, G> {
+  pub fn set(&self, g: G) {
+    *self.action.lock().unwrap() = Some(g);
+  }
+}
