@@ -14,8 +14,8 @@
 # defaults to 4.
 #
 # single-file is the exception for checking one proof file without a build: it runs at most one
-# per worktree, only while the five-minute load average is below 35, and prints the time and the
-# peak memory. When that takes over 2 minutes or 4 GB, use `build.sh lake build` from then on.
+# per worktree, only while the five-minute load average is below 35 and no `heavy-queue run
+# --exclusive` measurement runs, and prints the time and the peak memory. When that takes over 2 minutes or 4 GB, use `build.sh lake build` from then on.
 #
 # HeavyQueueGuard.lean and lakefile.lean stop Lean that does not come through here.
 set -euo pipefail
@@ -94,8 +94,31 @@ PY
   exit "$status"
 }
 
+# The pid of a running `heavy-queue run --exclusive` (a measurement), read from the tickets that
+# `heavy-queue status` lists: the same queue directory, a ticket marked exclusive and started.
+running_exclusive() {
+  python3 - <<'PY'
+import json, os, pathlib
+queue = os.environ.get("HEAVY_QUEUE_DIR") or os.environ.get("FRAKTOR_CHECK_PR_QUEUE_DIR") \
+    or os.path.expanduser("~/.cache/fraktor-rs/check-pr-queue")
+for ticket in sorted(pathlib.Path(queue).glob("*.ticket")):
+    try:
+        record = json.loads(ticket.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        continue
+    if isinstance(record, dict) and record.get("exclusive") and ticket.with_name(ticket.name + ".started").exists():
+        print(record.get("pid", "?"))
+        break
+PY
+}
+
 single_file_locked() {
-  local file="$1" load status=0
+  local file="$1" load status=0 exclusive
+  exclusive="$(running_exclusive)"
+  if [ -n "$exclusive" ]; then
+    echo "error: heavy-queue の --exclusive の札（pid $exclusive、独占の計測）が実行中です。single-file は流しません。heavy-queue status で終わるのを確かめてから流し直すか、$self lake build … で並んでください（#1697）" >&2
+    exit 1
+  fi
   load="$(five_minute_load)"
   if awk -v l="$load" -v m="$max_load" 'BEGIN { exit !(l >= m) }'; then
     echo "error: 5分の load average が $load で、$max_load 以上です。single-file は流しません。空くのを待つか、$self lake build … で heavy-queue に並んでください（#1697）" >&2

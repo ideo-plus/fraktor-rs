@@ -4,6 +4,7 @@ build.sh runs from a copy in a scratch tools/lean, with fake `lake`, `heavy-queu
 first on PATH, so no test builds Lean or reads the machine's load.
 """
 import fcntl
+import json
 import os
 import shutil
 import subprocess
@@ -35,6 +36,8 @@ class BuildScriptTest(unittest.TestCase):
         for name in ("lake", "heavy-queue"):
             self.fake(name, RECORDER.format(name=name, log=self.log))
         self.load(1.0)
+        self.queue = self.root / "queue"
+        self.queue.mkdir()
 
     def fake(self, name, body):
         path = self.bin / name
@@ -48,6 +51,7 @@ class BuildScriptTest(unittest.TestCase):
         environ = {k: v for k, v in os.environ.items()
                    if k not in ("HEAVY_QUEUE_HELD", "GITHUB_ACTIONS", "FRAKTOR_LEAN_SINGLE_FILE")}
         environ["PATH"] = f"{self.bin}:{environ['PATH']}"
+        environ["HEAVY_QUEUE_DIR"] = str(self.queue)
         environ.update(env or {})
         return subprocess.run(["bash", str(self.lean / "scripts" / "build.sh"), *args],
                               env=environ, capture_output=True, text=True)
@@ -101,6 +105,24 @@ class BuildScriptTest(unittest.TestCase):
     def test_single_file_returns_the_exit_of_lean(self):
         self.fake("lake", "#!/bin/sh\nexit 3\n")
         self.assertEqual(self.build("single-file", str(self.lean / "Proof.lean")).returncode, 3)
+
+    def queued_ticket(self, exclusive, started):
+        ticket = self.queue / f"{len(list(self.queue.iterdir())) + 1:020d}-7.ticket"
+        ticket.write_text(json.dumps({"pid": 7, "exclusive": exclusive}))
+        if started:
+            Path(f"{ticket}.started").write_text("")
+
+    def test_single_file_stops_while_an_exclusive_ticket_runs(self):
+        self.queued_ticket(exclusive=True, started=True)
+        result = self.build("single-file", str(self.lean / "Proof.lean"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--exclusive の札（pid 7", result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_single_file_runs_beside_a_waiting_exclusive_or_a_running_shared_ticket(self):
+        self.queued_ticket(exclusive=True, started=False)
+        self.queued_ticket(exclusive=False, started=True)
+        self.assertEqual(self.build("single-file", str(self.lean / "Proof.lean")).returncode, 0)
 
     def test_single_file_takes_one_file(self):
         result = self.build("single-file", str(self.lean / "Proof.lean"), str(self.lean / "Proof.lean"))

@@ -64,7 +64,7 @@ cp syn-check/.extract/Judge.lean syn-check/SynCheck/Judge.lean        # 訳し�
 scripts/build.sh lake build SynCheck                                  # 証明を確かめる
 scripts/build.sh lake env lean syn-check/Axioms.lean                  # 使う公理
 scripts/build.sh run python3 syn-check/mutants.py                     # 壊したエンジンが落ちること
-scripts/build.sh single-file syn-check/SynCheck/Spec.lean             # 例外：ファイル1つを列の外で（5分の load が 35 未満のときだけ）
+scripts/build.sh single-file syn-check/SynCheck/Spec.lean             # 例外：ファイル1つを列の外で（5分の load が 35 未満で、--exclusive の札が実行中でないときだけ）
 ```
 
 `extract.sh` と `mutants.py` は直接流しても、自分で `build.sh` を通って列に並ぶ。
