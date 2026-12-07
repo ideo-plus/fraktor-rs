@@ -25,6 +25,7 @@ mod supervision;
 mod sync;
 mod thread_pool_config;
 mod thread_pool_executor;
+mod thread_pool_executor_factory;
 mod time;
 
 pub use boundary::ChannelBoundary;
@@ -38,4 +39,5 @@ pub use supervision::UnwindCatcher;
 pub use sync::StdLockFactory;
 pub use thread_pool_config::scaled_pool_size;
 pub use thread_pool_executor::ThreadPoolExecutor;
+pub use thread_pool_executor_factory::ThreadPoolExecutorFactory;
 pub use time::SystemClock;
