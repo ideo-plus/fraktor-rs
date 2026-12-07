@@ -1485,7 +1485,8 @@ impl Executor {
     let termination = TerminationFuture::new();
     let gate = BoundaryGate::new(Arc::clone(&routes_closed));
     #[cfg(feature = "blocking-api")]
-    let gate = gate.with_wait_drivers(Arc::clone(termination.wait_drivers()));
+    let gate =
+      gate.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_dead_letters(Arc::downgrade(&dead_letters));
     let root_guardian = next_actor_ref(root.clone(), boundary.clone())
       .with_kind(ActorRefKind::RootGuardian)
       .with_boundary_gate(gate.clone())
@@ -8523,7 +8524,8 @@ impl SharedTables {
   pub(crate) fn boundary_gate(&self) -> BoundaryGate {
     let gate = BoundaryGate::new(Arc::clone(&self.routes_closed));
     #[cfg(feature = "blocking-api")]
-    let gate = gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers()));
+    let gate =
+      gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers())).with_dead_letters(self.dead_letters_weak());
     gate
   }
 

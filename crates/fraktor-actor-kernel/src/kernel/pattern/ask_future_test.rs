@@ -697,3 +697,30 @@ fn an_ask_to_a_stopped_actor_sends_the_question_from_dead_letters() {
     .collect();
   assert_eq!(senders, alloc::vec![system.dead_letters()]);
 }
+
+// A local path that resolved to no actor is Pekko's `EmptyLocalActorRef`,
+// which `internalAsk` also treats as terminated and sends to from
+// `Actor.noSender`; its dead letter carries `deadLetters` as its sender.
+#[test]
+fn an_ask_to_a_path_without_an_actor_sends_the_question_from_dead_letters() {
+  let mut system = system();
+  let letters = Sink::default();
+  let letter_sink = letters.clone();
+  let listener = system.function_ref("listener", move |_: &ActorRef, message: Message| letter_sink.record(message));
+  let letter_class = crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>();
+  assert!(system.event_stream().subscribe(Some(listener), letter_class));
+  let unknown = system.dead_letters().path().parent().with_child("user").with_child("unknown");
+  let empty = system.resolve_actor_ref(&unknown);
+
+  let _failed = empty.ask("question");
+  system.run_until_idle();
+
+  let senders: Vec<ActorRef> = letters
+    .take()
+    .iter()
+    .filter_map(|message| message.downcast_ref::<crate::kernel::actor::DeadLetter>())
+    .filter(|letter| letter.message().downcast_ref::<&str>() == Some(&"question"))
+    .map(|letter| letter.sender().clone())
+    .collect();
+  assert_eq!(senders, alloc::vec![system.dead_letters()]);
+}
