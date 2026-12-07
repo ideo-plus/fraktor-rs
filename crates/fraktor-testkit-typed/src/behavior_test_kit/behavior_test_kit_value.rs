@@ -61,13 +61,15 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
     Self::started(initial_behavior, StubbedActorContext::at(path, next_uid()))
   }
 
-  /// Starts `initial_behavior` as the actor whose own inbox is `self_inbox`.
-  ///
-  /// # Panics
-  ///
-  /// Panics when the started behavior is `same` or `unhandled`.
-  pub(crate) fn with_inbox(initial_behavior: Behavior<T>, self_inbox: TestInbox<T>) -> Self {
-    Self::started(initial_behavior, StubbedActorContext::with_inbox(self_inbox))
+  /// Continues the test kit of a child that already started with `current`
+  /// from `initial_behavior` in `context`.
+  pub(crate) fn resumed(
+    initial_behavior: Behavior<T>,
+    current: Behavior<T>,
+    mut context: StubbedActorContext<T>,
+  ) -> Self {
+    context.set_current_behavior(current.clone());
+    Self { context, current, returned: initial_behavior }
   }
 
   fn started(initial_behavior: Behavior<T>, mut context: StubbedActorContext<T>) -> Self {
@@ -221,12 +223,10 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// Panics when the behavior spawned no child named `name`, as Pekko does,
   /// and as [`StubbedActorContext::child_inbox_named`] does.
   pub fn child_inbox_named<U: Send + 'static>(&mut self, name: &str) -> &TestInbox<U> {
-    if !self.context.has_child(name) {
-      panic!("Child not created: {name}. Children created: [{}]", self.context.children_names().join(","));
-    }
+    let children = self.context.children_names().join(",");
     match self.context.child_inbox_named(name) {
       | Some(inbox) => inbox,
-      | None => unreachable!("the child {name} was just found"),
+      | None => panic!("Child not created: {name}. Children created: [{children}]"),
     }
   }
 

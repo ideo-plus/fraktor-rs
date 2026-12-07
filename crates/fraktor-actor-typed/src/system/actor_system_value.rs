@@ -21,7 +21,7 @@
 use alloc::sync::Arc;
 
 use fraktor_actor_kernel::kernel::{
-  actor::ActorCreationError,
+  actor::{ActorCreationError, InvalidMessageException},
   actor_path::ActorPath,
   actor_system::{ActorSystem as ClassicActorSystem, TerminationFuture},
   executor::ShardBoundary,
@@ -32,6 +32,7 @@ use crate::{
   actor_ref::ActorRef,
   adapter::{ActorAdapter, ClassicRef},
   behavior::Behavior,
+  system::Settings,
 };
 
 /// An actor system whose user guardian runs a typed behavior.
@@ -56,12 +57,28 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Panics when `name` is not a valid system name, as the kernel's
   /// constructor does.
   pub fn new(guardian_behavior: Behavior<T>, name: &str, boundary: Arc<dyn ShardBoundary>) -> Self {
-    let classic = ClassicActorSystem::with_guardian(
-      name,
-      boundary,
-      ActorSystemSetup::empty(),
-      ActorAdapter::props(guardian_behavior),
-    );
+    Self::with_setup(guardian_behavior, name, boundary, ActorSystemSetup::empty())
+  }
+
+  /// Creates a system named `name`, on `boundary`, configured by `setup`,
+  /// whose user guardian runs `guardian_behavior`.
+  ///
+  /// Mirrors `ActorSystem(guardianBehavior, name, setup)`
+  /// (`ActorSystem.scala:247-253`). The port has no HOCON configuration: the
+  /// typed setups of `setup` stand for the original's `Config`, so this also
+  /// covers `ActorSystem(guardianBehavior, name, config)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `name` is not a valid system name, as the kernel's
+  /// constructor does.
+  pub fn with_setup(
+    guardian_behavior: Behavior<T>,
+    name: &str,
+    boundary: Arc<dyn ShardBoundary>,
+    setup: ActorSystemSetup,
+  ) -> Self {
+    let classic = ClassicActorSystem::with_guardian(name, boundary, setup, ActorAdapter::props(guardian_behavior));
     let guardian = ActorRef::new(Arc::new(ClassicRef::new(classic.guardian(), classic.dead_letters())));
     Self { classic, guardian }
   }
@@ -71,6 +88,21 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Mirrors `ActorSystem.tell`: the system is the reference of its guardian.
   pub fn tell(&self, message: T) {
     self.guardian.tell(message);
+  }
+
+  /// Sends the message in `message` to the user guardian, or refuses `None`
+  /// before delivery.
+  ///
+  /// Mirrors the `null` guard of `ActorSystemAdapter.tell`
+  /// (`ActorSystemAdapter.scala:70-73`), with `None` in place of Pekko's
+  /// `null`.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`InvalidMessageException::null_message`] when `message` is
+  /// `None`, and sends nothing.
+  pub fn try_tell(&self, message: Option<T>) -> Result<(), InvalidMessageException> {
+    self.guardian.try_tell(message)
   }
 
   /// Returns the reference of the user guardian.
@@ -88,6 +120,16 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Returns the name of the system.
   pub fn name(&self) -> &str {
     self.classic.name()
+  }
+
+  /// Returns the settings the system was created with.
+  ///
+  /// Mirrors `ActorSystem.settings` (`ActorSystem.scala:57`), which
+  /// `ActorSystemAdapter` builds as `new Settings(classicSystem.settings)`:
+  /// their text replaces the name of the user the shard boundary reports
+  /// with `<username>`.
+  pub fn settings(&self) -> Settings {
+    Settings::new(self.classic.settings())
   }
 
   /// Starts an actor below `/system` named `name` that runs `behavior`.

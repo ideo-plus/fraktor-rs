@@ -165,6 +165,39 @@ fn schedule_once_zero_delay_executes_immediately_and_is_not_cancellable() {
 }
 
 #[test]
+fn a_standalone_scheduler_follows_a_replaced_clock() {
+  let step = Duration::from_millis(10);
+  let first = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&first) as Arc<dyn Clock>);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  let ran = Arc::new(AtomicUsize::new(0));
+  let ran_clone = Arc::clone(&ran);
+  let _scheduled = scheduler
+    .schedule_once(
+      Duration::from_millis(15),
+      Arc::new(FnSchedulerTask::new(move || {
+        ran_clone.fetch_add(1, Ordering::SeqCst);
+      })),
+      executor,
+    )
+    .expect("schedule_once");
+
+  let second = Arc::new(ManualClock::new(1_000_000_000_000));
+  let retired = scheduler.replace_clock(Arc::clone(&second) as Arc<dyn Clock>, first.monotonic(), second.monotonic());
+  assert!(retired.is_none(), "a standalone scheduler had no installed clock");
+  first.advance(Duration::from_secs(1));
+  drain_until_sleep(&scheduler);
+  assert_eq!(ran.load(Ordering::SeqCst), 0, "the replaced clock no longer drives the scheduler");
+
+  for _ in 0..4 {
+    second.advance(step);
+    drain_until_sleep(&scheduler);
+  }
+  assert_eq!(ran.load(Ordering::SeqCst), 1, "the installed clock drives the scheduler");
+}
+
+#[test]
 fn schedule_once_never_fires_prematurely() {
   let step = Duration::from_millis(10);
   let clock = Arc::new(ManualClock::new(0));

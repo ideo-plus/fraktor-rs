@@ -261,7 +261,7 @@ impl EventStreamInitDriver {
 impl State<EventStreamInitDriver> for EventStreamInitState {
   fn from_driver(driver: &EventStreamInitDriver) -> Result<Self> {
     let world = driver.world()?;
-    let slot = world.stream.setup.lock().unsubscriber.clone();
+    let slot = world.stream.setup.with(|setup| setup.unsubscriber.clone());
     let slot = match slot {
       | Some(unsubscriber) => world.caller_of(&unsubscriber).unwrap_or(-1),
       | None => 0,

@@ -62,6 +62,7 @@ use crate::kernel::executor::ShardBoundary;
 use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionId, ExtensionStartup, LibraryExtension};
 use crate::kernel::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
 use crate::kernel::setup::ActorSystemSetup;
+use crate::kernel::supervision::{DescribingCatcher, FailureDescriptions};
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
 #[cfg(feature = "test-support")]
@@ -201,7 +202,7 @@ impl ActorSystem {
     #[cfg(feature = "blocking-api")]
     let _deadline_timer = fraktor_actor_port::deadline_timer();
     let fatal_error_settings = setup.get::<FatalErrorSettings>().copied().unwrap_or_default();
-    let boundary_catcher = boundary.failure_catcher();
+    let boundary_catcher = boundary.failure_catcher().map(|catcher| Self::described(catcher, &setup));
     let boundary_weak = Arc::downgrade(&boundary);
     let scheduler_settings = setup
       .get::<crate::kernel::actor::SchedulerSettings>()
@@ -301,9 +302,11 @@ impl ActorSystem {
       }
     });
     // The listener is now a real actor, so its initial `Create` waits on
-    // the manual dispatcher. Consume it before the system is published, as
-    // Pekko has its listener started by the time `ActorSystem` returns:
-    // a freshly built system must leave no ready work behind.
+    // the manual dispatcher. Consume it before the system is published:
+    // a freshly built system that is driven by hand must leave no ready
+    // work behind. When the default dispatcher has an executor, the
+    // `Create` runs on its thread instead and nothing here waits for it,
+    // as Pekko's `systemActorOf` for the listener does not (#256).
     // A logging filter factory that started the unsubscriber leaves the
     // listener's watch behind a debug publication, which this drain sends.
     system.drain_executor();
@@ -330,9 +333,16 @@ impl ActorSystem {
     setup: ActorSystemSetup,
     catcher: Arc<dyn FailureCatcher>,
   ) -> Self {
+    let catcher = Self::described(catcher, &setup);
     let system = Self::start(name, boundary, setup, None);
     Executor::lend(&system.executor, |executor| executor.set_failure_catcher(catcher));
     system.with_library_extensions()
+  }
+
+  /// Wraps `catcher` so the failures it reports carry the text and the type
+  /// name the setup's [`FailureDescriptions`] give their payloads.
+  fn described(catcher: Arc<dyn FailureCatcher>, setup: &ActorSystemSetup) -> Arc<dyn FailureCatcher> {
+    DescribingCatcher::wrap(catcher, setup.get::<FailureDescriptions>().cloned().unwrap_or_default())
   }
 
   /// Creates a running actor system that reports a failing actor to `catcher`.
@@ -412,6 +422,15 @@ impl ActorSystem {
   fn root_path(name: &str) -> ActorPath {
     let root = RootActorPath::new(Address::new(LOCAL_PROTOCOL, name));
     ActorPath::from_root(root)
+  }
+
+  /// Returns the random uid the system drew when it started.
+  ///
+  /// Mirrors `ActorSystem.uid` (`provider.systemUid`), which Pekko marks
+  /// internal; the port makes it public so that a logger in another crate can
+  /// put it in its output as `Slf4jLogger` puts `pekkoUid`.
+  pub fn uid(&self) -> i64 {
+    self.executor.executor().system_uid()
   }
 
   /// Returns the name the system was created with.

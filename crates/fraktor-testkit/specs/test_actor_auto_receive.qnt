@@ -28,6 +28,16 @@
 // `receive` has returned, so the message in hand is in the queue and goes to
 // dead letters with it, and the message behind it is left in the mailbox of a
 // stopped actor, which goes to dead letters too.
+//
+// Both reach dead letters before the watcher's Terminated (#1213):
+// `FaultHandling.finishTerminate` (`dungeon/FaultHandling.scala:247-269`) runs
+// `postStop`, then detaches the mailbox, whose clean-up sends what is left to
+// dead letters, and only then tells the watchers. `lettersBeforeTerminated` is
+// the number of dead letters the observer holds when the Terminated reaches
+// it. A `Kill` stops the target through its supervisor, the system guardian,
+// whose `logFailure` (`FaultHandling.scala:404-422`) publishes an `Error`
+// ("Kill") from the target's path; `killErrors` counts them. No other stop
+// logs one.
 module test_actor_auto_receive {
   var running: bool
   var watched: bool
@@ -38,6 +48,8 @@ module test_actor_auto_receive {
   var unidentified: int
   var sent: int
   var senderFailed: bool
+  var lettersBeforeTerminated: int
+  var killErrors: int
 
   action init = all {
     running' = true,
@@ -49,6 +61,8 @@ module test_actor_auto_receive {
     unidentified' = 0,
     sent' = 0,
     senderFailed' = false,
+    lettersBeforeTerminated' = 0,
+    killErrors' = 0,
   }
 
   action watchTarget = all {
@@ -58,6 +72,7 @@ module test_actor_auto_receive {
     running' = running, queued' = queued, deadLetters' = deadLetters, terminated' = terminated,
     identified' = identified, unidentified' = unidentified, sent' = sent,
     senderFailed' = senderFailed,
+    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
   }
 
   action sendMessage = all {
@@ -68,6 +83,7 @@ module test_actor_auto_receive {
     running' = running, watched' = watched, terminated' = terminated,
     identified' = identified, unidentified' = unidentified,
     senderFailed' = senderFailed,
+    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
   }
 
   action sendIdentify = all {
@@ -78,19 +94,25 @@ module test_actor_auto_receive {
     queued' = queued,
     running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
     senderFailed' = senderFailed,
+    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
   }
 
-  // The stop of a running target, whatever stops it.
-  action stop = all {
+  // The stop of a running target, which logs `errors` failures on its way.
+  action stopLogging(errors: int): bool = all {
     running,
     running' = false,
     deadLetters' = deadLetters + queued,
     terminated' = if (watched) terminated + 1 else terminated,
+    lettersBeforeTerminated' = if (watched) deadLetters + queued else 0,
+    killErrors' = killErrors + errors,
     queued' = queued, watched' = watched, identified' = identified, unidentified' = unidentified, sent' = sent,
     senderFailed' = senderFailed,
   }
 
-  action sendKill = stop
+  // The stop of a running target that does not fail it.
+  action stop = stopLogging(0)
+
+  action sendKill = stopLogging(1)
 
   action sendPoisonPill = stop
 
@@ -98,7 +120,7 @@ module test_actor_auto_receive {
 
   action sendIdentifyFromAnotherThread = sendIdentify
 
-  action sendKillFromAnotherThread = stop
+  action sendKillFromAnotherThread = stopLogging(1)
 
   // Every send is spent. Nothing changes from here: the stopped target only
   // leaves later messages to dead letters, which the bound on `sent` cuts off.
@@ -107,6 +129,7 @@ module test_actor_auto_receive {
     running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,
     terminated' = terminated, identified' = identified, unidentified' = unidentified, sent' = sent,
     senderFailed' = senderFailed,
+    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
   }
 
   // A message reaches the running target, which stops while it handles it,
@@ -120,7 +143,9 @@ module test_actor_auto_receive {
     queued' = queued + 1,
     deadLetters' = deadLetters + queued + 2,
     terminated' = if (watched) terminated + 1 else terminated,
+    lettersBeforeTerminated' = if (watched) deadLetters + queued + 2 else 0,
     watched' = watched, identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
+    killErrors' = killErrors,
   }
 
   // The behavior before #1192: the stopped target keeps its queue from dead
@@ -132,6 +157,7 @@ module test_actor_auto_receive {
     deadLetters' = deadLetters,
     queued' = queued, watched' = watched, identified' = identified, unidentified' = unidentified, sent' = sent,
     senderFailed' = senderFailed,
+    lettersBeforeTerminated' = if (watched) deadLetters else 0, killErrors' = killErrors,
   }
 
   // The first form of #1192 (#1257): a sender that does not drive the system
@@ -143,6 +169,7 @@ module test_actor_auto_receive {
     senderFailed' = true,
     running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,
     terminated' = terminated, identified' = identified, unidentified' = unidentified,
+    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
   }
 
   // The first form of #1192 (#1257): the message in hand enters the queue
@@ -156,7 +183,9 @@ module test_actor_auto_receive {
     queued' = queued + 1,
     deadLetters' = queued + deadLetters,
     terminated' = if (watched) terminated + 1 else terminated,
+    lettersBeforeTerminated' = if (watched) queued + deadLetters else 0,
     watched' = watched, identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
+    killErrors' = killErrors,
   }
 
   action step = any {
@@ -168,7 +197,9 @@ module test_actor_auto_receive {
   val queueLeftToDeadLetters = not(running) implies deadLetters >= queued
   val watcherToldOnce = terminated == (if (watched and not(running)) 1 else 0)
   val senderNeverFails = not(senderFailed)
-  val invariant = lettersOnlyAfterTheStop and queueLeftToDeadLetters and watcherToldOnce and senderNeverFails
+  val queueBeforeTerminated = terminated > 0 implies lettersBeforeTerminated >= queued
+  val invariant =
+    lettersOnlyAfterTheStop and queueLeftToDeadLetters and watcherToldOnce and senderNeverFails and queueBeforeTerminated
 
   run identifyIsAnsweredByTheTargetTest =
     init
@@ -185,7 +216,7 @@ module test_actor_auto_receive {
       .then(sendMessage)
       .then(sendKill)
       .then(sendMessage)
-      .expect(not(running) and terminated == 1 and deadLetters == 3)
+      .expect(not(running) and terminated == 1 and deadLetters == 3 and lettersBeforeTerminated == 2 and killErrors == 1)
 
   run stopLeavesTheQueueToDeadLettersTest =
     init
@@ -193,7 +224,7 @@ module test_actor_auto_receive {
       .then(sendMessage)
       .then(sendIdentify)
       .then(stopTarget)
-      .expect(not(running) and terminated == 1 and identified == 1 and deadLetters == 1)
+      .expect(not(running) and terminated == 1 and identified == 1 and deadLetters == 1 and lettersBeforeTerminated == 1 and killErrors == 0)
 
   run identifyFromAnotherThreadIsAnsweredTest =
     init
@@ -208,7 +239,7 @@ module test_actor_auto_receive {
       .then(sendMessage)
       .then(sendKillFromAnotherThread)
       .then(sendMessage)
-      .expect(not(running) and terminated == 1 and deadLetters == 2 and not(senderFailed))
+      .expect(not(running) and terminated == 1 and deadLetters == 2 and lettersBeforeTerminated == 1 and killErrors == 1 and not(senderFailed))
 
   run messageInHandGoesToDeadLettersTest =
     init
@@ -216,14 +247,34 @@ module test_actor_auto_receive {
       .then(sendMessage)
       .then(stopWithAMessageInHand)
       .then(sendMessage)
-      .expect(not(running) and terminated == 1 and deadLetters == 4)
+      .expect(not(running) and terminated == 1 and deadLetters == 4 and lettersBeforeTerminated == 3)
+
+  // The behavior before #1213: the function reference that stood for the
+  // test actor told its watchers before it sent its queue to dead letters.
+  action stopBugTerminatedFirst = all {
+    running,
+    running' = false,
+    deadLetters' = queued + deadLetters,
+    terminated' = if (watched) terminated + 1 else terminated,
+    lettersBeforeTerminated' = if (watched) deadLetters else 0,
+    killErrors' = killErrors,
+    queued' = queued, watched' = watched, identified' = identified, unidentified' = unidentified, sent' = sent,
+    senderFailed' = senderFailed,
+  }
+
+  run bugTerminatedFirstTest =
+    init
+      .then(watchTarget)
+      .then(sendMessage)
+      .then(stopBugTerminatedFirst)
+      .expect(not(running) and deadLetters == 1 and lettersBeforeTerminated == 0 and not(queueBeforeTerminated) and not(invariant))
 
   run bugQueueIsKeptTest =
     init
       .then(watchTarget)
       .then(sendMessage)
       .then(stopBugKeepsTheQueue)
-      .expect(not(running) and deadLetters == 0 and not(queueLeftToDeadLetters) and not(invariant))
+      .expect(not(running) and deadLetters == 0 and not(queueLeftToDeadLetters) and not(queueBeforeTerminated) and not(invariant))
 
   run bugSenderEntersTheSystemTest =
     init

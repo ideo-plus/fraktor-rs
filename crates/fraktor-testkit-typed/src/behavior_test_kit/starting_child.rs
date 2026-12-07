@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2014-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! A child of a stubbed actor context while its behavior starts.
+
+use std::{any::Any, convert::Infallible};
+
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_typed::{
+  actor_ref::ActorRef,
+  behavior::Behavior,
+  context::{ActorContext, ChildBehavior, ErasedActorContext},
+};
+
+use crate::behavior_test_kit::{
+  behavior_test_kit_value::BehaviorTestKit,
+  message_queue::MessageQueue,
+  stubbed_actor_context::StubbedActorContext,
+  test_inbox::{next_uid, TestInbox},
+};
+
+/// The context a child of a stubbed actor context starts in, before the test
+/// names the child's message type.
+///
+/// Pekko's `StubbedActorContext.spawn` makes the child's `BehaviorTestKitImpl`
+/// at once, which starts the child (`StubbedActorContext.scala:115-129`). The
+/// context does not know the child's message type when it spawns the child,
+/// so the child starts in this context, which records what the child does
+/// with its messages boxed. The test kit of the child takes this record over,
+/// typed, when the test first reads the child.
+pub(crate) struct StartingChild {
+  context: StubbedActorContext<Box<dyn Any + Send>>,
+  actor_ref: ActorRef<Box<dyn Any + Send>>,
+  path: ActorPath,
+  uid: i32,
+  queue: MessageQueue,
+  dead_letters: (ActorPath, i32, MessageQueue),
+}
+
+impl StartingChild {
+  /// Creates the context of the child at `path` with `uid`, whose reference
+  /// is `actor_ref` and whose messages are queued in `queue`.
+  pub(crate) fn new(actor_ref: ActorRef<Box<dyn Any + Send>>, path: ActorPath, uid: i32, queue: MessageQueue) -> Self {
+    let context = StubbedActorContext::at(path.clone(), uid);
+    let dead_letters = (StubbedActorContext::<()>::dead_letters_path(), next_uid(), MessageQueue::default());
+    Self { context, actor_ref, path, uid, queue, dead_letters }
+  }
+
+  /// Returns the test kit of the child, which runs `current`, the behavior
+  /// the child started with from `initial`, and takes over what the child did
+  /// while it started.
+  ///
+  /// # Panics
+  ///
+  /// Panics when a message the child recorded is not of type `U`.
+  pub(crate) fn into_test_kit<U: Send + 'static>(
+    self,
+    initial: Behavior<U>,
+    current: Behavior<U>,
+  ) -> BehaviorTestKit<U> {
+    let self_inbox = TestInbox::over(self.path, self.uid, self.queue);
+    let (path, uid, queue) = self.dead_letters;
+    let dead_letters = TestInbox::over(path, uid, queue);
+    BehaviorTestKit::resumed(initial, current, self.context.into_typed(self_inbox, dead_letters))
+  }
+}
+
+impl ErasedActorContext for StartingChild {
+  fn self_ref(&self) -> ActorRef<Box<dyn Any + Send>> {
+    self.actor_ref.clone()
+  }
+
+  fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {
+    self.context.on_unhandled(message);
+  }
+
+  fn send_to_dead_letters(&mut self, message: Box<dyn Any + Send>) {
+    self.dead_letters.2.push(message);
+  }
+
+  fn children(&self) -> Vec<ActorRef<Infallible>> {
+    self.context.children()
+  }
+
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>> {
+    self.context.child(name)
+  }
+
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
+    self.context.spawn_child(behavior, name)
+  }
+
+  fn stop_child(&mut self, child: &ActorRef<Infallible>) {
+    self.context.stop_child(child);
+  }
+
+  fn watch_ref(&mut self, other: &ActorRef<Infallible>) {
+    self.context.watch_ref(other);
+  }
+
+  fn unwatch_ref(&mut self, other: &ActorRef<Infallible>) {
+    self.context.unwatch_ref(other);
+  }
+
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>) {
+    self.context.record_watched_with(other, message);
+  }
+}

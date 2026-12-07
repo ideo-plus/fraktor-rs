@@ -19,7 +19,7 @@ LICENSE_MANIFEST = Path("docs/design/issue-206-file-origin.tsv")
 GATE_INPUTS = {
     "python": (
         "ledger/tools/*", "tools/license-headers/*", "tools/pekko-source/*",
-        "tools/takt-facets/*", "tools/syn-check/*", "tools/merge-gate/*", ".takt/*",
+        "tools/takt-facets/*", "tools/syn-check/*", "tools/merge-gate/*", "tools/lean/*", ".takt/*",
         ".github/workflows/*",
         "scripts/check_fast_gates_test.py", "scripts/select_fast_gates.py",
         "scripts/check_pr.sh", "scripts/check_pr_entry_test.py", "scripts/select_rust_scope*.py",
@@ -96,11 +96,13 @@ PYTHON_TESTS = (
         "docs/pekko-differences.md", "docs/baseline/*", "tools/pekko-source/*", "scripts/local_rust_pause_guard.py",
     )),
     PythonTest("ledger/tools/ledger_ignored_cases_test.py", yaml=True),
+    PythonTest("ledger/tools/rollup_counts_test.py", yaml=True),
     PythonTest("ledger/tools/retired_lineage_test.py", yaml=True),
     PythonTest("ledger/tools/reverify_against_test.py", yaml=True),
     PythonTest("ledger/tools/relocate_nodes_test.py", yaml=True),
     PythonTest("ledger/tools/report_ledger_1to1_test.py", yaml=True),
     PythonTest("ledger/tools/spec_port_gaps_test.py", yaml=True),
+    PythonTest("ledger/tools/spec_port_gaps_guard_test.py", yaml=False),
     PythonTest("tools/license-headers/classify_file_origin_test.py", yaml=True),
     PythonTest("tools/license-headers/check_changed_origins_test.py", yaml=True),
     PythonTest("tools/license-headers/license_headers_test.py", yaml=True),
@@ -136,6 +138,7 @@ PYTHON_TESTS = (
     PythonTest("tools/license-headers/license_headers_cli_test.py", yaml=False),
     PythonTest("tools/opencode-router/opencode_router_test.py", yaml=False, inputs=("tools/opencode-router/*",)),
     PythonTest("scripts/check_test_files_run_test.py", yaml=False),
+    PythonTest("tools/lean/scripts/build_test.py", yaml=False),
     PythonTest("scripts/check_test_files_run.py", yaml=False),
 )
 

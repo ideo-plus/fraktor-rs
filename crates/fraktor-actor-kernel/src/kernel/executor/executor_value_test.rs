@@ -405,6 +405,30 @@ fn an_expired_gather_reply_address_releases_the_request() {
   drop(replier);
 }
 
+#[test]
+fn a_gather_piped_twice_answers_only_the_first_sender() {
+  use crate::kernel::routing::ScatterGatherRequest;
+
+  let executor = death_watch_executor();
+  let replies = Arc::new(Mutex::new(Vec::new()));
+  let sender = |name: &'static str| {
+    let replies = replies.clone();
+    executor.function_ref(name, move |_: &ActorRef, message: Message| {
+      replies.lock().unwrap().push((name, message.downcast_ref::<&'static str>().copied()));
+    })
+  };
+  let waiting = ScatterGatherRequest::new(executor.dead_letters());
+  waiting.pipe_to(sender("first"));
+  waiting.pipe_to(sender("second"));
+  waiting.complete(Message::new("result"));
+  let completed = ScatterGatherRequest::new(executor.dead_letters());
+  completed.complete(Message::new("early"));
+  completed.pipe_to(sender("third"));
+  completed.pipe_to(sender("fourth"));
+
+  assert_eq!(*replies.lock().unwrap(), vec![("first", Some("result")), ("third", Some("early"))]);
+}
+
 // Pekko's `PromiseActorRef.stop` completes the ask with
 // `ActorKilledException("Stopped")` (`pattern/AskSupport.scala` L654-678), and
 // ScatterGatherFirstCompleted pipes that failure to the asker (#772).
@@ -7879,20 +7903,32 @@ mod actor_creation_configuration {
     use crate::kernel::actor::test_support::ActorHandle;
 
     let mut failures = Vec::new();
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Entry {
+      SystemNamed,
+      SystemTryNone,
+      WeakNamed,
+      WeakNone,
+      ContextNamed,
+      #[cfg(feature = "test-support")]
+      WeakTestActor,
+      #[cfg(feature = "test-support")]
+      ContextTestActor,
+    }
     let entries = [
-      "system_named",
-      "system_try_none",
-      "weak_named",
-      "weak_none",
-      "context_named",
+      Entry::SystemNamed,
+      Entry::SystemTryNone,
+      Entry::WeakNamed,
+      Entry::WeakNone,
+      Entry::ContextNamed,
       #[cfg(feature = "test-support")]
-      "weak_test_actor",
+      Entry::WeakTestActor,
       #[cfg(feature = "test-support")]
-      "context_test_actor",
+      Entry::ContextTestActor,
     ];
     for entry in entries {
       let mut system = system_with_dispatch_settings(settings.clone());
-      let parent = if entry == "context_named" {
+      let parent = if entry == Entry::ContextNamed {
         let parent = system.actor_of(Props::empty());
         system.run_until_idle();
         parent
@@ -7922,19 +7958,19 @@ mod actor_creation_configuration {
       .with_dispatcher("");
       let strategy = SupervisorStrategy::default_strategy();
       let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match entry {
-        | "system_named" => system.actor_of_named(props, "candidate"),
-        | "system_try_none" => system.try_actor_of(props, None),
-        | "weak_named" => weak.try_spawn_child(&parent, props, Some("candidate"), strategy),
-        | "weak_none" => weak.try_spawn_child(&parent, props, None, strategy),
-        | "context_named" => Executor::lend(system.executor_for_test(), |executor| {
+        | Entry::SystemNamed => system.actor_of_named(props, "candidate"),
+        | Entry::SystemTryNone => system.try_actor_of(props, None),
+        | Entry::WeakNamed => weak.try_spawn_child(&parent, props, Some("candidate"), strategy),
+        | Entry::WeakNone => weak.try_spawn_child(&parent, props, None, strategy),
+        | Entry::ContextNamed => Executor::lend(system.executor_for_test(), |executor| {
           let mut stack = BehaviorStack::new();
           let mut local = crate::kernel::executor::CellLocalState::unlimited();
           ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local).actor_of(props, "candidate")
         }),
         #[cfg(feature = "test-support")]
-        | "weak_test_actor" => weak.try_spawn_test_actor(Some(&parent), props, Some("candidate"), handle.clone()),
+        | Entry::WeakTestActor => weak.try_spawn_test_actor(Some(&parent), props, Some("candidate"), handle.clone()),
         #[cfg(feature = "test-support")]
-        | "context_test_actor" => Executor::lend(system.executor_for_test(), |executor| {
+        | Entry::ContextTestActor => Executor::lend(system.executor_for_test(), |executor| {
           let mut stack = BehaviorStack::new();
           let mut local = crate::kernel::executor::CellLocalState::unlimited();
           ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local).try_spawn_test_actor(
@@ -7944,22 +7980,21 @@ mod actor_creation_configuration {
             handle.clone(),
           )
         }),
-        | _ => unreachable!(),
       }));
       let after = Executor::lend(system.executor_for_test(), snapshot);
       if !matches!(outcome, Ok(Err(ActorCreationError::Configuration(_)))) {
-        failures.push(format!("{entry}: wanted Configuration, got {outcome:?}"));
+        failures.push(format!("{entry:?}: wanted Configuration, got {outcome:?}"));
       }
       if before != after {
-        failures.push(format!("{entry}: refusal changed the executor state from {before:?} to {after:?}"));
+        failures.push(format!("{entry:?}: refusal changed the executor state from {before:?} to {after:?}"));
       }
       system.run_until_idle();
       if *starts.lock().unwrap() != 0 {
-        failures.push(format!("{entry}: refused actor ran pre_start"));
+        failures.push(format!("{entry:?}: refused actor ran pre_start"));
       }
       #[cfg(feature = "test-support")]
       if handle.dispatcher_kind().is_some() || handle.has_started() {
-        failures.push(format!("{entry}: refusal updated the test handle"));
+        failures.push(format!("{entry:?}: refusal updated the test handle"));
       }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -9657,14 +9692,18 @@ mod stage4c2_tests {
     let shared = executor.shared_arc();
 
     let ack_b = std::sync::Arc::new(portable_atomic::AtomicBool::new(true));
-    let reply_b = Arc::new(spin::Mutex::new(SyncSetStateReply::Unprocessed));
+    let reply_b = Arc::new(crate::kernel::sync::LockCell::new(
+      fraktor_actor_port::sync::LockFactory::new_lock(&crate::kernel::sync::SpinLockFactory),
+      "test::reply",
+      SyncSetStateReply::Unprocessed,
+    ));
     let reply_b_for_actor = Arc::clone(&reply_b);
     let actor_b = executor
       .try_spawn_user(
         Props::new(move || {
           let reply_b_for_actor = Arc::clone(&reply_b_for_actor);
           FnActor(move |_ctx: &mut ActorContext<'_>, _msg: Message| {
-            *reply_b_for_actor.lock() = SyncSetStateReply::Processed(None);
+            reply_b_for_actor.with(|reply| *reply = SyncSetStateReply::Processed(None));
           })
         }),
         Some("sync-b"),
@@ -9677,7 +9716,11 @@ mod stage4c2_tests {
     let ack_b_for_a = std::sync::Arc::clone(&ack_b);
     let reply_b_for_a = Arc::clone(&reply_b);
     let ack_a = std::sync::Arc::new(portable_atomic::AtomicBool::new(true));
-    let reply_a = Arc::new(spin::Mutex::new(SyncSetStateReply::Unprocessed));
+    let reply_a = Arc::new(crate::kernel::sync::LockCell::new(
+      fraktor_actor_port::sync::LockFactory::new_lock(&crate::kernel::sync::SpinLockFactory),
+      "test::reply",
+      SyncSetStateReply::Unprocessed,
+    ));
     let reply_a_for_actor = Arc::clone(&reply_a);
     let actor_a = executor
       .try_spawn_user(
@@ -9700,7 +9743,7 @@ mod stage4c2_tests {
               Arc::clone(&reply_b_for_a),
             );
             assert!(inner.is_ok(), "nested sync_set_state on B must succeed: {inner:?}");
-            *reply_a_for_actor.lock() = SyncSetStateReply::Processed(None);
+            reply_a_for_actor.with(|reply| *reply = SyncSetStateReply::Processed(None));
           })
         }),
         Some("sync-a"),
@@ -9716,7 +9759,7 @@ mod stage4c2_tests {
       "outer sync_set_state must report termination: {result:?}"
     );
     assert!(
-      matches!(*reply_a.lock(), SyncSetStateReply::Processed(None)),
+      reply_a.with(|reply| matches!(reply, SyncSetStateReply::Processed(None))),
       "outer actor A must complete processing before termination is reported"
     );
 

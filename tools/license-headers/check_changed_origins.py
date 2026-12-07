@@ -10,16 +10,23 @@ PR が同じ一覧を書き換えて毎回食い違う（#1416）。そこで、
   その表示があること（C6 の notice-missing と同じ確かめ）。ヘッダーそのものと SPDX は
   `license_headers.py --check --manifest` が見る。
 
+- 一覧そのもの：base の一覧に無い path の行を足さない（manifest-row-added）。新しいファイルは上の
+  確かめで足りるので、一覧に行は要らない。行を足すと、並行の PR が同じ一覧の同じあたりを書き換えて
+  競合する（#1416）。
+
 帰属の判定の規則は分類スクリプト（案 B の引き継ぎ）と同じものを使う。例外の仕組みは無い。
 落ちたら直すか、表示を替える正当な理由があるなら担当（中将）経由で元帥に上げて決めてもらう。
 
 使い方（リポジトリのルートで）:
     uv run --with pyyaml python3 tools/license-headers/check_changed_origins.py [--base <commit>]
 
-base は、--base、環境変数 MBT_BASE_SHA（CI の PR と merge group の base）、origin/main との
-merge-base の順で決める。原典は PEKKO_REPO か <repo>/pekko（新しいファイルがあるときだけ読む）。
+base は、--base、pull_request の CI ではテストのマージコミット（HEAD）の第1親、環境変数 MBT_BASE_SHA
+（merge group の base）、origin/main との merge-base の順で決める。pull_request の event の base.sha は第1親より
+古いことがあり、その間に main へ入った変更を、この PR の変更と取り違えるため。原典は PEKKO_REPO か <repo>/pekko（新しいファイルがあるときだけ読む）。
 """
 import argparse
+import csv
+import io
 import os
 import subprocess
 import sys
@@ -29,8 +36,10 @@ from header_check import _check_c6
 from header_core import EXTERNAL_EXPRESSIONS, HeaderError, header_notice_lines, parse_header
 
 ZERO_SHA = "0" * 40
+MANIFEST = "docs/design/issue-206-file-origin.tsv"
 ESCALATE = (
-    "直すには、消した・替えた原典の表示をヘッダーへ戻すか、新しいファイルに求められた第三者の表示を足す。\n"
+    "直すには、消した・替えた原典の表示をヘッダーへ戻すか、新しいファイルに求められた第三者の表示を足すか、"
+    "一覧に足した行を消す（main の版に戻す）。\n"
     "表示を替える正当な理由（原典の付け替えなど）があるときは、例外を足さず、担当（中将）経由で元帥に上げて決めてもらう。"
 )
 
@@ -39,10 +48,20 @@ def git(repo, *args, check=True):
     return subprocess.run(["git", "-C", str(repo), *args], check=check, capture_output=True, text=True)
 
 
+def first_parent(repo):
+    """HEAD のコミットの第1親。浅い checkout でもコミットの見出しから読める。"""
+    header = git(repo, "cat-file", "commit", "HEAD", check=False).stdout
+    parents = [line.split()[1] for line in header.split("\n\n", 1)[0].splitlines() if line.startswith("parent ")]
+    return parents[0] if parents else None
+
+
 def resolve_base(repo, explicit):
-    candidates = [explicit, os.environ.get("MBT_BASE_SHA")]
+    pull_request = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+    candidates = [explicit, first_parent(repo) if pull_request else None, os.environ.get("MBT_BASE_SHA")]
     for sha in candidates:
         if sha and sha != ZERO_SHA:
+            if git(repo, "cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode != 0:
+                git(repo, "fetch", "--no-tags", "--depth=1", "origin", sha, check=False)
             return sha
     for ref in ("refs/remotes/origin/main", "refs/heads/main"):
         found = git(repo, "merge-base", "HEAD", ref, check=False)
@@ -107,6 +126,24 @@ def lost_notice_errors(repo, base, changes):
     return errors
 
 
+def manifest_paths(text):
+    rows = csv.DictReader(io.StringIO(text), delimiter="\t", quoting=csv.QUOTE_NONE)
+    return {row["path"] for row in rows if row.get("path")}
+
+
+def added_row_errors(repo, base):
+    """base の一覧に無い path の行を、今の一覧に足していないか（#1416）。"""
+    current = repo / MANIFEST
+    shown = git(repo, "show", f"{base}:{MANIFEST}", check=False)
+    if not current.is_file() or shown.returncode != 0:
+        return []
+    added = manifest_paths(current.read_text(encoding="utf-8")) - manifest_paths(shown.stdout)
+    return [
+        f"manifest-row-added {path}: {MANIFEST} に行を足さない（新しいファイルはヘッダーと上の確かめで足りる。#1416）"
+        for path in sorted(added)
+    ]
+
+
 def third_party_errors(repo, new_files, pekko_repo):
     """新しいファイルに、分類スクリプトが求める第三者の表示があるか。"""
     if not new_files:
@@ -158,7 +195,8 @@ def main(argv=None):
     base = resolve_base(repo, args.base)
     changes = changed_rust_files(repo, base)
     new_files = [new for status, old, new in changes if old is None]
-    errors = lost_notice_errors(repo, base, changes) + third_party_errors(repo, new_files, args.pekko.resolve())
+    errors = (lost_notice_errors(repo, base, changes) + third_party_errors(repo, new_files, args.pekko.resolve())
+              + added_row_errors(repo, base))
     if errors:
         print(f"原典の帰属：base {base[:12]} から変えた .rs {len(changes)} 件のうち {len(errors)} 件が食い違う", file=sys.stderr)
         print("\n".join(errors), file=sys.stderr)

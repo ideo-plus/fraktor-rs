@@ -226,6 +226,8 @@ fi
 stage "[rust 3/7] crate dependencies and tools tests"
 python3 scripts/check_crate_dependencies_test.py
 python3 scripts/check_crate_dependencies.py
+# The kernel's domain crate builds without std on its own (#1760).
+cargo check -j "$jobs" -p fraktor-actor-kernel-domain --target thumbv7em-none-eabihf
 cargo test -j "$jobs" --locked --manifest-path tools/actor-architecture/Cargo.toml
 cargo test -j "$jobs" --locked --manifest-path tools/lock-discipline-trial/Cargo.toml
 cargo check -j "$jobs" --locked --manifest-path tools/lock-discipline-trial/Cargo.toml --lib --target thumbv7em-none-eabihf

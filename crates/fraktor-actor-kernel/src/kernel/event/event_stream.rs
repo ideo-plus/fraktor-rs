@@ -52,6 +52,8 @@ use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::sync::Arc;
+use crate::kernel::sync::{LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "event_stream_test.rs"]
@@ -120,7 +122,7 @@ pub struct EventStream {
   debug: bool,
   boundary: Option<Arc<dyn ShardBoundary>>,
   gate: Option<BoundaryGate>,
-  setup: Arc<spin::Mutex<StreamSetup>>,
+  setup: Arc<LockCell<StreamSetup>>,
   logging_guard: Arc<ReentrantGuard>,
 }
 
@@ -146,7 +148,7 @@ impl EventStream {
     let gate = system.boundary_gate();
     let bus = EventStreamBus::new();
     bus.set_debug(debug);
-    let setup = Arc::new(spin::Mutex::new(StreamSetup::new()));
+    let setup = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "EventStream::setup", StreamSetup::new()));
     let logging_guard = Arc::new(ReentrantGuard::new());
     let stream = Self { system, bus, debug, boundary, gate, setup, logging_guard };
     // The four log levels are subclasses of the `dyn LogEvent` channel, as
@@ -176,7 +178,7 @@ impl EventStream {
   /// keeps. A stream that is gone has no level.
   pub(crate) fn log_level_source(&self) -> impl Fn() -> Option<LogLevel> + Send + Sync + 'static {
     let setup = Arc::downgrade(&self.setup);
-    move || setup.upgrade().and_then(|setup| setup.lock().log_level)
+    move || setup.upgrade().and_then(|setup| setup.with(|setup| setup.log_level))
   }
 
   /// Builds the filter the system's actor logs ask from the
@@ -188,7 +190,7 @@ impl EventStream {
     if let Some(filter_setup) = setup.get::<LoggingFilterSetup>() {
       let filter = filter_setup.create(self);
       // The replaced filter may own this stream, so it drops outside the lock.
-      let replaced = self.setup.lock().logging_filter.replace(filter);
+      let replaced = self.setup.with(|setup| setup.logging_filter.replace(filter));
       drop(replaced);
     }
   }
@@ -196,7 +198,7 @@ impl EventStream {
   /// Returns the filter the system's actor logs ask: the one the system set,
   /// or a [`DefaultLoggingFilter`] that follows this stream's level.
   pub(crate) fn logging_filter(&self) -> Arc<dyn LoggingFilter> {
-    let configured = self.setup.lock().logging_filter.clone();
+    let configured = self.setup.with(|setup| setup.logging_filter.clone());
     configured.unwrap_or_else(|| Arc::from(Box::new(DefaultLoggingFilter::new(self)) as Box<dyn LoggingFilter>))
   }
 
@@ -285,7 +287,7 @@ impl EventStream {
   /// `Terminated` for each subscriber it watches and removes that subscriber
   /// from the stream. Starting it a second time changes nothing.
   pub fn start_unsubscriber(&self) {
-    if self.setup.lock().unsubscriber.is_some() {
+    if self.setup.with(|setup| setup.unsubscriber.is_some()) {
       return;
     }
     let unsubscriber = self.make_unsubscriber_ref();
@@ -427,9 +429,12 @@ impl EventStream {
       }
     }
     let _entered = self.logging_guard.enter(self.context());
-    let mut setup = self.setup.lock();
-    setup.loggers = loggers.to_vec();
-    setup.log_level = Some(level);
+    let loggers = loggers.to_vec();
+    let replaced = self.setup.with(|setup| {
+      setup.log_level = Some(level);
+      core::mem::replace(&mut setup.loggers, loggers)
+    });
+    drop(replaced);
   }
 
   /// Stops the default loggers the way `LoggingBus.stopDefaultLoggers` does:
@@ -441,10 +446,7 @@ impl EventStream {
   /// when it terminates, so this also lets go of the system's logging filter;
   /// an actor log bound later asks a [`DefaultLoggingFilter`].
   pub(crate) fn stop_default_loggers(&self) -> Vec<ActorRef> {
-    let (loggers, filter) = {
-      let mut setup = self.setup.lock();
-      (core::mem::take(&mut setup.loggers), setup.logging_filter.take())
-    };
+    let (loggers, filter) = self.setup.with(|setup| (core::mem::take(&mut setup.loggers), setup.logging_filter.take()));
     // A filter the system's setup built may keep this stream, whose setup
     // keeps the filter; letting it go here breaks that cycle. It drops outside
     // the lock, since its `Drop` may reach the stream.
@@ -473,13 +475,12 @@ impl EventStream {
     for (candidate, subscribe) in level_changes(previous, level) {
       self.change_logger_subscriptions(&loggers, candidate, subscribe);
     }
-    self.setup.lock().log_level = Some(level);
+    self.setup.with(|setup| setup.log_level = Some(level));
   }
 
   /// The saved level and the default loggers, read under one lock.
   fn logging_setup(&self) -> (Option<LogLevel>, Vec<ActorRef>) {
-    let setup = self.setup.lock();
-    (setup.log_level, setup.loggers.clone())
+    self.setup.with(|setup| (setup.log_level, setup.loggers.clone()))
   }
 
   /// Subscribes each of `loggers` to the channel of `level`, or unsubscribes
@@ -504,7 +505,7 @@ impl EventStream {
 
   /// Returns the current log level of the default loggers, if set.
   pub(crate) fn log_level(&self) -> Option<LogLevel> {
-    self.setup.lock().log_level
+    self.setup.with(|setup| setup.log_level)
   }
 
   /// Starts the handle that turns unhandled messages into debug events.
@@ -518,12 +519,8 @@ impl EventStream {
   /// with the same name is refused: the check and the mark share one lock,
   /// so callers that start it at once still start one forwarder.
   pub fn start_unhandled_message_forwarder(&self) {
-    {
-      let mut setup = self.setup.lock();
-      if setup.forwarder_started {
-        return;
-      }
-      setup.forwarder_started = true;
+    if self.setup.with(|setup| core::mem::replace(&mut setup.forwarder_started, true)) {
+      return;
     }
     let bus = self.bus.downgrade();
     let forwarder = self.system.function_ref(UNHANDLED_FORWARDER_NAME, move |_sender: &ActorRef, message: Message| {
@@ -571,13 +568,14 @@ impl EventStream {
   /// and the subscription table at the same time. An installed handle
   /// is returned to a refused caller instead of being replaced.
   fn install_unsubscriber_once(&self, unsubscriber: ActorRef) -> Result<Vec<ActorRef>, ActorRef> {
-    {
-      let mut setup = self.setup.lock();
-      if let Some(present) = setup.unsubscriber.as_ref() {
-        return Err(present.clone());
-      }
-      setup.unsubscriber = Some(unsubscriber);
-    }
+    let installed = self.setup.with(|setup| match setup.unsubscriber.as_ref() {
+      | Some(present) => Err(present.clone()),
+      | None => {
+        setup.unsubscriber = Some(unsubscriber);
+        Ok(())
+      },
+    });
+    installed?;
     Ok(self.bus.subscribers())
   }
 
@@ -608,7 +606,7 @@ impl EventStream {
   }
 
   fn register_with_unsubscriber(&self, subscriber: &ActorRef) {
-    let unsubscriber = self.setup.lock().unsubscriber.clone();
+    let unsubscriber = self.setup.with(|setup| setup.unsubscriber.clone());
     let Some(unsubscriber) = unsubscriber else {
       return;
     };
@@ -619,7 +617,7 @@ impl EventStream {
     if self.bus.has_subscriptions(subscriber) {
       return;
     }
-    let unsubscriber = self.setup.lock().unsubscriber.clone();
+    let unsubscriber = self.setup.with(|setup| setup.unsubscriber.clone());
     let Some(unsubscriber) = unsubscriber else {
       return;
     };

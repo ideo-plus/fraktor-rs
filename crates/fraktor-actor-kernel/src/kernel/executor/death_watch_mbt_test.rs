@@ -39,7 +39,9 @@
 //! Replayed are the runs from `init` that end with nothing left to deliver
 //! (`closedWatchWitnessTest`, `parentT4WitnessTest`,
 //! `parentNotWatchingWitnessTest`, `crossSystemWatchWitnessTest`,
-//! `preRestartWitnessTest`). `allActionsWitnessTest` is not replayed: it lets
+//! `preRestartWitnessTest`, and `uidClashRecreatedChildIsWatchedAfreshTest`,
+//! where `p` creates `c` again under its old name after its restart and the
+//! replay drives that as `Executor::spawn_child`, #1542). `allActionsWitnessTest` is not replayed: it lets
 //! an input in between a delivery and the handling of what it queued, which
 //! the executor does in one run.
 //!
@@ -104,6 +106,7 @@ struct Traces {
   parent_not_watching_witness_test: Vec<Step>,
   cross_system_watch_witness_test: Vec<Step>,
   pre_restart_witness_test: Vec<Step>,
+  uid_clash_recreated_child_is_watched_afresh_test: Vec<Step>,
   foreign_watch_answered_as_closed_test: Vec<Step>,
   pre_restart_keeps_watch_test: Vec<Step>,
 }
@@ -120,6 +123,7 @@ impl Traces {
       ("parentNotWatchingWitnessTest", self.parent_not_watching_witness_test),
       ("crossSystemWatchWitnessTest", self.cross_system_watch_witness_test),
       ("preRestartWitnessTest", self.pre_restart_witness_test),
+      ("uidClashRecreatedChildIsWatchedAfreshTest", self.uid_clash_recreated_child_is_watched_afresh_test),
       ("foreignWatchAnsweredAsClosedTest", self.foreign_watch_answered_as_closed_test),
       ("preRestartKeepsWatchTest", self.pre_restart_keeps_watch_test),
     ]
@@ -243,6 +247,7 @@ struct World {
   other: Executor,
   _bus: EventStreamBus,
   refs: BTreeMap<&'static str, ActorRef>,
+  names: Names,
   delivered: Delivered,
   dead_letters: Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -277,7 +282,7 @@ impl World {
     });
     bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
     bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
-    Self { executor, other, _bus: bus, refs, delivered, dead_letters }
+    Self { executor, other, _bus: bus, refs, names, delivered, dead_letters }
   }
 
   /// The executor of the actor system `name` is in.
@@ -310,13 +315,25 @@ impl World {
 
   /// Drives one input of the model. Returns false for an action the executor
   /// takes by itself.
-  fn drive(&self, action: &str) -> bool {
+  fn drive(&mut self, action: &str) -> bool {
     let args = Self::arguments(action);
     match action.split('(').next().unwrap_or(action) {
       | "watch" => self.executor_of(args[0]).watch(self.actor(args[0]), self.actor(args[1])),
       | "unwatch" => self.executor_of(args[0]).unwatch(self.actor(args[0]), self.actor(args[1])),
       | "beginStop" => self.executor_of(args[0]).stop(self.actor(args[0])),
       | "restart" => self.actor(args[0]).tell(FAIL, self.actor("d").clone()),
+      // `p` creates `c` again under its old name (#1542, UidClashTest): a new
+      // incarnation, which the model numbers with a new UID.
+      | "recreateChild" => {
+        let child = self.executor.spawn_child(
+          self.actor("p"),
+          cell("c", &self.names, &self.delivered),
+          Some("c"),
+          SupervisorStrategy::default_strategy(),
+        );
+        self.names.lock().unwrap().push((child.clone(), "c"));
+        self.refs.insert("c", child);
+      },
       | "init" | "initWith" | "deliverWatch" | "deliverUnwatch" | "deliverDWN" | "receiveTerminated" | "finishStop"
       | "routeClosed" => return false,
       | other => panic!("unknown death watch action {other}"),
@@ -355,13 +372,13 @@ impl World {
 }
 
 fn is_input(action: &str) -> bool {
-  ["watch(", "unwatch(", "beginStop(", "restart("].iter().any(|input| action.starts_with(input))
+  ["watch(", "unwatch(", "beginStop(", "restart(", "recreateChild"].iter().any(|input| action.starts_with(input))
 }
 
 /// Replays one run and returns the first point where the executors and the
 /// model differ.
 fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Divergence>> {
-  let world = World::new();
+  let mut world = World::new();
   for (index, step) in steps.iter().enumerate() {
     let driven = world.drive(&step.action);
     assert_eq!(driven, is_input(&step.action), "{run}: {} is an input exactly when it is driven", step.action);
@@ -380,7 +397,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Divergence>> {
 #[test]
 fn death_watch_runs_replay_on_the_executor() {
   let runs = Traces::load(include_str!("../../../../fraktor-actor/tests/death_watch_traces.json")).runs();
-  assert_eq!(runs.len(), 5, "every replayed run is in the fixture");
+  assert_eq!(runs.len(), 6, "every replayed run is in the fixture");
   for (run, steps) in runs {
     replay(run, &steps).unwrap_or_else(|divergence| panic!("{}", divergence.describe()));
   }
