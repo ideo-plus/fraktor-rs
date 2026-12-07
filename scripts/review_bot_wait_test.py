@@ -172,12 +172,14 @@ class Fallback(unittest.TestCase):
 
 
 class Decide(unittest.TestCase):
-    def run_decide(self, runs, head, post_fails=False, pr="42"):
+    def run_decide(self, runs, head, post_fails=False, pr="42", sha="a" * 40, read_fails=False):
         calls = []
 
         def fake_gh(*args):
             calls.append(args)
             path = args[-1] if args[0] == "api" else ""
+            if read_fails and "-X" not in args:
+                raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
             if "-X" in args:
                 if post_fails:
                     raise subprocess.CalledProcessError(1, "gh", stderr="Resource not accessible by integration")
@@ -196,7 +198,7 @@ class Decide(unittest.TestCase):
             with mock.patch.object(review_bot_wait, "gh", fake_gh), \
                     mock.patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}), redirect_stdout(io.StringIO()):
                 args = review_bot_wait.main.__globals__["argparse"].Namespace(
-                    repo="o/r", bots=["coderabbitai=60", "cursor=5"], limit_minutes=60, pr=pr, sha="a" * 40,
+                    repo="o/r", bots=["coderabbitai=60", "cursor=5"], limit_minutes=60, pr=pr, sha=sha,
                     declined_marks="")
                 review_bot_wait.decide(args, at("13:10:00"))
             lines = output.read_text(encoding="utf-8").split()
@@ -217,6 +219,18 @@ class Decide(unittest.TestCase):
         self.assertIn(("api", f"repos/o/r/commits/{'a' * 40}/pulls"), calls)
         self.assertEqual(len([call for call in calls if "-X" in call]), 1)
 
+    def test_the_recheck_holds_the_current_head(self):
+        # CodeRabbit on #1965: an evaluation let through for head A can publish on head B.
+        evaluate, calls = self.run_decide(head_1937("13:10:00"), "b" * 40, sha="")
+        self.assertEqual(evaluate, "evaluate=false")
+        posted = [call for call in calls if "-X" in call]
+        self.assertEqual([call[3] for call in posted], [f"repos/o/r/statuses/{'b' * 40}"])
+
+    def test_a_failed_read_falls_back_to_evaluating_the_named_pr(self):
+        # CodeRabbit on #1965: a failed read must not leave the head without the status.
+        self.assertEqual(self.run_decide([], "a" * 40, read_fails=True)[0], "evaluate=true")
+        self.assertEqual(self.run_decide([], "a" * 40, read_fails=True, pr="")[0], "evaluate=false")
+
     def test_an_old_head_is_left_to_its_own_events(self):
         evaluate, calls = self.run_decide(head_1937("13:10:00"), "b" * 40)
         self.assertEqual(evaluate, "evaluate=false")
@@ -231,7 +245,8 @@ class Workflow(unittest.TestCase):
     def test_the_bots_of_the_job_and_of_the_script_agree(self):
         text = (ROOT / ".github/workflows/review-thread-resolution.yml").read_text(encoding="utf-8")
         self.assertIn("""contains(fromJSON('["coderabbitai", "cursor"]'), github.event.check_run.app.slug)""", text)
-        self.assertEqual(text.count("review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60"), 3)
+        self.assertEqual(text.count("review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60"), 4)
+        self.assertIn("needs: [review-bots, refresh]", text)
         self.assertIn("select held", text)
         self.assertIn("select unheld", text)
         self.assertNotIn("check_run.pull_requests[0].base.ref", text)

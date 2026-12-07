@@ -142,29 +142,42 @@ def write_output(name: str, value: str) -> None:
             handle.write(f"{name}={value}\n")
 
 
-def pr_of_head(repo: str, number: str, sha: str) -> str | None:
-    """The open PR to main whose head is `sha`: `number` when given, else found from the commit.
+def pr_of_head(repo: str, number: str, sha: str) -> tuple[str, str] | None:
+    """The open PR to main and its head: `number` when given, else found from the commit `sha`.
 
     A bot's check_run event often lists no PR, so the PR is looked up by its head.
+    An empty `sha` takes the PR's current head (the recheck after an evaluation).
     """
     if number:
         candidates = [json.loads(gh("api", f"repos/{repo}/pulls/{number}"))]
     else:
         candidates = json.loads(gh("api", f"repos/{repo}/commits/{sha}/pulls"))
     for pr in candidates:
-        if pr.get("state") == "open" and pr["base"]["ref"] == "main" and pr["head"]["sha"] == sha:
-            return str(pr["number"])
+        if pr.get("state") == "open" and pr["base"]["ref"] == "main" and pr["head"]["sha"] == (sha or pr["head"]["sha"]):
+            return str(pr["number"]), pr["head"]["sha"]
     return None
 
 
 def decide(args: argparse.Namespace, now: datetime) -> int:
-    number = pr_of_head(args.repo, args.pr, args.sha)
-    if number is None:
+    try:
+        return hold_or_evaluate(args, now)
+    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        # A failed read must not leave the head without the required status; evaluate as before #1958.
+        print(f"::warning::could not read the PR's state, so the review state is evaluated now: {error}")
+        if args.pr:
+            write_output("pr", args.pr)
+        write_output("evaluate", "true" if args.pr else "false")
+        return 0
+
+
+def hold_or_evaluate(args: argparse.Namespace, now: datetime) -> int:
+    found = pr_of_head(args.repo, args.pr, args.sha)
+    if found is None:
         print(f"{args.sha[:9]} is not the head of an open PR to main; the events of the new head decide it.")
         write_output("evaluate", "false")
         return 0
-    args.pr = number
-    write_output("pr", number)
+    args.pr, args.sha = found
+    write_output("pr", args.pr)
     runs = check_runs(args.repo, args.sha)
     started = [run.started_at for run in runs if run.started_at is not None]
     declined = declined_bots(comments(args.repo, args.pr), parse_marks(args.declined_marks), min(started)) \
@@ -233,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     decide_parser = commands.add_parser("decide")
     decide_parser.add_argument("--pr", default="", help="the PR; looked up from --sha when empty")
-    decide_parser.add_argument("--sha", required=True)
+    decide_parser.add_argument("--sha", default="", help="the head; the PR's current head when empty")
     select_parser = commands.add_parser("select")
     select_parser.add_argument("which", choices=("held", "unheld"),
                                help="held: held past the limit; unheld: every open PR to main not still held")
