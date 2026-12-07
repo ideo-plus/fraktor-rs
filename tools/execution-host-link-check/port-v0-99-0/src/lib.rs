@@ -25,6 +25,9 @@ pub trait ExecutionHost: Send + Sync {
 
   /// Names the execution context of the caller.
   fn context_id(&self) -> Option<usize>;
+
+  /// Draws a random number that differs from one process to the next.
+  fn random_u64(&self) -> u64;
 }
 
 /// A delivery a decision hands back, or what stops a decision.
