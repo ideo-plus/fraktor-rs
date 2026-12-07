@@ -181,6 +181,7 @@ class Route:
     fixture: str | None
     source: str | None
     test: str | None
+    replay: str | None = None
 
 
 def catalog_routes(snapshot):
@@ -203,6 +204,7 @@ def catalog_routes(snapshot):
                 fixture=replay.get("fixture"),
                 source=replay.get("source"),
                 test=replay.get("test"),
+                replay=row.get("replay"),
             )
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"{snapshot.commit} の MBT の登録を読めない: {error!r}") from error

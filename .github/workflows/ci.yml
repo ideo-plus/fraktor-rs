@@ -131,7 +131,11 @@ jobs:
       - name: Report Quint and MBT gaps
         shell: bash
         run: |
-          python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base | tee -a "$GITHUB_STEP_SUMMARY"
+          merge_parent=()
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            merge_parent=(--prefer-merge-parent)
+          fi
+          python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base "${merge_parent[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
           git fetch --no-tags --depth=2 origin $(cd scripts && python3 -c 'import report_qnt_gaps_test as t; print(t.REPORT_INTRO, t.PR_820)')
           python3 scripts/report_qnt_gaps_test.py
       - uses: Swatinem/rust-cache@v2
@@ -310,7 +314,12 @@ jobs:
         if: ${{ !cancelled() && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
         continue-on-error: true
         shell: bash
-        run: python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base --selection-job check | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          merge_parent=()
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            merge_parent=(--prefer-merge-parent)
+          fi
+          python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base "${merge_parent[@]}" --selection-job check | tee -a "$GITHUB_STEP_SUMMARY"
       # The run time against the limit (#1543): past half of it, the margin
       # #221 chose is gone and the limit is due for a new look.
       - name: Run time against the limit
@@ -426,7 +435,12 @@ jobs:
         if: ${{ !cancelled() && matrix.part == 'mbt' && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
         continue-on-error: true
         shell: bash
-        run: python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base --selection-job quint | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          merge_parent=()
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            merge_parent=(--prefer-merge-parent)
+          fi
+          python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base "${merge_parent[@]}" --selection-job quint | tee -a "$GITHUB_STEP_SUMMARY"
       # The integration tests replay named runs from fixtures written by this
       # script (#739); a spec change without a new fixture fails here.
       - name: quint run fixtures match the specs
@@ -477,7 +491,12 @@ jobs:
         if: ${{ !cancelled() && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
         continue-on-error: true
         shell: bash
-        run: python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base --selection-job no-std-reentry | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          merge_parent=()
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            merge_parent=(--prefer-merge-parent)
+          fi
+          python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base "${merge_parent[@]}" --selection-job no-std-reentry | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The kernel's unit tests without the std feature (#964). The kernel's source
   # is built as the library of tools/kernel-source-tests, a workspace of its
@@ -506,6 +525,16 @@ jobs:
       - name: MBT replays are selected
         if: ${{ !cancelled() }}
         run: python3 scripts/mbt_test_selection.py --job kernel-no-std check
+      - name: Report candidate MBT replay selection
+        if: ${{ !cancelled() && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          merge_parent=()
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            merge_parent=(--prefer-merge-parent)
+          fi
+          python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base "${merge_parent[@]}" --selection-job kernel-no-std | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The identifier counter of targets without 64-bit atomics (#525, #986).
   # The kernel builds it only on such targets, so the model crate compiles

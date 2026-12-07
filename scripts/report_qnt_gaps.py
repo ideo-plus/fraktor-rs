@@ -109,6 +109,13 @@ def git(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args], text=True)
 
 
+def merge_first_parent(root):
+    """Return the first parent SHA when HEAD is a 2-parent test merge, else None."""
+    header = git(root, "cat-file", "commit", "HEAD").split("\n\n", 1)[0]
+    parents = [line.split()[1] for line in header.splitlines() if line.startswith("parent ")]
+    return parents[0] if len(parents) == 2 else None
+
+
 def resolve_base(root, ref, fetch):
     if fetch:
         if not re.fullmatch(r"[0-9a-f]{40}", ref):
@@ -222,7 +229,7 @@ def evidence_rows(target, record_gaps):
         gap = record_gaps[kind]
         pending = reasons.get(kind)
         if gap is not None:
-            state = "未測" if kind == "before_fix" and not record and pending else "未充足"
+            state = "未測" if pending and not has_text(record, "url") else "未充足"
             lines.append(f"{label}（{state}）{gap}" + (f"。{pending}" if pending else ""))
         else:
             via = f"負の対照 `{record['replay']}` で示す。" if kind == "before_fix" and "replay" in record else ""
@@ -292,14 +299,41 @@ def pending_before_fix(target):
     return not target.evidence.get("before_fix") and tracked(target) and has_text(reasons, "before_fix")
 
 
-def candidate_gaps(check, previous):
+def pending_kind(name, check, kind):
+    if check.structure_gap is not None:
+        return False
+    evidence = check.target.evidence
+    if not has_text(evidence, "operation", "observation"):
+        return False
+    reasons = evidence.get("pending", {})
+    if not has_text(reasons, kind):
+        return False
+    record = evidence.get(kind, {})
+    if record:
+        if has_text(record, "url"):
+            return False
+        if kind in ("quint", "rust", "before_fix") and has_text(record, "target") and record["target"] != name:
+            return False
+    if kind == "before_fix":
+        return tracked(check.target) or any(
+            has_text(reasons, req) and check.evidence_gaps[req] is not None for req in REQUIRED_EVIDENCE
+        )
+    return True
+
+
+def candidate_gaps(name, check, previous):
     changed = previous is None or check.changed_from(previous)
     gaps = check.evidence_gaps
     required, known = [], []
     for kind in REQUIRED_EVIDENCE:
         if gaps[kind] is not None:
             item = f"{EVIDENCE_LABELS[kind]} {gaps[kind]}"
-            if changed or gaps[kind] != previous.evidence_gaps[kind]:
+            regressed = previous is not None and previous.evidence_gaps[kind] is None
+            if regressed:
+                required.append(item)
+            elif pending_kind(name, check, kind):
+                continue
+            elif changed or gaps[kind] != previous.evidence_gaps[kind]:
                 required.append(item)
             elif tracked(check.target):
                 known.append(item)
@@ -309,7 +343,7 @@ def candidate_gaps(check, previous):
         was_pending = previous is not None and pending_before_fix(previous.target)
         if previous is not None and previous.evidence_gaps["before_fix"] is None:
             required.append("修正前の失敗の証跡を失った")
-        elif (changed or was_pending) and not pending_before_fix(check.target):
+        elif (changed or was_pending) and not pending_kind(name, check, "before_fix"):
             required.append("修正前の失敗の証跡か、未測の理由と追跡先が必要")
     return required, known
 
@@ -317,7 +351,7 @@ def candidate_gaps(check, previous):
 def candidate_sections(checks, baseline):
     sections = {CANDIDATE_GAPS: [], "基点からある未充足": []}
     for name, check in checks.items():
-        required, known = candidate_gaps(check, baseline.get(name))
+        required, known = candidate_gaps(name, check, baseline.get(name))
         for title, gaps in zip(sections, (required, known)):
             if gaps:
                 sections[title].append(f"{check.target.describe(name)}。{'。'.join(gaps)}")
@@ -391,11 +425,16 @@ def main():
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--base", help="Git ref used to compare targets and their evidence")
     parser.add_argument("--fetch-base", action="store_true", help="fetch the event's base SHA if it is missing")
+    parser.add_argument("--prefer-merge-parent", action="store_true", help="use HEAD^1 when HEAD is a 2-parent PR test merge")
     parser.add_argument("--enforce", action="store_true", help="return 1 for gaps under the candidate policy")
     parser.add_argument("--selection-job", choices=COLLECTING_JOBS, help="check the candidate against this job's test lists")
     parser.add_argument("--lists", type=Path, default=default_directory())
     args = parser.parse_args()
     ref = args.base if args.base != "0" * 40 else None
+    if args.prefer_merge_parent:
+        parent = merge_first_parent(args.root)
+        if parent is not None:
+            ref = parent
     if (args.enforce or args.selection_job) and not ref:
         parser.error("--base is required with --enforce or --selection-job")
     if args.selection_job and args.lists is None:

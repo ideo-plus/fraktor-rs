@@ -210,9 +210,22 @@ class BugPullRequestTests(unittest.TestCase):
 
     def test_the_run_and_test_names_resolve_to_the_target(self):
         self.repo.write(FIXTURE, {**FIXTURES, "aTest": [0, 1, 1]})
-        for body in ("MBT #1: aTest", "- MBT #1：`a_replay`", "MBT #1 a_replay。"):
+        for body in (
+            "MBT #1: aTest",
+            "- MBT #1：`a_replay`",
+            "MBT #1 a_replay。",
+            "MBT #1：bug-1（`aTest`、再生 `a_replay`、負の対照 `a_mutant`）",
+            "MBT #1：`demo::aTest`（再生 `a`）と負の対照",
+            "MBT #1：a・other-mutant（`a_replay`）",
+            "MBT #1：`crates/demo/specs/demo.qnt` の `aTest`。登録は `ledger/mbt-targets/bug-1.json`。",
+        ):
             with self.subTest(body=body):
-                self.assertTrue(self.verdict(body).passed)
+                self.assertTrue(self.verdict(body).passed, body)
+
+    def test_prose_without_a_matching_target_still_fails(self):
+        self.repo.write(FIXTURE, {**FIXTURES, "aTest": [0, 1, 1]})
+        self.assert_missing(self.verdict("MBT #1：日本語の説明だけで対象がない"), "対象一覧にない")
+        self.assert_missing(self.verdict("MBT #1：bug-2（別の issue の対象）"), "#2 の対象で #1 の対象ではない")
 
     def test_a_comment_only_change_does_not_satisfy(self):
         self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = /* checked */ init.then(step) // one step")
@@ -541,7 +554,20 @@ class BugPullRequestTests(unittest.TestCase):
         github = FakeGitHub({10: pull_request(10, "", [partial], None)})
         self.assertIn("ラベルを全件取れない", self.indeterminate(github).indeterminate)
 
-    def test_a_label_change_during_the_run_is_indeterminate(self):
+    def test_bot_summary_edit_during_the_run_still_succeeds(self):
+        github = FakeGitHub({10: pull_request(10, "MBT 対象外 #1: 理由", [issue(1)], None)})
+
+        def append_bot_summary(fake):
+            if fake.calls == 2:
+                fake.pulls[10]["body"] += "\n\n<!-- coderabbit -->\n## Summary by CodeRabbit"
+
+        github.on_call = append_bot_summary
+        verdict = self.indeterminate(github)
+        self.assertIsNone(verdict.indeterminate)
+        self.assertTrue(verdict.passed, verdict)
+        self.assertEqual(github.calls, 2)
+
+    def test_a_transient_label_change_during_the_run_is_rejudged(self):
         github = FakeGitHub({10: pull_request(10, "MBT 対象外 #1: 理由", [issue(1, labels=())], None)})
 
         def add_bug_label(fake):
@@ -549,6 +575,18 @@ class BugPullRequestTests(unittest.TestCase):
                 fake.pulls[10]["issues"] = [issue(1)]
 
         github.on_call = add_bug_label
+        verdict = self.indeterminate(github)
+        self.assertIsNone(verdict.indeterminate)
+        self.assertTrue(verdict.passed, verdict)
+        self.assertEqual(verdict.bug_issues, (1,))
+
+    def test_a_continuously_changing_label_is_indeterminate(self):
+        github = FakeGitHub({10: pull_request(10, "MBT 対象外 #1: 理由", [issue(1, labels=())], None)})
+
+        def flip_bug_label(fake):
+            fake.pulls[10]["issues"] = [issue(1)] if fake.calls % 2 == 0 else [issue(1, labels=())]
+
+        github.on_call = flip_bug_label
         self.assertIn("判定の途中で変わった", self.indeterminate(github).indeterminate)
 
     def test_a_newer_head_is_left_to_its_own_run(self):

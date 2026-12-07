@@ -41,7 +41,7 @@ CLAIM = re.compile(LIST_MARKER + r"MBT\s*#(\d+)\b\s*[:：]?\s*(.*)$")
 HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
 OPENING_FENCE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 CLOSING_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
-NAME_SEPARATORS = re.compile(r"[\s,、]+")
+NAME_SEPARATORS = re.compile(r"[\s,、。・/()（）\[\]「」`'\"<>]+")
 
 
 @dataclass(frozen=True)
@@ -75,7 +75,7 @@ def parse_body(body):
         elif UNNUMBERED_EXEMPTION.match(line):
             problems.append(f"issue の参照がない `MBT 対象外` の行: {line.strip()}")
         elif match := CLAIM.match(line):
-            names = [name.strip("`'\"。.") for name in NAME_SEPARATORS.split(match[2].strip())]
+            names = [name.strip("`'\"。.：:") for name in NAME_SEPARATORS.split(match[2].strip())]
             claims.setdefault(int(match[1]), []).extend(name for name in names if name)
     return Declarations(claims, exemptions, tuple(problems))
 
@@ -135,6 +135,16 @@ def base_route_of(route, base_row, renames, base):
     return replace(route, **{key: base_path(key) for key in ("spec", "fixture", "source")})
 
 
+def route_matches(name, route, test_paths):
+    """Return True when `name` identifies `route` by target, run, module::run, replay or test."""
+    stem = name[:-5] if name.endswith(".json") else name
+    qualified_run = f"{route.module}::{route.run}" if route.run else None
+    if stem in (route.target, route.run, qualified_run, route.replay):
+        return True
+    test_name = rust_test_path(name)
+    return bool(test_name) and test_paths.get(route.target, ())[-len(test_name):] == test_name
+
+
 def judge_claim(issue, names, base, head, routes, base_routes):
     details, failed = [], False
     renames = renamed_paths(base, head)
@@ -146,29 +156,33 @@ def judge_claim(issue, names, base, head, routes, base_routes):
         for route in routes.values()
     }
     shared_tests = Counter(key for key in replay_keys.values() if key is not None)
+    own_routes, other_issues = [], set()
+    seen_targets = set()
     for name in names:
-        test_name = rust_test_path(name)
-        candidates = [
-            route
-            for route in routes.values()
-            if name in (route.target, route.run) or test_paths.get(route.target, ())[-len(test_name):] == test_name
-        ]
-        own = [route for route in candidates if route.issue == issue]
-        if not own:
-            others = sorted({f"#{route.issue}" for route in candidates})
-            where = f"{'・'.join(others)} の対象で #{issue} の対象ではない" if others else "対象一覧にない"
-            details.append(f"`{name}` は{where}")
-            failed = True
-            continue
-        for route in own:
-            shared = shared_tests[replay_keys[route.target]] > 1
-            base_route = base_route_of(route, base_routes.get(route.target), renames, base)
-            evidence, problem = route_evidence(base, head, route, base_route, shared)
-            if problem or not evidence:
-                details.append(f"`{route.target}`: {problem or 'この PR の差分に経路の内容の追加・変更がない'}")
-                failed = True
+        candidates = [route for route in routes.values() if route_matches(name, route, test_paths)]
+        for route in candidates:
+            if route.issue == issue:
+                if route.target not in seen_targets:
+                    seen_targets.add(route.target)
+                    own_routes.append(route)
             else:
-                details.append(f"`{route.target}`: {'、'.join(evidence)} を変更")
+                other_issues.add(f"#{route.issue}")
+    if not own_routes:
+        label = " ".join(names[:3]) + (" ..." if len(names) > 3 else "")
+        if other_issues:
+            where = f"{'・'.join(sorted(other_issues))} の対象で #{issue} の対象ではない"
+        else:
+            where = "対象一覧にない"
+        return IssueVerdict(issue, "missing", (f"`{label}` は{where}",))
+    for route in own_routes:
+        shared = shared_tests[replay_keys[route.target]] > 1
+        base_route = base_route_of(route, base_routes.get(route.target), renames, base)
+        evidence, problem = route_evidence(base, head, route, base_route, shared)
+        if problem or not evidence:
+            details.append(f"`{route.target}`: {problem or 'この PR の差分に経路の内容の追加・変更がない'}")
+            failed = True
+        else:
+            details.append(f"`{route.target}`: {'、'.join(evidence)} を変更")
     return IssueVerdict(issue, "missing" if failed else "ok", tuple(details))
 
 
@@ -250,20 +264,35 @@ def group_pull_requests(root, entries, base, head, last_number):
 
 
 
+def semantic_facts(facts):
+    """Project PR facts to the fields that affect the MBT judgement, ignoring bot summary edits."""
+    return (facts.head, facts.targets_default_branch, facts.bug_issues, parse_body(facts.body))
+
+
 def evaluate(root, graphql, repository, number, base_commit, head_commit, pr_head=None):
-    """Judge PR `number` on the diff `base_commit..head_commit`, reading its body and issues twice.
+    """Judge PR `number` on the diff `base_commit..head_commit`, re-reading to verify stability.
 
     `pr_head` is the PR head the diff was taken from; a PR whose head is no longer it is not judged.
+    Edits to the PR body outside MBT declarations (such as review bot summaries) are ignored, and
+    a transient label or MBT-line update on the same head is re-judged up to twice before reporting
+    the PR as indeterminate.
     """
     facts = fetch_pull_request(graphql, repository, number)
-    if pr_head is not None and facts.head != pr_head:
-        raise Indeterminate(f"PR #{number} の head が {facts.head} に変わった。新しい head の実行が判定する")
-    if not facts.targets_default_branch:
-        return PullRequestVerdict(number, (), (), ("デフォルトブランチ向けではない",))
-    verdict = judge(number, facts.bug_issues, facts.body, Snapshot(root, base_commit), Snapshot(root, head_commit))
-    if fetch_pull_request(graphql, repository, number) != facts:
-        raise Indeterminate(f"PR #{number} の本文・ラベル・head が判定の途中で変わった")
-    return verdict
+    for _ in range(3):
+        if pr_head is not None and facts.head != pr_head:
+            raise Indeterminate(f"PR #{number} の head が {facts.head} に変わった。新しい head の実行が判定する")
+        if not facts.targets_default_branch:
+            return PullRequestVerdict(number, (), (), ("デフォルトブランチ向けではない",))
+        verdict = judge(number, facts.bug_issues, facts.body, Snapshot(root, base_commit), Snapshot(root, head_commit))
+        after = fetch_pull_request(graphql, repository, number)
+        if pr_head is not None and after.head != pr_head:
+            raise Indeterminate(f"PR #{number} の head が {after.head} に変わった。新しい head の実行が判定する")
+        if after.head != facts.head:
+            raise Indeterminate(f"PR #{number} の head が {after.head} に変わった。新しい head の実行が判定する")
+        if semantic_facts(after) == semantic_facts(facts):
+            return verdict
+        facts = after
+    raise Indeterminate(f"PR #{number} の本文・ラベル・head が判定の途中で変わった")
 
 
 def evaluate_pull_request(root, graphql, repository, number, base, expected_head):
