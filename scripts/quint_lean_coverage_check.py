@@ -35,7 +35,7 @@ EMPTY_REASONS = frozenset({"", "-", "—", "なし", "（なし）"})
 
 
 def _scan_lean_string(text: str, start: int, interpolated: bool) -> tuple[str, int]:
-    """Blank a Lean string literal preserving newlines; keep `{...}` code in interpolated strings."""
+    """Blank a Lean string literal preserving newlines; scan `{...}` via `_strip_lean_code`."""
     out = ['"']
     i, n = start + 1, len(text)
     while i < n and text[i] != '"':
@@ -44,12 +44,8 @@ def _scan_lean_string(text: str, start: int, interpolated: bool) -> tuple[str, i
             out.append(" \n" if text[i + 1] == "\n" else "  ")
             i += 2
         elif interpolated and ch == "{":
-            depth, j = 1, i + 1
-            while j < n and depth > 0:
-                depth += (text[j] == "{") - (text[j] == "}")
-                j += 1
-            out.append("{" + strip_lean_comments(text[i + 1 : j - 1]) + ("}" if depth == 0 else ""))
-            i = j
+            inner, i = _strip_lean_code(text, i + 1, stop_at_brace=True)
+            out.append("{" + inner)
         else:
             out.append("\n" if ch == "\n" else " ")
             i += 1
@@ -59,10 +55,10 @@ def _scan_lean_string(text: str, start: int, interpolated: bool) -> tuple[str, i
     return "".join(out), i
 
 
-def strip_lean_comments(text: str) -> str:
-    """Strip Lean comments and blank string bodies while preserving newlines."""
+def _strip_lean_code(text: str, start: int, *, stop_at_brace: bool) -> tuple[str, int]:
+    """Strip Lean comments/string bodies from `start`; stop after matching `}` if `stop_at_brace`."""
     out: list[str] = []
-    i, n, block_depth = 0, len(text), 0
+    i, n, block_depth, brace_depth = start, len(text), 0, 1 if stop_at_brace else 0
     while i < n:
         ch, nxt = text[i], text[i + 1] if i + 1 < n else ""
         if block_depth > 0:
@@ -99,10 +95,26 @@ def strip_lean_comments(text: str) -> str:
             interp = i >= 1 and text[i - 1] == "!"
             piece, i = _scan_lean_string(text, i, interp)
             out.append(piece)
+        elif stop_at_brace and ch == "{":
+            brace_depth += 1
+            out.append(ch)
+            i += 1
+        elif stop_at_brace and ch == "}":
+            brace_depth -= 1
+            out.append(ch)
+            i += 1
+            if brace_depth == 0:
+                break
         else:
             out.append(ch)
             i += 1
-    return "".join(out)
+    return "".join(out), i
+
+
+def strip_lean_comments(text: str) -> str:
+    """Strip Lean comments and blank string bodies while preserving newlines."""
+    stripped, _ = _strip_lean_code(text, 0, stop_at_brace=False)
+    return stripped
 
 
 def lean_theorem_has_sorry(path: Path, theorem_name: str) -> bool:

@@ -207,11 +207,16 @@ class QuintLeanCoverageCheckTest(unittest.TestCase):
         self.assertEqual(len(cleaned_lines), 3)
         self.assertIsNotNone(LEAN_THM_RE.match(cleaned_lines[2]))
 
-        interp_src = 'theorem unchecked : True := by\n  let marker := s!"{(sorry : Nat)}"\n  trivial\n'
+        interp_src = 'theorem unchecked : True := by\n  let marker := s!"{(/- } -/ (sorry : Nat))}"\n  trivial\n'
         with tempfile.TemporaryDirectory() as tmp:
             lean_file = Path(tmp) / "Interp.lean"
             lean_file.write_text(interp_src, encoding="utf-8")
             self.assertTrue(lean_theorem_has_sorry(lean_file, "unchecked"))
+
+        open_brace_src = 'def label := s!"{(/- { -/ (0 : Nat))}"\ntheorem after_label : True := by trivial\n'
+        cleaned = strip_lean_comments(open_brace_src)
+        found = [m.group(2) for line in cleaned.splitlines() if (m := LEAN_THM_RE.match(line))]
+        self.assertEqual(found, ["after_label"])
 
 
 if __name__ == "__main__":
