@@ -7,6 +7,7 @@
 - 原典の Spec を移植して落ちるケースは、対応する `bug` issue を起票し、`#[ignore = "<開いている bug の issue の URL>"]` を付けて `main` に入れてよい。
 - 理由の無い `#[ignore]`（`cfg_attr` 内の `ignore` を含む）は付けない（`scripts/check_ignored_tests.py` で機械検査される）。
 - その `bug` を直す PR は、**同じ PR 内で**該当の `#[ignore]` を外す（CI の `Ignored tests name no issue this PR closes` で機械検査される）。
+- 足す `#[ignore]` の理由が issue を名指しするなら、その issue は開いているものにする。PR の作成からマージまでの間にその issue が閉じたら、同じ検査が PR と merge_group で落とす（差分が足した ignore だけを見る。#1923）。issue を名指ししない理由（`requires quint CLI on PATH` など）は、この検査の対象外。
 - 台帳上、`#[ignore]` の残るケースは移植済みに数えない。
   - 出どころ：オーナー（2026-12-06「pekkoのspecを写す。ignoreで。」）、元帥（2026-12-06 `msg_70060250d7c7`、#1557）
 

@@ -21,13 +21,17 @@ use core::{
   any::{Any, TypeId},
   convert::Infallible,
   marker::PhantomData,
+  time::Duration,
 };
+
+use fraktor_actor_kernel::kernel::scheduler::Cancellable;
 
 use crate::{
   actor_ref::ActorRef,
   behavior::Behavior,
   context::{ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter},
   logging::ActorLogger,
+  timer::TimerScheduler,
 };
 
 /// Shows an [`ErasedActorContext`] to a behavior of `U` as its
@@ -101,6 +105,25 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
 
   fn set_logger_name(&mut self, name: &str) {
     self.erased.set_logger_name(name);
+  }
+
+  fn timer_scheduler(&mut self) -> TimerScheduler<U>
+  where
+    U: Clone + Send + Sync,
+  {
+    panic!(
+      "the child {} cannot create a typed TimerScheduler while starting with erased messages",
+      self.erased.self_ref().path()
+    )
+  }
+
+  fn schedule_once_erased(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<Infallible>,
+    message: Arc<dyn Any + Send + Sync>,
+  ) -> Arc<dyn Cancellable> {
+    self.erased.schedule_once_erased(delay, target, message)
   }
 
   fn spawn_message_adapter_erased(

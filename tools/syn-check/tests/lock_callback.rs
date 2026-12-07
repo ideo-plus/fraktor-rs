@@ -72,6 +72,99 @@ fn fields_read_on_self_are_looked_up_in_their_struct() {
   assert_eq!(lines("same_name_fields.rs"), vec![11, 31]);
 }
 
+/// #1606：型の情報を同じファイルから引く。11：構造体の型引数 `F: Fn()` を `impl` が `G` と
+/// 書く。25：構造体の `where` 節の `F: FnMut()` と束ねたガード。35：構造体は縛らず `impl` の
+/// `G: FnOnce()` が縛る。43・48：名前の無い欄 `self.0`（一時のガードと束ねたガード）。60：型の
+/// 別名。73：型引数つきの別名の別名。86：親に `Fn()` を持つ trait。96：親の親。142：型引数つきの別名
+/// `Slot<F>` の引数の `F: Fn()`。
+///
+/// 報告しないもの：`Clone` だけで縛った型引数（106）、`u32` の別名と閉包でない trait の欄（117・118）、
+/// 局所のタプルの `pair.0`（124、`Tuple` の `0` と見なさない）、古い値をガードの外で落とす形（129）、
+/// 別名 `Slot<T>` の中の `T` と同じ名前の、関係の無い型引数 `T: Fn()` がある `Slot<u32>`（152）。
+#[test]
+fn the_type_holes_of_issue_1606_are_reported() {
+  let found = violations("type_holes.rs");
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![11, 25, 35, 43, 48, 60, 73, 86, 96, 142]);
+  assert!(found[3].1.contains("`0` の古い値の `Drop`"), "{}", found[3].1);
+  assert!(found[5].1.contains("`shared` の古い値の `Drop`"), "{}", found[5].1);
+}
+
+/// #1607：束ねたガードからメソッド呼び出しを経て書く（17、`as_mut().unwrap()`）と、`?` を経て
+/// 書く（22、`get_mut(&key)?`）。#1849：ガードから借りて別の名前に束ねた参照への書き込み（52、
+/// `let inner = slot.as_mut().unwrap()`。58、`entry(key).or_insert(..)`。88、ガードの中の欄を借りた
+/// `&mut state.handler` で、借りるまでに通った欄 `handler` で引く）。`dyn` を持たない欄の同じ形（28）、束ねた名前そのものの付け替え
+/// （33）、古い値をガードの外で落とす形（39）、ガードでない値への `!` の代入（46）、`dyn` を持たない欄から
+/// 借りた参照への代入（64）、ガードから読んだ値（`len()`）を束ねた名前への代入（70）、`dyn` を持たない
+/// 欄 `count` を借りた参照への代入（94）は報告しない。
+#[test]
+fn writes_through_a_method_call_on_a_bound_guard_are_reported() {
+  let found = violations("written_through_method.rs");
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![17, 22, 52, 58, 88]);
+  assert!(found[0].1.contains("`sink` の古い値の `Drop`"), "{}", found[0].1);
+  assert!(found[1].1.contains("`sinks` の古い値の `Drop`"), "{}", found[1].1);
+  assert!(found[2].1.contains("`sink` の古い値の `Drop`"), "{}", found[2].1);
+  assert!(found[3].1.contains("`sinks` の古い値の `Drop`"), "{}", found[3].1);
+  assert!(found[4].1.contains("`handler` の古い値の `Drop`"), "{}", found[4].1);
+}
+
+/// 型の別名は、使う所の型引数を別名の型引数の場所に置き換えて読む。46：別名 `T` そのもの。58：
+/// `Wrapped<Box<dyn EventSink>>` の引数。報告しないもの：別名 `Slot<T>` の型引数 `T` は同じ名前の別名
+/// `T` と取り違えない（14）、構造体の型引数 `T` は同じ名前の別名より先に効く（24）、別名の中で使わない
+/// 型引数に渡した `dyn`（36）。24 段の別名の連鎖（94）は、別名ごとに一度だけ展開するので時間がかからない。
+/// 107：省いた引数の既定の型 `T = Box<dyn EventSink>`（明示した `Defaulted<u32>` の 111 は報告しない）。
+/// 125・129：const の型引数を先に持つ別名 `Array<const L: usize, T>` の `T` を、裸の `N` と `{ N }` の
+/// どちらでも宣言の位置で引く。自分を既定の型に持つ別名（141）は既定の型の展開を止め、前の型引数を
+/// すべて並べる既定の型の連鎖（179）は重ねずに読むので、どちらも時間がかからず報告しない。
+#[test]
+fn aliases_are_read_with_their_arguments_in_place() {
+  let started = std::time::Instant::now();
+  assert_eq!(lines("alias_shadowing.rs"), vec![46, 58, 107, 125, 129]);
+  assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+/// #1848：`Clone` の判定も欄の宣言の型を代入の判定と同じ情報で読む。12：構造体の型引数 `T: Clone`
+/// を `impl` が `U` と書く。20：名前の無い欄 `self.0`。32：型引数つきの別名 `Items<T>`。44：親に
+/// `Clone` を持つ trait `Message`。72：別名 `Items<M>` の引数の `M: Clone`（別名の型引数の名前と違う）。
+/// `Arc<T>` を写すだけの欄（54・62）と、別名の型引数と同じ名前の関係の無い `T: Clone` がある
+/// `Items<Arc<U>>`（82）は報告しない。94・104：const の型引数を先に持つ構造体を `impl` が `Fixed<N, U>` と
+/// 書くとき、`U` の境界を宣言の位置の `T`・`F` に渡す。116：別名の既定の型 `U = Vec<T>` は `T` を値で持つ。
+#[test]
+fn the_clone_holes_of_issue_1848_are_reported() {
+  let found = violations("clone_holes.rs");
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![12, 20, 32, 44, 72, 94, 104, 116]);
+  for (_, message) in &found[..6] {
+    assert!(message.contains("`cloned`（`Clone` の実装）"), "{message}");
+  }
+  assert!(found[6].1.contains("`action` の古い値の `Drop`"), "{}", found[6].1);
+  assert!(found[7].1.contains("`clone`（`Clone` の実装）"), "{}", found[7].1);
+}
+
+/// 既定の型の展開を止めるのは、同じ別名の同じ型引数へ戻るときだけ。`Pick` の `T` の既定の型 `Cached` の中の
+/// `Pick<u32>` は、`U` の既定の型 `Box<dyn EventSink>` を読む。欄の並びがどちらでも、`Pick`（15）と
+/// `Cached`（19）の両方への代入を報告する。
+#[test]
+fn a_default_stops_only_at_its_own_parameter() {
+  assert_eq!(lines("alias_default_pick_first.rs"), vec![15, 19]);
+  assert_eq!(lines("alias_default_cached_first.rs"), vec![15, 19]);
+}
+
+/// 既定の型は型引数ごとに一度だけ読む。どの既定の型も自分を引数なしで指す `Permuted`（10 個）と、既定の型が
+/// 自分を引数を1つずつ増やして指す `Wide`（25 個）は、どちらも型引数の数に比例する手間で終わり、`dyn` を
+/// 持たないので報告しない。
+#[test]
+fn defaults_are_read_once_per_parameter() {
+  let started = std::time::Instant::now();
+  assert_eq!(lines("alias_default_blowup.rs"), Vec::<usize>::new());
+  assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+/// 既定の型の中で展開しない別名は、同じ名前の標準のコンテナとみなさない。`type Vec<T> = Arc<T>` の
+/// ファイルの `Slot<T, U = Vec<T>>` は `T` を値で持たないので、`clone`（12）は報告しない。
+#[test]
+fn an_unexpanded_alias_is_not_the_container_it_names() {
+  assert_eq!(lines("alias_container_shadowing.rs"), Vec::<usize>::new());
+}
+
 /// 試験のファイル（`*_test.rs`）は対象外。
 #[test]
 fn test_files_are_out_of_scope() {

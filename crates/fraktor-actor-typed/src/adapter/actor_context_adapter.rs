@@ -20,12 +20,14 @@ use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
 use core::{
   any::{Any, TypeId},
   convert::Infallible,
+  time::Duration,
 };
 
 use fraktor_actor_kernel::kernel::{
   actor::{ActorContext as ClassicActorContext, DeadLetter},
   actor_ref::ActorRef as ClassicActorRef,
   routing::TimeoutException,
+  scheduler::Cancellable,
   supervision::SupervisorStrategy,
 };
 use spin::Mutex;
@@ -39,6 +41,7 @@ use crate::{
   behavior::Behavior,
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter},
   logging::{ActorLogger, NoopActorLogger},
+  timer::TimerScheduler,
 };
 
 fn tell_erased(target: &ClassicActorRef, message: Box<dyn Any + Send>, no_sender: ClassicActorRef) {
@@ -186,6 +189,22 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
 
   fn forget_behavior_on_failure(&mut self) {
     *self.on_failure = None;
+  }
+
+  fn timer_scheduler(&mut self) -> TimerScheduler<T>
+  where
+    T: Clone + Send + Sync,
+  {
+    panic!("ActorContextAdapter::timer_scheduler is not implemented on the actor system yet (#1967)")
+  }
+
+  fn schedule_once_erased(
+    &mut self,
+    _delay: Duration,
+    _target: &ActorRef<Infallible>,
+    _message: Arc<dyn Any + Send + Sync>,
+  ) -> Arc<dyn Cancellable> {
+    panic!("ActorContextAdapter::schedule_once is not implemented on the actor system yet (#1967)")
   }
 
   fn spawn_message_adapter_erased(

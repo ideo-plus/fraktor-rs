@@ -120,6 +120,16 @@ path = "tests/testkit/actor_test_kit_spec.rs"
 name = "actor_test_kit_java_test"
 path = "tests/testkit/actor_test_kit_java_test.rs"
 
+# Contract tests for Behaviors::with_timers and schedule_once (#1335).
+[[test]]
+name = "behavior_test_kit_timer_test"
+path = "tests/testkit/behavior_test_kit_timer_test.rs"
+
+# MBT replay of actor_context_timers.qnt (#1335).
+[[test]]
+name = "actor_context_timers_mbt_test"
+path = "tests/testkit/actor_context_timers_mbt_test.rs"
+
 # Contract tests for ActorContext message adapters and ask (#1334).
 [[test]]
 name = "behavior_test_kit_adapter_ask_test"

@@ -44,7 +44,7 @@ pub(super) fn method(call: &ExprMethodCall, cx: &FnContext<'_>) -> Option<String
 /// or the function must return one by value.
 fn clones_bound_generic(receiver: &Expr, cx: &FnContext<'_>) -> bool {
   let declared: Vec<bool> =
-    fields_on_the_way(receiver).iter().filter_map(|field| cx.field_holds_bound(field, "Clone")).collect();
+    field_uses_on_the_way(receiver).iter().filter_map(|field| cx.field_holds_bound(field, "Clone")).collect();
   if !declared.is_empty() {
     return declared.contains(&true);
   }
@@ -74,32 +74,30 @@ pub(super) fn passed_param(argument: &Expr, cx: &FnContext<'_>) -> Option<String
   cx.is_closure_param(&name).then_some(name)
 }
 
-/// A named field read on the way to a place. `on_self` when it is read
-/// right on `self` (`self.sink` in `self.sink.lock()`), so that its owner is
-/// the struct of the enclosing `impl`.
+/// A field read on the way to a place. `on_self` when it is read right on
+/// `self` (`self.sink` in `self.sink.lock()`), so that its owner is the struct
+/// of the enclosing `impl`. A `positional` field (`self.0`) is named by its
+/// index.
 #[derive(Clone)]
 pub(super) struct FieldUse {
   pub(super) name: String,
   pub(super) on_self: bool,
+  pub(super) positional: bool,
 }
 
-/// The names of the fields read on the way to `expr`, through method calls,
-/// indexing, `?`, `&`, `*` and parentheses.
-pub(super) fn fields_on_the_way(expr: &Expr) -> Vec<String> {
-  field_uses_on_the_way(expr).into_iter().map(|field| field.name).collect()
-}
-
-/// [`fields_on_the_way`], with whether each field is read right on `self`.
+/// The fields read on the way to `expr`, through method calls, indexing,
+/// `?`, `&`, `*` and parentheses.
 pub(super) fn field_uses_on_the_way(expr: &Expr) -> Vec<FieldUse> {
   let mut fields = Vec::new();
   let mut current = expr;
   loop {
     current = match current {
       | Expr::Field(field) => {
-        if let Member::Named(name) = &field.member {
-          let on_self = matches!(strip_parens(&field.base), Expr::Path(path) if path.path.is_ident("self"));
-          fields.push(FieldUse { name: name.to_string(), on_self });
-        }
+        let on_self = matches!(strip_parens(&field.base), Expr::Path(path) if path.path.is_ident("self"));
+        fields.push(match &field.member {
+          | Member::Named(name) => FieldUse { name: name.to_string(), on_self, positional: false },
+          | Member::Unnamed(index) => FieldUse { name: index.index.to_string(), on_self, positional: true },
+        });
         &field.base
       },
       | Expr::MethodCall(call) => &call.receiver,
