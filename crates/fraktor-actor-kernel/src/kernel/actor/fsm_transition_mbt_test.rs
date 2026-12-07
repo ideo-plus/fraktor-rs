@@ -34,7 +34,7 @@
 //! - `processNotice`: `run_until_idle`, which hands the machine every notice
 //!   that waits.
 //! - `init`: a new system, machine, and pair of listeners.
-//! - `stashWork`: `Work(n)` handed to the machine, which stashes it in state 0
+//! - `stashWork`: `Work` numbered `n` handed to the machine, which stashes it in state 0
 //!   and stays; `n` counts the stash as the model does.
 //! - `unstashAndGoto`: `"go"` handed to the machine, which calls `unstash_all`
 //!   and goes to state 1, so the stashed messages wait at the head of its
@@ -114,13 +114,22 @@ struct Log {
   data: Vec<(i32, i32)>,
   /// The next data of the last transition, to see whether it outlives it.
   next: Option<Weak<i32>>,
-  /// `(n, state)` of each stashed `Work(n)` the machine handled.
+  /// `(n, state)` of each stashed `Work` the machine handled again after
+  /// `unstash_all`: in state 1 as the model wants, or in state 0, the state
+  /// it was stashed in.
   work: Vec<(i64, i32)>,
+  /// The sends of the `Work` messages the machine has stashed.
+  stashed: BTreeSet<u64>,
 }
 
-/// A message the machine stashes in state 0 and handles in state 1.
+/// A message the machine stashes in state 0 and handles in state 1: the
+/// model's number `n`, and `send`, which tells this send apart from every
+/// other (`n` starts again after each unstash).
 #[derive(Clone, Copy)]
-struct Work(i64);
+struct Work {
+  n: i64,
+  send: u64,
+}
 
 fn notice_of(message: &Message) -> Option<Notice> {
   if let Some(current) = message.downcast_ref::<CurrentState<i32>>() {
@@ -164,11 +173,16 @@ fn machine(log: Arc<Mutex<Log>>, probe: Arc<DropProbe>) -> Fsm<i32, Arc<i32>> {
   for state in [0, 1] {
     let log = log.clone();
     fsm.when(state, move |context: &mut ActorContext<'_>, view: &FsmView<i32>, event: &Message, data: &Arc<i32>| {
-      if let Some(Work(n)) = event.downcast_ref::<Work>().copied() {
-        if state == 0 {
-          context.stash();
+      if let Some(Work { n, send }) = event.downcast_ref::<Work>().copied() {
+        let mut log = log.lock();
+        if state == 1 {
+          log.work.push((n, state));
         } else {
-          log.lock().work.push((n, state));
+          // A send stashed before is back from `unstash_all` in the old state.
+          if !log.stashed.insert(send) {
+            log.work.push((n, state));
+          }
+          context.stash();
         }
         return Some(FsmState::stay());
       }
@@ -388,13 +402,21 @@ struct FsmTransitionDriver {
   reported_read: usize,
   /// How many messages the machine has stashed, which numbers the next one.
   stashed: i64,
+  /// How many `Work` messages the replay has sent.
+  sends: u64,
   observed: FsmTransitionState,
 }
 
 impl Default for FsmTransitionDriver {
   fn default() -> Self {
-    let mut driver =
-      Self { world: World::new(), read: [(0, 0); 2], reported_read: 0, stashed: 0, observed: empty_observation() };
+    let mut driver = Self {
+      world: World::new(),
+      read: [(0, 0); 2],
+      reported_read: 0,
+      stashed: 0,
+      sends: 0,
+      observed: empty_observation(),
+    };
     driver.observe(Action::Init).expect("a new system observes cleanly");
     driver
   }
@@ -442,7 +464,8 @@ impl FsmTransitionDriver {
       | Action::Stay => self.world.direct("stay", sender),
       | Action::StashWork => {
         self.stashed += 1;
-        self.world.direct(Work(self.stashed), sender);
+        self.sends += 1;
+        self.world.direct(Work { n: self.stashed, send: self.sends }, sender);
       },
       | Action::UnstashAndGoto => {
         self.stashed = 0;

@@ -37,12 +37,15 @@
 ## 登録
 
 - `quint-verify/fsm_transition.json`（既存・1 件 1 ファイル）を継続使用（`spec`・`main`・`invariant` 変更なし）。
+- `ledger/mbt-targets/` には足さない。#1546 の受け入れ条件は `ledger/mbt-targets/` への登録も挙げているが、この作業の指示（coordinator、2026-12-07）では、`ledger/mbt-targets/` に足すのは、再生で bug が見つかったときの `bug-<N>.json` だけとしている。この PR の再生では bug は見つからなかった。`test-1539.json` は、この指示より前に入ったもの。
 
 ## 見直しと MBT への接続（claude / claude-opus-5-5）
 
 - **恒真でないか**：追加の不変条件のうち `nextStateDataClearedAfterTransition` と `unstashedDeliveredInNewState` は、正しい手では常に成り立ち、バグの action（`tickBugLeaksNextData`・`unstashBugOldState`）でだけ破れる。そのため、quint test の負の対照の run に加え、Rust の再生でも、この2つの action を `tick`・`unstashAndGoto` に差し替えた変異を退けることを確かめた（下記）。
 - **本番の関数との対応**：fraktor の `Fsm` は、遷移の次のデータを `on_transition_with_data` の引数として渡し、遷移のあとは持たない。`ActorContext::stash`・`unstash_all` は、退避したメッセージを mailbox の先頭へ戻す。
 - **仕様の直し（#1546 の見直し）**：再生では、退避から戻したメッセージを `run_one` で1通ずつ渡し、listener の停止の知らせを `run_until_idle` で処理する。そのため、知らせと戻したメッセージが同時に待つと、知らせの処理が戻したメッセージまで渡してしまう。そこで、両方が同時に待つ経路をモデルから外した。戻したメッセージが待つ間は、`stopListener` と、止まった listener への `subscribe` を取らない。知らせが待つ間は、`unstashAndGoto` を取らない。原典では、知らせ（system message）は戻したメッセージより先に処理されるので、外した経路の振る舞いは原典の順と食い違わない。
+- **購読と購読の解除の順（PR #1718 のレビュー）**：原典の `SubscribeTransitionCallBack`・`UnsubscribeTransitionCallBack` は、FSM が受ける普通のメッセージ（FSM.scala:834-848）なので、先頭へ戻したメッセージのあとに処理される。以前の仕様は、生きている listener への `subscribe` と `unsubscribe` を、戻したメッセージが待つ間も取っていた。`tick`・`stay`・`stashWork` と同じく、`mailbox` が空のときだけ取るようにし、冒頭の要件にも書いた。
+- **旧状態での再処理の観測（PR #1718 のレビュー）**：以前の再生は、状態0で受けた `Work` を退避するだけで記録しなかった。そのため「旧状態で処理した」は Rust 側で常に偽で、変異 `unstash-in-old-state` は、モデルが直接立てた真との比較だけで退けていた。`Work` に送るたびの番号を持たせ、状態0で、一度退避した `Work` をもう一度受けたら、旧状態での再処理として記録する。初めての退避は記録しない。`"go"` が状態を変えずに `unstash_all` する機械にすると、正の再生が食い違うことを確かめた。
 - **検査の大きさ**：Apalache は 5 手で約9秒、8 手で約18秒（`quint-verify/fsm_transition.json` の上限 60 秒・90 秒の半分を下回る）。quint-connect の乱択（seed 0x194、200 本×30 手）では、`stashWork` が195本、`unstashAndGoto` が118本、`deliverUnstashed` が69本の trace に現れる。
 
 ### Rust の再生

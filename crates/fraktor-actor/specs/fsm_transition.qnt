@@ -12,6 +12,11 @@
 // 2. `stash()` in state 0 followed by `unstashAll()` + `goto(1)`, which
 //    prepends stashed messages to the mailbox head so they are processed in
 //    the new state (1) in FIFO order before any subsequent external message.
+//    `SubscribeTransitionCallBack` and `UnsubscribeTransitionCallBack` are
+//    ordinary messages to the FSM (FSM.scala:834-848), so they are external
+//    messages too: `subscribe`, `unsubscribe`, `tick`, `stay` and `stashWork`
+//    wait until the unstashed messages are delivered (`mailbox` is empty).
+//    Only a stopped listener's notice is a system message (`processNotice`).
 module fsm_transition {
   type NextData = NoData | SomeData({ value: int })
   type Action = Init | Subscribe | Unsubscribe | StopListener | ProcessNotice
@@ -64,9 +69,8 @@ module fsm_transition {
   }
 
   action subscribe(l: int): bool = all {
-    // Watching a stopped listener again enqueues its notice: not while an
-    // unstashed message waits (see `stopListener`).
-    not(gone.contains(l)) or mailbox.length() == 0,
+    // An ordinary message: it comes after the unstashed messages.
+    mailbox.length() == 0,
     listeners' = listeners.union(Set(l)),
     if (gone.contains(l)) all {
       // Already stopped and its notice processed: watching it again
@@ -101,6 +105,8 @@ module fsm_transition {
   }
 
   action unsubscribe(l: int): bool = all {
+    // An ordinary message: it comes after the unstashed messages.
+    mailbox.length() == 0,
     listeners' = listeners.exclude(Set(l)),
     state' = state,
     stateData' = stateData,
