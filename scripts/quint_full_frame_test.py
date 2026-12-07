@@ -6,6 +6,10 @@ The negative control is #1275 (42e5be802): it changed
 test_actor_auto_receive.qnt, the PR Quint Verify checked it with 5 steps only,
 and the weekly full run found the deadlock at 8 steps after the merge (#1462).
 The selection must pick that spec for that commit.
+
+The second is #1592 (#1603): main changed listeners_order.qnt after the
+event's base.sha, the diff against that base counted it as the PR's, and the
+full run of a spec the PR did not change timed out.
 """
 
 from __future__ import annotations
@@ -131,6 +135,54 @@ class WorkflowTests(unittest.TestCase):
         run = step[step.index("run: "):].splitlines()[0]
         self.assertIn("--base HEAD^1", run)
         self.assertNotIn("pull_request.base.sha", step[:step.index("run: ")])
+
+
+class MainMovedTests(unittest.TestCase):
+    """A PR run checks out the merge of the PR head into a main that moved after the event's base.sha."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        root = self.root = Path(self.directory.name)
+        git(root, "init", "-q", "-b", "main")
+        git(root, "config", "user.email", "test@example.invalid")
+        git(root, "config", "user.name", "test")
+        (root / "specs").mkdir()
+        for name in ("pr", "main", "registered"):
+            (root / f"specs/{name}.qnt").write_text(f"module {name} {{}}\n", encoding="utf-8")
+        self.register(entry("specs/pr.qnt"), entry("specs/main.qnt"), entry("specs/registered.qnt"))
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "base")
+        self.stale_base = git(root, "rev-parse", "HEAD").strip()
+        git(root, "checkout", "-q", "-b", "pr")
+        (root / "specs/pr.qnt").write_text("module pr { val x = 1 }\n", encoding="utf-8")
+        git(root, "commit", "-qam", "the PR changes its spec")
+        git(root, "checkout", "-q", "main")
+        (root / "specs/main.qnt").write_text("module main { val x = 1 }\n", encoding="utf-8")
+        self.register(entry("specs/pr.qnt"), entry("specs/main.qnt"), entry("specs/registered.qnt", full_timeout_sec=240))
+        git(root, "commit", "-qam", "main changes another spec and a registration")
+        git(root, "merge", "-q", "--no-ff", "-m", "the merge a PR run checks out", "pr")
+
+    def register(self, *specs):
+        write_registry(self.root, mbt_registry.QUINT_FILE, {"specs": list(specs)})
+
+    def picked(self, base):
+        manifest = self.root / "m.json"
+        with open(self.root / "stdout.txt", "w") as stdout:
+            saved, sys.stdout = sys.stdout, stdout
+            try:
+                quint_full_frame.main(["--root", str(self.root), "--base", base, "--output", str(manifest)])
+            finally:
+                sys.stdout = saved
+        return [item["spec"] for item in json.loads(manifest.read_text(encoding="utf-8"))["specs"]]
+
+    def test_only_the_specs_the_pr_changes_are_picked(self):
+        # The workflow passes the first parent of the merge (WorkflowTests).
+        self.assertEqual(self.picked("HEAD^1"), ["specs/pr.qnt"])
+
+    def test_the_stale_base_picks_what_only_main_changed(self):
+        # 負の対照：#1603 の前の数え方（event の base.sha と merge の HEAD を比べる）。
+        self.assertEqual(sorted(self.picked(self.stale_base)), ["specs/main.qnt", "specs/pr.qnt", "specs/registered.qnt"])
 
 
 class CliTests(unittest.TestCase):

@@ -51,9 +51,10 @@ pub struct TestKitSettings {
 }
 
 impl TestKitSettings {
-  /// Returns the settings for the given actor system.
+  /// Returns the settings for the given actor system, with the time factor
+  /// that `FRAKTOR_TEST_TIME_FACTOR` names (1.0 when it is unset or invalid).
   pub fn from_system(_system: &ActorSystem) -> Self {
-    Self::with_time_factor(TestTimeFactor::default())
+    Self::with_time_factor(TestTimeFactor::from_env())
   }
 
   /// Returns the settings with `factor` as `fraktor.test.timefactor`.

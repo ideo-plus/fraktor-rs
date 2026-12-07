@@ -97,6 +97,7 @@ fn level_of(id: i64) -> Result<LogLevel> {
 
 fn id_of(level: LogLevel) -> i64 {
   match level {
+    | LogLevel::Off => i64::from(i32::MIN),
     | LogLevel::Error => 1,
     | LogLevel::Warning => 2,
     | LogLevel::Info => 3,

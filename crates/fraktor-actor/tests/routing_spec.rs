@@ -35,7 +35,7 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
   routing::{GetRoutees, Routees},
   setup::ActorSystemSetup,
-  supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy},
+  supervision::{Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy},
 };
 
 struct TestActor;
@@ -277,7 +277,7 @@ impl Actor for Dies {
     }
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
     context.tell(&self.test_actor, "restarted");
   }
 }

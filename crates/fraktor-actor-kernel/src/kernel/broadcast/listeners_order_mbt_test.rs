@@ -24,12 +24,13 @@
 //! - `listen(a)` and `bugListen(a)`: a [`Subscribe`] of listener `a`.
 //! - `deafen(a)`: an [`Unsubscribe`] of listener `a`.
 //!
-//! The compared `walk` is the order in which a [`WithSubscribers`] visits the
-//! listeners. The negative control replays the spec's broken `bugListen`,
-//! which appends in registration order; the set keeps the order, so the
-//! replay stops on `walk`.
+//! The compared state is read from the order in which a [`WithSubscribers`]
+//! visits the listeners: `members` is the listeners it visits and `before`
+//! is every pair `(x, y)` it visits `x` before `y`. The negative control
+//! replays the spec's broken `bugListen`, which appends in registration order;
+//! the set keeps the order, so the replay stops on `before`.
 
-use alloc::{format, string::String, string::ToString, vec::Vec};
+use alloc::{collections::BTreeSet, format, string::String, string::ToString, vec::Vec};
 use core::cmp::Ordering;
 
 use quint_connect::{
@@ -76,7 +77,8 @@ fn listeners() -> Vec<ActorRef> {
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct ListenersOrderState {
-  walk: Vec<i64>,
+  members: BTreeSet<i64>,
+  before: BTreeSet<(i64, i64)>,
 }
 
 struct ListenersOrderDriver {
@@ -115,7 +117,9 @@ impl ListenersOrderDriver {
 
 impl State<ListenersOrderDriver> for ListenersOrderState {
   fn from_driver(driver: &ListenersOrderDriver) -> Result<Self> {
-    Ok(Self { walk: driver.walk.clone() })
+    let walk = &driver.walk;
+    let before = walk.iter().enumerate().flat_map(|(i, x)| walk[i + 1..].iter().map(move |y| (*x, *y))).collect();
+    Ok(Self { members: walk.iter().copied().collect(), before })
   }
 }
 
@@ -176,7 +180,7 @@ fn rust_rejects_traces_that_walk_in_registration_order() {
     "stepBugRegistrationOrder",
     ListenersOrderDriver::default(),
     Some("bugListen"),
-    |model, rust| model.walk != rust.walk,
+    |model, rust| model.before != rust.before,
     |observed| run_test(observed, config),
   )]);
 }

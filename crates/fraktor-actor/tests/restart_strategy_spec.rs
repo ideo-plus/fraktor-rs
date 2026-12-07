@@ -146,7 +146,7 @@ impl Actor for CountingEmployee {
     assert!(!is_crash(&message), "Crashing...");
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarts.fetch_add(1, Ordering::SeqCst);
   }
 
@@ -165,7 +165,7 @@ impl Actor for ImmortalEmployee {
     assert!(!is_crash(&message), "Crashing...");
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarts.fetch_add(1, Ordering::SeqCst);
   }
 }
@@ -465,7 +465,7 @@ impl Actor for CrashedWindowEmployee {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarts.fetch_add(1, Ordering::SeqCst);
   }
 

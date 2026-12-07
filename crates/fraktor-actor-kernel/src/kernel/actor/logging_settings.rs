@@ -48,6 +48,8 @@ impl LoggingSettings {
   }
 
   /// Returns a copy of these settings with `pekko.loglevel` set to `level`.
+  ///
+  /// [`LogLevel::Off`] turns logging off, as `pekko.loglevel = "OFF"`.
   #[must_use]
   pub const fn with_log_level(mut self, level: LogLevel) -> Self {
     self.log_level = level;

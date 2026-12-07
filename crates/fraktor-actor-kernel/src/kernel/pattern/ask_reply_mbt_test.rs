@@ -358,6 +358,24 @@ fn stopping_an_ask_reply_address_rejects_each_mutant() {
       at: "StopFromSystem",
       differs: |model, rust| model.outcome != rust.outcome,
     },
+    // A stop from the actor's context does not reach the ask (#775).
+    RunMutant {
+      name: "context-stop-keeps-pending",
+      from: "action stopFromContext: bool = transition(complete(s, Stopped), StopFromContext)",
+      to: "action stopFromContext: bool = transition(s, StopFromContext)",
+      run: "stopFromContextTest",
+      at: "StopFromContext",
+      differs: |model, rust| model.outcome != rust.outcome,
+    },
+    // A stop ends the ask without telling its watcher (#705).
+    RunMutant {
+      name: "stop-skips-watcher-notice",
+      from: "notices: r.notices + (if (r.watching) 1 else 0) }",
+      to: "notices: r.notices }",
+      run: "stopFromSystemTest",
+      at: "StopFromSystem",
+      differs: |model, rust| model.notices != rust.notices,
+    },
     // Watching an address that has ended gives no notice.
     RunMutant {
       name: "watch-after-end-silent",

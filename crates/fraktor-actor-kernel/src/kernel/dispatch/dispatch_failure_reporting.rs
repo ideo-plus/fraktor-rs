@@ -123,6 +123,7 @@ fn standard_out_line(event: &dyn LogEvent) -> String {
     | LogLevel::Warning => "WARN",
     | LogLevel::Info => "INFO",
     | LogLevel::Debug => "DEBUG",
+    | LogLevel::Off => "OFF",
   };
   let line = format!("[{level}] [{}] {}", event.log_source(), event.message());
   let cause = event.cause_name().filter(|name| *name != Error::NO_CAUSE_NAME);

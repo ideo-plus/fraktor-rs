@@ -385,7 +385,7 @@ impl Actor for Node {
     assert!(returns, "the pre_restart failed");
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     let mut script = self.shared.lock().unwrap();
     let counts = script.counts(self.name);
     counts.inst = true;

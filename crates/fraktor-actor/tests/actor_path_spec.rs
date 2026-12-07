@@ -249,13 +249,12 @@ fn create_correct_to_string_with_address() {
 
 // "An ActorPath" must { "not allow path separators in RootActorPath's name" in { ... } }
 #[test]
+#[should_panic(expected = "is a path separator")]
 fn not_allow_path_separators_in_root_actor_path_name() {
-  let err = RootActorPath::with_name(address("pekko", "mysys"), "/user/boom/*");
-  assert!(err.is_err());
-  assert!(err.unwrap_err().contains("is a path separator"));
-
   // check that creating such path still works
   assert!(ActorPath::from_string("pekko://mysys/user/boom/*").is_some());
+
+  RootActorPath::with_name(address("pekko", "mysys"), "/user/boom/*");
 }
 
 // "An ActorPath" must { "detect valid and invalid chars in host names when not using
@@ -284,7 +283,7 @@ fn not_fail_fast_if_the_check_is_called_on_valid_chars_in_host_names() {
     address_with("pekko", "sys", "fu.is_valid.org", 0),
   ];
   for a in valid {
-    assert!(a.check_host_characters().is_ok());
+    a.check_host_characters();
   }
 }
 
@@ -297,9 +296,26 @@ fn fail_fast_if_the_check_is_called_when_invalid_chars_are_in_host_names() {
     address_with("pekko", "sys", "fu.is_valid.org", 0),
   ];
   for a in valid {
-    assert!(a.check_host_characters().is_ok());
+    a.check_host_characters();
   }
 
-  assert!(address_with("pekko", "sys", "in_valid", 0).check_host_characters().is_err());
-  assert!(address_with("pekko", "sys", "invalid._org", 0).check_host_characters().is_err());
+  assert_eq!(
+    panic_text(|| address_with("pekko", "sys", "in_valid", 0).check_host_characters()),
+    "requirement failed: Using invalid host characters 'Some(in_valid)' in the Address is not allowed."
+  );
+  assert_eq!(
+    panic_text(|| address_with("pekko", "sys", "invalid._org", 0).check_host_characters()),
+    "requirement failed: Using invalid host characters 'Some(invalid._org)' in the Address is not allowed."
+  );
+}
+
+/// Returns the text of the panic `body` raises, as `intercept[IllegalArgumentException]`
+/// catches the exception the original throws.
+fn panic_text(body: impl FnOnce()) -> String {
+  let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).expect_err("the check did not panic");
+  payload
+    .downcast_ref::<String>()
+    .cloned()
+    .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_string()))
+    .expect("the panic carries text")
 }
