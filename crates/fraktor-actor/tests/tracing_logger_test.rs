@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::TracingLogger;
 use fraktor_actor_kernel::kernel::actor::logging::{
-  LogClass, LogLevel, LogPublisher, LoggerInitialized, Mdc, MdcValue,
+  LogClass, LogLevel, LogMarker, LogMarkerAdapter, LogPublisher, LoggerInitialized, Mdc, MdcValue,
 };
 use fraktor_actor_kernel::kernel::actor::{Props, UnhandledMessage};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
@@ -97,5 +97,28 @@ fn a_str_value_in_the_diagnostic_context_is_its_text() {
   assert_eq!(event.names(), ["message", "count", "pekkoAddress", "pekkoSource", "sourceActorSystem", "user"]);
   assert_eq!(event.field("user"), Some("alice"));
   assert_eq!(event.field("count"), Some("3"));
+  spec.terminate();
+}
+
+/// Pekko puts a marker's properties in SLF4J's MDC (`Slf4jLogger.scala:137-143`),
+/// apart from the message, the marker and the cause, and puts `pekkoSource`
+/// after them: a property named `message` is a second field of that name, and
+/// one named `pekkoSource` gives way to the logger's (#1354).
+#[test]
+fn a_marker_property_named_like_a_field_of_the_event() {
+  const SOURCE: &str = "TracingLoggerMarkerNames";
+  let (mut spec, capture) = start("TracingLoggerMarkerNames");
+  let mut properties = Mdc::new();
+  properties.insert(String::from("message"), MdcValue::from("from the marker"));
+  properties.insert(String::from("pekkoSource"), MdcValue::from("from the marker"));
+  LogMarkerAdapter::new(spec.system().event_stream(), SOURCE, LogClass::new(0))
+    .info(LogMarker::with_properties("named", properties), "the message");
+
+  let pick = |event: &CapturedEvent| event.field("pekkoSource") == Some(SOURCE);
+  spec.await_cond(|| !capture.events(pick).is_empty(), Duration::from_secs(5));
+  let event = capture.events(pick).remove(0);
+  assert_eq!(event.names(), ["message", "marker", "message", "pekkoAddress", "pekkoSource", "sourceActorSystem"]);
+  assert_eq!(event.fields[0].1, "the message");
+  assert_eq!(event.fields[2].1, "from the marker");
   spec.terminate();
 }

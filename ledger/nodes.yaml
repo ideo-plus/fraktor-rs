@@ -27189,6 +27189,9 @@ nodes:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/slf4j_logger_spec.rs
     tests_not_counted:
+    - test: slf4j_logger_must_emit_marker_properties_as_fields
+      kind: auxiliary
+      reason: "#1354 で足した、DeadLetterListener の marker（pekkoDeadLetter）の属性 pekkoMessageClass が tracing の欄に出ることを確かめる補助の試験。原典のケースではない"
     - test: slf4j_logger_must_log_error_with_stack_trace
       kind: deferred
       reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"

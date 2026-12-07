@@ -16,6 +16,10 @@
 
 //! The marker that a log event may carry.
 
+#[cfg(test)]
+#[path = "log_marker_test.rs"]
+mod tests;
+
 use alloc::string::String;
 
 use crate::kernel::actor::logging::Mdc;

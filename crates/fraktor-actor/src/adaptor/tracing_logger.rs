@@ -53,8 +53,12 @@ const ADDRESS_FIELD: &str = "pekkoAddress";
 ///   with the cause's name and message, the parts SLF4J takes as the marker
 ///   and the `Throwable`.
 /// - Each property of the marker is one field, written as a context value is.
-///   Pekko puts the properties in the MDC first (`Slf4jLogger.withMdc`), so a
-///   field below of the same name replaces a property.
+///   Pekko puts the properties in the MDC first (`Slf4jLogger.withMdc`), then
+///   the three names below, then the context, so each name has one value: one
+///   of the three names replaces a property of its name, and a context entry
+///   replaces either. A property named `message`, `marker` or `cause` is a
+///   second field of that name, in the fallback event too, since SLF4J keeps
+///   the MDC apart from the message, the marker and the cause.
 /// - The fields `pekkoSource`, `sourceActorSystem` and `pekkoAddress`, and one
 ///   field for each entry of the event's diagnostic context, carry what
 ///   Pekko puts in SLF4J's MDC under the same names. A context entry named

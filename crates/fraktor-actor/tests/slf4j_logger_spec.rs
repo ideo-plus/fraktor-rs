@@ -65,7 +65,9 @@ use fraktor_actor::adaptor::TracingLogger;
 use fraktor_actor_kernel::kernel::actor::logging::{
   LogClass, LogLevel, LogMarker, LogMarkerAdapter, LogPublisher, Mdc, MdcValue,
 };
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, DiagnosticActorLogging, Props,
+};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventStream;
 use fraktor_actor_kernel::kernel::message::Message;
@@ -283,5 +285,29 @@ fn slf4j_logger_must_support_null_values_in_custom_mdc() {
   assert_eq!(event.level, Level::INFO);
   assert_eq!(event.target, type_name::<LogProducer>());
   assert_eq!(event.field("ticketDesc"), Some("null"));
+  spec.terminate();
+}
+
+// The marker of a dead letter (#1354): `DeadLetterListener` publishes an `Info`
+// with the marker `pekkoDeadLetter` and its property `pekkoMessageClass`
+// (`ActorLogMarker.deadLetter`), and `Slf4jLogger.scala:137-143` puts every
+// property of the marker in the MDC, so the property is a field next to
+// `marker`. Not a case of the original.
+#[derive(Clone)]
+struct MarkerPropertyDeadLetterPayload;
+
+#[test]
+fn slf4j_logger_must_emit_marker_properties_as_fields() {
+  const SYSTEM: &str = "Slf4jLoggerSpecMarkerProps";
+  let (mut spec, _stream, capture) = start(SYSTEM);
+  spec.system_mut().start_dead_letter_listener(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None));
+
+  let dead_letters = spec.system().dead_letters();
+  dead_letters.tell(MarkerPropertyDeadLetterPayload, dead_letters.clone());
+
+  let event = await_event(&mut spec, capture, |event| {
+    event.field("sourceActorSystem") == Some(SYSTEM) && event.field("marker") == Some("pekkoDeadLetter")
+  });
+  assert_eq!(event.field("pekkoMessageClass"), Some(type_name::<MarkerPropertyDeadLetterPayload>()));
   spec.terminate();
 }
