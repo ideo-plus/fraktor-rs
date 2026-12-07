@@ -453,6 +453,49 @@ impl SupervisorStrategy {
     }
   }
 
+  /// Replaces the retry limit of a one-for-one or restart-always strategy.
+  ///
+  /// Mirrors `OneForOneStrategy.withMaxNrOfRetries`.
+  pub(crate) fn with_max_nr_of_retries(mut self, max_retries: RestartLimit) -> Self {
+    self.policy = match self.policy {
+      | Policy::OneForOne { window, restart_initialization_failures, .. } => {
+        Policy::OneForOne { max_retries, window, restart_initialization_failures }
+      },
+      | Policy::RestartAlways => {
+        Policy::OneForOne { max_retries, window: RestartWindow::Unbounded, restart_initialization_failures: false }
+      },
+      | Policy::StopAlways => {
+        if self.decider.is_none() {
+          self.decider = Some(Arc::new(|_child, cause| match cause.kind() {
+            | FailureKind::NonException => Directive::Escalate,
+            | _ => Directive::Stop,
+          }));
+          self.decider_custom = true;
+        }
+        Policy::OneForOne { max_retries, window: RestartWindow::Unbounded, restart_initialization_failures: false }
+      },
+      | Policy::AllForOne { window, .. } => Policy::AllForOne { max_retries, window },
+    };
+    self
+  }
+
+  /// Returns the finite retry maximum when one is configured, or `None` when
+  /// retries are unbounded.
+  pub(crate) fn max_nr_of_retries(&self) -> Option<u32> {
+    match self.policy {
+      | Policy::OneForOne { max_retries, .. } | Policy::AllForOne { max_retries, .. } => max_retries.maximum(),
+      | Policy::RestartAlways | Policy::StopAlways => None,
+    }
+  }
+
+  /// Returns the finite time window of a one-for-one or all-for-one strategy.
+  pub(crate) fn within_time_range(&self) -> Option<Duration> {
+    match self.policy {
+      | Policy::OneForOne { window, .. } | Policy::AllForOne { window, .. } => window.duration(),
+      | Policy::RestartAlways | Policy::StopAlways => None,
+    }
+  }
+
   /// Returns the action to take for a failed child.
   ///
   /// `failure` is the kind of failure the child raised. Restart limits and time

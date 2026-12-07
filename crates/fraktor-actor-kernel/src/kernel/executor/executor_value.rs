@@ -2020,6 +2020,11 @@ impl SharedTables {
     self.dead_letters.as_ref().clone()
   }
 
+  /// Returns the parent of `actor`, when one is registered in the tree.
+  pub(crate) fn parent_of(&self, actor: &ActorRef) -> Option<ActorRef> {
+    self.tree.parent_of(actor)
+  }
+
   /// Returns a non-owning handle to the dead letters handle of the system,
   /// for the system handles to read it without borrowing the executor.
   pub(crate) fn dead_letters_weak(&self) -> Weak<ActorRef> {
