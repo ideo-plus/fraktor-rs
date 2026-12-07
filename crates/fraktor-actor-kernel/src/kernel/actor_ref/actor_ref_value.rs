@@ -30,6 +30,7 @@ use crate::kernel::actor_ref::{ActorUid, DeadLettersEndpoint, Endpoint, GatedBou
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
+use crate::kernel::executor::ActorTree;
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ExecutorId;
 use crate::kernel::executor::NoOpBoundary;
@@ -633,6 +634,25 @@ impl ActorRef {
         dead_letters.owner.get().and_then(Weak::upgrade).map(|tables| tables.wait_drivers())
       },
       | Endpoint::Routed(routed) => routed.head_mailbox().executor().and_then(|executor| executor.wait_drivers()),
+      | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
+    }
+  }
+
+  /// Returns the actor tree of the system this handle sends into, where an
+  /// ask to it registers its reply address under `/temp`, as Pekko's
+  /// `PromiseActorRef` registers with the provider of the asked actor
+  /// (`pattern/AskSupport.scala` L598-599). A handle reaches it as it reaches
+  /// [`Self::wait_drivers`]; a handle to its own boundary, or to a mailbox
+  /// whose system is gone, has none.
+  pub(crate) fn actor_tree(&self) -> Option<Arc<ActorTree>> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.executor().and_then(|executor| executor.actor_tree()),
+      | Endpoint::GatedBoundary(gated) => gated.gate.actor_tree(),
+      | Endpoint::RoutedBoundary(routed) => routed.gate.as_ref().and_then(BoundaryGate::actor_tree),
+      | Endpoint::DeadLetters(dead_letters) => {
+        dead_letters.owner.get().and_then(Weak::upgrade).map(|tables| tables.actor_tree())
+      },
+      | Endpoint::Routed(routed) => routed.head_mailbox().executor().and_then(|executor| executor.actor_tree()),
       | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
     }
   }

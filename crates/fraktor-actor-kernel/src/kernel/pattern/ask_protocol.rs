@@ -41,7 +41,7 @@ use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef, SystemRo
 use crate::kernel::actor_system::{SignalWaker, WaitDeadline, WaitDrivers};
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::execution_host::ignore_unwind;
-use crate::kernel::executor::{FunctionBoundary, ShardBoundary};
+use crate::kernel::executor::{FunctionBoundary, ShardBoundary, TempActorRegistration};
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{ReplyOutcome, ReplySink, TemporaryReply};
 use crate::kernel::routing::AskTimeoutException;
@@ -134,6 +134,9 @@ struct AskState {
   pending: Vec<PipedRecipient>,
   /// The boundary of the reply address, closed once the ask ends.
   boundary: Option<Weak<FunctionBoundary>>,
+  /// The reply address registered under `/temp`, unregistered once the ask
+  /// ends.
+  temp: Option<TempActorRegistration>,
   deadline_timer: Option<ArmedDeadline>,
   timer: AskTimer,
   wakers: Vec<Waker>,
@@ -189,6 +192,7 @@ impl AskState {
       outcome: None,
       pending: Vec::new(),
       boundary: None,
+      temp: None,
       deadline_timer: None,
       timer,
       wakers: Vec::new(),
@@ -332,7 +336,7 @@ struct AskSink {
 
 impl ReplySink for AskSink {
   fn deliver(&self, outcome: ReplyOutcome, notify: &mut dyn FnMut()) {
-    let (timed_out, (pending, forwarded), boundary, deadline_timer, wakers, settle) = {
+    let (timed_out, (pending, forwarded), boundary, temp, deadline_timer, wakers, settle) = {
       let mut state = self.slot.lock();
       // The deadline is read with the time the outcome is recorded at, under
       // the same lock: a reply or a stop that comes after the deadline ends
@@ -353,10 +357,23 @@ impl ReplySink for AskSink {
         | ReplyOutcome::TimedOut(cause) => state.time_out(cause),
       };
       let settle = state.on_settle.take().zip(state.final_result());
-      (timed_out, completed, state.boundary.take(), state.deadline_timer.take(), state.take_wakers(), settle)
+      (
+        timed_out,
+        completed,
+        state.boundary.take(),
+        state.temp.take(),
+        state.deadline_timer.take(),
+        state.take_wakers(),
+        settle,
+      )
     };
     if let Some(boundary) = boundary.and_then(|boundary| boundary.upgrade()) {
       boundary.close();
+    }
+    // `PromiseActorRef.stop` unregisters the address once it has stopped
+    // (`pattern/AskSupport.scala` L670-673).
+    if let Some(temp) = temp {
+      temp.release();
     }
     wake_all(wakers);
     if let Some(armed) = deadline_timer {
@@ -629,6 +646,13 @@ impl ActorRef {
     });
     slot.lock().boundary = Some(Arc::downgrade(&fn_boundary));
     let replier = ActorRef::for_temporary_reply(next_actor_id(), path, fn_boundary, system_route);
+    // Registered under `/temp` of the asked actor's system, so that a
+    // selection of the address reaches it, as `PromiseActorRef` registers with
+    // the provider of the asked actor (`pattern/AskSupport.scala` L598-599).
+    if let Some(tree) = self.actor_tree() {
+      let temp = TempActorRegistration::register(&tree, name, &replier);
+      slot.lock().temp = Some(temp);
+    }
     let wait_drivers = self.wait_drivers();
     send(replier);
     AskHandle { slot, reply: Some(reply), wait_drivers }

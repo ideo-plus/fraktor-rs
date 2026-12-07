@@ -299,13 +299,14 @@ impl ActorTree {
   /// forgets the ones that no handle reaches any more.
   ///
   /// Mirrors `LocalActorRefProvider.registerTempActor`
-  /// (`ActorRefProvider.scala:610-613`), which the original calls once a
-  /// `PromiseActorRef` has its path (`AskSupport.scala:598-599`).
-  pub(crate) fn register_temp_actor(&self, name: String, actor: &ActorRef) {
-    let weak = actor.downgrade();
+  /// (`ActorRefProvider.scala:610-613`). [`TempActorRegistration`] is the
+  /// only caller.
+  ///
+  /// [`TempActorRegistration`]: crate::kernel::executor::TempActorRegistration
+  pub(crate) fn register_temp_actor(&self, name: String, actor: WeakActorRef) {
     let released = self.state.with(|state| {
       let mut released = state.release_gone_temp_actors();
-      released.extend(state.temp_children.insert(name, weak));
+      released.extend(state.temp_children.insert(name, actor));
       released
     });
     drop(released);
@@ -314,14 +315,20 @@ impl ActorTree {
   /// Forgets the temporary actor `name` under `/temp` while it is `actor`.
   ///
   /// Mirrors `LocalActorRefProvider.unregisterTempActor`
-  /// (`ActorRefProvider.scala:615-618`), which `PromiseActorRef.stop` calls
-  /// (`AskSupport.scala:673`).
-  pub(crate) fn unregister_temp_actor(&self, name: &str, actor: &ActorRef) {
+  /// (`ActorRefProvider.scala:615-618`).
+  pub(crate) fn unregister_temp_actor(&self, name: &str, actor: &WeakActorRef) {
     let removed = self.state.with(|state| match state.temp_children.get(name) {
-      | Some(registered) if registered.names(actor) => state.temp_children.remove(name),
+      | Some(registered) if registered.same_actor(actor) => state.temp_children.remove(name),
       | _ => None,
     });
     drop(removed);
+  }
+
+  /// Returns how many temporary actors the table under `/temp` holds,
+  /// reachable or not.
+  #[cfg(test)]
+  pub(crate) fn temp_actor_count(&self) -> usize {
+    self.state.with(|state| state.temp_children.len())
   }
 
   /// Returns the temporary actor `name` under `/temp`, if it is registered

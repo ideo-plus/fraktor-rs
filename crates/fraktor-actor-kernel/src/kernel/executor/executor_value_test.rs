@@ -68,10 +68,6 @@ impl ActorCell {
 }
 
 impl SharedTables {
-  pub(crate) fn actor_tree(&self) -> Arc<ActorTree> {
-    Arc::clone(&self.tree)
-  }
-
   fn actor_count(&self) -> usize {
     self.inner.with(|s| s.actors.len())
   }

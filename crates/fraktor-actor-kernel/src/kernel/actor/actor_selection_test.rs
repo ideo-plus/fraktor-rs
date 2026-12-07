@@ -42,6 +42,7 @@ use crate::kernel::sync::Weak;
 use crate::kernel::tests::ChannelBoundary;
 
 mod selection_incarnation_mbt_test;
+mod temp_container_mbt_test;
 
 struct NoOp;
 

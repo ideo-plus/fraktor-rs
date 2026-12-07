@@ -20,6 +20,7 @@ mod scatter_gather_timeout_key;
 mod shard_boundary;
 mod supervision_sends;
 mod system_lifecycle;
+mod temp_actor_registration;
 mod user_guardian_sender_generation;
 mod user_guardian_watch_delivery;
 
@@ -38,3 +39,4 @@ pub(crate) use noop_boundary::NoOpBoundary;
 pub(crate) use scatter_gather_timeout_end::ScatterGatherTimeoutEnd;
 pub(crate) use scatter_gather_timeout_key::ScatterGatherTimeoutKey;
 pub use shard_boundary::ShardBoundary;
+pub(crate) use temp_actor_registration::TempActorRegistration;

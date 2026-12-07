@@ -1,0 +1,9 @@
+{
+  "source": "crates/fraktor-actor-kernel/src/kernel/actor/temp_container_mbt_test.rs",
+  "manifest": "tools/kernel-source-tests/Cargo.toml",
+  "target": "kernel_source_tests",
+  "job": "quint",
+  "step": "quint-connect MBT",
+  "test": "kernel_crate::kernel::actor::actor_selection::tests::temp_container_mbt_test::temp_container_matches_quint_spec",
+  "spec": "crates/fraktor-actor/specs/temp_container.qnt"
+}

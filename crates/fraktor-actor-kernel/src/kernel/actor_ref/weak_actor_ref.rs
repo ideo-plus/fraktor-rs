@@ -55,8 +55,8 @@ impl WeakActorRef {
     self.endpoint.is_gone()
   }
 
-  /// Returns whether this handle names the same actor as `actor`.
-  pub(crate) fn names(&self, actor: &ActorRef) -> bool {
-    self.identity == *actor
+  /// Returns whether this handle and `other` name the same actor.
+  pub(crate) fn same_actor(&self, other: &WeakActorRef) -> bool {
+    self.identity == other.identity
   }
 }
