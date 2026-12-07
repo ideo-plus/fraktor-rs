@@ -334,10 +334,12 @@ fn assert_rejected_at(json: &str, mutant: &str, expected: &[(&str, &str)]) {
 #[test]
 fn actor_context_adapter_ask_rejects_keeping_first_adapter() {
   // Registering `A` again replaces the adapter; the mutant keeps the first one.
+  // Which adapter is registered shows only when a message goes through it, so
+  // the replay first differs at the delivery after the second registration.
   assert_rejected_at(
     include_str!("actor_context_adapter_ask_keeps_first_adapter_traces.json"),
     "keeps_first_adapter",
-    &[("messageAdapterOverwriteTest", "step 3 (registerMessageAdapter(\"A\"))")],
+    &[("messageAdapterOverwriteTest", "step 4 (deliverViaAdapter(\"A\"))")],
   );
 }
 
