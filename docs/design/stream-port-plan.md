@@ -15,7 +15,7 @@
 3. **島の境目の要求の規約（Publisher・Subscriber・Subscription の形）は、公開の相互運用と切り離して段1から内部に持つ。** 原典の島の境目（`impl/PhasedFusingActorMaterializer.scala:795-829`）と `TestSource`・`TestSink`（`stream-testkit/.../StreamTestKit.scala:1133-1150`）がこの規約の上にあるからである。Reactive Streams の crate との公開の相互運用は決めずに案だけにする（§3.2）。
 4. **段の中の利用者の関数の失敗は、既定は原典と同じ `map(f)` の形で、std では panic を捕まえて decider に渡す。** 失敗を `Result` で返す `try_map` などは、既定を変えない拡張として足す（元帥の判断2、§2.3）。
 5. **順方向で起こしても、条件は Pekko 互換と原典の Spec の移植である（オーナー 2026-12-07）。** 各段は、その範囲の原典の Spec を先に RED で移し、実装で通す。段の完了は、そのケースが移植されて通ること（か、オーナーが承認した除外）で決まる。SRS・EARS・Gherkin・Quint は原典のケースに結び、移植の代わりにしない（§4.1、§5）。
-6. **最初に通す1本は `SourceSpec` の「Single Source must produce element」（`stream-tests/.../scaladsl/SourceSpec.scala:56-64`）。** `request(1)` の前に何も届かず、1件の後に完了が届くことを見る。その前に、その範囲の SRS・EARS・Gherkin、Quint、MBT の再生、Lean にかける判定、それらを見る検査をそろえる（§5）。
+6. **最初に通す1本は `SourceSpec` の「Single Source must produce element」（`stream-tests/.../scaladsl/SourceSpec.scala:56-64`）。** `request(1)` の後に1件と完了が届くことを見る（要求の前に届かないことは Quint と MBT で見る、§5.1）。その前に、その範囲の SRS・EARS・Gherkin、Quint、MBT の再生、Lean にかける判定、それらを見る検査をそろえる（§5）。
 7. **量。** 原典の Spec・Test は 300 ファイル、棚卸しの台本で拾えたケースは 3,044（棚卸し §1.1）。段1〜12 に 2,673、決めずに案だけ出す Java の DSL・JVM 固有・Reactive Streams の相互運用・TCK に 371 を割り当てた（§5.2）。既存の台本 `ledger_scala_cases.py` が読めない 148 ファイル（1,754 ケース）は「数え未確認」として段ごとに分けて書いた（#1846 で直す）。起動に要る actor の未移植の機能は 4 件（棚卸し §3.1）。
 
 ---
@@ -132,7 +132,7 @@ Lean にかけるのは上の表の「入れる」の行だけで、Charon・Aen
 
 ### 1.5 依存の検査
 
-段1で `scripts/check_crate_dependencies.py` に stream の行を入れる（判断3）。まだ無い crate の名前も表に入れ、作られた時点で検査が当たるようにする。
+段1で `scripts/check_crate_dependencies.py` に stream の行を入れる（判断3）。まだ無い crate の名前も表に入れ、作られた時点で検査が当たるようにする。今の検査は、`ALLOWED` にある crate が Cargo metadata に無いと違反にする（`scripts/check_crate_dependencies.py` の `is missing from Cargo metadata`）。だから段1では、まだ作らない crate を「予約」として別に持ち、metadata に無いことを許し、作られた後は同じ表で依存を検査する変更も入れる。予約の crate が作られたのに予約のままなら落とす。この変更の負の対照（予約でない crate が欠けたら落ちる、予約の crate が許さない依存を持ったら落ちる）を `scripts/check_crate_dependencies_test.py` に足す。
 
 | crate | 許す依存（fraktor の中） |
 |:---|:---|
@@ -232,7 +232,7 @@ N2 は crate の中の DSL を2か所に分けるので、利用者向けのま�
 Rust の形：
 
 - `AsyncCallback<T>` は `Arc` の共有の状態と島の actor の `ActorRef` を持つ。スレッドの境目なので `Arc` を使う。
-- 状態の遷移（`Pending` から `Initialized` へ）は stream の閉区間のロック（§2.15）の中で行い、ためた事象はロックの外へ取り出してから送る。handler はいつも島の actor の中で、ロックの外で走る（試作 Q3）。
+- 開始のときの順は原典の `onStart`（`stage/GraphStage.scala:1467-1478`）と同じにする。ロックの中でためた事象を取り出して状態を `NoPendingEvents` にし、ロックの外で順に島の actor へ送る。送り終えたら、もう一度ロックを取り、その間に新しくたまった事象が無ければ `Initialized` にし、あれば同じことを繰り返す。`Initialized` になるまで、ほかのスレッドの `invoke` は直接送らずにためるので、ためた事象はいつも後の `invoke` より先に mailbox に入る。handler はいつも島の actor の中で、ロックの外で走る（試作 Q3）。この順は `async_callback.qnt` の不変条件にする（§4.2）。
 - `invoke_with_feedback` は actor の kernel の future（`ask` と同じ完了の型）で返し、止まった後の失敗は `StreamDetachedException` に当たる `Err` にする（`Future[T]` の失敗は完了の値の `Err`）。
 
 ### 2.5 タイマー
@@ -260,7 +260,7 @@ Rust の形：
 Rust の形：
 
 - 利用者向けの `Source<Out, Mat>`・`Flow<In, Out, Mat>`・`Sink<In, Mat>` は型引数を持ち、`via_mat(flow, combine: fn(L, R) -> M)` などで型のついた合成を受ける。
-- 中の `Traversal` は型を消し、materialized value を `Box<dyn Any + Send>` のスタックで運ぶ。`Transform` と `Compose` は型のついた閉包を消して持つ。型に戻す（downcast）のは `run` の最後の1か所だけにする。原典が `Any` のスタックを使うのと同じ形で、型の誤りは外の型引数で起こり得ない。
+- 中の `Traversal` は型を消し、materialized value を `Box<dyn Any + Send>` のスタックで運ぶ。`Transform` と `Compose` は、DSL が型を知っている所（`via_mat` などの呼び出し）で、型のついた関数を「消した値を受けて型に戻し、関数を呼び、結果をまた消す」閉包に包んで持つ。たとえば `combine: fn(i32, String) -> usize` は、スタックの2つの値を `i32` と `String` に戻してから呼ばれる。型に戻すのはこの包む閉包の中と、`run` が最後の値を利用者の `Mat` に戻す所だけにする。原典が `Any` のスタックを使うのと同じ形で、戻す型は外の型引数が決めるので、型の誤りは起こり得ない（戻せなければ内部の誤りとして panic にする）。
 - `SystemMaterializer` は actor の拡張（`register_extension`、`crates/fraktor-actor-kernel/src/kernel/actor_system/actor_system_value.rs:595`）で、`MaterializerGuardian` を `system_actor_of`（`actor_system_guardians.rs:103`）で作る。原典はこの guardian を internal dispatcher で動かす（`SystemMaterializer.scala:65-71`）。fraktor に internal dispatcher はまだ無い（#256）。
 
 ### 2.8 fusing と非同期の境界
@@ -274,7 +274,7 @@ Rust の形：同じく、`async` は属性で、組み立てが島を切る。�
 | 所 | 原典 | 数え方 | Rust |
 |:---|:---|:---|:---|
 | 島の中の接続 | `stage/GraphStage.scala:735-752`、`:872-893` | 要求は高々1。pull の後にだけ push でき、2度の pull と、pull の前の push は失敗（`IllegalArgumentException`） | domain の遷移の判定。失敗は panic（原典の回復不能な例外に当たる）。試作 Q1 で網羅を確かめた |
-| 島の入口 | `impl/fusing/ActorGraphInterpreter.scala:153-260` | バッファは 2 のべき。上流へ `max(1, size/2)` ずつ要求し、束を使い切ったら次を要求する。あふれたら `Input buffer overrun` | domain の数え方と、kernel のリングバッファ |
+| 島の入口 | `impl/fusing/ActorGraphInterpreter.scala:153-300` | バッファは 2 のべき。購読したときにバッファ全体の `size` 件を先に要求し（`:298`）、その後は `max(1, size/2)` 件を取り出すたびに同じ数を補う（`:174`、`:209-222`）。あふれたら `Input buffer overrun` | domain の数え方と、kernel のリングバッファ |
 | 島の出口 | `:584-594` | 下流の要求を足し、`Long` があふれたら `Long.MaxValue` で止める（規則 3.17）。1 未満の要求は取り消しと失敗 | domain。`i64` で飽和させる |
 | 既定の大きさ | `reference.conf:16-18`（`initial-input-buffer-size = 4`、`max-input-buffer-size = 16`） | 属性 `InputBuffer`（`Attributes.scala:445`） | 同じ既定値 |
 
@@ -387,7 +387,7 @@ Rust の形：島の actor は shell の `Vec` を持ち、子の shell は acto
 | `stage_lifecycle.qnt` | stage の `preStart`・`postStop`・`completeStage`・`failStage`・`cancelStage`・keepGoing | `preStart` は1回で最初、`postStop` は1回で最後。全ポートが閉じて keepGoing でなければ止まる。`completeStage` は入力を取り消し出力を完了する | `stage/GraphStage.scala:904-1000`、`impl/fusing/GraphInterpreter.scala:752-866` | 段1（最初の1本の範囲）、段2で広げる |
 | `virtual_publisher.qnt` | `Sink.asPublisher` の仮の publisher：利用者の購読と、島の出口の登録の順、購読の期限 | どちらが先でも購読者は1回だけ `on_subscribe` を受ける。2人目の購読者は拒まれる。期限の後の購読は失敗を受ける | `impl/StreamLayout.scala:473-536`、`impl/Sinks.scala:88-109`、`impl/StreamSubscriptionTimeout.scala` | 段1 |
 | `boundary_demand.qnt` | 島の境目の要求の数、入力のバッファ、`Long.MaxValue` の飽和 | バッファはあふれない。要求の合計は届いた数とバッファの空きを超えない。飽和の後も要求は減らない。取り消しの後に `on_next` を送らない | `impl/fusing/ActorGraphInterpreter.scala:153-260`、`:426-620`、`impl/ReactiveStreamsCompliance.scala` | 段1 |
-| `async_callback.qnt` | materialize の前にためた事象と、開始・止まった後 | ためた事象は開始の後に送った順で1回ずつ届く。止まった後の `invoke_with_feedback` は失敗する | `stage/GraphStage.scala:1433-1530` | 段6 |
+| `async_callback.qnt` | materialize の前にためた事象と、開始・止まった後 | ためた事象は開始の後に送った順で1回ずつ届き、開始の途中にほかのスレッドが送った事象より先に届く。止まった後の `invoke_with_feedback` は失敗する | `stage/GraphStage.scala:1433-1530` | 段6 |
 | `stage_timers.qnt` | 世代の番号つきのタイマー | 取り消したタイマーと古い世代の知らせは `onTimer` に届かない | `stage/GraphStage.scala:1952-2102` | 段6 |
 | `supervision.qnt` | decider の指示ごとの stage の振る舞い | `Resume` は失敗した要素を捨てて次の要求に進む。`Restart` は状態を作り直す。`Stop` は stage を失敗させる | `impl/fusing/Ops.scala:69-260`、`Supervision.scala` | 段4 |
 | `materialization.qnt` | 走査と島の切り方、materialized value の合成 | 島の数は `async` の数で決まる。`Keep` の合成の順が組み立ての順と同じ | `impl/TraversalBuilder.scala`、`impl/PhasedFusingActorMaterializer.scala:175-430` | 段3 |
@@ -414,7 +414,7 @@ Rust の形：島の actor は shell の `Vec` を持ち、子の shell は acto
 | かける | かけない（理由） |
 |:---|:---|
 | ポートの状態の遷移と事象の判定（「pull の前に push できない」「cancel の後は push の事象にならない」を定理にする） | interpreter の列と chasing（可変の状態。Quint と MBT で見る） |
-| 要求の束と飽和の計算（「飽和の後も要求は減らない」「束の大きさは 1 以上でバッファの半分以下」） | 非同期の callback・KillSwitch・Hub（並行。Quint で見る） |
+| 要求の束と飽和の計算（「飽和の後も要求は減らない」「最初の要求はバッファの大きさ」「補う束の大きさは 1 以上で `max(1, size/2)` 以下」） | 非同期の callback・KillSwitch・Hub（並行。Quint で見る） |
 | バッファの大きさの検査、取り消しの戦略の解決、stage の終わりの判定 | actor・タイマー・入出力（時間と外の世界） |
 
 ### 4.6 そろったことを見る検査
@@ -428,7 +428,10 @@ Rust の形：島の actor は shell の `Vec` を持ち、子の shell は acto
 | 台帳 | `ledger/tools/ledger_node_check.py`、`report_ledger_1to1.py` | ケースの数と移植の状態 |
 | 依存の向き | `scripts/check_crate_dependencies.py`、#930 の ArchUnitRust | §1.5 |
 
-段の入口では、その段の領域について上の6つが緑で、`requirements_trace.py` の領域の穴が issue つきの GAP だけであることを見る。
+段の入口と完了で見るものを分ける。対象のコードは段の中で初めて書くので、コードに対する再生と証明は入口には置けない。
+
+- **入口**：その段の領域の SRS・EARS・Gherkin、`.qnt`（`quint (specs)` と `Quint Verify Gate` が緑）、`links.yaml` の結び（`requirements_trace.py` の穴が issue つきの GAP だけ）、MBT の再生の形（再生の登録と、どの run をどの Rust の試験で再生するかの表）、Lean にかける判定の一覧と定理の文、移す原典の Spec の一覧がそろっている。
+- **完了**：原典の Spec のケースが移植されて通る（か、オーナーが承認した除外）。Rust の MBT の再生と負の対照が通る。domain の crate の判定が Lean Verify で証明される。台帳と依存の向きの検査が緑。
 
 ### 4.7 stream-testkit を段1に入れる
 
@@ -452,7 +455,7 @@ c.expectNext(1)
 c.expectComplete()
 ```
 
-これが通るのに要るもの：`Source.single`、`Sink.asPublisher`（内部の規約の出口）、`SystemMaterializer`（`runWith` が系から materializer を引く）、島の actor、`TestSubscriber.manualProbe`。背圧（`request(1)` の前に `on_next` が届かない）と完了（1件の後に `on_complete`）を、`port_protocol.qnt`・`boundary_demand.qnt` の不変条件と結ぶ。
+これが通るのに要るもの：`Source.single`、`Sink.asPublisher`（内部の規約の出口）、`SystemMaterializer`（`runWith` が系から materializer を引く）、島の actor、`TestSubscriber.manualProbe`。このケースが原典で確かめるのは、`request(1)` の後に1件と完了が届くことである。`request(1)` の前に `on_next` が届かないことは、このケースの手順では確かめていない（`manualProbe` は要求の無い `on_next` も記録するので、先に届いても `expectNext(1)` は通る）。原典のケースはそのまま移し、手順を足さない。要求の前に届かないことは、`boundary_demand.qnt` の不変条件（要求の合計を超えて届かない）と、その MBT の再生と負の対照（要求の前に送る壊した版を退ける）で確かめる。完了が最後の1件の後に届くことは `port_protocol.qnt` で見る。
 
 ### 5.2 段の表
 
