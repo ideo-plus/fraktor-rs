@@ -388,20 +388,26 @@ impl ActorTree {
   /// Returns the parent of `actor` in this tree, checking exact path lookup
   /// first and falling back to the grandparent's child table (for terminating
   /// cells or function reference parents).
+  ///
+  /// Mirrors `InternalActorRef.getParent`, which a stopped actor still
+  /// answers with the parent that created it: a handle at the parent's path
+  /// that was created after `actor` is a later incarnation, not that parent,
+  /// so a stopped `actor` whose parent was replaced has none here.
   pub(crate) fn parent_of(&self, actor: &ActorRef) -> Option<ActorRef> {
     let parent_path = actor.path().parent();
     let parent_key = parent_path.to_string();
     let grandparent_key = parent_path.parent().to_string();
     let parent_name = parent_path.name();
     self.state.with(|state| {
-      if let Some(parent) = state.by_path.get(&parent_key) {
-        return Some(parent.clone());
-      }
-      state
-        .children
-        .get(&grandparent_key)
-        .and_then(|list| single_child(list, parent_name))
-        .map(|entry| entry.actor.clone())
+      let parent = match state.by_path.get(&parent_key) {
+        | Some(parent) => Some(parent.clone()),
+        | None => state
+          .children
+          .get(&grandparent_key)
+          .and_then(|list| single_child(list, parent_name))
+          .map(|entry| entry.actor.clone()),
+      };
+      parent.filter(|parent| state.is_current(actor) || parent.created_before(actor))
     })
   }
 

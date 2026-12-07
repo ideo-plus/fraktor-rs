@@ -73,10 +73,10 @@ struct Fixture {
 
 fn fixture() -> Fixture {
   let mut system = ActorSystem::new("TemporaryReplySpec", Arc::new(ChannelBoundary::new()));
-  let address = system.function_ref("address", |_: &ActorRef, _: Message| {});
+  let address = system.function_ref("address", |_: Option<&ActorRef>, _: Message| {});
   let watchers = [
-    system.function_ref("first", |_: &ActorRef, _: Message| {}),
-    system.function_ref("second", |_: &ActorRef, _: Message| {}),
+    system.function_ref("first", |_: Option<&ActorRef>, _: Message| {}),
+    system.function_ref("second", |_: Option<&ActorRef>, _: Message| {}),
   ];
   Fixture { _system: system, address, watchers }
 }

@@ -56,7 +56,7 @@ ln -s <Aeneas の release を展開した場所> .aeneas
 mkdir -p .lake && ln -s <ビルド済みの Mathlib を持つ packages> .lake/packages
 ```
 
-Lean の実行は `tools/lean/scripts/build.sh` から流す（#1697）。どの口も `heavy-queue run --exclusive --` に並べ（Mac 全体で同時1本）、`LEAN_NUM_THREADS` を 4 にする。独占の札の外で直接 `lake build` や `lake env lean` を流すと、`lakefile.lean` と `HeavyQueueGuard.lean` の番人が理由と正しい呼び方を出して止める。ファイル1つの検査も例外にしない（2026-12-07 のカーネルパニックを受けた元帥の決め。戻す条件は `scripts/build.sh` の冒頭）。
+Lean の実行は `tools/lean/scripts/build.sh` から流す（#1697）。どの口も `heavy-queue run --kind lean --` に並べ（Lean は Mac 全体で同時1本、ほかの札とは並んで走る）、`LEAN_NUM_THREADS` を 4 にする。`lean` の札（か独占の札）の外で直接 `lake build` や `lake env lean` を流すと、`lakefile.lean` と `HeavyQueueGuard.lean` の番人が理由と正しい呼び方を出して止める。ファイル1つの検査も例外にしない（2026-12-07 のカーネルパニックを受けた元帥の決め。戻す条件は `scripts/build.sh` の冒頭）。
 
 ```sh
 scripts/build.sh run bash syn-check/extract.sh                        # judge を Lean に訳す（syn-check/.extract/Judge.lean）

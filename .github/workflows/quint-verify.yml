@@ -98,10 +98,15 @@ jobs:
       # time-balanced shard from quint-verify/ (#1341, #1417, #1709). Generated
       # outside the repository, a changed entry does not show up in the action's
       # own diff, so an empty base-ref makes it verify every spec in the shard.
+      # Each spec is stopped at its cutoff, 120 seconds or its registered
+      # timeout_sec if longer (#1936). timeout_sec stays the guideline an author
+      # keeps under: on a busy runner a spec under its 60-second guideline ran
+      # 60.04 seconds and failed an unrelated merge group (2026-12-07). The time
+      # margin job warns past 80% of the guideline.
       - name: Assemble the Quint verify manifest
         env:
           SHARD: ${{ matrix.shard }}
-        run: python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json" --shard "$((SHARD - 1))" --shards 4
+        run: python3 scripts/mbt_registry.py quint-manifest "$RUNNER_TEMP/quint-verify.json" --shard "$((SHARD - 1))" --shards 4 --cutoff-sec 120
       - uses: j5ik2o/ci/actions/quint-verify@e6ce08875c4739bdb65e8cb88fa7e376c135471a
         with:
           manifest: ${{ runner.temp }}/quint-verify.json
@@ -167,9 +172,11 @@ jobs:
             exit 1
           fi
 
-  # Warns about each spec past half its time limit, before a slower runner
-  # times it out in a required job (#1593, after #1569 and #1602). It only
-  # warns: the step continues on error, and no required check needs this job.
+  # Warns about each spec close to its time, before a slower runner stops it in
+  # a required job (#1593, after #1569 and #1602): in Quint Verify (PR), past
+  # 80% of its guideline (the registered timeout_sec, #1936); in the full
+  # jobs, past half of the limit it ran under. It only warns: the step
+  # continues on error, and no required check needs this job.
   quint-time-margin:
     name: Quint Verify time margin
     needs: [quint-verify-pr, quint-verify-full-changed, quint-verify-full]
@@ -187,7 +194,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: Warn about the specs past half their limit
+      - name: Warn about the specs close to their time
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}

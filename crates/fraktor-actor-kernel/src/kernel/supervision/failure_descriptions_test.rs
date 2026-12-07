@@ -62,7 +62,7 @@ type Published = (String, Option<String>, bool);
 fn published_failures(system: &mut ActorSystem, payload: fn() -> Box<dyn Any + Send>) -> Vec<Published> {
   let errors = Arc::new(Mutex::new(Vec::new()));
   let observed = Arc::clone(&errors);
-  let listener = system.function_ref("errors", move |_: &ActorRef, message: Message| {
+  let listener = system.function_ref("errors", move |_: Option<&ActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<Error>() {
       observed.lock().unwrap().push((
         String::from(error.message()),

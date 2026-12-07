@@ -66,6 +66,8 @@ module bounded_blocking_queue {
   var nextValue: int
   var nextTaker: int
   var lastAction: str
+  // The elements before the last step (ghost, for the invariants of a step).
+  var preQueue: List[int]
 
   // --- The defects the negative controls take, each named once ---
 
@@ -77,6 +79,10 @@ module bounded_blocking_queue {
   pure def dropsNotEmptySignal(bug: str): bool = bug == "put_no_signal"
   // A woken putter offers without checking the size again.
   pure def skipsRecheck(bug: str): bool = bug == "no_recheck"
+  // A sender whose push time-out is up gives up although the queue has room.
+  pure def givesUpAtDeadline(bug: str): bool = bug == "gives_up_at_deadline"
+  // A removal whose equality panics drops the elements.
+  pure def panicEmpties(bug: str): bool = bug == "panic_empties"
 
   val current: Queue = {
     queue: queue,
@@ -126,6 +132,7 @@ module bounded_blocking_queue {
     nextValue' = values,
     nextTaker' = takers,
     lastAction' = name,
+    preQueue' = queue,
   }
 
   action init: bool = all {
@@ -140,6 +147,7 @@ module bounded_blocking_queue {
     nextValue' = 0,
     nextTaker' = 0,
     lastAction' = "init",
+    preQueue' = List(),
   }
 
   // put(e) (:50-66): inserts when the size is below the capacity, else
@@ -234,6 +242,30 @@ module bounded_blocking_queue {
   action wakePutter: bool = wakePutterWith("none")
   action wakeTaker: bool = wakeTakerWith("none")
 
+  // A sender of a mailbox whose offer was refused and whose push time-out is
+  // up offers once more (`offer(e, timeout, unit)` at :99-113 checks the
+  // size before the time left): it takes room it finds, and gives up only on
+  // a full queue.
+  action lateRetryWith(bug: str): bool = all {
+    quiescent,
+    nextValue < MaxValues,
+    val accepted = queue.length() < Capacity and not(givesUpAtDeadline(bug))
+    val after = if (accepted) insert(current, nextValue, "none") else current
+    become(after, "lateRetry", lastPolled, accepted, nextValue + 1, nextTaker),
+  }
+
+  // `remove(e)` (:144-153) whose element equality panics: the call unwinds,
+  // and the queue keeps every element.
+  action panickingRemoveWith(bug: str): bool = all {
+    quiescent,
+    queue.length() > 0,
+    val after = if (panicEmpties(bug)) { ...current, queue: List() } else current
+    become(after, "panickingRemove", lastPolled, lastOfferAccepted, nextValue, nextTaker),
+  }
+
+  action lateRetry: bool = lateRetryWith("none")
+  action panickingRemove: bool = panickingRemoveWith("none")
+
   action step: bool = any {
     putElement,
     takeElement,
@@ -244,6 +276,8 @@ module bounded_blocking_queue {
     signalNotEmptyFromOutside,
     wakePutter,
     wakeTaker,
+    lateRetry,
+    panickingRemove,
   }
 
   // --- Invariants ---
@@ -262,7 +296,16 @@ module bounded_blocking_queue {
   // A woken waiter is the only one running: at most one is woken at a time.
   val oneWokenAtATime: bool = wokenPutters.length() + wokenTakers.length() <= 1
 
-  val invariant: bool = bounded and noLostWakeup and oneWokenAtATime
+  // A late retry takes room exactly when the queue had room before it.
+  val lateRetryTakesRoom: bool =
+    lastAction == "lateRetry" implies (lastOfferAccepted == (preQueue.length() < Capacity))
+
+  // A removal whose equality panics leaves the elements as they were.
+  val panickingRemoveKeepsElements: bool =
+    lastAction == "panickingRemove" implies queue == preQueue
+
+  val invariant: bool =
+    bounded and noLostWakeup and oneWokenAtATime and lateRetryTakesRoom and panickingRemoveKeepsElements
 
   // --- Runs ---
 
@@ -370,6 +413,31 @@ module bounded_blocking_queue {
       .then(wakeTaker)
       .expect(received == Map(0 -> 0, 1 -> 1) and parkedTakers == List() and invariant)
 
+  // A sender whose time is up still takes the room a take made.
+  run lateRetryTakesRoomTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(takeElement)
+      .then(lateRetry)
+      .expect(lastOfferAccepted and queue == List(1, 2) and invariant)
+
+  run lateRetryGivesUpWhenFullTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(lateRetry)
+      .expect(not(lastOfferAccepted) and queue == List(0, 1) and invariant)
+
+  run panickingRemoveKeepsElementsTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(panickingRemove)
+      .expect(queue == List(0, 1) and invariant)
+      .then(takeElement)
+      .expect(received == Map(0 -> 0) and invariant)
+
   // --- Negative controls (the invariant is not vacuous) ---
 
   run bugSignalDroppedTest =
@@ -402,4 +470,19 @@ module bounded_blocking_queue {
       .then(signalNotFullFromOutside)
       .then(wakePutterWith("no_recheck"))
       .expect(queue.length() == 3 and not(bounded) and not(invariant))
+
+  run bugGivesUpAtDeadlineTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(takeElement)
+      .then(lateRetryWith("gives_up_at_deadline"))
+      .expect(not(lastOfferAccepted) and not(lateRetryTakesRoom) and not(invariant))
+
+  run bugPanicEmptiesTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(panickingRemoveWith("panic_empties"))
+      .expect(queue == List() and not(panickingRemoveKeepsElements) and not(invariant))
 }

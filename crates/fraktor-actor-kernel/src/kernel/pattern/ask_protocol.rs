@@ -697,7 +697,9 @@ impl ActorRef {
   /// and the handle is [`AskHandle::refused`]: the `scheduleOnce` in Pekko's
   /// `PromiseActorRef.apply` throws on the system's stopped scheduler before
   /// the question is sent (`AskSupport.scala` L728,
-  /// `LightArrayRevolverScheduler.scala` L225-238).
+  /// `LightArrayRevolverScheduler.scala` L225-238). A system whose tables
+  /// have been released is not found, so its question is sent as to a live
+  /// one.
   pub(crate) fn start_ask_with(
     &self,
     prefix: &str,

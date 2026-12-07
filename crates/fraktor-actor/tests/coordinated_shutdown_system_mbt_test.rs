@@ -118,7 +118,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
     ActorSystemSetup::empty().with_setup(settings),
   );
   let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
-  let actor = system.function_ref("watched", |_: &ActorRef, _: Message| {});
+  let actor = system.function_ref("watched", |_: Option<&ActorRef>, _: Message| {});
   if first.waits_for_actor {
     co.add_actor_termination_task("before-actor-system-terminate", "watched", &actor, None).unwrap();
   }

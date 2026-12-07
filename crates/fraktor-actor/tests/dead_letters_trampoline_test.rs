@@ -99,7 +99,7 @@ type Log = Arc<Mutex<Seen>>;
 fn subscribe_resender(system: &mut ActorSystem, target: ActorRef, final_number: u32) -> Log {
   let log: Log = Arc::new(Mutex::new(Seen::default()));
   let sink = Arc::clone(&log);
-  let collector = system.function_ref("dead-letter-resender", move |_self: &ActorRef, message: Message| {
+  let collector = system.function_ref("dead-letter-resender", move |_self: Option<&ActorRef>, message: Message| {
     let Some(letter) = message.downcast_ref::<DeadLetter>() else {
       return;
     };
@@ -142,7 +142,7 @@ fn a_thousand_resends_to_a_stopped_actor_finish_flat_on_the_senders_thread() {
   let mut system = ActorSystem::new("DeadLettersTrampoline", Arc::new(ChannelBoundary::new()));
   let target = stopped_actor(&mut system);
   let log = subscribe_resender(&mut system, target.clone(), RESENDS);
-  let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+  let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   let outer_thread = std::thread::current().id();
   let seen = {
@@ -200,7 +200,7 @@ fn a_thousand_resends_finish_flat_with_the_sender_thread_trampoline() {
   );
   let target = stopped_actor(&mut system);
   let log = subscribe_resender(&mut system, target.clone(), RESENDS);
-  let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+  let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   let outer_thread = std::thread::current().id();
   let seen = {

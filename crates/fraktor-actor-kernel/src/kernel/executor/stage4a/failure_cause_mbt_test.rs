@@ -406,7 +406,7 @@ fn first_difference(model: &Seen, shared: &Shared) -> Option<Difference> {
 fn replay<'a>(run: &str, steps: &'a [Step]) -> Result<(), Rejection<'a>> {
   let mut system = with_catcher(run);
   let shared: Shared = Arc::new(spin::Mutex::new(Script::of(run, steps)));
-  let grandparent = system.function_ref("g", |_: &ActorRef, _: Message| {});
+  let grandparent = system.function_ref("g", |_: Option<&ActorRef>, _: Message| {});
   spawn_parent(&system, &grandparent, &shared);
   system.run_until_idle();
   let child = shared.lock().child.clone().expect("the parent started its child");
@@ -417,7 +417,7 @@ fn replay<'a>(run: &str, steps: &'a [Step]) -> Result<(), Rejection<'a>> {
       // The failing message comes from a sender numbered as the model numbers
       // it: the value the failure raises.
       let number = shared.lock().next_value;
-      let sender = system.function_ref(&alloc::format!("s{number}"), |_: &ActorRef, _: Message| {});
+      let sender = system.function_ref(&alloc::format!("s{number}"), |_: Option<&ActorRef>, _: Message| {});
       shared.lock().senders.push((number, sender.clone()));
       child.tell("fail", sender);
       system.run_until_idle();

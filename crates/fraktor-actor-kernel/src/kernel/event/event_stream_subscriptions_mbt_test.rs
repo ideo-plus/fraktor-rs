@@ -165,7 +165,7 @@ impl World {
     let (sender, inbox) = mpsc::channel();
     let recipients = [Recipient::First, Recipient::Second, Recipient::Logger].map(|who| {
       let sender = sender.clone();
-      system.function_ref(&format!("{who:?}"), move |_: &ActorRef, message: Message| {
+      system.function_ref(&format!("{who:?}"), move |_: Option<&ActorRef>, message: Message| {
         if !message.is::<InitializeLogger>() {
           sender.send(who).expect("the replay is still recording deliveries");
         }

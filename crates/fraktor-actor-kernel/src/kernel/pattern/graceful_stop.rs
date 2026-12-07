@@ -59,7 +59,9 @@ pub fn graceful_stop(target: &ActorRef, timeout: Duration) -> GracefulStopFuture
 /// On a system that has terminated, the stop fails at once with
 /// [`ScheduleError::SchedulerShutDown`](crate::kernel::scheduler::ScheduleError::SchedulerShutDown)
 /// and sends nothing, where Pekko's `scheduleOnce` throws
-/// `IllegalStateException` on the stopped scheduler.
+/// `IllegalStateException` on the stopped scheduler. This holds while the
+/// terminated system is still held: once every handle on it has been
+/// dropped, the stop no longer finds it and runs as on a live system.
 ///
 /// As Pekko's documentation warns, a `true` result does not mean the parent
 /// has processed the termination: the stop and the release of the target's

@@ -190,7 +190,11 @@ fn unhandled_user_receive_clears_failed_sender_before_later_self_stop() {
   let observed_hooks = Arc::clone(&calls);
   let observer = system.function_ref("receipt-and-termination-observer", move |sender, message| {
     if let Some(notice) = message.downcast_ref::<Terminated>() {
-      watched.lock().unwrap().push((notice.target().clone(), sender.clone(), observed_hooks.lock().unwrap().len()));
+      watched.lock().unwrap().push((
+        notice.target().clone(),
+        sender.cloned().expect("Terminated carries the ended actor"),
+        observed_hooks.lock().unwrap().len(),
+      ));
     } else if let Some(event) = message.downcast_ref::<UnhandledMessage>() {
       observed.lock().unwrap().push((
         event.message().downcast_ref::<&'static str>().copied(),
@@ -846,7 +850,10 @@ fn assert_overlapping_stop_senders(public_stop: bool) {
   let observed_hooks = Arc::clone(&calls);
   let watcher = system.function_ref("notice-observer", move |sender, message| {
     if message.is::<Terminated>() {
-      captured.lock().unwrap().push((sender.clone(), observed_hooks.lock().unwrap().len()));
+      captured
+        .lock()
+        .unwrap()
+        .push((sender.cloned().expect("Terminated carries the ended actor"), observed_hooks.lock().unwrap().len()));
     }
   });
   system.watch(&watcher, &a);
@@ -929,7 +936,10 @@ fn identify_user_receive_clears_resumed_failure_sender() {
   let replies = Arc::clone(&identities);
   let probe = system.function_ref("identify-probe", move |sender, message| {
     let identity = message.downcast_ref::<ActorIdentity>().expect("/user answers Identify");
-    replies.lock().unwrap().push((sender.clone(), identity.actor_ref().cloned()));
+    replies
+      .lock()
+      .unwrap()
+      .push((sender.cloned().expect("an ActorIdentity carries its sender"), identity.actor_ref().cloned()));
   });
   system.run_until_idle();
 

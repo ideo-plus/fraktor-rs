@@ -71,7 +71,7 @@ fn unhandled_message_forwarder_releases_the_subscription_table_when_the_system_i
 
   let (subscriber_flag, dropped) = DropFlag::new();
   let subscriber =
-    system.function_ref("forwarder-ownership-subscriber", move |_sender: &ActorRef, _message: Message| {
+    system.function_ref("forwarder-ownership-subscriber", move |_sender: Option<&ActorRef>, _message: Message| {
       let _ = &subscriber_flag;
     });
   stream.subscribe(Some(subscriber.clone()), EventClass::any());
@@ -98,7 +98,7 @@ fn a_subscriber_registered_only_on_the_table_is_released_when_the_system_is_drop
   let stream = system.event_stream();
 
   let (subscriber_flag, dropped) = DropFlag::new();
-  let subscriber = system.function_ref("control-subscriber", move |_sender: &ActorRef, _message: Message| {
+  let subscriber = system.function_ref("control-subscriber", move |_sender: Option<&ActorRef>, _message: Message| {
     let _ = &subscriber_flag;
   });
   stream.subscribe(Some(subscriber.clone()), EventClass::any());
@@ -123,11 +123,12 @@ fn unhandled_message_forwarder_publishes_a_debug_naming_sender_message_and_recip
 
   let messages: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
   let captured = Arc::clone(&messages);
-  let observer = system.function_ref("forwarder-behavior-observer", move |_sender: &ActorRef, message: Message| {
-    if let Some(debug) = message.downcast_ref::<Debug>() {
-      captured.lock().expect("the message log is not poisoned").push(debug.message().to_string());
-    }
-  });
+  let observer =
+    system.function_ref("forwarder-behavior-observer", move |_sender: Option<&ActorRef>, message: Message| {
+      if let Some(debug) = message.downcast_ref::<Debug>() {
+        captured.lock().expect("the message log is not poisoned").push(debug.message().to_string());
+      }
+    });
   stream.subscribe(Some(observer), EventClass::any());
 
   let dead_letters = system.dead_letters();

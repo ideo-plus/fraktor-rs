@@ -164,3 +164,23 @@ fn the_stop_message_reaches_the_target_from_dead_letters() {
   assert!(stopped.is_completed());
   assert_eq!(*senders.lock().unwrap(), alloc::vec![system.dead_letters()]);
 }
+
+// `gracefulStop` sends the stop message from `Actor.noSender`, and
+// `FunctionRef.!` hands that `null` to its function as it is
+// (`ActorRef.scala:868-873`).
+#[test]
+fn the_stop_message_reaches_a_function_reference_from_no_sender() {
+  use crate::kernel::actor_system::ActorSystem;
+
+  let mut system = ActorSystem::new("GracefulStopFunctionSender", Arc::new(ChannelBoundary::new()));
+  let senders = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&senders);
+  let target = system.function_ref("target", move |sender: Option<&ActorRef>, _: Message| {
+    recorded.lock().unwrap().push(sender.cloned());
+  });
+
+  let _stopping = graceful_stop_with(&target, Duration::from_secs(5), Message::new("stop"));
+  system.run_until_idle();
+
+  assert_eq!(*senders.lock().unwrap(), alloc::vec![None]);
+}
