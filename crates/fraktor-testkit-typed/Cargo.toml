@@ -37,6 +37,18 @@ name = "actor_context_spec"
 path = "tests/typed/actor_context_spec.rs"
 
 [[test]]
+name = "actor_system_spec"
+path = "tests/typed/actor_system_spec.rs"
+
+[[test]]
+name = "typed_actor_system_spec"
+path = "tests/typed/typed_actor_system_spec.rs"
+
+[[test]]
+name = "actor_system_test"
+path = "tests/typed/actor_system_test.rs"
+
+[[test]]
 name = "stash_buffer_spec"
 path = "tests/typed/stash_buffer_spec.rs"
 
@@ -87,6 +99,14 @@ path = "tests/testkit/test_probe_spec.rs"
 [[test]]
 name = "test_probe_test"
 path = "tests/testkit/test_probe_test.rs"
+
+[[test]]
+name = "actor_test_kit_spec"
+path = "tests/testkit/actor_test_kit_spec.rs"
+
+[[test]]
+name = "actor_test_kit_java_test"
+path = "tests/testkit/actor_test_kit_java_test.rs"
 
 # The typed actors of a kernel system through ActorTestKit and TestProbe (#1394).
 [[test]]

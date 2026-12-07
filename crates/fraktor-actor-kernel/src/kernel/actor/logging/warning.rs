@@ -22,6 +22,7 @@ use alloc::string::ToString;
 use core::fmt;
 
 use crate::kernel::actor::logging::empty_mdc;
+use crate::kernel::actor::logging::event_origin::EventOrigin;
 use crate::kernel::actor::logging::log_event::LogEvent;
 use crate::kernel::actor::logging::log_level::LogLevel;
 use crate::kernel::actor::logging::ActorLogClass;
@@ -34,6 +35,7 @@ use crate::kernel::actor::logging::Mdc;
 /// the port keeps its name, as [`Error`](super::Error) does.
 #[derive(Clone)]
 pub struct Warning {
+  origin: EventOrigin,
   cause: Option<String>,
   log_source: String,
   log_class: i32,
@@ -47,7 +49,15 @@ impl Warning {
   ///
   /// Mirrors `Warning(logSource, logClass, message)`.
   pub fn new(log_source: String, log_class: i32, message: &str) -> Self {
-    Self { cause: None, log_source, log_class, actor_log_class: None, message: message.to_string(), mdc: empty_mdc() }
+    Self {
+      origin: EventOrigin::now(),
+      cause: None,
+      log_source,
+      log_class,
+      actor_log_class: None,
+      message: message.to_string(),
+      mdc: empty_mdc(),
+    }
   }
 
   /// Creates a warning event whose cause is `cause` and whose diagnostic
@@ -61,6 +71,7 @@ impl Warning {
     C: fmt::Debug,
   {
     Self {
+      origin: EventOrigin::now(),
       cause: Some(format!("{:?}", cause)),
       log_source,
       log_class,
@@ -102,6 +113,14 @@ impl LogEvent for Warning {
 
   fn mdc(&self) -> &Mdc {
     &self.mdc
+  }
+
+  fn timestamp(&self) -> Option<i64> {
+    self.origin.timestamp()
+  }
+
+  fn thread_name(&self) -> Option<&str> {
+    self.origin.thread_name()
   }
 
   fn cause_name(&self) -> Option<&str> {

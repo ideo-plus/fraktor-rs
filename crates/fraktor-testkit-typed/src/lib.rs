@@ -22,6 +22,7 @@ pub mod actor_test_kit;
 pub mod behavior_test_kit;
 mod fishing_outcome;
 mod system_driver;
+mod system_name_scrubbing;
 mod test_kit_settings;
 pub mod test_probe;
 
