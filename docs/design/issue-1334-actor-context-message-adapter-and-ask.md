@@ -42,14 +42,14 @@ pub type ErasedAskResponseMapper<T> =
 /// request to the target, and optionally returns a boxed clone of the request
 /// message for `Effect::AskInitiated` inspection.
 pub type ErasedAskRequestSender =
-  Box<dyn FnOnce(ActorRef<Box<dyn Any + Send>>) -> Option<Box<dyn Any + Send>> + Send>;
+  Box<dyn FnOnce(ActorRef<Box<dyn Any + Send>>) -> Option<Arc<dyn Any + Send + Sync>> + Send>;
 ```
 
 `trait ActorContext<T: 'static>` に次の 3 メソッドを追加する：
 
 1. `fn spawn_message_adapter_erased(&mut self, adapt: ErasedMessageAdapter<T>, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;`
 2. `fn message_adapter_erased(&mut self, message_type: TypeId, message_type_name: &'static str, adapt: ErasedMessageAdapter<T>) -> ActorRef<Box<dyn Any + Send>>;`
-3. `fn ask_erased(&mut self, target: &ActorRef<Infallible>, response_timeout: Duration, response_type: TypeId, response_type_name: &'static str, request_type_name: &'static str, send_request: ErasedAskRequestSender, map_response: ErasedAskResponseMapper<T>);`
+3. `fn ask_erased(&mut self, request: AskRequest<T>);`（宛先・時間切れ・応答の型・送る関数・応答の変換は `AskRequest` が持つ）
 
 ### 2.2 `impl<T: 'static> dyn ActorContext<T> + '_` へ追加する型付き facade
 
@@ -95,34 +95,14 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   }
 
   /// Mirrors `ActorContext.ask[Req, Res](target, createRequest)(mapResponse)`.
-  pub fn ask<Req: Clone + Send + 'static, Res: Send + 'static>(
+  pub fn ask<Req: Clone + Send + Sync + 'static, Res: Send + 'static>(
     &mut self,
     target: &ActorRef<Req>,
     response_timeout: Duration,
     create_request: impl FnOnce(ActorRef<Res>) -> Req + Send + 'static,
     map_response: impl Fn(Result<Res, TimeoutException>) -> T + Send + Sync + 'static,
   ) {
-    let target_ref = target.clone();
-    let target_nothing = target.to_nothing();
-    let send_request: ErasedAskRequestSender = Box::new(move |reply_to_erased| {
-      let req = create_request(reply_to_erased.typed::<Res>());
-      let copy = req.clone();
-      target_ref.tell(req);
-      Some(Box::new(copy) as Box<dyn Any + Send>)
-    });
-    let mapper: ErasedAskResponseMapper<T> = Arc::new(move |res| {
-      let typed = res.map(|boxed| *boxed.downcast::<Res>().expect("ask response type mismatch"));
-      map_response(typed)
-    });
-    self.ask_erased(
-      &target_nothing,
-      response_timeout,
-      TypeId::of::<Res>(),
-      core::any::type_name::<Res>(),
-      core::any::type_name::<Req>(),
-      send_request,
-      mapper,
-    );
+    self.ask_erased(AskRequest::new(target, response_timeout, create_request, map_response));
   }
 }
 ```

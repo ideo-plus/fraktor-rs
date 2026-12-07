@@ -32,7 +32,7 @@ use fraktor_actor_kernel::kernel::{
 };
 use fraktor_actor_typed::actor_ref::ActorRef;
 
-use crate::behavior_test_kit::{inbox_ref::InboxRef, message_queue::MessageQueue};
+use crate::behavior_test_kit::{adapt_registered::AdaptRegistered, inbox_ref::InboxRef, message_queue::MessageQueue};
 
 /// The uid the next inbox or test kit takes. Zero names no incarnation.
 static NEXT_UID: AtomicI32 = AtomicI32::new(1);
@@ -83,6 +83,12 @@ impl<T: Send + 'static> TestInbox<T> {
   /// and that reads the messages of `queue`.
   pub(crate) fn over(path: ActorPath, uid: i32, queue: MessageQueue) -> Self {
     let actor_ref = ActorRef::new(Arc::new(InboxRef::new(path, uid, queue.clone())));
+    Self { actor_ref, queue, _message: PhantomData }
+  }
+
+  /// Creates an inbox that reads the messages of `queue`, which `actor_ref`
+  /// sends to.
+  pub(crate) fn of_ref(actor_ref: ActorRef<T>, queue: MessageQueue) -> Self {
     Self { actor_ref, queue, _message: PhantomData }
   }
 
@@ -161,6 +167,12 @@ impl<T: Send + 'static> TestInbox<T> {
   fn unbox(message: Box<dyn Any + Send>) -> T {
     match message.downcast::<T>() {
       | Ok(message) => *message,
+      // Pekko's inbox holds the `AdaptWithRegisteredMessageAdapter` a message
+      // adapter sends to `self`, which only running the actor turns into a `T`.
+      | Err(message) if message.is::<AdaptRegistered>() => panic!(
+        "an inbox of {} holds a message for a registered message adapter; run it with `BehaviorTestKit::run_one`",
+        type_name::<T>()
+      ),
       | Err(_) => panic!("an inbox of {} holds a message of another type", type_name::<T>()),
     }
   }
