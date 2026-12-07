@@ -420,7 +420,7 @@ impl<S, D> FsmHandle<S, D> {
     let reply = Arc::new(Mutex::new(SyncSetStateReply::Unprocessed));
     let request = Message::new(SyncSetState {
       state,
-      data: data.map(|data| Arc::new(Mutex::new(Some(data)))),
+      data: data.map(|data| Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SyncSetState::data", Some(data)))),
       timeout,
       stop_reason,
       reply: reply.clone(),
