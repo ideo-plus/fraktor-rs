@@ -57,9 +57,10 @@ class SelectRustScopeTest(unittest.TestCase):
         for path in (
             "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tools/syn-check/src/main.rs",
             "tools/actor-architecture/tests/dependency_directions/main.rs",
-            "tools/no-std-reentry-verify/src/lib.rs",
+            "tools/no-std-reentry-verify/src/lib.rs", "tools/no-test-support-verify/src/lib.rs",
             "docs/design/specs/frequency_sketch_test.qnt", "crates/stray.txt",
-            "scripts/check_crate_dependencies.py",
+            "scripts/check_crate_dependencies.py", "scripts/check_execution_host_definers_test.py",
+            "scripts/check_kernel_source_tests_manifest.py",
         ):
             with self.subTest(path=path):
                 self.assertIsNone(scope_for_paths(["crates/fraktor-actor-port/src/lib.rs", path], GRAPH))
@@ -70,6 +71,7 @@ class SelectRustScopeTest(unittest.TestCase):
             scope_for_paths(["tools/syn-check/src/main.rs", "tools/syn-check/notes/x.md", "docs/a.md"], GRAPH),
             SYN_CHECK,
         )
+        self.assertEqual(scope_for_paths(["scripts/syn_check_at_base.sh"], GRAPH), SYN_CHECK)
 
     def test_syn_check_with_anything_rust_selects_the_whole_workspace(self) -> None:
         for path in (
