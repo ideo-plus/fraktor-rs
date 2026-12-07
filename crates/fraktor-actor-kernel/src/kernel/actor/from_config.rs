@@ -18,7 +18,12 @@
 
 use alloc::string::String;
 
-use crate::kernel::{routing::Resizer, supervision::SupervisorStrategy, sync::Arc};
+use crate::kernel::{
+  actor::RouterConfig,
+  routing::Resizer,
+  supervision::SupervisorStrategy,
+  sync::Arc,
+};
 
 /// Marks a recipe as a router whose kind, routees, and size come from
 /// the deployment section of the path it is created at.
@@ -78,15 +83,15 @@ impl FromConfig {
 
 impl PartialEq for FromConfig {
   /// Compares the head's dispatcher, the resizer and the strategy, the
-  /// strategies as Pekko's strategies compare.
+  /// strategies as Pekko's strategies compare, with an unset strategy read as
+  /// `Pool.defaultSupervisorStrategy`, as [`RouterConfig`] compares them.
+  ///
+  /// [`RouterConfig`]: crate::kernel::actor::RouterConfig
   fn eq(&self, other: &Self) -> bool {
-    let strategies = match (&self.supervisor_strategy, &other.supervisor_strategy) {
-      | (None, None) => true,
-      | (Some(mine), Some(theirs)) => mine.equals_as_pekko(theirs),
-      | _ => false,
-    };
+    let strategy =
+      |config: &Self| config.supervisor_strategy.clone().unwrap_or_else(RouterConfig::default_pool_strategy);
     self.router_dispatcher == other.router_dispatcher
       && <dyn Resizer>::options_equal_as_pekko(self.resizer(), other.resizer())
-      && strategies
+      && strategy(self).equals_as_pekko(&strategy(other))
   }
 }

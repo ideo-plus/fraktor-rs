@@ -18,7 +18,7 @@
 //! ones it leaves unset (`RouterConfig.scala:116-133`, `Pool.enrichWithPoolDispatcher`).
 
 use crate::kernel::{
-  actor::{deploy::DefaultResizer, PoolKind, Props, RouterConfig},
+  actor::{deploy::DefaultResizer, FromConfig, PoolKind, Props, RouterConfig},
   actor_path::ActorPath,
   supervision::{Directive, RestartWindow, SupervisorStrategy},
 };
@@ -69,6 +69,12 @@ fn an_other_pool_without_settings_changes_nothing() {
 
 #[test]
 fn strategies_compare_as_pekko_case_classes_without_the_decider() {
+  // `FromConfig` folds an unset strategy into `Pool.defaultSupervisorStrategy` as a pool does.
+  assert_eq!(
+    FromConfig::default().with_supervisor_strategy(SupervisorStrategy::default_strategy()),
+    FromConfig::default()
+  );
+  assert_ne!(FromConfig::default().with_supervisor_strategy(stopping()), FromConfig::default());
   let pool = RouterConfig::new(PoolKind::Random, 4);
   // `OneForOneStrategy()` with any decider equals `Pool.defaultSupervisorStrategy`.
   assert_eq!(pool.clone().with_supervisor_strategy(SupervisorStrategy::default_strategy()), pool);
@@ -94,6 +100,9 @@ fn a_pool_dispatcher_replaces_only_the_default_dispatcher_of_the_routees() {
 
   let enriched = pool.enrich_with_pool_dispatcher(Props::empty(), &path);
   assert_eq!(enriched.dispatcher(), Some("pekko.actor.deployment./parent/config.pool-dispatcher"));
+
+  let empty = pool.enrich_with_pool_dispatcher(Props::empty().with_dispatcher(""), &path);
+  assert_eq!(empty.dispatcher(), Some("pekko.actor.deployment./parent/config.pool-dispatcher"));
 
   let named = pool.enrich_with_pool_dispatcher(Props::empty().with_dispatcher("mine"), &path);
   assert_eq!(named.dispatcher(), Some("mine"));
