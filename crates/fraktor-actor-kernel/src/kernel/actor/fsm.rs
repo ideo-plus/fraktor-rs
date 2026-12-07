@@ -142,8 +142,10 @@ pub struct Fsm<S, D> {
   unhandled_function: Option<StateFunction<S, D>>,
   pub(super) listeners: Vec<ActorRef>,
   watched_listeners: Vec<ActorRef>,
-  initialized: bool,
+  pub(super) initialized: bool,
   initial_transition_done: bool,
+  pub(super) initial_termination: Option<Option<TerminationHandler<S, D>>>,
+  pub(super) tick_duration: Option<Duration>,
   pub(super) timer_state: Arc<LockCell<FsmTimerState>>,
   pub(super) instance_id: u64,
   pub(super) state_generation: u64,
@@ -177,6 +179,8 @@ where
       watched_listeners: Vec::new(),
       initialized: false,
       initial_transition_done: false,
+      initial_termination: None,
+      tick_duration: None,
       timer_state: Arc::new(LockCell::new(SpinLockFactory.new_lock(), "Fsm::timer_state", FsmTimerState::new())),
       instance_id: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
       state_generation: 0,
@@ -374,24 +378,6 @@ where
     self.transition_handlers.push(TransitionHandler::Plain(Box::new(handler)));
   }
 
-  /// Makes the machine report its move into the initial state once the actor
-  /// starts.
-  ///
-  /// Mirrors `FSM.initialize()`, which runs the transition from the initial
-  /// state to itself. Pekko runs it inside the constructor; the port runs it in
-  /// `pre_start`, the first point at which the actor has a context, and before
-  /// the first message.
-  ///
-  /// # Panics
-  ///
-  /// Panics when `start_with` was not called, as Pekko throws
-  /// `IllegalStateException`. The panic happens while the recipe builds the
-  /// actor, so the actor fails to start.
-  pub fn initialize(&mut self) {
-    assert!(self.current.is_some(), "You must call `startWith` before calling `initialize`");
-    self.initialized = true;
-  }
-
   /// Returns whether a named timer runs under `name`.
   ///
   /// Mirrors `FSM.isTimerActive`, which a Pekko subclass reads from any
@@ -429,7 +415,7 @@ where
   /// Builds the reason a move into a state with no state function
   /// records, as Pekko's `makeTransition` records
   /// `Failure("Next state %s does not exist")` through `terminate`.
-  fn missing_state_reason(&self, state: &S) -> FsmStopReason {
+  pub(super) fn missing_state_reason(&self, state: &S) -> FsmStopReason {
     FsmStopReason::failure(alloc::format!("Next state {} does not exist", self.state_text(state)))
   }
 
@@ -939,7 +925,7 @@ where
       return;
     }
     self.initial_transition_done = true;
-    if self.initialized {
+    if !self.start_constructed(context) && self.initialized {
       let initial = self.current.as_ref().map(|(state, _)| state.clone());
       let missing_reason = initial.as_ref().map(|state| self.missing_state_reason(state));
       let sender = context.self_ref();
