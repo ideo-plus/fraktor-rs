@@ -18,6 +18,7 @@
 
 use alloc::boxed::Box;
 
+use fraktor_actor_kernel::kernel::actor::FunctionRef;
 use spin::Mutex;
 
 /// Carries a one-shot adaptation closure to be executed inside
@@ -26,12 +27,24 @@ use spin::Mutex;
 /// Mirrors Pekko's `AdaptMessage`.
 pub(crate) struct AdaptMessage<T> {
   adapt: Mutex<Option<Box<dyn FnOnce() -> T + Send>>>,
+  completed_reply: Mutex<Option<FunctionRef>>,
 }
 
 impl<T> AdaptMessage<T> {
   /// Wraps `adapt` in an envelope to be executed once inside the actor.
   pub(crate) fn new(adapt: impl FnOnce() -> T + Send + 'static) -> Self {
-    Self { adapt: Mutex::new(Some(Box::new(adapt))) }
+    Self { adapt: Mutex::new(Some(Box::new(adapt))), completed_reply: Mutex::new(None) }
+  }
+
+  /// Wraps the completion of an `ask` whose reply reference `reply` the actor
+  /// removes before it runs `adapt`.
+  pub(crate) fn completing_ask(adapt: impl FnOnce() -> T + Send + 'static, reply: Option<FunctionRef>) -> Self {
+    Self { adapt: Mutex::new(Some(Box::new(adapt))), completed_reply: Mutex::new(reply) }
+  }
+
+  /// Takes the reply reference of the completed `ask`, if any.
+  pub(crate) fn take_completed_reply(&self) -> Option<FunctionRef> {
+    self.completed_reply.lock().take()
   }
 
   /// Takes the adaptation closure out, leaving the envelope empty.

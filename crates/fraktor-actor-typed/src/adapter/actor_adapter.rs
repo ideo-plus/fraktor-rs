@@ -168,6 +168,9 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
       let signal = Self::terminated(classic, terminated);
       self.handle_signal(classic, &signal);
     } else if let Some(adapt) = message.downcast_ref::<AdaptMessage<T>>() {
+      if let Some(reply) = adapt.take_completed_reply() {
+        classic.remove_function_ref(&reply);
+      }
       if let Some(run) = adapt.take() {
         let adapted = run();
         self.handle_message(classic, adapted);

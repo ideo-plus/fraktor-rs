@@ -260,19 +260,23 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     let mapper_for_reply = Arc::clone(&mapper);
 
     let reply_func = self.classic.add_function_ref(move |_sender, msg| {
-      let (won, cancellable) = slot_for_reply.lock().complete();
-      if let Some(c) = cancellable {
+      let Some(payload) = msg.downcast_ref::<CarriedMessage<Box<dyn Any + Send>>>().and_then(|carried| carried.take())
+      else {
+        return;
+      };
+      let completion = slot_for_reply.lock().complete();
+      if let Some(c) = completion.cancellable {
         let _cancelled = c.cancel();
       }
-      if won {
-        if let Some(carried) = msg.downcast_ref::<CarriedMessage<Box<dyn Any + Send>>>() {
-          if let Some(payload) = carried.take() {
-            let mapper = Arc::clone(&mapper_for_reply);
-            self_for_reply.tell(AdaptMessage::new(move || mapper(Ok(payload))), no_sender_reply.clone());
-          }
-        }
+      if completion.won {
+        let mapper = Arc::clone(&mapper_for_reply);
+        self_for_reply.tell(
+          AdaptMessage::completing_ask(move || mapper(Ok(payload)), completion.reply),
+          no_sender_reply.clone(),
+        );
       }
     });
+    slot.lock().set_reply(reply_func.clone());
 
     let reply_ref =
       ActorRef::new(Arc::new(ErasedClassicRef::new(reply_func.as_actor_ref(), no_sender.clone(), tell_erased)));
@@ -284,13 +288,15 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     let self_for_timeout = self_classic.clone();
     let no_sender_timeout = no_sender.clone();
     let mapper_for_timeout = Arc::clone(&mapper);
-    let timeout_task = Arc::new(AskTimeoutTask::new(Arc::clone(&slot), move || {
+    let timeout_task = Arc::new(AskTimeoutTask::new(Arc::clone(&slot), move |reply| {
       let msg = format!(
         "Ask timed out on [{target_path}] after [{timeout_ms} ms]. Message of type [{req_type}]. \
          A typical reason for `AskTimeoutException` is that the recipient actor didn't send a reply."
       );
-      self_for_timeout
-        .tell(AdaptMessage::new(move || mapper_for_timeout(Err(TimeoutException::new(msg)))), no_sender_timeout);
+      self_for_timeout.tell(
+        AdaptMessage::completing_ask(move || mapper_for_timeout(Err(TimeoutException::new(msg))), reply),
+        no_sender_timeout,
+      );
     }));
 
     let scheduler = self.classic.scheduler();
@@ -303,11 +309,14 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
         }
       },
       | Err(err) => {
-        let (won, cancellable) = slot.lock().complete();
-        drop(cancellable);
-        if won {
+        let completion = slot.lock().complete();
+        drop(completion.cancellable);
+        if completion.won {
           let msg = format!("Ask could not be scheduled on [{target:?}]: {err}");
-          self_classic.tell(AdaptMessage::new(move || mapper(Err(TimeoutException::new(msg)))), no_sender);
+          self_classic.tell(
+            AdaptMessage::completing_ask(move || mapper(Err(TimeoutException::new(msg))), completion.reply),
+            no_sender,
+          );
         }
       },
     }

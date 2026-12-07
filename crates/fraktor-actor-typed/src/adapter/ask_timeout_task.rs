@@ -18,7 +18,7 @@
 
 use alloc::{boxed::Box, sync::Arc};
 
-use fraktor_actor_kernel::kernel::scheduler::SchedulerTask;
+use fraktor_actor_kernel::kernel::{actor::FunctionRef, scheduler::SchedulerTask};
 use spin::Mutex;
 
 use crate::adapter::AskSlot;
@@ -27,24 +27,27 @@ use crate::adapter::AskSlot;
 /// claimed completion yet.
 pub(crate) struct AskTimeoutTask {
   slot: Arc<Mutex<AskSlot>>,
-  on_timeout: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+  on_timeout: Mutex<Option<Box<dyn FnOnce(Option<FunctionRef>) + Send>>>,
 }
 
 impl AskTimeoutTask {
   /// Creates a timeout task guarded by `slot`.
-  pub(crate) fn new(slot: Arc<Mutex<AskSlot>>, on_timeout: impl FnOnce() + Send + 'static) -> Self {
+  pub(crate) fn new(
+    slot: Arc<Mutex<AskSlot>>,
+    on_timeout: impl FnOnce(Option<FunctionRef>) + Send + 'static,
+  ) -> Self {
     Self { slot, on_timeout: Mutex::new(Some(Box::new(on_timeout))) }
   }
 }
 
 impl SchedulerTask for AskTimeoutTask {
   fn run(&self) {
-    let (won, cancellable) = self.slot.lock().complete();
-    drop(cancellable);
-    if won {
+    let completion = self.slot.lock().complete();
+    drop(completion.cancellable);
+    if completion.won {
       let action = self.on_timeout.lock().take();
       if let Some(run) = action {
-        run();
+        run(completion.reply);
       }
     }
   }

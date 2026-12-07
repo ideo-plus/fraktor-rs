@@ -19,30 +19,40 @@
 
 use alloc::sync::Arc;
 
-use fraktor_actor_kernel::kernel::scheduler::Cancellable;
+use fraktor_actor_kernel::kernel::{actor::FunctionRef, scheduler::Cancellable};
+
+use crate::adapter::AskCompletion;
 
 /// Tracks whether an `ask` has completed and holds its timeout cancellable
 /// until either the reply or the timeout claims completion.
 pub(crate) struct AskSlot {
   done: bool,
   cancellable: Option<Arc<dyn Cancellable>>,
+  reply: Option<FunctionRef>,
 }
 
 impl AskSlot {
   /// Creates an open ask slot with no timeout handle installed yet.
   pub(crate) const fn new() -> Self {
-    Self { done: false, cancellable: None }
+    Self { done: false, cancellable: None, reply: None }
   }
 
   /// Claims one-shot completion, returning `(true, cancellable)` to the first
   /// caller and `(false, None)` to every subsequent caller.
-  pub(crate) fn complete(&mut self) -> (bool, Option<Arc<dyn Cancellable>>) {
+  /// Completes the ask once: the first call wins and takes the timeout's
+  /// cancellable and the reply reference, which the asking actor removes.
+  pub(crate) fn complete(&mut self) -> AskCompletion {
     if self.done {
-      (false, None)
+      AskCompletion { won: false, cancellable: None, reply: None }
     } else {
       self.done = true;
-      (true, self.cancellable.take())
+      AskCompletion { won: true, cancellable: self.cancellable.take(), reply: self.reply.take() }
     }
+  }
+
+  /// Keeps the reply reference until the ask completes.
+  pub(crate) fn set_reply(&mut self, reply: FunctionRef) {
+    self.reply = Some(reply);
   }
 
   /// Installs the timeout handle if the ask is still open, or returns it
