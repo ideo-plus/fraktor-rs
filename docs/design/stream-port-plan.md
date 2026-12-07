@@ -461,18 +461,18 @@ c.expectComplete()
 | 段 | 範囲 | Spec のファイル・ケース | うち数え未確認（ファイル・ケース） | 依存する actor の未移植の機能 | 先に入る段 | issue |
 |:---|:---|---:|---:|:---|:---|:---|
 | 0 | ケースの数え方の直し（`ledger_scala_cases.py` が Scala 266 のうち 148 を読めない、棚卸し §1.2）と、stream のノードの台帳への同期（中将の PR） | — | — | 0 | — | #1846（別の担当） |
-| 1 | 最初の1本：domain・kernel の核（shape・stage・interpreter・境目の規約・単一の島の materializer・module の phase と仮の publisher）、`Source.single`・`Sink.asPublisher`、stream-testkit | 4・25（testkit）＋1（`SourceSpec` の1件。数は段4に含む） | 1・3 | 1（internal dispatcher、#256） | 0 | #ISSUE_S1 |
-| 2 | interpreter（`impl/fusing` の Spec と `GraphStageLogicSpec`） | 11・130 | 9・95 | 0 | 1 | #ISSUE_S2 |
-| 3 | materializer・Attributes・materialized value・fusing と非同期の境界 | 19・285 | 10・202 | 2（`ClassicActorSystemProvider`、#256） | 2 | #ISSUE_S3 |
-| 4 | 直列の演算子と監督・取り消しの戦略、基本の Source・Sink | 57・543 | 37・358 | 0 | 3 | #ISSUE_S4 |
-| 5 | グラフの DSL・合流と分岐（`Graph*`・`Zip`・`Merge`・`Broadcast`・`BidiFlow`） | 42・382 | 32・303 | 0 | 4 | #ISSUE_S5 |
-| 6 | 非同期と時間（`mapAsync`・`Future`・`lazy`・`unfold`・タイマー・`throttle`・`delay`・`Restart`・`RetryFlow`・`WithContext`） | 34・543 | 17・290 | 1（BackoffSupervisor・RetrySupport、#1748） | 4 | #ISSUE_S6 |
-| 7 | 子の流れ（`groupBy`・`splitWhen`・`flatMapConcat`・`flatMapMerge`・`prefixAndTail`） | 12・163 | 12・163 | 0 | 5・6 | #ISSUE_S7 |
-| 8 | 流れの制御（KillSwitch・Hub・キュー・`FlowMonitor`・`watchTermination`） | 8・160 | 2・42 | 0 | 6 | #ISSUE_S8 |
-| 9 | actor との相互運用（`Source.actorRef`・`Sink.actorRef`・`ask`・`watch`・`StageActor`・ログ） | 9・81 | 5・45 | 0 | 6 | #ISSUE_S9 |
-| 10 | io（framing・圧縮・ファイル・`InputStream`・TCP・TLS）。stream-port・adaptor・バンドルを作る | 27・291 | 13・181 | 2（`IO(Tcp)` #1390、blocking-io dispatcher #256） | 4・6 | #ISSUE_S10 |
-| 11 | StreamRefs | 1・27 | 1・27 | 1（`SerializationExtension`、#1185。ほかに remote） | 9 | #ISSUE_S11 |
-| 12 | stream-typed（`ActorFlow`・`ActorSource`・`ActorSink`・`PubSub`） | 5・43 | 5・43 | 3（`ClassicActorSystemProvider`、typed と classic の公開の adapter、`extended.ask`。#1776） | 9 | #ISSUE_S12 |
+| 1 | 最初の1本：domain・kernel の核（shape・stage・interpreter・境目の規約・単一の島の materializer・module の phase と仮の publisher）、`Source.single`・`Sink.asPublisher`、stream-testkit | 4・25（testkit）＋1（`SourceSpec` の1件。数は段4に含む） | 1・3 | 1（internal dispatcher、#256） | 0 | #1884 |
+| 2 | interpreter（`impl/fusing` の Spec と `GraphStageLogicSpec`） | 11・130 | 9・95 | 0 | 1 | #1886 |
+| 3 | materializer・Attributes・materialized value・fusing と非同期の境界 | 19・285 | 10・202 | 2（`ClassicActorSystemProvider`、#256） | 2 | #1888 |
+| 4 | 直列の演算子と監督・取り消しの戦略、基本の Source・Sink | 57・543 | 37・358 | 0 | 3 | #1889 |
+| 5 | グラフの DSL・合流と分岐（`Graph*`・`Zip`・`Merge`・`Broadcast`・`BidiFlow`） | 42・382 | 32・303 | 0 | 4 | #1891 |
+| 6 | 非同期と時間（`mapAsync`・`Future`・`lazy`・`unfold`・タイマー・`throttle`・`delay`・`Restart`・`RetryFlow`・`WithContext`） | 34・543 | 17・290 | 1（BackoffSupervisor・RetrySupport、#1748） | 4 | #1893 |
+| 7 | 子の流れ（`groupBy`・`splitWhen`・`flatMapConcat`・`flatMapMerge`・`prefixAndTail`） | 12・163 | 12・163 | 0 | 5・6 | #1895 |
+| 8 | 流れの制御（KillSwitch・Hub・キュー・`FlowMonitor`・`watchTermination`） | 8・160 | 2・42 | 0 | 6 | #1896 |
+| 9 | actor との相互運用（`Source.actorRef`・`Sink.actorRef`・`ask`・`watch`・`StageActor`・ログ） | 9・81 | 5・45 | 0 | 6 | #1898 |
+| 10 | io（framing・圧縮・ファイル・`InputStream`・TCP・TLS）。stream-port・adaptor・バンドルを作る | 27・291 | 13・181 | 2（`IO(Tcp)` #1390、blocking-io dispatcher #256） | 4・6 | #1900 |
+| 11 | StreamRefs | 1・27 | 1・27 | 1（`SerializationExtension`、#1185。ほかに remote） | 9 | #1901 |
+| 12 | stream-typed（`ActorFlow`・`ActorSource`・`ActorSink`・`PubSub`） | 5・43 | 5・43 | 3（`ClassicActorSystemProvider`、typed と classic の公開の adapter、`extended.ask`。#1776） | 9 | #1903 |
 | — | 決めずに案だけ（§3.2）：Java の DSL 34・314、JVM 固有 8・49、Reactive Streams の相互運用 5・8、TCK 24・0 | 71・371 | 4・5（Java は Scala の台本の対象外） | — | — | 伺い |
 | 計 | | 300・3,044 | 148・1,754 | | | |
 
@@ -488,8 +488,8 @@ c.expectComplete()
 
 | 機能 | 使う段 | issue | マイルストーン |
 |:---|:---|:---|:---|
-| `ClassicActorSystemProvider`（classic と typed の系を共通に受ける口。`SystemMaterializer.scala:43`、`Materializer.scala:22`） | 3・12 | #ISSUE_A | actor（classic）の Pekko 互換 |
-| typed と classic の公開の adapter（`to_classic`・`to_typed`。`stream-typed/.../scaladsl/ActorFlow.scala:38-39` ほか） | 12 | #ISSUE_B | actor-typed の Pekko 互換 |
+| `ClassicActorSystemProvider`（classic と typed の系を共通に受ける口。`SystemMaterializer.scala:43`、`Materializer.scala:22`） | 3・12 | #1881 | actor（classic）の Pekko 互換 |
+| typed と classic の公開の adapter（`to_classic`・`to_typed`。`stream-typed/.../scaladsl/ActorFlow.scala:38-39` ほか） | 12 | #1882 | actor-typed の Pekko 互換 |
 | `pattern.extended.ask`（返信先を閉包に渡す ask。`stream-typed/.../scaladsl/ActorFlow.scala:44`） | 12 | #1776（既存） | actor（classic）の Pekko 互換 |
 
 ほかの5つは issue がある：#256（dispatcher）、#1748（BackoffSupervisor・RetrySupport）、#1390（`IO(Tcp)`）、#1185（直列化）、#1226（タイマを scheduler の port で予約する形。段6が使う）。
@@ -498,21 +498,42 @@ c.expectComplete()
 
 ## 6. 試作の記録
 
-作業ツリーの中の `proto-stream-core/`（独立の `[workspace]`）で書き、`heavy-queue run -- cargo test` で流した。コミットしていない。PR の前に消した。
+作業ツリーの中の `proto-stream-core/`（独立の `[workspace]`、約 230 行）で書き、`heavy-queue run -- cargo test` で流した。コミットしていない。PR の前に消した。
 
 ### 6.1 何を確かめたか
 
-- **Q1（domain）。** ポートのビット（`impl/fusing/GraphInterpreter.scala:46-60`）と、pull（`stage/GraphStage.scala:735-752`）・push（`:872-893`）・complete・cancel（`impl/fusing/GraphInterpreter.scala:884-932`）・事象の判定（`:646-700`）を、状態を受けて（新しい状態、列に積むか）を返す関数に写した。chasing は入れていない。
+- **Q1（domain）。** ポートのビット（`impl/fusing/GraphInterpreter.scala:46-60`）と、pull（`stage/GraphStage.scala:735-752`）・push（`:872-893`）・complete・fail・cancel（`impl/fusing/GraphInterpreter.scala:884-932`）・事象の判定（`:646-700`）を、状態を受けて（新しい状態、列に積むか）を返す関数に写した。chasing は入れていない。
 - **Q2（所有）。** interpreter が `Vec<Logic>` と `Vec<Conn>` と列を持ち、handler を枠から取り出して、stage の状態と文脈（接続・列・その stage の handler の表）を別々に貸す。`Source.single(1)` → 各要素を2度出す stage（`emit` と同じく出力の handler を差し替える）→ 集める sink をつないだ。
 - **Q3（callback）。** 4つのスレッドから `invoke` し、列を取り出したあとロックの外で処理し、処理の中から同じ callback を呼んでも止まらないことを見た。
 
 ### 6.2 流したコマンドと出力
 
-PROTOTYPE_OUTPUT
+```text
+$ heavy-queue run -- cargo test --manifest-path proto-stream-core/Cargo.toml
+running 5 tests
+test domain_fail_after_pending_push_delivers_the_element_first ... ok
+test domain_push_needs_pull_exhaustive ... ok
+test domain_rejects_protocol_errors ... ok
+test nothing_flows_before_demand_and_completion_follows_the_last_element ... ok
+test async_callback_crosses_threads_and_runs_outside_the_lock ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+| 試験 | 見たこと |
+|:---|:---|
+| `domain_rejects_protocol_errors` | 2度の pull、pull の前の push、閉じた出力への push、取り消した入力への pull を、それぞれの失敗として返す |
+| `domain_push_needs_pull_exhaustive` | 6手までのすべての操作の並びで、pull の無い push は起こらず、cancel の後に push の事象にならない |
+| `domain_fail_after_pending_push_delivers_the_element_first` | push を待つ接続に fail を重ねると、列には積まず、事象はまず push、その後に fail になる（原典 `impl/fusing/GraphInterpreter.scala:683-692` の順） |
+| `nothing_flows_before_demand_and_completion_follows_the_last_element` | 要求の前は何も起こらない。1回目の要求で `twice.onPull`・`source.onPull`・`twice.onPush 1`・`sink.onPush 1`・`twice.onUpstreamFinish` の順になり、2つ目の写しは次の要求まで出ない。2回目の要求で差し替えた handler から `emitting.onPull 1`・`sink.onPush 1`・`sink.onUpstreamFinish`。差し替えの前は走っている handler の枠が空で、差し替えの直後に同じ呼び出しの中で新しい handler が見える |
+| `async_callback_crosses_threads_and_runs_outside_the_lock` | 4スレッドから 400 件を積み、取り出した後にロックの外で処理し、処理の中から同じ callback を呼んでも止まらない |
 
 ### 6.3 試作から分かったこと
 
-PROTOTYPE_FINDINGS
+- 構造体の別々のフィールドを借りるだけで、handler に stage の状態と文脈を同時に `&mut` で貸せた。`RefCell`・`Rc`・`Arc` は要らなかった。
+- 走っている handler を枠から取り出す形にすると、handler が自分を差し替えても借用が衝突せず、元の handler を戻すかどうかは枠が空かどうかだけで決まる。
+- ポートの状態は整数のビットのまま domain の関数に写せ、試験で網羅できる大きさだった。Lean にかける対象として小さい。
+- 試作で見ていないもの：chasing、`eventLimit`、失敗の道（`reportStageError`）、actor の上で回すこと、要素の `Sync`。§2.16 の「確かめていない」の行に挙げた。
 
 ### 6.4 段の振り分けの台本
 
