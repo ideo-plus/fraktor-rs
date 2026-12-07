@@ -21,6 +21,7 @@ use alloc::boxed::Box;
 use core::{
   cell::UnsafeCell,
   hint,
+  marker::PhantomData,
   ops::{Deref, DerefMut},
 };
 
@@ -90,7 +91,7 @@ impl<T> ReentrantCell<T> {
   /// else when the lock is free.
   pub(crate) fn enter(&self) -> Entered<'_, T> {
     self.take(1);
-    Entered { cell: self }
+    Entered { cell: self, on_this_thread: PhantomData }
   }
 
   /// Takes the lock `levels` times for the caller's context, waiting while
@@ -120,13 +121,30 @@ impl<T> ReentrantCell<T> {
   }
 
   /// Gives back one level of the lock, and frees it at the last.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the caller's context does not hold the lock: a level
+  /// suspended or given back already is given back again, which would take
+  /// a level from another holder.
   fn leave(&self) {
-    self.holder.with(|holder| {
-      holder.depth -= 1;
-      if holder.depth == 0 {
-        holder.context = None;
+    let context = OwnerRecord::caller();
+    let held = self.holder.with(|holder| {
+      let mine = match holder.context {
+        | Some(Some(owner)) => context == Some(owner),
+        | Some(None) => context.is_none(),
+        | None => false,
+      };
+      let held = mine && holder.depth > 0;
+      if held {
+        holder.depth -= 1;
+        if holder.depth == 0 {
+          holder.context = None;
+        }
       }
+      held
     });
+    assert!(held, "a level of a re-entrant cell given back by a context that does not hold it");
   }
 
   /// Frees the lock at every level and returns how many there were.
@@ -143,6 +161,9 @@ impl<T> ReentrantCell<T> {
 /// the level back.
 pub(crate) struct Entered<'a, T> {
   cell: &'a ReentrantCell<T>,
+  // A level belongs to the context that took it: the guard stays on its
+  // thread.
+  on_this_thread: PhantomData<*const ()>,
 }
 
 impl<'a, T> Entered<'a, T> {
@@ -167,7 +188,7 @@ impl<'a, T> Entered<'a, T> {
   pub(crate) fn suspend(self) -> Suspended<'a, T> {
     let cell = self.cell;
     core::mem::forget(self);
-    Suspended { cell, levels: cell.leave_all() }
+    Suspended { cell, levels: cell.leave_all(), on_this_thread: PhantomData }
   }
 }
 
@@ -184,6 +205,7 @@ impl<T> Drop for Entered<'_, T> {
 pub(crate) struct Suspended<'a, T> {
   cell: &'a ReentrantCell<T>,
   levels: usize,
+  on_this_thread: PhantomData<*const ()>,
 }
 
 impl<'a, T> Suspended<'a, T> {
@@ -193,7 +215,7 @@ impl<'a, T> Suspended<'a, T> {
     let levels = self.levels;
     core::mem::forget(self);
     cell.take(levels);
-    Entered { cell }
+    Entered { cell, on_this_thread: PhantomData }
   }
 }
 

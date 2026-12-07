@@ -45,7 +45,8 @@ fn the_holder_enters_again_and_borrows_between_its_borrows() {
   }
   assert_eq!(*outer.borrow(), vec![1, 2, 3]);
   drop(outer);
-  assert!(cell.try_take(1, OwnerRecord::caller()), "the lock is free after the outermost level");
+  let other = OwnerRecord::caller().map_or(1, |me| me.wrapping_add(1));
+  assert!(cell.try_take(1, Some(other)), "another context takes the lock after the outermost level");
 }
 
 #[test]
@@ -89,7 +90,13 @@ fn suspend_frees_every_level_and_resume_takes_them_back() {
   let inner = cell.enter();
   let suspended = inner.suspend();
   let other = Arc::clone(&cell);
-  thread::spawn(move || other.enter().borrow().push(1)).join().expect("another thread enters while suspended");
+  let (entered_tx, entered_rx) = mpsc::channel();
+  let entering = thread::spawn(move || {
+    other.enter().borrow().push(1);
+    entered_tx.send(()).expect("the test waits");
+  });
+  entered_rx.recv_timeout(PATIENCE).expect("another thread enters while the lock is suspended");
+  entering.join().expect("the other thread");
   let inner = suspended.resume();
   inner.borrow().push(2);
   drop(inner);
@@ -131,12 +138,24 @@ fn a_suspended_wait_that_unwinds_gives_the_enclosing_levels_back() {
 
 #[test]
 fn a_context_the_host_names_enters_again_and_an_unnamed_one_does_not() {
+  let named = cell(Vec::new());
+  assert!(named.try_take(1, Some(7)));
+  assert!(named.try_take(1, Some(7)), "the named holder enters again");
+  assert!(!named.try_take(1, Some(8)), "another named context waits");
+  let unnamed = cell(Vec::new());
+  assert!(unnamed.try_take(1, None));
+  assert!(!unnamed.try_take(1, None), "an unnamed context cannot be told from the holder, so it waits");
+}
+
+#[test]
+fn a_level_given_back_by_a_context_that_does_not_hold_the_lock_panics() {
   let cell = cell(Vec::new());
-  assert!(cell.try_take(1, Some(7)));
-  assert!(cell.try_take(1, Some(7)), "the named holder enters again");
-  assert!(!cell.try_take(1, Some(8)), "another named context waits");
-  cell.leave();
-  cell.leave();
-  assert!(cell.try_take(1, None));
-  assert!(!cell.try_take(1, None), "an unnamed context cannot be told from the holder, so it waits");
+  let outer = cell.enter();
+  let inner = cell.enter();
+  let suspended = inner.suspend();
+  let other = OwnerRecord::caller().map_or(1, |me| me.wrapping_add(1));
+  assert!(cell.try_take(1, Some(other)), "another context holds the lock while it is suspended");
+  let given_back = panic::catch_unwind(AssertUnwindSafe(|| drop(outer)));
+  assert!(given_back.is_err(), "the outer level is not this context's while the lock is suspended");
+  core::mem::forget(suspended);
 }
