@@ -20,8 +20,9 @@ PR が同じ一覧を書き換えて毎回食い違う（#1416）。そこで、
 使い方（リポジトリのルートで）:
     uv run --with pyyaml python3 tools/license-headers/check_changed_origins.py [--base <commit>]
 
-base は、--base、環境変数 MBT_BASE_SHA（CI の PR と merge group の base）、origin/main との
-merge-base の順で決める。原典は PEKKO_REPO か <repo>/pekko（新しいファイルがあるときだけ読む）。
+base は、--base、pull_request の CI ではテストのマージコミット（HEAD）の第1親、環境変数 MBT_BASE_SHA
+（merge group の base）、origin/main との merge-base の順で決める。pull_request の event の base.sha は第1親より
+古いことがあり、その間に main へ入った変更を、この PR の変更と取り違えるため。原典は PEKKO_REPO か <repo>/pekko（新しいファイルがあるときだけ読む）。
 """
 import argparse
 import csv
@@ -47,10 +48,20 @@ def git(repo, *args, check=True):
     return subprocess.run(["git", "-C", str(repo), *args], check=check, capture_output=True, text=True)
 
 
+def first_parent(repo):
+    """HEAD のコミットの第1親。浅い checkout でもコミットの見出しから読める。"""
+    header = git(repo, "cat-file", "commit", "HEAD", check=False).stdout
+    parents = [line.split()[1] for line in header.split("\n\n", 1)[0].splitlines() if line.startswith("parent ")]
+    return parents[0] if parents else None
+
+
 def resolve_base(repo, explicit):
-    candidates = [explicit, os.environ.get("MBT_BASE_SHA")]
+    pull_request = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+    candidates = [explicit, first_parent(repo) if pull_request else None, os.environ.get("MBT_BASE_SHA")]
     for sha in candidates:
         if sha and sha != ZERO_SHA:
+            if git(repo, "cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode != 0:
+                git(repo, "fetch", "--no-tags", "--depth=1", "origin", sha, check=False)
             return sha
     for ref in ("refs/remotes/origin/main", "refs/heads/main"):
         found = git(repo, "merge-base", "HEAD", ref, check=False)

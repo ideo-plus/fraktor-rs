@@ -2,6 +2,7 @@
 
     uv run --with pyyaml python3 tools/license-headers/check_changed_origins_test.py
 """
+import os
 import subprocess
 import sys
 import tempfile
@@ -124,6 +125,29 @@ class AddedManifestRow(unittest.TestCase):
     def test_a_removed_row_passes(self):
         self.manifest.write_text(self.HEADER, encoding="utf-8")
         self.assertEqual(o.added_row_errors(self.repo, self.base), [])
+
+    def test_a_pull_request_is_compared_with_the_first_parent_of_the_test_merge(self):
+        feature = self.branch("feature", "crates/a/src/feature.rs", add_row=False)
+        git(self.repo, "checkout", "-q", "-b", "trunk", self.base)
+        with self.manifest.open("a", encoding="utf-8") as manifest:
+            manifest.write("crates/a/src/main_only.rs\tPekko 由来\tApache-2.0\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "main adds a row")
+        trunk = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "test merge", feature)
+        self.assertEqual(o.first_parent(self.repo), trunk)
+        old = os.environ.get("GITHUB_EVENT_NAME")
+        os.environ["GITHUB_EVENT_NAME"] = "pull_request"
+        try:
+            base = o.resolve_base(self.repo, None)
+        finally:
+            if old is None:
+                del os.environ["GITHUB_EVENT_NAME"]
+            else:
+                os.environ["GITHUB_EVENT_NAME"] = old
+        self.assertEqual(base, trunk)
+        self.assertEqual(o.added_row_errors(self.repo, base), [])
+        self.assertEqual(len(o.added_row_errors(self.repo, self.base)), 1)
 
     def test_two_branches_adding_files_without_rows_merge_cleanly(self):
         merged = self.merge_tree(add_row=False)

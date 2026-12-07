@@ -77,7 +77,7 @@
 
 ### 帰属の一覧（file-origin.tsv）
 
-`check_changed_origins.py` に、base の一覧に無い path の行を足した差分を落とす検査（`manifest-row-added`）を足した。新しい `.rs` は #1316 のヘッダーの確かめで足りるので、一覧に行は要らない。行を消すのは止めない。
+`check_changed_origins.py` に、base の一覧に無い path の行を足した差分を落とす検査（`manifest-row-added`）を足した。新しい `.rs` は #1316 のヘッダーの確かめで足りるので、一覧に行は要らない。行を消すのは止めない。`pull_request` の CI の base は、`spec_port_gaps_guard.py` と同じく、テストのマージコミットの第1親にする（event の `base.sha` が古いと、その間に main が足した行を PR の行と取り違える。この PR の CI で実際に落ちた）。
 
 ## 実測（12/7、作業ブランチ）
 
