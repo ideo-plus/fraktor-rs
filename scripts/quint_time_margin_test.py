@@ -45,8 +45,8 @@ LISTENERS_ORDER_REWRITTEN = """\
 """
 
 
-def warned(log):
-    return [t.spec for t in quint_time_margin.timings(log) if t.past_half()]
+def warned(log, guidelines=None):
+    return [t.spec for t in quint_time_margin.timings(log, guidelines) if t.close_to_time()]
 
 
 class PastLogTests(unittest.TestCase):
@@ -55,13 +55,13 @@ class PastLogTests(unittest.TestCase):
 
     def test_a_spec_at_a_third_of_its_limit_does_not_warn(self):
         found = {t.spec: t for t in quint_time_margin.timings(EXECUTION_PERMIT_59)}
-        self.assertFalse(found["crates/fraktor-actor/specs/escalate_supervision.qnt"].past_half())
+        self.assertFalse(found["crates/fraktor-actor/specs/escalate_supervision.qnt"].close_to_time())
 
     def test_listeners_order_timed_out_at_its_full_limit_warns(self):
         found = quint_time_margin.timings(LISTENERS_ORDER_TIMEOUT)
         self.assertEqual([(t.spec, t.timeout_sec, t.status) for t in found],
                          [("crates/fraktor-actor/specs/listeners_order.qnt", 120, "TIMEOUT")])
-        self.assertTrue(found[0].past_half())
+        self.assertTrue(found[0].close_to_time())
 
     def test_listeners_order_after_the_rewrite_does_not_warn(self):
         self.assertEqual(warned(LISTENERS_ORDER_REWRITTEN), [])
@@ -70,7 +70,7 @@ class PastLogTests(unittest.TestCase):
         lines = quint_time_margin.report("Quint Verify (PR)", quint_time_margin.timings(EXECUTION_PERMIT_59))
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("::warning title="))
-        for part in ("execution_permit.qnt", "60.56 秒", "上限 90 秒", "67%"):
+        for part in ("execution_permit.qnt", "60.56 秒", "打ち切り 90 秒", "67%"):
             self.assertIn(part, lines[0])
 
 
@@ -79,10 +79,10 @@ class RuleTests(unittest.TestCase):
         return quint_time_margin.Timing("a.qnt", 5, elapsed, limit, "PASS")
 
     def test_exactly_half_does_not_warn(self):
-        self.assertFalse(self.timing(30.0, 60).past_half())
+        self.assertFalse(self.timing(30.0, 60).close_to_time())
 
     def test_just_past_half_warns(self):
-        self.assertTrue(self.timing(30.01, 60).past_half())
+        self.assertTrue(self.timing(30.01, 60).close_to_time())
 
     def test_a_row_without_its_limit_is_skipped(self):
         self.assertEqual(quint_time_margin.timings("| a.qnt | invariant | 5 | 50.00 | 0 | PASS |\n"), [])
@@ -94,10 +94,67 @@ class RuleTests(unittest.TestCase):
         self.assertIn("crates/fraktor-actor/specs/escalate_supervision.qnt", warned(log))
 
 
+STASH_BUFFER_CUT = """\
+2026-12-07T13:00:00.0000000Z ==> Verifying crates/fraktor-actor-typed/specs/stash_buffer.qnt (invariant=invariant, max_steps=4, timeout=120s, port=40001)
+2026-12-07T13:01:00.0400000Z | crates/fraktor-actor-typed/specs/stash_buffer.qnt | invariant | 4         | 60.04        | 0         | PASS   |
+"""
+STASH = "crates/fraktor-actor-typed/specs/stash_buffer.qnt"
+
+
+class GuidelineTests(unittest.TestCase):
+    """Quint Verify (PR) stops a spec at 120 seconds and warns past 80% of its 60-second guideline (#1936)."""
+
+    def timing(self, elapsed):
+        return quint_time_margin.Timing(STASH, 4, elapsed, 120, "PASS", 60)
+
+    def test_48_seconds_does_not_warn_and_just_past_it_does(self):
+        self.assertFalse(self.timing(48.0).close_to_time())
+        self.assertTrue(self.timing(48.01).close_to_time())
+
+    def test_the_run_cut_at_60_seconds_passes_under_the_cutoff_and_warns(self):
+        found = quint_time_margin.timings(STASH_BUFFER_CUT, {STASH: 60})
+        self.assertEqual([(t.timeout_sec, t.guideline_sec, t.status) for t in found], [(120, 60, "PASS")])
+        self.assertEqual(warned(STASH_BUFFER_CUT, {STASH: 60}), [STASH])
+        line = quint_time_margin.report("Quint Verify (PR, shard 2/4)", found)[0]
+        for part in ("60.04 秒", "目安 60 秒の 100%", "打ち切り 120 秒"):
+            self.assertIn(part, line)
+
+    def test_before_half_of_the_cutoff_missed_a_spec_past_its_guideline(self):
+        log = STASH_BUFFER_CUT.replace("60.04", "55.00")
+        self.assertEqual(warned(log), [])
+        self.assertEqual(warned(log, {STASH: 60}), [STASH])
+
+    def test_the_47_6_second_run_of_the_next_group_does_not_warn(self):
+        self.assertEqual(warned(STASH_BUFFER_CUT.replace("60.04", "47.60"), {STASH: 60}), [])
+
+    def test_the_pr_job_reads_the_guidelines_of_the_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "quint-verify").mkdir()
+            (root / "quint-verify/stash_buffer.json").write_text(
+                '{"spec": "%s", "main": "stash_buffer", "invariant": "invariant", "max_steps": 4, "timeout_sec": 60}' % STASH,
+                encoding="utf-8")
+            log = root / "Quint Verify (PR, shard 2_4).log"
+            log.write_text(STASH_BUFFER_CUT, encoding="utf-8")
+            summary = root / "s.md"
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = quint_time_margin.main(["--log", str(log), "--summary", str(summary), "--root", str(root)])
+            self.assertEqual(code, 0)
+            self.assertIn("目安 60 秒の 100%", out.getvalue())
+            self.assertIn(f"| `{STASH}` | 4 | 60.04 | 60 | 120 | 100% | PASS |", summary.read_text(encoding="utf-8"))
+
+    def test_the_pr_cutoff_is_wired_and_never_below_the_guideline(self):
+        workflow = (ROOT / ".github/workflows/quint-verify.yml").read_text(encoding="utf-8")
+        self.assertIn("--shard \"$((SHARD - 1))\" --shards 4 --cutoff-sec 120", workflow)
+        cut = quint_time_margin.mbt_registry.with_cutoff([{"spec": STASH, "timeout_sec": 60}, {"spec": "b", "timeout_sec": 300}], 120)
+        self.assertEqual([e["timeout_sec"] for e in cut], [120, 300])
+
+
 class CliTests(unittest.TestCase):
     def test_writes_warnings_and_the_summary(self):
         with tempfile.TemporaryDirectory() as directory:
-            log = Path(directory) / "Quint Verify (PR).log"
+            log = Path(directory) / "Quint Verify (Full).log"
             log.write_text(EXECUTION_PERMIT_59 + LISTENERS_ORDER_REWRITTEN, encoding="utf-8")
             summary = Path(directory) / "summary.md"
             out = io.StringIO()
@@ -105,12 +162,12 @@ class CliTests(unittest.TestCase):
                 code = quint_time_margin.main(["--log", str(log), "--summary", str(summary)])
             self.assertEqual(code, 0)
             self.assertEqual(out.getvalue().count("::warning"), 1)
-            self.assertIn("| `crates/fraktor-actor/specs/execution_permit.qnt` | 4 | 60.56 | 90 | 67% | PASS |",
+            self.assertIn("| `crates/fraktor-actor/specs/execution_permit.qnt` | 4 | 60.56 | — | 90 | 67% | PASS |",
                           summary.read_text(encoding="utf-8"))
 
     def test_an_unreadable_log_only_warns_and_keeps_the_other_logs(self):
         with tempfile.TemporaryDirectory() as directory:
-            log = Path(directory) / "Quint Verify (PR).log"
+            log = Path(directory) / "Quint Verify (Full).log"
             log.write_text(EXECUTION_PERMIT_59, encoding="utf-8")
             summary = Path(directory) / "summary.md"
             out = io.StringIO()
@@ -119,32 +176,32 @@ class CliTests(unittest.TestCase):
                                                "--summary", str(summary)])
             self.assertEqual(code, 0)
             self.assertIn("::warning title=Quint の時間を読めなかった::missing.log", out.getvalue())
-            self.assertIn("::warning title=Quint の時間が上限の半分を超えた::Quint Verify (PR).log", out.getvalue())
+            self.assertIn("::warning title=Quint の時間が目安に近い::Quint Verify (Full).log", out.getvalue())
             written = summary.read_text(encoding="utf-8")
             self.assertIn("- missing.log", written)
             self.assertIn("execution_permit.qnt", written)
-            self.assertNotIn("どれも上限の半分以内", written)
+            self.assertNotIn("どれも目安に近くない", written)
 
 
 class FormatTests(unittest.TestCase):
     def test_a_log_whose_table_no_longer_pairs_warns(self):
         with tempfile.TemporaryDirectory() as directory:
-            log = Path(directory) / "Quint Verify (PR).log"
+            log = Path(directory) / "Quint Verify (Full).log"
             log.write_text(EXECUTION_PERMIT_59.replace("| crates/", "|| crates/"), encoding="utf-8")
             out = io.StringIO()
             with redirect_stdout(out):
                 code = quint_time_margin.main(["--log", str(log), "--summary", str(Path(directory) / "s.md")])
             self.assertEqual(code, 0)
-            self.assertIn("::warning title=Quint の時間を読めなかった::Quint Verify (PR).log", out.getvalue())
+            self.assertIn("::warning title=Quint の時間を読めなかった::Quint Verify (Full).log", out.getvalue())
             written = (Path(directory) / "s.md").read_text(encoding="utf-8")
             self.assertIn("判定できなかったジョブ", written)
-            self.assertNotIn("どれも上限の半分以内", written)
+            self.assertNotIn("どれも目安に近くない", written)
 
 
 class PartialTests(unittest.TestCase):
     def run_main(self, text):
         with tempfile.TemporaryDirectory() as directory:
-            log = Path(directory) / "Quint Verify (PR).log"
+            log = Path(directory) / "Quint Verify (Full).log"
             log.write_text(text, encoding="utf-8")
             summary = Path(directory) / "s.md"
             out = io.StringIO()
@@ -158,13 +215,13 @@ class PartialTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("上限と対にならない仕様: crates/fraktor-actor/specs/execution_permit.qnt", out)
         self.assertIn("判定できなかったジョブ", written)
-        self.assertNotIn("どれも上限の半分以内", written)
+        self.assertNotIn("どれも目安に近くない", written)
 
     def test_a_malformed_row_is_not_parsed(self):
         code, out, written = self.run_main(EXECUTION_PERMIT_59.replace("60.56", "6.0.56"))
         self.assertEqual(code, 0)
         self.assertIn("上限と対にならない仕様: crates/fraktor-actor/specs/execution_permit.qnt", out)
-        self.assertNotIn("どれも上限の半分以内", written)
+        self.assertNotIn("どれも目安に近くない", written)
 
 
 class WorkflowTests(unittest.TestCase):
