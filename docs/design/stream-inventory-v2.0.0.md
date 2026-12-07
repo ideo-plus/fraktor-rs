@@ -110,17 +110,17 @@
 あらかじめ Apache Pekko のリポジトリ（タグ `v2.0.0` を含む）を手元に用意する。リポジトリ直下の `pekko/` へ自動取得する場合は `bash tools/pekko-source/prepare_pekko_source.sh` を実行する（別の場所へ取得する場合は `git clone https://github.com/apache/pekko.git <取得先>`）。`--pekko` を省略すると既定値 `~/Sources/github.com/j5ik2o/pekko` を参照するため、再現時は用意したパスを `--pekko <取得先>` で明示する。
 
 ```sh
-# 0. Pekko ソースの準備（例: リポジトリ直下の pekko/ へ取得）
+# 0. Pekko ソースの準備（リポジトリ直下の pekko/ へ取得）
 bash tools/pekko-source/prepare_pekko_source.sh
 
-# 1. Spec ノードとケースの一覧・集計
-uv run --with pyyaml python3 ledger/tools/stream_inventory.py specs --pekko <取得先> --ref v2.0.0 --json /tmp/stream_specs.json
+# 1. Spec ノードとケースの一覧・集計（別の場所へ置いた場合は pekko をそのパスに置換）
+uv run --with pyyaml python3 ledger/tools/stream_inventory.py specs --pekko pekko --ref v2.0.0 --json /tmp/stream_specs.json
 
 # 2. ledger/nodes.yaml の stream ブロック照合（--dry-run）
-uv run --with pyyaml python3 ledger/tools/stream_inventory.py draft-ledger --pekko <取得先> --ref v2.0.0 --ledger ledger/nodes.yaml --dry-run
+uv run --with pyyaml python3 ledger/tools/stream_inventory.py draft-ledger --pekko pekko --ref v2.0.0 --ledger ledger/nodes.yaml --dry-run
 
 # 3. stream/src/main と stream-typed/src/main の actor 依存抽出
-uv run --with pyyaml python3 ledger/tools/stream_inventory.py deps --pekko <取得先> --ref v2.0.0 --json /tmp/stream_deps.json
+uv run --with pyyaml python3 ledger/tools/stream_inventory.py deps --pekko pekko --ref v2.0.0 --json /tmp/stream_deps.json
 ```
 
 ### 5.2 未確認点
