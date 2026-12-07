@@ -35,16 +35,25 @@ use std::time::Duration;
 use fraktor_actor_kernel::kernel::actor::logging::{
   Debug, Error, LogClass, LogEvent, LogLevel, LogPublisher, Mdc, MdcValue,
 };
+use fraktor_actor_kernel::kernel::actor::LoggingSettings;
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
 const SPEC_CLASS: &str = "org.apache.pekko.event.LoggingAdapterTest";
 const SPEC_LOG_CLASS: i32 = 0;
 
+/// A system whose stream publishes `Debug`, as `pekko.loglevel = DEBUG` makes
+/// Pekko's: the publisher asks the stream's level before it publishes.
+fn debug_spec(name: &str) -> FraktorSpec {
+  let setup = ActorSystemSetup::empty().and(LoggingSettings::defaults().with_log_level(LogLevel::Debug));
+  FraktorSpec::with_setup(name, setup)
+}
+
 #[test]
 fn missing_argument_keeps_the_unmatched_placeholder() {
-  let mut spec = FraktorSpec::new("LogPublisherFormat");
+  let mut spec = debug_spec("LogPublisherFormat");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
   assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
@@ -63,7 +72,7 @@ fn missing_argument_keeps_the_unmatched_placeholder() {
 
 #[test]
 fn extra_arguments_append_a_warning_with_the_leftover_count() {
-  let mut spec = FraktorSpec::new("LogPublisherFormat");
+  let mut spec = debug_spec("LogPublisherFormat");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
   assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
@@ -81,7 +90,7 @@ fn extra_arguments_append_a_warning_with_the_leftover_count() {
 
 #[test]
 fn empty_arguments_keep_the_placeholders_as_written() {
-  let mut spec = FraktorSpec::new("LogPublisherFormat");
+  let mut spec = debug_spec("LogPublisherFormat");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
   assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));
@@ -98,7 +107,7 @@ fn empty_arguments_keep_the_placeholders_as_written() {
 
 #[test]
 fn clearing_diagnostic_context_removes_it_from_later_events() {
-  let mut spec = FraktorSpec::new("LogPublisherMdc");
+  let mut spec = debug_spec("LogPublisherMdc");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
   assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()));

@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2014-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The typed view of an erased context.
+
+use alloc::{boxed::Box, vec::Vec};
+use core::{any::Any, convert::Infallible, marker::PhantomData};
+
+use crate::{
+  actor_ref::ActorRef,
+  behavior::Behavior,
+  context::{ActorContext, ChildBehavior, ErasedActorContext},
+};
+
+/// Shows an [`ErasedActorContext`] to a behavior of `U` as its
+/// [`ActorContext`].
+pub(crate) struct ErasedContextView<'a, U> {
+  erased: &'a mut dyn ErasedActorContext,
+  _message: PhantomData<fn(U)>,
+}
+
+impl<'a, U> ErasedContextView<'a, U> {
+  /// Shows `erased` as the context of a behavior of `U`.
+  pub(crate) fn new(erased: &'a mut dyn ErasedActorContext) -> Self {
+    Self { erased, _message: PhantomData }
+  }
+}
+
+impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
+  fn self_ref(&self) -> ActorRef<U> {
+    self.erased.self_ref().typed()
+  }
+
+  /// # Panics
+  ///
+  /// Always panics: a child that starts runs no behavior yet.
+  fn current_behavior(&self) -> Behavior<U> {
+    panic!("the child {} runs no behavior while it starts", self.erased.self_ref().path())
+  }
+
+  fn on_unhandled(&mut self, message: U) {
+    self.erased.on_unhandled(Box::new(message));
+  }
+
+  fn send_to_dead_letters(&mut self, message: U) {
+    self.erased.send_to_dead_letters(Box::new(message));
+  }
+
+  fn children(&self) -> Vec<ActorRef<Infallible>> {
+    self.erased.children()
+  }
+
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>> {
+    self.erased.child(name)
+  }
+
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
+    self.erased.spawn_child(behavior, name)
+  }
+
+  fn stop_child(&mut self, child: &ActorRef<Infallible>) {
+    self.erased.stop_child(child);
+  }
+
+  fn watch_ref(&mut self, other: &ActorRef<Infallible>) {
+    self.erased.watch_ref(other);
+  }
+
+  fn unwatch_ref(&mut self, other: &ActorRef<Infallible>) {
+    self.erased.unwatch_ref(other);
+  }
+
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: U)
+  where
+    U: PartialEq,
+  {
+    self.erased.watch_ref_with(other, Box::new(message));
+  }
+}

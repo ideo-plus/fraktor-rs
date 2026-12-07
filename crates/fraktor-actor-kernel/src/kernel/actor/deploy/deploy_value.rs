@@ -16,12 +16,15 @@
 
 //! The deployment of one actor path, as a value.
 
+use alloc::format;
 use alloc::string::String;
 
 use super::deployed_router::DeployedRouter;
 use super::deployment_section::DeploymentSection;
 use super::scope::Scope;
+use crate::kernel::actor::deploy::GroupKind;
 use crate::kernel::actor::GroupRouterConfig;
+use crate::kernel::actor::PoolKind;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::RouterConfig;
 use crate::kernel::sync::Arc;
@@ -79,7 +82,18 @@ impl Deploy {
   /// section-built routers read none, and the router of `props` is
   /// replaced even when it is of the other family. A pool size below
   /// zero creates no routees, as `RoutedActorCell.start` does.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the section's router is a consistent-hashing one and the
+  /// router of `props` is neither `FromConfig` nor the same consistent-hashing
+  /// kind, as `ConsistentHashingPool.withFallback` and
+  /// `ConsistentHashingGroup.withFallback` throw `IllegalArgumentException`
+  /// (`ConsistentHashing.scala:357-361, 427-431`) out of `actorOf`, outside
+  /// the `try` that turns other failures into `ConfigurationException`
+  /// (`ActorRefProvider.scala:728-731`).
   pub(crate) fn routed_props(&self, props: Props) -> Props {
+    self.verify_consistent_hashing_fallback(&props);
     match &self.router {
       | DeployedRouter::NoRouter => props,
       | DeployedRouter::Pool { kind, nr_of_instances, .. } => props.with_router(RouterConfig {
@@ -92,5 +106,44 @@ impl Deploy {
       },
       | DeployedRouter::Custom(config) => props.with_custom_router(Arc::clone(config)),
     }
+  }
+
+  /// Returns `props` as this deployment overrides them: through the
+  /// router when `props` has one, through the dispatcher and mailbox
+  /// otherwise.
+  pub(crate) fn applied_props(&self, props: Props) -> Props {
+    if props.has_router() {
+      self.routed_props(props)
+    } else {
+      self.override_props(props)
+    }
+  }
+
+  fn verify_consistent_hashing_fallback(&self, props: &Props) {
+    let expected = match &self.router {
+      | DeployedRouter::Pool { kind: PoolKind::ConsistentHashing { .. }, .. } => {
+        if matches!(props.router().map(|router| &router.pool), Some(PoolKind::ConsistentHashing { .. })) {
+          return;
+        }
+        "ConsistentHashingPool"
+      },
+      | DeployedRouter::Group { kind: GroupKind::ConsistentHashing { .. }, .. } => {
+        if matches!(props.group_router().map(|router| &router.kind), Some(GroupKind::ConsistentHashing { .. })) {
+          return;
+        }
+        "ConsistentHashingGroup"
+      },
+      | _ => return,
+    };
+    if props.router_from_config().is_some() {
+      return;
+    }
+    let other = match (props.router(), props.group_router(), props.custom_router()) {
+      | (Some(router), _, _) => format!("{router:?}"),
+      | (_, Some(router), _) => format!("{router:?}"),
+      | (_, _, Some(_)) => String::from("a custom router"),
+      | (None, None, None) => return,
+    };
+    panic!("Expected {expected}, got [{other}]");
   }
 }
