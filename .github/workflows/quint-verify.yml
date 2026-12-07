@@ -63,6 +63,7 @@ jobs:
         run: |
           python3 scripts/quint_full_frame_test.py
           python3 scripts/quint_changes_test.py
+          python3 scripts/quint_time_margin_test.py
       # The specs whose .qnt (or an imported .qnt) or registration this PR
       # changes are checked with their full budget too (#1463), on a
       # self-hosted runner. A PR that changes none starts no such job.
@@ -159,6 +160,32 @@ jobs:
             printf 'Quint Verify (Full, changed specs) returned %s\n' "${FULL_RESULT:-<missing>}" >&2
             exit 1
           fi
+
+  # Warns about each spec past half its time limit, before a slower runner
+  # times it out in a required job (#1593, after #1569 and #1602). It only
+  # warns: the step continues on error, and no required check needs this job.
+  quint-time-margin:
+    name: Quint Verify time margin
+    needs: [quint-verify-pr, quint-verify-full-changed, quint-verify-full]
+    if: >-
+      ${{ !cancelled() && (
+        contains(fromJSON('["success", "failure"]'), needs.quint-verify-pr.result)
+        || contains(fromJSON('["success", "failure"]'), needs.quint-verify-full-changed.result)
+        || contains(fromJSON('["success", "failure"]'), needs.quint-verify-full.result)) }}
+    permissions:
+      contents: read
+      actions: read
+    # Runs on the self-hosted runners, as the full job does; a PR from a
+    # fork, which cannot reach them, runs on GitHub's.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Warn about the specs past half their limit
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/quint_time_margin.py
 
   quint-full-specs:
     name: Quint Full specs
