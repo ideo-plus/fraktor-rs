@@ -72,10 +72,10 @@
   - 必須チェック（`Fraktor CI Gate`・`Quint Verify Gate`・`Check unresolved comments`）が 1 つでも失敗したら、他のチェック完了を待たずにログを確認して修正に着手する。
   - 出どころ：オーナー（2026-11-26、PR #222）
 - **probe ブランチとブランチ CI**：
-  - 修正前の RED 確認のためだけの `probe/*` ブランチは作らない。試験がバグを捕まえることは同じ PR 内の負の対照（壊した版を退ける）で示し、検証は PR の CI に任せる。
-  - やむを得ず PR 前にブランチ CI（`gh workflow run ci.yml --ref <ブランチ>`）を使う場合は `jobs=all` にせず、確認したい 1 ジョブだけに `-f jobs=<ジョブ名>` で絞り、同じブランチの古い run は最新を残して取り消す。
+  - 既存のブランチ CI 手順は [docs/design/ci-branch-run.md](../design/ci-branch-run.md) に定義されているが、その後のオーナー指示（2026-12-05）により、修正前の RED 確認のためだけの `probe/*` ブランチは原則作らない。試験がバグを捕まえることは同じ PR 内の負の対照（壊した版を退ける）で示し、検証は PR の CI に任せる（`docs/design/ci-branch-run.md` の `probe/*` 手順との差異は整理待ち）。
+  - やむを得ず PR 前にブランチ CI（`gh workflow run ci.yml --ref <ブランチ>`）を使う場合は原則 `jobs=all` にせず、確認したい 1 ジョブだけに `-f jobs=<ジョブ名>` で絞り、同じブランチの古い run は最新を残して取り消す。ただし、crate 分割等で `scripts/compare_test_runs.py` による試験一覧比較を行う場合は [docs/design/ci-branch-run.md](../design/ci-branch-run.md) に従い `jobs=all` を使う。
   - 用済みの `probe/*` ブランチは、関連 PR のマージ後に `gh api -X DELETE repos/ideo-plus/fraktor-rs/git/refs/heads/<ブランチ>` で削除する。
-  - 出どころ：オーナー（2026-12-05「probeなしでもCIがあるでしょ」「probe/*ブランチ 用済みは破棄してね」）、開発記録（2026-12-05）
+  - 出どころ：オーナー（2026-12-05「probeなしでもCIがあるでしょ」「probe/*ブランチ 用済みは破棄してね」）、開発記録（2026-12-05）、`docs/design/ci-branch-run.md`
 - **GitHub API レート制限対策**：
   - `gh pr checks --watch` や `gh run watch` の監視間隔は 120 秒以上にする（既定の 10 秒で使わない）。
   - 短い間隔のループで `gh` を呼ばない。まとめて取得できる情報は GraphQL で読む。

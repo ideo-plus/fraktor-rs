@@ -17,8 +17,9 @@
   - **ノードの `green`（ノード単位）**：差を観測するケースか `#[ignore]` の残るケースが 1 件でもあるノード、および対象機能そのものに一時的なずれがあるノードは `green` にしない。
   - 出どころ：元帥（2026-12-06 `msg_fdc7b98eec5f`、#1609・`docs/pekko-differences.md`）
 - **`kind: fixture` の基準**：
-  - 原典 v2.0.0 でケースが 0 件、かつ他テストが継承するだけの土台（基底クラス・trait・ヘルパ）のノードは `kind: fixture` として分母から外してよい（TCK、テスト記述があるもの、CompileOnly・文書・Java API には適用しない）。1 件ずつ確認して根拠を PR に書く。
-  - 出どころ：オーナー承認（2026-11-25、元帥項目366）
+  - 原典 v2.0.0 でケースが 0 件、かつ他テストが継承するだけの土台（基底クラス・trait・ヘルパ）のノードは `kind: fixture` として分母から外す対象となる（TCK、テスト記述があるもの、CompileOnly・文書・Java API には適用しない）。
+  - 合格率の分母が変わるため、ノードを `kind: fixture` に変更する前に人間の承認を得る（[docs/decisions/ledger-schema-draft.md](../decisions/ledger-schema-draft.md)）。1 件ずつ確認して根拠を PR に書く。
+  - 出どころ：オーナー承認（2026-11-25、元帥項目366）、`docs/decisions/ledger-schema-draft.md`
 
 ## 3. Quint と MBT
 
@@ -31,8 +32,9 @@
   - すべての `.qnt` ファイルは、対応する Rust の MBT 再生と 1 対 1 で接続する。
   - 出どころ：オーナー（2026-12-03「qntファイル分のmbtがすべてないとダメ」、2026-12-04「qntファイルとmbtは1:1にしてください」）
 - **`.qnt` の執筆原則**：
-  - すべての `.qnt` の作成・更新は、Pekko v2.0.0 原典のコードとテストのみを読んで書く（実装側の癖を仕様に持ち込まない）。
-  - 出どころ：開発原則（2026-11-29、元帥承認 2026-12-01 `msg_74bbc5f4cc26`）
+  - Pekko 互換の振る舞いを表す `.qnt` の作成・更新は、原則として Pekko v2.0.0 原典のコードとテストのみを読んで書く（実装側の癖を仕様に持ち込まない）。
+  - ただし、Pekko に対応物が無い Rust 固有の経路（例：`crates/fraktor-actor/specs/tokio_tick_shutdown.qnt` の Tokio worker 上の Future drop）や、並行・再試行の不具合修正で失敗経路を既存 `.qnt` に追加する場合は、対象の Rust 実装の経路を確認してモデル化してよい。その際は原典に無い固有経路である旨を `.qnt` のコメントおよび PR 本文（または設計文書）に明記する。
+  - 出どころ：開発原則（2026-11-29、元帥承認 2026-12-01 `msg_74bbc5f4cc26`）、`.takt/workflows/rules/fraktor-coding-rules.md`
 - **Quint の合格条件（4 点）**：
   - Quint が通ったことだけを合格の根拠にせず、設計文書または PR 本文に次を示す。(a) わざと壊した版（ミュータント）で不変条件が `[violation]` を返すこと（恒真でないこと）、(b) 各 action が実行の中で 1 回以上起きること、(c) 状態・action と本番コードの関数・状態の対応表、(d) 検査の規模（上限と除外・見られない範囲）。
   - 出どころ：オーナー注意（2026-11-28）、元帥承認（2026-12-01 `msg_74bbc5f4cc26`）
@@ -59,7 +61,7 @@
 
 ## 5. ライセンスヘッダーと原典の帰属
 
-- 新しい `crates/**/*.rs` には `Apache-2.0` の SPDX ヘッダーを付ける（`uv run python3 tools/license-headers/license_headers.py --apply --kind pekko --source <原典パス> <path>`）。`MIT` を含む式は書かない。
+- 新しい `crates/**/*.rs` には `Apache-2.0` の SPDX ヘッダーを付ける。Pekko の原典を参照するファイルは `uv run python3 tools/license-headers/license_headers.py --apply --kind pekko --source <原典パス> <path>` で付け、原典を参照しない自作ファイルは `--source` を省く。`MIT` を含む式は書かない。
 - `docs/design/issue-206-file-origin.tsv` は PR ごとに作り直さない・書き足さない（競合時は `main` 側を採る）。変えた `.rs` の原典帰属は fast gates の `tools/license-headers/check_changed_origins.py` が `base` と比較して検査する。
 - 原典の帰属表示は消さない・替えない。
 - push 前に `uv run python3 tools/license-headers/license_headers.py --check --manifest docs/design/issue-206-file-origin.tsv` を通す。

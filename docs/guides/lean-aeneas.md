@@ -5,8 +5,11 @@
 
 ## 1. 位置づけと対象範囲
 
-- Lean 4 の証明はリポジトリの `tools/lean/` にまとめる。証明の対象ファイルまたは証明自体を変更した PR で、非必須ジョブとして検証を回す（Mathlib はキャッシュを利用する）。
-  - 出どころ：オーナー決定（2026-12-07、項目2276）
+- Lean 4 の証明はリポジトリの `tools/lean/` にまとめる。証明の対象ファイルまたは証明自体を変更した PR で、非必須ジョブとして検証を回す（Mathlib はキャッシュを利用する）。新しい Rust 対象を証明に追加する場合は、CI で確実に検査されるよう次の 3 点を同じ PR で登録する。
+  1. 新しい Rust 対象のファイルを `.github/workflows/lean-verify.yml` の `paths` に追加する
+  2. 同 workflow の Charon・Aeneas 抽出対象と生成先に新しい対象を追加する
+  3. `tools/lean/lakefile.lean` の `@[default_target]` が取り込むライブラリへ新しい証明モジュールを登録する
+  - 出どころ：オーナー決定（2026-12-07、項目2276）、`.github/workflows/lean-verify.yml`、`tools/lean/lakefile.lean`
 - **対象にするもの**：判定のドメインモデル（値オブジェクト・規則を Rust の純粋な型と関数にしたもの）。`tools/` や `scripts/` の判定ロジックもドメインモデルを導入して証明対象にしてよい。
 - **Aeneas で扱える Rust**：Aeneas は `&mut` を後ろ向きの関数（backward function）として値の受け渡しに翻訳するため、可変状態（`&mut self`）と入れ子でないループを持つ safe Rust を扱える。
 - **対象外とするもの**：内部可変性（`Cell`・`RefCell`・ロック）、`unsafe`、シグネチャの入れ子借用、並行処理・actor の寿命。並行と actor の寿命は Quint と MBT が受け持つ。
@@ -14,7 +17,7 @@
 
 ## 2. 定理の文の出どころ（マスターは Quint）
 
-- **振る舞いのマスターは Quint である**。Lean の定理の文（`Spec.lean`）は、Quint Verify が通った `.qnt` の不変条件と action（事前・事後条件）を翻訳して作る。Pekko 原典から直接書かない。
+- **振る舞いのマスターは Quint である**。新規・今後の Lean の定理の文（`Spec.lean`）は、Quint Verify が通った `.qnt` の不変条件と action（事前・事後条件）を翻訳して作る。Pekko 原典から直接書かない（なお、本規約より前に作成された既存の `Bits`・`RoundUp` の定理は Quint ではなく Rust 関数の性質から書かれている。[docs/design/verification-chain.md](../design/verification-chain.md) を参照）。
 - 対応する `.qnt` が無い場合は、先に `.qnt` に足して Quint Verify を通す。原典の `file:line` は `.qnt` 側に書く。
 - `Proofs.lean` の冒頭に、翻訳元の `.qnt` のファイルパスと不変条件・action の名前を書く。
   - 出どころ：オーナー（2026-12-07「振る舞いのマスターはQuintになりますね。Quint Verify済みのqntファイルから命題を翻訳するイメージ」）
@@ -65,6 +68,6 @@
 - **単体ファイル検査の例外**：ビルドを伴わない証明ファイル 1 本の検査（`lake env lean <ファイル>`）は、次の 4 条件をすべて満たす場合のみ `heavy-queue` の外で実行してよい。
   1. 1 担当あたり同時に 1 本まで
   2. 新しいビルドを起こさない（依存ビルドが始まったら止めて `heavy-queue` に戻す）
-  3. 初回に `/usr/bin/time -l` で時間と最大メモリを計測して記録し、2 分超またはメモリ 4 GB 超なら例外を使わない
+  3. 初回に時間と最大メモリを計測して記録し（macOS は `/usr/bin/time -l`、Linux の GNU `time` は `/usr/bin/time -v` の `Maximum resident set size`）、2 分超またはメモリ 4 GB 超なら例外を使わない
   4. 実行前に 5 分の load average が 35 未満であることを確認する
   - 出どころ：元帥裁定（2026-12-07）

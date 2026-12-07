@@ -86,7 +86,7 @@
   - `fraktor-actor` 等の `lib` 内の単体試験（`*_mbt_test.rs` 等）で Mutex が必要な場合、`std::sync::Mutex` を使うと `syn-check` の `cfg-std-forbid` に抵触するため `spin::Mutex` を使う。
   - 出どころ：開発記録（2026-12-04、#718・#843）
 - **組み込み（`thumbv7em`・`embassy`）の検証範囲**：
-  - 組み込み実機基盤が整うまでは、Mac 上で確認できる範囲（`std` テストおよび `cargo check --no-default-features --target thumbv7em-none-eabihf`）で検証し、実機検証をブロッカーにしない。
+  - 組み込み実機基盤が整うまでは、Mac 上で確認できる範囲（`std` テストおよび `cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf`）で検証し、実機検証をブロッカーにしない。
   - 出どころ：オーナー（2026-11-30、#263 ほか）
 
 ## 7. 着手前の事前洗い出し
@@ -105,6 +105,6 @@
 
 - `docs/pekko-differences.md` に「一時的」の行を追加する PR は、同じ PR 内で戻すか、すぐ後に続く issue（番号）で戻す道筋を PR 本文と行に明記する。戻す道筋の無い一時的なずれは追加しない。
 - 一時的なずれを戻す作業は bug と同じ扱いとし、新しい移植より優先する。
-- 原典どおりに直したら、同じ PR で該当行を消すか状態を `closed（#PR）` へ更新する。
+- 原典どおりに直したら、同じ PR で該当行を削除せず状態を `closed（#PR）` へ更新する（`AGENTS.md`）。
 - Rust で同じ振る舞いを作れる差を「承認待ち」「許された差」と書かず、「原典と違う。直すのは #N、原典の行はここ」と記録して原典どおりに寄せる。
   - 出どころ：オーナー（2026-11-28）、元帥（2026-11-28・2026-12-07）
