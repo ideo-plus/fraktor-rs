@@ -626,8 +626,8 @@ impl ActorRef {
   #[cfg(feature = "blocking-api")]
   pub(crate) fn no_sender(&self) -> ActorRef {
     let dead_letters = match &self.endpoint {
-      | Endpoint::Mailbox(mailbox) => mailbox.dead_letters(),
-      | Endpoint::Routed(routed) => routed.head_mailbox().dead_letters(),
+      | Endpoint::Mailbox(mailbox) => mailbox.executor().and_then(|executor| executor.dead_letters()),
+      | Endpoint::Routed(routed) => routed.head_mailbox().executor().and_then(|executor| executor.dead_letters()),
       | Endpoint::DeadLetters(_) => Some(self.clone()),
       | Endpoint::GatedBoundary(gated) => gated.gate.dead_letters(),
       | Endpoint::RoutedBoundary(routed) => routed.gate.as_ref().and_then(BoundaryGate::dead_letters),

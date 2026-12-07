@@ -271,13 +271,6 @@ impl<C: MailboxCell> Mailbox<C> {
     self
   }
 
-  /// Returns the dead letters of the system that runs this mailbox, or `None`
-  /// once the system is gone.
-  #[cfg(feature = "blocking-api")]
-  pub(crate) fn dead_letters(&self) -> Option<ActorRef> {
-    self.executor().and_then(|executor| executor.dead_letters())
-  }
-
   /// Installs the route that handles a system message this mailbox turns away
   /// once closed, run on the sender's thread.
   pub(crate) fn with_refused_system_route(mut self, route: Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync>) -> Self {
