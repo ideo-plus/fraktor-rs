@@ -109,11 +109,10 @@ use crate::kernel::{
     ScatterGatherFirstCompletedRoutingLogic, SmallestMailboxRoutingLogic,
   },
   scheduler::{fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
-  supervision::{
-    CauseLink, Directive, ErrorCause, FailureCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy,
-  },
+  supervision::{CauseLink, Directive, ErrorCause, FailureCause, FailureKind, SupervisorStrategy},
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
+use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
@@ -4571,7 +4570,7 @@ impl SharedTables {
   /// Creates a selection of `elements` below `anchor`, dropping the empty
   /// elements as `ActorSelection.apply(anchorRef, elements)` does, so a
   /// trailing `/` selects and compares as the path without it.
-  fn anchored_selection(&self, anchor: ActorRef, mut elements: Vec<String>) -> ActorSelection {
+  pub(crate) fn anchored_selection(&self, anchor: ActorRef, mut elements: Vec<String>) -> ActorSelection {
     elements.retain(|element| !element.is_empty());
     ActorSelection::new(
       self.boundary.clone(),
@@ -9655,7 +9654,7 @@ impl SharedTables {
     }
   }
 
-  fn restart_permission_time(&self, limit: RestartLimit, window: Option<Duration>) -> Duration {
+  fn restart_permission_time(&self, limit: RetryLimit, window: Option<Duration>) -> Duration {
     if window.is_some() && !limit.forbids_restart() {
       self.now()
     } else {
@@ -9668,7 +9667,7 @@ impl SharedTables {
     &self,
     table_parent: Option<&ActorRef>,
     child: &ActorRef,
-    limit: RestartLimit,
+    limit: RetryLimit,
     window: Option<Duration>,
     now: Duration,
   ) -> bool {

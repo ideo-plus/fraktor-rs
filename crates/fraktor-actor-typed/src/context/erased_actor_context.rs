@@ -18,9 +18,16 @@
 //! message type.
 
 use alloc::{boxed::Box, vec::Vec};
-use core::{any::Any, convert::Infallible};
+use core::{
+  any::{Any, TypeId},
+  convert::Infallible,
+};
 
-use crate::{actor_ref::ActorRef, context::ChildBehavior, logging::ActorLogger};
+use crate::{
+  actor_ref::ActorRef,
+  context::{AskRequest, ChildBehavior, ErasedMessageAdapter},
+  logging::ActorLogger,
+};
 
 /// The context of an actor whose message type the context does not know.
 ///
@@ -79,4 +86,22 @@ pub trait ErasedActorContext {
   /// [`ActorContext::set_logger_name`](crate::context::ActorContext::set_logger_name)
   /// does.
   fn set_logger_name(&mut self, name: &str);
+
+  /// Spawns a message adapter child actor with its input and output types erased.
+  fn spawn_message_adapter_erased(
+    &mut self,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
+    name: Option<&str>,
+  ) -> ActorRef<Box<dyn Any + Send>>;
+
+  /// Registers a message adapter for `message_type` with its output type erased.
+  fn message_adapter_erased(
+    &mut self,
+    message_type: TypeId,
+    message_type_name: &'static str,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
+  ) -> ActorRef<Box<dyn Any + Send>>;
+
+  /// Initiates an `ask` request with its target message type erased.
+  fn ask_erased(&mut self, request: AskRequest<Box<dyn Any + Send>>);
 }

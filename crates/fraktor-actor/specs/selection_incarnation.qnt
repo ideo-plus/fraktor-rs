@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // selection_incarnation: which incarnation a selection delivers to when the
-// actor at a path is stopped and created again (Issues #1434 and #1503,
-// Pekko v2.0.0 actor/ActorSelection.scala:208-262 and
+// actor at a path is stopped and created again (Issues #1434, #1503 and
+// #1306, Pekko v2.0.0 actor/ActorSelection.scala:180-262 and
 // actor/dungeon/Children.scala:230-243).
 //
 // One path `/user/anchor` holds at most one incarnation at a time; each
@@ -15,15 +15,27 @@
 // `/user/anchor/child#<uid>` reaches the child only when its uid is the one
 // named.
 //
+// `ActorSelection(anchorRef, path)` (#1306) anchors a selection at any
+// handle, also one a caller kept after its incarnation stopped. Built from
+// the handle of incarnation `k`, `"child"` walks from the cell of `k` as
+// `context.actorSelection` does, `""` sends to `k` itself, and `".."` from
+// the child of `k` goes to the parent that created it (`getParent`). Each
+// reaches incarnation `k` only while `k` lives and dead letters after.
+// Anchored at `/user/anchor/missing`, a path that resolved to no actor (an
+// `EmptyLocalActorRef`), `".."` does not walk: the empty reference takes it
+// as a dead letter (`ActorRef.scala` `EmptyLocalActorRef.specialHandle`).
+//
 // `delivered` is where the last send went: 0 for dead letters, `k` for the
-// child of incarnation `k`, -1 when the last action sent nothing. `named` is
-// the incarnation whose child's uid the last string path carried, 0 when the
+// anchor or the child of incarnation `k`, -1 when the last action sent
+// nothing. `named` is the incarnation the last send addressed by the uid a
+// string path carried or by the handle of `k` it was anchored at, 0 when the
 // last action was not such a send.
 //
 // Broken shapes before the fix: the walk looked children up by the anchor's
-// path (#1434), and the uid after `#` was dropped from an addressed path and
-// kept in the name of a relative one (#1503). The `bug` actions deliver to
-// the child of whichever incarnation lives at the path.
+// path (#1434), the uid after `#` was dropped from an addressed path and
+// kept in the name of a relative one (#1503), and `..` from a stopped
+// handle went to whatever lived at the parent's path (#1306). The `bug`
+// actions deliver to whichever incarnation lives at the path.
 module selection_incarnation {
   pure val MAX_INCARNATIONS = 3
 
@@ -78,6 +90,19 @@ module selection_incarnation {
     lastAction' = "makeSelection",
   }
 
+  // `ActorSelection(<handle of k>, "child")`, made from outside, also after
+  // `k` stopped, replacing the selection held before.
+  action makeSelectionFromRef(k: int): bool = all {
+    k > 0,
+    k <= created,
+    held' = k,
+    live' = live,
+    created' = created,
+    delivered' = -1,
+    named' = 0,
+    lastAction' = "makeSelectionFromRef",
+  }
+
   action sendTo(target: int, uid: int, name: str): bool = all {
     live' = live,
     held' = held,
@@ -99,6 +124,23 @@ module selection_incarnation {
     sendTo(if (k == live) k else 0, k, "sendByUid"),
   }
 
+  // `ActorSelection(<handle of k>, "")` sends to `k` itself.
+  action sendDirect(k: int): bool = all {
+    k > 0,
+    k <= created,
+    sendTo(if (k == live) k else 0, k, "sendDirect"),
+  }
+
+  // `ActorSelection(<handle of the child of k>, "..")` goes to `k`.
+  action sendToParent(k: int): bool = all {
+    k > 0,
+    k <= created,
+    sendTo(if (k == live) k else 0, k, "sendToParent"),
+  }
+
+  // `ActorSelection(<resolved /user/anchor/missing>, "..")`.
+  action sendUpFromMissing = sendTo(0, 0, "sendUpFromMissing")
+
   action bugSendHeld = all {
     held > 0,
     sendTo(live, 0, "bugSendHeld"),
@@ -109,19 +151,37 @@ module selection_incarnation {
     sendTo(live, k, "bugSendByUid"),
   }
 
+  action bugSendUpFromMissing = sendTo(live, 0, "bugSendUpFromMissing")
+
+  action bugSendToParent(k: int): bool = all {
+    k > 0,
+    k <= created,
+    sendTo(live, k, "bugSendToParent"),
+  }
+
   action step = {
     nondet k = 1.to(MAX_INCARNATIONS).oneOf()
-    any { spawn, stop, makeSelection, sendHeld, sendByUid(k) }
+    any { spawn, stop, makeSelection, makeSelectionFromRef(k), sendHeld, sendByUid(k), sendDirect(k), sendToParent(k), sendUpFromMissing }
   }
 
   action stepBugHeld = {
     nondet k = 1.to(MAX_INCARNATIONS).oneOf()
-    any { spawn, stop, makeSelection, bugSendHeld, sendByUid(k) }
+    any { spawn, stop, makeSelection, makeSelectionFromRef(k), bugSendHeld, sendByUid(k), sendDirect(k), sendToParent(k), sendUpFromMissing }
   }
 
   action stepBugUid = {
     nondet k = 1.to(MAX_INCARNATIONS).oneOf()
-    any { spawn, stop, makeSelection, sendHeld, bugSendByUid(k) }
+    any { spawn, stop, makeSelection, makeSelectionFromRef(k), sendHeld, bugSendByUid(k), sendDirect(k), sendToParent(k), sendUpFromMissing }
+  }
+
+  action stepBugMissing = {
+    nondet k = 1.to(MAX_INCARNATIONS).oneOf()
+    any { spawn, stop, makeSelection, makeSelectionFromRef(k), sendHeld, sendByUid(k), sendDirect(k), sendToParent(k), bugSendUpFromMissing }
+  }
+
+  action stepBugParent = {
+    nondet k = 1.to(MAX_INCARNATIONS).oneOf()
+    any { spawn, stop, makeSelection, makeSelectionFromRef(k), sendHeld, sendByUid(k), sendDirect(k), bugSendToParent(k), sendUpFromMissing }
   }
 
   // A send reaches no incarnation but the live one.
@@ -131,11 +191,17 @@ module selection_incarnation {
   val heldReachesItsOwnAnchor =
     (lastAction == "sendHeld" or lastAction == "bugSendHeld") and delivered > 0 implies delivered == held
 
-  // A string path with a uid never reaches the child of another incarnation.
+  // A string path with a uid, or a selection anchored at the handle of an
+  // incarnation, never reaches another incarnation.
   val uidReachesItsOwnIncarnation = named > 0 and delivered > 0 implies delivered == named
+
+  // A selection anchored at a path that resolved to no actor reaches no one.
+  val missingAnchorReachesNoOne =
+    (lastAction == "sendUpFromMissing" or lastAction == "bugSendUpFromMissing") implies delivered <= 0
 
   val invariant = all {
     onlyTheLiveIncarnationReceives,
+    missingAnchorReachesNoOne,
     heldReachesItsOwnAnchor,
     uidReachesItsOwnIncarnation,
     live <= created,
@@ -169,6 +235,35 @@ module selection_incarnation {
       .then(sendByUid(2))
       .expect(delivered == 2 and invariant)
 
+  // A selection built from the kept handle of a stopped incarnation reaches
+  // dead letters after a later incarnation took the path, whether it walks
+  // down, sends to the anchor itself or steps up from its child.
+  run selectionFromAStoppedHandleReachesDeadLettersTest =
+    init
+      .then(spawn)
+      .then(makeSelectionFromRef(1))
+      .then(sendHeld)
+      .expect(delivered == 1 and invariant)
+      .then(sendDirect(1))
+      .expect(delivered == 1 and invariant)
+      .then(sendToParent(1))
+      .expect(delivered == 1 and invariant)
+      .then(stop)
+      .then(spawn)
+      .then(sendHeld)
+      .expect(delivered == 0 and invariant)
+      .then(makeSelectionFromRef(1))
+      .then(sendHeld)
+      .expect(delivered == 0 and invariant)
+      .then(sendDirect(1))
+      .expect(delivered == 0 and invariant)
+      .then(sendToParent(1))
+      .expect(delivered == 0 and invariant)
+      .then(sendToParent(2))
+      .expect(delivered == 2 and invariant)
+      .then(sendUpFromMissing)
+      .expect(delivered == 0 and invariant)
+
   // Negative controls: the broken walk reaches the later incarnation.
   run bugHeldReachesTheLaterIncarnationTest =
     init
@@ -186,4 +281,18 @@ module selection_incarnation {
       .then(spawn)
       .then(bugSendByUid(1))
       .expect(delivered == 2 and live == 2 and not(uidReachesItsOwnIncarnation))
+
+  run bugParentReachesTheLaterIncarnationTest =
+    init
+      .then(spawn)
+      .then(stop)
+      .then(spawn)
+      .then(bugSendToParent(1))
+      .expect(delivered == 2 and live == 2 and not(uidReachesItsOwnIncarnation))
+
+  run bugMissingAnchorReachesTheLiveIncarnationTest =
+    init
+      .then(spawn)
+      .then(bugSendUpFromMissing)
+      .expect(delivered == 1 and not(missingAnchorReachesNoOne))
 }

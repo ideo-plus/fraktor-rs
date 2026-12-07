@@ -22,6 +22,9 @@ RUNS = (
     "clearWakesPutterTest",
     "puttersWakeInEnrolmentOrderTest",
     "takersWakeInEnrolmentOrderTest",
+    "lateRetryTakesRoomTest",
+    "lateRetryGivesUpWhenFullTest",
+    "panickingRemoveKeepsElementsTest",
 )
 
 
@@ -58,5 +61,9 @@ FIXTURE = actor_fixture("bounded_blocking_queue",
                skips=(("takeBlocksUntilPutTest", ("wakeTaker",)),)),
         # A woken putter offers without checking the size again.
         Mutant("no_recheck", (taken("no_recheck"),), ("wokenPutterChecksAgainTest",)),
+        # A sender whose push time-out is up gives up although the queue has room.
+        Mutant("gives_up_at_deadline", (taken("gives_up_at_deadline"),), ("lateRetryTakesRoomTest",)),
+        # A removal whose equality panics drops the elements.
+        Mutant("panic_empties", (taken("panic_empties"),), ("panickingRemoveKeepsElementsTest",)),
     ),
 )

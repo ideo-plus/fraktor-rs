@@ -19,7 +19,7 @@
 use alloc::{collections::VecDeque, vec::Vec};
 
 /// The queue that a [`BoundedBlockingQueue`](super::BoundedBlockingQueue)
-/// wraps, the `java.util.Queue` that Pekko's `BoundedBlockingQueue` takes as
+/// wraps, holding its elements as [`Tagged`](super::Tagged) ones, the `java.util.Queue` that Pekko's `BoundedBlockingQueue` takes as
 /// its `backing`. Only the queue that owns it calls it, one call at a time.
 ///
 /// The methods are those of `java.util.Queue` and `java.util.Collection`
@@ -49,37 +49,17 @@ pub trait BackingQueue<E> {
   /// Removes every element (`Collection.clear`).
   fn clear(&mut self);
 
-  /// Removes the first element equal to `target`, and returns whether it
-  /// found one (`Collection.remove`).
-  fn remove(&mut self, target: &E) -> bool
-  where
-    E: PartialEq;
+  /// Removes the first element that `matches`, and returns whether it found
+  /// one (`Collection.remove`, and the iterator's `remove`).
+  fn remove_first(&mut self, matches: &mut dyn FnMut(&E) -> bool) -> bool;
 
-  /// Returns whether an element equals `target` (`Collection.contains`).
-  fn contains(&self, target: &E) -> bool
-  where
-    E: PartialEq;
+  /// Returns whether an element `matches` (`Collection.contains`).
+  fn any(&self, matches: &mut dyn FnMut(&E) -> bool) -> bool;
 
-  /// Returns whether every one of `items` equals some element
-  /// (`Collection.containsAll`).
-  fn contains_all(&self, items: &[E]) -> bool
-  where
-    E: PartialEq,
-  {
-    items.iter().all(|item| self.contains(item))
-  }
-
-  /// Removes every element equal to one of `items`, and returns whether it
-  /// removed any (`Collection.removeAll`).
-  fn remove_all(&mut self, items: &[E]) -> bool
-  where
-    E: PartialEq;
-
-  /// Removes every element equal to none of `items`, and returns whether it
-  /// removed any (`Collection.retainAll`).
-  fn retain_all(&mut self, items: &[E]) -> bool
-  where
-    E: PartialEq;
+  /// Keeps the elements that `keep` says to keep, removes the others, and
+  /// returns whether it removed any (`Collection.removeAll` and
+  /// `retainAll`).
+  fn retain_where(&mut self, keep: &mut dyn FnMut(&E) -> bool) -> bool;
 
   /// Returns copies of the elements, head first (`Collection.toArray`).
   fn to_vec(&self) -> Vec<E>
@@ -127,11 +107,8 @@ impl<E> BackingQueue<E> for VecDeque<E> {
     VecDeque::clear(self);
   }
 
-  fn remove(&mut self, target: &E) -> bool
-  where
-    E: PartialEq,
-  {
-    match self.iter().position(|element| element == target) {
+  fn remove_first(&mut self, matches: &mut dyn FnMut(&E) -> bool) -> bool {
+    match self.iter().position(matches) {
       | Some(at) => {
         drop(VecDeque::remove(self, at));
         true
@@ -140,28 +117,13 @@ impl<E> BackingQueue<E> for VecDeque<E> {
     }
   }
 
-  fn contains(&self, target: &E) -> bool
-  where
-    E: PartialEq,
-  {
-    VecDeque::contains(self, target)
+  fn any(&self, matches: &mut dyn FnMut(&E) -> bool) -> bool {
+    self.iter().any(matches)
   }
 
-  fn remove_all(&mut self, items: &[E]) -> bool
-  where
-    E: PartialEq,
-  {
+  fn retain_where(&mut self, keep: &mut dyn FnMut(&E) -> bool) -> bool {
     let before = self.len();
-    self.retain(|element| !items.contains(element));
-    self.len() != before
-  }
-
-  fn retain_all(&mut self, items: &[E]) -> bool
-  where
-    E: PartialEq,
-  {
-    let before = self.len();
-    self.retain(|element| items.contains(element));
+    self.retain(|element| keep(element));
     self.len() != before
   }
 

@@ -16,13 +16,16 @@
 
 //! A child of a stubbed actor context while its behavior starts.
 
-use std::{any::Any, convert::Infallible};
+use std::{
+  any::{Any, TypeId},
+  convert::Infallible,
+};
 
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::Behavior,
-  context::{ActorContext, ChildBehavior, ErasedActorContext},
+  context::{ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter},
   logging::ActorLogger,
 };
 
@@ -56,7 +59,10 @@ impl StartingChild {
   /// Creates the context of the child at `path` with `uid`, whose reference
   /// is `actor_ref` and whose messages are queued in `queue`.
   pub(crate) fn new(actor_ref: ActorRef<Box<dyn Any + Send>>, path: ActorPath, uid: i32, queue: MessageQueue) -> Self {
-    let context = StubbedActorContext::at(path.clone(), uid);
+    // The context sends to the child's own inbox, so an adapter the child makes
+    // while it starts (`self` in Pekko's `ActorContextImpl.scala:316-333`)
+    // reaches the inbox the child's test kit reads after the start.
+    let context = StubbedActorContext::with_inbox(TestInbox::of_ref(actor_ref.clone(), queue.clone()));
     let dead_letters = (StubbedActorContext::<()>::dead_letters_path(), next_uid(), MessageQueue::default());
     Self { context, actor_ref, path, uid, queue, dead_letters }
   }
@@ -133,5 +139,26 @@ impl ErasedActorContext for StartingChild {
 
   fn set_logger_name(&mut self, name: &str) {
     self.context.set_logger_name(name);
+  }
+
+  fn spawn_message_adapter_erased(
+    &mut self,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
+    name: Option<&str>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    self.context.spawn_message_adapter_erased(adapt, name)
+  }
+
+  fn message_adapter_erased(
+    &mut self,
+    message_type: TypeId,
+    message_type_name: &'static str,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    self.context.message_adapter_erased(message_type, message_type_name, adapt)
+  }
+
+  fn ask_erased(&mut self, request: AskRequest<Box<dyn Any + Send>>) {
+    self.context.ask_erased(request);
   }
 }

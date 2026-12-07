@@ -16,8 +16,9 @@
 
 //! The restart history of one child, used by a time-windowed strategy.
 
-use crate::kernel::supervision::RestartLimit;
 use core::time::Duration;
+
+use crate::supervision::RetryLimit;
 
 #[cfg(test)]
 #[path = "restart_history_test.rs"]
@@ -32,15 +33,15 @@ mod tests;
 /// one child for its whole life, so a restart keeps the same history and a
 /// window that has expired starts over, as Pekko's does. The owner supplies
 /// the monotonic time so the kernel never reads a platform clock.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct RestartHistory {
+#[derive(Clone, Copy)]
+pub struct RestartHistory {
   count: u32,
   window_start: Option<Duration>,
 }
 
 impl RestartHistory {
   /// Creates an empty history, as a freshly started child has.
-  pub(crate) fn new() -> Self {
+  pub fn new() -> Self {
     Self { count: 0, window_start: None }
   }
 
@@ -49,8 +50,19 @@ impl RestartHistory {
   /// Mirrors the `(Some(retries), None)` branch of
   /// `ChildRestartStats.requestRestartPermission`: the request always counts,
   /// and the caller compares the count against the limit.
-  pub(crate) fn record_plain(&mut self) {
+  pub fn record_plain(&mut self) {
     self.count = self.count.saturating_add(1);
+  }
+
+  /// Returns the number of restart requests recorded in the current window.
+  pub fn count(&self) -> u32 {
+    self.count
+  }
+
+  /// Returns the monotonic instant the current window opened at, or `None`
+  /// before a time-windowed request opened one.
+  pub fn window_start(&self) -> Option<Duration> {
+    self.window_start
   }
 
   /// Answers whether one more restart is allowed and updates the history.
@@ -63,7 +75,7 @@ impl RestartHistory {
   /// restarts while `now` is at most `window` past the start (the boundary
   /// counts), and otherwise closes the window and opens a new one with a count
   /// of one, which always allows the next restart.
-  pub(crate) fn request_permission(&mut self, limit: RestartLimit, window: Option<Duration>, now: Duration) -> bool {
+  pub fn request_permission(&mut self, limit: RetryLimit, window: Option<Duration>, now: Duration) -> bool {
     if limit.forbids_restart() {
       return false;
     }
@@ -78,7 +90,7 @@ impl RestartHistory {
   }
 
   /// Applies Pekko's simple window algorithm for a bounded time range.
-  fn retries_in_window_okay(&mut self, limit: RestartLimit, window: Duration, now: Duration) -> bool {
+  fn retries_in_window_okay(&mut self, limit: RetryLimit, window: Duration, now: Duration) -> bool {
     let retries_done = self.count.saturating_add(1);
     let window_start = match self.window_start {
       | Some(start) => start,
@@ -96,5 +108,11 @@ impl RestartHistory {
       self.window_start = Some(now);
       true
     }
+  }
+}
+
+impl Default for RestartHistory {
+  fn default() -> Self {
+    Self::new()
   }
 }

@@ -277,8 +277,9 @@ def inspect_spec_text(path: str, text: str) -> dict:
         with tempfile.NamedTemporaryFile("w", suffix=".scala", encoding="utf-8") as tf:
             tf.write(text)
             tf.flush()
-            legacy_cases, legacy_acc = ledger_scala_cases.parse_scala_cases(tf.name)
-        legacy_count = len(legacy_cases) if legacy_cases is not None else 0
+            legacy = ledger_scala_cases.read_scala_cases(tf.name)
+        legacy_acc = legacy.unreadable is None
+        legacy_count = len(legacy.cases) if legacy.cases is not None else 0
         parsed = parse_stream_scala(text)
     else:
         legacy_acc = None
