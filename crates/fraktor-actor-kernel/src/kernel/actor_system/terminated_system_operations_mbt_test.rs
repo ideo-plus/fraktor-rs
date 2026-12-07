@@ -108,7 +108,8 @@ impl Fixture {
     let dead_letters = Arc::new(Mutex::new(0));
     let counted = dead_letters.clone();
     let listener = observer.function_ref("dead-letters", move |_: Option<&ActorRef>, message: Message| {
-      let marked = message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<&str>().copied());
+      let marked =
+        message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<&str>().copied());
       if marked.is_some_and(|text| MARKERS.contains(&text)) {
         *counted.lock() += 1;
       }
@@ -194,7 +195,9 @@ impl Fixture {
             Outcome::Accepted
           },
           | Err(ScheduleError::SchedulerShutDown(_)) => Outcome::Rejected,
-          | Err(other) => return Err(IllegalStateException::new(format!("unexpected schedule error {other:?}")).into()),
+          | Err(other) => {
+            return Err(IllegalStateException::new(format!("unexpected schedule error {other:?}")).into())
+          },
         }
       },
       | other => return Err(IllegalStateException::new(format!("unexpected action {other}")).into()),
