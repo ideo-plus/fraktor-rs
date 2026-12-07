@@ -17,27 +17,31 @@
 //! Model-based tests that replay `specs/test_actor_ignore.qnt` traces against
 //! a real [`TestActor`] via `quint-connect`.
 //!
-//! `send` hands the picked number to `TestActor::receive` and `setIgnore`
-//! installs the picked filter with `TestActor::set_ignore`, both from the test
-//! thread. The `Reentrant` filter holds a weak handle on the same test actor:
-//! it sends `ECHO` to it and installs a filter that drops everything, from
-//! inside the filter. The compared state is the queue of the test actor, read
-//! under its lock without taking anything.
+//! `send` tells the picked number to a test actor started below `/system`, and
+//! `setIgnore` tells it a `SetIgnore` with the picked filter; each step then
+//! drives the system until it is idle. The `Reentrant` filter holds a weak
+//! handle on the same test actor: it sends `ECHO` to it and installs a filter
+//! that drops everything, from inside the filter. The compared state is the
+//! queue of the test actor, read under its lock without taking anything.
 //!
 //! The negative control replays a copy of the spec in which a filter installed
 //! from inside the filter applies at once instead of from its place in the
 //! mailbox, so `ECHO` is dropped.
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::{actor_ref::ActorRef, actor_system::ActorSystem, message::Message};
+use fraktor_actor_kernel::kernel::{
+  actor_ref::{ActorRef, WeakActorRef},
+  actor_system::ActorSystem,
+  message::Message,
+};
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
-use super::super::{Ignore, TestActor};
+use super::{super::Ignore, spawn};
 use crate::{
-  test_kit::TestProbe,
+  test_kit::{set_ignore::SetIgnore, TestActorQueue, TestProbe},
   tests::{assert_rejected_as_named, pick, run_mbt, Mutant},
 };
 
@@ -63,41 +67,58 @@ struct TestActorIgnoreState {
 
 struct TestActorIgnoreDriver {
   sender: ActorRef,
-  actor: Arc<TestActor>,
+  actor: ActorRef,
+  queue: Arc<TestActorQueue>,
+  runs: usize,
   // The probe keeps the sender's test actor alive for the whole run.
   _probe: TestProbe,
-  _system: ActorSystem,
+  system: ActorSystem,
 }
 
 impl Default for TestActorIgnoreDriver {
   fn default() -> Self {
     let mut system = ActorSystem::new("TestActorIgnoreMbt", Arc::new(ChannelBoundary::new()));
     let probe = TestProbe::with_name(&mut system, "sender");
-    Self { sender: probe.ref_handle(), actor: Arc::new(TestActor::new()), _probe: probe, _system: system }
+    let (actor, queue) = spawn(&system, "ignore-0");
+    Self { sender: probe.ref_handle(), actor, queue, runs: 0, _probe: probe, system }
   }
 }
 
 impl TestActorIgnoreDriver {
+  /// Starts a fresh test actor for the next trace.
+  fn restart(&mut self) {
+    self.runs += 1;
+    let (actor, queue) = spawn(&self.system, &format!("ignore-{}", self.runs));
+    self.actor = actor;
+    self.queue = queue;
+  }
+
+  /// Tells `message` to the test actor and drives the system until it is idle.
+  fn deliver(&mut self, message: impl core::any::Any + Send + Sync) {
+    self.actor.tell(message, self.sender.clone());
+    self.system.run_until_idle();
+  }
+
   fn filter(&self, filter: FilterTag) -> Ignore {
     match filter {
       | FilterTag::NoFilter => Box::new(|_| false),
       | FilterTag::DropEven => Box::new(|message| message.downcast_ref::<i64>().is_some_and(|m| m % 2 == 0)),
       | FilterTag::DropAll => Box::new(|_| true),
-      | FilterTag::Reentrant => reentrant(Arc::downgrade(&self.actor), self.sender.clone()),
+      | FilterTag::Reentrant => reentrant(self.actor.downgrade(), self.sender.clone()),
     }
   }
 }
 
 /// Sends `ECHO` to the same test actor and installs a filter that drops
 /// everything, for every message other than `ECHO`, and keeps the message.
-fn reentrant(actor: Weak<TestActor>, sender: ActorRef) -> Ignore {
+fn reentrant(actor: WeakActorRef, sender: ActorRef) -> Ignore {
   Box::new(move |message: &Message| {
     if message.downcast_ref::<i64>() == Some(&ECHO) {
       return false;
     }
     if let Some(actor) = actor.upgrade() {
-      actor.receive(&sender, Message::new(ECHO));
-      actor.set_ignore(Box::new(|_| true));
+      actor.tell(ECHO, sender.clone());
+      actor.tell(SetIgnore::new(Box::new(|_| true)), sender.clone());
     }
     false
   })
@@ -106,9 +127,8 @@ fn reentrant(actor: Weak<TestActor>, sender: ActorRef) -> Ignore {
 impl State<TestActorIgnoreDriver> for TestActorIgnoreState {
   fn from_driver(driver: &TestActorIgnoreDriver) -> Result<Self> {
     let queue = driver
-      .actor
-      .lock_queue()
-      .messages
+      .queue
+      .snapshot()
       .iter()
       .map(|received| {
         received.downcast_ref::<i64>().copied().ok_or_else(|| std::io::Error::other("a queued message is not a number"))
@@ -123,9 +143,12 @@ impl Driver for TestActorIgnoreDriver {
 
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
-      | "init" => self.actor = Arc::new(TestActor::new()),
-      | "send" => self.actor.receive(&self.sender, Message::new(pick::<i64>(step, "m")?)),
-      | "setIgnore" => self.actor.set_ignore(self.filter(pick::<FilterTag>(step, "f")?)),
+      | "init" => self.restart(),
+      | "send" => self.deliver(pick::<i64>(step, "m")?),
+      | "setIgnore" => {
+        let filter = self.filter(pick::<FilterTag>(step, "f")?);
+        self.deliver(SetIgnore::new(filter));
+      },
       | other => return Err(std::io::Error::other(format!("unexpected test actor action `{other}`")).into()),
     }
     Ok(())

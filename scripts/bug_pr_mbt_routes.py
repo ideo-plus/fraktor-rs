@@ -12,7 +12,7 @@ Rust replay.
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from unicodedata import normalize
 
 import mbt_registry
@@ -181,6 +181,7 @@ class Route:
     fixture: str | None
     source: str | None
     test: str | None
+    replay: str | None = None
 
 
 def catalog_routes(snapshot):
@@ -203,6 +204,7 @@ def catalog_routes(snapshot):
                 fixture=replay.get("fixture"),
                 source=replay.get("source"),
                 test=replay.get("test"),
+                replay=row.get("replay"),
             )
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"{snapshot.commit} の MBT の登録を読めない: {error!r}") from error
@@ -270,3 +272,53 @@ def route_evidence(base, head, route, base_route, shared):
     if not evidence and ambiguous is not None:
         return [], f"`{route.source}` の {ambiguous}"
     return evidence, None
+
+
+def base_route_of(route, base_row, renames, base):
+    """The head route read in base: its own run, key and test, with each file traced to its base path."""
+    def base_path(key):
+        path = getattr(route, key)
+        if path is None or path in renames:
+            return renames.get(path, path)
+        if base_row is not None and getattr(base_row, key) is not None and base.read(path) is None:
+            return getattr(base_row, key)
+        return path
+
+    return replace(route, **{key: base_path(key) for key in ("spec", "fixture", "source")})
+
+
+def route_match_kind(name, route, test_paths):
+    """Return 'specific' for target/run/module::run, 'broad' for replay/test, or None."""
+    stem = name[:-5] if name.endswith(".json") else name
+    qualified_run = f"{route.module}::{route.run}" if route.run else None
+    if stem in (route.target, route.run, qualified_run):
+        return "specific"
+    if stem == route.replay:
+        return "broad"
+    test_name = rust_test_path(name)
+    if bool(test_name) and test_paths.get(route.target, ())[-len(test_name):] == test_name:
+        return "broad"
+    return None
+
+
+def collect_claim_matches(issue, names, routes, test_paths):
+    """Group matched routes for `issue` into specific matches and uncovered broad token groups."""
+    specific_routes, broad_groups, other_issues = [], [], set()
+    seen_specific = set()
+    for name in names:
+        broad_for_name = []
+        for route in routes.values():
+            kind = route_match_kind(name, route, test_paths)
+            if kind is None:
+                continue
+            if route.issue != issue:
+                other_issues.add(f"#{route.issue}")
+            elif kind == "specific" and route.target not in seen_specific:
+                seen_specific.add(route.target)
+                specific_routes.append(route)
+            elif kind == "broad":
+                broad_for_name.append(route)
+        if broad_for_name:
+            broad_groups.append(broad_for_name)
+    uncovered = [group for group in broad_groups if not any(route.target in seen_specific for route in group)]
+    return specific_routes, uncovered, other_issues

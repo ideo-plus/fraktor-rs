@@ -50,8 +50,8 @@ use crate::kernel::executor::{CellLocalState, DeferredReply, SharedTables};
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::scheduler::{Scheduler, TaskExecutor};
 use crate::kernel::supervision::SupervisorStrategy;
-use crate::kernel::sync::lock;
 use crate::kernel::sync::Arc;
+use crate::kernel::sync::LockCell;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -77,7 +77,7 @@ pub struct ActorContext<'a> {
   stack: &'a mut BehaviorStack,
   local: &'a mut CellLocalState,
   current_message: Option<(Message, u64)>,
-  delivery_mdc: Option<Arc<spin::Mutex<Mdc>>>,
+  delivery_mdc: Option<Arc<LockCell<Mdc>>>,
   death_pact: Option<DeathPactException>,
 }
 
@@ -245,14 +245,16 @@ impl<'a> ActorContext<'a> {
   /// Records the diagnostic context of a `DiagnosticActorLogging` actor's
   /// logger for the message being handled, which the actor may change as it
   /// handles the message.
-  pub(crate) fn set_delivery_mdc(&mut self, mdc: Arc<spin::Mutex<Mdc>>) {
+  pub(crate) fn set_delivery_mdc(&mut self, mdc: Arc<LockCell<Mdc>>) {
     self.delivery_mdc = Some(mdc);
   }
 
   /// Returns the diagnostic context of the message being handled, when the
   /// actor is a `DiagnosticActorLogging` one.
   pub(crate) fn delivery_mdc(&self) -> Option<Mdc> {
-    self.delivery_mdc.as_ref().map(|mdc| lock(mdc).clone())
+    self.delivery_mdc.as_ref().map(|mdc| {
+      mdc.try_with(|mdc| mdc.clone()).unwrap_or_else(|| panic!("already borrowed: re-entrant or concurrent use"))
+    })
   }
 
   pub(crate) fn event_stream(&self) -> Option<EventStream> {
@@ -566,6 +568,34 @@ impl<'a> ActorContext<'a> {
   pub(crate) fn publish_error(&self, message: &str) {
     let source = self.self_ref();
     self.shared.publish_error(&source, message);
+  }
+
+  /// Returns whether the event stream's log level admits the debug level.
+  ///
+  /// Mirrors `LoggingAdapter.isDebugEnabled`, which a logger reads before it
+  /// formats a debug line, so a line that would not be published is not
+  /// built.
+  pub(crate) fn is_debug_enabled(&self) -> bool {
+    self
+      .event_stream()
+      .and_then(|stream| stream.log_level())
+      .is_some_and(|level| level >= crate::kernel::actor::logging::LogLevel::Debug)
+  }
+
+  /// Publishes a debug event that names this actor as its source, when
+  /// the event stream's log level admits the debug level.
+  ///
+  /// Mirrors `log.debug(...)` of a `LoggingFSM`: the actor's logging
+  /// adapter publishes only while `isDebugEnabled`, so a system whose
+  /// `pekko.loglevel` is above `DEBUG` publishes nothing. The event goes to
+  /// the event stream and the event sink, as the executor's other debug
+  /// events do, with this actor's class.
+  pub(crate) fn log_debug(&self, message: &str) {
+    if !self.is_debug_enabled() {
+      return;
+    }
+    let source = self.self_ref();
+    self.shared.publish_debug(&source, message);
   }
 
   /// Returns the time source a handler reads to record when it asked
