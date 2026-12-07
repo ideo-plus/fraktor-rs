@@ -7023,9 +7023,13 @@ impl SharedTables {
   /// Sends the replies that `cell` deferred when it stopped.
   fn flush_deferred_replies(cell: &mut ActorCell) {
     let ready = cell.take_deferred_replies();
+    // The reply mirrors `future pipeTo replyTo` inside the actor, whose
+    // sender is the actor's implicit `self` (`actor/Actor.scala` L518,
+    // `pattern/PipeToSupport.scala` L31): the recipient sees the stopped
+    // actor as `sender()`.
+    let sender = cell.self_ref();
     for DeferredReply { reply_to, message } in ready {
-      let sender = reply_to.clone();
-      reply_to.send_message(message, sender);
+      reply_to.send_message(message, sender.clone());
     }
   }
 
