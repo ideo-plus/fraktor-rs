@@ -652,7 +652,7 @@ impl ActorRef {
       | Endpoint::GatedBoundary(gated) => gated.gate.actor_tree(),
       | Endpoint::RoutedBoundary(routed) => routed.gate.as_ref().and_then(BoundaryGate::actor_tree),
       | Endpoint::DeadLetters(dead_letters) => {
-        dead_letters.owner.get().and_then(Weak::upgrade).map(|tables| tables.actor_tree())
+        dead_letters.owner.get().and_then(Weak::upgrade).map(|tables| tables.temp_container_tree())
       },
       | Endpoint::Routed(routed) => routed.head_mailbox().executor().and_then(|executor| executor.actor_tree()),
       | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,

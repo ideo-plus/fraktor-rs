@@ -40,6 +40,8 @@
 //! The negative controls replay the spec's broken shapes; the implementation
 //! sends both selections to dead letters, so the replay stops on `delivered`.
 
+#![cfg(feature = "blocking-api")]
+
 use alloc::{
   collections::BTreeSet,
   format,

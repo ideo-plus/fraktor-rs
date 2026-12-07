@@ -8517,9 +8517,10 @@ impl SharedTables {
     Arc::clone(self.termination.wait_drivers())
   }
 
-  /// Returns the actor tree of this system.
+  /// Returns the actor tree of this system, where an ask to an actor of the
+  /// system registers its reply address under `/temp`.
   #[cfg(feature = "blocking-api")]
-  pub(crate) fn actor_tree(&self) -> Arc<ActorTree> {
+  pub(crate) fn temp_container_tree(&self) -> Arc<ActorTree> {
     Arc::clone(&self.tree)
   }
 
