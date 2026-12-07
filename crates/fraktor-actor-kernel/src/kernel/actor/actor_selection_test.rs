@@ -30,7 +30,9 @@ use std::collections::hash_map::DefaultHasher;
 use super::ActorSelection;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
+use crate::kernel::actor::PoolKind;
 use crate::kernel::actor::Props;
+use crate::kernel::actor::RouterConfig;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
@@ -490,4 +492,103 @@ fn from_path_with_empty_path_delivers_directly_to_isolated_anchor() {
   assert!(boundary.poll().is_none());
   assert_eq!(envelope.recipient(), Some(&anchor));
   assert_eq!(envelope.message().downcast_ref::<&str>(), Some(&"direct"));
+}
+
+struct SelfRecorder {
+  seen: Arc<spin::Mutex<Vec<ActorRef>>>,
+  child: Option<Props>,
+}
+
+impl Actor for SelfRecorder {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    if let Some(child) = self.child.clone() {
+      context.actor_of(child, "c").expect("the child starts");
+    }
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    self.seen.lock().push(context.self_ref());
+  }
+}
+
+/// A parent `/user/p` whose child `c` records itself, as `SelfRecorder` does.
+fn spawn_family(generations: &mut Generations, seen: &Arc<spin::Mutex<Vec<ActorRef>>>) -> (ActorRef, ActorRef) {
+  let child_seen = Arc::clone(seen);
+  let child = Props::new(move || SelfRecorder { seen: Arc::clone(&child_seen), child: None });
+  let parent_seen = Arc::clone(seen);
+  let parent = generations
+    .system
+    .actor_of_named(Props::new(move || SelfRecorder { seen: Arc::clone(&parent_seen), child: Some(child.clone()) }), "p")
+    .expect("the parent starts");
+  generations.system.run_until_idle();
+  let child = generations.system.resolve_actor_ref(&parent.path().with_child("c"));
+  (parent, child)
+}
+
+#[test]
+fn a_selection_from_a_stopped_anchor_reaches_its_living_parent_and_dead_letters_below_it() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let (parent, child) = spawn_family(&mut generations, &seen);
+  generations.system.stop(&child);
+  generations.system.run_until_idle();
+
+  generations.send(&ActorSelection::from_path(child.clone(), ".."), &parent);
+  assert_eq!(seen.lock().as_slice(), core::slice::from_ref(&parent));
+  assert!(generations.dead.lock().is_empty());
+
+  generations.send(&ActorSelection::from_path(child.clone(), "x"), &parent);
+  generations.send(&ActorSelection::from_path(child.clone(), "*"), &parent);
+  assert_eq!(seen.lock().len(), 1);
+  assert_eq!(*generations.dead.lock(), ["/user/p/c/x", "/user/p/c/*"]);
+}
+
+#[test]
+fn a_selection_from_a_stopped_anchor_does_not_reach_a_later_incarnation_of_its_parent() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let (first, stale) = spawn_family(&mut generations, &seen);
+  generations.system.stop(&first);
+  generations.system.run_until_idle();
+  let (second, later_child) = spawn_family(&mut generations, &seen);
+  assert_ne!(stale, later_child);
+
+  generations.send(&ActorSelection::from_path(stale.clone(), ".."), &second);
+  generations.send(&ActorSelection::from_path(stale.clone(), "../c"), &second);
+  generations.send(&ActorSelection::from_path(stale.clone(), "../*"), &second);
+
+  assert!(seen.lock().is_empty(), "a later incarnation got the message: {:?}", seen.lock());
+  assert_eq!(generations.dead.lock().len(), 3);
+}
+
+#[test]
+fn a_selection_from_a_stopped_anchor_with_an_empty_path_reaches_dead_letters() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let (parent, child) = spawn_family(&mut generations, &seen);
+  generations.system.stop(&child);
+  generations.system.run_until_idle();
+
+  generations.send(&ActorSelection::from_path(child, ""), &parent);
+
+  assert!(seen.lock().is_empty());
+  assert_eq!(*generations.dead.lock(), ["/user/p/c"]);
+}
+
+#[test]
+fn a_selection_from_a_router_head_reaches_its_routees() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let routee_seen = Arc::clone(&seen);
+  let routee = Props::new(move || SelfRecorder { seen: Arc::clone(&routee_seen), child: None });
+  let router = generations
+    .system
+    .actor_of_named(routee.with_router(RouterConfig::new(PoolKind::RoundRobin, 2)), "router")
+    .expect("the router starts");
+  generations.system.run_until_idle();
+
+  generations.send(&ActorSelection::from_path(router.clone(), "*"), &router);
+
+  assert_eq!(seen.lock().len(), 2);
+  assert!(generations.dead.lock().is_empty());
 }

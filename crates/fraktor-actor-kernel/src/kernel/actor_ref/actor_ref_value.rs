@@ -89,12 +89,9 @@ impl ActorRefKind {
 /// alone.
 pub(crate) const UNDEFINED_UID: i32 = 0;
 
-type ActorRefPathSlot = Arc<(ActorPath, Option<Arc<spin::Once<Weak<SharedTables>>>>)>;
-
-fn pack_path(path: Arc<ActorPath>) -> ActorRefPathSlot {
-  let owned = Arc::try_unwrap(path).unwrap_or_else(|shared| (*shared).clone());
-  Arc::new((owned, None))
-}
+/// The slot of the shared tables of the system that created a handle, set
+/// once the system's tables exist.
+type OwnerTables = Arc<spin::Once<Weak<SharedTables>>>;
 
 /// A handle that lets a caller address one actor.
 ///
@@ -109,9 +106,10 @@ pub struct ActorRef {
   id: u64,
   generation: u32,
   uid: ActorUid,
-  path: ActorRefPathSlot,
+  path: Arc<ActorPath>,
   endpoint: Endpoint,
   owner_executor: Option<ExecutorId>,
+  owner_tables: Option<OwnerTables>,
   detached: bool,
   kind: ActorRefKind,
 }
@@ -126,9 +124,10 @@ impl ActorRef {
       id,
       generation,
       uid: ActorUid::UNDEFINED,
-      path: pack_path(path),
+      path,
       endpoint,
       owner_executor: None,
+      owner_tables: None,
       detached: false,
       kind: ActorRefKind::Unclassified,
     }
@@ -152,6 +151,7 @@ impl ActorRef {
       path: Arc::clone(&self.path),
       endpoint,
       owner_executor: self.owner_executor,
+      owner_tables: self.owner_tables.clone(),
       detached: self.detached,
       kind: self.kind,
     }
@@ -202,9 +202,10 @@ impl ActorRef {
       id,
       generation: 0,
       uid: ActorUid::new(next_actor_uid()),
-      path: pack_path(path),
+      path,
       endpoint: Endpoint::Mailbox(mailbox),
       owner_executor: None,
+      owner_tables: None,
       detached: false,
       kind: ActorRefKind::Unclassified,
     }
@@ -216,9 +217,10 @@ impl ActorRef {
       id,
       generation: 0,
       uid: ActorUid::new(next_actor_uid()),
-      path: pack_path(path),
+      path,
       endpoint: Endpoint::Routed(routed),
       owner_executor: None,
+      owner_tables: None,
       detached: false,
       kind: ActorRefKind::Unclassified,
     }
@@ -257,21 +259,18 @@ impl ActorRef {
     self.owner_executor
   }
 
-  /// Returns this handle with `owner_tables` recorded as the shared tables
-  /// of the system that created it.
-  pub(crate) fn with_owner_tables(mut self, owner_tables: Arc<spin::Once<Weak<SharedTables>>>) -> Self {
-    if let Some(inner) = Arc::get_mut(&mut self.path) {
-      inner.1 = Some(owner_tables);
-    } else {
-      self.path = Arc::new((self.path.0.clone(), Some(owner_tables)));
-    }
+  /// Returns this handle with `owner_tables` recorded as the slot of the
+  /// shared tables of the system that created it, the provider Pekko's
+  /// `InternalActorRef` carries.
+  pub(crate) fn with_owner_tables(mut self, owner_tables: OwnerTables) -> Self {
+    self.owner_tables = Some(owner_tables);
     self
   }
 
-  /// Returns the shared tables of the system that owns this handle, when
-  /// recorded and still alive.
+  /// Returns the shared tables of the system that created this handle while
+  /// that system lives, for a selection anchored at it.
   pub(crate) fn selection_tables(&self) -> Option<Arc<SharedTables>> {
-    self.path.1.as_ref().and_then(|slot| slot.get()).or_else(|| self.dead_letters_owner()).and_then(Weak::upgrade)
+    self.owner_tables.as_ref().and_then(|slot| slot.get()).or_else(|| self.dead_letters_owner()).and_then(Weak::upgrade)
   }
 
   /// Returns this handle with `uid` recorded as the incarnation it names.
@@ -336,12 +335,12 @@ impl ActorRef {
   /// The order is not an [`Ord`] because it disagrees with the equality of
   /// handles, which compares the handle identity rather than the path.
   pub fn compare_to(&self, other: &ActorRef) -> core::cmp::Ordering {
-    self.path.0.compare_to(&other.path.0).then_with(|| self.uid.get().cmp(&other.uid.get()))
+    self.path.compare_to(&other.path).then_with(|| self.uid.get().cmp(&other.uid.get()))
   }
 
   /// Returns the path of the actor.
   pub fn path(&self) -> ActorPath {
-    self.path.0.clone()
+    (*self.path).clone()
   }
 
   /// Returns whether this handle's mailbox is already closed, as a stopped
@@ -550,13 +549,19 @@ impl ActorRef {
 
   /// Returns whether the actor's path is `path`, without copying it.
   pub(crate) fn has_path(&self, path: &ActorPath) -> bool {
-    self.path.0 == *path
+    *self.path == *path
   }
 
   /// Returns the key of the identity of the actor: its identifier and
   /// generation.
   pub(crate) fn key(&self) -> (u64, u32) {
     (self.id, self.generation)
+  }
+
+  /// Returns whether this handle was created before `other`: handles draw
+  /// their identifiers in the order they are created.
+  pub(crate) fn created_before(&self, other: &ActorRef) -> bool {
+    self.id < other.id
   }
 
   /// Returns the key of this actor as a watch target: its identity and the
@@ -627,9 +632,10 @@ impl ActorRef {
       id: self.id,
       generation: self.generation,
       uid: self.uid,
-      path: Arc::new((self.path.0.clone(), None)),
+      path: Arc::clone(&self.path),
       endpoint: Endpoint::Boundary(Arc::new(crate::kernel::executor::NoOpBoundary)),
       owner_executor: None,
+      owner_tables: None,
       detached: true,
       kind: ActorRefKind::Unclassified,
     }
@@ -763,6 +769,7 @@ impl Clone for ActorRef {
       path: Arc::clone(&self.path),
       endpoint: self.endpoint.clone(),
       owner_executor: self.owner_executor,
+      owner_tables: self.owner_tables.clone(),
       detached: self.detached,
       kind: self.kind,
     }
@@ -800,12 +807,12 @@ impl fmt::Display for ActorRef {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     #[cfg(feature = "test-support")]
     if self.kind == ActorRefKind::TestActor {
-      return write!(formatter, "TestActor[{}]", self.path.0);
+      return write!(formatter, "TestActor[{}]", self.path);
     }
     if self.uid.get() == UNDEFINED_UID {
-      write!(formatter, "Actor[{}]", self.path.0)
+      write!(formatter, "Actor[{}]", self.path)
     } else {
-      write!(formatter, "Actor[{}#{}]", self.path.0, self.uid.get())
+      write!(formatter, "Actor[{}#{}]", self.path, self.uid.get())
     }
   }
 }
