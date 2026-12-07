@@ -21,7 +21,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::kernel::actor_system::coordinated_shutdown::shutdown_task::{ShutdownTask, TaskFactory};
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell};
+use fraktor_actor_port::sync::LockFactory;
 
 /// The tasks registered in each phase.
 ///
@@ -33,25 +34,41 @@ use crate::kernel::sync::Arc;
 /// task can no longer run, and a task that holds the shutdown would keep it
 /// alive.
 pub(crate) struct TaskRegistry {
-  phases: spin::Mutex<BTreeMap<String, Vec<Arc<ShutdownTask>>>>,
-  closed: spin::Mutex<bool>,
+  locks: &'static dyn LockFactory,
+  state: LockCell<Registered>,
+}
+
+/// The tasks of each phase, and whether the run has ended.
+struct Registered {
+  phases: BTreeMap<String, Vec<Arc<ShutdownTask>>>,
+  closed: bool,
 }
 
 impl TaskRegistry {
-  pub(crate) fn new() -> Self {
-    Self { phases: spin::Mutex::new(BTreeMap::new()), closed: spin::Mutex::new(false) }
+  /// Returns an empty registry whose locks, and those of its tasks, `locks`
+  /// makes.
+  pub(crate) fn new(locks: &'static dyn LockFactory) -> Self {
+    let state =
+      LockCell::new(locks.new_lock(), "TaskRegistry::state", Registered { phases: BTreeMap::new(), closed: false });
+    Self { locks, state }
   }
 
   /// Adds a new task to `phase`, beside the tasks already there. After the
   /// run has ended, the task is returned without being kept.
   pub(crate) fn register(self: &Arc<Self>, phase: &str, name: &str, factory: TaskFactory) -> Arc<ShutdownTask> {
-    let task = Arc::new(ShutdownTask::new(String::from(phase), String::from(name), factory, Arc::downgrade(self)));
-    let mut phases = self.phases.lock();
-    let tasks = phases.entry(String::from(phase)).or_default();
-    if !*self.closed.lock() {
-      tasks.push(Arc::clone(&task));
-    }
-    drop(phases);
+    let task = Arc::new(ShutdownTask::new(
+      String::from(phase),
+      String::from(name),
+      factory,
+      self.locks.new_lock(),
+      Arc::downgrade(self),
+    ));
+    self.state.with(|state| {
+      let tasks = state.phases.entry(String::from(phase)).or_default();
+      if !state.closed {
+        tasks.push(Arc::clone(&task));
+      }
+    });
     task
   }
 
@@ -59,35 +76,31 @@ impl TaskRegistry {
   /// is released, and keeps no task registered later. The phases keep their
   /// entries.
   pub(crate) fn close(&self) {
-    let dropped: Vec<Vec<Arc<ShutdownTask>>> = {
-      let mut phases = self.phases.lock();
-      *self.closed.lock() = true;
-      phases.values_mut().map(core::mem::take).collect()
-    };
+    let dropped: Vec<Vec<Arc<ShutdownTask>>> = self.state.with(|state| {
+      state.closed = true;
+      state.phases.values_mut().map(core::mem::take).collect()
+    });
     drop(dropped);
   }
 
   /// Removes `task`, which was cancelled, from its phase.
   pub(crate) fn remove(&self, task: &ShutdownTask) {
-    let removed = {
-      let mut phases = self.phases.lock();
-      let tasks = phases.get_mut(task.phase());
-      tasks.and_then(|tasks| {
-        let index = tasks.iter().position(|registered| core::ptr::eq(Arc::as_ptr(registered), task))?;
-        Some(tasks.remove(index))
-      })
-    };
+    let removed = self.state.with(|state| {
+      let tasks = state.phases.get_mut(task.phase())?;
+      let index = tasks.iter().position(|registered| core::ptr::eq(Arc::as_ptr(registered), task))?;
+      Some(tasks.remove(index))
+    });
     drop(removed);
   }
 
   /// Returns the tasks of `phase` as they are now, or `None` when no task
   /// was ever registered in it.
   pub(crate) fn tasks(&self, phase: &str) -> Option<Vec<Arc<ShutdownTask>>> {
-    self.phases.lock().get(phase).cloned()
+    self.state.with(|state| state.phases.get(phase).cloned())
   }
 
   /// Returns the names of the phases a task was registered in.
   pub(crate) fn phases(&self) -> Vec<String> {
-    self.phases.lock().keys().cloned().collect()
+    self.state.with(|state| state.phases.keys().cloned().collect())
   }
 }

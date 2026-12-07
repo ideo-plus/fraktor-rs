@@ -20,7 +20,7 @@ fraktor は HOCON の設定体系を作らない（`docs/decisions/scala-java-to
 | `Settings.name`、`Settings.setup` | `Settings::name()`、`Settings::setup()` |
 | `config.root.render(...)` | 名前と、setup のそれぞれの `Debug` を並べた文字列。そのため `Setup` は `Debug` を上位の trait に持つ |
 | `Settings.toString` | `Settings` の `Display`。描いた文字列の中の利用者の名前を `<username>` に置き換える。`Debug` も同じ伏せた文字列を出す（導出の `Debug` だと利用者の名前と setup がそのまま出るため） |
-| `System.getProperty("user.name")` | `ShardBoundary::user_name()`。kernel は `no_std` なので、利用者の名前は境界が渡す。std の境界（`fraktor_actor::adaptor::ChannelBoundary` と tokio の境界）は `fraktor_actor_adaptor_std::user_name()` を返す。名前は環境変数 `USER`、次に `LOGNAME`（Windows は `USERNAME`）から読む。境界が名前を持たないとき、または名前が空のときは置き換えない（空の名前で置き換えると、全部の文字の間に印が入る） |
+| `System.getProperty("user.name")` | `ShardBoundary::user_name()`。kernel は `no_std` なので、利用者の名前は境界が渡す。std の境界（`fraktor_actor::adaptor::ChannelBoundary` と tokio の境界）は `fraktor_actor_adaptor_std::user_name()` を返す。名前は JVM の `user.name` と同じ決め方で OS から取る（#1619）：Unix は実の利用者 id の passwd の項目の名前で、項目が無ければ `?`。`USER`・`LOGNAME` は読まない（OpenJDK `src/java.base/unix/native/libjava/java_props_md.c:503-504`、`env -u USER -u LOGNAME` と `USER=bogus` で JVM を走らせて確かめた）。Windows は空でない `USERNAME`、次に `GetUserNameW`、だめなら `unknown`（同 `windows/native/libjava/java_props_md.c:533-549`）。境界が名前を持たないとき、または名前が空のときは置き換えない（空の名前で置き換えると、全部の文字の間に印が入る） |
 | `logConfiguration()` | `ActorSystem::log_configuration()`。出どころ `org.apache.pekko.actor.ActorSystemImpl(<名前>)`、class 0 の `Info` を系の event stream に出す |
 | ケース 20 の `pekko.test.java.property.home` | 試験の中の setup `JavaPropertyHome`。ホームのパスを持ち、`Debug` で設定の文字列に現れる |
 | ケース 20 の `user.name`、`user.home` | 試験の中の境界 `NamedUserBoundary`。`ChannelBoundary` に委ね、`user_name()` だけ決めた名前 `pekko-spec-user` を返す。ホームは `/home/pekko-spec-user`。試験は走らせる機械の環境変数に頼らない（merge queue の自前のランナーには `USER` も `LOGNAME` も無い） |
@@ -35,6 +35,6 @@ fraktor は HOCON の設定体系を作らない（`docs/decisions/scala-java-to
 
 - ケース 20：`crates/fraktor-actor/tests/actor_system_spec.rs` の `does_not_include_username_in_to_string`。台帳では、ほかの移植済みのケースと同じく `tests_not_counted` の `deferred` に載せる（部分引き継ぎ規則）
 - 負の対照：試験の境界の `user_name()` を `None` にすると、ケース 20 は「the settings name the user」で落ちる（手元で確かめた。コミットしない）
-- std の境界が環境変数から名前を読むこと自体は、ケース 20 では確かめない。`USER`・`LOGNAME`・`HOME` を外してもケース 20 は通る
+- std の境界が OS から名前を取ることは、ケース 20 ではなく `crates/fraktor-actor/tests/settings_user_name_redaction_test.rs` が確かめる（#1619）。`USER`・`LOGNAME` を外した子のプロセスと、両方に別の名前を入れた子のプロセスで、`id -un` の名前が伏せられ、環境変数の名前は伏せられないことを見る（Unix のみ）
 - kernel の単体試験：`settings_test.rs`（名前と setup を描く、名前を置き換える、空の名前は何も置き換えない）、`actor_system_value_test.rs` の `log_configuration_publishes_the_settings_at_info_with_the_system_source`
 - MBT：対象外。状態を持たない文字列の描き方と置き換えで、状態の遷移・順序・ロック・再入に関わらない（#877 の C 区分）
