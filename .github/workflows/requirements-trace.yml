@@ -16,6 +16,7 @@ on:
       - specs/requirements/**
       - crates/**
       - mbt-replays/**
+      - ledger/nodes.yaml
       - tools/requirements-trace/**
       - ledger/tools/spec_port_gaps_guard.py
       - .github/workflows/requirements-trace*.yml

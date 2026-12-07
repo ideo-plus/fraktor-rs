@@ -112,7 +112,7 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 
 | 検査 | いつ | 見るもの | 落ちたら |
 |---|---|---|---|
-| `Requirements trace (changed)`（`.github/workflows/requirements-trace.yml`） | `pull_request`（`specs/requirements/**`・`crates/**`・`mbt-replays/**`・検証機を変えたとき）と `merge_group` | base と head の指摘の差。この変更が足した切れ目だけ | その PR の検査が赤 |
+| `Requirements trace (changed)`（`.github/workflows/requirements-trace.yml`） | `pull_request`（`specs/requirements/**`・`crates/**`・`mbt-replays/**`・`ledger/nodes.yaml`・検証機を変えたとき）と `merge_group` | base と head の指摘の差。この変更が足した切れ目だけ | その PR の検査が赤 |
 | `Requirements trace daily`（`.github/workflows/requirements-trace-daily.yml`） | 毎日 10:00 JST と手動 | 全領域、スナップショットと原典の実物、除外の消し忘れ、閉じた GAP の issue | 題の決まった issue を 1 件だけ起こすか更新する。0 件になれば閉じる |
 
 - **PR ごとの base**。`pull_request` ではテストのマージコミットの第 1 親、`merge_group` ではこの PR の squash のコミットの第 1 親（前に並んだ PR まで入った木）を使う（`ledger/tools/spec_port_gaps_guard.py` の `first_parent`）。base と head の両方に同じ規則を当て、(規則、領域、鍵) が head にだけあるものを、この変更が足した切れ目とする。main にほかの PR が残した切れ目は base にもあるので、関係の無い PR を落とさない。
