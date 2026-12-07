@@ -76,5 +76,5 @@ classic `EventFilter` と異なり、typed `LoggingTestKit` は以下の既定�
 heavy-queue run -- cargo test -p fraktor-testkit-typed
 node_modules/.bin/quint test crates/fraktor-testkit-typed/specs/logging_test_kit.qnt --main logging_test_kit
 python3 scripts/quint_run_fixtures.py --check logging_test_kit
-heavy-queue-remote-check
+bash scripts/check_pr.sh
 ```
