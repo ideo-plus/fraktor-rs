@@ -41,7 +41,7 @@ impl ChildNames {
   /// children, as a pool head whose first routees were named before it
   /// was registered.
   pub(super) fn after(taken: usize) -> Self {
-    Self { next: u64::try_from(taken).expect("a parent names fewer children than u64::MAX") }
+    Self { next: taken as u64 }
   }
 
   /// Returns the name for the next unnamed child, `$a`, `$b`, and so on.

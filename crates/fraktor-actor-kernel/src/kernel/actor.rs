@@ -46,6 +46,9 @@ pub mod dispatch_settings;
 mod dropped;
 mod from_config;
 mod fsm;
+mod fsm_construction;
+#[cfg(all(test, feature = "test-support"))]
+mod fsm_construction_mbt_test;
 mod fsm_log_entry;
 mod fsm_log_reader;
 mod fsm_logging;
