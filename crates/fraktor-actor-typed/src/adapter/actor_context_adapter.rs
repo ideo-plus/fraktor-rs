@@ -303,10 +303,9 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
 
     let reply_ref =
       ActorRef::new(Arc::new(ErasedClassicRef::new(reply_func.as_actor_ref(), no_sender.clone(), tell_erased)));
-    let sent = request.send(reply_ref);
 
-    let target_path = sent.target().path().clone();
-    let req_type = sent.request_type_name();
+    let target_path = request.target().path().clone();
+    let req_type = request.request_type_name();
     let timeout_ms = timeout.as_millis();
     let self_for_timeout = self_classic.clone();
     let no_sender_timeout = no_sender.clone();
@@ -341,7 +340,12 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
             no_sender,
           );
         }
+        return;
       },
     }
+    // Pekko's `PromiseActorRef` starts the timeout before `createRequest` runs,
+    // so the time to make the request counts, and a request that panics still
+    // completes by the timeout, which removes the reply reference.
+    drop(request.send(reply_ref));
   }
 }
