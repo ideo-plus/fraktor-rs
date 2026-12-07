@@ -7009,7 +7009,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典3件のうち L56（Scala の Using / Rust の Drop による自動終了）を typed_actor_system_spec.rs へ移植して通る。残る2件は未移植のまま総数に含める：L32（typed ActorSystem の settings.toString での username 伏せ字）、L50（typed ActorSystem::close）。'
+    reason: '原典3件のうち L32（typed ActorSystem の settings.toString での username 伏せ字。ActorSystem::with_setup と settings、#1664）と L56（Scala の Using / Rust の Drop による自動終了）を typed_actor_system_spec.rs へ移植して通る。残る1件 L50（typed ActorSystem::close）は未移植のまま総数に含める。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec']
     premise_flags: []
@@ -7018,8 +7018,8 @@ nodes:
     coverage: approx
   cases:
     total: 3
-    ported: 1
-    passing: 1
+    ported: 2
+    passing: 2
     excluded: []
   rust:
     crate: fraktor-testkit-typed

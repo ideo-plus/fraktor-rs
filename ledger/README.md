@@ -164,8 +164,12 @@ uv run --with pyyaml python3 ledger/tools/check_needs.py \
 （`tools/spec_port_gaps_test.py`）にある。
 
 ```sh
-uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py render   # 一覧を作り直す
+uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py render   # 一覧を作り直す（手元で見るだけ。コミットしない）
 uv run --with pyyaml python3 ledger/tools/spec_port_gaps.py check    # コミット済みの一覧との差（差があれば 1）
 ```
 
-差は定時の CI（`.github/workflows/spec-port-gaps.yml`、必須ではない）が job summary に出す。
+一覧を変えてよいのは、定時の作り直しだけである（#1416）。ノードを動かす PR がそれぞれ作り直すと、
+並行の PR が同じ集計の表を書き換えて毎回競合する。定時の CI（`.github/workflows/spec-port-gaps.yml`、
+週1回と手動）が main から作り直し、差があれば run ごとに新しいブランチ `chore/spec-port-gaps-refresh-<run id>-<試行>` に push する。
+その PR（題は `ledger/tools/spec_port_gaps_guard.py` の `REFRESH_TITLE` で始める）だけが一覧を変えて
+よく、ほかの PR が一覧を変えると fast gates の ledger の段（`spec_port_gaps_guard.py`）が落とす。

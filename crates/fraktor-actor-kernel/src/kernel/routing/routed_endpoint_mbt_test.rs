@@ -61,7 +61,7 @@ impl Observed {
   /// when it is free.
   fn check_lock(&self) -> Option<Arc<RoutedEndpoint>> {
     let endpoint = self.endpoint.lock().as_ref().and_then(Weak::upgrade)?;
-    let held = endpoint.router.try_lock().is_none();
+    let held = endpoint.router.try_with(|_| ()).is_none();
     self.holds_lock.store(held, Ordering::SeqCst);
     (!held).then_some(endpoint)
   }
@@ -165,7 +165,7 @@ impl EndpointDriver {
 impl State<EndpointDriver> for EndpointState {
   fn from_driver(driver: &EndpointDriver) -> Result<Self> {
     let fixture = driver.fixture()?;
-    if fixture.endpoint.router.try_lock().is_none() {
+    if fixture.endpoint.router.try_with(|_| ()).is_none() {
       return Err(std::io::Error::other("the endpoint's lock is held between steps").into());
     }
     let observed = &fixture.observed;
