@@ -24,6 +24,7 @@ use std::sync::Mutex;
 
 use fraktor_actor_kernel::kernel::pretty_duration::PrettyDurationInput;
 
+use super::poisoned_lock::propagate_poison;
 use crate::metrics_kit::known_ops_in_timespan_timer::{average_nanos, operations_per_second};
 use crate::metrics_kit::Metric;
 
@@ -373,10 +374,9 @@ fn render_gauges(
         )));
       },
       | GaugeReading::FileDescriptor(FileDescriptorReading::Failed { error, .. }) => {
-        let error =
-          error.lock().expect("reading error lock").take().unwrap_or_else(|| {
-            io::Error::new(io::ErrorKind::Unsupported, "no file descriptor reading on this platform")
-          });
+        let error = propagate_poison(error.lock())
+          .take()
+          .unwrap_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "no file descriptor reading on this platform"));
         return Err(ReportFailure::gauge(error));
       },
     }

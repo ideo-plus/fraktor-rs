@@ -16,6 +16,7 @@
 
 //! A timer of a known number of operations, stopped once.
 
+use super::poisoned_lock::propagate_poison;
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -56,7 +57,7 @@ impl KnownOpsInTimespanTimer {
 
   /// Stops the timer. Only the first call returns `true`.
   pub fn stop(&self) -> bool {
-    let mut stopped_at = self.state.stopped_at.lock().expect("timer lock");
+    let mut stopped_at = propagate_poison(self.state.stopped_at.lock());
     if stopped_at.is_some() {
       return false;
     }
@@ -81,7 +82,7 @@ impl KnownOpsInTimespanTimer {
   /// measures the time of a stopped timer only; it does not grow while the
   /// timer runs and it cannot be compared with another timer's value.
   pub fn elapsed(&self) -> i64 {
-    let stopped_at = self.state.stopped_at.lock().expect("timer lock");
+    let stopped_at = propagate_poison(self.state.stopped_at.lock());
     match *stopped_at {
       | Some(stopped_at) => duration_nanos_saturating(stopped_at.duration_since(self.state.started_at)),
       | None => 0_i64.wrapping_sub(self.state.started_epoch_nanos),

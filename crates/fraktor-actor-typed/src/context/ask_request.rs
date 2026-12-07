@@ -54,6 +54,13 @@ pub struct AskRequest<T: 'static> {
 
 impl<T: 'static> AskRequest<T> {
   /// Erases the request and response types of an `ask` operation.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "型を鍵にした登録の値は、その型で入れた値だけなので取り出しと downcast は失敗しない"
+    )
+  )]
   pub fn new<Req: Clone + Send + Sync + 'static, Res: Send + 'static>(
     target: &ActorRef<Req>,
     response_timeout: Duration,

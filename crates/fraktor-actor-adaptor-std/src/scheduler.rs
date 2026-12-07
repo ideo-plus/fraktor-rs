@@ -50,6 +50,13 @@ impl RevolverSchedulerDriver {
   /// # Panics
   ///
   /// Panics if the OS refuses to spawn the scheduler thread.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "OS がスレッドを作れないのは回復できない失敗で、std::thread::spawn と同じく panic で伝える"
+    )
+  )]
   pub fn start<S: SchedulerTick + 'static>(scheduler: StdArc<S>) -> Self {
     let scheduler: StdArc<dyn SchedulerTick> = scheduler;
     let wake = StdArc::new((Mutex::new(false), Condvar::new()));

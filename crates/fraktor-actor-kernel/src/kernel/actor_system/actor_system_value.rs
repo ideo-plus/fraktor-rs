@@ -648,6 +648,13 @@ impl ActorSystem {
   /// Narrows a stored extension back to the type its id created. The
   /// registry only ever stores the value `create_extension` returned for
   /// the id type it is keyed under, so the narrowing cannot fail.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "型を鍵にした登録の値は、その型で入れた値だけなので取り出しと downcast は失敗しない"
+    )
+  )]
   fn downcast_extension<E: ExtensionId>(erased: &Arc<dyn Any + Send + Sync>) -> Arc<E::Ext> {
     erased.clone().downcast::<E::Ext>().expect("the registry stores the type the id created")
   }

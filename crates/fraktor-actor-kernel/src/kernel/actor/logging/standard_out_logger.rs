@@ -66,6 +66,13 @@ impl StandardOutLogger {
   /// outside every system, it prints each log event it is told on the spot,
   /// has no mailbox, and drops its system messages, so the unsubscriber that
   /// watches it never takes it off.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "static を一度だけ作る値（固定の文字列の解析、公開の前に入れる metadata）は必ずある"
+    )
+  )]
   pub(crate) fn actor_ref() -> ActorRef {
     REFERENCE
       .call_once(|| {

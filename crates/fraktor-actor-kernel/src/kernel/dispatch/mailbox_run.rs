@@ -96,6 +96,13 @@ impl<C: MailboxCell> MailboxRun<C> {
   /// they do in the `finally` of Pekko's `Mailbox.run`: the system message
   /// flag is raised again while a message is left, and a run won in step 5
   /// goes to the dispatcher. The panic goes on to the caller.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   pub(crate) fn run(self, env: &mut C::Env, budget: Option<Throughput>) -> RunReport<C> {
     let mailbox = &*self.mailbox;
     let mut delivered = 0;

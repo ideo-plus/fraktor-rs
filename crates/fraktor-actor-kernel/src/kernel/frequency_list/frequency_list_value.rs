@@ -183,6 +183,13 @@ impl<A> FrequencyBuckets<A> {
     &self.buckets[&bucket].values
   }
 
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "表の中の結び目が互いを指す整合を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1997"
+    )
+  )]
   fn values_of_mut(&mut self, bucket: u64) -> &mut BTreeMap<u64, A> {
     &mut self.buckets.get_mut(&bucket).expect("the bucket exists").values
   }
@@ -194,6 +201,13 @@ impl<A> FrequencyBuckets<A> {
     bucket
   }
 
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "表の中の結び目が互いを指す整合を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1997"
+    )
+  )]
   fn link(&mut self, less: Option<u64>, bucket: u64, more: Option<u64>) {
     self.buckets.get_mut(&bucket).expect("the bucket to link exists").less = less;
     self.buckets.get_mut(&bucket).expect("the bucket to link exists").more = more;
@@ -207,6 +221,13 @@ impl<A> FrequencyBuckets<A> {
     }
   }
 
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "表の中の結び目が互いを指す整合を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1997"
+    )
+  )]
   fn unlink(&mut self, bucket: u64) {
     let less = self.buckets[&bucket].less;
     let more = self.buckets[&bucket].more;
@@ -490,6 +511,13 @@ impl<A: Ord + Clone> FrequencyList<A> {
 
   // Moves the held value, not `value`, to the next bucket, so that an equal
   // value passed to `update` only serves as the key.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "表の中の結び目が互いを指す整合を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1997"
+    )
+  )]
   fn increase_frequency(&mut self, value: &A, node: Node) {
     let accesses = node.accesses.next();
     let priority = Priority::of(accesses, self.aging);
@@ -517,6 +545,13 @@ impl<A: Ord + Clone> FrequencyList<A> {
 
   // Takes the value at the placement sequence out of the bucket, and removes
   // the bucket once it is empty.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "表の中の結び目が互いを指す整合を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1997"
+    )
+  )]
   fn remove_from_bucket(&mut self, bucket: u64, sequence: u64) -> A {
     let value = self.buckets.values_of_mut(bucket).remove(&sequence).expect("the value sits at its placement sequence");
     if self.buckets.values_of(bucket).is_empty() {
@@ -527,6 +562,13 @@ impl<A: Ord + Clone> FrequencyList<A> {
 
   // Stamps the value as the most recent one overall. A value stamped before is
   // moved with the value it was stamped with, so the held value stays.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "表の中の結び目が互いを指す整合を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1997"
+    )
+  )]
   fn stamp(&mut self, value: &A) {
     let Some(overall) = &mut self.overall else {
       return;

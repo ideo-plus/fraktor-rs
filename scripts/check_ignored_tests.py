@@ -91,8 +91,8 @@ def git(root: Path, *args: str) -> str:
 
 
 def candidate_paths(root: Path, tree: str | None) -> list[str]:
-    """Files with the word `ignore` anywhere, so an attribute split over lines is read too."""
-    args = ["grep", "-l", "-w", "-e", "ignore", *([tree] if tree else ["--untracked"])]
+    """Files with the word `ignore` or `expect_used` anywhere, so an attribute split over lines is read too."""
+    args = ["grep", "-l", "-w", "-e", "ignore", "-e", "expect_used", *([tree] if tree else ["--untracked"])]
     try:
         out = git(root, *args, "--", "*.rs")
     except subprocess.CalledProcessError as error:
@@ -111,17 +111,29 @@ def scan(root: Path, tree: str | None = None) -> list[Ignore]:
     return found
 
 
+WAIVER_NAMES = {"ignore": "#[ignore]", "expect_used": "expect(clippy::expect_used)"}
+NO_REASON = {
+    "ignore": "#[ignore] に理由が無い。`#[ignore = \"<外す理由。issue なら #N>\"]` と書く",
+    "expect_used": "expect(clippy::expect_used) に reason が無い。`reason = \"<不変条件。一時なら issue の URL>\"` と書く（#1698）",
+}
+
+
 def missing_reasons(ignores: list[Ignore]) -> list[Violation]:
-    return [
-        Violation(ignore, "#[ignore] に理由が無い。`#[ignore = \"<外す理由。issue なら #N>\"]` と書く")
-        for ignore in ignores
-        if ignore.reason is None or not ignore.reason.strip()
-    ]
+    violations = []
+    for ignore in ignores:
+        if ignore.kind == "allow_expect_used":
+            violations.append(Violation(
+                ignore,
+                "allow(clippy::expect_used) は使わない。`#[expect(clippy::expect_used, reason = \"<不変条件。一時なら issue の URL>\")]` を置く（#1698）",
+            ))
+        elif ignore.reason is None or not ignore.reason.strip():
+            violations.append(Violation(ignore, NO_REASON[ignore.kind]))
+    return violations
 
 
 def cited(ignores: list[Ignore], repository: str, issues: set[int], message: str) -> list[Violation]:
     return [
-        Violation(ignore, message.format(issue=issue))
+        Violation(ignore, message.format(issue=issue, waiver=WAIVER_NAMES.get(ignore.kind, ignore.kind)))
         for ignore in ignores
         for issue in ignore.issues(repository)
         if issue in issues
@@ -259,10 +271,15 @@ def closed_references(ignores: list[Ignore], repository: str, states: dict[int, 
             state = states.get(issue)
             if state is None:
                 violations.append(Violation(ignore, f"#{issue} は issue にも PR にも無い。理由の番号を直す"))
-            elif state != "OPEN":
+            elif state != "OPEN" and ignore.kind == "ignore":
                 violations.append(Violation(
                     ignore,
                     f"#{issue} は閉じている（{state}）。試験が通るなら #[ignore] を外し、まだ落ちるなら開いている issue を名指しする",
+                ))
+            elif state != "OPEN":
+                violations.append(Violation(
+                    ignore,
+                    f"#{issue} は閉じている（{state}）。作り直したなら expect と #[expect(clippy::expect_used)] を外し、まだなら開いている issue を名指しする",
                 ))
     return violations
 
@@ -292,12 +309,12 @@ def main(argv: list[str] | None = None, graphql=gh_graphql, graphql_response=gh_
     try:
         if args.command == "pr":
             issues = pull_request_closing(graphql, args.repo, args.number)
-            violations += cited(ignores, args.repo, issues, f"この PR（#{args.number}）が閉じる #{{issue}} を理由にしている。直したなら #[ignore] を外す")
+            violations += cited(ignores, args.repo, issues, f"この PR（#{args.number}）が閉じる #{{issue}} を理由にしている。直したなら {{waiver}} を外す")
             base = args.diff_base or f"{args.tree or 'HEAD'}^1"
             violations += closed_in_change(new_ignores(ignores, args.root, base, args.tree), args.repo, graphql_response)
         elif args.command == "merge-group":
             issues = merge_group_closing(args.root, graphql, args.repo, args.base, args.head, args.head_ref)
-            violations += cited(ignores, args.repo, issues, "このマージグループの PR が閉じる #{issue} を理由にしている。直したなら #[ignore] を外す")
+            violations += cited(ignores, args.repo, issues, "このマージグループの PR が閉じる #{issue} を理由にしている。直したなら {waiver} を外す")
             violations += closed_in_change(new_ignores(ignores, args.root, args.base, args.head), args.repo, graphql_response)
         elif args.command == "closed":
             numbers = {issue for ignore in ignores for issue in ignore.issues(args.repo)}
@@ -308,8 +325,15 @@ def main(argv: list[str] | None = None, graphql=gh_graphql, graphql_response=gh_
 
     for violation in violations:
         print(violation.render(args.annotate))
-    cited_count = sum(1 for ignore in ignores if ignore.issues(getattr(args, "repo", DEFAULT_REPOSITORY)))
-    print(f"ignored tests: {len(ignores)} found, {cited_count} name an issue, {len(violations)} violation(s)")
+    repository = getattr(args, "repo", DEFAULT_REPOSITORY)
+    tests = [ignore for ignore in ignores if ignore.kind == "ignore"]
+    waivers = [ignore for ignore in ignores if ignore.kind != "ignore"]
+    cited_count = sum(1 for ignore in tests if ignore.issues(repository))
+    waived_count = sum(1 for ignore in waivers if ignore.issues(repository))
+    print(
+        f"ignored tests: {len(tests)} found, {cited_count} name an issue; "
+        f"expect_used waivers: {len(waivers)} found, {waived_count} name an issue; {len(violations)} violation(s)"
+    )
     return 1 if violations else 0
 
 

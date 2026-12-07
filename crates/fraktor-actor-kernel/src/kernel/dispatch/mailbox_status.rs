@@ -137,6 +137,13 @@ impl MailboxStatus {
 
   /// Adds one to the suspend count and returns whether the mailbox was not
   /// suspended before. A closed mailbox stays as it is and returns `false`.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "連番・数え上げ・位置のあふれを止める一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1995"
+    )
+  )]
   pub(crate) fn suspend(&self) -> bool {
     let mut status = self.load();
     loop {

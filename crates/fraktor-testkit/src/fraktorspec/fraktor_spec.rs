@@ -416,6 +416,13 @@ impl FraktorSpec {
   }
 
   /// Returns the event sink registry this spec's system publishes to.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "型を鍵にした登録の値は、その型で入れた値だけなので取り出しと downcast は失敗しない"
+    )
+  )]
   fn event_registry(&self) -> Arc<EventSinkRegistry> {
     let sink = self.system().event_sink().expect("the spec system has an event sink");
     sink.into_any().downcast::<EventSinkRegistry>().expect("the spec uses an EventSinkRegistry")

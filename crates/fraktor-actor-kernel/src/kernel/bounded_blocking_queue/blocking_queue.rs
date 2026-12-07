@@ -176,6 +176,13 @@ impl<E, B: BackingQueue<Tagged<E>>> BoundedBlockingQueue<E, B> {
   ///
   /// Panics when the backing queue says it is not empty but gives no element
   /// (Pekko's `require(e ne null)`).
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "呼び手が確かめた値を Option から取り出す一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1998"
+    )
+  )]
   pub fn take(&self) -> E {
     let mut held = self.hold();
     loop {

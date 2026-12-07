@@ -76,6 +76,13 @@ impl<T> LockCell<T> {
   /// does not: the lock is not re-entrant. Another context waits until the
   /// section ends.
   #[track_caller]
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "RawLock は unsafe trait の契約で区間をちょうど1回走らせるので、閉包と結果は必ずある"
+    )
+  )]
   pub(crate) fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
     let caller = Location::caller();
     let context = OwnerRecord::caller();
@@ -103,6 +110,13 @@ impl<T> LockCell<T> {
   /// free now, and returns `None` at once, without running `f`, when any
   /// context holds it, the caller's own included.
   #[track_caller]
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "RawLock は unsafe trait の契約で区間をちょうど1回走らせるので、閉包と結果は必ずある"
+    )
+  )]
   pub(crate) fn try_with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
     let caller = Location::caller();
     let context = OwnerRecord::caller();

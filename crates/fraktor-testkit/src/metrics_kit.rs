@@ -34,6 +34,7 @@ mod metrics_error;
 mod metrics_kit_settings;
 mod metrics_kit_value;
 mod metrics_reporter_kind;
+mod poisoned_lock;
 
 pub use averaging_gauge::AveragingGauge;
 pub use console_reporter::ConsoleReporter;

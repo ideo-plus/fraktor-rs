@@ -76,6 +76,13 @@ fn schedule_cancellable(delay: Duration, decide: DeadlineDecision) -> TimerCance
 }
 
 /// Runs `job` soon on a delivery thread, where it may call user code.
+#[cfg_attr(
+  not(test),
+  expect(
+    clippy::expect_used,
+    reason = "OS がスレッドを作れないのは回復できない失敗で、std::thread::spawn と同じく panic で伝える。受け手を持つ配送のスレッドは終わらないので、static の channel への送信は失敗しない"
+  )
+)]
 fn deliver(job: DeadlineJob) {
   static DELIVERY: OnceLock<mpsc::Sender<DeadlineJob>> = OnceLock::new();
   let sender = DELIVERY.get_or_init(|| {
@@ -99,6 +106,13 @@ fn deliver(job: DeadlineJob) {
   sender.send(job).expect("ask DeathWatch delivery remains available");
 }
 
+#[cfg_attr(
+  not(test),
+  expect(
+    clippy::expect_used,
+    reason = "OS がスレッドを作れないのは回復できない失敗で、std::thread::spawn と同じく panic で伝える"
+  )
+)]
 fn timer() -> &'static Timer {
   static TIMER: OnceLock<Arc<Timer>> = OnceLock::new();
   TIMER.get_or_init(|| {

@@ -339,6 +339,13 @@ where
   ///
   /// Panics with `underlying actor is terminated` once the machine
   /// has stopped, as Pekko's `underlyingActor` throws then.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   pub fn state_name(&self) -> S {
     self.check_not_terminated();
     self.handle.state_name().expect("the machine has written its starting state")
@@ -352,6 +359,13 @@ where
   ///
   /// Panics with `underlying actor is terminated` once the machine
   /// has stopped, as Pekko's `underlyingActor` throws then.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   pub fn state_data(&self) -> D {
     self.check_not_terminated();
     self.handle.state_data().expect("the machine has written its starting state")

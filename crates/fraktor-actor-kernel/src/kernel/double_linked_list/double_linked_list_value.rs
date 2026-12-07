@@ -90,6 +90,13 @@ impl<A> DoubleLinkedList<A> {
   /// Panics when 2^64 - 1 lists have already been created, so that two lists
   /// never share a number.
   #[must_use]
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "連番・数え上げ・位置のあふれを止める一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1995"
+    )
+  )]
   pub fn new() -> Self {
     #[cfg(target_has_atomic = "64")]
     let list = NEXT_LIST
@@ -167,6 +174,13 @@ impl<A> DoubleLinkedList<A> {
   /// # Panics
   ///
   /// Panics when `node` is not in this list.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "表の中の結び目が互いを指す整合を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1997"
+    )
+  )]
   pub fn remove(&mut self, node: NodeId) -> A {
     self.unlink(node);
     self.nodes.remove(&node).expect("the node is in this list").value
@@ -310,14 +324,35 @@ impl<A> DoubleLinkedList<A> {
     core::iter::successors(self.last, |node| self.node(*node).previous)
   }
 
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "表の中の結び目が互いを指す整合を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1997"
+    )
+  )]
   fn node(&self, node: NodeId) -> &Node<A> {
     self.nodes.get(&node).expect("the node is in this list")
   }
 
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "表の中の結び目が互いを指す整合を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1997"
+    )
+  )]
   fn node_mut(&mut self, node: NodeId) -> &mut Node<A> {
     self.nodes.get_mut(&node).expect("the node is in this list")
   }
 
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "連番・数え上げ・位置のあふれを止める一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1995"
+    )
+  )]
   fn allocate(&mut self, value: A) -> NodeId {
     let node = NodeId::new(self.list, self.next_id);
     self.next_id = self.next_id.checked_add(1).expect("a list allocates fewer than 2^64 nodes");

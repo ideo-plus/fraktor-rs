@@ -1704,6 +1704,13 @@ impl SharedTables {
   ///
   /// Panics when a provided guardian has not been installed yet; the system
   /// installs it before anything reaches `/user`.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   pub(crate) fn user_guardian(&self) -> &ActorRef {
     self.user_guardian.get().expect("the /user guardian is installed while the system starts")
   }
@@ -1731,6 +1738,13 @@ impl SharedTables {
   }
 
   /// Returns a strong handle to `SharedTables` for running a mailbox.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   fn shared_arc(&self) -> Arc<SharedTables> {
     self.self_shared().upgrade().expect("SharedTables is alive while borrowed")
   }
@@ -2273,6 +2287,13 @@ impl SharedTables {
   ///
   /// Panics when the system never handed its handle in, which no
   /// system built through `ActorSystem` does.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   pub(crate) fn weak_system(&self) -> crate::kernel::actor_system::WeakActorSystem {
     let handle =
       self.inner.with(|s| s.self_handle.clone()).expect("the actor system handed its handle to its executor");
@@ -2412,6 +2433,13 @@ impl SharedTables {
   /// [`start_user_guardian`](Self::start_user_guardian) starts it once the
   /// system has been built, as Pekko's guardian starts on its dispatcher
   /// apart from the construction of the system.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   pub(crate) fn install_user_guardian(&self, props: Props) {
     let path = self.root.with_child("user");
     let (capacities, mailbox) =
@@ -2459,6 +2487,13 @@ impl SharedTables {
 
   /// Starts the dead letter listener with `settings` and returns its
   /// handle.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   pub(crate) fn start_dead_letter_listener(&self, settings: DeadLetterSettings) -> ActorRef {
     let shared = self.dead_letters_shared.clone();
     let dead_letters = self.dead_letters.as_ref().clone();
@@ -2603,6 +2638,13 @@ impl SharedTables {
   }
 
   /// Returns the monotonic time that a finite restart window uses.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "呼び手が確かめた値を Option から取り出す一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1998"
+    )
+  )]
   fn now(&self) -> Duration {
     self.now_opt().expect("a finite restart window needs a monotonic clock")
   }
@@ -3444,6 +3486,13 @@ impl SharedTables {
   ///
   /// Panics when the system's setup does not hold `DispatcherPrerequisites`:
   /// a pool thread that runs a mailbox must be able to wait for the permit.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   fn make_pool(&self, dispatchers: &Dispatchers) -> Option<MadePool> {
     let registrations = dispatchers.executor_registrations();
     if registrations.is_empty() {
@@ -4594,6 +4643,13 @@ impl SharedTables {
     )
   }
 
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "呼び手が確かめた値を Option から取り出す一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1998"
+    )
+  )]
   fn try_spawn_router(
     &self,
     props: Props,
@@ -4972,6 +5028,13 @@ impl SharedTables {
   /// Builds the mailbox of an actor of `dispatcher`, run on that
   /// dispatcher's executor when it has one: the shared one of a pool, or
   /// one of its own for a pinned dispatcher (#256).
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "呼び手が確かめた値を Option から取り出す一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1998"
+    )
+  )]
   fn build_placed_mailbox(
     &self,
     dispatcher: Option<&str>,
@@ -7754,6 +7817,13 @@ impl SharedTables {
   /// an unsubscriber still busy with notices sent before the death: then the
   /// notice waits until they are handled. A second death of the same target
   /// held behind the first is dropped, as an actor is told of a death once.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "呼び手が確かめた値を Option から取り出す一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1998"
+    )
+  )]
   fn send_terminated_to_non_cell(&self, watcher: &ActorRef, message: Message, sender: ActorRef) {
     let death = Envelope::new(watcher.clone(), message, sender);
     // The death that is not kept and the table are returned and dropped
@@ -7796,6 +7866,13 @@ impl SharedTables {
   /// releasing leaves the deaths to it. Each death leaves the table only as
   /// it is handed over, and when a handler unwinds, the rest stay held and
   /// the next driver hands them over.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "呼び手が確かめた値を Option から取り出す一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1998"
+    )
+  )]
   fn release_deaths_when_idle(&self, unsubscriber: &ActorRef) {
     let mut resume: Option<DeathReleaseGuard<'_>> = None;
     loop {
@@ -9083,6 +9160,13 @@ impl SharedTables {
   }
 
   /// Takes one subscription notice of an event stream.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "呼び手が確かめた値を Option から取り出す一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1998"
+    )
+  )]
   fn take_unsubscriber_notice(&self, recipient: ActorRef, message: Message, sender: ActorRef) -> bool {
     let notice = message
       .downcast_ref::<crate::kernel::event::UnsubscriberNotice>()
@@ -9171,6 +9255,13 @@ impl SharedTables {
     drop(old);
   }
 
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "呼び手が確かめた値を Option から取り出す一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1998"
+    )
+  )]
   fn deliver(&self, envelope: Envelope, budget: Option<Throughput>) -> bool {
     let (recipient, message, sender) = envelope.into_parts();
     let recipient = recipient.expect("an envelope outside a mailbox names its recipient");
@@ -9522,6 +9613,13 @@ impl SharedTables {
   /// and recreates them all, and a refused one, like a stop, stops them all.
   ///
   /// A restart uses the record in `table_parent` or the child's own entry.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "呼び手が確かめた値を Option から取り出す一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1998"
+    )
+  )]
   fn apply_directive(
     &self,
     table_parent: Option<&ActorRef>,
@@ -9705,6 +9803,13 @@ impl SharedTables {
   }
 
   /// Asks `strategy` for the directive for `child`, catching a decider panic.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "呼び手が確かめた値を Option から取り出す一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1998"
+    )
+  )]
   fn decide_catching(
     &self,
     strategy: SupervisorStrategy,

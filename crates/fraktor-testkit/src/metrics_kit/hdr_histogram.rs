@@ -18,6 +18,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use super::poisoned_lock::propagate_poison;
 use crate::metrics_kit::console_reporter::HistogramSnapshot;
 use crate::metrics_kit::MetricsError;
 
@@ -86,7 +87,7 @@ impl HdrHistogram {
     if value < 0 {
       return Err(self.out_of_range(value));
     }
-    let mut inner = self.inner.lock().expect("histogram lock");
+    let mut inner = propagate_poison(self.inner.lock());
     // The underlying histogram saturates its total count instead of
     // failing, so a record that no longer fits must be refused here,
     // before anything changes.
@@ -114,7 +115,7 @@ impl HdrHistogram {
     if value < 0 {
       return Err(self.out_of_range(value));
     }
-    let mut inner = self.inner.lock().expect("histogram lock");
+    let mut inner = propagate_poison(self.inner.lock());
     if u128::from(inner.len()) + count as u128 > u128::from(u64::MAX) {
       return Err(MetricsError::InvalidArgument {
         reason: format!("recording {count} more values would overflow the total count"),
@@ -138,7 +139,7 @@ impl HdrHistogram {
 
   /// Returns the number of recorded values.
   pub fn count(&self) -> u64 {
-    self.inner.lock().expect("histogram lock").len()
+    propagate_poison(self.inner.lock()).len()
   }
 
   /// Returns the unit shown when printing.
@@ -150,14 +151,14 @@ impl HdrHistogram {
   ///
   /// Mirrors `getData.getMinValue`.
   pub fn min(&self) -> u64 {
-    self.inner.lock().expect("histogram lock").min()
+    propagate_poison(self.inner.lock()).min()
   }
 
   /// Returns the highest recorded value, `0` when empty.
   ///
   /// Mirrors `getData.getMaxValue`.
   pub fn max(&self) -> u64 {
-    self.inner.lock().expect("histogram lock").max()
+    propagate_poison(self.inner.lock()).max()
   }
 
   /// Takes the snapshot a report prints, under the lock.
@@ -166,6 +167,7 @@ impl HdrHistogram {
   /// histogram's `counts` array, and the lock is released before the report
   /// writes anything.
   pub(crate) fn snapshot(&self) -> HistogramSnapshot {
-    HistogramSnapshot::from_histogram(&self.inner.lock().expect("histogram lock"))
+    let inner = propagate_poison(self.inner.lock());
+    HistogramSnapshot::from_histogram(&inner)
   }
 }

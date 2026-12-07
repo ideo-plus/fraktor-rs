@@ -41,6 +41,13 @@ impl EventFilter {
   /// # Panics
   ///
   /// Panics when the system has no event sink.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "型を鍵にした登録の値は、その型で入れた値だけなので取り出しと downcast は失敗しない"
+    )
+  )]
   pub fn intercept_any<R>(&self, system: &mut ActorSystem, body: impl FnOnce() -> R) -> R {
     let registry = registry_of(system).expect("the actor system has no event sink to intercept");
     let index = registry.arm(self.clone());
@@ -66,6 +73,13 @@ impl EventFilter {
   ///
   /// Panics when the system has no event sink, or when the number of matching
   /// events after the body differs from a finite filter's occurrences.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "型を鍵にした登録の値は、その型で入れた値だけなので取り出しと downcast は失敗しない"
+    )
+  )]
   pub fn intercept<R>(&self, system: &mut ActorSystem, body: impl FnOnce() -> R) -> R {
     let registry = registry_of(system).expect("the actor system has no event sink to intercept");
     let index = registry.arm(self.clone());

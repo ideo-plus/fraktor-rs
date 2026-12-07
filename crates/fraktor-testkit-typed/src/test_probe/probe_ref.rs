@@ -34,6 +34,13 @@ impl<M: Send + 'static> ProbeRef<M> {
   /// # Panics
   ///
   /// Panics when no kernel actor is behind `actor`.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   pub(crate) fn new(actor: ActorRef<ProbeCommand<M>>) -> Self {
     let classic = actor.classic_ref().expect("the actor of a test probe runs in a kernel system");
     Self { actor, classic }

@@ -134,6 +134,13 @@ struct SchedulerInner {
 }
 
 impl SchedulerInner {
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "連番・数え上げ・位置のあふれを止める一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1995"
+    )
+  )]
   fn new(
     settings: SchedulerSettings,
     clock: SchedulerClock,

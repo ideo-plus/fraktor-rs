@@ -286,6 +286,13 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   /// into `T` and delivers them to this actor.
   ///
   /// Mirrors `ActorContext.spawnMessageAdapter(f)`.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "型を鍵にした登録の値は、その型で入れた値だけなので取り出しと downcast は失敗しない"
+    )
+  )]
   pub fn spawn_message_adapter<U: Send + 'static>(
     &mut self,
     f: impl Fn(U) -> T + Send + Sync + 'static,
@@ -301,6 +308,13 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   /// `T` and delivers them to this actor.
   ///
   /// Mirrors `ActorContext.spawnMessageAdapter(f, name)`.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "型を鍵にした登録の値は、その型で入れた値だけなので取り出しと downcast は失敗しない"
+    )
+  )]
   pub fn spawn_message_adapter_named<U: Send + 'static>(
     &mut self,
     f: impl Fn(U) -> T + Send + Sync + 'static,
@@ -317,6 +331,13 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   /// adapts messages in this actor's message processing context.
   ///
   /// Mirrors `ActorContext.messageAdapter`.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "型を鍵にした登録の値は、その型で入れた値だけなので取り出しと downcast は失敗しない"
+    )
+  )]
   pub fn message_adapter<U: Send + 'static>(&mut self, f: impl Fn(U) -> T + Send + Sync + 'static) -> ActorRef<U> {
     let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
       let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");

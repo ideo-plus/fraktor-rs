@@ -400,7 +400,9 @@ impl<'a> ActorContext<'a> {
   /// Panics outside the handling of a message, and on a double stash,
   /// as [`stash`](Self::stash) documents.
   pub fn try_stash(&mut self) -> Result<(), StashOverflowException> {
-    let (message, delivery) = self.current_message.clone().expect("Can't stash outside of message handling");
+    let Some((message, delivery)) = self.current_message.clone() else {
+      panic!("Can't stash outside of message handling");
+    };
     assert!(
       self.local.stash.last().is_none_or(|(last, _)| *last != delivery),
       "Can't stash the same message more than once",
@@ -897,6 +899,13 @@ impl RunningRestore {
     Self { stack, running: Some(running) }
   }
 
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   fn running(&mut self) -> &mut Running {
     self.running.as_mut().expect("the taken head is held until the delivery ends")
   }

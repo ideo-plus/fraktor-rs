@@ -108,11 +108,25 @@ impl<D: FnOnce(ActorSystem)> DrivenSystem<D> {
     Self { owned: Some((system, detached_drop)) }
   }
 
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   fn next_async_wait(&self) -> Option<Duration> {
     let (system, _) = self.owned.as_ref().expect("the idle driver owns its system");
     system.next_async_wait()
   }
 
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   fn drive_turn(mut self, start_shutdown: bool) -> DriveTurn<D> {
     let (mut system, detached_drop) = self.owned.take().expect("a drive turn owns its system");
     if start_shutdown {

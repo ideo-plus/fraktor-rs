@@ -197,6 +197,13 @@ impl ByteString {
   }
 
   // The bytes from `from` on, for `count` bytes at most, sharing the arrays.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "連番・数え上げ・位置のあふれを止める一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1995"
+    )
+  )]
   fn range(&self, from: usize, count: usize) -> Self {
     if count == 0 || from >= self.len() {
       return Self::empty();

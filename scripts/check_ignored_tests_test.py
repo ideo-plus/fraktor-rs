@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for scripts/check_ignored_tests.py (#1557).
+"""Tests for scripts/check_ignored_tests.py (#1557, #1698).
 
 The replayed tree is crates/fraktor-actor/tests/ask_spec.rs as #1328 left it
 (41f159ea9): six tests ignored for #1299, #1300 and #1301. #1346 closed the
@@ -47,6 +47,32 @@ fn timeout_message_names_the_target() {}
 fn replay_matches_quint() {}
 """
 ASK_SPEC_1346 = re.sub(r'#\[ignore = "#\d+: [^"]*"\]\n', "", ASK_SPEC_1328)
+
+# The waivers of `expect_used` as #1698 places them: a permanent one on the
+# closed section of `LockCell`, a temporary one naming the issue that rebuilds
+# the links of `FrequencyList`, and the same function after that issue's PR
+# removed the `.expect` with its waiver.
+WAIVERS_1698 = """\
+#[cfg_attr(
+  not(test),
+  expect(
+    clippy::expect_used,
+    reason = "RawLock は unsafe trait の契約で区間をちょうど1回走らせるので、閉包と結果は必ずある"
+  )
+)]
+fn with() {}
+
+#[cfg_attr(
+  not(test),
+  expect(clippy::expect_used, reason = "表の整合を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1997")
+)]
+fn link() {}
+"""
+WAIVERS_AFTER_1997 = WAIVERS_1698[: WAIVERS_1698.index("#[cfg_attr(\n  not(test),\n  expect(clippy::expect_used, reason = \"表")] + "fn link() {}\n"
+
+
+def waivers(text: str) -> list[tuple[str, str | None]]:
+    return [(ignore.kind, ignore.reason) for ignore in checker.scan_text("a.rs", text)]
 
 
 STASH_SPEC_BEFORE_1770 = """\
@@ -498,6 +524,82 @@ class ClosedRuleTests(unittest.TestCase):
 
         code, out = run(["--root", self.tmp.name, "closed", "--repo", REPO], graphql_response=graphql_response)
         self.assertEqual(code, 0, out)
+
+
+class ExpectUsedWaiverTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = GitRepo(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_reads_the_reason_of_each_form_and_skips_other_lints(self):
+        text = (
+            WAIVERS_1698
+            + '#[expect(clippy::expect_used, reason = "plain")]\nfn a() {}\n'
+            + '#[expect(dead_code, reason = "another lint")]\nfn b() {}\n'
+            + '#[cfg_attr(not(test), expect(clippy::unwrap_used, reason = "another lint"))]\nfn c() {}\n'
+        )
+        self.assertEqual(
+            waivers(text),
+            [
+                ("expect_used", "RawLock は unsafe trait の契約で区間をちょうど1回走らせるので、閉包と結果は必ずある"),
+                ("expect_used", "表の整合を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1997"),
+                ("expect_used", "plain"),
+            ],
+        )
+
+    def test_a_waiver_without_a_reason_and_an_allow_are_violations(self):
+        text = (
+            "#[expect(clippy::expect_used)]\nfn a() {}\n"
+            '#[cfg_attr(not(test), expect(clippy::expect_used, reason = ""))]\nfn b() {}\n'
+            "#[allow(clippy::expect_used)]\nfn c() {}\n"
+            '#[cfg_attr(not(test), allow(clippy::expect_used, reason = "even with a reason"))]\nfn d() {}\n'
+        )
+        violations = checker.missing_reasons(checker.scan_text("a.rs", text))
+        self.assertEqual([violation.ignore.line for violation in violations], [1, 3, 5, 7])
+        self.assertIn("reason が無い", violations[0].message)
+        self.assertIn("allow(clippy::expect_used) は使わない", violations[2].message)
+
+    def test_the_pr_closing_the_named_issue_must_remove_the_waiver(self):
+        self.repo.commit("fn link() {}\n", "base")
+        before = self.repo.commit(WAIVERS_1698, "#1698")
+        after = self.repo.commit(WAIVERS_AFTER_1997, "rebuild the links")
+        graphql = lambda _q, _v: pull_request(2000, [1997])
+        states = lambda _q, _v: {"data": {"repository": {"n1997": {"state": "OPEN"}}}}
+        code, out = run(
+            ["--root", self.tmp.name, "--tree", before, "pr", "--repo", REPO, "--number", "2000"],
+            graphql=graphql, graphql_response=states,
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("ask_spec.rs:10: この PR（#2000）が閉じる #1997 を理由にしている。直したなら expect(clippy::expect_used) を外す", out)
+        code, out = run(
+            ["--root", self.tmp.name, "--tree", after, "pr", "--repo", REPO, "--number", "2000"],
+            graphql=graphql, graphql_response=states,
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("expect_used waivers: 1 found, 0 name an issue", out)
+
+    def test_a_waiver_the_pr_adds_for_a_closed_issue_fails(self):
+        self.repo.commit("fn link() {}\n", "base")
+        head = self.repo.commit(WAIVERS_1698, "#1698")
+        code, out = run(
+            ["--root", self.tmp.name, "--tree", head, "pr", "--repo", REPO, "--number", "2000"],
+            graphql=lambda _q, _v: pull_request(2000, []),
+            graphql_response=lambda _q, _v: {"data": {"repository": {"n1997": {"state": "CLOSED"}}}},
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("ask_spec.rs:10: #1997 は閉じている（CLOSED）。作り直したなら expect と #[expect(clippy::expect_used)] を外し", out)
+
+    def test_a_waiver_naming_a_closed_issue_fails_the_nightly_rule(self):
+        self.repo.commit(WAIVERS_1698, "#1698")
+        code, out = run(
+            ["--root", self.tmp.name, "closed", "--repo", REPO],
+            graphql_response=lambda _q, _v: {"data": {"repository": {"n1997": {"state": "CLOSED"}}}},
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("ask_spec.rs:10: #1997 は閉じている（CLOSED）。作り直したなら expect と #[expect(clippy::expect_used)] を外し", out)
 
 
 if __name__ == "__main__":

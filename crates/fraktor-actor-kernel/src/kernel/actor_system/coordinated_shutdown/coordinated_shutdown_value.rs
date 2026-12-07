@@ -237,6 +237,13 @@ impl CoordinatedShutdown {
   /// one made by
   /// [`register_extension`](crate::kernel::actor_system::ActorSystem::register_extension)
   /// always is.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   pub fn add_actor_termination_task(
     &self,
     phase: &str,

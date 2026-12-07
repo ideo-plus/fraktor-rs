@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Finds the `#[ignore]` attributes of Rust source and their reasons (#1557).
+"""Finds the `#[ignore]` attributes of Rust source and their reasons (#1557),
+and the waivers of `clippy::expect_used` (#1698).
 
 Split out of scripts/check_ignored_tests.py, which judges the reasons.
 Attributes are found after comments and string literals are blanked out, so
 `#[ignore]` written in either does not count, and one after `#[test]` on the
 same line does. An issue is a reason's `#N`, or a link to an issue or PR of
 the checked repository.
+
+A waiver is `expect(clippy::expect_used, reason = "...")`, alone or in a
+`cfg_attr`, read with its reason the same way; `allow(clippy::expect_used)` is
+read too, so the checker can refuse it.
 """
 
 from __future__ import annotations
@@ -15,7 +20,8 @@ import re
 from dataclasses import dataclass
 
 DEFAULT_REPOSITORY = "ideo-plus/fraktor-rs"
-ATTRIBUTE = re.compile(r"#\[\s*(?:r#)?(ignore|cfg_attr)\b")
+ATTRIBUTE = re.compile(r"#\[\s*(?:r#)?(ignore|cfg_attr|expect|allow)\b")
+WAIVED_LINT = "clippy::expect_used"
 STRING = r'(?:"((?:[^"\\]|\\.)*)"|r(#*)"(.*?)"\2)'
 STRING_LITERAL = re.compile(STRING, re.DOTALL)
 ATTRIBUTE_NAME = re.compile(r"\s*(?:r#)?([A-Za-z_][\w:]*)")
@@ -33,10 +39,12 @@ class Ignore:
     reason: str | None
     # Whether a `cfg_attr` applies the ignore, so only some builds skip the test.
     conditional: bool = False
+    # `ignore`, `expect_used` (a waiver of the lint) or `allow_expect_used`.
+    kind: str = "ignore"
 
-    def key(self) -> tuple[str | None, bool]:
+    def key(self) -> tuple[str | None, bool, str]:
         """What makes two ignores of a file the same ignore, wherever they stand."""
-        return self.reason, self.conditional
+        return self.reason, self.conditional, self.kind
 
     def issues(self, repository: str = DEFAULT_REPOSITORY) -> tuple[int, ...]:
         if not self.reason:
@@ -149,8 +157,27 @@ def items(masked: str, start: int, end: int) -> list[int]:
     return starts
 
 
-def cfg_attr_reasons(text: str, masked: str, bare: str, opening: int) -> list[str | None]:
-    """The reasons of the `ignore` attributes a `cfg_attr(predicate, attr, ...)` applies, nested ones too."""
+def lint_waiver(text: str, masked: str, bare: str, name: str, opening: int) -> list[tuple[str, str | None]]:
+    """The waiver of `expect_used` an `expect(...)` or `allow(...)` list makes: its kind and its `reason`."""
+    closing = matching_paren(masked, opening)
+    if closing is None:
+        return []
+    lints, reason = [], None
+    for start in items(masked, opening + 1, closing):
+        item = ATTRIBUTE_NAME.match(masked, start)
+        if item is None:
+            continue
+        if item[1] == "reason":
+            reason = reason_at(text, bare, item.end())
+        else:
+            lints.append(item[1])
+    if WAIVED_LINT not in lints:
+        return []
+    return [("expect_used" if name == "expect" else "allow_expect_used", reason)]
+
+
+def cfg_attr_reasons(text: str, masked: str, bare: str, opening: int) -> list[tuple[str, str | None]]:
+    """The kinds and reasons of the waivers a `cfg_attr(predicate, attr, ...)` applies, nested ones too."""
     closing = matching_paren(masked, opening)
     if closing is None:
         return []
@@ -159,12 +186,13 @@ def cfg_attr_reasons(text: str, masked: str, bare: str, opening: int) -> list[st
         name = ATTRIBUTE_NAME.match(masked, start)
         if name is None:
             continue
+        inner = skip_space(masked, name.end())
         if name[1] == "ignore":
-            reasons.append(reason_at(text, bare, name.end()))
-        elif name[1] == "cfg_attr":
-            inner = skip_space(masked, name.end())
-            if masked[inner:inner + 1] == "(":
-                reasons += cfg_attr_reasons(text, masked, bare, inner)
+            reasons.append(("ignore", reason_at(text, bare, name.end())))
+        elif name[1] == "cfg_attr" and masked[inner:inner + 1] == "(":
+            reasons += cfg_attr_reasons(text, masked, bare, inner)
+        elif name[1] in ("expect", "allow") and masked[inner:inner + 1] == "(":
+            reasons += lint_waiver(text, masked, bare, name[1], inner)
     return reasons
 
 
@@ -177,6 +205,10 @@ def scan_text(path: str, text: str) -> list[Ignore]:
             found.append(Ignore(path, line, reason_at(text, bare, attribute.end())))
             continue
         opening = skip_space(masked, attribute.end())
-        if masked[opening:opening + 1] == "(":
-            found += [Ignore(path, line, reason, conditional=True) for reason in cfg_attr_reasons(text, masked, bare, opening)]
+        if masked[opening:opening + 1] != "(":
+            continue
+        if attribute[1] == "cfg_attr":
+            found += [Ignore(path, line, reason, True, kind) for kind, reason in cfg_attr_reasons(text, masked, bare, opening)]
+        else:
+            found += [Ignore(path, line, reason, False, kind) for kind, reason in lint_waiver(text, masked, bare, attribute[1], opening)]
     return found

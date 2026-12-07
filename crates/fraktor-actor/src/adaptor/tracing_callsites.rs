@@ -87,6 +87,13 @@ impl Callsite for RuntimeCallsite {
     self.interest.store(interest, Ordering::Release);
   }
 
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "static を一度だけ作る値（固定の文字列の解析、公開の前に入れる metadata）は必ずある"
+    )
+  )]
   fn metadata(&self) -> &Metadata<'_> {
     self.metadata.get().expect("a runtime callsite is published only after its metadata is set")
   }
@@ -95,6 +102,13 @@ impl Callsite for RuntimeCallsite {
 impl RuntimeCallsite {
   /// Sends one event with `values`, one for each field of the callsite, to
   /// the current subscriber, when the subscriber wants events of this callsite.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "static を一度だけ作る値（固定の文字列の解析、公開の前に入れる metadata）は必ずある"
+    )
+  )]
   pub(super) fn dispatch(&'static self, values: &[&str]) {
     let metadata: &'static Metadata<'static> =
       self.metadata.get().expect("a runtime callsite is published only after its metadata is set");

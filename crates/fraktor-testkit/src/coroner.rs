@@ -64,6 +64,13 @@ const THREAD_NAME: &str = "Coroner";
 /// # Panics
 ///
 /// Panics when the operating system refuses to start the thread.
+#[cfg_attr(
+  not(test),
+  expect(
+    clippy::expect_used,
+    reason = "OS がスレッドを作れないのは回復できない失敗で、std::thread::spawn と同じく panic で伝える"
+  )
+)]
 pub fn watch<W>(duration: Duration, report_title: &str, out: W) -> WatchHandle
 where
   W: Write + Send + 'static,

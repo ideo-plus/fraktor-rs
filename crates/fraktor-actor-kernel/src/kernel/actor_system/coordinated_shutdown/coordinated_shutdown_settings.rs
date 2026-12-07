@@ -117,6 +117,13 @@ impl TryFrom<CoordinatedShutdownConfig> for CoordinatedShutdownSettings {
 impl CoordinatedShutdownSettings {
   /// Returns the settings `reference.conf` describes, the validated
   /// [`CoordinatedShutdownConfig::default`].
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "呼び手が確かめた値を Option から取り出す一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1998"
+    )
+  )]
   pub fn defaults() -> Self {
     Self::try_from(CoordinatedShutdownConfig::default()).expect("the phases of reference.conf form a chain")
   }

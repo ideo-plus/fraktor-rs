@@ -16,6 +16,7 @@
 
 //! A gauge that reports the arithmetic mean of the values added to it.
 
+use super::poisoned_lock::propagate_poison;
 use std::sync::{Arc, Mutex};
 
 /// The state the clones of an [`AveragingGauge`] share.
@@ -44,7 +45,7 @@ impl AveragingGauge {
   ///
   /// Mirrors `add(Long)`.
   pub fn add(&self, value: i64) {
-    let mut sum_and_count = self.state.sum_and_count.lock().expect("gauge lock");
+    let mut sum_and_count = propagate_poison(self.state.sum_and_count.lock());
     sum_and_count.0 = sum_and_count.0.wrapping_add(value);
     sum_and_count.1 = sum_and_count.1.wrapping_add(1);
   }
@@ -54,7 +55,7 @@ impl AveragingGauge {
   /// Mirrors `add(Seq[Long])`.
   pub fn add_slice(&self, values: &[i64]) {
     let sum = values.iter().copied().fold(0_i64, i64::wrapping_add);
-    let mut sum_and_count = self.state.sum_and_count.lock().expect("gauge lock");
+    let mut sum_and_count = propagate_poison(self.state.sum_and_count.lock());
     sum_and_count.0 = sum_and_count.0.wrapping_add(sum);
     sum_and_count.1 = sum_and_count.1.wrapping_add(values.len() as i64);
   }
@@ -63,7 +64,7 @@ impl AveragingGauge {
   ///
   /// Mirrors `getValue`.
   pub fn value(&self) -> f64 {
-    let sum_and_count = self.state.sum_and_count.lock().expect("gauge lock");
+    let sum_and_count = propagate_poison(self.state.sum_and_count.lock());
     sum_and_count.0 as f64 / sum_and_count.1 as f64
   }
 }

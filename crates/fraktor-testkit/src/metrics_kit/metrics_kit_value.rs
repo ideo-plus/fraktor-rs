@@ -16,6 +16,7 @@
 
 //! The registry of metrics and its reporters.
 
+use super::poisoned_lock::propagate_poison;
 use core::time::Duration;
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
@@ -73,7 +74,7 @@ impl MetricsKitShared {
   /// Prints the registered metrics once, if a reporter is running.
   /// Without a reporter, printing nothing counts as success.
   fn report_once(&self) -> Result<(), ReportFailure> {
-    let snapshot = self.registry.lock().expect("registry lock").metrics.clone();
+    let snapshot = propagate_poison(self.registry.lock()).metrics.clone();
     self.report_snapshot(&snapshot)
   }
 
@@ -83,7 +84,7 @@ impl MetricsKitShared {
     let Some(reporter) = &self.console_reporter else {
       return Ok(());
     };
-    let mut output = self.output.lock().expect("output lock");
+    let mut output = propagate_poison(self.output.lock());
     reporter.report_classified(snapshot, &mut *output)
   }
 
@@ -91,7 +92,7 @@ impl MetricsKitShared {
   /// snapshot for [`MetricsKit::average_gauge`] until the report ends.
   /// Metrics registered after the take stay registered.
   fn take_metrics_for_report(&self) -> Arc<BTreeMap<String, Metric>> {
-    let mut state = self.registry.lock().expect("registry lock");
+    let mut state = propagate_poison(self.registry.lock());
     let snapshot = Arc::new(std::mem::take(&mut state.metrics));
     state.candidates.push(ReportCandidate { snapshot: Arc::clone(&snapshot) });
     snapshot
@@ -101,7 +102,7 @@ impl MetricsKitShared {
   /// were registered again in the meantime, and removes only that
   /// report's candidate.
   fn fail_report(&self, snapshot: &Arc<BTreeMap<String, Metric>>) {
-    let mut state = self.registry.lock().expect("registry lock");
+    let mut state = propagate_poison(self.registry.lock());
     for (key, metric) in snapshot.iter() {
       state.metrics.entry(key.clone()).or_insert_with(|| metric.clone());
     }
@@ -110,14 +111,14 @@ impl MetricsKitShared {
 
   /// Removes every current metric and every candidate published so far.
   fn clear_metrics(&self) {
-    let mut state = self.registry.lock().expect("registry lock");
+    let mut state = propagate_poison(self.registry.lock());
     state.metrics.clear();
     state.candidates.clear();
   }
 
   /// Removes `snapshot` from the published candidates.
   fn discard_candidate(&self, snapshot: &Arc<BTreeMap<String, Metric>>) {
-    let mut state = self.registry.lock().expect("registry lock");
+    let mut state = propagate_poison(self.registry.lock());
     Self::remove_candidate(&mut state, snapshot);
   }
 
@@ -132,25 +133,32 @@ impl MetricsKitShared {
   /// the thread had already started when the stop was requested can
   /// still finish before this returns, so the boundary of the guarantee
   /// is this method returning, not the stop being requested.
+  #[cfg_attr(
+    not(test),
+    expect(
+      clippy::expect_used,
+      reason = "起動の順や借りている間の生存で必ずある値を確かめる一時の例外。作り直しは https://github.com/ideo-plus/fraktor-rs/issues/1996"
+    )
+  )]
   fn stop_reporter_thread(&self) {
     {
-      let mut stop_requested = self.stop_requested.lock().expect("stop lock");
+      let mut stop_requested = propagate_poison(self.stop_requested.lock());
       *stop_requested = true;
     }
     self.stop_condvar.notify_all();
-    let mut state = self.reporter_thread.lock().expect("reporter thread lock");
+    let mut state = propagate_poison(self.reporter_thread.lock());
     loop {
       match &mut *state {
         | ReporterThreadState::Finished => return,
         | ReporterThreadState::Joining => {
-          state = self.reporter_thread_changed.wait(state).expect("reporter thread condvar");
+          state = propagate_poison(self.reporter_thread_changed.wait(state));
         },
         | ReporterThreadState::Running(handle) => {
           let handle = handle.take().expect("a running reporter thread has its handle");
           *state = ReporterThreadState::Joining;
           drop(state);
           drop(handle.join());
-          let mut state = self.reporter_thread.lock().expect("reporter thread lock");
+          let mut state = propagate_poison(self.reporter_thread.lock());
           *state = ReporterThreadState::Finished;
           self.reporter_thread_changed.notify_all();
           return;
@@ -291,11 +299,12 @@ impl MetricsKit {
     if shared.console_reporter.is_some() && shared.scheduled_report_interval > Duration::ZERO {
       let thread_shared = Arc::clone(&shared);
       let handle = std::thread::spawn(move || loop {
-        let stop_requested = thread_shared.stop_requested.lock().expect("stop lock");
-        let (stop_requested, _) = thread_shared
-          .stop_condvar
-          .wait_timeout_while(stop_requested, thread_shared.scheduled_report_interval, |stop| !*stop)
-          .expect("stop condvar");
+        let stop_requested = propagate_poison(thread_shared.stop_requested.lock());
+        let (stop_requested, _) = propagate_poison(thread_shared.stop_condvar.wait_timeout_while(
+          stop_requested,
+          thread_shared.scheduled_report_interval,
+          |stop| !*stop,
+        ));
         if *stop_requested {
           drop(stop_requested);
           drop(thread_shared.report_once());
@@ -304,7 +313,7 @@ impl MetricsKit {
         drop(stop_requested);
         thread_shared.report_once().ok();
       });
-      *shared.reporter_thread.lock().expect("reporter thread lock") = ReporterThreadState::Running(Some(handle));
+      *propagate_poison(shared.reporter_thread.lock()) = ReporterThreadState::Running(Some(handle));
     }
     Self { shared }
   }
@@ -313,7 +322,7 @@ impl MetricsKit {
   ///
   /// Mirrors `registeredMetrics`.
   pub fn registered_metrics(&self) -> BTreeMap<String, Metric> {
-    self.shared.registry.lock().expect("registry lock").metrics.clone()
+    propagate_poison(self.shared.registry.lock()).metrics.clone()
   }
 
   /// Returns the averaging gauge under `key`, registering it if absent.
@@ -339,7 +348,7 @@ impl MetricsKit {
   ///
   /// Returns [`MetricsError::KindConflict`] when `key` holds another kind.
   pub fn average_gauge(&self, key: &MetricKey) -> Result<AveragingGauge, MetricsError> {
-    let mut state = self.shared.registry.lock().expect("registry lock");
+    let mut state = propagate_poison(self.shared.registry.lock());
     match state.metrics.get(key.as_str()) {
       | Some(Metric::AveragingGauge(gauge)) => Ok(gauge.clone()),
       | Some(existing) => {
@@ -372,7 +381,7 @@ impl MetricsKit {
   /// Returns [`MetricsError::KindConflict`] when `key` holds another kind.
   pub fn timed_with_known_ops<T>(&self, key: &MetricKey, ops: i64, run: impl FnOnce() -> T) -> Result<T, MetricsError> {
     let timer = {
-      let mut state = self.shared.registry.lock().expect("registry lock");
+      let mut state = propagate_poison(self.shared.registry.lock());
       match state.metrics.get(key.as_str()) {
         | Some(Metric::KnownOpsInTimespanTimer(timer)) => timer.clone(),
         | Some(existing) => {
@@ -407,7 +416,7 @@ impl MetricsKit {
     unit: &str,
   ) -> Result<HdrHistogram, MetricsError> {
     let derived_key = key.child("hdr-histogram");
-    let mut state = self.shared.registry.lock().expect("registry lock");
+    let mut state = propagate_poison(self.shared.registry.lock());
     match state.metrics.get(derived_key.as_str()) {
       | Some(Metric::HdrHistogram(histogram)) => Ok(histogram.clone()),
       | Some(existing) => {
@@ -446,7 +455,7 @@ impl MetricsKit {
     gauges: [(&'static str, FileDescriptorGauge); 3],
   ) -> Result<(), MetricsError> {
     let prefix = key.child("file-descriptors");
-    let mut state = self.shared.registry.lock().expect("registry lock");
+    let mut state = propagate_poison(self.shared.registry.lock());
     for (name, gauge) in gauges {
       let derived_key = prefix.child(name).as_str().to_owned();
       match state.metrics.entry(derived_key) {
