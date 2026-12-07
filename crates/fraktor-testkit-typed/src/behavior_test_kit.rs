@@ -26,6 +26,7 @@ mod message_queue;
 mod reply_inbox;
 mod spawned;
 mod spawned_anonymous;
+mod starting_child;
 mod stubbed_actor_context;
 mod stubbed_child;
 mod stubbed_logger;

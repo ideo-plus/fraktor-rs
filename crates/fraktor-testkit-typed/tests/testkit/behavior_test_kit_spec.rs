@@ -328,3 +328,56 @@ fn behavior_test_kit_signal_must_not_throw_thread_validation_errors_when_context
   assert!(outcome.is_ok(), "signal must not fail thread validation when accessing context.log");
   assert_eq!(testkit.log_entries(), vec![CapturedLogEvent::new(LogLevel::Debug, "Terminated")]);
 }
+
+// RED tests for #1361 (docs/pekko-differences.md row 189):
+// Pekko v2.0.0 `StubbedActorContext.scala:115-129` constructs
+// `BehaviorTestKitImpl` inside `spawn` / `spawnAnonymous`, which immediately
+// starts the child's behavior. Side effects of `Behaviors.setup` and any panic
+// during child start must be observable immediately after `spawn`, without
+// calling `child_test_kit` or `child_inbox`.
+#[test]
+fn stubbed_actor_context_must_start_child_setup_immediately_on_spawn() {
+  let started = TestInbox::<&'static str>::named("started");
+  let started_ref = started.actor_ref().clone();
+  let parent = Behaviors::receive(move |context, ()| {
+    let notify = started_ref.clone();
+    context.spawn(
+      Behaviors::setup(move |_child_ctx| {
+        notify.tell("child-started");
+        Behaviors::empty::<()>()
+      }),
+      "eager-child",
+    );
+    Behaviors::same()
+  });
+
+  let mut testkit = BehaviorTestKit::new(parent);
+  testkit.run(());
+
+  assert_eq!(
+    started.receive_all(),
+    vec!["child-started"],
+    "StubbedActorContext.scala:121-129 must start child behavior during spawn before child_test_kit is called",
+  );
+}
+
+#[test]
+fn stubbed_actor_context_must_propagate_child_start_panic_on_spawn() {
+  let parent = Behaviors::receive(|context, ()| {
+    context.spawn(
+      Behaviors::setup(|_child_ctx| -> Behavior<()> {
+        panic!("child setup boom");
+      }),
+      "failing-child",
+    );
+    Behaviors::same()
+  });
+
+  let mut testkit = BehaviorTestKit::new(parent);
+  let result = panic::catch_unwind(AssertUnwindSafe(|| {
+    testkit.run(());
+  }));
+  let payload =
+    result.expect_err("child start panic must fail the parent's spawn immediately (StubbedActorContext.scala:121-129)");
+  assert!(panic_message(payload.as_ref()).contains("child setup boom"));
+}

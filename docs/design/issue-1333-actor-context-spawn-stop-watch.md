@@ -13,7 +13,7 @@ T1 の束のうち、behavior が context で子を作り、止め、watch す�
 - **型を消す口と、型付きの口に分ける。** trait の `ActorContext<T>` には object safe な口だけを足す（`spawn_child`・`stop_child`・`watch_ref`・`unwatch_ref`・`watch_ref_with`）。利用者が呼ぶ型付きの口（`spawn`・`spawn_anonymous`・`stop`・`watch`・`unwatch`・`watch_with`）は、`impl dyn ActorContext<T> + '_` の inherent な関数にする。behavior は `&mut dyn ActorContext<T>` を受け取るので、import なしで呼べる（§1）。
 - **子の behavior は `ChildBehavior` で型を消す。** `Behavior<U>` を `Any` に入れ、型と同一性を比べる口を持たせる。`Behavior` 自体には `PartialEq` を足さない（§2）。
 - **子の reference は、型を消した `ActorRef<Box<dyn Any + Send>>` で返し、`spawn` が `ActorRef<U>` に包む。** 包む型は crate の中だけのもの（§1）。
-- **stub の子の `BehaviorTestKit<U>` は、試験が初めて子を読むときに作る。** そのときに子の behavior が start する。原典は spawn のときに start する。この違いは `docs/pekko-differences.md` に一時的の行として置き、原典どおりに戻す形を #1361 で行う（中将の判断、2026-12-06。§3）。
+- **stub の子の `BehaviorTestKit<U>` は、試験が初めて子を読むときに作る。** そのときに子の behavior が start する。原典は spawn のときに start する。この違いは `docs/pekko-differences.md` に一時的の行として置き、原典どおりに戻す形を #1361 で行う（中将の判断、2026-12-06。§3）。#1361 で戻した（`docs/design/issue-1361-stubbed-child-start.md`）。
 - **Props は足さない（T6、#1337）。** `Spawned` と `SpawnedAnonymous` は props を持たない。等しさは behavior と名前で比べる。
 
 ## 1. 型を消す形
@@ -57,7 +57,7 @@ fraktor の `Behavior<T>` は、同一性を比べる crate の中の口 `is_ins
 
 `child_test_kit::<U>(&ActorRef<U>)` と `child_inbox::<U>(..)` が初めて呼ばれたときに、`ChildBehavior` から `Behavior<U>` を取り出し、同じ受け箱を持つ `BehaviorTestKit<U>` を作る。このとき子の behavior が start する。`TestInbox` は、子の受け箱と同じ列を読めるように、中の列を `Box<dyn Any + Send>` にする（公開の口は変えない）。
 
-原典との違い：子の start が spawn のときでなく、試験が子を読むときになる。子の start で外に見えること（`setup` の中で他の actor に送る、panic する、効果を記録する）が、原典より遅れる。子の start を spawn のときに行うには、型を消した context（すべての口を `Box<dyn Any>` で受ける2つめの trait）と、それを `ActorContext<U>` に見せる型が要り、公開の口がほぼ倍になる。今は行わず、差異の表に一時的の行として置き、#1361 で戻す。
+原典との違い：子の start が spawn のときでなく、試験が子を読むときになる。子の start で外に見えること（`setup` の中で他の actor に送る、panic する、効果を記録する）が、原典より遅れる。子の start を spawn のときに行うには、型を消した context（すべての口を `Box<dyn Any>` で受ける2つめの trait）と、それを `ActorContext<U>` に見せる型が要り、公開の口がほぼ倍になる。今は行わず、差異の表に一時的の行として置き、#1361 で戻す。#1361 で戻した（`docs/design/issue-1361-stubbed-child-start.md`）。
 
 中将の判断（2026-12-06）で、子の start が何かをするケースは、この形では観測が変わりうるので数えず、#1361 を待つ。数えるケースの子は、どれも start で何もしない（§5 の表の「子の start」）。
 
@@ -133,4 +133,4 @@ fixture は、原典の `Parent.init`（`BehaviorTestKitSpec.scala:70-188`）か
 
 - kernel の系での spawn（T1 の adapter の issue）。
 - typed の `Props`（T6、#1337）、`ActorContext.system`（#1363）、message adapter・ask（T2）、timers（T3）。
-- 子の start を spawn のときに行う形（§3、#1361）。
+- 子の start を spawn のときに行う形（§3、#1361 で戻した）。

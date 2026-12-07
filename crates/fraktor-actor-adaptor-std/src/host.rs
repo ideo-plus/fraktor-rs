@@ -21,8 +21,11 @@ use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 use std::io::{self, Write};
+use std::string::String;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use chrono::{Local, Offset, TimeZone};
 
 use fraktor_actor_port::{ExecutionHost, PanicPayload, WakeSignal};
 
@@ -83,5 +86,26 @@ impl ExecutionHost for StdExecutionHost {
     // A process whose standard output is closed loses the line, as Pekko's
     // `println` to a closed `System.out` does.
     io::stdout().lock().write_all(whole.as_bytes()).unwrap_or(());
+  }
+
+  fn wall_clock_millis(&self) -> Option<i64> {
+    let since_epoch = match SystemTime::now().duration_since(UNIX_EPOCH) {
+      | Ok(after) => i128::try_from(after.as_millis()).ok()?,
+      | Err(before) => -i128::try_from(before.duration().as_millis()).ok()?,
+    };
+    i64::try_from(since_epoch).ok()
+  }
+
+  fn current_thread_name(&self) -> Option<String> {
+    let thread = std::thread::current();
+    Some(match thread.name() {
+      | Some(name) => String::from(name),
+      | None => std::format!("{:?}", thread.id()),
+    })
+  }
+
+  fn utc_offset_seconds(&self, epoch_millis: i64) -> Option<i32> {
+    let instant = Local.timestamp_millis_opt(epoch_millis).single()?;
+    Some(instant.offset().fix().local_minus_utc())
   }
 }
