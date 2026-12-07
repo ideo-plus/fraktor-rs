@@ -21,6 +21,8 @@
 // event built by the existing constructors answers no marker.
 
 use fraktor_actor_kernel::kernel::actor::logging::{Error, Info};
+// A log event reads the wall clock from the execution host the bundle defines.
+use fraktor_actor as _;
 
 const SPEC_CLASS: &str = "org.apache.pekko.event.MarkerLoggingSpec";
 const SPEC_LOG_CLASS: i32 = 3;

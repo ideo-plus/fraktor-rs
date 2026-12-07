@@ -40,23 +40,49 @@ mod tests;
 /// `bytes`.
 #[derive(Clone, Debug)]
 pub(crate) struct ByteChunk {
-  bytes: Arc<[u8]>,
+  bytes: Backing,
   start: usize,
   len: usize,
 }
 
+// The array under a chunk: a shared array, or the buffer a builder handed over
+// without copying, whose capacity can pass the bytes it holds.
+#[derive(Clone, Debug)]
+enum Backing {
+  Array(Arc<[u8]>),
+  Buffer(Arc<Vec<u8>>),
+}
+
+impl Backing {
+  fn as_slice(&self) -> &[u8] {
+    match self {
+      | Self::Array(array) => array,
+      | Self::Buffer(buffer) => buffer.as_slice(),
+    }
+  }
+
+  // How many bytes the array has room for: its length, or the capacity of a
+  // handed over buffer.
+  fn capacity(&self) -> usize {
+    match self {
+      | Self::Array(array) => array.len(),
+      | Self::Buffer(buffer) => buffer.capacity(),
+    }
+  }
+
+  fn ptr_eq(&self, other: &Self) -> bool {
+    match (self, other) {
+      | (Self::Array(left), Self::Array(right)) => Arc::ptr_eq(left, right),
+      | (Self::Buffer(left), Self::Buffer(right)) => Arc::ptr_eq(left, right),
+      | _ => false,
+    }
+  }
+}
+
 impl ByteChunk {
-  // Creates a chunk over `bytes[start..start + len]`, checking the invariant
-  // here so that no caller has to: the range is never empty and never passes
-  // the end of the array.
+  // Creates a chunk over `bytes[start..start + len]`.
   pub(crate) fn new(bytes: Arc<[u8]>, start: usize, len: usize) -> Self {
-    assert!(len > 0, "ByteChunk length must be positive: len={len}");
-    assert!(
-      matches!(start.checked_add(len), Some(end) if end <= bytes.len()),
-      "ByteChunk range must lie inside its array: start={start} len={len} array_len={}",
-      bytes.len()
-    );
-    Self { bytes, start, len }
+    Self::over(Backing::Array(bytes), start, len)
   }
 
   pub(crate) fn full(bytes: Arc<[u8]>) -> Self {
@@ -64,16 +90,41 @@ impl ByteChunk {
     Self::new(bytes, 0, len)
   }
 
+  // Takes over `buffer` without copying it. The chunk is full only when the
+  // bytes fill the buffer's capacity, as Pekko's builder hands over its
+  // temporary array as `ByteString1(temp, 0, length)`.
+  pub(crate) fn from_buffer(buffer: Vec<u8>) -> Self {
+    let len = buffer.len();
+    Self::over(Backing::Buffer(Arc::new(buffer)), 0, len)
+  }
+
+  // Checks the invariant here so that no caller has to: the range is never
+  // empty and never passes the end of the array.
+  fn over(bytes: Backing, start: usize, len: usize) -> Self {
+    assert!(len > 0, "ByteChunk length must be positive: len={len}");
+    let array_len = bytes.as_slice().len();
+    assert!(
+      matches!(start.checked_add(len), Some(end) if end <= array_len),
+      "ByteChunk range must lie inside its array: start={start} len={len} array_len={array_len}"
+    );
+    Self { bytes, start, len }
+  }
+
+  // The part `start..start + len` of this chunk, sharing its array.
+  pub(crate) fn range(&self, start: usize, len: usize) -> Self {
+    Self::over(self.bytes.clone(), self.start + start, len)
+  }
+
   pub(crate) fn len(&self) -> usize {
     self.len
   }
 
   pub(crate) fn as_slice(&self) -> &[u8] {
-    &self.bytes[self.start..self.start + self.len]
+    &self.bytes.as_slice()[self.start..self.start + self.len]
   }
 
   pub(crate) fn is_full(&self) -> bool {
-    self.start == 0 && self.len == self.bytes.len()
+    self.start == 0 && self.len == self.bytes.capacity()
   }
 }
 
@@ -136,7 +187,7 @@ impl ByteString {
 
   // Takes over `chunks` without copying or filtering; the caller passes only
   // non-empty chunks, so the byte string keeps its invariant.
-  pub(super) fn from_chunks(chunks: Vec<ByteChunk>) -> Self {
+  pub(crate) fn from_chunks(chunks: Vec<ByteChunk>) -> Self {
     Self { chunks }
   }
 
@@ -164,7 +215,7 @@ impl ByteString {
         .expect("ByteString position overflow: the chunks together hold more bytes than a usize can count");
       let (start, stop) = (from.max(low), end.min(high));
       if start < stop {
-        chunks.push(ByteChunk::new(chunk.bytes.clone(), chunk.start + (start - low), stop - start));
+        chunks.push(chunk.range(start - low, stop - start));
       }
       offset = high;
       if offset >= end {
@@ -217,8 +268,8 @@ impl ByteString {
       return other.clone();
     }
     if let ([left], [right]) = (self.chunks.as_slice(), other.chunks.as_slice()) {
-      if Arc::ptr_eq(&left.bytes, &right.bytes) && left.start + left.len == right.start {
-        let merged = ByteChunk::new(left.bytes.clone(), left.start, left.len + right.len);
+      if left.bytes.ptr_eq(&right.bytes) && left.start + left.len == right.start {
+        let merged = ByteChunk::over(left.bytes.clone(), left.start, left.len + right.len);
         return Self { chunks: alloc::vec![merged] };
       }
     }
@@ -486,144 +537,6 @@ impl ByteString {
     self.index_where_from(|byte| byte == elem, from)
   }
 
-  /// Returns the index of the first byte in `from..to` equal to `elem`.
-  ///
-  /// Corresponds to Pekko's `indexOf(elem, from, to)`, with `None` for its
-  /// `-1`. A `to` past the end searches to the end.
-  #[must_use]
-  pub fn index_of_range(&self, elem: u8, from: usize, to: usize) -> Option<usize> {
-    self.index_of_from(elem, from).filter(|&index| index < to)
-  }
-
-  /// Returns the index of the last byte equal to `elem`.
-  ///
-  /// Corresponds to Pekko's `lastIndexOf(elem)`, with `None` for its `-1`.
-  #[must_use]
-  pub fn last_index_of(&self, elem: u8) -> Option<usize> {
-    self.last_index_of_from(elem, usize::MAX)
-  }
-
-  /// Returns the index of the last byte at or before `end` equal to `elem`,
-  /// searching backward from `end`. An `end` past the last index searches
-  /// the whole byte string.
-  ///
-  /// Corresponds to Pekko's `lastIndexOf(elem, end)`, with `None` for its
-  /// `-1`.
-  #[must_use]
-  pub fn last_index_of_from(&self, elem: u8, end: usize) -> Option<usize> {
-    let mut found = None;
-    let mut index = 0_usize;
-    for chunk in &self.chunks {
-      for &byte in chunk.as_slice() {
-        if index > end {
-          return found;
-        }
-        if byte == elem {
-          found = Some(index);
-        }
-        index += 1;
-      }
-    }
-    found
-  }
-
-  /// Returns whether `slice` appears in this byte string.
-  ///
-  /// Corresponds to Pekko's `containsSlice(slice)`.
-  #[must_use]
-  pub fn contains_slice(&self, slice: &[u8]) -> bool {
-    self.index_of_slice(slice).is_some()
-  }
-
-  /// Returns the index at which `slice` first appears.
-  ///
-  /// Corresponds to Pekko's `indexOfSlice(slice)`, with `None` for its `-1`.
-  /// An empty `slice` appears at `0`.
-  #[must_use]
-  pub fn index_of_slice(&self, slice: &[u8]) -> Option<usize> {
-    self.index_of_slice_from(slice, 0)
-  }
-
-  /// Returns the first index at or after `from` at which `slice` appears.
-  ///
-  /// Corresponds to Pekko's `indexOfSlice(slice, from)`, with `None` for its
-  /// `-1`. An empty `slice` appears at `from` when `from` is at most the
-  /// length.
-  #[must_use]
-  pub fn index_of_slice_from(&self, slice: &[u8], from: usize) -> Option<usize> {
-    let len = self.len();
-    if slice.is_empty() {
-      return (from <= len).then_some(from);
-    }
-    let last_start = len.checked_sub(slice.len())?;
-    self.with_contiguous(|bytes| (from..=last_start).find(|&start| bytes[start..].starts_with(slice)))
-  }
-
-  /// Returns the index at which `slice` last appears.
-  ///
-  /// Corresponds to Pekko's `lastIndexOfSlice(slice)`, with `None` for its
-  /// `-1`. An empty `slice` appears at the length.
-  #[must_use]
-  pub fn last_index_of_slice(&self, slice: &[u8]) -> Option<usize> {
-    self.last_index_of_slice_from(slice, usize::MAX)
-  }
-
-  /// Returns the last index at or before `end` at which `slice` appears.
-  ///
-  /// Corresponds to Pekko's `lastIndexOfSlice(slice, end)`, with `None` for
-  /// its `-1`. An empty `slice` appears at `end`, or at the length when `end`
-  /// passes it.
-  #[must_use]
-  pub fn last_index_of_slice_from(&self, slice: &[u8], end: usize) -> Option<usize> {
-    let len = self.len();
-    if slice.is_empty() {
-      return Some(end.min(len));
-    }
-    let last_start = len.checked_sub(slice.len())?.min(end);
-    self.with_contiguous(|bytes| (0..=last_start).rev().find(|&start| bytes[start..].starts_with(slice)))
-  }
-
-  /// Returns whether this byte string starts with `bytes`.
-  ///
-  /// Corresponds to Pekko's `startsWith(bytes)`.
-  #[must_use]
-  pub fn starts_with(&self, bytes: &[u8]) -> bool {
-    self.starts_with_at(bytes, 0)
-  }
-
-  /// Returns whether `bytes` appears at `offset`.
-  ///
-  /// Corresponds to Pekko's `startsWith(bytes, offset)`.
-  #[must_use]
-  pub fn starts_with_at(&self, bytes: &[u8], offset: usize) -> bool {
-    self.len().checked_sub(offset).is_some_and(|rest| rest >= bytes.len()) && self.matches_at(offset, bytes)
-  }
-
-  /// Returns whether this byte string ends with `bytes`.
-  ///
-  /// Corresponds to Pekko's `endsWith(bytes)`.
-  #[must_use]
-  pub fn ends_with(&self, bytes: &[u8]) -> bool {
-    self.len().checked_sub(bytes.len()).is_some_and(|start| self.matches_at(start, bytes))
-  }
-
-  // Whether the bytes from `start` on begin with `needle`; `start +
-  // needle.len()` is at most the length.
-  fn matches_at(&self, start: usize, needle: &[u8]) -> bool {
-    self.slice(start, start + needle.len()).iterator().eq(needle.iter().copied())
-  }
-
-  // Runs `f` over the bytes as one slice: the shared array itself when there is
-  // at most one part, otherwise one copy made for the whole search, so that a
-  // search does not read the bytes again for each candidate.
-  fn with_contiguous<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
-    match self.chunks.as_slice() {
-      | [] => f(&[]),
-      | [chunk] => f(chunk.as_slice()),
-      | _ => f(&self.to_vec()),
-    }
-  }
-
   /// Returns whether a byte equal to `elem` is present.
   ///
   /// Corresponds to Pekko's `contains(elem)`.
@@ -652,25 +565,205 @@ impl ByteString {
     bytes
   }
 
+  /// Returns the bytes as one shared array: the array itself when this byte
+  /// string is exactly one whole array, otherwise a new array of the bytes.
+  ///
+  /// Corresponds to Pekko's `toArrayUnsafe()`.
+  #[must_use]
+  pub fn to_array_unsafe(&self) -> Arc<[u8]> {
+    match self.chunks.as_slice() {
+      | [chunk @ ByteChunk { bytes: Backing::Array(array), .. }] if chunk.is_full() => array.clone(),
+      | _ => Arc::from(self.to_vec()),
+    }
+  }
+
   /// Copies up to `len` bytes into `dest` from index `start` on, and returns
   /// how many it copied.
   ///
   /// Corresponds to Pekko's `copyToArray(dest, start, len)`.
   pub fn copy_to_array(&self, dest: &mut [u8], start: usize, len: usize) -> usize {
-    let to_copy = len.min(self.len()).min(dest.len().saturating_sub(start));
+    self.copy_to_array_from(0, dest, start, len)
+  }
+
+  /// Copies up to `len` bytes, from index `src_offset` of this byte string
+  /// on, into `dest` from index `dest_offset` on, and returns how many it
+  /// copied. Out of range offsets copy nothing; nothing is written past the
+  /// end of `dest`.
+  ///
+  /// Corresponds to Pekko's `copyToArray(srcOffset, dest, destOffset, len)`.
+  ///
+  /// `src_offset`, `dest_offset` and `len` are `usize`s, so a negative one
+  /// does not compile. This stands in for the negative arguments of Pekko
+  /// v2.0.0's `ByteStringSpec`: the `srcOffset` of `-1` in "copy the same
+  /// bytes as slice(...).copyToArray, for every offset and length" (L1775),
+  /// and `copyToArray(-1, dest, 0, 4)` (L1796), `copyToArray(0, dest, -1, 4)`
+  /// (L1797) and `copyToArray(0, dest, 0, -1)` (L1801) in "clamp out of range
+  /// arguments instead of throwing", where every such call copies nothing and
+  /// answers `0`:
+  ///
+  /// ```compile_fail
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// let mut dest = [0_u8; 4];
+  /// ByteString::from_string("abcd").copy_to_array_from(-1, &mut dest, 0, 4);
+  /// ```
+  ///
+  /// ```compile_fail
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// let mut dest = [0_u8; 4];
+  /// ByteString::from_string("abcd").copy_to_array_from(0, &mut dest, -1, 4);
+  /// ```
+  ///
+  /// ```compile_fail
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// let mut dest = [0_u8; 4];
+  /// ByteString::from_string("abcd").copy_to_array_from(0, &mut dest, 0, -1);
+  /// ```
+  ///
+  /// The same code with non-negative arguments compiles and runs, so each
+  /// example above fails only because one argument is negative:
+  ///
+  /// ```
+  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  ///
+  /// let mut dest = [0_u8; 4];
+  /// assert_eq!(ByteString::from_string("abcd").copy_to_array_from(0, &mut dest, 0, 4), 4);
+  /// ```
+  pub fn copy_to_array_from(&self, src_offset: usize, dest: &mut [u8], dest_offset: usize, len: usize) -> usize {
+    let to_copy = len.min(self.len().saturating_sub(src_offset)).min(dest.len().saturating_sub(dest_offset));
     if to_copy == 0 {
       return 0;
     }
+    // Walks the shared arrays in place: no array is copied or shared to reach
+    // `src_offset`, and the walk stops once `to_copy` bytes are copied.
+    let mut skip = src_offset;
     let mut copied = 0_usize;
     for chunk in &self.chunks {
-      if copied >= to_copy {
+      if copied == to_copy {
         break;
       }
-      let count = chunk.len.min(to_copy - copied);
-      dest[start + copied..start + copied + count].copy_from_slice(&chunk.as_slice()[..count]);
+      let bytes = chunk.as_slice();
+      if skip >= bytes.len() {
+        skip -= bytes.len();
+        continue;
+      }
+      let count = (bytes.len() - skip).min(to_copy - copied);
+      dest[dest_offset + copied..dest_offset + copied + count].copy_from_slice(&bytes[skip..skip + count]);
+      skip = 0;
       copied += count;
     }
     copied
+  }
+
+  /// Reads the 2 bytes from `offset` on as a big-endian `i16`.
+  ///
+  /// Corresponds to Pekko's `readShortBE(offset)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than 2 bytes start at `offset`, where Pekko throws an
+  /// `IndexOutOfBoundsException`.
+  #[must_use]
+  pub fn read_short_be(&self, offset: usize) -> i16 {
+    i16::from_be_bytes(self.read_array(offset))
+  }
+
+  /// Reads the 2 bytes from `offset` on as a little-endian `i16`.
+  ///
+  /// Corresponds to Pekko's `readShortLE(offset)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than 2 bytes start at `offset`, where Pekko throws an
+  /// `IndexOutOfBoundsException`.
+  #[must_use]
+  pub fn read_short_le(&self, offset: usize) -> i16 {
+    i16::from_le_bytes(self.read_array(offset))
+  }
+
+  /// Reads the 4 bytes from `offset` on as a big-endian `i32`.
+  ///
+  /// Corresponds to Pekko's `readIntBE(offset)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than 4 bytes start at `offset`, where Pekko throws an
+  /// `IndexOutOfBoundsException`.
+  #[must_use]
+  pub fn read_int_be(&self, offset: usize) -> i32 {
+    i32::from_be_bytes(self.read_array(offset))
+  }
+
+  /// Reads the 4 bytes from `offset` on as a little-endian `i32`.
+  ///
+  /// Corresponds to Pekko's `readIntLE(offset)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than 4 bytes start at `offset`, where Pekko throws an
+  /// `IndexOutOfBoundsException`.
+  #[must_use]
+  pub fn read_int_le(&self, offset: usize) -> i32 {
+    i32::from_le_bytes(self.read_array(offset))
+  }
+
+  /// Reads the 8 bytes from `offset` on as a big-endian `i64`.
+  ///
+  /// Corresponds to Pekko's `readLongBE(offset)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than 8 bytes start at `offset`, where Pekko throws an
+  /// `IndexOutOfBoundsException`.
+  #[must_use]
+  pub fn read_long_be(&self, offset: usize) -> i64 {
+    i64::from_be_bytes(self.read_array(offset))
+  }
+
+  /// Reads the 8 bytes from `offset` on as a little-endian `i64`.
+  ///
+  /// Corresponds to Pekko's `readLongLE(offset)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when fewer than 8 bytes start at `offset`, where Pekko throws an
+  /// `IndexOutOfBoundsException`.
+  #[must_use]
+  pub fn read_long_le(&self, offset: usize) -> i64 {
+    i64::from_le_bytes(self.read_array(offset))
+  }
+
+  // The `N` bytes from `offset` on; panics when fewer are left.
+  fn read_array<const N: usize>(&self, offset: usize) -> [u8; N] {
+    let mut bytes = [0_u8; N];
+    let copied = self.copy_to_array_from(offset, &mut bytes, 0, N);
+    assert!(
+      copied == N,
+      "index out of bounds: reading {N} bytes at {offset} of a byte string of length {}",
+      self.len()
+    );
+    bytes
+  }
+
+  /// Copies as many bytes as fit into `buffer`, from the start of both, and
+  /// returns how many it copied. The length of `buffer` stands for the
+  /// remaining capacity of Pekko's `ByteBuffer`.
+  ///
+  /// Corresponds to Pekko's `copyToBuffer(buffer)`.
+  pub fn copy_to_buffer(&self, buffer: &mut [u8]) -> usize {
+    self.copy_to_buffer_from(buffer, 0)
+  }
+
+  /// Copies as many bytes as fit into `buffer`, from index `offset` of this
+  /// byte string on, and returns how many it copied: none when `offset` is
+  /// past the end.
+  ///
+  /// Corresponds to Pekko's `copyToBuffer(buffer, offset)`.
+  pub fn copy_to_buffer_from(&self, buffer: &mut [u8], offset: usize) -> usize {
+    let len = buffer.len();
+    self.copy_to_array_from(offset, buffer, 0, len)
   }
 
   /// Returns the bytes in groups of `size`; the last group may be shorter.
@@ -717,6 +810,16 @@ impl ByteString {
     } else {
       Self::from_bytes(&self.to_vec())
     }
+  }
+
+  /// Decodes the bytes in `from..until` as UTF-8, as
+  /// [`decode_string`](Self::decode_string) does. A range past the end is cut
+  /// at the end; an empty or inverted range gives the empty string.
+  ///
+  /// Corresponds to Pekko's `decodeString(StandardCharsets.UTF_8, from, until)`.
+  #[must_use]
+  pub fn decode_string_range(&self, from: usize, until: usize) -> String {
+    self.slice(from, until).decode_string()
   }
 
   /// Decodes the bytes as UTF-8, replacing malformed sequences with U+FFFD.
@@ -905,6 +1008,32 @@ impl PartialEq for ByteString {
 }
 
 impl Eq for ByteString {}
+
+/// Compares with the bytes of a slice, as Pekko's `equals` compares with any
+/// `Seq[Byte]` of the same bytes.
+impl PartialEq<[u8]> for ByteString {
+  fn eq(&self, other: &[u8]) -> bool {
+    self.iterator().eq(other.iter().copied())
+  }
+}
+
+impl PartialEq<ByteString> for [u8] {
+  fn eq(&self, other: &ByteString) -> bool {
+    other == self
+  }
+}
+
+impl PartialEq<Vec<u8>> for ByteString {
+  fn eq(&self, other: &Vec<u8>) -> bool {
+    self == other.as_slice()
+  }
+}
+
+impl PartialEq<ByteString> for Vec<u8> {
+  fn eq(&self, other: &ByteString) -> bool {
+    other == self.as_slice()
+  }
+}
 
 /// Hashes the bytes in order, one at a time, so that equal byte strings hash
 /// alike however their arrays are split, as Pekko's `hashCode` does.

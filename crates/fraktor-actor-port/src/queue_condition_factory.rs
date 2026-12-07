@@ -14,12 +14,16 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-/// How a scatter-gather timeout leaves the executor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ScatterGatherTimeoutEnd {
-  /// The deadline passed: the reply address answers with an ask timeout.
-  Expired,
-  /// The system stopped first: the reply address ends without an answer, as
-  /// Pekko's `PromiseActorRef` tells its watchers when it stops.
-  Closed,
+//! The port that makes the wait conditions of a bounded blocking queue.
+
+use alloc::boxed::Box;
+
+use crate::queue_condition::QueueCondition;
+
+/// Makes the wait conditions of a queue, Pekko's `lock.newCondition()` in
+/// `BoundedBlockingQueue.createNotEmptyCondition` and
+/// `createNotFullCondition`.
+pub trait QueueConditionFactory: Send + Sync {
+  /// Returns a new condition that no waiter has enrolled with.
+  fn new_condition(&self) -> Box<dyn QueueCondition>;
 }

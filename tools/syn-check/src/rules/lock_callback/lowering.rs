@@ -1,19 +1,24 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use syn::{
   Expr, Member, Type, TypeParamBound, UnOp,
   visit::{self, Visit},
 };
 use syn_check_judge::replaced_drop::{
-  self, Assign, Binding, BindingKind, Context, FieldDecl, Generic, LOCK_CALLBACK, Name, Place, Root, Step, Trait,
-  TyNode,
+  self, Assign, Binding, BindingKind, Context, FieldDecl, FieldRef, Generic, LOCK_CALLBACK, Name, Place, Root, Step,
+  Trait, TyNode,
+};
+
+use super::{
+  fn_context::FnContext,
+  user_call::{FieldUse, strip_parens},
 };
 
 /// A `let` binding of the scan, as the judge reads it.
 pub(super) struct ScopeBinding<'b> {
   pub(super) name: Option<&'b str>,
   pub(super) kind: BindingKind,
-  pub(super) fields: &'b [String],
+  pub(super) fields: &'b [FieldUse],
 }
 
 /// The field whose old value an assignment to `left` drops under a guard,
@@ -23,17 +28,22 @@ pub(super) fn replaced_drop(
   left: &Expr,
   live: bool,
   bindings: &[ScopeBinding<'_>],
-  generics: &BTreeMap<String, BTreeSet<String>>,
-  fields: &BTreeMap<String, Vec<Type>>,
+  cx: &FnContext<'_>,
 ) -> Option<String> {
   let mut names = Names::default();
-  let cx = Context {
-    fields: fields
+  let self_struct = cx.self_struct().map(|name| names.id(name));
+  let context = Context {
+    fields: cx
+      .owned_fields()
       .iter()
-      .flat_map(|(name, types)| types.iter().map(move |ty| (name, ty)))
-      .map(|(name, ty)| FieldDecl { name: names.id(name), ty: type_nodes(ty, &mut names) })
+      .map(|field| FieldDecl {
+        owner: names.id(&field.owner),
+        name: names.id(&field.name),
+        ty: type_nodes(&field.ty, &mut names),
+      })
       .collect(),
-    generics: generics
+    generics: cx
+      .generics()
       .iter()
       .map(|(name, bounds)| Generic {
         name: names.id(name),
@@ -45,12 +55,16 @@ pub(super) fn replaced_drop(
       .map(|binding| Binding {
         name: binding.name.map(|name| names.id(name)),
         kind: binding.kind,
-        fields: binding.fields.iter().map(|field| names.id(field)).collect(),
+        fields: binding.fields.iter().map(|field| field_ref(field, self_struct, &mut names)).collect(),
       })
       .collect(),
   };
-  let assign = Assign { live, place: place(left, &mut names) };
-  replaced_drop::judge(&LOCK_CALLBACK, &cx, &assign).map(|field| names.name(field).to_string())
+  let assign = Assign { live, place: place(left, self_struct, &mut names) };
+  replaced_drop::judge(&LOCK_CALLBACK, &context, &assign).map(|field| names.name(field).to_string())
+}
+
+fn field_ref(field: &FieldUse, self_struct: Option<Name>, names: &mut Names) -> FieldRef {
+  FieldRef { name: names.id(&field.name), owner: if field.on_self { self_struct } else { None } }
 }
 
 #[derive(Default)]
@@ -87,14 +101,17 @@ fn trait_of(name: &str) -> Trait {
 /// The steps of a place expression, outermost first, down to the first
 /// expression that is not a field, method call, index, `?`, borrow, unary
 /// operator, parenthesis or group.
-fn place(expr: &Expr, names: &mut Names) -> Place {
+fn place(expr: &Expr, self_struct: Option<Name>, names: &mut Names) -> Place {
   let mut steps = Vec::new();
   let mut current = expr;
   loop {
     current = match current {
       | Expr::Field(field) => {
         steps.push(match &field.member {
-          | Member::Named(name) => Step::Field(names.id(&name.to_string())),
+          | Member::Named(name) => {
+            let on_self = matches!(strip_parens(&field.base), Expr::Path(path) if path.path.is_ident("self"));
+            Step::Field(field_ref(&FieldUse { name: name.to_string(), on_self }, self_struct, names))
+          },
           | Member::Unnamed(_) => Step::Unnamed,
         });
         &field.base

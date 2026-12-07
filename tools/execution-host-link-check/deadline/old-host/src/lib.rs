@@ -27,6 +27,10 @@ impl ExecutionHost for OldHost {
   fn context_id(&self) -> Option<usize> {
     Some(OLD_CONTEXT)
   }
+
+  fn random_u64(&self) -> u64 {
+    0x5eed
+  }
 }
 
 const _: () = {

@@ -23,6 +23,7 @@ use core::any::{Any, TypeId};
 use core::fmt;
 
 use crate::kernel::actor::logging::empty_mdc;
+use crate::kernel::actor::logging::event_origin::EventOrigin;
 use crate::kernel::actor::logging::log_event::LogEvent;
 use crate::kernel::actor::logging::log_level::LogLevel;
 use crate::kernel::actor::logging::ActorLogClass;
@@ -41,6 +42,7 @@ use crate::kernel::sync::Arc;
 /// one that is in use.
 #[derive(Clone)]
 pub struct Error {
+  origin: EventOrigin,
   cause: Option<String>,
   cause_message: Option<String>,
   cause_value: Option<ErrorCause>,
@@ -65,6 +67,7 @@ impl Error {
   /// `Error.NoCause` as the cause.
   pub fn new(log_source: String, log_class: i32, message: &str) -> Self {
     Self {
+      origin: EventOrigin::now(),
       cause: None,
       cause_message: None,
       cause_value: None,
@@ -86,6 +89,7 @@ impl Error {
     C: fmt::Debug,
   {
     Self {
+      origin: EventOrigin::now(),
       cause: Some(format!("{:?}", cause)),
       cause_message: None,
       cause_value: None,
@@ -107,6 +111,7 @@ impl Error {
   /// compared and reported as written.
   pub fn with_cause_name(cause_name: &str, log_source: String, log_class: i32, message: &str) -> Self {
     Self {
+      origin: EventOrigin::now(),
       cause: Some(cause_name.to_string()),
       cause_message: None,
       cause_value: None,
@@ -134,6 +139,7 @@ impl Error {
     message: &str,
   ) -> Self {
     Self {
+      origin: EventOrigin::now(),
       cause: Some(cause_name),
       cause_message: Some(cause_message),
       cause_value: None,
@@ -164,6 +170,7 @@ impl Error {
     C: fmt::Debug + fmt::Display + Send + Sync + 'static,
   {
     Self {
+      origin: EventOrigin::now(),
       cause: Some(format!("{:?}", cause)),
       cause_message: Some(format!("{}", cause)),
       cause_value: Some(ErrorCause::Shared(cause as Arc<dyn Any + Send + Sync>)),
@@ -276,6 +283,14 @@ impl LogEvent for Error {
 
   fn mdc(&self) -> &Mdc {
     &self.mdc
+  }
+
+  fn timestamp(&self) -> Option<i64> {
+    self.origin.timestamp()
+  }
+
+  fn thread_name(&self) -> Option<&str> {
+    self.origin.thread_name()
   }
 
   fn cause_name(&self) -> Option<&str> {

@@ -20,6 +20,7 @@
 
 //! The stream that delivers events to their subscribers.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
@@ -29,12 +30,17 @@ use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering;
 
 use crate::kernel::actor::logging::Debug;
+use crate::kernel::actor::logging::DefaultLoggingFilter;
 use crate::kernel::actor::logging::Error;
 use crate::kernel::actor::logging::Info;
 use crate::kernel::actor::logging::InitializeLogger;
 use crate::kernel::actor::logging::LogEvent;
 use crate::kernel::actor::logging::LogLevel;
+use crate::kernel::actor::logging::LoggingFilter;
+use crate::kernel::actor::logging::LoggingFilterSetup;
+use crate::kernel::actor::logging::StandardOutLogger;
 use crate::kernel::actor::logging::Warning;
+use crate::kernel::actor::LoggingSettings;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
@@ -46,7 +52,10 @@ use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
+use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::sync::Arc;
+use crate::kernel::sync::{LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "event_stream_test.rs"]
@@ -115,7 +124,7 @@ pub struct EventStream {
   debug: bool,
   boundary: Option<Arc<dyn ShardBoundary>>,
   gate: Option<BoundaryGate>,
-  setup: Arc<spin::Mutex<StreamSetup>>,
+  setup: Arc<LockCell<StreamSetup>>,
   logging_guard: Arc<ReentrantGuard>,
 }
 
@@ -141,7 +150,7 @@ impl EventStream {
     let gate = system.boundary_gate();
     let bus = EventStreamBus::new();
     bus.set_debug(debug);
-    let setup = Arc::new(spin::Mutex::new(StreamSetup::new()));
+    let setup = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "EventStream::setup", StreamSetup::new()));
     let logging_guard = Arc::new(ReentrantGuard::new());
     let stream = Self { system, bus, debug, boundary, gate, setup, logging_guard };
     // The four log levels are subclasses of the `dyn LogEvent` channel, as
@@ -162,6 +171,37 @@ impl EventStream {
   /// name `E` and recover it.
   pub fn publish<E: Any + Send + Sync>(&self, event: E) {
     self.bus.publish(event);
+  }
+
+  /// Returns a function that reads the level the default loggers listen to,
+  /// without keeping the stream alive.
+  ///
+  /// Mirrors the `() => eventStream.logLevel` that `DefaultLoggingFilter`
+  /// keeps. A stream that is gone has no level.
+  pub(crate) fn log_level_source(&self) -> impl Fn() -> Option<LogLevel> + Send + Sync + 'static {
+    let setup = Arc::downgrade(&self.setup);
+    move || setup.upgrade().and_then(|setup| setup.with(|setup| setup.log_level))
+  }
+
+  /// Builds the filter the system's actor logs ask from the
+  /// [`LoggingFilterSetup`] in `setup`, if there is one.
+  ///
+  /// Mirrors how `ActorSystemImpl` builds `logFilter` from
+  /// `pekko.logging-filter` with the settings and the event stream.
+  pub(crate) fn apply_logging_filter_setup(&self, setup: &ActorSystemSetup) {
+    if let Some(filter_setup) = setup.get::<LoggingFilterSetup>() {
+      let filter = filter_setup.create(self);
+      // The replaced filter may own this stream, so it drops outside the lock.
+      let replaced = self.setup.with(|setup| setup.logging_filter.replace(filter));
+      drop(replaced);
+    }
+  }
+
+  /// Returns the filter the system's actor logs ask: the one the system set,
+  /// or a [`DefaultLoggingFilter`] that follows this stream's level.
+  pub(crate) fn logging_filter(&self) -> Arc<dyn LoggingFilter> {
+    let configured = self.setup.with(|setup| setup.logging_filter.clone());
+    configured.unwrap_or_else(|| Arc::from(Box::new(DefaultLoggingFilter::new(self)) as Box<dyn LoggingFilter>))
   }
 
   /// Keeps callbacks from extending the lifetime of this stream's subscribers.
@@ -249,7 +289,7 @@ impl EventStream {
   /// `Terminated` for each subscriber it watches and removes that subscriber
   /// from the stream. Starting it a second time changes nothing.
   pub fn start_unsubscriber(&self) {
-    if self.setup.lock().unsubscriber.is_some() {
+    if self.setup.with(|setup| setup.unsubscriber.is_some()) {
       return;
     }
     let unsubscriber = self.make_unsubscriber_ref();
@@ -299,12 +339,18 @@ impl EventStream {
   /// watches itself, inside a borrow of the executor it already holds,
   /// before the system is published, so a freshly created system has
   /// no registration notice waiting at its boundary.
+  ///
+  /// The logging filter the system's setup builds gets the stream before
+  /// this runs and may already have called [`Self::start_unsubscriber`],
+  /// as Pekko's `logFilter` may before `_start`. Starting again changes
+  /// nothing then: the installed handle is returned with no subscribers,
+  /// since that call registered them.
   pub(crate) fn start_unsubscriber_at_system_start(&self) -> (ActorRef, Vec<ActorRef>) {
     let unsubscriber = self.make_unsubscriber_ref();
-    let subscribers = self
-      .install_unsubscriber_once(unsubscriber.clone())
-      .expect("system start installs the unsubscriber before the stream is published");
-    (unsubscriber, subscribers)
+    match self.install_unsubscriber_once(unsubscriber.clone()) {
+      | Ok(subscribers) => (unsubscriber, subscribers),
+      | Err(present) => (present, Vec::new()),
+    }
   }
 
   /// Uses `unsubscriber` as the handle that watches subscribers.
@@ -368,6 +414,13 @@ impl EventStream {
   /// logging guard after the subscriptions are made, so a concurrent
   /// [`EventStream::set_log_level`] sees either the old pair or the new one.
   pub fn start_default_loggers(&self, loggers: &[ActorRef], level: LogLevel) {
+    // The standard out logger named among `loggers` is not started as a
+    // logger: it keeps the channels it has and only escapes the unsubscribe
+    // below (`event/Logging.scala:135-136・173-175`).
+    let stdout = StandardOutLogger::actor_ref();
+    let keeps_stdout = loggers.contains(&stdout);
+    let loggers: Vec<ActorRef> = loggers.iter().filter(|logger| **logger != stdout).cloned().collect();
+    let loggers = loggers.as_slice();
     for logger in loggers {
       logger.tell(InitializeLogger::new(self.bus.clone()), logger.clone());
     }
@@ -384,23 +437,100 @@ impl EventStream {
         }
       }
     }
-    let _entered = self.logging_guard.enter(self.context());
-    let mut setup = self.setup.lock();
-    setup.loggers = loggers.to_vec();
-    setup.log_level = Some(level);
+    {
+      let _entered = self.logging_guard.enter(self.context());
+      let loggers = loggers.to_vec();
+      let replaced = self.setup.with(|setup| {
+        setup.log_level = Some(level);
+        core::mem::replace(&mut setup.loggers, loggers)
+      });
+      drop(replaced);
+    }
+    if !keeps_stdout {
+      self.unsubscribe_all(Some(stdout));
+    }
   }
 
-  /// Stops the default loggers the way `LoggingBus.stopDefaultLoggers` does:
-  /// every logger is unsubscribed from each channel and taken out of the setup.
+  /// Subscribes the standard out logger to the levels `level` accepts and
+  /// makes it the stream's logger at that level, before any default logger
+  /// starts.
   ///
-  /// The port has no `StandardOutLogger`, so no stdout logger is set up first.
-  /// Returns the loggers for the caller to stop, since stopping one needs the
-  /// executor that the caller already holds.
+  /// Mirrors `LoggingBus.startStdoutLogger` (`event/Logging.scala:92-118`),
+  /// which `ActorSystemImpl` calls as soon as it has made its event stream
+  /// (`ActorSystem.scala:985`), so what the system logs while it starts,
+  /// such as the scheduler's tick warning, is printed. `level` is
+  /// `pekko.stdout-loglevel`.
+  pub(crate) fn start_stdout_logger(&self, level: LogLevel) {
+    self.set_up_stdout_logger(level);
+    self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, "StandardOutLogger started"));
+  }
+
+  /// Ends the start-up logging when the system has started, at the point
+  /// `LoggingBus.startDefaultLoggers` runs in Pekko
+  /// (`event/Logging.scala:120-178`): the stream's level becomes `level`
+  /// (`pekko.loglevel`), the standard out logger leaves its channels, and
+  /// no logger remains, since the port starts default loggers on request
+  /// ([`EventStream::start_default_loggers`]).
+  pub(crate) fn end_startup_logging(&self, level: LogLevel) {
+    {
+      let _entered = self.logging_guard.enter(self.context());
+      let replaced = self.setup.with(|setup| {
+        setup.log_level = Some(level);
+        core::mem::take(&mut setup.loggers)
+      });
+      drop(replaced);
+    }
+    self.unsubscribe_all(Some(StandardOutLogger::actor_ref()));
+  }
+
+  /// Mirrors `LoggingBus.setUpStdoutLogger` (`event/Logging.scala:92-110`).
+  fn set_up_stdout_logger(&self, level: LogLevel) {
+    let stdout = StandardOutLogger::actor_ref();
+    for candidate in LOG_LEVELS {
+      if candidate <= level {
+        self.subscribe(Some(stdout.clone()), candidate.event_class());
+      }
+    }
+    let _entered = self.logging_guard.enter(self.context());
+    self.setup.with(|setup| {
+      setup.stdout_log_level = level;
+      setup.loggers.push(stdout);
+      setup.log_level = Some(level);
+    });
+  }
+
+  /// Stops the default loggers the way `LoggingBus.stopDefaultLoggers` does
+  /// (`event/Logging.scala:183-205`): unless the standard out logger is
+  /// among them, it is set up again at `pekko.stdout-loglevel` first, so
+  /// what the system logs while it shuts down is printed; then every other
+  /// logger is unsubscribed from each channel.
+  ///
+  /// Returns the loggers for the caller to stop, the standard out logger
+  /// excepted, since stopping one needs the executor that the caller already
+  /// holds. The system stops its loggers only when it terminates, so this
+  /// also lets go of the system's logging filter; an actor log bound later
+  /// asks a [`DefaultLoggingFilter`].
   pub(crate) fn stop_default_loggers(&self) -> Vec<ActorRef> {
-    let loggers = core::mem::take(&mut self.setup.lock().loggers);
+    let stdout = StandardOutLogger::actor_ref();
+    let (loggers, filter, stdout_level) = self
+      .setup
+      .with(|setup| (core::mem::take(&mut setup.loggers), setup.logging_filter.take(), setup.stdout_log_level));
+    // A filter the system's setup built may keep this stream, whose setup
+    // keeps the filter; letting it go here breaks that cycle. It drops outside
+    // the lock, since its `Drop` may reach the stream.
+    drop(filter);
+    if loggers.contains(&stdout) {
+      let kept = stdout.clone();
+      self.setup.with(|setup| setup.loggers.push(kept));
+    } else {
+      self.set_up_stdout_logger(stdout_level);
+      self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, "shutting down: StandardOutLogger"));
+    }
+    let loggers: Vec<ActorRef> = loggers.into_iter().filter(|logger| *logger != stdout).collect();
     for logger in &loggers {
       self.unsubscribe_all(Some(logger.clone()));
     }
+    self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, "all default loggers stopped"));
     loggers
   }
 
@@ -422,13 +552,12 @@ impl EventStream {
     for (candidate, subscribe) in level_changes(previous, level) {
       self.change_logger_subscriptions(&loggers, candidate, subscribe);
     }
-    self.setup.lock().log_level = Some(level);
+    self.setup.with(|setup| setup.log_level = Some(level));
   }
 
   /// The saved level and the default loggers, read under one lock.
   fn logging_setup(&self) -> (Option<LogLevel>, Vec<ActorRef>) {
-    let setup = self.setup.lock();
-    (setup.log_level, setup.loggers.clone())
+    self.setup.with(|setup| (setup.log_level, setup.loggers.clone()))
   }
 
   /// Subscribes each of `loggers` to the channel of `level`, or unsubscribes
@@ -453,7 +582,7 @@ impl EventStream {
 
   /// Returns the current log level of the default loggers, if set.
   pub(crate) fn log_level(&self) -> Option<LogLevel> {
-    self.setup.lock().log_level
+    self.setup.with(|setup| setup.log_level)
   }
 
   /// Starts the handle that turns unhandled messages into debug events.
@@ -467,12 +596,8 @@ impl EventStream {
   /// with the same name is refused: the check and the mark share one lock,
   /// so callers that start it at once still start one forwarder.
   pub fn start_unhandled_message_forwarder(&self) {
-    {
-      let mut setup = self.setup.lock();
-      if setup.forwarder_started {
-        return;
-      }
-      setup.forwarder_started = true;
+    if self.setup.with(|setup| core::mem::replace(&mut setup.forwarder_started, true)) {
+      return;
     }
     let bus = self.bus.downgrade();
     let forwarder = self.system.function_ref(UNHANDLED_FORWARDER_NAME, move |_sender: &ActorRef, message: Message| {
@@ -520,13 +645,14 @@ impl EventStream {
   /// and the subscription table at the same time. An installed handle
   /// is returned to a refused caller instead of being replaced.
   fn install_unsubscriber_once(&self, unsubscriber: ActorRef) -> Result<Vec<ActorRef>, ActorRef> {
-    {
-      let mut setup = self.setup.lock();
-      if let Some(present) = setup.unsubscriber.as_ref() {
-        return Err(present.clone());
-      }
-      setup.unsubscriber = Some(unsubscriber);
-    }
+    let installed = self.setup.with(|setup| match setup.unsubscriber.as_ref() {
+      | Some(present) => Err(present.clone()),
+      | None => {
+        setup.unsubscriber = Some(unsubscriber);
+        Ok(())
+      },
+    });
+    installed?;
     Ok(self.bus.subscribers())
   }
 
@@ -557,7 +683,7 @@ impl EventStream {
   }
 
   fn register_with_unsubscriber(&self, subscriber: &ActorRef) {
-    let unsubscriber = self.setup.lock().unsubscriber.clone();
+    let unsubscriber = self.setup.with(|setup| setup.unsubscriber.clone());
     let Some(unsubscriber) = unsubscriber else {
       return;
     };
@@ -568,7 +694,7 @@ impl EventStream {
     if self.bus.has_subscriptions(subscriber) {
       return;
     }
-    let unsubscriber = self.setup.lock().unsubscriber.clone();
+    let unsubscriber = self.setup.with(|setup| setup.unsubscriber.clone());
     let Some(unsubscriber) = unsubscriber else {
       return;
     };
@@ -591,12 +717,21 @@ struct StreamSetup {
   unsubscriber: Option<ActorRef>,
   loggers: Vec<ActorRef>,
   log_level: Option<LogLevel>,
+  stdout_log_level: LogLevel,
   forwarder_started: bool,
+  logging_filter: Option<Arc<dyn LoggingFilter>>,
 }
 
 impl StreamSetup {
   fn new() -> Self {
-    Self { unsubscriber: None, loggers: Vec::new(), log_level: None, forwarder_started: false }
+    Self {
+      unsubscriber: None,
+      loggers: Vec::new(),
+      log_level: None,
+      stdout_log_level: LoggingSettings::defaults().stdout_log_level(),
+      forwarder_started: false,
+      logging_filter: None,
+    }
   }
 }
 

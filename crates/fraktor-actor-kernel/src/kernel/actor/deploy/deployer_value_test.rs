@@ -29,7 +29,8 @@ use crate::kernel::actor::deploy::{
   Deploy, DeployError, DeployedRouter, Deployer, DeploymentSection, GroupKind, NumberOfInstances, ResizerSection,
   RouterSelection, Scope,
 };
-use crate::kernel::actor::PoolKind;
+use crate::kernel::actor::{FromConfig, PoolKind, Props, RouterConfig};
+use crate::kernel::supervision::{Directive, SupervisorStrategy};
 use crate::kernel::wildcard_index::WildcardIndexError;
 
 fn deploy_value(path: &str) -> Deploy {
@@ -205,4 +206,59 @@ fn a_negative_count_is_held_as_written() {
     | DeployedRouter::Pool { nr_of_instances, .. } => assert_eq!(*nr_of_instances, -1),
     | other => panic!("expected a pool, got {other:?}"),
   }
+}
+
+fn config_pool(resizer: Option<super::DefaultResizer>) -> Deploy {
+  Deploy {
+    router: DeployedRouter::Pool { kind: PoolKind::Random, nr_of_instances: 4, resizer, use_pool_dispatcher: true },
+    ..deploy_value("/config")
+  }
+}
+
+fn stopping() -> SupervisorStrategy {
+  SupervisorStrategy::one_for_one(2).with_decider(|_, _| Directive::Stop)
+}
+
+// `ConfiguredLocalRoutingSpec.scala:147-151` with the `overrideUnsetConfig` of a
+// `Props` pool (`RouterConfig.scala:116-133`).
+#[test]
+fn a_section_pool_keeps_its_pool_dispatcher_and_takes_the_unset_values_of_the_props_pool() {
+  let resizer = super::DefaultResizer::defaults();
+  let props = Props::empty().with_router(
+    RouterConfig::new(PoolKind::RoundRobin, 12).with_resizer(resizer.clone()).with_supervisor_strategy(stopping()),
+  );
+
+  let routed = config_pool(None).routed_props(props);
+
+  let router = routed.router().expect("the section pool is the router");
+  assert_eq!(router.pool, PoolKind::Random);
+  assert_eq!(router.nr_of_instances, 4);
+  assert!(router.use_pool_dispatcher());
+  assert_eq!(router.resizer(), Some(&resizer));
+  assert!(router.supervisor_strategy().expect("the strategy is taken").equals_as_pekko(&stopping()));
+}
+
+#[test]
+fn a_section_pool_keeps_its_own_resizer() {
+  let own = super::DefaultResizer::new(2, 5, 1, 0.2, 0.3, 0.1, 10).expect("valid");
+  let props = Props::empty()
+    .with_router(RouterConfig::new(PoolKind::RoundRobin, 12).with_resizer(super::DefaultResizer::defaults()));
+
+  let routed = config_pool(Some(own.clone())).routed_props(props);
+
+  assert_eq!(routed.router().expect("routed").resizer(), Some(&own));
+}
+
+// `FromConfig` is a pool, so the section takes its unset values too (`RouterConfig.scala:305-345`).
+#[test]
+fn a_section_pool_takes_the_unset_values_of_from_config() {
+  let resizer = super::DefaultResizer::defaults();
+  let props = Props::empty()
+    .with_from_config(FromConfig::default().with_resizer(resizer.clone()).with_supervisor_strategy(stopping()));
+
+  let routed = config_pool(None).routed_props(props);
+
+  let router = routed.router().expect("the section pool is the router");
+  assert_eq!(router.resizer(), Some(&resizer));
+  assert!(router.supervisor_strategy().expect("the strategy is taken").equals_as_pekko(&stopping()));
 }

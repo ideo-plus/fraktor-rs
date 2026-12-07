@@ -48,6 +48,16 @@ mod no_std_host {
     fn context_id(&self) -> Option<usize> {
       None
     }
+
+    /// Panics: this stand-in host has no source of randomness, and an actor
+    /// system draws its uid from one when it is created. A build without the
+    /// standard library gets one from the adaptor of its platform.
+    fn random_u64(&self) -> u64 {
+      panic!(
+        "the execution host has no source of randomness to draw the actor system's uid from: build with the `std` \
+         feature (fraktor-actor-adaptor-std provides it); an adaptor for a target without std is still to come"
+      )
+    }
   }
 
   fraktor_actor_port::define_execution_host!(NoopExecutionHost);

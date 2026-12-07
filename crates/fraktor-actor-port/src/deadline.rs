@@ -65,7 +65,7 @@ extern "Rust" {
   // does. `the_deadline_link_name_carries_the_crate_version` keeps the two in
   // step. The value pairs the timer with the marker of the invocation of
   // `define_execution_host!` that defined it.
-  #[link_name = "__fraktor_actor_port_deadline_timer_v0_1_0"]
+  #[link_name = "__fraktor_actor_port_deadline_timer_v0_2_0"]
   fn linked_deadline_timer() -> (&'static u8, &'static dyn DeadlineTimer);
 }
 

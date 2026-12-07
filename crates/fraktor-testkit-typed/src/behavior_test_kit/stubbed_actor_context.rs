@@ -17,9 +17,11 @@
 //! The actor context of a synchronous test.
 
 use std::{
-  any::Any,
+  any::{type_name, Any},
   collections::{BTreeMap, VecDeque},
   convert::Infallible,
+  sync::{Arc, Mutex, PoisonError},
+  thread::{self, ThreadId},
 };
 
 use fraktor_actor_kernel::kernel::{
@@ -30,14 +32,18 @@ use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::Behavior,
   context::{ActorContext, ChildBehavior},
+  logging::ActorLogger,
 };
 
 use crate::behavior_test_kit::{
+  actor_thread_guard::ActorThreadGuard,
   behavior_test_kit_value::BehaviorTestKit,
+  captured_log_event::CapturedLogEvent,
   effect::Effect,
   spawned::Spawned,
   spawned_anonymous::SpawnedAnonymous,
   stubbed_child::StubbedChild,
+  stubbed_logger::StubbedLogger,
   test_inbox::{next_uid, TestInbox},
 };
 
@@ -55,6 +61,8 @@ pub struct StubbedActorContext<T: 'static> {
   effects: VecDeque<Effect<T>>,
   children: BTreeMap<String, StubbedChild>,
   anonymous_children: u64,
+  logger: StubbedLogger,
+  current_actor_thread: Arc<Mutex<Option<ThreadId>>>,
 }
 
 impl<T: Send + 'static> StubbedActorContext<T> {
@@ -75,7 +83,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   /// Creates the context of the actor whose own inbox is `self_inbox`.
   pub(crate) fn with_inbox(self_inbox: TestInbox<T>) -> Self {
-    let dead_letters = TestInbox::at(Self::system_root().with_child("deadLetters"), next_uid());
+    let dead_letters = TestInbox::at(Self::dead_letters_path(), next_uid());
     Self {
       self_inbox,
       dead_letters,
@@ -84,12 +92,19 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       effects: VecDeque::new(),
       children: BTreeMap::new(),
       anonymous_children: 0,
+      logger: StubbedLogger::new(),
+      current_actor_thread: Arc::new(Mutex::new(None)),
     }
   }
 
   /// Returns the path of the user guardian of the stubbed system.
   pub(crate) fn user_guardian() -> ActorPath {
     Self::system_root().with_child("user")
+  }
+
+  /// Returns the path of the dead letters of the stubbed system.
+  pub(crate) fn dead_letters_path() -> ActorPath {
+    Self::system_root().with_child("deadLetters")
   }
 
   fn system_root() -> RootActorPath {
@@ -121,6 +136,70 @@ impl<T: Send + 'static> StubbedActorContext<T> {
     self.unhandled.clear();
   }
 
+  /// Returns the log entries emitted through `context.log()`, oldest first,
+  /// without clearing them.
+  ///
+  /// Mirrors `StubbedActorContext.logEntries`.
+  pub fn log_entries(&self) -> Vec<CapturedLogEvent> {
+    self.logger.entries()
+  }
+
+  /// Clears all captured log entries.
+  ///
+  /// Mirrors `StubbedActorContext.clearLog`.
+  pub fn clear_log(&self) {
+    self.logger.clear();
+  }
+
+  /// Marks the calling thread as the active actor thread until the returned
+  /// guard is dropped.
+  pub(crate) fn enter_actor_thread(&self) -> ActorThreadGuard {
+    self.set_current_actor_thread();
+    ActorThreadGuard::new(Arc::clone(&self.current_actor_thread))
+  }
+
+  fn set_current_actor_thread(&self) {
+    let caller = thread::current().id();
+    let existing = {
+      let mut guard = self.current_actor_thread.lock().unwrap_or_else(PoisonError::into_inner);
+      if let Some(active) = *guard {
+        Some(active)
+      } else {
+        *guard = Some(caller);
+        None
+      }
+    };
+    if let Some(active) = existing {
+      let own = self.self_inbox.actor_ref();
+      panic!(
+        "Invalid access by thread from the outside of {own:?}. Current message is processed by {active:?}, but also \
+         accessed from {caller:?}."
+      );
+    }
+  }
+
+  fn check_current_actor_thread(&self) {
+    let caller = thread::current().id();
+    let active = *self.current_actor_thread.lock().unwrap_or_else(PoisonError::into_inner);
+    match active {
+      | Some(active_thread) if active_thread == caller => {},
+      | Some(active_thread) => {
+        let own = self.self_inbox.actor_ref();
+        panic!(
+          "Unsupported access to ActorContext operation from the outside of {own:?}. Current message is processed by \
+           {active_thread:?}, but ActorContext was called from {caller:?}."
+        );
+      },
+      | None => {
+        let own = self.self_inbox.actor_ref();
+        panic!(
+          "Unsupported access to ActorContext from the outside of {own:?}. No message is currently processed by the \
+           actor, but ActorContext was called from {caller:?}."
+        );
+      },
+    }
+  }
+
   /// Takes the oldest recorded effect out of the record.
   pub(crate) fn poll_effect(&mut self) -> Option<Effect<T>> {
     self.effects.pop_front()
@@ -133,8 +212,8 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   /// Returns the inbox of `child`, a child this context spawned.
   ///
-  /// Mirrors `StubbedActorContext.childInbox(ref)`. The child's behavior
-  /// starts on the first read of the child.
+  /// Mirrors `StubbedActorContext.childInbox(ref)`. The child started when it
+  /// was spawned.
   ///
   /// # Panics
   ///
@@ -147,8 +226,8 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   /// Returns the inbox of the child named `name`, when this context spawned
   /// one.
   ///
-  /// Mirrors `StubbedActorContext.childInbox(name)`. The child's behavior
-  /// starts on the first read of the child.
+  /// Mirrors `StubbedActorContext.childInbox(name)`. The child started when it
+  /// was spawned.
   ///
   /// # Panics
   ///
@@ -159,8 +238,8 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   /// Returns the test kit of `child`, a child this context spawned.
   ///
-  /// Mirrors `StubbedActorContext.childTestKit`. The child's behavior starts
-  /// on the first read of the child.
+  /// Mirrors `StubbedActorContext.childTestKit`. The child started when it
+  /// was spawned; its test kit takes over what it did while it started.
   ///
   /// # Panics
   ///
@@ -174,11 +253,6 @@ impl<T: Send + 'static> StubbedActorContext<T> {
     }
   }
 
-  /// Returns whether this context has a child named `name`.
-  pub(crate) fn has_child(&self, name: &str) -> bool {
-    self.children.contains_key(name)
-  }
-
   /// Returns the names of the children, in order.
   ///
   /// Mirrors `StubbedActorContext.childrenNames`.
@@ -186,10 +260,49 @@ impl<T: Send + 'static> StubbedActorContext<T> {
     self.children.keys().map(String::as_str).collect()
   }
 
+  /// Records that the behavior watches `other`, to be sent `message`, without
+  /// asking for the message type's equality.
+  ///
+  /// A child that starts records its `watchWith` with the message boxed.
+  pub(crate) fn record_watched_with(&mut self, other: &ActorRef<Infallible>, message: T) {
+    self.effects.push_back(Effect::WatchedWith(other.clone(), message));
+  }
+
   fn next_anonymous_name(&mut self) -> String {
     let name = base64(self.anonymous_children);
     self.anonymous_children += 1;
     name
+  }
+}
+
+impl StubbedActorContext<Box<dyn Any + Send>> {
+  /// Returns this context of a child that started, typed with the child's
+  /// message type `U`, whose own messages and dead letters are read through
+  /// `self_inbox` and `dead_letters`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when a message the child recorded is not of type `U`.
+  pub(crate) fn into_typed<U: Send + 'static>(
+    self,
+    self_inbox: TestInbox<U>,
+    dead_letters: TestInbox<U>,
+  ) -> StubbedActorContext<U> {
+    let typed = |message: Box<dyn Any + Send>| match message.downcast::<U>() {
+      | Ok(message) => *message,
+      | Err(_) => panic!("{:?} does not take messages of {}", self_inbox.actor_ref(), type_name::<U>()),
+    };
+    StubbedActorContext {
+      unhandled: self.unhandled.into_iter().map(&typed).collect(),
+      effects: self.effects.into_iter().map(|effect| effect.map_message(typed)).collect(),
+      self_inbox,
+      dead_letters,
+      current: None,
+      children: self.children,
+      anonymous_children: self.anonymous_children,
+      logger: self.logger,
+      current_actor_thread: self.current_actor_thread,
+    }
   }
 }
 
@@ -277,5 +390,14 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
     T: PartialEq,
   {
     self.effects.push_back(Effect::WatchedWith(other.clone(), message));
+  }
+
+  fn log(&self) -> &dyn ActorLogger {
+    self.check_current_actor_thread();
+    &self.logger
+  }
+
+  fn set_logger_name(&mut self, _name: &str) {
+    self.check_current_actor_thread();
   }
 }

@@ -21,6 +21,7 @@
 //! through an [`actor_ref::ActorRef`] that only accepts that type.
 
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]
 
 extern crate alloc;
 
@@ -28,5 +29,7 @@ pub mod actor_ref;
 mod adapter;
 pub mod behavior;
 pub mod context;
+pub mod event;
+pub mod logging;
 pub mod stash;
 pub mod system;

@@ -21,7 +21,9 @@ use alloc::string::String;
 use alloc::string::ToString;
 use core::fmt;
 
+use crate::kernel::actor::logging::default_logging_filter::DefaultLoggingFilter;
 use crate::kernel::actor::logging::log_publisher::format_template;
+use crate::kernel::actor::logging::logging_filter::LoggingFilter;
 use crate::kernel::actor::logging::{Error, Info, LogClass, LogMarker};
 use crate::kernel::event::EventStream;
 
@@ -29,22 +31,29 @@ use crate::kernel::event::EventStream;
 ///
 /// Mirrors `org.apache.pekko.event.MarkerLoggingAdapter`: it is built from an
 /// event stream, a log source and a log class, and its `info` and `error`
-/// publish the corresponding events on that stream.
+/// publish the corresponding events on that stream. Like the adapter
+/// `Logging.withMarker(bus, logSource)` makes, it first asks a
+/// `DefaultLoggingFilter` over the stream's level, with the marker.
 #[derive(Clone)]
 pub struct LogMarkerAdapter {
   event_stream: EventStream,
   log_source: String,
   log_class: LogClass,
+  filter: DefaultLoggingFilter,
 }
 
 impl LogMarkerAdapter {
   /// Creates an adapter that publishes on `event_stream`.
   pub fn new(event_stream: EventStream, log_source: &str, log_class: LogClass) -> Self {
-    Self { event_stream, log_source: log_source.to_string(), log_class }
+    let filter = DefaultLoggingFilter::new(&event_stream);
+    Self { event_stream, log_source: log_source.to_string(), log_class, filter }
   }
 
   /// Publishes an informational event that carries `marker`.
   pub fn info(&self, marker: LogMarker, message: &str) {
+    if !self.filter.is_info_enabled_with_marker(None, &self.log_source, marker) {
+      return;
+    }
     let event = Info::new(self.log_source.clone(), self.log_class.value(), message).with_marker(marker);
     self.event_stream.publish(event);
   }
@@ -60,6 +69,9 @@ impl LogMarkerAdapter {
   /// written, and ` WARNING arguments left: <n>` for elements beyond the
   /// placeholders.
   pub fn info_with_args<A: fmt::Display>(&self, marker: LogMarker, template: &str, args: &[A]) {
+    if !self.filter.is_info_enabled_with_marker(None, &self.log_source, marker) {
+      return;
+    }
     self.info(marker, &format_template(template, args));
   }
 
@@ -82,6 +94,9 @@ impl LogMarkerAdapter {
   where
     C: fmt::Debug + fmt::Display,
   {
+    if !self.filter.is_error_enabled_with_marker(None, &self.log_source, marker) {
+      return;
+    }
     let event = Error::with_cause_and_message(
       format!("{:?}", cause),
       format!("{}", cause),

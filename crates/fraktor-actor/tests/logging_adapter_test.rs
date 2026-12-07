@@ -80,9 +80,10 @@ use std::sync::Arc;
 use fraktor_actor_kernel::kernel::actor::logging::{
   empty_mdc, Debug, Error, Info, LogClass, LogEvent, LogLevel, LogPublisher, Mdc, MdcValue, Warning,
 };
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, LoggingSettings, Props};
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
@@ -90,6 +91,12 @@ use fraktor_testkit::test_kit::TestProbe;
 // suite's fully qualified name, the same name the marker logging milestone uses
 // for its suite.
 const SPEC_CLASS: &str = "org.apache.pekko.event.LoggingAdapterTest";
+
+/// The system of `LoggingAdapterTest.java:39`, made with `pekko.loglevel = DEBUG`.
+fn debug_spec(name: &str) -> FraktorSpec {
+  let setup = ActorSystemSetup::empty().and(LoggingSettings::defaults().with_log_level(LogLevel::Debug));
+  FraktorSpec::with_setup(name, setup)
+}
 
 // The original's `IllegalStateException` with the stack trace suppressed. The
 // port keeps distinct `Debug` and `Display` texts so the case can tell what the
@@ -160,7 +167,7 @@ impl fmt::Display for JavaUuid {
 // "LoggingAdapterTest" must { "mustFormatMessage" in { ... } }
 #[test]
 fn must_format_message() {
-  let mut spec = FraktorSpec::new("LoggingAdapterTest");
+  let mut spec = debug_spec("LoggingAdapterTest");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
   // `system.getEventStream().subscribe(getRef(), LogEvent.class)`.
@@ -296,7 +303,7 @@ impl Actor for ActorWithMdc {
 // "LoggingAdapterTest" must { "mustCallMdcForEveryLog" in { ... } }
 #[test]
 fn must_call_mdc_for_every_log() {
-  let mut spec = FraktorSpec::new("LoggingAdapterTest");
+  let mut spec = debug_spec("LoggingAdapterTest");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
   assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<dyn LogEvent>()));
@@ -352,7 +359,7 @@ fn must_call_mdc_for_every_log() {
 // "LoggingAdapterTest" must { "mustSupportMdcNull" in { ... } }
 #[test]
 fn must_support_mdc_null() {
-  let mut spec = FraktorSpec::new("LoggingAdapterTest");
+  let mut spec = debug_spec("LoggingAdapterTest");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
   assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<dyn LogEvent>()));

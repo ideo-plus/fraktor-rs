@@ -390,6 +390,28 @@ impl SupervisorStrategy {
     self.logging_enabled
   }
 
+  /// Returns whether `other` equals this strategy as Pekko's strategies
+  /// compare.
+  ///
+  /// `OneForOneStrategy` and `AllForOneStrategy` are case classes whose
+  /// first parameter list is `maxNrOfRetries`, `withinTimeRange` and
+  /// `loggingEnabled`; the decider is in the second list, which case-class
+  /// equality does not read (`FaultHandling.scala`). The default and the
+  /// stopping strategy are `OneForOneStrategy()` with an unlimited count and
+  /// an infinite range.
+  pub(crate) fn equals_as_pekko(&self, other: &Self) -> bool {
+    self.pekko_parameters() == other.pekko_parameters() && self.logging_enabled == other.logging_enabled
+  }
+
+  /// The family, the count and the range that Pekko's case-class equality reads.
+  fn pekko_parameters(&self) -> (bool, Option<u32>, Option<Duration>) {
+    match self.policy {
+      | Policy::RestartAlways | Policy::StopAlways => (false, None, None),
+      | Policy::OneForOne { max_retries, window, .. } => (false, max_retries.maximum(), window.duration()),
+      | Policy::AllForOne { max_retries, window } => (true, max_retries.maximum(), window.duration()),
+    }
+  }
+
   /// Returns the action to take for a failed child.
   ///
   /// `failure` is the kind of failure the child raised. Restart limits and time

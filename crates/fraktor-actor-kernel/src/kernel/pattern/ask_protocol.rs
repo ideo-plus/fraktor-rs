@@ -41,7 +41,7 @@ use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef, SystemRo
 use crate::kernel::actor_system::{SignalWaker, WaitDeadline, WaitDrivers};
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::execution_host::ignore_unwind;
-use crate::kernel::executor::{FunctionBoundary, ShardBoundary, TempActorRegistration};
+use crate::kernel::executor::{FunctionBoundary, ShardBoundary, SystemBoundDeadline, TempActorRegistration};
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{ReplyOutcome, ReplySink, TemporaryReply};
 use crate::kernel::routing::AskTimeoutException;
@@ -150,6 +150,11 @@ pub(crate) enum AskDeadline {
   Unspecified,
   At(Duration, AskTimeoutException),
   BeyondClockRange,
+  /// The deadline the system of the asked actor discarded when it
+  /// terminated: the ask never expires, and stays pending until a reply or a
+  /// stop, as Pekko's scheduler close drops an ask's timeout
+  /// (`LightArrayRevolverScheduler.scala` L188-210).
+  Discarded,
 }
 
 impl AskDeadline {
@@ -168,7 +173,7 @@ impl AskDeadline {
   fn instant(&self) -> Option<Duration> {
     match self {
       | Self::At(deadline, _) => Some(*deadline),
-      | Self::Unspecified | Self::BeyondClockRange => None,
+      | Self::Unspecified | Self::BeyondClockRange | Self::Discarded => None,
     }
   }
 }
@@ -408,6 +413,47 @@ fn expire_if_due(reply: &AskReply) {
   }
 }
 
+/// Ends the ask's deadline with the system of the asked actor: an ask past
+/// its deadline returns the failure it expires with, as it would have at its
+/// time, and a pending one keeps no deadline, so it stays pending until a
+/// reply or a stop.
+fn end_deadline_with_system(reply: &AskReply) -> Option<AskTimeoutException> {
+  let (due, armed) = {
+    let mut state = reply.sink().slot.lock();
+    if state.outcome.is_some() {
+      return None;
+    }
+    match state.due() {
+      | Some(cause) => (Some(cause), None),
+      | None => {
+        state.deadline = AskDeadline::Discarded;
+        (None, state.deadline_timer.take())
+      },
+    }
+  };
+  if let Some(armed) = armed {
+    armed.stop();
+  }
+  due
+}
+
+/// The deadline of an ask, registered with the system of the asked actor.
+struct AskDeadlineWithSystem(Weak<AskReply>);
+
+impl SystemBoundDeadline for AskDeadlineWithSystem {
+  fn is_gone(&self) -> bool {
+    self.0.strong_count() == 0
+  }
+
+  fn end_with_system(&self) -> Option<Box<dyn FnOnce() + Send>> {
+    let reply = self.0.upgrade()?;
+    let cause = end_deadline_with_system(&reply)?;
+    Some(Box::new(move || {
+      reply.finish(ReplyOutcome::TimedOut(cause));
+    }))
+  }
+}
+
 fn wake_all(wakers: Vec<Waker>) {
   for waker in wakers {
     waker.wake();
@@ -472,7 +518,8 @@ fn schedule_deadline(
     let (due, previous) = {
       let mut state = reply.sink().slot.lock();
       let due = state.due().is_some();
-      let previous = if !due && state.outcome.is_none() {
+      // A deadline the asked actor's system discarded is not armed again.
+      let previous = if !due && state.outcome.is_none() && state.deadline.instant().is_some() {
         state.deadline_timer.replace(schedule_deadline(&reply, address, deadline, timer))
       } else {
         None
@@ -604,10 +651,10 @@ impl AskHandle {
     }
   }
 
-  /// Sends the result to `recipient` once the ask has one, from a no-op
-  /// sender, and arms the deadline that fails a pending one.
+  /// Sends the result to `recipient` once the ask has one, from no sender,
+  /// and arms the deadline that fails a pending one.
   pub(crate) fn pipe_to(&self, recipient: ActorRef) {
-    let sender = recipient.replier("pipe", |_sender: &ActorRef, _message: Message| {});
+    let sender = recipient.no_sender();
     self.expire_if_due();
     let piped = self.slot.lock().pipe(recipient.clone(), sender.clone());
     match piped {
@@ -635,6 +682,18 @@ impl ActorRef {
     timer: AskTimer,
     send: impl FnOnce(ActorRef),
   ) -> AskHandle {
+    self.start_ask_returning(prefix, deadline, timer, send).0
+  }
+
+  /// Does what [`Self::start_ask_with`] does, and also returns what `send`
+  /// returns.
+  pub(crate) fn start_ask_returning<R>(
+    &self,
+    prefix: &str,
+    deadline: AskDeadline,
+    timer: AskTimer,
+    send: impl FnOnce(ActorRef) -> R,
+  ) -> (AskHandle, R) {
     let slot = Arc::new(spin::Mutex::new(AskState::new(deadline, timer)));
     let reply = Arc::new(TemporaryReply::new(AskSink { slot: slot.clone() }));
     let handler = {
@@ -663,6 +722,14 @@ impl ActorRef {
       | message => TemporaryReply::route_system_message(Some(&*route_reply), message, recipient),
     });
     slot.lock().boundary = Some(Arc::downgrade(&fn_boundary));
+    // The deadline rides on the scheduler of the asked actor's system, as
+    // Pekko's `PromiseActorRef.apply` takes the scheduler of the recipient's
+    // provider (`AskSupport.scala` L379, L725), so it ends with that system.
+    if slot.lock().deadline.instant().is_some() {
+      if let Some(system) = self.system_tables() {
+        system.register_system_bound_deadline(Box::new(AskDeadlineWithSystem(Arc::downgrade(&reply))));
+      }
+    }
     let replier = ActorRef::for_temporary_reply(next_actor_id(), path, fn_boundary, system_route);
     // Registered under `/temp` of the asked actor's system, so that a
     // selection of the address reaches it, as `PromiseActorRef` registers with
@@ -673,8 +740,8 @@ impl ActorRef {
     }
     let wait_drivers = self.wait_drivers();
     let address = replier.clone();
-    send(replier);
-    AskHandle { slot, reply: Some(reply), wait_drivers, address: Some(address) }
+    let sent = send(replier);
+    (AskHandle { slot, reply: Some(reply), wait_drivers, address: Some(address) }, sent)
   }
 
   /// Returns a temporary handle under this handle's root that hands each

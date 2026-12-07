@@ -37,9 +37,20 @@ pub struct Generic {
 
 /// A named field of a struct of the file.
 pub struct FieldDecl {
+  /// The struct that declares the field.
+  pub owner: Name,
   pub name: Name,
   /// Every subterm of the declared type.
   pub ty: Vec<TyNode>,
+}
+
+/// A field read on the way to a place: `name`, and the struct it belongs to
+/// when the lowering knows it (`self.name` in an `impl` of a struct of the
+/// file).
+#[derive(Clone, Copy)]
+pub struct FieldRef {
+  pub name: Name,
+  pub owner: Option<Name>,
 }
 
 /// One step of a place expression, outermost first: `*slot.inner.0` is
@@ -47,7 +58,7 @@ pub struct FieldDecl {
 #[derive(Clone, Copy)]
 pub enum Step {
   /// `.name`.
-  Field(Name),
+  Field(FieldRef),
   /// `.0`.
   Unnamed,
   /// The receiver of a method call.
@@ -101,7 +112,7 @@ pub struct Binding {
   pub name: Option<Name>,
   pub kind: BindingKind,
   /// The fields read on the way to the lock the binding took.
-  pub fields: Vec<Name>,
+  pub fields: Vec<FieldRef>,
 }
 
 /// What the scan knows where the assignment is.
@@ -131,6 +142,9 @@ pub struct Rule {
   pub through_bound_guards: bool,
   /// The bindings that write through a guard.
   pub guard_kinds: [BindingKind; 3],
+  /// Look a field up in the struct that owns it, when the field reference
+  /// names one, instead of in every struct with a field of that name.
+  pub match_owner: bool,
 }
 
 pub const LOCK_CALLBACK: Rule = Rule {
@@ -139,6 +153,7 @@ pub const LOCK_CALLBACK: Rule = Rule {
   closure_traits: [Trait::Fn, Trait::FnMut, Trait::FnOnce],
   through_bound_guards: true,
   guard_kinds: [BindingKind::Guard, BindingKind::BorrowedGuard, BindingKind::SectionPlace],
+  match_owner: true,
 };
 
 /// The field whose old value the assignment drops under the guard, if any.
@@ -163,9 +178,9 @@ pub fn foreign_on_the_way(rule: &Rule, cx: &Context, place: &Place) -> Option<Na
   let mut i = 0;
   while i < place.steps.len() {
     match place.steps[i] {
-      | Step::Field(name) => {
-        if field_holds_foreign(rule, cx, name) {
-          return Some(name);
+      | Step::Field(field) => {
+        if field_holds_foreign(rule, cx, field) {
+          return Some(field.name);
         }
       },
       | _ => {},
@@ -185,11 +200,11 @@ pub fn foreign_through_guard(rule: &Rule, cx: &Context, place: &Place) -> Option
 }
 
 /// The first of `fields` that holds foreign code.
-pub fn first_foreign(rule: &Rule, cx: &Context, fields: &[Name]) -> Option<Name> {
+pub fn first_foreign(rule: &Rule, cx: &Context, fields: &[FieldRef]) -> Option<Name> {
   let mut i = 0;
   while i < fields.len() {
     if field_holds_foreign(rule, cx, fields[i]) {
-      return Some(fields[i]);
+      return Some(fields[i].name);
     }
     i += 1;
   }
@@ -280,12 +295,12 @@ fn same_kind(a: BindingKind, b: BindingKind) -> bool {
   )
 }
 
-/// Whether a field named `name`, in any struct of the file, is declared with
-/// a type that holds foreign code.
-pub fn field_holds_foreign(rule: &Rule, cx: &Context, name: Name) -> bool {
+/// Whether a declaration of `field` holds foreign code: a field of that name
+/// in its owner when the reference names one, else in any struct of the file.
+pub fn field_holds_foreign(rule: &Rule, cx: &Context, field: FieldRef) -> bool {
   let mut i = 0;
   while i < cx.fields.len() {
-    if decl_matches(rule, cx, name, &cx.fields[i]) {
+    if decl_matches(rule, cx, field, &cx.fields[i]) {
       return true;
     }
     i += 1;
@@ -293,9 +308,16 @@ pub fn field_holds_foreign(rule: &Rule, cx: &Context, name: Name) -> bool {
   false
 }
 
-/// Whether `decl` declares a field named `name` and holds foreign code.
-pub fn decl_matches(rule: &Rule, cx: &Context, name: Name, decl: &FieldDecl) -> bool {
-  decl.name == name && ty_holds_foreign(rule, cx, &decl.ty)
+/// Whether `decl` declares `field` and holds foreign code.
+pub fn decl_matches(rule: &Rule, cx: &Context, field: FieldRef, decl: &FieldDecl) -> bool {
+  decl.name == field.name && owner_matches(rule, field.owner, decl.owner) && ty_holds_foreign(rule, cx, &decl.ty)
+}
+
+fn owner_matches(rule: &Rule, owner: Option<Name>, declared: Name) -> bool {
+  match owner {
+    | Some(owner) => !rule.match_owner || owner == declared,
+    | None => true,
+  }
 }
 
 pub fn ty_holds_foreign(rule: &Rule, cx: &Context, ty: &[TyNode]) -> bool {

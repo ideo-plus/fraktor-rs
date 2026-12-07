@@ -20,6 +20,7 @@ use alloc::string::String;
 use alloc::string::ToString;
 
 use crate::kernel::actor::logging::empty_mdc;
+use crate::kernel::actor::logging::event_origin::EventOrigin;
 use crate::kernel::actor::logging::log_event::LogEvent;
 use crate::kernel::actor::logging::log_level::LogLevel;
 use crate::kernel::actor::logging::ActorLogClass;
@@ -34,6 +35,7 @@ use crate::kernel::actor::logging::Mdc;
 /// other events of this milestone do.
 #[derive(Clone)]
 pub struct Info {
+  origin: EventOrigin,
   log_source: String,
   log_class: i32,
   actor_log_class: Option<ActorLogClass>,
@@ -50,6 +52,7 @@ impl Info {
   /// Mirrors `Info(logSource, logClass, message = "")`.
   pub fn new(log_source: String, log_class: i32, message: &str) -> Self {
     Self {
+      origin: EventOrigin::now(),
       log_source,
       log_class,
       actor_log_class: None,
@@ -143,6 +146,14 @@ impl LogEvent for Info {
 
   fn mdc(&self) -> &Mdc {
     &self.mdc
+  }
+
+  fn timestamp(&self) -> Option<i64> {
+    self.origin.timestamp()
+  }
+
+  fn thread_name(&self) -> Option<&str> {
+    self.origin.thread_name()
   }
 
   fn cause_name(&self) -> Option<&str> {

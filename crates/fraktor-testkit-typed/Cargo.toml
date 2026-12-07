@@ -13,6 +13,8 @@ workspace = true
 fraktor-actor = { path = "../fraktor-actor" }
 fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }
 fraktor-actor-typed = { path = "../fraktor-actor-typed" }
+fraktor-testkit = { path = "../fraktor-testkit" }
+regex-lite = "=0.1.9"
 
 # The ported specs of Pekko's actor-typed-tests live under tests/typed, apart
 # from those of actor-testkit-typed (docs/design/actor-typed-plan.md §3.3).
@@ -35,6 +37,18 @@ path = "tests/typed/behavior_spec.rs"
 [[test]]
 name = "actor_context_spec"
 path = "tests/typed/actor_context_spec.rs"
+
+[[test]]
+name = "actor_system_spec"
+path = "tests/typed/actor_system_spec.rs"
+
+[[test]]
+name = "typed_actor_system_spec"
+path = "tests/typed/typed_actor_system_spec.rs"
+
+[[test]]
+name = "actor_system_test"
+path = "tests/typed/actor_system_test.rs"
 
 [[test]]
 name = "stash_buffer_spec"
@@ -65,6 +79,11 @@ path = "tests/typed/stash_buffer_lock_test.rs"
 name = "stash_buffer_lending_mbt_test"
 path = "tests/typed/stash_buffer_lending_mbt_test.rs"
 
+# Replays crates/fraktor-actor-typed/specs/stash_unstash_failure.qnt (#1713).
+[[test]]
+name = "stash_unstash_failure_mbt_test"
+path = "tests/typed/stash_unstash_failure_mbt_test.rs"
+
 # Replays crates/fraktor-actor-typed/specs/stash_buffer.qnt (#1200).
 [[test]]
 name = "stash_buffer_mbt_test"
@@ -80,11 +99,52 @@ path = "tests/testkit/behavior_test_kit_spec.rs"
 name = "behavior_test_kit_effect_test"
 path = "tests/testkit/behavior_test_kit_effect_test.rs"
 
+# Contract tests for ActorContext::log and CapturedLogEvent (#1336).
+[[test]]
+name = "behavior_test_kit_log_test"
+path = "tests/testkit/behavior_test_kit_log_test.rs"
+
+[[test]]
+name = "test_probe_spec"
+path = "tests/testkit/test_probe_spec.rs"
+
+[[test]]
+name = "test_probe_test"
+path = "tests/testkit/test_probe_test.rs"
+
+[[test]]
+name = "actor_test_kit_spec"
+path = "tests/testkit/actor_test_kit_spec.rs"
+
+[[test]]
+name = "actor_test_kit_java_test"
+path = "tests/testkit/actor_test_kit_java_test.rs"
+
 # The typed actors of a kernel system through ActorTestKit and TestProbe (#1394).
 [[test]]
 name = "actor_test_kit_test"
 path = "tests/testkit/actor_test_kit_test.rs"
 
+# The ported specs of Pekko's LoggingTestKit (#1395).
+[[test]]
+name = "logging_test_kit_spec"
+path = "tests/testkit/logging_test_kit_spec.rs"
+
+[[test]]
+name = "test_appender_spec"
+path = "tests/testkit/test_appender_spec.rs"
+
+# The nesting, the listener's lifetime and the failures of LoggingTestKit (#1395).
+[[test]]
+name = "logging_test_kit_test"
+path = "tests/testkit/logging_test_kit_test.rs"
+
+# Replays crates/fraktor-testkit-typed/specs/logging_test_kit.qnt (#1395).
+[[test]]
+name = "logging_test_kit_mbt_test"
+path = "tests/testkit/logging_test_kit_mbt_test.rs"
+
 [dev-dependencies]
+fraktor-actor-port = { path = "../fraktor-actor-port" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

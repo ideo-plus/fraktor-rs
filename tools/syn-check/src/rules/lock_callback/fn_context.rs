@@ -7,7 +7,7 @@ use syn::{
   visit::{self, Visit},
 };
 
-use super::FileFacts;
+use super::{FileFacts, OwnedField};
 
 /// What the scan of one function body knows besides the body: the trait
 /// bounds of the generics in scope, what the file declares (the functions that
@@ -31,10 +31,19 @@ pub(super) struct FnContext<'a> {
   /// Parameters whose type is a closure: `impl FnMut(..)`, `&dyn Fn(..)`,
   /// `Box<dyn FnOnce(..)>` or a generic bounded by one of them.
   closure_params: BTreeSet<String>,
+  /// The struct of the file that the enclosing `impl` is for, which owns the
+  /// fields read right on `self`.
+  self_struct: Option<String>,
 }
 
 impl<'a> FnContext<'a> {
-  pub(super) fn new(generics: &[&Generics], signature: &Signature, body: &Block, facts: &'a FileFacts) -> Self {
+  pub(super) fn new(
+    generics: &[&Generics],
+    signature: &Signature,
+    body: &Block,
+    facts: &'a FileFacts,
+    self_struct: Option<String>,
+  ) -> Self {
     let by_param = bounds_by_param(generics);
     let mut param_traits = BTreeMap::new();
     let mut bindings = Bindings::default();
@@ -57,7 +66,7 @@ impl<'a> FnContext<'a> {
     };
     bindings.visit_block(body);
     let callables = bindings.names;
-    Self { by_param, param_traits, return_traits, facts, callables, closure_params }
+    Self { by_param, param_traits, return_traits, facts, callables, closure_params, self_struct }
   }
 
   /// Whether `name` is a parameter whose type holds a generic bounded by
@@ -84,9 +93,13 @@ impl<'a> FnContext<'a> {
     &self.by_param
   }
 
-  /// The declared types of the named fields of every struct of the file.
-  pub(super) fn fields(&self) -> &BTreeMap<String, Vec<Type>> {
-    &self.facts.fields
+  /// The named fields of every struct of the file, with their owners.
+  pub(super) fn owned_fields(&self) -> &[OwnedField] {
+    &self.facts.owned_fields
+  }
+
+  pub(super) fn self_struct(&self) -> Option<&str> {
+    self.self_struct.as_deref()
   }
 
   pub(super) fn is_guard_fn(&self, name: &str) -> bool {

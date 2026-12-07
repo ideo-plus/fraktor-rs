@@ -23,7 +23,6 @@ use core::mem;
 use core::time::Duration;
 
 use portable_atomic::AtomicBool;
-use spin::Mutex;
 
 use crate::kernel::actor::test_support::FsmControl;
 use crate::kernel::actor::test_support::FsmStateTimerRecord;
@@ -417,10 +416,11 @@ impl<S, D> FsmHandle<S, D> {
     D: Send + 'static,
   {
     let actor_ref = self.actor_ref().ok_or_else(|| String::from("underlying actor is terminated"))?;
-    let reply = Arc::new(Mutex::new(SyncSetStateReply::Unprocessed));
+    let reply =
+      Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SyncSetState::reply", SyncSetStateReply::Unprocessed));
     let request = Message::new(SyncSetState {
       state,
-      data: data.map(|data| Arc::new(Mutex::new(Some(data)))),
+      data: data.map(|data| Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SyncSetState::data", Some(data)))),
       timeout,
       stop_reason,
       reply: reply.clone(),

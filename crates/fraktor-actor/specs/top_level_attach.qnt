@@ -12,6 +12,10 @@
 // guardian starts its head (routing/RoutedActorCell.scala:114-128), outside
 // that catchFailures, so a refused routee fails the guardian itself and the
 // root guardian shuts the system down (ActorRefProvider.scala:525-529).
+// The queue the actor's own mailbox type names is built in that turn too,
+// by newCell, and what was kept moves into it (UnstartedCell.replaceWith,
+// RepointableActorRef.scala:211-238); `queueBuilt` counts those builds for
+// an actor that is not a pool.
 // systemActorOf attaches the actor below /system in the same way
 // (ActorSystem.scala:941-942), so the system guardian's turn behaves alike;
 // the `attachSystem*` actions name that entry for the replay. The checks
@@ -20,7 +24,7 @@
 
 module top_level_attach {
   type Phase = Detached | Refused | Waiting | Running | Failed | Down
-  type Mode = Fixed | RefuseQueue | SkipInitFailure | RefusePool
+  type Mode = Fixed | RefuseQueue | SkipInitFailure | RefusePool | BuildAtAttach
   type Observation = {
     returned: bool,
     started: int,
@@ -29,21 +33,27 @@ module top_level_attach {
     delivered: List[int],
     deadLetters: List[int],
     systemDown: bool,
+    queueBuilt: int,
   }
 
   var phase: Phase
   var queueFails: bool
   var routeeRefused: bool
+  var pooled: bool
   var pending: List[int]
   var obs: Observation
 
   pure val idle: Observation =
-    { returned: false, started: 0, initFailures: 0, terminated: false, delivered: [], deadLetters: [], systemDown: false }
+    {
+      returned: false, started: 0, initFailures: 0, terminated: false, delivered: [], deadLetters: [], systemDown: false,
+      queueBuilt: 0,
+    }
 
   action init = all {
     phase' = Detached,
     queueFails' = false,
     routeeRefused' = false,
+    pooled' = false,
     pending' = [],
     obs' = idle,
   }
@@ -53,13 +63,14 @@ module top_level_attach {
     phase == Detached,
     queueFails' = fails,
     routeeRefused' = false,
+    pooled' = false,
     pending' = pending,
     if (fails and mode == RefuseQueue) all {
       phase' = Refused,
-      obs' = obs,
+      obs' = { ...obs, queueBuilt: 1 },
     } else all {
       phase' = Waiting,
-      obs' = { ...obs, returned: true },
+      obs' = { ...obs, returned: true, queueBuilt: if (mode == BuildAtAttach) 1 else 0 },
     },
   }
 
@@ -76,6 +87,7 @@ module top_level_attach {
     phase == Detached,
     queueFails' = false,
     routeeRefused' = refused,
+    pooled' = true,
     pending' = pending,
     if (refused and mode == RefusePool) all {
       phase' = Refused,
@@ -114,6 +126,7 @@ module top_level_attach {
     phase' = phase,
     queueFails' = queueFails,
     routeeRefused' = routeeRefused,
+    pooled' = pooled,
     if (phase == Failed) all {
       pending' = pending,
       obs' = { ...obs, deadLetters: obs.deadLetters.append(nextMessage) },
@@ -129,7 +142,9 @@ module top_level_attach {
     Set(Waiting, Running, Failed).contains(phase),
     queueFails' = queueFails,
     routeeRefused' = routeeRefused,
+    pooled' = pooled,
     pending' = [],
+    val built = if (pooled) obs.queueBuilt else 1
     match phase {
       | Waiting =>
         if (routeeRefused) all {
@@ -138,10 +153,10 @@ module top_level_attach {
         } else if (queueFails and mode != SkipInitFailure) all {
           phase' = Failed,
           obs' = { ...obs, initFailures: obs.initFailures + 1, terminated: true,
-                   deadLetters: obs.deadLetters.concat(pending) },
+                   deadLetters: obs.deadLetters.concat(pending), queueBuilt: built },
         } else all {
           phase' = Running,
-          obs' = { ...obs, started: obs.started + 1, delivered: obs.delivered.concat(pending) },
+          obs' = { ...obs, started: obs.started + 1, delivered: obs.delivered.concat(pending), queueBuilt: built },
         }
       | Running => all { phase' = Running, obs' = { ...obs, delivered: obs.delivered.concat(pending) } }
       | _ => all { phase' = Failed, obs' = { ...obs, deadLetters: obs.deadLetters.concat(pending) } }
@@ -182,7 +197,13 @@ module top_level_attach {
     obs.deadLetters.indices().forall(i => obs.deadLetters[i] == i + 1),
   }
 
+  val queueBuiltInTheGuardianTurn = all {
+    phase == Waiting implies obs.queueBuilt == 0,
+    obs.queueBuilt <= 1,
+  }
+
   val invariant = all {
+    queueBuiltInTheGuardianTurn,
     waitsForTheGuardian, queueFailureFailsInitialization, routeeRefusalFailsTheGuardian,
     onlyARefusedRouteeStopsTheSystem, healthyActorStartsOnce, keepsTheOrder,
   }
@@ -196,6 +217,11 @@ module top_level_attach {
 
   run queueFailureReturnsTheHandleTest =
     init.then(attachWith(true)).expect(invariant and obs.returned and obs.initFailures == 0)
+
+  run queueIsBuiltInTheGuardianTurnTest =
+    init.then(attachWith(false)).expect(invariant and obs.queueBuilt == 0)
+      .then(tell).expect(invariant and obs.queueBuilt == 0)
+      .then(drive).expect(invariant and obs.queueBuilt == 1 and obs.delivered == [1])
 
   run queueFailureFailsInitializationTest =
     init.then(attachWith(true)).expect(invariant and phase == Waiting and obs.returned)

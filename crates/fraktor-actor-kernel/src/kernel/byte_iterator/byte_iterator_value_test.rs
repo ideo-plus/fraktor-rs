@@ -110,3 +110,10 @@ fn remaining_stops_counting_at_the_limit() {
   assert_eq!(over(&[&[1, 2], &[3]]).remaining_up_to(10), 3);
   assert_eq!(over(&[&[1, 2], &[3]]).remaining_up_to(2), 2);
 }
+
+#[test]
+fn asking_for_more_bytes_than_any_buffer_can_hold_answers_none_without_allocating() {
+  let mut iterator = over(&[b"a"]);
+  assert_eq!(iterator.get_bytes(usize::MAX), None);
+  assert_eq!(iterator.next(), Some(b'a'));
+}

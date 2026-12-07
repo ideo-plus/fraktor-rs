@@ -26,19 +26,20 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::deploy::GroupKind;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
   DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics,
 };
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, Error as ErrorEvent, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, ActorCreationError, ConfigurationException, DebugSettings, IllegalStateException,
-  InvalidActorNameException, Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
+  Actor, ActorContext, ActorCreationError, ConfigurationException, DeadLetter, DebugSettings, GroupRouterConfig,
+  IllegalStateException, InvalidActorNameException, Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{
-  DispatcherConfig, DispatcherKind, Dispatchers, MessageQueue, MessageQueueFactory, UnboundedQueue,
-  DEFAULT_DISPATCHER_ID,
+  BoundedQueue, DispatcherConfig, DispatcherKind, Dispatchers, MessagePriority, MessageQueue, MessageQueueFactory,
+  PriorityQueue, UnboundedQueue, DEFAULT_DISPATCHER_ID,
 };
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
@@ -203,6 +204,7 @@ fn system_accepts_dispatcher_definitions_aliases_and_equivalent_defaults() {
       Some("pekko.actor.mailbox.unbounded-control-aware-queue-based"),
       Some("pekko.actor.mailbox.bounded-control-aware-queue-based"),
       Some("pekko.actor.mailbox.logger-queue"),
+      Some("bounded-capacity:1"),
       Some("registered-mailbox"),
     ] {
       let starts = Arc::new(AtomicUsize::new(0));
@@ -235,7 +237,68 @@ fn unsupported_builtin_names_are_configuration_errors() {
   for id in ["pekko.actor.internal-dispatcher", "pekko.actor.default-blocking-io-dispatcher", ".."] {
     assert_configuration(system.actor_of_named(Props::empty().with_dispatcher(id), "candidate"), id);
   }
-  for id in ["bounded", "bounded-capacity:1"] {
+  assert_configuration(system.actor_of_named(Props::empty().with_mailbox("bounded"), "candidate"), "bounded");
+}
+
+// `Mailboxes.lookupConfigurator` (`Mailboxes.scala:220-226`) turns a
+// `bounded-capacity:N` name into `BoundedMailbox(N, Duration.Zero)` without
+// reading the configuration: the queue holds N messages whatever
+// `default-mailbox` sets, and with a zero push time-out the next one goes to
+// dead letters on the sender's thread (`Mailbox.scala:584-591`).
+#[test]
+fn bounded_capacity_names_make_a_bounded_queue_of_that_capacity() {
+  struct Probe(usize);
+  struct Silent;
+
+  impl Actor for Silent {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  }
+
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox("pekko.actor.default-mailbox", MailboxDefinition::bounded(2, 0));
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  let mut system = ActorSystem::with_setup("BoundedCapacityNames", Arc::new(ChannelBoundary::new()), setup);
+  let refused = Arc::new(Mutex::new(Vec::new()));
+  let seen = Arc::clone(&refused);
+  let listener = system.function_ref("refused", move |_: &ActorRef, message: Message| {
+    if let Some(probe) =
+      message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<Probe>())
+    {
+      seen.lock().unwrap().push(probe.0);
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
+  for capacity in [1, 3, 5] {
+    let name = format!("bounded-capacity:{capacity}");
+    let actor = system
+      .try_actor_of(Props::new(|| Silent).with_mailbox(&name), None)
+      .expect("a bounded-capacity name is built in");
+    for position in 1..=capacity + 1 {
+      actor.tell(Probe(position), actor.clone());
+    }
+    system.run_until_idle();
+    assert_eq!(std::mem::take(&mut *refused.lock().unwrap()), vec![capacity + 1], "{name}");
+  }
+}
+
+// `Mailboxes.lookupConfigurator` (`Mailboxes.scala:220-226`) reads the capacity
+// of a `bounded-capacity:` name with `id.split(':')(1).toInt`, and
+// `BoundedMailbox` (`Mailbox.scala:737`) refuses a negative one, so a missing,
+// non-numeric, out-of-range or negative capacity throws inside
+// `ActorRefProvider.actorOf`, which wraps it in a `ConfigurationException`
+// (`ActorRefProvider.scala:713-725`). A capacity of zero passes the lookup, and
+// the `LinkedBlockingQueue` of the mailbox refuses it when the mailbox is
+// created, inside the same `try`.
+#[test]
+fn malformed_bounded_capacity_names_are_configuration_errors() {
+  let mut system = system();
+  for id in [
+    "bounded-capacity:",
+    "bounded-capacity:x",
+    "bounded-capacity:-1",
+    "bounded-capacity:0",
+    "bounded-capacity:2147483648",
+  ] {
     assert_configuration(system.actor_of_named(Props::empty().with_mailbox(id), "candidate"), id);
   }
 }
@@ -351,8 +414,7 @@ fn cross_table_alias_to_balancing_dispatcher_is_rejected_for_router_head() {
   let setup = ActorSystemSetup::empty().with_setup(dispatchers).with_setup(settings);
   let mut system = ActorSystem::with_setup("CrossTableBalancingRouter", Arc::new(ChannelBoundary::new()), setup);
 
-  let router =
-    RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 5, router_dispatcher: Some("bal-alias".to_string()) };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 5).with_router_dispatcher("bal-alias");
   let error = match system.actor_of_named(Props::empty().with_router(router), "router") {
     | Err(ActorCreationError::Configuration(error)) => error,
     | other => panic!("expected ConfigurationException for aliased balancing router head, got {other:?}"),
@@ -823,7 +885,11 @@ fn router_system() -> ActorSystem {
 }
 
 fn router_config(pool: PoolKind, head: Option<&str>) -> RouterConfig {
-  RouterConfig { pool, nr_of_instances: 5, router_dispatcher: head.map(str::to_string) }
+  {
+    let mut config = RouterConfig::new(pool, 5);
+    config.router_dispatcher = head.map(str::to_string);
+    config
+  }
 }
 
 fn all_pool_kinds() -> [PoolKind; 5] {
@@ -1309,7 +1375,7 @@ fn child_router_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause()
   let mut system = error_mailbox_system("ThrowingRouterMailbox");
   let parent = system.actor_of_named(parent_props(SupervisorStrategy::default_strategy()), "middle").unwrap();
   let starts = Arc::new(AtomicUsize::new(0));
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1);
   let failing = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
   let refused = in_context(&mut system, &parent, move |context| context.actor_of(failing.clone(), "router"));
 
@@ -1386,7 +1452,7 @@ fn top_level_actor_whose_mailbox_throws_fails_its_initialization() {
 fn top_level_router_whose_mailbox_throws_fails_its_initialization() {
   let mut system = catching_error_mailbox_system("ThrowingTopLevelRouterMailbox");
   let starts = Arc::new(AtomicUsize::new(0));
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1);
   let attached = system.try_actor_of(counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router), None);
   let attached = attached.expect("the handle returns before the guardian starts the router");
 
@@ -1465,7 +1531,7 @@ fn system_actor_is_supervised_in_the_system_guardians_turn() {
 #[test]
 fn system_pool_whose_routee_mailbox_throws_fails_the_system_guardian() {
   let mut system = mailbox_system("ThrowingSystemRouteeMailbox", Arc::new(ThrowsAfter(AtomicUsize::new(1))));
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1);
   let starts = Arc::new(AtomicUsize::new(0));
   let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
   let errors = collect_errors(&mut system);
@@ -1519,7 +1585,7 @@ fn restarting_a_top_level_router_whose_mailbox_threw_fails_its_initialization_ag
     );
     let errors = collect_errors(&mut system);
     let starts = Arc::new(AtomicUsize::new(0));
-    let router = RouterConfig { pool: pool.clone(), nr_of_instances: 1, router_dispatcher: None };
+    let router = RouterConfig::new(pool.clone(), 1);
     let head = system
       .try_actor_of(counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router), Some("router"))
       .expect("the handle returns before the guardian starts the router");
@@ -1560,7 +1626,7 @@ fn weak_handle_child_whose_mailbox_throws_is_refused_with_the_thrown_value_as_ca
 #[test]
 fn weak_handle_child_of_a_router_head_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause() {
   let mut system = error_mailbox_system("ThrowingWeakChildOfRouterHeadMailbox");
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1);
   let head =
     system.actor_of_named(parent_props(SupervisorStrategy::default_strategy()).with_router(router), "router").unwrap();
   system.run_until_idle();
@@ -1634,7 +1700,7 @@ fn assert_refused_routee_queue(result: Result<ActorRef, ActorCreationError>, hea
 #[test]
 fn top_level_pool_whose_routee_mailbox_throws_fails_the_user_guardian() {
   let mut system = mailbox_system("ThrowingRouteeMailbox", Arc::new(ThrowsAfter(AtomicUsize::new(1))));
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1);
   let starts = Arc::new(AtomicUsize::new(0));
   let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
   let errors = collect_errors(&mut system);
@@ -1667,7 +1733,7 @@ fn top_level_pool_whose_routee_mailbox_throws_fails_the_user_guardian() {
 fn child_pool_whose_routee_mailbox_throws_is_refused_to_its_parent() {
   let mut system = mailbox_system("ThrowingChildRouteeMailbox", Arc::new(ThrowsAfter(AtomicUsize::new(1))));
   let parent = system.actor_of_named(parent_props(SupervisorStrategy::default_strategy()), "middle").unwrap();
-  let router = RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None };
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1);
   let starts = Arc::new(AtomicUsize::new(0));
   let props = counting_props(&starts).with_mailbox(ERROR_MAILBOX).with_router(router);
   let (refused, slot, retry) = in_context(&mut system, &parent, move |context| {
@@ -1680,4 +1746,292 @@ fn child_pool_whose_routee_mailbox_throws_is_refused_to_its_parent() {
   assert_refused_routee_queue(refused, "pekko://ThrowingChildRouteeMailbox/user/middle/pool");
   assert!(slot.is_none(), "the refused pool left a child registered");
   assert!(retry.is_ok(), "the refused pool left its name taken");
+}
+
+/// Counts the queues it builds, each a plain queue without bound.
+struct CountingQueue(Arc<AtomicUsize>);
+
+impl MessageQueueFactory for CountingQueue {
+  fn create_queue(&self, locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
+    self.0.fetch_add(1, Ordering::SeqCst);
+    Arc::new(UnboundedQueue::new(locks))
+  }
+}
+
+/// Records the numbers it receives, in order.
+struct Recording(Arc<Mutex<Vec<u32>>>);
+
+impl Actor for Recording {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+    if let Some(number) = message.downcast_ref::<u32>() {
+      self.0.lock().unwrap().push(*number);
+    }
+  }
+}
+
+fn recording_props(received: &Arc<Mutex<Vec<u32>>>) -> Props {
+  let received = Arc::clone(received);
+  Props::new(move || Recording(Arc::clone(&received)))
+}
+
+// Pekko builds the queue of an attached actor in `newCell`, when the guardian
+// takes the `Supervise` (RepointableActorRef.scala L112-121), so the factory
+// is not called before the handle returns.
+#[test]
+fn attached_actor_builds_its_queue_in_the_guardians_turn() {
+  for below in ["user", "system"] {
+    let built = Arc::new(AtomicUsize::new(0));
+    let mut system = mailbox_system("QueueInGuardianTurn", Arc::new(CountingQueue(Arc::clone(&built))));
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let props = recording_props(&received).with_mailbox(ERROR_MAILBOX);
+    let attached = if below == "user" {
+      system.try_actor_of(props, Some("top")).unwrap()
+    } else {
+      system.system_actor_of(props, "top").unwrap()
+    };
+    attached.tell(1_u32, system.dead_letters());
+    attached.tell(2_u32, system.dead_letters());
+    assert_eq!(built.load(Ordering::SeqCst), 0, "{below}: the queue waits for the guardian's turn");
+
+    system.run_until_idle();
+
+    assert_eq!(built.load(Ordering::SeqCst), 1, "{below}");
+    assert_eq!(*received.lock().unwrap(), vec![1, 2], "{below}: what was kept arrives in order");
+  }
+}
+
+// A system that ends before the guardian's turn never builds the queue.
+#[test]
+fn attached_actor_of_a_system_that_ends_first_never_builds_its_queue() {
+  let built = Arc::new(AtomicUsize::new(0));
+  let mut system = mailbox_system("QueueNeverBuilt", Arc::new(CountingQueue(Arc::clone(&built))));
+  let received = Arc::new(Mutex::new(Vec::new()));
+  system.try_actor_of(recording_props(&received).with_mailbox(ERROR_MAILBOX), Some("top")).unwrap();
+
+  system.terminate();
+  system.run_until_idle();
+
+  assert!(system.is_terminated());
+  assert_eq!(built.load(Ordering::SeqCst), 0);
+}
+
+/// Builds a queue that serves odd numbers before even ones.
+struct OddFirstQueue;
+
+impl MessageQueueFactory for OddFirstQueue {
+  fn create_queue(&self, locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
+    Arc::new(PriorityQueue::new(
+      |message: &Message| {
+        MessagePriority::new(if message.downcast_ref::<u32>().is_some_and(|number| number % 2 == 1) { 0 } else { 1 })
+      },
+      true,
+      locks,
+    ))
+  }
+}
+
+// `UnstartedCell.replaceWith` sends what it kept to the real cell
+// (RepointableActorRef.scala L211-238), so the real queue orders it.
+#[test]
+fn kept_messages_are_ordered_by_the_queue_the_guardian_builds() {
+  let mut system = mailbox_system("KeptMessagesReordered", Arc::new(OddFirstQueue));
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let attached = system.try_actor_of(recording_props(&received).with_mailbox(ERROR_MAILBOX), Some("top")).unwrap();
+  for number in [2_u32, 4, 1, 3] {
+    attached.tell(number, system.dead_letters());
+  }
+
+  system.run_until_idle();
+
+  assert_eq!(*received.lock().unwrap(), vec![1, 3, 2, 4]);
+}
+
+/// Builds a bounded queue with room for one envelope.
+struct RoomForOne;
+
+impl MessageQueueFactory for RoomForOne {
+  fn create_queue(&self, locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
+    Arc::new(BoundedQueue::new(1, locks))
+  }
+}
+
+// What the real queue has no room for goes to dead letters, as
+// `replaceWith`'s `sendMessage` to a full bounded mailbox does.
+#[test]
+fn kept_messages_the_built_queue_has_no_room_for_go_to_dead_letters() {
+  let mut system = mailbox_system("KeptMessagesOverflow", Arc::new(RoomForOne));
+  let letters = Arc::new(Mutex::new(Vec::new()));
+  let listener = system.function_ref("letters", {
+    let letters = Arc::clone(&letters);
+    move |_: &ActorRef, message: Message| {
+      if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+        if let Some(number) = letter.message().downcast_ref::<u32>() {
+          letters.lock().unwrap().push(*number);
+        }
+      }
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()));
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let attached = system.try_actor_of(recording_props(&received).with_mailbox(ERROR_MAILBOX), Some("top")).unwrap();
+  for number in [1_u32, 2, 3] {
+    attached.tell(number, system.dead_letters());
+  }
+
+  system.run_until_idle();
+
+  assert_eq!(*received.lock().unwrap(), vec![1]);
+  assert_eq!(*letters.lock().unwrap(), vec![2, 3]);
+}
+
+// A group head whose queue threw is a plain cell in Pekko (`initWithFailure`),
+// which routes nothing: what is sent to it dies with the head instead of
+// reaching the group's routees.
+#[test]
+fn group_head_whose_queue_throws_routes_nothing() {
+  let mut system = catching_error_mailbox_system("ThrowingGroupHeadMailbox");
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let routee = system.actor_of_named(recording_props(&received), "routee").unwrap();
+  system.run_until_idle();
+  let group = GroupRouterConfig {
+    kind: GroupKind::RoundRobin,
+    paths: vec![routee.path().to_string_without_address()],
+    router_dispatcher: None,
+  };
+  let head = system.try_actor_of(Props::empty().with_mailbox(ERROR_MAILBOX).with_group_router(group), Some("group"));
+  let head = head.expect("the handle returns before the guardian builds the head's queue");
+
+  // Step the system one task at a time and send after each step, so a send
+  // lands between the guardian's turn and the head's failed `Create`.
+  for number in 1_u32..=20 {
+    let _delivered = system.run_one();
+    head.tell(number, system.dead_letters());
+  }
+  system.run_until_idle();
+
+  assert!(system.is_actor_terminated(&head), "the head fails its initialization and stops");
+  assert!(received.lock().unwrap().is_empty(), "nothing reaches the group's routee");
+}
+
+// The system's own bounded mailbox waits unstarted too: `UnstartedCell` keeps
+// what is sent before the guardian's turn, and what the built queue has no room
+// for goes to dead letters in that turn, not when it was sent.
+#[test]
+fn attached_actor_with_a_full_bounded_mailbox_refuses_in_the_guardians_turn() {
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox("bounded-one", MailboxDefinition::bounded(1, 1));
+  settings.set_mailbox_kind("bounded-one", MailboxKind::Bounded);
+  let mut system = ActorSystem::with_setup(
+    "BoundedInGuardianTurn",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(settings),
+  );
+  let letters = Arc::new(Mutex::new(Vec::new()));
+  let listener = system.function_ref("letters", {
+    let letters = Arc::clone(&letters);
+    move |_: &ActorRef, message: Message| {
+      if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+        if let Some(number) = letter.message().downcast_ref::<u32>() {
+          letters.lock().unwrap().push(*number);
+        }
+      }
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()));
+  system.run_until_idle();
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let attached = system.try_actor_of(recording_props(&received).with_mailbox("bounded-one"), Some("top")).unwrap();
+  attached.tell(1_u32, system.dead_letters());
+  attached.tell(2_u32, system.dead_letters());
+  assert!(letters.lock().unwrap().is_empty(), "both are kept until the guardian's turn");
+
+  system.run_until_idle();
+
+  assert_eq!(*received.lock().unwrap(), vec![1]);
+  assert_eq!(*letters.lock().unwrap(), vec![2]);
+}
+
+// A dead letter's subscriber runs while the guardian moves what was kept; a
+// send of its to the same actor goes on after the move, as a send to Pekko's
+// `UnstartedCell` waits for `replaceWith` (RepointableActorRef.scala L211-238).
+#[test]
+fn a_send_from_a_dead_letter_subscriber_during_the_move_goes_on_after_it() {
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox("bounded-one", MailboxDefinition::bounded(1, 1));
+  settings.set_mailbox_kind("bounded-one", MailboxKind::Bounded);
+  let mut system = ActorSystem::with_setup(
+    "SendFromDeadLetterDuringMove",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(settings),
+  );
+  let target: Arc<Mutex<Option<ActorRef>>> = Arc::new(Mutex::new(None));
+  let letters = Arc::new(Mutex::new(Vec::new()));
+  let listener = system.function_ref("letters", {
+    let letters = Arc::clone(&letters);
+    let target = Arc::clone(&target);
+    move |_: &ActorRef, message: Message| {
+      let Some(number) =
+        message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<u32>().copied())
+      else {
+        return;
+      };
+      letters.lock().unwrap().push(number);
+      if number == 2 {
+        if let Some(target) = target.lock().unwrap().as_ref() {
+          target.tell(3_u32, target.clone());
+        }
+      }
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()));
+  system.run_until_idle();
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let attached = system.try_actor_of(recording_props(&received).with_mailbox("bounded-one"), Some("top")).unwrap();
+  *target.lock().unwrap() = Some(attached.clone());
+  attached.tell(1_u32, system.dead_letters());
+  attached.tell(2_u32, system.dead_letters());
+
+  system.run_until_idle();
+
+  assert_eq!(*received.lock().unwrap(), vec![1]);
+  assert_eq!(*letters.lock().unwrap(), vec![2, 3], "3 finds the queue full once the move has ended");
+}
+
+/// Builds a queue whose ordering sends `2` to the actor the first time it
+/// orders `1`.
+struct SendingWhileOrdering(Arc<Mutex<Option<ActorRef>>>);
+
+impl MessageQueueFactory for SendingWhileOrdering {
+  fn create_queue(&self, locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
+    let target = Arc::clone(&self.0);
+    Arc::new(PriorityQueue::new(
+      move |message: &Message| {
+        if message.downcast_ref::<u32>() == Some(&1) {
+          if let Some(target) = target.lock().unwrap().take() {
+            target.tell(2_u32, target.clone());
+          }
+        }
+        MessagePriority::new(0)
+      },
+      true,
+      locks,
+    ))
+  }
+}
+
+// The real queue classifies what was kept outside the gate; a send it makes
+// to the same actor goes behind what was kept instead of holding the move up.
+#[test]
+fn a_send_from_the_built_queues_ordering_during_the_move_goes_behind_what_was_kept() {
+  let target = Arc::new(Mutex::new(None));
+  let mut system = mailbox_system("SendFromOrderingDuringMove", Arc::new(SendingWhileOrdering(Arc::clone(&target))));
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let attached = system.try_actor_of(recording_props(&received).with_mailbox(ERROR_MAILBOX), Some("top")).unwrap();
+  *target.lock().unwrap() = Some(attached.clone());
+  attached.tell(1_u32, system.dead_letters());
+  attached.tell(3_u32, system.dead_letters());
+
+  system.run_until_idle();
+
+  assert_eq!(*received.lock().unwrap(), vec![1, 3, 2]);
 }

@@ -19,14 +19,12 @@
 use portable_atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "blocking-api")]
+use crate::kernel::actor_ref::ActorRef;
+#[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
-#[cfg(feature = "blocking-api")]
-use crate::kernel::executor::ActorTree;
-use crate::kernel::executor::ShardBoundary;
+use crate::kernel::executor::{ShardBoundary, SharedTables};
 use crate::kernel::message::Envelope;
-use crate::kernel::sync::Arc;
-#[cfg(feature = "blocking-api")]
-use crate::kernel::sync::Weak;
+use crate::kernel::sync::{Arc, Weak};
 
 /// Whether a system still hands envelopes to the shard boundary it was
 /// created with.
@@ -45,10 +43,12 @@ pub(crate) struct BoundaryGate {
   /// resolved to no actor) finds them.
   #[cfg(feature = "blocking-api")]
   wait_drivers: Option<Arc<WaitDrivers>>,
-  /// The actor tree of the gate's system, where an ask sent through the
-  /// gate registers its reply address under `/temp`.
+  /// The tables of the system behind the gate, once they exist.
+  owner: Option<Arc<spin::Once<Weak<SharedTables>>>>,
+  /// The dead letters of the gate's system, which a message sent without a
+  /// sender to a handle behind the gate names as its sender.
   #[cfg(feature = "blocking-api")]
-  tree: Weak<ActorTree>,
+  dead_letters: Weak<ActorRef>,
 }
 
 impl BoundaryGate {
@@ -59,22 +59,21 @@ impl BoundaryGate {
       closed,
       #[cfg(feature = "blocking-api")]
       wait_drivers: None,
+      owner: None,
       #[cfg(feature = "blocking-api")]
-      tree: Weak::new(),
+      dead_letters: Weak::new(),
     }
   }
 
-  /// The gate, knowing the actor tree of its system.
-  #[cfg(feature = "blocking-api")]
-  pub(crate) fn with_actor_tree(mut self, tree: Weak<ActorTree>) -> Self {
-    self.tree = tree;
+  /// The gate, knowing the slot that will hold its system's tables.
+  pub(crate) fn with_owner(mut self, owner: Arc<spin::Once<Weak<SharedTables>>>) -> Self {
+    self.owner = Some(owner);
     self
   }
 
-  /// Returns the actor tree of the gate's system while the system lives.
-  #[cfg(feature = "blocking-api")]
-  pub(crate) fn actor_tree(&self) -> Option<Arc<ActorTree>> {
-    self.tree.upgrade()
+  /// Returns the tables of the system behind the gate, while it exists.
+  pub(crate) fn system_tables(&self) -> Option<Arc<SharedTables>> {
+    self.owner.as_ref()?.get()?.upgrade()
   }
 
   /// The gate, knowing the contexts whose blocking waits may drive its
@@ -89,6 +88,20 @@ impl BoundaryGate {
   #[cfg(feature = "blocking-api")]
   pub(crate) fn wait_drivers(&self) -> Option<Arc<WaitDrivers>> {
     self.wait_drivers.clone()
+  }
+
+  /// The gate, knowing the dead letters of its system.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn with_dead_letters(mut self, dead_letters: Weak<ActorRef>) -> Self {
+    self.dead_letters = dead_letters;
+    self
+  }
+
+  /// Returns the dead letters of the gate's system, or `None` once the system
+  /// is gone or when none was installed.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn dead_letters(&self) -> Option<ActorRef> {
+    self.dead_letters.upgrade().map(|dead_letters| dead_letters.as_ref().clone())
   }
 
   /// Posts `envelope` to `boundary` while the system runs, and drops it once

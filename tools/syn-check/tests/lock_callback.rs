@@ -64,6 +64,14 @@ fn trait_calls_are_judged_by_the_bounded_generics() {
   assert_eq!(lines("generic_bounds.rs"), vec![14, 19, 23]);
 }
 
+/// #1608：`self.sink` は `impl` の対象の構造体の欄で引く。`Caught` の `dyn` の欄への代入（11）は
+/// 報告し、同じ名前でも `Counter` の `u32` の欄への代入（21・26）は報告しない。持ち主の分からない
+/// `counter.sink`（31）は、今のとおり名前で引くので報告する。
+#[test]
+fn fields_read_on_self_are_looked_up_in_their_struct() {
+  assert_eq!(lines("same_name_fields.rs"), vec![11, 31]);
+}
+
 /// 試験のファイル（`*_test.rs`）は対象外。
 #[test]
 fn test_files_are_out_of_scope() {
@@ -127,7 +135,10 @@ fn guard_bindings_of_every_form_are_followed() {
 #[test]
 fn values_dropped_or_closures_called_under_the_lock_are_reported() {
   let found = violations("dropped_under_guard.rs");
-  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![45, 58, 84, 93, 99, 120, 133, 138, 154, 161]);
+  assert_eq!(
+    found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+    vec![45, 58, 84, 93, 99, 120, 133, 138, 154, 161]
+  );
   for index in [0, 1, 6, 7, 9] {
     assert!(found[index].1.contains("`event_sink` の古い値の `Drop`"), "{}", found[index].1);
   }
