@@ -22,6 +22,10 @@
 
 mod actor_adapter;
 mod actor_context_adapter;
+mod adapt_message;
+mod adapt_with_registered_message_adapter;
+mod ask_slot;
+mod ask_timeout_task;
 mod carried_message;
 mod classic_ref;
 mod erased_classic_ref;
@@ -29,6 +33,10 @@ mod lent_message;
 
 pub(crate) use actor_adapter::ActorAdapter;
 pub(crate) use actor_context_adapter::ActorContextAdapter;
+pub(crate) use adapt_message::AdaptMessage;
+pub(crate) use adapt_with_registered_message_adapter::AdaptWithRegisteredMessageAdapter;
+pub(crate) use ask_slot::AskSlot;
+pub(crate) use ask_timeout_task::AskTimeoutTask;
 pub(crate) use carried_message::CarriedMessage;
 pub(crate) use classic_ref::ClassicRef;
 pub(crate) use erased_classic_ref::ErasedClassicRef;
