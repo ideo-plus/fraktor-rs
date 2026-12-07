@@ -1,24 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Copyright (c) 2025-2026 Junichi Kato
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2017-2022 Lightbend Inc. <https://www.lightbend.com>
 //
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
 // at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
 
-//! RED tests for issue #2037: in a real typed `ActorSystem`, a behavior's
-//! `context.log()` must emit log events to the system's event stream so
-//! subscribers and `LoggingTestKit` receive them.
+//! Regression tests for issue #2037: in a real typed `ActorSystem`, a
+//! behavior's `context.log()` must emit log events to the system's event
+//! stream so subscribers and `LoggingTestKit` receive them, preserving level
+//! filtering, custom logger names, markers, causes, and MDC metadata.
 
-use std::sync::{Arc, Mutex};
+use std::{
+  collections::BTreeMap,
+  sync::{Arc, Mutex},
+};
 
 use fraktor_actor_kernel::kernel::{
-  actor::logging::{Info, LogEvent},
+  actor::logging::{Debug, Error, Info, LogEvent, LogLevel as KernelLogLevel, Warning},
   actor_ref::ActorRef as ClassicActorRef,
   event::EventClass,
   message::Message,
 };
-use fraktor_actor_typed::{actor_ref::ActorRef, behavior::Behaviors};
-use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit};
+use fraktor_actor_typed::{
+  actor_ref::ActorRef,
+  behavior::{Behaviors, FailureCause, Signal},
+  logging::LogLevel as TypedLogLevel,
+};
+use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, TestException};
 
 #[derive(Clone)]
 struct LogAndReply {
@@ -77,6 +94,206 @@ fn typed_context_log_is_observed_by_logging_test_kit() {
 
   LoggingTestKit::info("stopping").expect(kit.system(), || {
     actor.tell("stopping".to_owned());
+  });
+
+  kit.shutdown_test_kit();
+}
+
+#[test]
+fn typed_context_log_supports_all_levels_markers_causes_and_mdc() {
+  let mut kit = ActorTestKit::new("TypedContextLogAllFeatures");
+  kit.system().classic().event_stream().set_log_level(KernelLogLevel::Debug);
+
+  let actor = kit.spawn_named(
+    Behaviors::receive(|ctx, kind: String| {
+      match kind.as_str() {
+        | "error-cause" => ctx.log().error_with_cause("err-msg", FailureCause::new(TestException::new("e"))),
+        | "warn-cause" => ctx.log().warn_with_cause("warn-msg", FailureCause::new(TestException::new("w"))),
+        | "warn-marker" => ctx.log().log_with_marker(TypedLogLevel::Warn, "M_WARN", "warn-marked"),
+        | "debug-marker" => ctx.log().log_with_marker(TypedLogLevel::Debug, "M_DBG", "dbg-marked"),
+        | _ => ctx.log().info(&kind),
+      }
+      Behaviors::same()
+    }),
+    "featured-actor",
+  );
+
+  let actor_path = actor.path().to_string();
+  let mut expected_mdc = BTreeMap::new();
+  expected_mdc.insert("pekkoSource".to_owned(), actor_path.clone());
+  expected_mdc.insert("sourceActorSystem".to_owned(), "TypedContextLogAllFeatures".to_owned());
+  expected_mdc.insert("pekkoAddress".to_owned(), "pekko://TypedContextLogAllFeatures".to_owned());
+
+  LoggingTestKit::info("mdc-check").with_mdc(expected_mdc).expect(kit.system(), || {
+    actor.tell("mdc-check".to_owned());
+  });
+
+  LoggingTestKit::error("err-msg").with_cause::<TestException>().expect(kit.system(), || {
+    actor.tell("error-cause".to_owned());
+  });
+
+  LoggingTestKit::warn("warn-msg").with_cause::<TestException>().expect(kit.system(), || {
+    actor.tell("warn-cause".to_owned());
+  });
+
+  LoggingTestKit::warn("warn-marked").with_custom(|event| event.marker() == Some("M_WARN")).expect(
+    kit.system(),
+    || {
+      actor.tell("warn-marker".to_owned());
+    },
+  );
+
+  LoggingTestKit::debug("dbg-marked").with_custom(|event| event.marker() == Some("M_DBG")).expect(kit.system(), || {
+    actor.tell("debug-marker".to_owned());
+  });
+
+  kit.shutdown_test_kit();
+}
+
+#[test]
+fn typed_context_set_logger_name_persists_across_messages_and_post_stop() {
+  let mut kit = ActorTestKit::new("TypedContextSetLoggerName");
+  let actor = kit.spawn_named(
+    Behaviors::setup(|ctx| {
+      ctx.set_logger_name("custom.typed.logger");
+      Behaviors::receive_with_signal(
+        |ctx, cmd: String| {
+          if cmd == "stop" {
+            Behaviors::stopped()
+          } else {
+            ctx.log().info(&cmd);
+            Behaviors::same()
+          }
+        },
+        |ctx, signal| {
+          if matches!(signal, Signal::PostStop) {
+            ctx.log().info("post-stop-custom");
+          }
+          Behaviors::same()
+        },
+      )
+    }),
+    "named-logger-actor",
+  );
+  let actor_path = actor.path().to_string();
+
+  LoggingTestKit::info("during-message").with_logger_name("custom.typed.logger").with_source(&actor_path).expect(
+    kit.system(),
+    || {
+      actor.tell("during-message".to_owned());
+    },
+  );
+
+  LoggingTestKit::info("post-stop-custom").with_logger_name("custom.typed.logger").with_source(&actor_path).expect(
+    kit.system(),
+    || {
+      actor.tell("stop".to_owned());
+    },
+  );
+
+  kit.shutdown_test_kit();
+}
+
+#[test]
+fn typed_context_log_respects_event_stream_log_level_and_is_enabled() {
+  let mut kit = ActorTestKit::new("TypedContextLogFilter");
+  let received: Arc<Mutex<Vec<(KernelLogLevel, String)>>> = Arc::new(Mutex::new(Vec::new()));
+  let captured = Arc::clone(&received);
+  let weak = kit.system().classic().downgrade();
+  let subscriber = weak.function_ref("filter-sub", move |_: Option<&ClassicActorRef>, message: Message| {
+    if let Some(e) = message.downcast_ref::<Error>() {
+      captured.lock().unwrap().push((e.level(), e.message().to_owned()));
+    } else if let Some(e) = message.downcast_ref::<Warning>() {
+      captured.lock().unwrap().push((e.level(), e.message().to_owned()));
+    } else if let Some(e) = message.downcast_ref::<Info>() {
+      captured.lock().unwrap().push((e.level(), e.message().to_owned()));
+    } else if let Some(e) = message.downcast_ref::<Debug>() {
+      captured.lock().unwrap().push((e.level(), e.message().to_owned()));
+    }
+  });
+  let event_stream = kit.system().classic().event_stream();
+  for class in
+    [EventClass::of::<Error>(), EventClass::of::<Warning>(), EventClass::of::<Info>(), EventClass::of::<Debug>()]
+  {
+    event_stream.subscribe(Some(subscriber.clone()), class);
+  }
+
+  let actor = kit.spawn_named(
+    Behaviors::receive(|ctx, reply_to: ActorRef<(bool, bool, bool)>| {
+      let flags = (
+        ctx.log().is_enabled(TypedLogLevel::Info),
+        ctx.log().is_enabled(TypedLogLevel::Debug),
+        ctx.log().is_enabled(TypedLogLevel::Trace),
+      );
+      ctx.log().info("info-event");
+      ctx.log().debug("debug-event");
+      ctx.log().trace("trace-event");
+      reply_to.tell(flags);
+      Behaviors::same()
+    }),
+    "filter-actor",
+  );
+
+  let probe = kit.create_test_probe::<(bool, bool, bool)>();
+  actor.tell(probe.actor_ref().clone());
+  assert_eq!(probe.expect_message((true, false, false)), (true, false, false));
+
+  event_stream.set_log_level(KernelLogLevel::Warning);
+  actor.tell(probe.actor_ref().clone());
+  assert_eq!(probe.expect_message((false, false, false)), (false, false, false));
+
+  event_stream.set_log_level(KernelLogLevel::Debug);
+  actor.tell(probe.actor_ref().clone());
+  assert_eq!(probe.expect_message((true, true, false)), (true, true, false));
+
+  let events = received.lock().unwrap().clone();
+  event_stream.unsubscribe_all(Some(subscriber));
+  kit.shutdown_test_kit();
+
+  assert_eq!(
+    events.iter().filter(|(_, msg)| msg == "info-event").count(),
+    2,
+    "info should be published under Info and Debug, suppressed under Warning: {events:?}"
+  );
+  assert_eq!(
+    events.iter().filter(|(_, msg)| msg == "debug-event").count(),
+    1,
+    "debug should be published only under Debug: {events:?}"
+  );
+  assert_eq!(
+    events.iter().filter(|(_, msg)| msg == "trace-event").count(),
+    0,
+    "trace must not be published on the 4-level kernel stream: {events:?}"
+  );
+}
+
+#[test]
+fn typed_child_actor_context_log_reaches_logging_test_kit() {
+  let mut kit = ActorTestKit::new("TypedChildContextLog");
+  let probe = kit.create_test_probe::<String>();
+  let reply_to = probe.actor_ref().clone();
+
+  let parent = kit.spawn_named(
+    Behaviors::setup(move |ctx| {
+      let child = ctx.spawn(
+        Behaviors::receive(|child_ctx, msg: String| {
+          child_ctx.log().info(&msg);
+          Behaviors::same()
+        }),
+        "child-logger",
+      );
+      reply_to.tell(child.path().to_string());
+      Behaviors::receive(move |_ctx, msg: String| {
+        child.tell(msg);
+        Behaviors::same()
+      })
+    }),
+    "parent-logger",
+  );
+
+  let child_path = probe.receive_message();
+  LoggingTestKit::info("from-child").with_source(&child_path).expect(kit.system(), || {
+    parent.tell("from-child".to_owned());
   });
 
   kit.shutdown_test_kit();

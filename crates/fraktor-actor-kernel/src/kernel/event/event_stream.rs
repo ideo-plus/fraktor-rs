@@ -199,7 +199,7 @@ impl EventStream {
 
   /// Returns the filter the system's actor logs ask: the one the system set,
   /// or a [`DefaultLoggingFilter`] that follows this stream's level.
-  pub(crate) fn logging_filter(&self) -> Arc<dyn LoggingFilter> {
+  pub fn logging_filter(&self) -> Arc<dyn LoggingFilter> {
     let configured = self.setup.with(|setup| setup.logging_filter.clone());
     configured.unwrap_or_else(|| Arc::from(Box::new(DefaultLoggingFilter::new(self)) as Box<dyn LoggingFilter>))
   }

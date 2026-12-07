@@ -39,6 +39,22 @@ impl FailureCause {
   pub fn downcast_ref<E: Any>(&self) -> Option<&E> {
     self.value.downcast_ref::<E>()
   }
+
+  /// Returns a shared handle to the underlying failure value.
+  pub(crate) fn value(&self) -> Arc<dyn Any + Send + Sync> {
+    Arc::clone(&self.value)
+  }
+
+  /// Returns the Rust type name of the underlying failure value.
+  pub(crate) const fn type_name(&self) -> &'static str {
+    self.type_name
+  }
+
+  /// Returns the concrete `TypeId` of the underlying failure value.
+  pub(crate) fn type_id(&self) -> core::any::TypeId {
+    let value: &(dyn Any + Send + Sync) = self.value.as_ref();
+    value.type_id()
+  }
 }
 
 impl PartialEq for FailureCause {

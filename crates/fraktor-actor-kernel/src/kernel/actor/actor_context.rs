@@ -257,7 +257,8 @@ impl<'a> ActorContext<'a> {
     })
   }
 
-  pub(crate) fn event_stream(&self) -> Option<EventStream> {
+  /// Returns the system's event stream, if the system has one.
+  pub fn event_stream(&self) -> Option<EventStream> {
     self.shared.event_stream()
   }
 
