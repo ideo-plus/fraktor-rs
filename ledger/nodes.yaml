@@ -28298,7 +28298,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowBatchSpec
-    test_cases_approx: 5
+    test_cases_approx: 16
   status: unported
   triage:
     kind: pending
@@ -28714,7 +28714,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowDoOnFirstSpec
-    test_cases_approx: 2
+    test_cases_approx: 7
   status: unported
   triage:
     kind: pending
@@ -28844,7 +28844,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowExpandSpec
-    test_cases_approx: 6
+    test_cases_approx: 16
   status: unported
   triage:
     kind: pending
@@ -28870,7 +28870,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowExtrapolateSpec
-    test_cases_approx: 7
+    test_cases_approx: 11
   status: unported
   triage:
     kind: pending
@@ -29156,7 +29156,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowGroupBySpec
-    test_cases_approx: 22
+    test_cases_approx: 23
   status: unported
   triage:
     kind: pending
@@ -29182,7 +29182,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowGroupedAdjacentByWeightedSpec
-    test_cases_approx: 6
+    test_cases_approx: 14
   status: unported
   triage:
     kind: pending
@@ -29234,7 +29234,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowGroupedWeightedSpec
-    test_cases_approx: 8
+    test_cases_approx: 9
   status: unported
   triage:
     kind: pending
@@ -29286,7 +29286,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowIdleInjectSpec
-    test_cases_approx: 9
+    test_cases_approx: 11
   status: unported
   triage:
     kind: pending
@@ -30067,7 +30067,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowRecoverWithSpec
-    test_cases_approx: 19
+    test_cases_approx: 42
   status: unported
   triage:
     kind: pending
@@ -30510,7 +30510,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowThrottleSpec
-    test_cases_approx: 22
+    test_cases_approx: 28
   status: unported
   triage:
     kind: pending
@@ -31087,7 +31087,7 @@ nodes:
   pekko:
     module: stream-tests
     class: GraphBroadcastSpec
-    test_cases_approx: 11
+    test_cases_approx: 13
   status: unported
   triage:
     kind: pending
@@ -32369,7 +32369,7 @@ nodes:
   pekko:
     module: stream-tests
     class: LazyFlowSpec
-    test_cases_approx: 24
+    test_cases_approx: 15
   status: unported
   triage:
     kind: pending
@@ -32395,7 +32395,7 @@ nodes:
   pekko:
     module: stream-tests
     class: LazySinkSpec
-    test_cases_approx: 11
+    test_cases_approx: 1
   status: unported
   triage:
     kind: pending
