@@ -89,10 +89,10 @@ fn verification_matches_the_table_for_every_combination() {
           props = props.with_dispatcher(name);
         }
         if let Some(pool) = pool {
-          props = props.with_router(RouterConfig {
-            pool: pool.clone(),
-            nr_of_instances: 3,
-            router_dispatcher: head.name().map(str::to_string),
+          props = props.with_router({
+            let mut config = RouterConfig::new(pool.clone(), 3);
+            config.router_dispatcher = head.name().map(str::to_string);
+            config
           });
         }
         // Rule table, from section 2.3 of the design:
@@ -132,11 +132,8 @@ fn verification_matches_the_table_for_every_combination() {
 #[test]
 fn router_head_reports_messages_as_unhandled() {
   let mut spec = fraktor_testkit::fraktorspec::FraktorSpec::new("ActorConfigurationVerificationTable");
-  let props = Props::empty().with_router(fraktor_actor_kernel::kernel::actor::RouterConfig {
-    pool: PoolKind::Broadcast,
-    nr_of_instances: 5,
-    router_dispatcher: None,
-  });
+  let props =
+    Props::empty().with_router(fraktor_actor_kernel::kernel::actor::RouterConfig::new(PoolKind::Broadcast, 5));
   let head = spec.system_mut().try_actor_of(props, None).expect("the router head is created");
   let dead_letters = spec.system().dead_letters();
   let message = "hello";

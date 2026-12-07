@@ -77,11 +77,7 @@ fn function_references_draw_from_the_numbers_of_the_children() {
 #[test]
 fn a_pool_head_names_its_later_routees_after_its_first_ones() {
   let executor = executor();
-  let router = Props::empty().with_router(RouterConfig {
-    pool: PoolKind::RoundRobin,
-    nr_of_instances: 3,
-    router_dispatcher: None,
-  });
+  let router = Props::empty().with_router(RouterConfig::new(PoolKind::RoundRobin, 3));
   let head = executor.try_spawn_user(router, Some("pool")).unwrap();
   executor.run_until_idle();
 
