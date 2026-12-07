@@ -34,6 +34,8 @@ RUNS = (
     # child created again under its old name.
     "threeLevelMiddleKillRestartsChildChainTest",
     "recreateSameNameChildInHandleChildTerminatedTest",
+    # #1542: ActorLifeCycleSpec's postStop that throws.
+    "postStopFailureLogsErrorAndCompletesTerminateTest",
 )
 INIT = "action initWith(md: Mode, afo: bool): bool = initWithRoot(md, afo, false)"
 ACTOR_FIELDS = (
@@ -48,7 +50,8 @@ def project_world(world: dict) -> dict:
     kept = {field: world[field] for field in ("rootChildren", "guardianDown", "fnRoot")}
     # The notices are keyed by a record, which a Rust map cannot take as a key.
     notices = [{"#tup": [ref["name"], ref["inc"], count]} for ref, count in world["notices"]["#map"]]
-    return {"actors": {"#map": actors}, "notices": notices, "childSends": world["g"]["childSends"], **kept}
+    failures = {field: world["g"][field] for field in ("postStopFailures", "postStopErrorsLogged")}
+    return {"actors": {"#map": actors}, "notices": notices, "childSends": world["g"]["childSends"], **kept, **failures}
 
 
 # The runs from `init` that the replay drives on an actor tree: by running
@@ -96,6 +99,12 @@ FIXTURE = actor_fixture("actor_termination",
              ("childTerminateGoesByNameTest", "childTerminateOfARetriedStartGoesByNameTest")),
             # #1542 (SupervisorMiscSpec L143): a terminating parent spawns a child.
             ("spawn_while_terminating", "SpawnWhileTerminating", ("spawnWhileTerminatingViolatesInvariantTest",)),
+            # #1542 (ActorLifeCycleSpec L132): a postStop that throws is not
+            # logged, or leaves the actor open.
+            ("post_stop_failure_unlogged", "PostStopFailureUnlogged",
+             ("postStopFailureLogsErrorAndCompletesTerminateTest",)),
+            ("post_stop_failure_aborts_terminate", "PostStopFailureAbortsTerminate",
+             ("postStopFailureLogsErrorAndCompletesTerminateTest",)),
         )
     ) + (
         # fraktor before #1150 (#1278): the bug actions that `step` does not

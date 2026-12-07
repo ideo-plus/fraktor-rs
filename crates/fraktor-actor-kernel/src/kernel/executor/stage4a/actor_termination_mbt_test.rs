@@ -53,8 +53,12 @@
 //! or more idle children of one parent with the order in which the sends
 //! reserve the runs of those children's mailboxes (#1222, #1230).
 //!
-//! Negative controls: the same runs with `init` in twelve of the model's
-//! broken modes, a run of its own for each of seven more, and a run for each
+//! A `postStop` the script makes throw (`runSysPostStopFail`, #1542) panics,
+//! and the replay also compares how many did and how many Error events the
+//! system published for them.
+//!
+//! Negative controls: the same runs with `init` in fourteen of the model's
+//! broken modes, a run of its own for each of eight more, and a run for each
 //! of the model's two bug actions after a run that threw (fraktor before
 //! #1150, #1278), must not replay. Each must part from the system at the
 //! state, after the action, and in the actors, or the order of the sends,
@@ -69,11 +73,15 @@ use alloc::{
 use serde::Deserialize;
 
 use crate::kernel::{
-  actor::{Actor, ActorContext, Kill, Props, Terminated},
+  actor::{
+    logging::{Error, LogEvent},
+    Actor, ActorContext, Kill, Props, Terminated,
+  },
   actor_path::ActorPath,
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   dispatch::ManualTask,
+  event::EventClass,
   executor::{ActorCell, Executor},
   message::Message,
   setup::ActorSystemSetup,
@@ -139,6 +147,10 @@ struct ModelWorld {
   // The idle children each send to more than one idle child goes to, in its
   // order.
   child_sends: Vec<Vec<String>>,
+  // How many `postStop` hooks threw, and how many Error events told so
+  // (#1542).
+  post_stop_failures: i64,
+  post_stop_errors_logged: i64,
 }
 
 impl ModelWorld {
@@ -243,6 +255,10 @@ struct Script {
   child_terminations: BTreeMap<&'static str, VecDeque<bool>>,
   // The answers of each parent's decider, the root's included.
   decisions: BTreeMap<&'static str, VecDeque<Answer>>,
+  // The actors whose next `post_stop` throws (the model's
+  // `runSysPostStopFail`, #1542), and how many did.
+  post_stop_fails: BTreeSet<&'static str>,
+  post_stop_failures: i64,
   counts: BTreeMap<&'static str, Counts>,
   // The actors whose incarnation has run `pre_start`.
   started: BTreeSet<&'static str>,
@@ -325,6 +341,9 @@ impl Script {
             Self::push(&mut script.decisions, ROOT, Answer::parse(&args[0]));
           }
         },
+        | "runSysPostStopFail" => {
+          script.post_stop_fails.insert(name);
+        },
         | "receive" => {
           let fails = flag(0);
           Self::push(&mut script.receives, name, fails);
@@ -342,6 +361,9 @@ impl Script {
     self.counts.entry(name).or_default()
   }
 }
+
+/// What a `post_stop` that the script makes throw panics with.
+const POST_STOP_FAILURE: &str = "the post_stop failed";
 
 /// One actor of the model, which does what the script says.
 struct Node {
@@ -394,10 +416,16 @@ impl Actor for Node {
   }
 
   fn post_stop(&mut self) {
-    let mut script = self.shared.lock().unwrap();
-    let counts = script.counts(self.name);
-    counts.inst = false;
-    counts.post_stops += 1;
+    let throws = {
+      let mut script = self.shared.lock().unwrap();
+      let counts = script.counts(self.name);
+      counts.inst = false;
+      counts.post_stops += 1;
+      let throws = script.post_stop_fails.remove(self.name);
+      script.post_stop_failures += i64::from(throws);
+      throws
+    };
+    assert!(!throws, "{POST_STOP_FAILURE}");
   }
 
   // Pekko's handleFailure asks the parent's own supervisorStrategy. Under a
@@ -450,6 +478,8 @@ struct Observed {
   root_children: BTreeSet<String>,
   guardian_down: bool,
   notices: BTreeMap<(String, i64), i64>,
+  /// (the `postStop` hooks that threw, the Error events that told so).
+  post_stop_failures: (i64, i64),
 }
 
 impl Observed {
@@ -477,6 +507,7 @@ impl Observed {
       root_children: world.root_children.clone(),
       guardian_down: world.guardian_down,
       notices: world.notices.iter().map(|(name, inc, count)| ((name.clone(), *inc), *count)).collect(),
+      post_stop_failures: (world.post_stop_failures, world.post_stop_errors_logged),
     }
   }
 
@@ -492,6 +523,7 @@ impl Observed {
       ("rootChildren", self.root_children != other.root_children),
       ("guardianDown", self.guardian_down != other.guardian_down),
       ("notices", self.notices != other.notices),
+      ("postStopFailures", self.post_stop_failures != other.post_stop_failures),
     ] {
       if differs {
         parts.push(part.to_string());
@@ -524,6 +556,8 @@ struct World {
   // spawned again keeps the notices of its earlier incarnation apart (#1542).
   spawned: Vec<(&'static str, i64, ActorRef)>,
   notices: Arc<std::sync::Mutex<Vec<ActorRef>>>,
+  // The Error events that told of a `post_stop` that threw.
+  post_stop_errors: Arc<std::sync::Mutex<i64>>,
   pace: Pace,
   // The runs of the model actors' mailboxes, kept aside under `Stepped`.
   held: Vec<(&'static str, ManualTask<ActorCell>)>,
@@ -560,6 +594,16 @@ impl World {
       }
     });
     system.watch(&recorder, &user);
+    let post_stop_errors = Arc::new(std::sync::Mutex::new(0));
+    let errors = system.function_ref("postStopErrors", {
+      let post_stop_errors = post_stop_errors.clone();
+      move |_: &ActorRef, message: Message| {
+        if message.downcast_ref::<Error>().is_some_and(|error| LogEvent::message(error).contains(POST_STOP_FAILURE)) {
+          *post_stop_errors.lock().unwrap() += 1;
+        }
+      }
+    });
+    assert!(system.event_stream().subscribe(Some(errors), EventClass::of::<Error>()));
     system.run_until_idle();
     Self {
       system,
@@ -572,6 +616,7 @@ impl World {
       incs: BTreeMap::new(),
       spawned: Vec::new(),
       notices,
+      post_stop_errors,
       pace,
       held: Vec::new(),
       reserved: Vec::new(),
@@ -712,7 +757,7 @@ impl World {
         let root = self.system.function_ref("root", |_: &ActorRef, _: Message| {});
         self.root = Some(root);
       },
-      | "sysStep" | "runSys" | "runSysWith" | "receive" => {
+      | "sysStep" | "runSys" | "runSysWith" | "runSysPostStopFail" | "receive" => {
         if self.pace == Pace::Stepped {
           self.step(name);
         }
@@ -797,6 +842,7 @@ impl World {
       guardian_down: self.root.is_none()
         && self.notices.lock().unwrap().iter().any(|target| target.path() == self.user.path()),
       notices,
+      post_stop_failures: (self.shared.lock().unwrap().post_stop_failures, *self.post_stop_errors.lock().unwrap()),
     }
   }
 }
@@ -895,7 +941,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
   Ok(())
 }
 
-const REPLAYED: [&str; 23] = [
+const REPLAYED: [&str; 24] = [
   "aWatchingParentLearnsOfItsChildFirstTest",
   "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
   "aParentsRestartRecreatesTheChildrenItKeepsTest",
@@ -919,6 +965,7 @@ const REPLAYED: [&str; 23] = [
   "childTerminateOfARetriedStartGoesByNameTest",
   "threeLevelMiddleKillRestartsChildChainTest",
   "recreateSameNameChildInHandleChildTerminatedTest",
+  "postStopFailureLogsErrorAndCompletesTerminateTest",
 ];
 
 #[test]
@@ -934,7 +981,7 @@ fn actor_termination_runs_replay_on_the_system() {
 /// the system parts from it, the action that led there, and what differs there.
 type Rejection = (&'static str, &'static str, &'static [(&'static str, usize, &'static str, &'static [&'static str])]);
 
-const REJECTIONS: [Rejection; 22] = [
+const REJECTIONS: [Rejection; 24] = [
   (
     "NotifyBeforePostStop",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_notify_before_post_stop_traces.json"),
@@ -1113,6 +1160,16 @@ const REJECTIONS: [Rejection; 22] = [
     "SpawnWhileTerminating",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_spawn_while_terminating_traces.json"),
     &[("spawnWhileTerminatingViolatesInvariantTest", 7, "spawn(\"c2\")", &["c2", "p"])],
+  ),
+  (
+    "PostStopFailureUnlogged",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_post_stop_failure_unlogged_traces.json"),
+    &[("postStopFailureLogsErrorAndCompletesTerminateTest", 5, "tellRest(\"p\")", &["postStopFailures"])],
+  ),
+  (
+    "PostStopFailureAbortsTerminate",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_post_stop_failure_aborts_terminate_traces.json"),
+    &[("postStopFailureLogsErrorAndCompletesTerminateTest", 5, "tellRest(\"p\")", &["p", "rootChildren", "notices"])],
   ),
 ];
 
