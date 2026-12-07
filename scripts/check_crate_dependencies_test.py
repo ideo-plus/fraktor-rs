@@ -23,7 +23,8 @@ def workspace(adaptor: dict, port: dict | None = None, *, bundle: dict | None = 
             port or package("fraktor-actor-port"),
             adaptor,
             package("fraktor-actor-adaptor-tokio", ("fraktor-actor-port", None), ("tokio", None)),
-            package("fraktor-actor-kernel", ("fraktor-actor-port", None)),
+            package("fraktor-actor-kernel", ("fraktor-actor-port", None), ("fraktor-actor-kernel-domain", None)),
+            package("fraktor-actor-kernel-domain"),
             bundle or package(
                 "fraktor-actor",
                 ("fraktor-actor-port", None),
@@ -86,10 +87,45 @@ class CrateDependenciesTest(unittest.TestCase):
                 "fraktor-actor-adaptor-std is missing from Cargo metadata",
                 "fraktor-actor-adaptor-tokio is missing from Cargo metadata",
                 "fraktor-actor-kernel is missing from Cargo metadata",
+                "fraktor-actor-kernel-domain is missing from Cargo metadata",
                 "fraktor-actor-typed is missing from Cargo metadata",
                 "fraktor-testkit-typed is missing from Cargo metadata",
             ],
         )
+
+    def test_the_kernel_domain_without_dependencies_passes(self) -> None:
+        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
+        self.assertEqual(violations(workspace(adaptor)), [])
+
+    def test_the_kernel_domain_on_any_crate_fails_in_every_kind(self) -> None:
+        # Not even an external crate or a dev-dependency: Aeneas translates the whole crate (#1760).
+        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
+        for target in ("fraktor-actor-port", "fraktor-actor-kernel", "spin", "proptest"):
+            for kind in (None, "dev", "build"):
+                with self.subTest(target=target, kind=kind):
+                    metadata = workspace(adaptor)
+                    domain = next(p for p in metadata["packages"] if p["name"] == "fraktor-actor-kernel-domain")
+                    domain["dependencies"].append({"name": target, "kind": kind})
+                    self.assertEqual(
+                        violations(metadata),
+                        [f"fraktor-actor-kernel-domain depends on {target} ({kind or 'normal'})"],
+                    )
+
+    def test_only_the_kernel_side_may_use_the_kernel_domain(self) -> None:
+        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None), ("fraktor-actor-kernel-domain", None))
+        self.assertEqual(
+            violations(workspace(adaptor)),
+            ["fraktor-actor-adaptor-std depends on fraktor-actor-kernel-domain (normal)"],
+        )
+
+    def test_the_kernel_source_copy_may_use_the_kernel_domain(self) -> None:
+        metadata = {
+            "packages": [
+                package("kernel-source-tests", ("fraktor-actor-port", None), ("fraktor-actor-kernel-domain", None)),
+                package("kernel-test-host", ("fraktor-actor-port", None)),
+            ]
+        }
+        self.assertEqual(violations(metadata, KERNEL_TEST_ALLOWED), [])
 
     def test_the_kernel_reaching_the_bundle_or_an_adaptor_fails_in_every_kind(self) -> None:
         adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))

@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checks declared actor dependencies in the product and kernel test workspaces (#930).
 
+The kernel's domain crate declares no dependency at all, of any kind and on
+any crate (#1760): the whole crate is translated to Lean with Charon and Aeneas.
+
 The port, the kernel and the kernel's test packages also declare no logging
 facade (#1219): the kernel only publishes log events, and the logger that
 hands them to `tracing` lives in the bundle.
@@ -27,6 +30,7 @@ PORT = "fraktor-actor-port"
 ADAPTOR_STD = "fraktor-actor-adaptor-std"
 ADAPTOR_TOKIO = "fraktor-actor-adaptor-tokio"
 KERNEL = "fraktor-actor-kernel"
+KERNEL_DOMAIN = "fraktor-actor-kernel-domain"
 BUNDLE = "fraktor-actor"
 TYPED = "fraktor-actor-typed"
 TESTKIT_TYPED = "fraktor-testkit-typed"
@@ -37,15 +41,17 @@ ALLOWED = {
     PORT: set(),
     ADAPTOR_STD: {PORT},
     ADAPTOR_TOKIO: {PORT},
-    KERNEL: {PORT},
+    KERNEL_DOMAIN: set(),
+    KERNEL: {PORT, KERNEL_DOMAIN},
     BUNDLE: {PORT, KERNEL, ADAPTOR_STD, ADAPTOR_TOKIO},
     TYPED: {PORT, KERNEL},
     TESTKIT_TYPED: {PORT, KERNEL, TYPED, BUNDLE},
 }
-KERNEL_TEST_ALLOWED = {KERNEL_TESTS: {PORT}, KERNEL_TEST_HOST: {PORT}}
+KERNEL_TEST_ALLOWED = {KERNEL_TESTS: {PORT, KERNEL_DOMAIN}, KERNEL_TEST_HOST: {PORT}}
 DEV_ONLY = {BUNDLE: {"fraktor-testkit"}, KERNEL_TESTS: {KERNEL_TEST_HOST}}
 LOGGING_FACADES = {"log", "tracing", "tracing-core", "tracing-log", "tracing-subscriber"}
 FACADE_FREE = {PORT, KERNEL, KERNEL_TESTS, KERNEL_TEST_HOST}
+DEPENDENCY_FREE = {KERNEL_DOMAIN}
 
 
 def violations(metadata: dict, allowed: dict[str, set[str]] = ALLOWED) -> list[str]:
@@ -61,6 +67,9 @@ def violations(metadata: dict, allowed: dict[str, set[str]] = ALLOWED) -> list[s
             local = dependency.get("path") is not None or target.startswith("fraktor-") or target in KERNEL_TEST_ALLOWED
             platform = dependency.get("target")
             suffix = f" for {platform}" if platform else ""
+            if name in DEPENDENCY_FREE:
+                found.append(f"{name} depends on {target} ({kind}){suffix}")
+                continue
             if not local:
                 if name in FACADE_FREE and target in LOGGING_FACADES:
                     found.append(f"{name} depends on the logging facade {target} ({kind}){suffix}")
