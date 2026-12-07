@@ -16,6 +16,8 @@ RUNS = (
     "notTerminateWhenEmptyTest",
     "allActionsReachableTest",
     "sectionPoolStartsAtLowerBoundTest",
+    "refusedResizeLeavesTheFlagTest",
+    "refusedInitialResizeTest",
 )
 
 
@@ -44,6 +46,15 @@ FIXTURE = actor_fixture("resizable_pool",
             (("action initFromSection = initSectionWith(Fixed)",
               "action initFromSection = initSectionWith(SectionResizerDropped)"),),
             ("sectionPoolStartsAtLowerBoundTest",),
+        ),
+        # A Resize the head's full mailbox refuses clears the flag.
+        Mutant("clears_refused_flag", (started_in("ClearsRefusedFlag"),), ("refusedResizeLeavesTheFlagTest",)),
+        # A pool whose initial resize is refused runs with the routees it made.
+        Mutant(
+            "keeps_refused_pool",
+            (("action initRefusedAtStart = initRefusedWith(Fixed)",
+              "action initRefusedAtStart = initRefusedWith(KeepsRefusedPool)"),),
+            ("refusedInitialResizeTest",),
         ),
     ),
 )

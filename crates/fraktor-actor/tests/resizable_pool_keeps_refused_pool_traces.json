@@ -1,0 +1,3 @@
+{
+"refusedInitialResizeTest":[{"action":"initRefusedAtStart","pool":{"counter":{"#bigint":"1"},"emptied":false,"headAlive":true,"inProgress":false,"mode":{"tag":"KeepsRefusedPool","value":{"#tup":[]}},"pending":false,"refusedAtStart":true,"resizeRefused":false,"routees":{"#bigint":"0"},"sent":{"#bigint":"0"}}}]
+}
