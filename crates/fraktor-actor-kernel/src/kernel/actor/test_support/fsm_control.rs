@@ -143,5 +143,14 @@ pub(crate) struct SyncSetState<S, D> {
   pub(crate) data: Option<Arc<LockCell<Option<D>>>>,
   pub(crate) timeout: Option<Duration>,
   pub(crate) stop_reason: Option<FsmStopReason>,
-  pub(crate) reply: Arc<Mutex<SyncSetStateReply>>,
+  pub(crate) reply: Arc<LockCell<SyncSetStateReply>>,
+}
+
+impl<S, D> SyncSetState<S, D> {
+  /// Records `reply` as the answer of this request. The answer it
+  /// replaces is dropped after the slot's lock is released.
+  pub(crate) fn answer(&self, reply: SyncSetStateReply) {
+    let replaced = self.reply.with(|slot| core::mem::replace(slot, reply));
+    drop(replaced);
+  }
 }
