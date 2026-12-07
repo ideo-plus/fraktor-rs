@@ -97,10 +97,12 @@ struct Diverged {
   states: Box<(Observed, Observed)>,
 }
 
-/// Records the numbers it handles; tells itself `m + ECHO` for an odd `m`
-/// below `ECHO`, and fails on `"fail"`.
+/// Records the numbers it handles, as its handler for each ends, and the
+/// thread that handled each; tells itself `m + ECHO` for an odd `m` below
+/// `ECHO`, and fails on `"fail"`.
 struct Target {
   processed: Arc<Mutex<Vec<i64>>>,
+  threads: Arc<Mutex<Vec<thread::ThreadId>>>,
 }
 
 impl Actor for Target {
@@ -109,10 +111,13 @@ impl Actor for Target {
       panic!("the target fails on purpose");
     }
     if let Some(&number) = message.downcast_ref::<i64>() {
-      self.processed.lock().unwrap().push(number);
       if number < ECHO && number % 2 == 1 {
         context.self_ref().tell(number + ECHO, context.self_ref());
       }
+      // Recorded once the handler is done: a send that ran the actor inside
+      // the handler records its message first.
+      self.processed.lock().unwrap().push(number);
+      self.threads.lock().unwrap().push(thread::current().id());
     }
   }
 }
@@ -121,14 +126,17 @@ impl Actor for Target {
 /// fails.
 struct Parent {
   processed: Arc<Mutex<Vec<i64>>>,
+  threads: Arc<Mutex<Vec<thread::ThreadId>>>,
   target: Arc<Mutex<Option<ActorRef>>>,
 }
 
 impl Actor for Parent {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     let processed = Arc::clone(&self.processed);
+    let threads = Arc::clone(&self.threads);
     let props =
-      Props::new(move || Target { processed: Arc::clone(&processed) }).with_dispatcher(CALLING_THREAD_DISPATCHER_ID);
+      Props::new(move || Target { processed: Arc::clone(&processed), threads: Arc::clone(&threads) })
+        .with_dispatcher(CALLING_THREAD_DISPATCHER_ID);
     let target = context.actor_of(props, "target").expect("the target starts");
     *self.target.lock().unwrap() = Some(target);
   }
@@ -158,6 +166,7 @@ struct Replay {
   target: ActorRef,
   blocker: ActorRef,
   processed: Arc<Mutex<Vec<i64>>>,
+  threads: Arc<Mutex<Vec<thread::ThreadId>>>,
   entered: Receiver<()>,
   release: Sender<()>,
   holder: Option<JoinHandle<()>>,
@@ -168,11 +177,13 @@ impl Replay {
   fn new() -> Self {
     let mut spec = FraktorSpec::new("CallingThreadDispatchMbt");
     let processed = Arc::new(Mutex::new(Vec::new()));
+    let threads = Arc::new(Mutex::new(Vec::new()));
     let slot = Arc::new(Mutex::new(None));
     spec.system_mut().actor_of(Props::new({
       let processed = Arc::clone(&processed);
+      let threads = Arc::clone(&threads);
       let slot = Arc::clone(&slot);
-      move || Parent { processed: Arc::clone(&processed), target: Arc::clone(&slot) }
+      move || Parent { processed: Arc::clone(&processed), threads: Arc::clone(&threads), target: Arc::clone(&slot) }
     }));
     let (entered_sender, entered) = channel();
     let (release, release_receiver) = channel();
@@ -193,13 +204,19 @@ impl Replay {
       spawned: false,
       started_without_handle: false,
     };
-    Self { spec, target, blocker, processed, entered, release, holder: None, observed }
+    Self { spec, target, blocker, processed, threads, entered, release, holder: None, observed }
   }
 
-  fn send(&mut self, number: i64) {
+  /// Sends from the test thread for `T1` and from a thread of its own for
+  /// `T2`.
+  fn send(&mut self, thread_name: &str, number: i64) {
     let target = self.target.clone();
-    let sent = catch_unwind(AssertUnwindSafe(|| target.tell(number, target.clone())));
-    if sent.is_err() {
+    let sent = if thread_name == "T1" {
+      catch_unwind(AssertUnwindSafe(|| target.tell(number, target.clone()))).is_ok()
+    } else {
+      thread::spawn(move || target.tell(number, target.clone())).join().is_ok()
+    };
+    if !sent {
       self.observed.sender_failed = true;
       return;
     }
@@ -223,6 +240,20 @@ impl Replay {
     self.holder.take().expect("a thread holds the permit").join().expect("the holding thread ends");
   }
 
+  /// Resumes the target on the test thread: drives only the parent's run,
+  /// whose `Resume` reaches the target, so that what the target handles in
+  /// this step it handles inside the resume, on the test thread, and not in
+  /// a later drive (`CallingThreadDispatcher.resume` runs the queue, :209-221).
+  fn resume(&mut self) {
+    let handled = self.threads.lock().unwrap().len();
+    self.spec.system().downgrade().run_one();
+    let threads = self.threads.lock().unwrap();
+    assert!(
+      threads[handled..].iter().all(|id| *id == thread::current().id()),
+      "the target handled a message on another thread than the one that resumed it"
+    );
+  }
+
   /// `TestActorRef.receive`: the target handles `number` outside its
   /// mailbox, with its cell out. A run it starts from inside panics (the
   /// kernel's I1).
@@ -238,7 +269,7 @@ impl Replay {
   /// without driving the system, whether its handle saw the start.
   fn spawn(&mut self) {
     let handle = ActorHandle::new();
-    let props = Props::new(|| Target { processed: Arc::new(Mutex::new(Vec::new())) })
+    let props = Props::new(|| Target { processed: Arc::new(Mutex::new(Vec::new())), threads: Arc::new(Mutex::new(Vec::new())) })
       .with_dispatcher(CALLING_THREAD_DISPATCHER_ID);
     self.spec.system().downgrade().try_spawn_test_actor(None, props, None, handle.clone()).expect("the actor spawns");
     self.observed.spawned = true;
@@ -250,12 +281,13 @@ impl Replay {
     match name {
       | "init" | "process" | "finishRun" => {},
       | "send" => {
-        let number = arguments.trim_end_matches(')').rsplit(',').next().unwrap().trim().parse().unwrap();
-        self.send(number);
+        let (thread_name, number) = arguments.trim_end_matches(')').split_once(',').unwrap();
+        self.send(thread_name.trim().trim_matches('"'), number.trim().parse().unwrap());
       },
       | "holdPermit" => self.hold_permit(),
       | "releasePermit" => self.release_permit(),
-      | "drive" | "resume" => self.spec.system_mut().run_until_idle(),
+      | "drive" => self.spec.system_mut().run_until_idle(),
+      | "resume" => self.resume(),
       | "suspend" => self.target.tell("fail", self.target.clone()),
       | "directReceive" => {
         let number = arguments.trim_end_matches(')').rsplit(',').next().unwrap().trim().parse().unwrap();
@@ -352,6 +384,11 @@ fn calling_thread_dispatch_rejects_the_submitted_send() {
 #[test]
 fn calling_thread_dispatch_rejects_the_nested_run() {
   assert_rejected(include_str!("calling_thread_dispatch_nested_run_traces.json"), &["finishRun"]);
+}
+
+#[test]
+fn calling_thread_dispatch_rejects_the_run_while_suspended() {
+  assert_rejected(include_str!("calling_thread_dispatch_run_while_suspended_traces.json"), &["finishRun"]);
 }
 
 #[test]

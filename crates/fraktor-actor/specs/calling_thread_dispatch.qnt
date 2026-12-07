@@ -146,12 +146,13 @@ module calling_thread_dispatch {
     unchangedRun,
   }
 
-  // Thread `t` sends message `m` from outside the actor.
+  // Thread `t` sends message `m` from outside the actor. A send while another
+  // thread runs the actor finds the scheduled bit taken: it only enqueues,
+  // and that run takes the message (Pekko's sender waits for `ctdLock` and
+  // then finds the queue drained, :310-336).
   action send(t: Thread, m: int): bool = all {
     sent < MAX_SENDS,
     m < ECHO,
-    pendingSend == -1,
-    runner == NONE or runner == t,
     // A send from the thread that runs the actor comes from its handler.
     runner != t,
     sent' = sent + 1,
@@ -175,7 +176,8 @@ module calling_thread_dispatch {
         scheduled' = (scheduled or not(suspended)),
         submitted' = (submitted or (not(scheduled) and not(suspended))),
         runner' = runner,
-        pendingSend' = -1,
+        // The send on the running thread's stack, if any, stays there.
+        pendingSend' = pendingSend,
         returnedUnprocessed' = returnedUnprocessed.union(Set(m)),
         deferralCauses' = deferralCauses.union(Set((m, deferralCause(t)))),
       } else all {
@@ -227,8 +229,13 @@ module calling_thread_dispatch {
     sent' = sent, senderFailed' = senderFailed,
   }
 
+  // Whether the send on the run's stack returns with its message still
+  // queued: a suspend that reached the actor in the run stops it first.
+  def pendingStillQueued: bool = pendingSend != -1 and queue.indices().exists(i => queue[i] == pendingSend)
+
   // The run ends once nothing is left or the actor is suspended, gives the
   // cell back, clears the scheduled bit, and the send on its stack returns.
+  // A send that returns with its message still queued is recorded with why.
   action finishRun(t: Thread): bool = all {
     runner == t,
     queue.length() == 0 or suspended,
@@ -238,7 +245,10 @@ module calling_thread_dispatch {
     pendingSend' = -1,
     queue' = queue, processed' = processed,
     mode' = mode, outerHolder' = outerHolder, suspended' = suspended,
-    returnedUnprocessed' = returnedUnprocessed, deferralCauses' = deferralCauses,
+    returnedUnprocessed' = if (pendingStillQueued) returnedUnprocessed.union(Set(pendingSend)) else returnedUnprocessed,
+    deferralCauses' = if (pendingStillQueued)
+      deferralCauses.union(Set((pendingSend, if (suspended) "suspended" else "lost")))
+    else deferralCauses,
     sent' = sent, senderFailed' = senderFailed, processedWhileSuspended' = processedWhileSuspended,
     ranInsideDirect' = ranInsideDirect, spawned' = spawned, startedWithoutHandle' = startedWithoutHandle,
   }
@@ -365,8 +375,10 @@ module calling_thread_dispatch {
   val deferredOnlyWhenPermitTaken =
     deferralCauses.forall(c => c._2 == "suspended" or c._2 == "permit" or c._2 == "scheduled")
 
-  // A send that runs the actor returns only after the actor has handled it.
-  val syncSendIsProcessed = pendingSend == -1 or runner != NONE
+  // A send that runs the actor returns only after the actor has handled it,
+  // or with a recorded cause: every send that returned unprocessed has one,
+  // and `deferredOnlyWhenPermitTaken` limits the causes.
+  val syncSendIsProcessed = returnedUnprocessed.forall(m => deferralCauses.exists(c => c._1 == m))
 
   // Messages are handled in the order they were queued, and a handler's own
   // send is handled after the handler that sent it.
@@ -392,7 +404,7 @@ module calling_thread_dispatch {
 
   val invariant = runnerMayHoldPermit and deferredOnlyWhenPermitTaken and echoAfterItsSender
     and nothingWhileSuspended and noStrandedMessages and senderNeverFails and noRunInsideDirect
-    and startsWithItsHandle
+    and startsWithItsHandle and syncSendIsProcessed
 
   // The test thread sends with nothing else holding the permit: it runs the
   // actor and its send returns after the actor has handled the message.
@@ -452,7 +464,34 @@ module calling_thread_dispatch {
       .then(suspend)
       .then(send("T1", 2))
       .then(process("T1"))
+      .then(finishRun("T1"))
       .expect(not(nothingWhileSuspended) and not(invariant))
+
+  // Another thread sends while T1 runs the actor: the send only enqueues and
+  // returns; T1's run takes the message before T1's own send returns.
+  run sendWhileAnotherThreadRunsTest =
+    init
+      .then(send("T1", 2))
+      .then(send("T2", 4))
+      .expect(runner == "T1" and pendingSend == 2 and queue == List(2, 4) and invariant)
+      .then(process("T1"))
+      .then(process("T1"))
+      .then(finishRun("T1"))
+      .expect(processed == List(2, 4) and returnedUnprocessed == Set(4) and invariant)
+
+  // A suspend reaches the actor inside the run a send started: the send
+  // returns with its message queued, as a suspended actor's, and the resume
+  // runs it.
+  run syncSendStoppedBySuspendTest =
+    init
+      .then(send("T1", 2))
+      .then(suspend)
+      .then(finishRun("T1"))
+      .expect(returnedUnprocessed == Set(2) and deferralCauses == Set((2, "suspended")) and invariant)
+      .then(resume("T1"))
+      .then(process("T1"))
+      .then(finishRun("T1"))
+      .expect(processed == List(2) and invariant)
 
   run bugResumeIdleTest =
     initWith(ResumeIdle)

@@ -210,3 +210,35 @@ fn a_machine_with_a_dispatcher_runs_on_it() {
   assert_eq!(seen.load(Ordering::SeqCst), 1);
   system.terminate();
 }
+
+// A machine on a dispatcher with its own threads starts there, not in a run
+// of the system's driver: the constructor waits for that start, as Pekko's
+// `underlyingActor` asks the actor while it has not started
+// (`TestActorRef.scala:124-133`), instead of handing out a reference whose
+// first read finds no state. The driver's `run_one` waits for a worker that
+// holds the permit, so a stop of the wait before the start needs the driver
+// to find nothing before any worker took the task; this test cannot force
+// that order and guards the start through the pool as a whole.
+#[test]
+fn a_machine_on_a_pooled_dispatcher_starts_before_the_reference_is_handed_out() {
+  use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
+  use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Throughput, DEFAULT_DISPATCHER_ID};
+
+  let pool = Arc::new(ThreadPoolExecutorFactory::new(core::num::NonZeroUsize::new(2).unwrap()));
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig {
+    id: CALLING_THREAD_DISPATCHER_ID.to_string(),
+    kind: DispatcherKind::CallingThread,
+  }])
+  .with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(dispatchers);
+  let mut system = ActorSystem::with_setup("TestFsmRefPooled", Arc::new(ChannelBoundary::new()), setup);
+  let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let counted = Arc::clone(&seen);
+
+  let fsm = TestFsmRef::with_dispatcher(&mut system, move || counting_fsm(Arc::clone(&counted)), DEFAULT_DISPATCHER_ID);
+
+  assert_eq!(fsm.state_name(), 1);
+  system.terminate();
+}

@@ -68,15 +68,25 @@ fn driving_the_system_while_another_thread_runs_a_calling_thread_actor_waits_for
     move || target.tell("hold", target.clone())
   });
   entered.recv_timeout(WAIT).expect("the sending thread runs the actor");
-  let releaser = thread::spawn(move || {
-    thread::sleep(Duration::from_millis(100));
-    release.send(()).unwrap();
+
+  let (started, driving) = channel();
+  let (finished, driven) = channel();
+  let system = spec.system().downgrade();
+  let driver = thread::spawn(move || {
+    started.send(()).unwrap();
+    let outcome = catch_unwind(AssertUnwindSafe(|| system.run_until_idle()));
+    finished.send(outcome.is_ok()).unwrap();
   });
+  driving.recv_timeout(WAIT).expect("the driving thread starts");
+  assert!(
+    driven.recv_timeout(Duration::from_millis(200)).is_err(),
+    "the drive returned while the sending thread still ran the actor"
+  );
 
-  let driven = catch_unwind(AssertUnwindSafe(|| spec.system_mut().run_until_idle()));
-
-  releaser.join().unwrap();
+  release.send(()).unwrap();
+  let outcome = driven.recv_timeout(WAIT).expect("the drive returns once the actor's run ends");
+  driver.join().unwrap();
   sender.join().expect("the sending thread ends");
-  assert!(driven.is_ok(), "the driving thread failed while the sending thread ran the actor");
+  assert!(outcome, "the driving thread failed while the sending thread ran the actor");
   spec.terminate();
 }

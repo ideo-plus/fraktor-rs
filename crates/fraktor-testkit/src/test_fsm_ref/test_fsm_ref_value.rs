@@ -32,6 +32,7 @@ use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::supervision::RunOutcome;
 
+use crate::default_timeout::DefaultTimeout;
 use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
 #[cfg(test)]
@@ -180,7 +181,10 @@ where
   /// # Panics
   ///
   /// Panics when the dispatcher is not configured or the machine fails to
-  /// start, as Pekko's creation throws then.
+  /// start, as Pekko's creation throws then, and when the machine has not
+  /// started within the default timeout, as Pekko's `underlyingActor` times
+  /// out then. A caller inside an actor of the same system holds its permit,
+  /// so a machine on a dispatcher's threads cannot start before then.
   pub fn with_dispatcher<F>(system: &mut ActorSystem, factory: F, dispatcher: &str) -> Self
   where
     F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
@@ -200,8 +204,8 @@ where
   ///
   /// # Panics
   ///
-  /// Panics when the dispatcher is not configured or the machine fails to
-  /// start.
+  /// Panics when the dispatcher is not configured, the machine fails to
+  /// start, or it has not started within the default timeout.
   pub fn with_supervisor_and_dispatcher<F>(
     system: &mut ActorSystem,
     factory: F,
@@ -260,19 +264,21 @@ where
       | Some(parent) => parent.clone(),
       | None => weak_system.resolve_actor_ref(&actor_ref.path().parent()),
     };
-    // Pekko's `TestFSMRef` builds the actor on a calling-thread
-    // dispatcher, so a machine that fails to start throws at creation
-    // and no reference is handed out. Here the machine starts in its own
-    // run, so the dispatcher is run
-    // until the machine has started or stopped; work queued before it
-    // runs too. The contract is then a check: a machine the supervisor
-    // stopped during its start is terminated at this point, and the
-    // constructor fails instead of handing out a reference whose reads
-    // would keep answering with the starting state. Stage 7b's
-    // calling-thread dispatcher replaces this loop.
+    // A machine on the calling-thread dispatcher has started or stopped by
+    // now: its spawn ran it on this thread. One on a dispatcher the caller
+    // named starts in its own run, here or on the dispatcher's threads, so
+    // the system is driven until the machine has started or stopped, and
+    // otherwise waited for up to the default timeout, as Pekko's
+    // `underlyingActor` asks the actor with `TestKitExtension.DefaultTimeout`
+    // while it has not started (`TestActorRef.scala:124-133`). A machine the
+    // supervisor stopped during its start fails the constructor instead of
+    // handing out a reference whose reads would keep answering with the
+    // starting state.
+    let deadline = Instant::now() + DefaultTimeout::timeout(system).duration();
     while !handle.has_started() && !system.is_actor_terminated(&actor_ref) {
       if !system.run_one() {
-        break;
+        assert!(Instant::now() < deadline, "the machine at {} did not start in time", actor_ref.path());
+        std::thread::sleep(Duration::from_millis(1));
       }
     }
     if system.is_actor_terminated(&actor_ref) {
