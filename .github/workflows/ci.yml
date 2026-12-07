@@ -244,13 +244,13 @@ jobs:
       # The tracing logger is built only with the bundle's `tracing` feature (#1219).
       - name: cargo test (tracing logger)
         if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
-        run: python3 scripts/mbt_test_selection.py --job check run --step "cargo test (tracing logger)" -- cargo test --locked -p fraktor-actor --features tracing --lib --test slf4j_logger_spec --test tracing_logger_callsite_limit_test --test tracing_logger_test
+        run: python3 scripts/mbt_test_selection.py --job check run --step "cargo test (tracing logger)" -- cargo test --locked -p fraktor-actor --features tracing --lib --test slf4j_logger_spec --test tracing_logger_callsite_limit_test --test tracing_logger_marker_replay_test --test tracing_logger_test
       - name: cargo clippy
         if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy --locked -p fraktor-actor --features tokio --test port_contract -- -D warnings
-          cargo clippy --locked -p fraktor-actor --features tracing --lib --test slf4j_logger_spec --test tracing_logger_callsite_limit_test --test tracing_logger_test -- -D warnings
+          cargo clippy --locked -p fraktor-actor --features tracing --lib --test slf4j_logger_spec --test tracing_logger_callsite_limit_test --test tracing_logger_marker_replay_test --test tracing_logger_test -- -D warnings
       # The kernel crate is one a user can depend on alone (#950), so each
       # combination of its features that a user can select passes clippy on
       # its own, not only the one the workspace unifies. A warning fails it:
@@ -419,7 +419,12 @@ jobs:
   # bound is about 3x the part's slowest successful steps in the 200 runs up
   # to 2026-12-04 06:00 UTC (specs 6.9, mbt 4.6, fixtures 2.7 minutes), which
   # also leaves room for the runner's cleanup after the last step (up to 4.5
-  # minutes on 2026-12-04).
+  # minutes on 2026-12-04). The fixtures grew with the specs: on 2026-12-07
+  # their step took a median 6.9 and at most 9.9 minutes on GitHub's runners
+  # (pushes to main) and 7.9 to 8.5 minutes on the self-hosted ones (merge
+  # groups), and 6 push runs were cut at the 10-minute bound (#1921).
+  # The bound is 15 minutes; it stops a runaway, and what the part runs and
+  # what makes it pass are unchanged.
   #
   # A PR to main that changes no Quint input runs only the MBT part (#1457):
   # scripts/ci_quint_parts.py picks the parts, and Fraktor CI Gate fails a

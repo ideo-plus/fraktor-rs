@@ -45,6 +45,7 @@ use crate::kernel::executor::{FunctionBoundary, ShardBoundary, SystemBoundDeadli
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{ReplyOutcome, ReplySink, TemporaryReply};
 use crate::kernel::routing::AskTimeoutException;
+use crate::kernel::scheduler::ScheduleError;
 use crate::kernel::sync::{Arc, Weak};
 use crate::kernel::timeout::Timeout;
 
@@ -570,6 +571,12 @@ impl AskHandle {
     Self::settled(AskOutcome::Failed { cause, received_at: now() })
   }
 
+  /// The handle on an ask whose deadline the terminated system's stopped
+  /// scheduler refused, which sent nothing and failed with `cause`.
+  pub(crate) fn refused(cause: ScheduleError) -> Self {
+    Self::not_sent(Arc::new(cause))
+  }
+
   /// The handle on an ask that has its result already, with no reply address
   /// and so no watcher.
   fn settled(outcome: AskOutcome) -> Self {
@@ -675,6 +682,12 @@ impl ActorRef {
   ///
   /// The handle is named `<prefix>$<n>` below `/temp`, as Pekko's
   /// `provider.tempPath(refPathPrefix)` names a `PromiseActorRef`.
+  ///
+  /// A question with a deadline to a system that has terminated is not sent,
+  /// and the handle is [`AskHandle::refused`]: the `scheduleOnce` in Pekko's
+  /// `PromiseActorRef.apply` throws on the system's stopped scheduler before
+  /// the question is sent (`AskSupport.scala` L728,
+  /// `LightArrayRevolverScheduler.scala` L225-238).
   pub(crate) fn start_ask_with(
     &self,
     prefix: &str,
@@ -686,14 +699,15 @@ impl ActorRef {
   }
 
   /// Does what [`Self::start_ask_with`] does, and also returns what `send`
-  /// returns.
+  /// returns, or `None` for a refused question, for which `send` is not
+  /// called.
   pub(crate) fn start_ask_returning<R>(
     &self,
     prefix: &str,
     deadline: AskDeadline,
     timer: AskTimer,
     send: impl FnOnce(ActorRef) -> R,
-  ) -> (AskHandle, R) {
+  ) -> (AskHandle, Option<R>) {
     let slot = Arc::new(spin::Mutex::new(AskState::new(deadline, timer)));
     let reply = Arc::new(TemporaryReply::new(AskSink { slot: slot.clone() }));
     let handler = {
@@ -725,9 +739,12 @@ impl ActorRef {
     // The deadline rides on the scheduler of the asked actor's system, as
     // Pekko's `PromiseActorRef.apply` takes the scheduler of the recipient's
     // provider (`AskSupport.scala` L379, L725), so it ends with that system.
-    if slot.lock().deadline.instant().is_some() {
+    if !matches!(slot.lock().deadline, AskDeadline::Unspecified) {
       if let Some(system) = self.system_tables() {
-        system.register_system_bound_deadline(Box::new(AskDeadlineWithSystem(Arc::downgrade(&reply))));
+        let deadline = Box::new(AskDeadlineWithSystem(Arc::downgrade(&reply)));
+        if let Err(cause) = system.register_system_bound_deadline(deadline) {
+          return (AskHandle::refused(cause), None);
+        }
       }
     }
     let replier = ActorRef::for_temporary_reply(next_actor_id(), path, fn_boundary, system_route);
@@ -741,7 +758,7 @@ impl ActorRef {
     let wait_drivers = self.wait_drivers();
     let address = replier.clone();
     let sent = send(replier);
-    (AskHandle { slot, reply: Some(reply), wait_drivers, address: Some(address) }, sent)
+    (AskHandle { slot, reply: Some(reply), wait_drivers, address: Some(address) }, Some(sent))
   }
 
   /// Returns a temporary handle under this handle's root that hands each

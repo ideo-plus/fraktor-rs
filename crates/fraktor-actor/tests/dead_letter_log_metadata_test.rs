@@ -18,7 +18,7 @@ use std::any::Any;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor_kernel::kernel::actor::logging::{
-  Debug, Error, EventSink, Info, LogClass, LogEvent, LogLevel, LogMarker, LogMarkerAdapter, Warning,
+  Debug, Error, EventSink, Info, LogClass, LogEvent, LogLevel, LogMarker, LogMarkerAdapter, MdcValue, Warning,
 };
 use fraktor_actor_kernel::kernel::actor::{DeadLetter, Dropped, Props};
 use fraktor_actor_kernel::kernel::event::EventClass;
@@ -36,9 +36,9 @@ fn assert_dead_letter_info(info: &Info, source: &str, log_class: i32, message_cl
   assert_eq!(info.log_source(), source);
   assert_eq!(info.log_class(), log_class);
   assert!(info.mdc().is_empty());
-  assert_eq!(info.marker(), None);
+  assert!(info.marker().is_some());
   assert_eq!(info.marker_name(), Some("pekkoDeadLetter"));
-  assert_eq!(info.marker_property(MESSAGE_CLASS), Some(message_class));
+  assert_eq!(info.marker_property(MESSAGE_CLASS), Some(&MdcValue::from(message_class)));
   assert_eq!(info.marker_property("unknown"), None);
 }
 
@@ -92,11 +92,11 @@ fn ordinary_and_security_info_keep_their_marker_contract() {
   assert_eq!(ordinary.marker_name(), None);
   assert_eq!(ordinary.marker_property(MESSAGE_CLASS), None);
 
-  LogMarkerAdapter::new(stream, "security", LogClass::new(23)).info(LogMarker::Security, "sample");
+  LogMarkerAdapter::new(stream, "security", LogClass::new(23)).info(LogMarker::security(), "sample");
   let security: Info = spec.expect_msg_type();
   assert_eq!(security.log_class(), 23);
   assert!(security.mdc().is_empty());
-  assert_eq!(security.marker(), Some(LogMarker::Security));
+  assert_eq!(security.marker(), Some(&LogMarker::security()));
   assert_eq!(security.marker_name(), Some("SECURITY"));
   assert_eq!(security.marker_property(MESSAGE_CLASS), None);
   spec.terminate();
@@ -133,8 +133,8 @@ impl EventSink for RecordingEventSink {
       log_source: event.log_source().to_owned(),
       log_class: event.log_class(),
       marker_name: event.marker_name().map(str::to_owned),
-      message_class: event.marker_property(MESSAGE_CLASS).map(str::to_owned),
-      unknown_property: event.marker_property("unknown").map(str::to_owned),
+      message_class: event.marker_property(MESSAGE_CLASS).and_then(|value| value.downcast_ref::<String>()).cloned(),
+      unknown_property: event.marker_property("unknown").and_then(|value| value.downcast_ref::<String>()).cloned(),
     });
   }
 
@@ -198,13 +198,13 @@ fn dyn_log_event_reports_marker_consistently_for_ordinary_security_and_error_eve
   assert_eq!(ordinary_dyn.marker_property(MESSAGE_CLASS), None);
 
   let adapter = LogMarkerAdapter::new(stream.clone(), "security", LogClass::new(23));
-  adapter.info(LogMarker::Security, "sample info");
+  adapter.info(LogMarker::security(), "sample info");
   let security_info: Info = spec.expect_msg_type();
   let security_info_dyn: &dyn LogEvent = &security_info;
   assert_eq!(security_info_dyn.marker_name(), Some("SECURITY"));
   assert_eq!(security_info_dyn.marker_property(MESSAGE_CLASS), None);
 
-  adapter.error(LogMarker::Security, "boom", "sample error");
+  adapter.error(LogMarker::security(), "boom", "sample error");
   let security_error: Error = spec.expect_msg_type();
   let security_error_dyn: &dyn LogEvent = &security_error;
   assert_eq!(security_error_dyn.marker_name(), Some("SECURITY"));

@@ -10,7 +10,7 @@ import re
 
 import yaml
 
-from excluded_approvals import is_approved_by_human, ledger_loader
+from excluded_approvals import is_case_name, is_valid_case_record, ledger_loader
 
 
 def is_text(value) -> bool:
@@ -20,11 +20,6 @@ def is_text(value) -> bool:
 def mapping(value) -> dict:
     """マッピングならそのまま、そうでなければ空のマッピングを返す（壊れた記録で止めない）。"""
     return value if isinstance(value, dict) else {}
-
-
-def is_case_name(value) -> bool:
-    """ケース名は空白以外の文字列で、前後に空白を持たない（重複の判定をすり抜けさせない）。"""
-    return is_text(value) and value == value.strip()
 
 
 def load_retired(path: str):
@@ -148,11 +143,10 @@ def carried_count_problems(n: dict, cases: dict, carried: list) -> list[str]:
     if status == "green":
         # 有効で一意な承認済みの除外と作らない区分だけを数える（同じケースの繰り返しで total を埋めない）。
         approved = (isinstance(excluded, list) and len(names) == len(excluded) == len(set(names))
-                    and all(is_text(e.get("reason")) and is_approved_by_human(e) for e in excluded))
+                    and all(is_valid_case_record(e, "excluded") for e in excluded))
         not_built_approved = (isinstance(not_built, list) and len(nb_names) == len(not_built)
                               == len(set(nb_names))
-                              and all(is_text(e.get("reason")) and is_text(e.get("alternative"))
-                                      and is_approved_by_human(e) for e in not_built))
+                              and all(is_valid_case_record(e, "not_built") for e in not_built))
         if not not_built_approved:
             own.append("cases.not_built に有効で一意な承認済みの記録でないものがある")
         overlaps = bool(carried_names & set(names) or carried_names & set(nb_names)
