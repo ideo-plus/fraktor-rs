@@ -88,6 +88,8 @@ mod receive_timeout_setting;
 mod receive_timeout_state;
 mod register_termination_hook;
 #[cfg(feature = "blocking-api")]
+mod resolve_one_error;
+#[cfg(feature = "blocking-api")]
 mod resolve_one_future;
 mod router_config;
 mod scheduler_settings;
@@ -180,6 +182,8 @@ pub use receive_timeout::ReceiveTimeout;
 pub use receive_timeout_setting::ReceiveTimeoutSetting;
 pub(crate) use receive_timeout_state::ReceiveTimeoutState;
 pub use register_termination_hook::RegisterTerminationHook;
+#[cfg(feature = "blocking-api")]
+pub use resolve_one_error::ResolveOneError;
 #[cfg(feature = "blocking-api")]
 pub use resolve_one_future::ResolveOneFuture;
 pub use router_config::RouterConfig;

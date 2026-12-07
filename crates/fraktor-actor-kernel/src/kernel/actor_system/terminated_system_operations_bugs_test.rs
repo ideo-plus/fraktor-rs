@@ -25,7 +25,6 @@ use super::terminated_system_operations_mbt_test::replay;
 /// #1799: resolveOne on a terminated system fails as its scheduler has shut
 /// down, not as an actor that was not found.
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1799"]
 fn resolve_one_on_a_terminated_system_is_refused() {
   let failures: Vec<_> = replay(&["resolveOneAfterTerminationIsRefusedTest"]);
   assert!(failures.is_empty(), "the real system does not follow these runs:\n{}", failures.join("\n"));

@@ -33,7 +33,7 @@ use quint_connect::{
 use serde::Deserialize;
 use spin::Mutex;
 
-use crate::kernel::actor::{Actor, ActorContext, DeadLetter, IllegalStateException, Props};
+use crate::kernel::actor::{Actor, ActorContext, DeadLetter, IllegalStateException, Props, ResolveOneError};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventClass;
@@ -171,6 +171,7 @@ impl Fixture {
         self.settle();
         match future.try_await_result(POSITIVE) {
           | Ok(_) => Outcome::Resolved,
+          | Err(ResolveOneError::Refused(ScheduleError::SchedulerShutDown(_))) => Outcome::Refused,
           | Err(_) => Outcome::NotFound,
         }
       },
