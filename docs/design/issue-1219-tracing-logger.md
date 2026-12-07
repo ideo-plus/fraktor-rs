@@ -20,7 +20,7 @@ Pekko v2.0.0 の `pekko-slf4j`（`Slf4jLogger`・`Slf4jLoggingFilter`）に当�
 | MDC の `pekkoSource`・`sourceActorSystem`・`pekkoAddress` | 同じ名前のフィールド。`pekkoAddress` は根のパスのアドレス（`pekko://<系の名前>`）で、原典の `provider.addressString` と同じ値 |
 | MDC の `sourceThread`・`pekkoTimestamp` | まだ出さない。#304 の壁時計とスレッド名の口が main に入った後の PR で足す |
 | MDC の `pekkoUid` | 系の uid（`ActorSystem::uid`、#1238）を出す |
-| marker の属性を MDC に入れる | 出さない。`LogMarker` が属性を持たない（#1354） |
+| marker の属性を MDC に入れる | marker の属性（`LogMarker::properties`）を、診断の文脈と同じ書き方で1つずつフィールドにする。原典どおり属性を先に入れるので、後の同名の項目が上書きする（#1354） |
 | 事象の MDC を `String.valueOf` で MDC に入れる | 項目ごとのフィールド。文字列の値（`String` と `&'static str`、`Option<String>`・`Option<&'static str>` の `Some`）はその文字列、原典の `null` に当たる `Option<String>`・`Option<&'static str>` の `None` は `null`、ほかの値は `Debug` の文字列。`MdcValue` は値の型を消して持つので、logger が見分けられるのはこの2つの `Option` だけで、`Option<i32>` などほかの `Option` は `Debug` の文字列（`None`・`Some(3)`）になる。原典と同じく後から入れるので、`pekkoSource` などと同じ名前の項目はそれを上書きする |
 | `InitializeLogger` に `LoggerInitialized` を返し、`Slf4jLogger started` を出す | 同じ。文面は `TracingLogger started` |
 | `RequiresMessageQueue[LoggerMessageQueueSemantics]` | `mailbox_requirement` で `MailboxSemantics::Logger` を求める |
@@ -61,7 +61,7 @@ MDC の項目が `message`・`marker`・`cause` という名前のときは、�
 | log error with stackTrace | 105 | 試験はあるが未移植に数える。`sourceThread`（#304）を待つ（`pekkoUid` は #1238 で照合した）。スタックの行は下の (b) の形で移す |
 | log info with parameters | 121 | 試験はあるが未移植に数える。`sourceThread`（#304）を待つ |
 | put custom MDC values when specified | 179 | 試験はあるが未移植に数える。`sourceThread`（#304）を待つ |
-| log info with marker and properties | 143 | 未移植。`LogMarker` に属性が無い（#1354） |
+| log info with marker and properties | 143 | 移植済み（#1354） |
 | log info with slf4j marker | 154 | 未移植。下の (a) の形で移す |
 | log info with slf4j marker and MDC | 164 | 未移植。下の (a) の形で移す |
 | Support null values in custom MDC | 202 | 試験はあるが未移植に数える。null の値は `None` として移し、`ticketDesc=null` を照合する。`sourceThread`（#304）を待つ |
@@ -76,7 +76,7 @@ MDC の項目が `message`・`marker`・`cause` という名前のときは、�
 **(a) slf4j の Marker の2件**（154行「log info with slf4j marker」、164行「log info with slf4j marker and MDC」）
 
 - 目的：利用者がログに子を持つ marker を付け、出力側がそれを見分けられること。
-- 移し方：原典の `LogMarker` に当たる fraktor の marker の型に、名前・属性（#1354）・子を持たせる。`TracingLogger` は marker の木を `marker` のフィールドに `SLF [ ADDED ]` の形で渡す。154行・164行の照合（`marker=[SLF [ ADDED ]]` と MDC）を移す。
+- 移し方：原典の `LogMarker` に当たる fraktor の marker の型（名前と属性は #1354 で持たせた）に子を持たせる。`TracingLogger` は marker の木を `marker` のフィールドに `SLF [ ADDED ]` の形で渡す。154行・164行の照合（`marker=[SLF [ ADDED ]]` と MDC）を移す。
 
 **(b) 105行「log error with stackTrace」のスタックの行**（118行）
 
@@ -95,10 +95,10 @@ MDC の項目が `message`・`marker`・`cause` という名前のときは、�
 | `Logging(actor)`・`ActorLogging`・`DiagnosticActorLogging` | `Props::diagnostic` で作るアクターの `LogPublisher` | 系の絞り込み（`pekko.logging-filter`） |
 
 - `LoggingFilter` は原典の `LoggingFilter` と `LoggingFilterWithMarker` を1つの trait にした。Rust には多重定義が無いので、marker つきの問いは `*_with_marker` の名前で、既定は marker なしの問いに任せる（原典の既定と同じ）。原典は source の class を渡す。fraktor は、アクターに結んだ publisher ならアクターの型（`ActorLogClass`）、event stream から作った publisher なら `None` と、source の文字列を渡す。`TracingLogger` が target を決める材料と同じである。
-- `DefaultLoggingFilter` は原典どおり、問いのたびに event stream の level を読む（原典の `() => eventStream.logLevel`）。後から `set_log_level` で level を変えれば答えも変わる。系の event stream は系の開始で `pekko.loglevel`（既定 INFO）を持つ（#1584）。`EventStream::new` で直接作った流れは level を決めるまで level を持たず、その間はすべての level を通す。原典の `LoggingBus` は `OffLevel` で始まり何も通さないので、これは差の一覧に #1616 で載せた。
+- `DefaultLoggingFilter` は原典どおり、問いのたびに event stream の level を読む（原典の `() => eventStream.logLevel`）。後から `set_log_level` で level を変えれば答えも変わる。系の event stream は系の開始で `pekko.loglevel`（既定 INFO）を持つ（#1584）。`EventStream::new` で直接作った流れは level を決めるまで level を持たず、その間は原典の `LoggingBus` の初期値 `OffLevel` と同じく何も通さない（#1616）。
 - 系の絞り込みは `LoggingFilterSetup` で渡す。系は始まるときに、自分の event stream から絞り込みを作る（原典の `ActorSystemImpl.logFilter`）。渡さなければ `DefaultLoggingFilter` である。利用者の絞り込みが受け取った event stream を持つと、event stream の setup → 絞り込み → event stream の循環ができるので、系が終わるとき（既定の loggers を止めるとき）に setup から絞り込みを取り出し、ロックの外で捨てる。絞り込みの工場は系の始まりの途中で event stream を受け取るので、工場が `start_unsubscriber` を呼んでも系の始まりは止まらず、入っている unsubscriber をそのまま使う（原典の `startUnsubscriber` も2度目は何もしない）。このとき既定の dead-letter listener は後から通常の購読で unsubscriber に見張られ、event stream の debug が有効ならその見張りは `watching` の debug の発行の後に回る。系は始まりの終わりに `ActorSystem::run_until_idle` と同じく debug を発行しながら drain するので、見張りと debug は次の駆動まで残らない（`actor_system/logging_filter_start_tests.rs`。drain を戻すと工場が unsubscriber を始める側の1件が落ちる）。
 - `LogPublisher` に `is_enabled`・`is_error_enabled`・`is_warning_enabled`・`is_info_enabled`・`is_debug_enabled` を足した（原典の `LoggingAdapter` の同名の問い）。`log` と `error` は、出さない level なら文面を組み立てずに戻る。
-- 試験は `crates/fraktor-actor/tests/logging_filter_test.rs`。event stream の level で絞ること、level の変更が効くこと、系の流れが設定の level で始まること、`OFF` の問いと `OFF` にした流れは何も通さないこと（原典の `LoggingAdapter.isEnabled` と `OffLevel`、#1627 の `LogLevel::Off`）、直接作った流れは level の無い間は通すこと、marker つきでも絞ること、アクターの log は系の絞り込みに聞き、event stream から作った log は聞かないこと、event stream を持つ絞り込みも系の終わりに捨てられ、その Drop が event stream に触れてよいこと、工場が unsubscriber を始めても系が始まること、の9件。Drop の1件は、取り出しを入れる前は落ちた。`log` の絞り込みを外すと3件、アクターへの系の絞り込みの受け渡しを外すと1件、marker の絞り込みを外すと1件が落ちることを確かめた。
+- 試験は `crates/fraktor-actor/tests/logging_filter_test.rs`。event stream の level で絞ること、level の変更が効くこと、系の流れが設定の level で始まること、`OFF` の問いと `OFF` にした流れは何も通さないこと（原典の `LoggingAdapter.isEnabled` と `OffLevel`、#1627 の `LogLevel::Off`）、直接作った流れは level を決めるまで何も通さないこと（#1616 で原典の `OffLevel` に揃えた）、marker つきでも絞ること、アクターの log は系の絞り込みに聞き、event stream から作った log は聞かないこと、event stream を持つ絞り込みも系の終わりに捨てられ、その Drop が event stream に触れてよいこと、工場が unsubscriber を始めても系が始まること、の9件。Drop の1件は、取り出しを入れる前は落ちた。`log` の絞り込みを外すと3件、アクターへの系の絞り込みの受け渡しを外すと1件、marker の絞り込みを外すと1件が落ちることを確かめた。
 - MBT 対象外 #1219：絞り込みは level の比較と利用者の述語で、状態を持たない。level の変更そのものは既存の event stream の購読の模型が扱う。
 
 ## 分け方
@@ -108,7 +108,8 @@ MDC の項目が `message`・`marker`・`cause` という名前のときは、�
 | 1（#1374、マージ済み） | 設計、`TracingLogger`、実行時の callsite の表、#930 の規則、`Slf4jLoggerSpec` のうち時刻とスレッドに頼らない分 | Refs #1219 |
 | 2（この PR） | kernel に `LoggingFilter`・`DefaultLoggingFilter`・`LoggingFilterSetup` を移し、`LogPublisher` と `LogMarkerAdapter` が出す前に絞り込む（上の節） | Refs #1219 |
 | 3 | `Slf4jLoggingFilter` に当たる tracing の絞り込みと `Slf4jLoggingFilterSpec` の 3・4 件。大きさしだいで `log` を使う利用者への互換層 | Refs #1219 |
-| 4 | marker に名前・属性・子を持たせ（#1354）、`Slf4jLoggerSpec` の 143・154・164 行の3件 | Refs #1219、Closes #1354 |
+| 4a（#1354） | marker に名前と属性を持たせ、`Slf4jLoggerSpec` の 143 行 | Closes #1354 |
+| 4b | marker に子を持たせ、`Slf4jLoggerSpec` の 154・164 行の2件 | Refs #1219 |
 | 5 | 原因のバックトレースを port の口と std の adaptor で取り、`Slf4jLoggerSpec` の 118 行の照合 | Refs #1219 |
 | 6 | #304 の後、`sourceThread`・`pekkoTimestamp`。`LogSource` による log source の導出と `Logging(system, …)`（`Slf4jLoggerSpec` の4件、`Slf4jLoggingFilterSpec` の 1・2 件）。残りの互換層 | Closes #1219 |
 

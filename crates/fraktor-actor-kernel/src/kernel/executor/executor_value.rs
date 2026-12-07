@@ -62,8 +62,12 @@ use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::dispatch::CauseOrigin;
 use crate::kernel::dispatch::InitializationWrapper;
 use crate::kernel::dispatch::UnstartedQueue;
+#[cfg(feature = "blocking-api")]
+use crate::kernel::executor::SystemBoundDeadline;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::id_allocator::IdAllocator;
+#[cfg(feature = "blocking-api")]
+use crate::kernel::scheduler::ScheduleError;
 use crate::kernel::{
   actor::{
     deploy::{Deployer, GroupKind},
@@ -96,7 +100,7 @@ use crate::kernel::{
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
     ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary,
-    ScatterGatherTimeoutEnd, ScatterGatherTimeoutKey, ShardBoundary, TerminatedNotice, WatchKey,
+    ScatterGatherTimeoutKey, ShardBoundary, TerminatedNotice, WatchKey,
   },
   message::{Envelope, Message},
   routing::{
@@ -624,7 +628,7 @@ struct DeadLetterListenerActor {
   clock: Option<Arc<dyn Clock>>,
   boundary: Arc<dyn ShardBoundary>,
   bus: Option<EventStreamBusWeak>,
-  sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
+  sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>,
 }
 
 impl DeadLetterListenerActor {
@@ -651,7 +655,7 @@ impl crate::kernel::actor::Actor for DeadLetterListenerActor {
       if let Some(bus) = self.bus.as_ref() {
         bus.publish(info.clone());
       }
-      let current = self.sink.lock().clone();
+      let current = self.sink.with(|sink| sink.clone());
       if let Some(current) = current {
         current.publish(&info);
       }
@@ -1098,7 +1102,12 @@ struct SyncFrameEntry {
 }
 
 /// The callback a scatter-gather timeout runs once it leaves the executor.
-type ScatterGatherTimeout = Box<dyn FnOnce(ScatterGatherTimeoutEnd) + Send>;
+type ScatterGatherTimeout = Box<dyn FnOnce() + Send>;
+
+/// The fewest deadlines outside the timer table a system keeps before it
+/// forgets the gone ones.
+#[cfg(feature = "blocking-api")]
+const SYSTEM_BOUND_PRUNE_MIN: usize = 16;
 
 struct ExecutorState {
   actors: BTreeMap<ActorKey, ActorEntry>,
@@ -1173,6 +1182,19 @@ struct ExecutorState {
   fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   scatter_gather_timeouts: BTreeMap<(Duration, ScatterGatherTimeoutKey), ScatterGatherTimeout>,
   scatter_gather_timeout_deadlines: BTreeMap<ScatterGatherTimeoutKey, Duration>,
+  /// The keys of the scatter-gather deadlines the system's termination
+  /// discarded before they were due, which never run. Cancelling one still
+  /// succeeds, so that a reply or a stop can end its reply address, as Pekko's
+  /// scheduler drops an ask's timeout at close and leaves its
+  /// `PromiseActorRef` pending (`LightArrayRevolverScheduler.scala` L188-210).
+  discarded_scatter_gather_timeouts: BTreeSet<ScatterGatherTimeoutKey>,
+  /// The deadlines outside the timer table that the system's termination
+  /// ends, those of the asks to its actors.
+  #[cfg(feature = "blocking-api")]
+  system_bound_deadlines: Vec<Box<dyn SystemBoundDeadline>>,
+  /// The length at which registering a deadline first forgets the gone ones.
+  #[cfg(feature = "blocking-api")]
+  system_bound_prune_at: usize,
   timer_seq: u64,
   #[cfg(feature = "test-support")]
   next_fsm_state_extra: u64,
@@ -1325,7 +1347,7 @@ pub(crate) struct SharedTables {
   tree: Arc<ActorTree>,
   arrivals: Option<Arc<ArrivalNotice>>,
   root: ActorPath,
-  event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
+  event_sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>,
   control_messages: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   dead_letters: Arc<ActorRef>,
   dead_letters_shared: Arc<DeadLettersShared>,
@@ -1503,7 +1525,7 @@ impl Executor {
     // a send is dropped whatever the boundary's own `close` did.
     let routes_closed = Arc::new(AtomicBool::new(false));
     let termination = TerminationFuture::new();
-    let gate = BoundaryGate::new(Arc::clone(&routes_closed));
+    let gate = BoundaryGate::new(Arc::clone(&routes_closed)).with_owner(Arc::clone(&owner));
     #[cfg(feature = "blocking-api")]
     let gate =
       gate.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_dead_letters(Arc::downgrade(&dead_letters));
@@ -1523,6 +1545,7 @@ impl Executor {
     let key = Arc::as_ptr(&boundary) as *const () as usize;
     let manual = ManualExecutor::new(key, signal.clone(), &SpinLockFactory);
     let manual = if user_guardian_provided { manual } else { manual.with_user_guardian(user_guardian.key()) };
+    let manual = manual.with_owner(Arc::clone(&owner));
     #[cfg(feature = "blocking-api")]
     let manual =
       manual.with_wait_drivers(Arc::clone(termination.wait_drivers())).with_dead_letters(Arc::downgrade(&dead_letters));
@@ -1534,7 +1557,7 @@ impl Executor {
       Arc::clone(&boundary),
       failure_catcher.clone(),
     ));
-    let event_sink = Arc::new(spin::Mutex::new(None));
+    let event_sink = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SharedTables::event_sink", None));
     let dispatcher_task_executor = Arc::new(DispatcherTaskExecutor::new(Arc::clone(&event_sink)));
     let default_task_executor: Arc<dyn TaskExecutor> = dispatcher_task_executor.clone();
     let state = ExecutorState {
@@ -1596,6 +1619,11 @@ impl Executor {
       fsm_state_extra_slots: BTreeMap::new(),
       scatter_gather_timeouts: BTreeMap::new(),
       scatter_gather_timeout_deadlines: BTreeMap::new(),
+      discarded_scatter_gather_timeouts: BTreeSet::new(),
+      #[cfg(feature = "blocking-api")]
+      system_bound_deadlines: Vec::new(),
+      #[cfg(feature = "blocking-api")]
+      system_bound_prune_at: SYSTEM_BOUND_PRUNE_MIN,
       timer_seq: 0,
       #[cfg(feature = "test-support")]
       next_fsm_state_extra: 0,
@@ -2479,16 +2507,20 @@ impl SharedTables {
 
   pub(crate) fn function_ref<H>(&self, name: &str, handler: H) -> ActorRef
   where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
     self.assert_running();
     let path = self.root.with_child("system").with_child(name);
     let dead_letters = self.dead_letters();
-    let boundary = self.function_boundary(FunctionBoundary::new_naming_recipient(Arc::new(handler), dead_letters));
+    let boundary = self.function_boundary(FunctionBoundary::new_naming_recipient(
+      FunctionBoundary::function_handler(handler),
+      dead_letters,
+    ));
     let reference = next_actor_ref(path, boundary)
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
-      .with_system_route(self.non_cell_system_route());
+      .with_system_route(self.non_cell_system_route())
+      .with_owner_tables(self.self_shared());
     self.inner.with(|s| s.function_refs.push(reference.clone()));
     self.tree.insert_function_ref(&self.system_guardian.path(), name.to_string(), reference.clone());
     reference
@@ -2518,10 +2550,7 @@ impl SharedTables {
     self.dead_letters_shared.set_event_sink(sink.clone());
     // The replaced sink is dropped after the lock is released, so a sink
     // whose drop reads the system's sink does not spin on this lock.
-    let replaced = {
-      let mut slot = self.event_sink.lock();
-      slot.replace(sink)
-    };
+    let replaced = self.event_sink.with(|slot| slot.replace(sink));
     drop(replaced);
   }
 
@@ -2965,30 +2994,102 @@ impl SharedTables {
     None
   }
 
+  /// Registers `deadline` to end with this system.
+  ///
+  /// # Errors
+  ///
+  /// A system that has already terminated keeps nothing and refuses the
+  /// deadline with [`ScheduleError::SchedulerShutDown`], as Pekko's
+  /// `scheduleOnce` throws on a scheduler that has stopped
+  /// (`LightArrayRevolverScheduler.scala` L180-186, L225-238).
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn register_system_bound_deadline(
+    &self,
+    deadline: Box<dyn SystemBoundDeadline>,
+  ) -> Result<(), ScheduleError> {
+    let registered = self.inner.with(|state| {
+      if self.routes_closed.load(Ordering::Acquire) {
+        return Err(deadline);
+      }
+      let mut forgotten = Vec::new();
+      if state.system_bound_deadlines.len() >= state.system_bound_prune_at {
+        let (gone, kept): (Vec<_>, Vec<_>) =
+          core::mem::take(&mut state.system_bound_deadlines).into_iter().partition(|d| d.is_gone());
+        state.system_bound_deadlines.extend(kept);
+        forgotten = gone;
+        state.system_bound_prune_at = (state.system_bound_deadlines.len() * 2).max(SYSTEM_BOUND_PRUNE_MIN);
+      }
+      state.system_bound_deadlines.push(deadline);
+      Ok(forgotten)
+    });
+    match registered {
+      | Ok(forgotten) => {
+        drop(forgotten);
+        Ok(())
+      },
+      | Err(refused) => {
+        drop(refused);
+        Err(ScheduleError::SchedulerShutDown(String::from("cannot enqueue after timer shutdown")))
+      },
+    }
+  }
+
+  /// Ends the deadlines registered to end with this system, outside the
+  /// executor's lock and under `catcher`, and adds the expiries of the due
+  /// ones to `due` for the caller to run once every deadline is judged.
+  #[cfg(feature = "blocking-api")]
+  fn judge_system_bound_deadlines(
+    &self,
+    mut due: Vec<ScatterGatherTimeout>,
+    catcher: Option<&Arc<dyn FailureCatcher>>,
+  ) -> Vec<ScatterGatherTimeout> {
+    let bound = self.inner.with(|state| core::mem::take(&mut state.system_bound_deadlines));
+    for deadline in &bound {
+      let mut judge = || due.extend(deadline.end_with_system());
+      match catcher {
+        | Some(catcher) => drop(catcher.run(&mut judge)),
+        | None => judge(),
+      }
+    }
+    drop(bound);
+    due
+  }
+
   /// Cancels an unexpired deadline. Fires an overdue timeout and returns false.
+  /// A deadline the system's termination discarded is cancelled too.
   pub(crate) fn cancel_scatter_gather_timeout(&self, key: ScatterGatherTimeoutKey) -> bool {
     loop {
       let (clock, generation) = self.inner.with(|state| (state.clock.clone(), state.clock_generation));
       let Some(now) = self.clock_now(clock.as_deref()) else {
-        return false;
+        // Without a clock no armed deadline can be judged, but a discarded
+        // one is cancelled all the same.
+        return self.inner.with(|state| state.discarded_scatter_gather_timeouts.remove(&key));
       };
       let removed = self.inner.with(|state| {
+        // Checked in the same section as the armed deadlines, so a
+        // termination that discards the deadline meanwhile is seen here.
+        if state.discarded_scatter_gather_timeouts.remove(&key) {
+          return Ok(Some(None));
+        }
         if state.clock_generation != generation {
           return Err(());
         }
         let Some(&deadline) = state.scatter_gather_timeout_deadlines.get(&key) else {
           return Ok(None);
         };
-        Ok(state.remove_scatter_gather_timeout((deadline, key)).map(|expire| (deadline, expire)))
+        Ok(state.remove_scatter_gather_timeout((deadline, key)).map(|expire| Some((deadline, expire))))
       });
       let Ok(removed) = removed else {
         continue;
       };
-      let Some((deadline, expire)) = removed else {
+      let Some(armed) = removed else {
         return false;
       };
+      let Some((deadline, expire)) = armed else {
+        return true;
+      };
       if deadline <= now {
-        expire(ScatterGatherTimeoutEnd::Expired);
+        expire();
         return false;
       }
       drop(expire);
@@ -3028,7 +3129,7 @@ impl SharedTables {
         | ExecutorTimer::ScatterGather(key) => {
           let expire = self.inner.with(|state| state.remove_scatter_gather_timeout((deadline, key)));
           if let Some(expire) = expire {
-            expire(ScatterGatherTimeoutEnd::Expired);
+            expire();
           }
         },
       }
@@ -3134,7 +3235,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(warning.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&warning);
     }
@@ -3147,7 +3248,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(error.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&error);
     }
@@ -3172,7 +3273,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(error.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&error);
     }
@@ -3218,7 +3319,7 @@ impl SharedTables {
         | None => stream.publish(event.clone()),
       }
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&event);
     }
@@ -3278,7 +3379,7 @@ impl SharedTables {
   }
 
   pub(crate) fn event_sink(&self) -> Option<Arc<dyn EventSink>> {
-    self.event_sink.lock().clone()
+    self.event_sink.with(|sink| sink.clone())
   }
 
   /// Takes the dispatchers of `setup`, with the default dispatcher run on
@@ -3406,7 +3507,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(error.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&error);
     }
@@ -6874,17 +6975,21 @@ impl SharedTables {
   /// for each message it receives.
   pub(crate) fn add_function_ref<H>(&self, parent: &ActorRef, handler: H) -> FunctionRef
   where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
     self.assert_running();
     let name = self.next_function_ref_name(parent);
     let path = parent.path().with_child(&name);
     let dead_letters = self.dead_letters();
-    let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(Arc::new(handler), dead_letters));
+    let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(
+      FunctionBoundary::function_handler(handler),
+      dead_letters,
+    ));
     let reference = next_actor_ref(path, boundary)
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
-      .with_system_route(self.non_cell_system_route());
+      .with_system_route(self.non_cell_system_route())
+      .with_owner_tables(self.self_shared());
     self.inner.with(|s| {
       s.function_refs.push(reference.clone());
       s.function_parents.push((reference.clone(), parent.clone()));
@@ -8564,30 +8669,55 @@ impl SharedTables {
     }
   }
 
-  fn stop_all(&self) {
-    let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
-    self.routes_closed.store(true, Ordering::SeqCst);
-    // Each pending reply address ends before its timeout state goes: outside
-    // the executor's lock, its ask fails with "Stopped" and its watchers are
-    // told, as Pekko's `PromiseActorRef.stop` does (`pattern/AskSupport.scala`
-    // L654-678). The catcher keeps an asker that panics from cutting the rest
-    // of the termination short.
-    let (timeouts, catcher) = self.inner.with(|state| {
+  /// Ends the deadlines of the reply addresses when the system terminates.
+  /// The scatter-gather deadlines that are due run as they would have at
+  /// their time; the rest are discarded without running, and their reply
+  /// addresses stay pending, as Pekko's scheduler close runs only the tasks
+  /// that are `TaskRunOnClose` and an ask's timeout is not one
+  /// (`LightArrayRevolverScheduler.scala` L188-210, `AskSupport.scala`
+  /// L727-741). The deadlines of the asks that ride on this system end the
+  /// same way. Every deadline is judged before any due one runs, so the time
+  /// an expiry takes does not make a deadline due that was not due at the
+  /// termination. An expiry runs outside the executor's lock, under the
+  /// catcher, so an asker that panics does not cut the termination short.
+  fn end_reply_deadlines_at_termination(&self) {
+    let pending = self.inner.with(|state| !state.scatter_gather_timeouts.is_empty());
+    let now = if pending { self.now_opt() } else { None };
+    let (due, discarded, catcher) = self.inner.with(|state| {
       state.scatter_gather_timeout_deadlines.clear();
-      (core::mem::take(&mut state.scatter_gather_timeouts), state.catcher.clone())
+      let mut due = Vec::new();
+      let mut discarded = Vec::new();
+      for ((deadline, key), expire) in core::mem::take(&mut state.scatter_gather_timeouts) {
+        if now.is_some_and(|now| deadline <= now) {
+          due.push(expire);
+        } else {
+          state.discarded_scatter_gather_timeouts.insert(key);
+          discarded.push(expire);
+        }
+      }
+      (due, discarded, state.catcher.clone())
     });
-    for (_, end) in timeouts {
-      let mut end = Some(end);
-      let mut close = || {
-        if let Some(end) = end.take() {
-          end(ScatterGatherTimeoutEnd::Closed);
+    drop(discarded);
+    #[cfg(feature = "blocking-api")]
+    let due = self.judge_system_bound_deadlines(due, catcher.as_ref());
+    for expire in due {
+      let mut expire = Some(expire);
+      let mut run = || {
+        if let Some(expire) = expire.take() {
+          expire();
         }
       };
       match &catcher {
-        | Some(catcher) => drop(catcher.run(&mut close)),
-        | None => close(),
+        | Some(catcher) => drop(catcher.run(&mut run)),
+        | None => run(),
       }
     }
+  }
+
+  fn stop_all(&self) {
+    let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
+    self.routes_closed.store(true, Ordering::SeqCst);
+    self.end_reply_deadlines_at_termination();
     self.close_user_guardian_watch();
     let unsubscriber_deaths = self.inner.with(|s| core::mem::take(&mut s.unsubscriber_deaths));
     drop(unsubscriber_deaths);
@@ -8823,7 +8953,11 @@ impl SharedTables {
   /// Returns the gate a handle checks before it posts to the boundary the
   /// system was created with.
   pub(crate) fn boundary_gate(&self) -> BoundaryGate {
-    let gate = BoundaryGate::new(Arc::clone(&self.routes_closed));
+    let owner = Arc::new(spin::Once::new());
+    if let Some(tables) = self.dead_letters.dead_letters_owner() {
+      owner.call_once(|| tables.clone());
+    }
+    let gate = BoundaryGate::new(Arc::clone(&self.routes_closed)).with_owner(owner);
     #[cfg(feature = "blocking-api")]
     let gate =
       gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers())).with_dead_letters(self.dead_letters_weak());
@@ -10148,7 +10282,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(event.clone());
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       sink.publish(&event);
     }
@@ -10161,7 +10295,7 @@ impl SharedTables {
     if let Some(stream) = stream {
       stream.publish(unhandled);
     }
-    let sink = self.event_sink.lock().clone();
+    let sink = self.event_sink.with(|sink| sink.clone());
     if let Some(sink) = sink {
       let source = recipient.path().to_string();
       let message_text = match message.downcast_ref::<&'static str>() {

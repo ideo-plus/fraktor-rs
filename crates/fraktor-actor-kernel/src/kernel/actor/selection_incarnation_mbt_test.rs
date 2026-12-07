@@ -122,7 +122,7 @@ impl World {
   fn new() -> Self {
     let mut system = ActorSystem::new("SelectionIncarnationMbt", Arc::new(ChannelBoundary::new()));
     let (dead_to, dead) = mpsc::channel();
-    let dead_recorder = system.function_ref("deadLetters", move |_: &ActorRef, message: Message| {
+    let dead_recorder = system.function_ref("deadLetters", move |_: Option<&ActorRef>, message: Message| {
       if message.is::<DeadLetter>() {
         dead_to.send(()).ok();
       }

@@ -96,11 +96,11 @@ impl World {
     let setup = ActorSystemSetup::empty().with_setup(DebugSettings::defaults().with_event_stream(true));
     let mut system = ActorSystem::with_setup("UnsubscriberTurnOrderMbt", Arc::new(ChannelBoundary::new()), setup);
     let stream = if watched_at_start { EventStream::new(system.downgrade(), true) } else { system.event_stream() };
-    let subscriber = system.function_ref("subscriber", |_: &ActorRef, _: Message| {});
+    let subscriber = system.function_ref("subscriber", |_: Option<&ActorRef>, _: Message| {});
     let records: Records = Arc::new(spin::Mutex::new(Vec::new()));
     let recorded = Arc::clone(&records);
     let path = subscriber.path().to_string();
-    let recorder = system.function_ref("recorder", move |_: &ActorRef, message: Message| {
+    let recorder = system.function_ref("recorder", move |_: Option<&ActorRef>, message: Message| {
       let Some(debug) = message.downcast_ref::<Debug>() else {
         return;
       };

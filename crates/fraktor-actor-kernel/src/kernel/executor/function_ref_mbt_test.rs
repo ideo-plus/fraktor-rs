@@ -49,7 +49,8 @@ use crate::kernel::{
   executor::GatedExecutor,
   sync::{Arc, Weak},
   tests::{
-    assert_rejects_run_mutants, pick_i64, rejected_as_named, run_mbt, run_mbt_with_step, RunMutant, UnwindCatcher,
+    assert_rejects_run_mutants, pick_bool, pick_i64, rejected_as_named, run_mbt, run_mbt_with_step, RunMutant,
+    UnwindCatcher,
   },
 };
 
@@ -58,6 +59,12 @@ const SPEC: &str = "../../crates/fraktor-actor/specs/function_ref.qnt";
 const NAMED_RUN_SEED: &str = "0x896";
 const REMOVAL_RUN: &str = "removingARefReleasesOnlyItsOwnedKeyTest";
 const SIBLING_STOP_RUN: &str = "aCallbackStopsAnUnwatchedSiblingOnceTest";
+const NO_SENDER_RUN: &str = "noSenderReachesTheFunctionAsNoneTest";
+const NO_SENDER_DEAD_LETTER_RUN: &str = "aNoSenderDeadLetterComesFromDeadLettersTest";
+const SEND_TO: &str =
+  "action sendTo(r: int, fromNoSender: bool): bool = sendToWith(r, fromNoSender, fromNoSender, fromNoSender)";
+const NO_SENDER_AS_A_STAND_IN: &str =
+  "action sendTo(r: int, fromNoSender: bool): bool = sendToBugNoSenderAsAStandIn(r, fromNoSender)";
 
 type RefIds = BTreeMap<(u64, u32), i64>;
 
@@ -203,6 +210,10 @@ struct FunctionRefState {
   forwarded: i64,
   #[serde(rename = "deadMessages")]
   dead_messages: i64,
+  #[serde(rename = "noneSeen")]
+  none_seen: i64,
+  #[serde(rename = "deadFromDeadLetters")]
+  dead_from_dead_letters: i64,
   pending: Vec<i64>,
   stopper: i64,
   failed: bool,
@@ -231,6 +242,8 @@ impl PartialEq for FunctionRefState {
       && self.next_ref == other.next_ref
       && self.forwarded == other.forwarded
       && self.dead_messages == other.dead_messages
+      && self.none_seen == other.none_seen
+      && self.dead_from_dead_letters == other.dead_from_dead_letters
   }
 }
 
@@ -249,6 +262,8 @@ struct FunctionRefDriver {
   spec_cascade_adjust_sub: PairMultiset,
   forwarded: Arc<AtomicI64>,
   dead_messages: Arc<AtomicI64>,
+  none_seen: Arc<AtomicI64>,
+  dead_from_dead_letters: Arc<AtomicI64>,
   immediate_ended_watch_hits: Arc<AtomicUsize>,
   stop: Option<SteppedStop>,
   script: Arc<spin::Mutex<Option<StopScript>>>,
@@ -268,12 +283,20 @@ impl FunctionRefDriver {
 
     let dead_messages = Arc::new(AtomicI64::new(0));
     let dead_counter = Arc::clone(&dead_messages);
-    let collector = executor.function_ref("mbtFunctionRefDeadLetters", move |_: &ActorRef, message: Message| {
-      if message.is::<Payload>() || message.downcast_ref::<DeadLetter>().is_some_and(|dl| dl.message().is::<Payload>())
-      {
-        dead_counter.fetch_add(1, Ordering::SeqCst);
-      }
-    });
+    let dead_from_dead_letters = Arc::new(AtomicI64::new(0));
+    let from_dead_letters_counter = Arc::clone(&dead_from_dead_letters);
+    let system_dead_letters = executor.dead_letters();
+    let collector =
+      executor.function_ref("mbtFunctionRefDeadLetters", move |_: Option<&ActorRef>, message: Message| {
+        if message.is::<Payload>() {
+          dead_counter.fetch_add(1, Ordering::SeqCst);
+        } else if let Some(letter) = message.downcast_ref::<DeadLetter>().filter(|dl| dl.message().is::<Payload>()) {
+          dead_counter.fetch_add(1, Ordering::SeqCst);
+          if letter.sender() == &system_dead_letters {
+            from_dead_letters_counter.fetch_add(1, Ordering::SeqCst);
+          }
+        }
+      });
     dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>());
 
     let ref_ids = Arc::new(spin::Mutex::new(RefIds::new()));
@@ -324,6 +347,8 @@ impl FunctionRefDriver {
     self.spec_cascade_adjust_sub = PairMultiset::default();
     self.forwarded = forwarded;
     self.dead_messages = dead_messages;
+    self.none_seen = Arc::new(AtomicI64::new(0));
+    self.dead_from_dead_letters = dead_from_dead_letters;
   }
 
   fn executor(&self) -> &Executor {
@@ -488,6 +513,8 @@ impl Default for FunctionRefDriver {
       spec_cascade_adjust_sub: PairMultiset::default(),
       forwarded: Arc::new(AtomicI64::new(0)),
       dead_messages: Arc::new(AtomicI64::new(0)),
+      none_seen: Arc::new(AtomicI64::new(0)),
+      dead_from_dead_letters: Arc::new(AtomicI64::new(0)),
       immediate_ended_watch_hits: Arc::new(AtomicUsize::new(0)),
       stop: None,
       script: Arc::new(spin::Mutex::new(None)),
@@ -569,6 +596,8 @@ impl State<FunctionRefDriver> for FunctionRefState {
       next_ref: driver.frefs.len() as i64,
       forwarded: driver.forwarded.load(Ordering::SeqCst),
       dead_messages: driver.dead_messages.load(Ordering::SeqCst),
+      none_seen: driver.none_seen.load(Ordering::SeqCst),
+      dead_from_dead_letters: driver.dead_from_dead_letters.load(Ordering::SeqCst),
       pending: driver.stop.as_ref().map(|stop| stop.pending.clone()).unwrap_or_default(),
       stopper: driver.stop.as_ref().map_or(-1, |stop| stop.actor),
       failed: driver.failed,
@@ -596,13 +625,17 @@ impl Driver for FunctionRefDriver {
         let ref_ids = Arc::clone(&self.ref_ids);
         let terminated = Arc::clone(&self.terminated);
         let forwarded = Arc::clone(&self.forwarded);
-        let fref = self.executor().add_function_ref(&parent_ref, move |sender: &ActorRef, message: Message| {
+        let none_seen = Arc::clone(&self.none_seen);
+        let fref = self.executor().add_function_ref(&parent_ref, move |sender: Option<&ActorRef>, message: Message| {
           if let Some(term) = message.downcast_ref::<Terminated>() {
-            assert_eq!(sender, term.target(), "Terminated sender must be the ended FunctionRef itself");
+            assert_eq!(sender, Some(term.target()), "Terminated sender must be the ended FunctionRef itself");
             let target_id = lookup_ref_id(&ref_ids.lock(), term.target());
             terminated.lock().record((new_id, target_id));
           } else if message.is::<Payload>() {
             forwarded.fetch_add(1, Ordering::SeqCst);
+            if sender.is_none() {
+              none_seen.fetch_add(1, Ordering::SeqCst);
+            }
           }
         });
         self.ref_ids.lock().insert(fref.as_actor_ref().key(), new_id);
@@ -768,8 +801,9 @@ impl Driver for FunctionRefDriver {
       },
       | "SendTo" => {
         let r = pick_i64(step, "r")? as usize;
-        let no_sender = self.executor().dead_letters();
-        self.frefs[r].1.tell(Payload, no_sender);
+        let target = self.frefs[r].1.as_actor_ref();
+        let sender = if pick_bool(step, "fromNoSender")? { target.no_sender() } else { self.probe.clone() };
+        self.frefs[r].1.tell(Payload, sender);
         self.executor().run_until_idle();
       },
       | other => {
@@ -837,6 +871,15 @@ fn a_callback_stops_an_unwatched_sibling_once() {
   run_test(FunctionRefDriver::default(), named_run(SIBLING_STOP_RUN)).unwrap();
 }
 
+// #1720: a send from noSender reaches the function as `None`, and its dead
+// letter, once the reference has ended, comes from the system's dead letters.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn a_send_from_no_sender_reaches_the_function_as_none() {
+  run_test(FunctionRefDriver::default(), named_run(NO_SENDER_RUN)).unwrap();
+  run_test(FunctionRefDriver::default(), named_run(NO_SENDER_DEAD_LETTER_RUN)).unwrap();
+}
+
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn function_ref_rejects_each_mutant() {
@@ -854,11 +897,32 @@ fn function_ref_rejects_each_mutant() {
       },
       RunMutant {
         name: "runs-ended",
-        from: "action sendTo(r: int): bool = all {",
-        to: "action sendTo(r: int): bool = sendToBugRunsEnded(r)\n  action sendToFixed(r: int): bool = all {",
+        from: SEND_TO,
+        to: "action sendTo(r: int, fromNoSender: bool): bool = sendToBugRunsEnded(r)",
         run: "sendToRunsOnlyWhileRegisteredTest",
         at: "SendTo",
         differs: |model, rust| model.forwarded == 2 && rust.forwarded == 1,
+      },
+      RunMutant {
+        name: "no-sender-as-a-stand-in",
+        from: SEND_TO,
+        to: NO_SENDER_AS_A_STAND_IN,
+        run: NO_SENDER_RUN,
+        at: "SendTo",
+        differs: |model, rust| model.none_seen == 0 && rust.none_seen == 1,
+      },
+      RunMutant {
+        name: "no-sender-dead-letter-from-a-stand-in",
+        from: SEND_TO,
+        to: NO_SENDER_AS_A_STAND_IN,
+        run: NO_SENDER_DEAD_LETTER_RUN,
+        at: "SendTo",
+        differs: |model, rust| {
+          model.dead_messages == 1
+            && rust.dead_messages == 1
+            && model.dead_from_dead_letters == 0
+            && rust.dead_from_dead_letters == 1
+        },
       },
       RunMutant {
         name: "double-notify",

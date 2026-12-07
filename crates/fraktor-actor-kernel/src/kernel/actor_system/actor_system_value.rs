@@ -237,16 +237,18 @@ impl ActorSystem {
       .get::<crate::kernel::actor::DebugSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::DebugSettings::defaults);
-    // Pekko ActorSystemImpl (ActorSystem.scala:984): `new EventStream(this, DebugEventStream)`.
-    let event_stream = EventStream::new(system, debug.event_stream());
-    Executor::lend(&executor, |executor| executor.set_event_stream(event_stream.clone()));
-    // Pekko `LoggingBus.startDefaultLoggers` sets `pekko.loglevel` on the
-    // system's event stream when the system starts (`event/Logging.scala`).
     let logging = setup
       .get::<crate::kernel::actor::LoggingSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::LoggingSettings::defaults);
-    event_stream.set_log_level(logging.log_level());
+    // Pekko ActorSystem.scala:984-985 makes the stream and starts its stdout
+    // logger, so the scheduler's tick warning (:996) is printed.
+    let event_stream = EventStream::new(system, debug.event_stream());
+    event_stream.start_stdout_logger(logging.stdout_log_level());
+    Executor::lend(&executor, |executor| executor.set_event_stream(event_stream.clone()));
+    // Pekko `LoggingBus.startDefaultLoggers` sets `pekko.loglevel` and takes
+    // the standard out logger off (`event/Logging.scala:120-178`).
+    event_stream.end_startup_logging(logging.log_level());
     event_stream.apply_logging_filter_setup(&setup);
     if let Some(settings) = setup.get::<DispatchSettings>() {
       Executor::lend(&executor, |executor| executor.set_dispatch_settings(settings.clone()));
@@ -701,7 +703,7 @@ impl ActorSystem {
   /// it with the same cause.
   pub fn function_ref<H>(&mut self, name: &str, handler: H) -> ActorRef
   where
-    H: Fn(&ActorRef, crate::kernel::message::Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, crate::kernel::message::Message) + Send + Sync + 'static,
   {
     Executor::lend(&self.executor, |executor| executor.function_ref(name, handler))
   }

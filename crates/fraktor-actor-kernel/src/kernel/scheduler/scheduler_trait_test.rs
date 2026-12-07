@@ -221,7 +221,7 @@ fn repeating_message_helpers_send_then_stop_for_terminated_receiver() {
   let mut system = ActorSystem::new("SchedulerTerminatedOrder", Arc::new(ChannelBoundary::new()));
   let dead_letter_count = Arc::new(AtomicUsize::new(0));
   let counter_for_probe = Arc::clone(&dead_letter_count);
-  let probe = system.function_ref("dead-letter-probe", move |_: &ActorRef, message: Message| {
+  let probe = system.function_ref("dead-letter-probe", move |_: Option<&ActorRef>, message: Message| {
     if message.downcast_ref::<DeadLetter>().is_some() {
       counter_for_probe.fetch_add(1, Ordering::SeqCst);
     }

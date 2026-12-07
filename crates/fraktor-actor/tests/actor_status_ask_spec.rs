@@ -91,8 +91,8 @@ struct AskSender {
 }
 
 impl AskSender {
-  fn set(&self, sender: &ActorRef) {
-    *self.sender.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sender.clone());
+  fn set(&self, sender: Option<&ActorRef>) {
+    *self.sender.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = sender.cloned();
   }
 
   fn take(&self) -> ActorRef {
@@ -224,7 +224,8 @@ fn ask_first_status_failure_wins_over_later_reply_and_timeout() {
   let mut system = system();
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
+  let responder =
+    system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| captured.set(sender));
 
   let ask = responder.ask_with_timeout("question", Timeout::new(Duration::from_millis(60)));
   let sender = ask_sender.take();
@@ -246,7 +247,8 @@ fn ask_timeout_wins_over_late_status_failure() {
   attach_wait_driver(&system);
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
+  let responder =
+    system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| captured.set(sender));
 
   let ask = responder.ask_with_timeout("question", Timeout::new(Duration::from_millis(40)));
   let sender = ask_sender.take();
@@ -287,12 +289,13 @@ fn pipe_to_unwraps_status_success_and_forwards_status_failure() {
 
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
+  let responder =
+    system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| captured.set(sender));
 
   let sink = Sink::default();
   let recorder = sink.clone();
   let recipient =
-    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+    system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
   let before_success = responder.ask("q-success-before");
   before_success.pipe_to(recipient.clone());
@@ -367,11 +370,11 @@ fn ask_with_status_propagates_status_failure() {
 #[test]
 fn pipe_to_sends_status_failure_when_the_ask_expires() {
   let mut system = system();
-  let silent = system.function_ref("silent", |_sender: &ActorRef, _message: Message| {});
+  let silent = system.function_ref("silent", |_sender: Option<&ActorRef>, _message: Message| {});
   let sink = Sink::default();
   let recorder = sink.clone();
   let recipient =
-    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+    system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
   let ask = silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(100)));
   ask.pipe_to(recipient);
@@ -388,11 +391,11 @@ fn pipe_to_sends_status_failure_when_the_ask_expires() {
 #[test]
 fn pipe_to_sends_status_failure_when_a_dropped_ask_expires() {
   let mut system = system();
-  let silent = system.function_ref("silent", |_sender: &ActorRef, _message: Message| {});
+  let silent = system.function_ref("silent", |_sender: Option<&ActorRef>, _message: Message| {});
   let sink = Sink::default();
   let recorder = sink.clone();
   let recipient =
-    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+    system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
   silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(100))).pipe_to(recipient);
 
@@ -406,11 +409,11 @@ fn pipe_to_sends_status_failure_when_a_dropped_ask_expires() {
 fn pipe_to_after_the_ask_expired_sends_status_failure() {
   let mut system = system();
   attach_wait_driver(&system);
-  let silent = system.function_ref("silent", |_sender: &ActorRef, _message: Message| {});
+  let silent = system.function_ref("silent", |_sender: Option<&ActorRef>, _message: Message| {});
   let sink = Sink::default();
   let recorder = sink.clone();
   let recipient =
-    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+    system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
   let ask = silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(40)));
   let AskError::AskTimedOut(expected) = ask.try_await_result(Duration::from_secs(2)).expect_err("the ask expires")
@@ -431,7 +434,7 @@ fn pipe_to_an_ask_of_a_terminated_recipient_sends_status_failure() {
   let sink = Sink::default();
   let recorder = sink.clone();
   let recipient =
-    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+    system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
   let ask = system.dead_letters().ask_with_timeout("question", Timeout::new(ASK_TIMEOUT));
   ask.pipe_to(recipient);
@@ -447,11 +450,12 @@ fn pipe_to_sends_only_the_reply_when_the_deadline_passes_after_it() {
   let mut system = system();
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
+  let responder =
+    system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| captured.set(sender));
   let sink = Sink::default();
   let recorder = sink.clone();
   let recipient =
-    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+    system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
   let ask = responder.ask_with_timeout("question", Timeout::new(Duration::from_secs(1)));
   ask.pipe_to(recipient);
@@ -470,7 +474,7 @@ fn pipe_to_sends_only_the_reply_when_the_deadline_passes_after_it() {
 fn pipe_to_a_probe_gets_status_failure_when_the_ask_expires() {
   let mut spec = FraktorSpec::new("PipeToAskTimeout");
   let mut probe = TestProbe::new(spec.system_mut());
-  let silent = spec.system_mut().function_ref("silent", |_sender: &ActorRef, _message: Message| {});
+  let silent = spec.system_mut().function_ref("silent", |_sender: Option<&ActorRef>, _message: Message| {});
 
   silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(200))).pipe_to(probe.ref_handle());
 

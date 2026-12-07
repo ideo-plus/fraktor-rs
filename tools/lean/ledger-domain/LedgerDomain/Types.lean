@@ -21,12 +21,11 @@ set_option maxRecDepth 2048
 namespace ledger_domain
 
 /-- [ledger_domain::domain::record_tally::RecordTally]
-    Source: 'src/domain/record_tally.rs', lines 4:0-14:1
+    Source: 'src/domain/record_tally.rs', lines 4:0-11:1
     Visibility: public -/
 structure domain.record_tally.RecordTally where
   len : Std.U32
-  rollup_invalid : Std.U32
-  strict_invalid : Std.U32
+  invalid : Std.U32
   duplicate_names : Bool
 
 /-- [ledger_domain::domain::record_list::RecordList]

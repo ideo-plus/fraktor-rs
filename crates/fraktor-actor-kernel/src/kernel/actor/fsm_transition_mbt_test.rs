@@ -231,7 +231,7 @@ impl World {
     let listeners = [(0, "listener-1"), (1, "listener-2")].map(|(index, name)| {
       let inbox = log.clone();
       let held = probe(name);
-      system.function_ref(name, move |_: &ActorRef, message: Message| {
+      system.function_ref(name, move |_: Option<&ActorRef>, message: Message| {
         let _held = &held;
         if let Some(notice) = notice_of(&message) {
           inbox.lock().inbox[index].push(notice);
@@ -241,7 +241,7 @@ impl World {
     let watched = listeners.clone();
     let dead = log.clone();
     let held = probe("dead-letters");
-    let dead_letters = system.function_ref("dead-letters", move |_: &ActorRef, message: Message| {
+    let dead_letters = system.function_ref("dead-letters", move |_: Option<&ActorRef>, message: Message| {
       let _held = &held;
       let Some(letter) = message.downcast_ref::<DeadLetter>() else {
         return;
@@ -256,7 +256,7 @@ impl World {
     assert!(system.event_stream().subscribe(Some(dead_letters), EventClass::of::<DeadLetter>()));
     let answers = log.clone();
     let held = probe("prober");
-    let prober = system.function_ref("prober", move |_: &ActorRef, message: Message| {
+    let prober = system.function_ref("prober", move |_: Option<&ActorRef>, message: Message| {
       let _held = &held;
       if let Some(answer) = message.downcast_ref::<(i32, usize)>() {
         answers.lock().probe = Some(*answer);

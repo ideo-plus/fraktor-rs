@@ -19,13 +19,13 @@
 //   (Pekko v2.0.0)
 // Original test names are kept as comments next to the ported cases.
 //
-// Eight of the nine cases are ported here: "unlock the lock" (`:120-169`),
-// "log termination" (`:171-187`), the three `onTermination` cases (`:189-261`),
-// the two `LoggingFSM` cases (`:263-313`, `:315-333`, #1658), and "allow
-// cancelling stateTimeout by issuing forMax(Duration.Inf)" (`:354-386`). The
-// remaining case, "allow transforming of state results" (`:335-352`), needs
-// `transform`. The termination contract of the first and of the
-// `LoggingFSM` case is checked in `fsm_termination_test.rs`.
+// All nine cases are ported here: "unlock the lock" (`:120-169`), "log
+// termination" (`:171-187`), the three `onTermination` cases (`:189-261`),
+// the two `LoggingFSM` cases (`:263-313`, `:315-333`, #1658), "allow
+// transforming of state results" (`:335-352`, #1659), and "allow cancelling
+// stateTimeout by issuing forMax(Duration.Inf)" (`:354-386`). The
+// termination contract of the first and of the `LoggingFSM` case is checked
+// in `fsm_termination_test.rs`.
 //
 // The original's machines are `FSM[Int, Null]` and `FSM[String, Null]`, whose
 // data type has the single value `null`; the port's data is `()`, which also
@@ -645,5 +645,39 @@ fn fills_rolling_event_log_and_hands_it_out() {
   fsmref.tell("log", spec.test_actor());
   let entries: Entries = spec.expect_msg_type();
   assert_eq!(as_tuples(&entries), vec![(1, 1, "log"), (1, 1, "count"), (1, 2, "log")]);
+  spec.terminate();
+}
+
+// "allow transforming of state results" (`:335-352`)
+//
+// The original's `andThen` is the partial function `{ case _ => goto(1) }`;
+// the port's is a total function, which here replaces every answer.
+#[test]
+fn allows_transforming_of_state_results() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let fsmref = spec.system_mut().actor_of(Props::new(|| {
+    let mut fsm: Fsm<i32, i32> = Fsm::new();
+    fsm.start_with(0, 0);
+    fsm.when(
+      0,
+      Fsm::transform(|_context: &mut ActorContext<'_>, _view: &FsmView<i32>, event: &Message, _: &i32| {
+        match word(event)? {
+          | "go" => Some(FsmState::stay()),
+          | _ => None,
+        }
+      })
+      .using(|_state| FsmState::goto(1)),
+    );
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _: &i32| {
+      Some(FsmState::stay())
+    });
+    fsm
+  }));
+  fsmref.tell(SubscribeTransitionCallBack(spec.test_actor()), spec.test_actor());
+  fsmref.tell("go", spec.test_actor());
+  let current: CurrentState<i32> = spec.expect_msg_type();
+  assert_eq!((current.fsm, current.state), (fsmref.clone(), 0));
+  let transition: Transition<i32> = spec.expect_msg_type();
+  assert_eq!((transition.fsm, transition.from, transition.to), (fsmref, 0, 1));
   spec.terminate();
 }
