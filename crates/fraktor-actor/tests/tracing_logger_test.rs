@@ -120,7 +120,10 @@ fn a_marker_property_named_like_a_field_of_the_event() {
   let pick = |event: &CapturedEvent| event.field("pekkoSource") == Some(SOURCE);
   spec.await_cond(|| !capture.events(pick).is_empty(), Duration::from_secs(5));
   let event = capture.events(pick).remove(0);
-  assert_eq!(event.names(), ["message", "marker", "message", "pekkoAddress", "pekkoSource", "pekkoUid", "sourceActorSystem"]);
+  assert_eq!(
+    event.names(),
+    ["message", "marker", "message", "pekkoAddress", "pekkoSource", "pekkoUid", "sourceActorSystem"]
+  );
   assert_eq!(event.fields[0].1, "the message");
   assert_eq!(event.fields[2].1, "from the marker");
   spec.terminate();
