@@ -229,7 +229,9 @@ fn stash_buffer_rejects_a_clear_that_misses_the_call() {
 // must part at the stash into the full buffer.
 #[test]
 fn stash_buffer_rejects_a_buffer_that_drops_the_overflow() {
-  for (run, rows) in runs(include_str!("stash_buffer_drops_the_overflow_traces.json")) {
+  let runs = runs(include_str!("stash_buffer_drops_the_overflow_traces.json"));
+  assert_eq!(runs.len(), 1, "the run that overflows the buffer is replayed");
+  for (run, rows) in runs {
     match replay(&rows).map_err(|diverged| *diverged) {
       | Err(Diverged { step, model, buffer })
         if step == "stash" && model.overflows == 0 && buffer.overflows == 1 && buffer.buffer == [1, 2, 3] => {},
@@ -244,7 +246,9 @@ fn stash_buffer_rejects_a_buffer_that_drops_the_overflow() {
 // part at the call.
 #[test]
 fn stash_buffer_rejects_a_call_that_loses_what_it_takes() {
-  for (run, rows) in runs(include_str!("stash_buffer_loses_what_it_takes_traces.json")) {
+  let runs = runs(include_str!("stash_buffer_loses_what_it_takes_traces.json"));
+  assert_eq!(runs.len(), 1, "the run with a partial unstash is replayed");
+  for (run, rows) in runs {
     match replay(&rows).map_err(|diverged| *diverged) {
       | Err(Diverged { step, model, buffer })
         if step.starts_with("call(") && model.delivered.is_empty() && buffer.delivered == [1] => {},

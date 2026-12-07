@@ -4,10 +4,13 @@
   "spec": "crates/fraktor-actor-typed/specs/stash_buffer.qnt",
   "module": "stash_buffer",
   "run": "bugOverflowNotRecordedTest",
-  "replay": "stash-buffer-drops-the-overflow",
+  "replay": "stash-buffer",
   "evidence": {
     "operation": "容量 3 の buffer に 3 件 stash し、4 件目を満杯の buffer に stash する",
     "observation": "4 件目は buffer に入らず overflow として数えられ、buffer は [1, 2, 3] のまま。overflow を数えずに捨てる変異は messagesConserved が破れて invariant 違反になる",
+    "reach": {
+      "fixture_key": "enforceCapacityTest"
+    },
     "pending": {
       "quint": "修正前の invariant は overflow を数えずに捨てる変異を quint run（2000 traces・15 steps・seed 42）ですり抜けた。修正後は同じ変異が [violation] になり、負の対照 bugOverflowNotRecordedTest が quint test で通ることを手元で確かめた。CI の記録はまだない",
       "rust": "再生 stash-buffer-drops-the-overflow が、変異の enforceCapacityTest を 4 件目の stash で overflows の食い違い（模型 0、Rust 1）として退けることを手元の cargo test で確かめた。CI の記録はまだない",
