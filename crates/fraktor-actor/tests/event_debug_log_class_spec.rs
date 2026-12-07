@@ -207,6 +207,8 @@ fn subscription_debug_keeps_class_zero_and_explicit_debug_keeps_the_publishers_c
     let debug: Debug = spec.expect_msg_type();
     assert_eq!((debug.log_source(), debug.log_class(), debug.message()), ("EventStream", 0, text.as_str()));
   }
+  // A stream made directly passes no level until one is set (#1616).
+  stream.set_log_level(LogLevel::Debug);
   for class in [i32::MIN, -1, 0, 3, i32::MAX] {
     LogPublisher::new(&stream, "manual", LogClass::new(class)).log::<i32>(LogLevel::Debug, "manual", &[]);
     let debug: Debug = spec.expect_msg_type();
