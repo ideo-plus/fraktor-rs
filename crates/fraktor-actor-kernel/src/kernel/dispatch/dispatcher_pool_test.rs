@@ -24,6 +24,9 @@ use portable_atomic::{AtomicUsize, Ordering};
 use super::{DispatcherPool, Ticket};
 use crate::kernel::sync::Arc;
 
+// Replays specs/dispatcher_pool_slots.qnt traces on the pool (#1565).
+mod dispatcher_pool_slots_mbt_test;
+
 /// Counts the tickets it is handed without running them, and refuses them
 /// after shutdown.
 #[derive(Default)]
@@ -60,8 +63,8 @@ fn removed_pinned_executors_leave_the_table() {
     pool.park(slot);
     pool.remove(slot);
   }
-  assert_eq!(pool.executors.lock().len(), 1, "only the default executor stays");
-  assert!(pool.parked.lock().is_empty(), "the tickets of removed slots go with them");
+  assert_eq!(pool.slots.lock().executors.len(), 1, "only the default executor stays");
+  assert!(pool.slots.lock().parked.is_empty(), "the tickets of removed slots go with them");
   assert_eq!(pool.parked_total.load(Ordering::Acquire), 0);
   assert!(pool.parked_slots().is_empty());
 }
@@ -90,4 +93,25 @@ fn a_ticket_is_not_kept_for_a_removed_slot() {
   pool.park(slot);
   assert!(pool.parked_slots().is_empty());
   assert!(!pool.unpark(slot));
+}
+
+/// A ticket parked from a pinned actor's thread while the actor's executor
+/// is removed on another thread is either removed with the slot or not kept:
+/// no slot that left keeps a ticket, whatever the order of the two.
+#[test]
+fn a_ticket_parked_while_its_slot_is_removed_is_not_left_behind() {
+  let pool = Arc::new(pool());
+  for _ in 0..2_000 {
+    let slot = pool.add(Arc::new(Counting::default()));
+    let parking = Arc::clone(&pool);
+    let parker = std::thread::spawn(move || {
+      for _ in 0..8 {
+        parking.park(slot);
+      }
+    });
+    pool.remove(slot);
+    parker.join().expect("the parking thread returns");
+    assert!(pool.parked_slots().is_empty(), "slot {slot} left a ticket behind");
+    assert_eq!(pool.parked_total.load(Ordering::Acquire), 0);
+  }
 }
