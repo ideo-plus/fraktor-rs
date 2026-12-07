@@ -65,22 +65,24 @@ fn test_actor_stop_sends_queued_dead_letters_before_terminated() {
 #[test]
 fn test_actor_kill_logs_error_event_before_stopping() {
   let mut spec = FraktorSpec::new("TestActorKillErrorLog");
-  let mut error_probe = TestProbe::new(spec.system_mut());
+  let mut observer = TestProbe::new(spec.system_mut());
   let target = TestProbe::new(spec.system_mut());
   let target_ref = target.ref_handle();
 
-  spec.system().event_stream().subscribe(Some(error_probe.ref_handle()), EventClass::of::<Error>());
-  let mut watcher = TestProbe::new(spec.system_mut());
-  watcher.watch(&target_ref);
+  spec.system().event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<Error>());
+  observer.watch(&target_ref);
 
   target_ref.tell(Kill, spec.system().dead_letters());
-  let terminated = watcher.expect_msg_terminated_within(Duration::from_secs(3));
-  assert_eq!(terminated.target(), &target_ref);
+  let first = observer.fish_for_message(Duration::from_secs(3), |_| true);
+  let second = observer.fish_for_message(Duration::from_secs(3), |_| true);
 
-  let event = error_probe.fish_for_message(Duration::from_millis(500), |msg| msg.downcast_ref::<Error>().is_some());
-  let error = event.downcast_ref::<Error>().expect("received event must be Error");
+  let error = first.downcast_ref::<Error>().unwrap_or_else(|| {
+    panic!("expected Error before Terminated (FaultHandling.scala:404-422), got first={}", first.payload_type_name())
+  });
   assert_eq!(error.message(), "Kill");
   assert_eq!(error.log_source(), target_ref.path().to_string());
+  let terminated = second.downcast_ref::<Terminated>().expect("second notification must be Terminated");
+  assert_eq!(terminated.target(), &target_ref);
 
   spec.terminate();
 }

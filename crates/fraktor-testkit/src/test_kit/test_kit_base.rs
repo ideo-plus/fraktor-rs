@@ -124,11 +124,11 @@ impl TestKitBase {
   fn await_start(&self, max: Duration) {
     let deadline = Instant::now() + max;
     while !self.queue.has_started() {
+      let left = deadline.saturating_duration_since(Instant::now());
+      assert!(left > Duration::ZERO, "timeout {max:?} expired while the test actor started");
       if self.system.run_one() {
         continue;
       }
-      let left = deadline.saturating_duration_since(Instant::now());
-      assert!(left > Duration::ZERO, "timeout {max:?} expired while the test actor started");
       self.await_one(left.min(POLL_INTERVAL));
     }
   }
@@ -253,10 +253,11 @@ impl TestKitBase {
   /// costs at most `max` rather than `n * max`.
   pub(crate) fn receive_n(&mut self, n: usize, max: Duration) -> Vec<ReceivedMessage> {
     let stop = Instant::now() + max;
+    let mut budget = SETTLE_LIMIT;
     let mut received = Vec::with_capacity(n);
     for got in 0..n {
       let remaining = stop.saturating_duration_since(Instant::now());
-      let Some(message) = self.receive_one(remaining) else {
+      let Some(message) = self.receive_one_settling(remaining, &mut budget) else {
         panic!("timeout ({max:?}) while expecting {n} messages (got {got})");
       };
       received.push(message);
@@ -297,13 +298,14 @@ impl TestKitBase {
     let mut picked = Vec::new();
     let mut last_picked = None;
     let mut waited = false;
+    let mut budget = SETTLE_LIMIT;
     while picked.len() < limits.message_limit() {
       waited = true;
       let mut wait = stop.saturating_duration_since(Instant::now());
       if let Some(idle) = limits.idle_limit() {
         wait = wait.min(idle);
       }
-      let Some(received) = self.receive_one(wait) else {
+      let Some(received) = self.receive_one_settling(wait, &mut budget) else {
         break;
       };
       match pick(received.message()) {
@@ -395,7 +397,8 @@ impl TestKitBase {
       }
       let left = finish.saturating_duration_since(Instant::now());
       if left == Duration::ZERO {
-        if self.settle() {
+        let mut budget = SETTLE_LIMIT;
+        if self.settle(&mut budget) {
           continue;
         }
         self.last_was_no_msg = true;
@@ -421,9 +424,10 @@ impl TestKitBase {
   /// abandoned at the deadline.
   pub(crate) fn fish_for_message(&mut self, max: Duration, predicate: impl Fn(&Message) -> bool) -> Message {
     let end = Instant::now() + max;
+    let mut budget = SETTLE_LIMIT;
     loop {
       let remaining = end.saturating_duration_since(Instant::now());
-      let Some(received) = self.receive_one(remaining) else {
+      let Some(received) = self.receive_one_settling(remaining, &mut budget) else {
         panic!("timeout ({max:?}) during fishForMessage");
       };
       if predicate(received.message()) {
@@ -441,9 +445,10 @@ impl TestKitBase {
   /// that is already queued is still taken at the deadline.
   pub(crate) fn fish_for_specific_message<T>(&mut self, max: Duration, pick: impl Fn(&Message) -> Option<T>) -> T {
     let end = Instant::now() + max;
+    let mut budget = SETTLE_LIMIT;
     loop {
       let remaining = end.saturating_duration_since(Instant::now());
-      let Some(received) = self.receive_one(remaining) else {
+      let Some(received) = self.receive_one_settling(remaining, &mut budget) else {
         panic!("timeout ({max:?}) during fishForSpecificMessage");
       };
       if let Some(value) = pick(received.message()) {
@@ -578,6 +583,17 @@ impl TestKitBase {
   /// Because the deadline is checked between single deliveries and settling
   /// is bounded, a wait ends on time even while another actor keeps sending.
   pub(crate) fn receive_one(&mut self, max: Duration) -> Option<ReceivedMessage> {
+    let mut budget = SETTLE_LIMIT;
+    self.receive_one_settling(max, &mut budget)
+  }
+
+  /// Does what [`receive_one`](Self::receive_one) does, settling at most
+  /// `budget` messages once the time is up and spending them from `budget`.
+  ///
+  /// A call that waits for several messages under one deadline shares one
+  /// budget across its waits, so messages that keep arriving after the
+  /// deadline cannot keep it settling.
+  fn receive_one_settling(&mut self, max: Duration, budget: &mut usize) -> Option<ReceivedMessage> {
     let max = self.clamp(max);
     self.last_was_no_msg = false;
     let deadline = Instant::now() + max;
@@ -588,7 +604,7 @@ impl TestKitBase {
       }
       let remaining = deadline.saturating_duration_since(Instant::now());
       if remaining == Duration::ZERO {
-        if self.settle() {
+        if self.settle(budget) {
           continue;
         }
         self.last_message = None;
@@ -602,8 +618,8 @@ impl TestKitBase {
   }
 
   /// Delivers the messages the system still holds, until the test actor has
-  /// queued one, nothing is left, or [`SETTLE_LIMIT`] messages have been
-  /// delivered. Returns whether the queue of the test actor holds a message.
+  /// queued one, nothing is left, or `budget` is spent. Each delivery spends
+  /// one from `budget`. Returns whether the queue of the test actor holds a message.
   ///
   /// Pekko's test actor runs on the calling-thread dispatcher, so a message
   /// sent to it is in the queue before `tell` returns, and a wait whose time
@@ -611,11 +627,12 @@ impl TestKitBase {
   /// whose time is up settles the system before it reports that nothing
   /// arrived. The limit keeps an actor that never stops sending from holding
   /// the wait past its deadline.
-  fn settle(&self) -> bool {
-    for _ in 0..SETTLE_LIMIT {
-      if self.queue.has_messages() || !self.system.run_one() {
+  fn settle(&self, budget: &mut usize) -> bool {
+    while *budget > 0 && !self.queue.has_messages() {
+      if !self.system.run_one() {
         break;
       }
+      *budget -= 1;
     }
     self.queue.has_messages()
   }

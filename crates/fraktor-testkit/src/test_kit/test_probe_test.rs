@@ -238,6 +238,38 @@ fn a_failing_pilot_restarts_the_probe_without_its_pilot_and_filter() {
   assert!(!system.is_actor_terminated(&probe_ref), "the failure restarts the probe instead of stopping it");
 }
 
+/// Sends `"noise"` to the probe on every tick and ticks itself again.
+struct NoiseSender {
+  probe: ActorRef,
+}
+
+impl Actor for NoiseSender {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<usize>().is_some() {
+      self.probe.tell("noise", context.self_ref());
+      context.self_ref().tell(1usize, context.self_ref());
+    }
+  }
+}
+
+#[test]
+fn fish_for_message_times_out_while_an_actor_keeps_sending_it_noise() {
+  let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
+  let mut probe = TestProbe::new(&mut system);
+  let probe_ref = probe.ref_handle();
+  let actor = system.actor_of(Props::new(move || NoiseSender { probe: probe_ref.clone() }));
+  actor.tell(1usize, actor.clone());
+  let started = std::time::Instant::now();
+
+  let outcome = catch_unwind(AssertUnwindSafe(|| {
+    probe.fish_for_message(Duration::from_millis(200), |message| *message == "never");
+  }));
+
+  let elapsed = started.elapsed();
+  assert!(outcome.is_err(), "fish_for_message returned although no message matched");
+  assert!(elapsed < Duration::from_secs(4), "fish_for_message kept settling after its deadline for {elapsed:?}");
+}
+
 #[test]
 fn receive_while_takes_the_messages_of_the_probe() {
   let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
