@@ -239,7 +239,7 @@ impl WeakActorSystem {
     target: &ActorRef,
     ack: &portable_atomic::AtomicBool,
     message: Message,
-    reply: crate::kernel::sync::Arc<spin::Mutex<SyncSetStateReply>>,
+    reply: crate::kernel::sync::Arc<crate::kernel::sync::LockCell<SyncSetStateReply>>,
   ) -> Result<Option<Duration>, String> {
     Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state(target, ack, message, reply))
   }
@@ -251,7 +251,7 @@ impl WeakActorSystem {
     &self,
     target: &ActorRef,
     message: Message,
-    reply: crate::kernel::sync::Arc<spin::Mutex<SyncSetStateReply>>,
+    reply: crate::kernel::sync::Arc<crate::kernel::sync::LockCell<SyncSetStateReply>>,
   ) -> Result<Result<Option<Duration>, String>, Message> {
     Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state_on_suspended(target, message, reply))
   }

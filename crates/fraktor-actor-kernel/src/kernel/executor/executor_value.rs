@@ -5666,7 +5666,7 @@ impl SharedTables {
     target: &ActorRef,
     ack: &portable_atomic::AtomicBool,
     message: Message,
-    reply: Arc<spin::Mutex<SyncSetStateReply>>,
+    reply: Arc<LockCell<SyncSetStateReply>>,
   ) -> Result<Option<Duration>, String> {
     if self.is_actor_terminated(target) {
       return Err(String::from("underlying actor is terminated"));
@@ -5689,7 +5689,7 @@ impl SharedTables {
     &self,
     target: &ActorRef,
     message: Message,
-    reply: Arc<spin::Mutex<SyncSetStateReply>>,
+    reply: Arc<LockCell<SyncSetStateReply>>,
   ) -> Result<Result<Option<Duration>, String>, Message> {
     if self.is_actor_terminated(target) {
       return Ok(Err(String::from("underlying actor is terminated")));
@@ -5711,13 +5711,13 @@ impl SharedTables {
     target: &ActorRef,
     sync_frame: SyncFrameGuard<'_>,
     outcome: RunOutcome,
-    reply: &spin::Mutex<SyncSetStateReply>,
+    reply: &LockCell<SyncSetStateReply>,
   ) -> Result<Option<Duration>, String> {
     let frame_stopped = sync_frame.finish();
     if let RunOutcome::Failed { message, .. } = outcome {
       return Err(message.unwrap_or_default());
     }
-    let reply = reply.lock().clone();
+    let reply = reply.with(|reply| reply.clone());
     match reply {
       | SyncSetStateReply::Failed(message) => Err(message),
       // Pekko's setState with an explicit stop reason returns normally.
