@@ -52,6 +52,9 @@ const ADDRESS_FIELD: &str = "pekkoAddress";
 ///   field `marker` with its name, and an event with a cause the field `cause`
 ///   with the cause's name and message, the parts SLF4J takes as the marker
 ///   and the `Throwable`.
+/// - Each property of the marker is one field, written as a context value is.
+///   Pekko puts the properties in the MDC first (`Slf4jLogger.withMdc`), so a
+///   field below of the same name replaces a property.
 /// - The fields `pekkoSource`, `sourceActorSystem` and `pekkoAddress`, and one
 ///   field for each entry of the event's diagnostic context, carry what
 ///   Pekko puts in SLF4J's MDC under the same names. A context entry named
@@ -96,6 +99,9 @@ impl TracingLogger {
 
   fn log(&self, level: Level, event: &dyn LogEvent) {
     let mut attributes = BTreeMap::new();
+    if let Some(marker) = event.marker() {
+      insert_mdc(&mut attributes, marker.properties());
+    }
     attributes.insert(String::from(SOURCE_FIELD), String::from(event.log_source()));
     if let Some(system) = &self.system {
       attributes.insert(String::from(ACTOR_SYSTEM_FIELD), system.name.clone());

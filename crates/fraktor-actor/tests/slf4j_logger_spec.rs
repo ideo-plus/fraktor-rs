@@ -21,26 +21,25 @@
 // pattern in logback-test.xml. The port starts `TracingLogger` as the
 // system's logger and checks the `tracing` events a global subscriber
 // receives: the level, the target (logback's `logger=`) and the fields
-// (logback's `%X{...}`, `msg=` and `marker=`). It keeps seven cases:
+// (logback's `%X{...}`, `msg=` and `marker=`). It keeps eight cases:
 //   * "log error with stackTrace"
 //   * "log info with parameters"
 //   * "log info with marker"
+//   * "log info with marker and properties"
 //   * "put custom MDC values when specified"
 //   * "support null marker"
 //   * "Support null values in custom MDC"
 //   * "include actorSystem name in sourceActorSystem"
 // Pekko's `null` marker is an event without a marker here, and its `null`
 // MDC value is `None`, which the logger writes as `null` as `String.valueOf`
-// does. The first, second, fourth and sixth also match `sourceThread` in the
+// does. The first, second, fifth and seventh also match `sourceThread` in the
 // original; the log events carry no thread yet, so that part waits for the
 // thread name of #304. The first also matches the stack trace lines of the cause, which a
 // Rust cause does not have; the cause is matched as `<name>: <message>`, the
 // line a `Throwable` starts with. The first also matches `pekkoUid`, which
 // waits for the system's uid (#1238).
 //
-// The other seven are not ported here (docs/design/issue-1219-tracing-logger.md):
-//   * "log info with marker and properties": `LogMarker` has no properties
-//     (#1354).
+// The other six are not ported here (docs/design/issue-1219-tracing-logger.md):
 //   * "log info with slf4j marker", "log info with slf4j marker and MDC":
 //     SLF4J's `Marker`, which holds child markers, has no counterpart.
 //   * The four cases on `Logging(system, ...)` and `Logging(eventStream, ...)`
@@ -195,10 +194,30 @@ fn slf4j_logger_must_log_info_with_marker() {
   let (mut spec, stream, capture) = start(SYSTEM);
 
   LogMarkerAdapter::new(stream, "pekko://Slf4jLoggerSpecMarker/user/logProducer", LogClass::new(0))
-    .info(LogMarker::Security, "security-wise interesting message");
+    .info(LogMarker::security(), "security-wise interesting message");
 
   let event = await_event(&mut spec, capture, of_system(SYSTEM, "security-wise interesting message"));
   assert_eq!(event.field("marker"), Some("SECURITY"));
+  // `Security` has no properties, so the event has no field besides these.
+  assert_eq!(event.names(), ["message", "marker", "pekkoAddress", "pekkoSource", "sourceActorSystem"]);
+  spec.terminate();
+}
+
+#[test]
+fn slf4j_logger_must_log_info_with_marker_and_properties() {
+  const SYSTEM: &str = "Slf4jLoggerSpecMarkerProperties";
+  let (mut spec, stream, capture) = start(SYSTEM);
+  let mut properties = Mdc::new();
+  properties.insert(String::from("p1"), MdcValue::from(1_i32));
+  properties.insert(String::from("p2"), MdcValue::from("B"));
+
+  LogMarkerAdapter::new(stream, "pekko://Slf4jLoggerSpecMarkerProperties/user/logProducer", LogClass::new(0))
+    .info(LogMarker::with_properties("testMarker", properties), "interesting message");
+
+  let event = await_event(&mut spec, capture, of_system(SYSTEM, "interesting message"));
+  assert_eq!(event.field("marker"), Some("testMarker"));
+  assert_eq!(event.field("p1"), Some("1"));
+  assert_eq!(event.field("p2"), Some("B"));
   spec.terminate();
 }
 
