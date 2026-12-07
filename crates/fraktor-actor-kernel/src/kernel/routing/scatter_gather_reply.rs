@@ -25,12 +25,13 @@ use crate::kernel::executor::{ScatterGatherTimeoutKey, ShardBoundary, SharedTabl
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::pattern::{ReplyOutcome, ReplySink, TemporaryReply};
 use crate::kernel::routing::{AskTimeoutException, ScatterGatherRequest};
-use crate::kernel::sync::{Arc, Weak};
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
+use fraktor_actor_port::sync::LockFactory;
 
 /// Hands a routee's outcome to the shared request of the scatter-gather, and
 /// lets go of the request once it has.
 struct GatherSink {
-  request: spin::Mutex<Option<Arc<ScatterGatherRequest>>>,
+  request: LockCell<Option<Arc<ScatterGatherRequest>>>,
   /// The dead letters of the request's system, whose failure catcher guards
   /// the notices.
   dead_letters: ActorRef,
@@ -43,7 +44,7 @@ impl ReplySink for GatherSink {
       | ReplyOutcome::TimedOut(cause) => Message::new(Status::failure(cause)),
       | ReplyOutcome::Stopped => Message::new(Status::failure(ActorKilledException::new("Stopped"))),
     };
-    let request = self.request.lock().take();
+    let request = self.request.with(Option::take);
     match request {
       | Some(request) => request.complete_with(message, notify),
       | None => notify(),
@@ -83,8 +84,10 @@ impl ScatterGatherReply {
     target: String,
     message_type: &'static str,
   ) -> Option<ActorRef> {
-    let sink =
-      GatherSink { request: spin::Mutex::new(Some(request.clone())), dead_letters: request.dead_letters().clone() };
+    let sink = GatherSink {
+      request: LockCell::new(SpinLockFactory.new_lock(), "GatherSink::request", Some(request.clone())),
+      dead_letters: request.dead_letters().clone(),
+    };
     let pending = Arc::new(TemporaryReply::new(sink));
     let expire = {
       let pending = pending.clone();
