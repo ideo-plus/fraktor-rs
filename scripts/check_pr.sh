@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Runs the pre-PR gates locally (fast gates + Rust test/clippy/fmt/no_std/syn-check).
+# Runs the pre-PR gates locally (fast gates + Rust test/clippy/fmt/no_std/syn-check,
+# and the jobs of ci.yml outside its check job that a Spark host can run).
 #
 # By default only the crates changed since the merge-base with main and the
-# crates that depend on them are checked (scripts/select_rust_scope.py), and the
-# fast gates are the ones the change affects. --all checks the whole workspace,
-# as the PR's CI always does.
+# crates that depend on them are checked (scripts/select_rust_scope.py), the
+# fast gates are the ones the change affects, and the jobs outside the check
+# job are the ones whose inputs changed (scripts/select_check_pr_jobs.py, #1960).
+# --all checks the whole workspace and runs every job, as merge_group does.
 #
 # At most the number in ~/.config/heavy-queue/slots (default 3) of heavy runs
 # proceed at once on the machine; the rest wait in order and print their
@@ -84,9 +86,13 @@ stage_name=""
 stage_started=$SECONDS
 stage_times=()
 skipped=()
-# Every check skipped here still runs in the PR's CI and in merge_group
-# (Main PR CI calls ci.yml, whose check job runs all of them, #1502).
+# Every check skipped here still runs in merge_group (ci.yml's check job and the
+# jobs of #1960). A PR to main runs only light checks since #1778.
 skipped_report="$(mktemp)"
+# The lists of the tests each wrapped cargo test selects, for "MBT replays are selected" (#922, #1960).
+mbt_lists="$(mktemp -d)"
+# The coverage profiles of this run, apart from any other run of the same worktree.
+coverage_profiles="$(mktemp -d)"
 end_stage() {
   if [ -n "$stage_name" ]; then
     stage_times+=("$((SECONDS - stage_started))s  $stage_name")
@@ -116,8 +122,9 @@ report_stages() {
     skipped+=("$line")
   done < "$skipped_report"
   rm -f "$skipped_report"
+  rm -rf "$mbt_lists" "$coverage_profiles"
   if [ "${#skipped[@]}" -gt 0 ]; then
-    echo "check_pr: skipped here; the PR's CI and merge_group run them (scope: ${scope-unknown})"
+    echo "check_pr: skipped here; merge_group runs them (scope: ${scope-unknown})"
     for line in "${skipped[@]}"; do
       echo "  $line"
     done
@@ -131,6 +138,8 @@ else
   stage "select scope"
   scope="$(python3 scripts/select_rust_scope.py)"
 fi
+all_jobs="$(python3 scripts/select_check_pr_jobs.py --scope all)"
+selected_jobs="$(python3 scripts/select_check_pr_jobs.py --scope "$scope")"
 
 stage "fast gates"
 if [ "$scope" = all ]; then
@@ -151,6 +160,103 @@ fi
 in_scope() {
   [ "$scope" = all ] || [[ " $scope " == *" $1 "* ]]
 }
+
+# A cargo test of a CI step, wrapped as ci.yml wraps it, so that the step's
+# check of the MBT replays reads what it selects (scripts/mbt_test_selection.py).
+mbt_run() {
+  local job=$1 step=$2
+  shift 2
+  python3 scripts/mbt_test_selection.py --lists "$mbt_lists" --job "$job" run --step "$step" -- "$@"
+}
+# "MBT replays are selected" of a job; the extra arguments narrow it to the packages built here.
+mbt_check() {
+  local job=$1
+  shift
+  stage "MBT replays are selected ($job)"
+  python3 scripts/mbt_test_selection.py --lists "$mbt_lists" --job "$job" check "$@"
+}
+
+# The jobs of ci.yml outside the check job (#1960). Since #1778 a PR to main
+# runs none of them, so each runs here when its inputs changed. The job's
+# workspace builds in a directory of its own under target/, which a Spark
+# host keeps between runs. scripts/check_workflows_check_pr.py's JOBS says
+# where each job of ci.yml runs before merge_group.
+for job in $all_jobs; do
+  [[ " $selected_jobs " == *" $job "* ]] || skip "[jobs] $job" "no input of the job changed"
+done
+in_job() {
+  [[ " $selected_jobs " == *" $1 "* ]]
+}
+
+if in_job kernel-no-std; then
+  stage "[jobs] kernel-no-std (#964, #950)"
+  kernel_tests="$repo_root/target/kernel-source-tests"
+  CARGO_TARGET_DIR="$kernel_tests" cargo test -j "$jobs" --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support
+  CARGO_TARGET_DIR="$kernel_tests" mbt_run kernel-no-std "kernel unit tests with the blocking waits (#950)" cargo test -j "$jobs" --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api
+  mbt_check kernel-no-std
+fi
+
+# condition-one-coverage and fsm-timer-scan-coverage read the same test
+# binary, built once with coverage. A failure to add llvm-tools fails the stage.
+if in_job condition-one-coverage || in_job fsm-timer-scan-coverage; then
+  stage "[jobs] kernel-source-tests with coverage (build)"
+  if ! command -v jq >/dev/null 2>&1; then
+    echo "error: 'jq' is required to find the test binary built with coverage. Install it and rerun: bash scripts/check_pr.sh" >&2
+    exit 2
+  fi
+  rustup component add llvm-tools
+  coverage_dir="$repo_root/target/kernel-coverage"
+  coverage_binary="$(RUSTFLAGS="-C instrument-coverage" CARGO_TARGET_DIR="$coverage_dir" cargo test -j "$jobs" --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api --no-run --message-format=json \
+    | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "kernel_source_tests") | .executable')"
+  test -x "$coverage_binary"
+fi
+if in_job condition-one-coverage; then
+  stage "[jobs] condition-one-coverage (#985)"
+  python3 scripts/condition_one_coverage.py --binary "$coverage_binary" --out "$coverage_profiles/condition-one"
+fi
+if in_job fsm-timer-scan-coverage; then
+  stage "[jobs] fsm-timer-scan-coverage"
+  python3 scripts/fsm_timer_scan_coverage.py --binary "$coverage_binary" --out "$coverage_profiles/fsm-timer"
+fi
+
+if in_job id-allocator; then
+  stage "[jobs] id-allocator (host, #525)"
+  irq_model=scripts/issue-263/irq-model/Cargo.toml
+  CARGO_TARGET_DIR="$repo_root/target/irq-model" cargo test -j "$jobs" --locked --manifest-path "$irq_model"
+  # The armv5te half runs once the machine has its linker and qemu-user, and
+  # then its line in MERGE_GROUP_ONLY has to go.
+  armv5te="cargo test --locked --manifest-path $irq_model --target armv5te-unknown-linux-gnueabi"
+  if command -v arm-linux-gnueabi-gcc >/dev/null 2>&1 && command -v qemu-arm >/dev/null 2>&1; then
+    stage "[jobs] id-allocator (armv5te under qemu-user)"
+    rustup target add armv5te-unknown-linux-gnueabi
+    if rustc --print cfg --target armv5te-unknown-linux-gnueabi | grep -qx 'target_has_atomic="64"'; then
+      echo "error: armv5te-unknown-linux-gnueabi has 64-bit atomics, so it does not build the counter" >&2
+      exit 1
+    fi
+    CARGO_TARGET_ARMV5TE_UNKNOWN_LINUX_GNUEABI_LINKER=arm-linux-gnueabi-gcc \
+      CARGO_TARGET_ARMV5TE_UNKNOWN_LINUX_GNUEABI_RUNNER="qemu-arm -L /usr/arm-linux-gnueabi" \
+      CARGO_TARGET_DIR="$repo_root/target/irq-model" cargo test -j "$jobs" --locked --manifest-path "$irq_model" --target armv5te-unknown-linux-gnueabi
+    if python3 scripts/check_workflows_check_pr.py --merge-group-only "$armv5te"; then
+      echo "error: \`$armv5te\` ran here; remove it from MERGE_GROUP_ONLY in scripts/check_workflows_check_pr.py" >&2
+      exit 1
+    fi
+  else
+    skip "[jobs] id-allocator (armv5te under qemu-user)" "飛ばした（Spark の image に qemu-user と armv5te のリンカが無い。j5ik2o/heavy-queue#15）"
+  fi
+fi
+
+# The link checks build workspaces of their own whose paths they read, so
+# they build in place, with the default target directory.
+if in_job execution-host-link-check; then
+  stage "[jobs] execution-host-link-check (#946)"
+  CARGO_BUILD_JOBS="$jobs" python3 tools/execution-host-link-check/check_test.py
+  CARGO_BUILD_JOBS="$jobs" python3 tools/execution-host-link-check/check.py
+fi
+if in_job embedded-link-check; then
+  stage "[jobs] embedded-link-check (#1013)"
+  CARGO_BUILD_JOBS="$jobs" python3 tools/embedded-link-check/check_test.py
+  CARGO_BUILD_JOBS="$jobs" python3 tools/embedded-link-check/check.py
+fi
 
 # The stages before the syn-check ones; a change to tools/syn-check alone skips them.
 rust_stages=(
@@ -251,10 +357,16 @@ else
 fi
 
 stage "[rust 3/7] cargo test"
-cargo test -j "$jobs" --locked "${packages[@]}"
+mbt_run check "cargo test" cargo test -j "$jobs" --locked "${packages[@]}"
 if in_scope fraktor-actor; then
-  cargo test -j "$jobs" --locked -p fraktor-actor --features tokio --test port_contract
-  cargo test -j "$jobs" --locked -p fraktor-actor --features tracing --lib --test slf4j_logger_spec --test tracing_logger_callsite_limit_test --test tracing_logger_marker_replay_test --test tracing_logger_test
+  mbt_run check "cargo test (port contracts with tokio)" cargo test -j "$jobs" --locked -p fraktor-actor --features tokio --test port_contract
+  mbt_run check "cargo test (tracing logger)" cargo test -j "$jobs" --locked -p fraktor-actor --features tracing --lib --test slf4j_logger_spec --test tracing_logger_callsite_limit_test --test tracing_logger_marker_replay_test --test tracing_logger_test
+fi
+# A scoped run checks the replays of the packages it tested.
+if [ "$scope" = all ]; then
+  mbt_check check
+else
+  mbt_check check $(printf -- '--package %s ' $scope)
 fi
 stage "[rust 3/7] crate dependencies and tools tests"
 python3 scripts/check_crate_dependencies_test.py
@@ -312,9 +424,10 @@ if in_scope fraktor-actor; then
   cargo check -j "$jobs" -p fraktor-actor --no-default-features --features test-support
 
   stage "[rust 5/7] no-std reentry verify (#689)"
-  cargo test -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
-  cargo test -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
+  mbt_run no-std-reentry "no-std reentry verify (#689)" cargo test -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
+  mbt_run no-std-reentry "no-std reentry verify (#689)" cargo test -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
   cargo check -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --target thumbv7em-none-eabihf
+  mbt_check no-std-reentry
 else
   skip "${rust_stages[6]}" "fraktor-actor is not in the scope"
   skip "${rust_stages[7]}" "fraktor-actor is not in the scope"
