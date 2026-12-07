@@ -253,7 +253,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     }
 
     let slot = Arc::new(Mutex::new(AskSlot::new()));
-    let slot_for_reply = Arc::clone(&slot);
+    let slot_for_reply = Arc::downgrade(&slot);
     let self_for_reply = self_classic.clone();
     let no_sender_reply = no_sender.clone();
     let mapper = Arc::clone(request.map_response());
@@ -264,14 +264,20 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
       else {
         return;
       };
-      let completion = slot_for_reply.lock().complete();
-      if let Some(c) = completion.cancellable {
-        let _cancelled = c.cancel();
-      }
-      if completion.won {
-        let mapper = Arc::clone(&mapper_for_reply);
-        self_for_reply
-          .tell(AdaptMessage::completing_ask(move || mapper(Ok(payload)), completion.reply), no_sender_reply.clone());
+      // The slot lives while the ask waits; a reply after it is gone, or one
+      // that loses the completion, goes to dead letters as Pekko's completed
+      // `PromiseActorRef` sends it.
+      let completion = slot_for_reply.upgrade().map(|slot| slot.lock().complete());
+      match completion {
+        | Some(completion) if completion.won => {
+          if let Some(c) = completion.cancellable {
+            let _cancelled = c.cancel();
+          }
+          let mapper = Arc::clone(&mapper_for_reply);
+          self_for_reply
+            .tell(AdaptMessage::completing_ask(move || mapper(Ok(payload)), completion.reply), no_sender_reply.clone());
+        },
+        | _ => no_sender_reply.tell(CarriedMessage::new(payload), no_sender_reply.clone()),
       }
     });
     slot.lock().set_reply(reply_func.clone());

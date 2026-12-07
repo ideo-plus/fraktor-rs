@@ -153,6 +153,16 @@ module actor_context_adapter_real_system {
     keepAsks,
   }
 
+  // A stopped actor takes no more steps; this keeps a state after `stopActor`
+  // so the bounded check does not end in a deadlock.
+  action idle: bool = all {
+    not(actorAlive),
+    keepAdapters,
+    keepAsks,
+    lastClass' = lastClass,
+    lastAskId' = lastAskId,
+  }
+
   // `context.ask` to a live target with positive timeout allocates a pending ask.
   action askLive: bool = all {
     actorAlive,
@@ -265,6 +275,7 @@ module actor_context_adapter_real_system {
     nondet cls = Classes.oneOf()
     deliverRegistered(cls),
     stopActor,
+    idle,
     askLive,
     askTerminated,
     askZeroTimeout,
