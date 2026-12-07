@@ -401,3 +401,97 @@ fn message_adapters_must_redirect_to_dead_letter_after_termination() {
   ping.sender.tell(Pong("hi".to_owned()));
   assert_dead_letter_received(&dead_letter_probe, 1);
 }
+
+#[test]
+fn message_adapters_must_stop_spawned_adapter_via_context_stop() {
+  #[derive(Clone, Debug)]
+  enum Cmd {
+    Adapted(u32),
+    StopAdapter(ActorRef<u32>),
+    Ping,
+  }
+
+  let kit = ActorTestKit::new("MessageAdapterStopSpawnedSpec");
+  let dead_letter_probe = kit.create_dead_letter_probe();
+  let adapter_probe = kit.create_test_probe::<ActorRef<u32>>();
+  let event_probe = kit.create_test_probe::<String>();
+  let adapter_reply = adapter_probe.actor_ref().clone();
+  let event_reply = event_probe.actor_ref().clone();
+
+  let actor = kit.spawn(Behaviors::setup(move |context: &mut dyn ActorContext<Cmd>| {
+    let adapter = context.spawn_message_adapter(Cmd::Adapted);
+    adapter_reply.tell(adapter);
+    let event_reply = event_reply.clone();
+    Behaviors::receive(move |context, cmd| match cmd {
+      | Cmd::Adapted(n) => {
+        event_reply.tell(format!("adapted:{n}"));
+        Behaviors::same()
+      },
+      | Cmd::StopAdapter(adapter) => {
+        context.stop(&adapter);
+        event_reply.tell("stopped".to_owned());
+        Behaviors::same()
+      },
+      | Cmd::Ping => {
+        event_reply.tell("pong".to_owned());
+        Behaviors::same()
+      },
+    })
+  }));
+
+  let adapter = adapter_probe.receive_message();
+  actor.tell(Cmd::StopAdapter(adapter.clone()));
+  event_probe.expect_message("stopped".to_owned());
+
+  adapter.tell(42);
+  actor.tell(Cmd::Ping);
+  event_probe.expect_message("pong".to_owned());
+  assert_dead_letter_received(&dead_letter_probe, 1);
+}
+
+#[test]
+fn message_adapters_must_stop_shared_adapter_via_context_stop() {
+  #[derive(Clone, Debug)]
+  enum Cmd {
+    Adapted(u32),
+    StopAdapter(ActorRef<u32>),
+    Ping,
+  }
+
+  let kit = ActorTestKit::new("MessageAdapterStopSharedSpec");
+  let dead_letter_probe = kit.create_dead_letter_probe();
+  let adapter_probe = kit.create_test_probe::<ActorRef<u32>>();
+  let event_probe = kit.create_test_probe::<String>();
+  let adapter_reply = adapter_probe.actor_ref().clone();
+  let event_reply = event_probe.actor_ref().clone();
+
+  let actor = kit.spawn(Behaviors::setup(move |context: &mut dyn ActorContext<Cmd>| {
+    let adapter = context.message_adapter(Cmd::Adapted);
+    adapter_reply.tell(adapter);
+    let event_reply = event_reply.clone();
+    Behaviors::receive(move |context, cmd| match cmd {
+      | Cmd::Adapted(n) => {
+        event_reply.tell(format!("adapted:{n}"));
+        Behaviors::same()
+      },
+      | Cmd::StopAdapter(adapter) => {
+        context.stop(&adapter);
+        event_reply.tell("stopped".to_owned());
+        Behaviors::same()
+      },
+      | Cmd::Ping => {
+        event_reply.tell("pong".to_owned());
+        Behaviors::same()
+      },
+    })
+  }));
+
+  let adapter = adapter_probe.receive_message();
+  actor.tell(Cmd::StopAdapter(adapter.clone()));
+  event_probe.expect_message("stopped".to_owned());
+
+  adapter.tell(99);
+  actor.tell(Cmd::Ping);
+  event_probe.expect_message("pong".to_owned());
+  assert_dead_letter_received(&dead_letter_probe, 1);
+}
