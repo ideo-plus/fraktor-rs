@@ -66,6 +66,8 @@ use crate::kernel::dispatch::UnstartedQueue;
 use crate::kernel::executor::SystemBoundDeadline;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::id_allocator::IdAllocator;
+#[cfg(feature = "blocking-api")]
+use crate::kernel::scheduler::ScheduleError;
 use crate::kernel::{
   actor::{
     deploy::{Deployer, GroupKind},
@@ -2982,15 +2984,22 @@ impl SharedTables {
     None
   }
 
-  /// Registers `deadline` to end with this system. A system that has
-  /// already terminated keeps nothing, and the deadline runs as it would:
-  /// Pekko throws from `scheduleOnce` on a scheduler that has stopped instead
-  /// (#1646).
+  /// Registers `deadline` to end with this system.
+  ///
+  /// # Errors
+  ///
+  /// A system that has already terminated keeps nothing and refuses the
+  /// deadline with [`ScheduleError::SchedulerShutDown`], as Pekko's
+  /// `scheduleOnce` throws on a scheduler that has stopped
+  /// (`LightArrayRevolverScheduler.scala` L180-186, L225-238).
   #[cfg(feature = "blocking-api")]
-  pub(crate) fn register_system_bound_deadline(&self, deadline: Box<dyn SystemBoundDeadline>) {
-    let forgotten = self.inner.with(|state| {
+  pub(crate) fn register_system_bound_deadline(
+    &self,
+    deadline: Box<dyn SystemBoundDeadline>,
+  ) -> Result<(), ScheduleError> {
+    let registered = self.inner.with(|state| {
       if self.routes_closed.load(Ordering::Acquire) {
-        return alloc::vec![deadline];
+        return Err(deadline);
       }
       let mut forgotten = Vec::new();
       if state.system_bound_deadlines.len() >= state.system_bound_prune_at {
@@ -3001,9 +3010,18 @@ impl SharedTables {
         state.system_bound_prune_at = (state.system_bound_deadlines.len() * 2).max(SYSTEM_BOUND_PRUNE_MIN);
       }
       state.system_bound_deadlines.push(deadline);
-      forgotten
+      Ok(forgotten)
     });
-    drop(forgotten);
+    match registered {
+      | Ok(forgotten) => {
+        drop(forgotten);
+        Ok(())
+      },
+      | Err(refused) => {
+        drop(refused);
+        Err(ScheduleError::SchedulerShutDown(String::from("cannot enqueue after timer shutdown")))
+      },
+    }
   }
 
   /// Ends the deadlines registered to end with this system, outside the
