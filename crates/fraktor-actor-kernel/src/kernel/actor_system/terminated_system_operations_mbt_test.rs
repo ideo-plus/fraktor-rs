@@ -48,8 +48,8 @@ use crate::kernel::timeout::Timeout;
 const SPEC: &str = "../../crates/fraktor-actor/specs/terminated_system_operations.qnt";
 const SEED: &str = "0x1646";
 /// The runs the real system follows. The runs it does not follow yet wait in
-/// `terminated_system_operations_bugs_test` for their bugs (#2017, #1799).
-const RUNS: [&str; 7] = [
+/// `terminated_system_operations_bugs_test` for their bugs (#1799).
+const RUNS: [&str; 11] = [
   "tellsBeforeTerminationTest",
   "asksBeforeTerminationTest",
   "askSelectionAfterTerminationIsRefusedTest",
@@ -57,6 +57,10 @@ const RUNS: [&str; 7] = [
   "registerOnTerminationAfterTerminationIsRejectedTest",
   "actorOfAfterTerminationIsRejectedTest",
   "scheduleOnceAfterTerminationIsRejectedTest",
+  "tellStoppedAfterTerminationPublishesTest",
+  "tellDeadLettersAfterTerminationPublishesTest",
+  "tellSelectionAfterTerminationPublishesTest",
+  "askRefAfterTerminationFailsAtOnceTest",
 ];
 const MARKERS: [&str; 4] = ["tell-stopped", "tell-dead-letters", "tell-selection", "question"];
 /// Long enough that no ask reaches its deadline while a run replays.

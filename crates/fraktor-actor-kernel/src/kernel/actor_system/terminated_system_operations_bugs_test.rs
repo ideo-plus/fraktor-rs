@@ -22,20 +22,6 @@ use alloc::vec::Vec;
 
 use super::terminated_system_operations_mbt_test::replay;
 
-/// #2017: a tell to a terminated system, and the tell an ask to its recipient
-/// makes, publish a DeadLetter on its event stream, as Pekko's dead letter
-/// mailbox does after the system terminated.
-#[test]
-fn tells_to_a_terminated_system_publish_a_dead_letter() {
-  let failures: Vec<_> = replay(&[
-    "tellStoppedAfterTerminationPublishesTest",
-    "tellDeadLettersAfterTerminationPublishesTest",
-    "tellSelectionAfterTerminationPublishesTest",
-    "askRefAfterTerminationFailsAtOnceTest",
-  ]);
-  assert!(failures.is_empty(), "the real system does not follow these runs:\n{}", failures.join("\n"));
-}
-
 /// #1799: resolveOne on a terminated system fails as its scheduler has shut
 /// down, not as an actor that was not found.
 #[test]
