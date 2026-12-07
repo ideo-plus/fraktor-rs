@@ -250,9 +250,7 @@ struct PanicsOnce {
 
 impl TaskExecutor for PanicsOnce {
   fn execute(&self, task: Box<dyn FnOnce() + Send>) {
-    if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
-      panic!("the context refuses this task");
-    }
+    assert!(!self.armed.swap(false, std::sync::atomic::Ordering::SeqCst), "the context refuses this task");
     task();
   }
 }

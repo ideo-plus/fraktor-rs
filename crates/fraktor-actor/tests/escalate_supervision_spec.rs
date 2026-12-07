@@ -189,16 +189,12 @@ struct PostRestartFailingLeaf {
 
 impl Actor for PostRestartFailingLeaf {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"fail") {
-      panic!("first-fail");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "first-fail");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.log.lock().expect("log lock").push(format!("leaf:post_restart({})", self.instance));
-    if self.instance >= 2 {
-      panic!("post-restart-boom");
-    }
+    assert!(self.instance < 2, "post-restart-boom");
   }
 
   fn post_stop(&mut self) {

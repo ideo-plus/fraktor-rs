@@ -815,9 +815,7 @@ fn issue637_without_a_catcher_a_panicking_callback_unwinds_out_of_the_stop() {
   system.downgrade().on_termination({
     let reference = reference.clone();
     move |stopped| {
-      if stopped == &reference {
-        panic!("uncaught callback");
-      }
+      assert!(stopped != &reference, "uncaught callback");
     }
   });
   system.downgrade().on_termination({
@@ -1018,9 +1016,7 @@ fn terminate_again_ends_the_system_after_a_guardian_notice_unwound() {
     let log = log.clone();
     move |_: Option<&ActorRef>, _: Message| {
       // Panics once, so no later notice panics while the test unwinds.
-      if armed.swap(false, Ordering::SeqCst) {
-        panic!("the guardian watcher fails");
-      }
+      assert!(!armed.swap(false, Ordering::SeqCst), "the guardian watcher fails");
       log.push("notice");
     }
   });
@@ -2142,9 +2138,7 @@ struct PanicsOnBoom;
 
 impl Actor for PanicsOnBoom {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("fatal actor panic");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "fatal actor panic");
   }
 }
 
