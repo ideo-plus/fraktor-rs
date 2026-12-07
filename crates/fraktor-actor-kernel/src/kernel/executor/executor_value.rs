@@ -2969,18 +2969,24 @@ impl SharedTables {
   }
 
   /// Ends the deadlines registered to end with this system, outside the
-  /// executor's lock and under `catcher`.
+  /// executor's lock and under `catcher`, and adds the expiries of the due
+  /// ones to `due` for the caller to run once every deadline is judged.
   #[cfg(feature = "blocking-api")]
-  fn end_system_bound_deadlines(&self, catcher: Option<&Arc<dyn FailureCatcher>>) {
+  fn judge_system_bound_deadlines(
+    &self,
+    mut due: Vec<ScatterGatherTimeout>,
+    catcher: Option<&Arc<dyn FailureCatcher>>,
+  ) -> Vec<ScatterGatherTimeout> {
     let bound = self.inner.with(|state| core::mem::take(&mut state.system_bound_deadlines));
     for deadline in &bound {
-      let mut end = || deadline.end_with_system();
+      let mut judge = || due.extend(deadline.end_with_system());
       match catcher {
-        | Some(catcher) => drop(catcher.run(&mut end)),
-        | None => end(),
+        | Some(catcher) => drop(catcher.run(&mut judge)),
+        | None => judge(),
       }
     }
     drop(bound);
+    due
   }
 
   /// Cancels an unexpired deadline. Fires an overdue timeout and returns false.
@@ -8418,9 +8424,11 @@ impl SharedTables {
   /// addresses stay pending, as Pekko's scheduler close runs only the tasks
   /// that are `TaskRunOnClose` and an ask's timeout is not one
   /// (`LightArrayRevolverScheduler.scala` L188-210, `AskSupport.scala`
-  /// L727-741). An expiry runs outside the executor's lock, under the
+  /// L727-741). The deadlines of the asks that ride on this system end the
+  /// same way. Every deadline is judged before any due one runs, so the time
+  /// an expiry takes does not make a deadline due that was not due at the
+  /// termination. An expiry runs outside the executor's lock, under the
   /// catcher, so an asker that panics does not cut the termination short.
-  /// The deadlines of the asks that ride on this system end the same way.
   fn end_reply_deadlines_at_termination(&self) {
     let pending = self.inner.with(|state| !state.scatter_gather_timeouts.is_empty());
     let now = if pending { self.now_opt() } else { None };
@@ -8440,7 +8448,7 @@ impl SharedTables {
     });
     drop(discarded);
     #[cfg(feature = "blocking-api")]
-    self.end_system_bound_deadlines(catcher.as_ref());
+    let due = self.judge_system_bound_deadlines(due, catcher.as_ref());
     for expire in due {
       let mut expire = Some(expire);
       let mut run = || {

@@ -397,13 +397,14 @@ fn expire_if_due(reply: &AskReply) {
 }
 
 /// Ends the ask's deadline with the system of the asked actor: an ask past
-/// its deadline expires as it would have at its time, and a pending one keeps
-/// no deadline, so it stays pending until a reply or a stop.
-fn end_deadline_with_system(reply: &AskReply) {
+/// its deadline returns the failure it expires with, as it would have at its
+/// time, and a pending one keeps no deadline, so it stays pending until a
+/// reply or a stop.
+fn end_deadline_with_system(reply: &AskReply) -> Option<AskTimeoutException> {
   let (due, armed) = {
     let mut state = reply.sink().slot.lock();
     if state.outcome.is_some() {
-      return;
+      return None;
     }
     match state.due() {
       | Some(cause) => (Some(cause), None),
@@ -416,9 +417,7 @@ fn end_deadline_with_system(reply: &AskReply) {
   if let Some(armed) = armed {
     armed.stop();
   }
-  if let Some(cause) = due {
-    reply.finish(ReplyOutcome::TimedOut(cause));
-  }
+  due
 }
 
 /// The deadline of an ask, registered with the system of the asked actor.
@@ -429,10 +428,12 @@ impl SystemBoundDeadline for AskDeadlineWithSystem {
     self.0.strong_count() == 0
   }
 
-  fn end_with_system(&self) {
-    if let Some(reply) = self.0.upgrade() {
-      end_deadline_with_system(&reply);
-    }
+  fn end_with_system(&self) -> Option<Box<dyn FnOnce() + Send>> {
+    let reply = self.0.upgrade()?;
+    let cause = end_deadline_with_system(&reply)?;
+    Some(Box::new(move || {
+      reply.finish(ReplyOutcome::TimedOut(cause));
+    }))
   }
 }
 

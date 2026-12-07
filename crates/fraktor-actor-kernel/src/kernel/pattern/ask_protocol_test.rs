@@ -363,3 +363,35 @@ fn a_wait_on_an_ask_without_its_deadline_tells_a_reply_after_its_limit_apart() {
   );
   assert!(matches!(state.result_for_wait(Duration::from_secs(4)), Some(Ok(_))), "a later wait reads the reply");
 }
+
+/// A waker that moves the manual clock on by `by` when woken, as an expiry
+/// that takes time would.
+struct AdvancesClock(Duration);
+
+impl std::task::Wake for AdvancesClock {
+  fn wake(self: std::sync::Arc<Self>) {
+    advance_manual_clock(self.0);
+  }
+}
+
+#[test]
+fn the_time_an_expiry_takes_at_the_termination_does_not_expire_a_later_pending_ask() {
+  let mut system = system();
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let first = ask_held(&responder);
+  let later = {
+    let deadline = manual_deadline(TIMEOUT * 2, &responder, "&str");
+    responder.start_ask_with("responder", deadline, MANUAL_ASK_TIMER, |replier| responder.tell("question", replier))
+  };
+  let waker = std::task::Waker::from(std::sync::Arc::new(AdvancesClock(TIMEOUT * 2)));
+  first.slot.lock().register(&waker);
+  advance_manual_clock(TIMEOUT);
+
+  drop(system.terminate());
+
+  assert!(first.is_completed(), "the ask past its deadline at the termination expires");
+  assert!(!later.is_completed(), "the ask pending at the termination stays pending");
+  advance_manual_clock(TIMEOUT * 2);
+  run_due_decisions();
+  assert!(!later.is_completed(), "its deadline was discarded");
+}

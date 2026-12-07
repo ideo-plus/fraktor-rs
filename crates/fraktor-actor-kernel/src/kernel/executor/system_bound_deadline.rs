@@ -14,6 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use alloc::boxed::Box;
+
 /// A deadline that rides on a system's scheduler outside the system's own
 /// timer table, such as an ask's, which the system's termination ends.
 ///
@@ -26,7 +28,8 @@ pub(crate) trait SystemBoundDeadline: Send + Sync {
   /// forget it.
   fn is_gone(&self) -> bool;
 
-  /// Ends the deadline with its system: one that is due runs, and one that is
-  /// not is discarded and never runs.
-  fn end_with_system(&self);
+  /// Ends the deadline with its system: one that is not due is discarded and
+  /// never runs, and one that is due returns its expiry, which the system runs
+  /// after it has judged all its deadlines.
+  fn end_with_system(&self) -> Option<Box<dyn FnOnce() + Send>>;
 }
