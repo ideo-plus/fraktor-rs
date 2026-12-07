@@ -103,12 +103,13 @@
 - **PR 前のローカル検査**：
   - PR 作成前と競合解消後に `scripts/check_pr.sh`（または `heavy-queue-remote-check`）を通す。`main` を取り込んだだけでは流し直さない。
   - 実行方法・`heavy-queue`・`heavy-queue-remote-check` の仕様は [AGENTS.md](../../AGENTS.md) を正本とする。
-  - `bug` を閉じる PR の検査で優先枠を使う場合は `heavy-queue-remote-check --priority bug:#<閉じる issue>` を使う（`heavy-queue run` で包まない。包むと Mac の枠を占有したまま待つため）。
+  - `bug` を閉じる PR の検査で優先枠を使う場合は `heavy-queue-remote-check --priority bug:#<閉じる issue>` を使う（`heavy-queue run` で包まない。包むと Mac の枠を占有したまま Spark を待ち、フォールバック時などに止まる `j5ik2o/heavy-queue#8` の原因になるため）。
   - 出どころ：オーナー（2026-12-05「ローカルのテストスクリプトでCIでやるようなことをチェックしてから、PR作ればいいじゃん」）、元帥（2026-12-06 `msg_f8800f2a14f5`）、項目2298（2026-12-07、#1626・#1657）
 - **重い処理は `heavy-queue run` で包む**：
   - `cargo` のビルドと試験、Quint、aislop、Lean（`lake build`・Charon・Aeneas）、性能計測、ベンチ、Docker ビルドは `heavy-queue run -- <コマンド>` で実行する（計測・ベンチは `--exclusive`）。順番待ちの外で重い処理を裏で流しっぱなしにしない。
+  - `heavy-queue run` の入れ子は、新しく並ばずに親の枠のまま動く。ただし通常の枠の中から `--exclusive` を付けて呼ぶとエラーになるため、`--exclusive` が必要な処理は外側の `heavy-queue run` に付ける（また `env -i` 等で環境変数 `HEAVY_QUEUE_HELD` が引き継がれないと親の枠を使えず並び直してデッドロックし得る）。`heavy-queue-remote-check` を `heavy-queue run` の中で呼んではいけない件（`j5ik2o/heavy-queue#8`）とは別の挙動である。
   - 待機が長時間になる場合は `nohup ... > <ログ> 2>&1 &` で切り離して流し、停止するときは自分が起動した PID のみを指定する（`pkill -f` は他の作業ツリーのプロセスを巻き込むため禁止）。
-  - 出どころ：元帥・副元帥（2026-12-06 `msg_f44a958edae8`、2026-12-07）、事故再発防止（2026-12-03）
+  - 出どころ：元帥・副元帥（2026-12-06 `msg_f44a958edae8`、2026-12-07）、`j5ik2o/heavy-queue`（`--help`・#8・PR #10）、事故再発防止（2026-12-03）
 - **`target/` と `CARGO_TARGET_DIR`**：
   - 共有の `CARGO_TARGET_DIR` は使わず（`unset CARGO_TARGET_DIR`）、作業ツリー内の `target/` を使う（共有すると `verify_green_test.py` 等の一時 crate に引き継がれて失敗するため）。
   - `check_pr.sh` を通して push した直後に、`rm -rf "$(git rev-parse --show-toplevel)/target"` で作業ツリーの `target/` を削除し、ディスク容量を圧迫しない。
