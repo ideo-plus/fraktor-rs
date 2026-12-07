@@ -138,8 +138,29 @@ class Timelines(unittest.TestCase):
         self.assertEqual(result.until, at("14:06:40"))
 
 
+class NoCheckRunYet(unittest.TestCase):
+    """Right after a push no check run may have started (Cursor Bugbot on #1965)."""
+
+    def test_a_head_without_a_started_check_run_is_held(self):
+        result = verdict([], BOTS, LIMIT, at("13:06:41"))
+        self.assertTrue(result.wait)
+        self.assertEqual(result.until, at("14:06:41"))
+
+    def test_the_hold_dates_the_push_for_the_fallback(self):
+        pending = [{"context": review_bot_wait.CONTEXT, "state": "pending", "created_at": "2026-12-07T13:06:41Z"}]
+        self.assertFalse(held_too_long(pending, [], LIMIT, at("14:06:40")))
+        self.assertTrue(held_too_long(pending, [], LIMIT, at("14:06:41")))
+
+
 class Fallback(unittest.TestCase):
-    pending = [{"context": review_bot_wait.CONTEXT, "state": "pending"}]
+    pending = [{"context": review_bot_wait.CONTEXT, "state": "pending", "created_at": "2026-12-07T13:20:00Z"}]
+
+    def test_refreshing_every_pr_leaves_out_the_ones_still_held(self):
+        # Cursor Bugbot on #1965: the daily refresh published a verdict over a hold.
+        self.assertTrue(review_bot_wait.held_within_limit(self.pending, head_1926("13:30:00"), LIMIT, at("13:30:00")))
+        self.assertFalse(review_bot_wait.held_within_limit(self.pending, head_1926("13:30:00"), LIMIT, at("14:19:00")))
+        settled = [{"context": review_bot_wait.CONTEXT, "state": "success", "created_at": "2026-12-07T13:34:00Z"}]
+        self.assertFalse(review_bot_wait.held_within_limit(settled, head_1926("13:40:00"), LIMIT, at("13:40:00")))
 
     def test_a_pending_status_past_the_limit_is_selected(self):
         self.assertTrue(held_too_long(self.pending, head_1926("13:30:00"), LIMIT, at("14:19:00")))
@@ -151,7 +172,7 @@ class Fallback(unittest.TestCase):
 
 
 class Decide(unittest.TestCase):
-    def run_decide(self, runs, head, post_fails=False):
+    def run_decide(self, runs, head, post_fails=False, pr="42"):
         calls = []
 
         def fake_gh(*args):
@@ -161,8 +182,11 @@ class Decide(unittest.TestCase):
                 if post_fails:
                     raise subprocess.CalledProcessError(1, "gh", stderr="Resource not accessible by integration")
                 return "{}"
+            pr = {"number": 42, "state": "open", "base": {"ref": "main"}, "head": {"sha": head}}
             if path.endswith("/pulls/42"):
-                return json.dumps({"head": {"sha": head}})
+                return json.dumps(pr)
+            if path.endswith("/pulls"):
+                return json.dumps([pr])
             return json.dumps([{"check_runs": [{"app": {"slug": r.app}, "status": r.status,
                                                 "started_at": r.started_at.isoformat().replace("+00:00", "Z")}
                                                for r in runs]}])
@@ -172,10 +196,11 @@ class Decide(unittest.TestCase):
             with mock.patch.object(review_bot_wait, "gh", fake_gh), \
                     mock.patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}), redirect_stdout(io.StringIO()):
                 args = review_bot_wait.main.__globals__["argparse"].Namespace(
-                    repo="o/r", bots=["coderabbitai=60", "cursor=5"], limit_minutes=60, pr="42", sha="a" * 40,
+                    repo="o/r", bots=["coderabbitai=60", "cursor=5"], limit_minutes=60, pr=pr, sha="a" * 40,
                     declined_marks="")
                 review_bot_wait.decide(args, at("13:10:00"))
-            return output.read_text(encoding="utf-8").strip(), calls
+            lines = output.read_text(encoding="utf-8").split()
+            return next(line for line in lines if line.startswith("evaluate=")), calls
 
     def test_waiting_posts_pending_and_skips_the_evaluation(self):
         evaluate, calls = self.run_decide(head_1937("13:10:00"), "a" * 40)
@@ -184,6 +209,13 @@ class Decide(unittest.TestCase):
         self.assertEqual(len(posted), 1)
         self.assertIn("state=pending", posted[0])
         self.assertIn(f"context={review_bot_wait.CONTEXT}", posted[0])
+
+    def test_a_check_run_without_a_pr_finds_the_pr_by_its_head(self):
+        # Cursor Bugbot on #1965: a bot's check_run often lists no PR.
+        evaluate, calls = self.run_decide(head_1937("13:10:00"), "a" * 40, pr="")
+        self.assertEqual(evaluate, "evaluate=false")
+        self.assertIn(("api", f"repos/o/r/commits/{'a' * 40}/pulls"), calls)
+        self.assertEqual(len([call for call in calls if "-X" in call]), 1)
 
     def test_an_old_head_is_left_to_its_own_events(self):
         evaluate, calls = self.run_decide(head_1937("13:10:00"), "b" * 40)
@@ -199,7 +231,11 @@ class Workflow(unittest.TestCase):
     def test_the_bots_of_the_job_and_of_the_script_agree(self):
         text = (ROOT / ".github/workflows/review-thread-resolution.yml").read_text(encoding="utf-8")
         self.assertIn("""contains(fromJSON('["coderabbitai", "cursor"]'), github.event.check_run.app.slug)""", text)
-        self.assertEqual(text.count("review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60"), 2)
+        self.assertEqual(text.count("review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60"), 3)
+        self.assertIn("select held", text)
+        self.assertIn("select unheld", text)
+        self.assertNotIn("check_run.pull_requests[0].base.ref", text)
+        self.assertIn("pr_number: ${{ needs.review-bots.outputs.pr }}", text)
         self.assertIn("DECLINED_MARKS: &ignored_report_authors |", text)
         self.assertIn("extra_ignored_auto_report_author_patterns: *ignored_report_authors", text)
         self.assertIn("if: ${{ needs.review-bots.outputs.evaluate == 'true' }}", text)

@@ -81,7 +81,9 @@ def verdict(runs: list[CheckRun], bots: list[Bot], limit: timedelta, now: dateti
             declined: frozenset[str] = frozenset()) -> Verdict:
     started = [run.started_at for run in runs if run.started_at is not None]
     if not started:
-        return Verdict(False, "the head has no started check run, so its push time is unknown")
+        # Right after a push no check run may have started yet; the hold's own
+        # status then dates the push for the fallback schedule.
+        return Verdict(True, "no check run has started on the head yet", now + limit)
     pushed = min(started)
     until = pushed + limit
     if now >= until:
@@ -140,12 +142,29 @@ def write_output(name: str, value: str) -> None:
             handle.write(f"{name}={value}\n")
 
 
+def pr_of_head(repo: str, number: str, sha: str) -> str | None:
+    """The open PR to main whose head is `sha`: `number` when given, else found from the commit.
+
+    A bot's check_run event often lists no PR, so the PR is looked up by its head.
+    """
+    if number:
+        candidates = [json.loads(gh("api", f"repos/{repo}/pulls/{number}"))]
+    else:
+        candidates = json.loads(gh("api", f"repos/{repo}/commits/{sha}/pulls"))
+    for pr in candidates:
+        if pr.get("state") == "open" and pr["base"]["ref"] == "main" and pr["head"]["sha"] == sha:
+            return str(pr["number"])
+    return None
+
+
 def decide(args: argparse.Namespace, now: datetime) -> int:
-    pr = json.loads(gh("api", f"repos/{args.repo}/pulls/{args.pr}"))
-    if pr["head"]["sha"] != args.sha:
-        print(f"{args.sha[:9]} is no longer the head of #{args.pr}; its own events decide the new head.")
+    number = pr_of_head(args.repo, args.pr, args.sha)
+    if number is None:
+        print(f"{args.sha[:9]} is not the head of an open PR to main; the events of the new head decide it.")
         write_output("evaluate", "false")
         return 0
+    args.pr = number
+    write_output("pr", number)
     runs = check_runs(args.repo, args.sha)
     started = [run.started_at for run in runs if run.started_at is not None]
     declined = declined_bots(comments(args.repo, args.pr), parse_marks(args.declined_marks), min(started)) \
@@ -164,24 +183,41 @@ def decide(args: argparse.Namespace, now: datetime) -> int:
     return 0
 
 
-def held_too_long(statuses: list[dict], runs: list[CheckRun], limit: timedelta, now: datetime) -> bool:
-    """Whether the head's latest Check unresolved comments is pending and its push is past the limit."""
+def held_since(statuses: list[dict], runs: list[CheckRun]) -> datetime | None:
+    """When the head's hold began, if its latest Check unresolved comments is pending: its push, or the hold."""
     latest = next((status for status in statuses if status.get("context") == CONTEXT), None)
+    if not latest or latest.get("state") != "pending":
+        return None
     started = [run.started_at for run in runs if run.started_at is not None]
-    return bool(latest and latest.get("state") == "pending" and started and now >= min(started) + limit)
+    return min(started) if started else datetime.fromisoformat(latest["created_at"].replace("Z", "+00:00"))
+
+
+def held_too_long(statuses: list[dict], runs: list[CheckRun], limit: timedelta, now: datetime) -> bool:
+    since = held_since(statuses, runs)
+    return since is not None and now >= since + limit
+
+
+def held_within_limit(statuses: list[dict], runs: list[CheckRun], limit: timedelta, now: datetime) -> bool:
+    since = held_since(statuses, runs)
+    return since is not None and now < since + limit
 
 
 def select(args: argparse.Namespace, now: datetime) -> int:
-    prs = json.loads(gh("pr", "list", "--repo", args.repo, "--base", "main", "--state", "open", "--limit", "256",
+    """The PRs a schedule refreshes: those held past the limit (`held`), or all but those still held (`unheld`)."""
+    prs = json.loads(gh("pr", "list", "--repo", args.repo, "--base", "main", "--state", "open", "--limit", "257",
                         "--json", "number,headRefOid"))
+    if len(prs) > 256:
+        print("::error::More than 256 open main PRs exceed the Actions matrix limit.")
+        return 1
     limit = timedelta(minutes=args.limit_minutes)
+    keep = held_too_long if args.which == "held" else (lambda *a: not held_within_limit(*a))
     numbers = []
     for pr in prs:
         sha = pr["headRefOid"]
         statuses = json.loads(gh("api", f"repos/{args.repo}/commits/{sha}/statuses?per_page=100"))
-        if held_too_long(statuses, check_runs(args.repo, sha), limit, now):
+        if keep(statuses, check_runs(args.repo, sha), limit, now):
             numbers.append(str(pr["number"]))
-    print(f"PRs held past {args.limit_minutes} minutes: {', '.join(numbers) or 'none'}")
+    print(f"PRs to refresh ({args.which}): {', '.join(numbers) or 'none'}")
     write_output("numbers", json.dumps(numbers, separators=(",", ":")))
     return 0
 
@@ -196,9 +232,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="<bot>\\t<text> lines: a bot comment with the text means the bot will not review")
     commands = parser.add_subparsers(dest="command", required=True)
     decide_parser = commands.add_parser("decide")
-    decide_parser.add_argument("--pr", required=True)
+    decide_parser.add_argument("--pr", default="", help="the PR; looked up from --sha when empty")
     decide_parser.add_argument("--sha", required=True)
-    commands.add_parser("select")
+    select_parser = commands.add_parser("select")
+    select_parser.add_argument("which", choices=("held", "unheld"),
+                               help="held: held past the limit; unheld: every open PR to main not still held")
     args = parser.parse_args(argv)
     now = datetime.now(timezone.utc)
     return decide(args, now) if args.command == "decide" else select(args, now)

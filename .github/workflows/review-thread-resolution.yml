@@ -101,10 +101,10 @@ jobs:
       ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_review')
         && !(github.event.sender.type == 'Bot' && github.event_name == 'pull_request_review'
           && (github.event.action == 'edited' || github.event.action == 'submitted' && !github.event.review.body))
-        || github.event_name == 'check_run' && contains(fromJSON('["coderabbitai", "cursor"]'), github.event.check_run.app.slug)
-          && github.event.check_run.pull_requests[0].base.ref == 'main' }}
+        || github.event_name == 'check_run' && contains(fromJSON('["coderabbitai", "cursor"]'), github.event.check_run.app.slug) }}
+    # A bot's check_run often names no PR; the job then finds the PR by its head.
     concurrency:
-      group: review-thread-writer-pr-${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number }}
+      group: review-thread-writer-pr-${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number || github.event.check_run.head_sha }}
       queue: max
     permissions:
       contents: read
@@ -115,6 +115,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       evaluate: ${{ steps.decide.outputs.evaluate }}
+      pr: ${{ steps.decide.outputs.pr }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -140,7 +141,7 @@ jobs:
     # this queue. The workflow concurrency lets at most one event run and one
     # manual run of a PR in, so the queue stays short.
     concurrency:
-      group: review-thread-writer-pr-${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number }}
+      group: review-thread-writer-pr-${{ needs.review-bots.outputs.pr }}
       queue: max
     uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
     permissions: &review_permissions
@@ -150,7 +151,7 @@ jobs:
       issues: read
       pull-requests: read
     with:
-      pr_number: ${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number }}
+      pr_number: ${{ needs.review-bots.outputs.pr }}
       wait_for_other_checks: "true"
       base_branch: main
       required_context: Check unresolved comments
@@ -184,8 +185,10 @@ jobs:
           REQUESTED_PR: ${{ inputs.pr_number }}
           SCHEDULE: ${{ github.event.schedule }}
         run: |
+          # The 10-minute schedule takes the PRs held past the limit; refreshing
+          # every PR leaves out those still held for the review bots (#1958).
           if [[ "$SCHEDULE" == '*/10 * * * *' ]]; then
-            python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 select
+            python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 select held
             exit 0
           fi
           if [[ -n "$REQUESTED_PR" && "$REQUESTED_PR" != null ]]; then
@@ -196,7 +199,8 @@ jobs:
             number="$(sed 's/^0*//; s/^$/0/' <<< "$REQUESTED_PR")"
             numbers="$(jq -cn --arg number "$number" '[$number]')"
           else
-            numbers="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --state open --limit 257 --json number --jq '[.[].number | tostring]')"
+            python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 select unheld
+            exit 0
           fi
           if [[ "$(jq 'length' <<< "$numbers")" -gt 256 ]]; then
             echo '::error::More than 256 open main PRs exceed the Actions matrix limit.'
