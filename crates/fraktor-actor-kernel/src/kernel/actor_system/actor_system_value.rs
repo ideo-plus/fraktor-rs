@@ -688,17 +688,6 @@ impl ActorSystem {
     Executor::lend(&self.executor, |executor| executor.is_actor_terminated(target))
   }
 
-  /// Returns the names of the named FSM timers the scheduler holds a deadline
-  /// for on `target`'s actor, sorted, also after the actor stopped.
-  ///
-  /// A test reads with it what reached the scheduler and what a stop or a
-  /// cancel took back, which the machine's own table does not show once the
-  /// machine is gone.
-  #[cfg(feature = "test-support")]
-  pub fn scheduled_fsm_timer_names(&self, target: &ActorRef) -> alloc::vec::Vec<alloc::string::String> {
-    Executor::lend(&self.executor, |executor| executor.scheduled_fsm_timer_names(target))
-  }
-
   /// Starts a handle whose shard runs `handler` for each delivered message.
   ///
   /// This is how the port expresses Pekko's test actor, which runs on the
