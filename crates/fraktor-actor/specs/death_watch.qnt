@@ -1202,6 +1202,34 @@ module death_watch {
         delivered == List(),
       })
 
+  // #1542 (UidClashTest.scala:104 "not arrive after restart"), in the order an
+  // executor that runs every pending message before the next input takes:
+  // "p" watches "c", restarts (preRestart unwatches and stops "c"), the old
+  // child's DWN reaches "p" while it watches nothing, and "p" creates "c"
+  // again under the same name and watches the new incarnation. No Terminated
+  // reaches "p", and "p" watches the new "c".
+  run uidClashRecreatedChildIsWatchedAfreshTest =
+    init
+      .then(watch("p", "c"))
+      .then(deliverWatch("c"))
+      .then(restart("p"))
+      .then(deliverUnwatch("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(recreateChild)
+      .then(watch("p", "c"))
+      .then(deliverWatch("c"))
+      .expect(and {
+        invariant,
+        actorUid.get("c") == 2,
+        phase.get("c") == Open,
+        watching.get("p") == Set("c"),
+        watchingUid.get(("p", "c")) == 2,
+        childHeld,
+        normal.get("p") == List(),
+        delivered == List(),
+      })
+
   // 12. IgnoreUidOnDWN (#1542, UidClashTest): matching DWN by path name alone
   //     without comparing UID causes the stale DWN(UID 1) to match the watch
   //     registered for the recreated child (UID 2) and deliver Terminated for

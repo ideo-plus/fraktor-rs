@@ -8,7 +8,7 @@ from quint_fixtures import Mutant, actor_fixture
 # modes that keep these runs executable are the mutants.
 FIXTURE = actor_fixture("death_watch",
     runs=("closedWatchWitnessTest", "parentT4WitnessTest", "parentNotWatchingWitnessTest",
-          "crossSystemWatchWitnessTest", "preRestartWitnessTest"),
+          "crossSystemWatchWitnessTest", "preRestartWitnessTest", "uidClashRecreatedChildIsWatchedAfreshTest"),
     fields=("phase", "watching", "childHeld", "delivered", "deadLetters"),
     mutants=(
         Mutant("ignore_dwn_if_not_watching",
