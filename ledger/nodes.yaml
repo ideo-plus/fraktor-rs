@@ -3334,7 +3334,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典9件のうち6件を移植し6件すべて成功。残る3件は未移植で総数に含める。log events and transitions if asked to do so と fill rolling event log and hand it out は LoggingFSM（#1658）、allow transforming of state results は transform（#1659）を要する。'
+    reason: '原典9件のうち8件を移植し8件すべて成功（LoggingFSM の2件は #1658）。残る1件は未移植で総数に含める。allow transforming of state results は transform（#1659）を要する。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'implicit-sender', 'expect-msg', 'expect-no-message', 'test-probe', 'event-filter', 'test-latch', 'test-actor-ref', 'test-fsm-ref']
     premise_flags: []
@@ -3343,8 +3343,8 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 6
-    passing: 6
+    ported: 8
+    passing: 8
     excluded: []
   rust:
     crate: fraktor-actor
@@ -9612,7 +9612,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典19件のうち、T1（#1394）だけを待つ8件を stash_spec.rs に移した（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）。残る11件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけが1件、unhandled と dead letters の probe（#1396）が2件を待つ（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md）。'
+    reason: '原典19件のうち、T1（#1394）の8件（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）と unhandled・dead letters の probe（#1396）の2件の計10件を stash_spec.rs に移した。残る9件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけが1件を待つ（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md、#1396 の設計は docs/design/issue-1396-unhandled-and-dead-letter-probes.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -9621,8 +9621,8 @@ nodes:
     coverage: approx
   cases:
     total: 19
-    ported: 8
-    passing: 8
+    ported: 10
+    passing: 10
     excluded: []
   rust:
     crate: fraktor-testkit-typed

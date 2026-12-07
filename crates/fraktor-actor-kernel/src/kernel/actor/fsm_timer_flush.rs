@@ -83,6 +83,12 @@ where
   pub(super) fn flush_timer_ops_result(&mut self, context: &mut ActorContext<'_>) -> Result<(), String> {
     let mut failure: Option<String> = None;
     let mut failed_names: Vec<String> = Vec::new();
+    // The debug lines of the starts and cancels go out first, in the
+    // order the calls were made, as Pekko logs each at its call.
+    let debug_lines: Vec<String> = self.timer_state.with(|state| core::mem::take(&mut state.debug_lines));
+    for line in &debug_lines {
+      context.log_debug(line);
+    }
     let ops: Vec<FsmTimerOp> = self.timer_state.with(|state| core::mem::take(&mut state.pending_ops));
     for op in ops {
       match op {
