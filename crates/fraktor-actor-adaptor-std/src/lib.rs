@@ -12,6 +12,8 @@
 extern crate alloc;
 
 mod boundary;
+mod condvar_queue_condition;
+mod condvar_queue_condition_factory;
 mod condvar_signal_factory;
 mod dead_letter;
 mod deadline;
@@ -29,6 +31,8 @@ mod thread_pool_executor_factory;
 mod time;
 
 pub use boundary::ChannelBoundary;
+pub use condvar_queue_condition::CondvarQueueCondition;
+pub use condvar_queue_condition_factory::CondvarQueueConditionFactory;
 pub use condvar_signal_factory::CondvarSignalFactory;
 pub use dead_letter::SenderThreadTrampoline;
 pub use dispatch::CondvarSignal;
