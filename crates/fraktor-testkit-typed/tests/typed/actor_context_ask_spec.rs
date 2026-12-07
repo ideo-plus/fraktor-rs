@@ -261,12 +261,14 @@ fn actor_context_ask_must_reach_live_target_in_another_actor_system_and_fail_aft
   #[derive(Clone, Debug)]
   enum RemoteMsg {
     Ping(ActorRef<String>),
+    Sync(ActorRef<()>),
     Stop,
   }
 
   #[derive(Clone, Debug)]
   enum CallerCmd {
     Ask,
+    Sync(ActorRef<()>),
     Got(Result<String, String>),
   }
 
@@ -276,11 +278,17 @@ fn actor_context_ask_must_reach_live_target_in_another_actor_system_and_fail_aft
       reply_to.tell("remote-ok".to_owned());
       Behaviors::same()
     },
+    | RemoteMsg::Sync(reply_to) => {
+      reply_to.tell(());
+      Behaviors::same()
+    },
     | RemoteMsg::Stop => Behaviors::stopped(),
   }));
 
   let local_kit = ActorTestKit::new("ActorContextAskLocalCaller");
   let result_probe = local_kit.create_test_probe::<Result<String, String>>();
+  let local_sync = local_kit.create_test_probe::<()>();
+  let remote_sync = remote_kit.create_test_probe::<()>();
   let reply_probe = result_probe.actor_ref().clone();
   let target = remote_target.clone();
 
@@ -291,6 +299,10 @@ fn actor_context_ask_must_reach_live_target_in_another_actor_system_and_fail_aft
       });
       Behaviors::same()
     },
+    | CallerCmd::Sync(reply_to) => {
+      reply_to.tell(());
+      Behaviors::same()
+    },
     | CallerCmd::Got(outcome) => {
       reply_probe.tell(outcome);
       Behaviors::same()
@@ -298,6 +310,10 @@ fn actor_context_ask_must_reach_live_target_in_another_actor_system_and_fail_aft
   }));
 
   caller.tell(CallerCmd::Ask);
+  caller.tell(CallerCmd::Sync(local_sync.actor_ref().clone()));
+  local_sync.expect_message(());
+  remote_target.tell(RemoteMsg::Sync(remote_sync.actor_ref().clone()));
+  remote_sync.expect_message(());
   assert_eq!(result_probe.receive_message(), Ok("remote-ok".to_owned()));
 
   let stop_probe = remote_kit.create_test_probe::<()>();

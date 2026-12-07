@@ -50,6 +50,8 @@ struct AskReq {
 enum Command {
   RegisterA(u32, ActorRef<ActorRef<Box<dyn Any + Send>>>),
   RegisterB(u32, ActorRef<ActorRef<Box<dyn Any + Send>>>),
+  SpawnAdapter(u32, ActorRef<ActorRef<MsgA>>),
+  StopAdapter(ActorRef<MsgA>, ActorRef<()>),
   Stop,
   AskLive { target: ActorRef<AskReq>, timeout: Duration },
   AskDead { target: ActorRef<String> },
@@ -71,6 +73,7 @@ enum AskEvent {
 struct Observed {
   actor_alive: bool,
   shared_ref_created: bool,
+  spawned_adapter_alive: bool,
   last_adapted: u32,
   unhandled_count: u32,
   dead_letter_count: u32,
@@ -101,14 +104,19 @@ struct Diverged {
 
 struct Harness {
   kit: ActorTestKit,
+  _remote_kit: ActorTestKit,
   actor: ActorRef<Command>,
   adapted_probe: TestProbe<u32>,
   ask_event_probe: TestProbe<AskEvent>,
   ask_target_probe: TestProbe<AskReq>,
+  remote_ask_target_probe: TestProbe<AskReq>,
+  remote_dead_target: ActorRef<String>,
   unhandled_probe: TestProbe<UnhandledMessage>,
   dead_letter_probe: TestProbe<DeadLetter>,
   shared_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
   shared_ref_path: Option<String>,
+  spawned_adapter_ref: Option<ActorRef<MsgA>>,
+  spawned_adapter_alive: bool,
   next_fn_id: u32,
   pending_reply_tos: Vec<ActorRef<u32>>,
   actor_alive: bool,
@@ -125,9 +133,15 @@ struct Harness {
 impl Harness {
   fn new() -> Self {
     let kit = ActorTestKit::new("ActorContextAdapterRealSystemMbt");
+    let remote_kit = ActorTestKit::new("ActorContextAdapterRealSystemRemoteMbt");
     let adapted_probe = kit.create_test_probe::<u32>();
     let ask_event_probe = kit.create_test_probe::<AskEvent>();
     let ask_target_probe = kit.create_test_probe::<AskReq>();
+    let remote_ask_target_probe = remote_kit.create_test_probe::<AskReq>();
+    let remote_dead_target = remote_kit.spawn(Behaviors::receive_message(|_msg: String| Behaviors::stopped()));
+    let remote_term = remote_kit.create_test_probe::<()>();
+    remote_dead_target.tell("stop".to_owned());
+    remote_term.expect_terminated(&remote_dead_target);
     let unhandled_probe = kit.create_unhandled_message_probe();
     let dead_letter_probe = kit.create_dead_letter_probe();
 
@@ -156,6 +170,14 @@ impl Harness {
             }),
           );
           reply_to.tell(r);
+        },
+        | Command::SpawnAdapter(fn_id, reply_to) => {
+          let adapter = context.spawn_message_adapter(move |_msg: MsgA| Command::Adapted(fn_id));
+          reply_to.tell(adapter);
+        },
+        | Command::StopAdapter(adapter, reply_to) => {
+          context.stop(&adapter);
+          reply_to.tell(());
         },
         | Command::Stop => {
           return Behaviors::stopped();
@@ -208,14 +230,19 @@ impl Harness {
     let actor = kit.spawn(behavior);
     Self {
       kit,
+      _remote_kit: remote_kit,
       actor,
       adapted_probe,
       ask_event_probe,
       ask_target_probe,
+      remote_ask_target_probe,
+      remote_dead_target,
       unhandled_probe,
       dead_letter_probe,
       shared_adapter_ref: None,
       shared_ref_path: None,
+      spawned_adapter_ref: None,
+      spawned_adapter_alive: false,
       next_fn_id: 1,
       pending_reply_tos: Vec::new(),
       actor_alive: true,
@@ -249,6 +276,7 @@ impl Harness {
     Observed {
       actor_alive: self.actor_alive,
       shared_ref_created: self.shared_ref_path.is_some(),
+      spawned_adapter_alive: self.spawned_adapter_alive,
       last_adapted: self.last_adapted,
       unhandled_count: self.unhandled_count,
       dead_letter_count: self.dead_letter_count,
@@ -260,10 +288,7 @@ impl Harness {
     }
   }
 
-  fn step(&mut self, row: &Row, next_row: Option<&Row>) {
-    if row.action == "init" {
-      return;
-    }
+  fn step_adapter(&mut self, row: &Row) -> bool {
     if row.action.starts_with("registerAdapter") {
       let fn_id = self.next_fn_id;
       self.next_fn_id += 1;
@@ -273,9 +298,10 @@ impl Harness {
         | "B" => self.actor.tell(Command::RegisterB(fn_id, reply.actor_ref().clone())),
         | other => panic!("unknown class: {other}"),
       }
-      let adapter_ref = reply.receive_message();
-      self.record_shared_ref(adapter_ref);
-    } else if row.action.starts_with("deliverRegistered") {
+      self.record_shared_ref(reply.receive_message());
+      return true;
+    }
+    if row.action.starts_with("deliverRegistered") {
       let adapter_ref = self.shared_adapter_ref.as_ref().expect("shared adapter must exist");
       match row.last_class.as_str() {
         | "A" => adapter_ref.tell(Box::new(MsgA)),
@@ -289,14 +315,51 @@ impl Harness {
         let _ = self.unhandled_probe.receive_message();
         self.unhandled_count += 1;
       } else {
-        let adapted = self.adapted_probe.receive_message();
-        self.last_adapted = adapted;
+        self.last_adapted = self.adapted_probe.receive_message();
       }
-    } else if row.action == "stopActor" {
+      return true;
+    }
+    if row.action == "spawnAdapter" {
+      let fn_id = self.next_fn_id;
+      self.next_fn_id += 1;
+      let reply = self.kit.create_test_probe::<ActorRef<MsgA>>();
+      self.actor.tell(Command::SpawnAdapter(fn_id, reply.actor_ref().clone()));
+      self.spawned_adapter_ref = Some(reply.receive_message());
+      self.spawned_adapter_alive = true;
+      return true;
+    }
+    if row.action == "stopAdapter" {
+      let adapter = self.spawned_adapter_ref.as_ref().expect("spawned adapter must exist").clone();
+      let ack = self.kit.create_test_probe::<()>();
+      self.actor.tell(Command::StopAdapter(adapter, ack.actor_ref().clone()));
+      ack.expect_message(());
+      self.spawned_adapter_alive = false;
+      return true;
+    }
+    if row.action == "deliverSpawned" {
+      let adapter = self.spawned_adapter_ref.as_ref().expect("spawned adapter must exist");
+      adapter.tell(MsgA);
+      if !self.actor_alive || !self.spawned_adapter_alive {
+        let _ = self.dead_letter_probe.receive_message();
+        self.dead_letter_count += 1;
+      } else {
+        self.last_adapted = self.adapted_probe.receive_message();
+      }
+      return true;
+    }
+    false
+  }
+
+  fn step(&mut self, row: &Row, next_row: Option<&Row>) {
+    if row.action == "init" || self.step_adapter(row) {
+      return;
+    }
+    if row.action == "stopActor" {
       let term = self.kit.create_test_probe::<()>();
       self.actor.tell(Command::Stop);
       term.expect_terminated(&self.actor);
       self.actor_alive = false;
+      self.spawned_adapter_alive = false;
     } else if row.action == "askZeroTimeout" {
       let target = self.ask_target_probe.actor_ref().clone();
       self.actor.tell(Command::AskZero { target });
@@ -307,15 +370,31 @@ impl Harness {
       self.actor.tell(Command::AskDead { target: dead });
       self.ask_event_probe.expect_message(AskEvent::ImmediateFailure);
       self.immediate_failures += 1;
-    } else if row.action == "askLive" {
-      let target = self.ask_target_probe.actor_ref().clone();
+    } else if row.action == "askRemoteTerminated" {
+      let dead = self.remote_dead_target.clone();
+      self.actor.tell(Command::AskDead { target: dead });
+      self.ask_event_probe.expect_message(AskEvent::ImmediateFailure);
+      self.immediate_failures += 1;
+    } else if row.action == "askLive" || row.action == "askRemoteLive" {
+      let remote = row.action == "askRemoteLive";
+      let target = if remote {
+        self.remote_ask_target_probe.actor_ref().clone()
+      } else {
+        self.ask_target_probe.actor_ref().clone()
+      };
       let timeout = match next_row {
         | Some(next) if next.action.starts_with("timeoutAsk") => Duration::from_millis(20),
         | _ => Duration::from_secs(3),
       };
       self.actor.tell(Command::AskLive { target, timeout });
-      let req = self.ask_target_probe.receive_message();
-      self.pending_reply_tos.push(req.reply_to);
+      if remote {
+        self.sync_actor();
+        let req = self.remote_ask_target_probe.receive_message();
+        self.pending_reply_tos.push(req.reply_to);
+      } else {
+        let req = self.ask_target_probe.receive_message();
+        self.pending_reply_tos.push(req.reply_to);
+      }
       self.ask_count += 1;
     } else if row.action.starts_with("replyAsk") {
       let reply_to = &self.pending_reply_tos[row.last_ask_id - 1];
@@ -387,5 +466,27 @@ fn actor_context_adapter_real_system_rejects_delivering_late_completion() {
     let diverged = replay(&rows)
       .expect_err(&format!("mutant run {name} (delivers_late_completion) must diverge from real ActorContextAdapter"));
     assert_eq!(diverged.action, "ignoreLateCompletion(1)");
+  }
+}
+
+#[test]
+fn actor_context_adapter_real_system_rejects_stop_adapter_keeps_adapting() {
+  let runs = runs(include_str!("actor_context_adapter_real_system_stop_adapter_keeps_adapting_traces.json"));
+  for (name, rows) in runs {
+    let diverged = replay(&rows).expect_err(&format!(
+      "mutant run {name} (stop_adapter_keeps_adapting) must diverge from real ActorContextAdapter"
+    ));
+    assert_eq!(diverged.action, "stopAdapter");
+  }
+}
+
+#[test]
+fn actor_context_adapter_real_system_rejects_remote_ask_fails_immediately() {
+  let runs = runs(include_str!("actor_context_adapter_real_system_remote_ask_fails_immediately_traces.json"));
+  for (name, rows) in runs {
+    let diverged = replay(&rows).expect_err(&format!(
+      "mutant run {name} (remote_ask_fails_immediately) must diverge from real ActorContextAdapter"
+    ));
+    assert_eq!(diverged.action, "askRemoteLive");
   }
 }

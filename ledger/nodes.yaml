@@ -6761,6 +6761,10 @@ nodes:
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/typed/actor_context_ask_spec.rs
+    tests_not_counted:
+    - test: actor_context_ask_must_reach_live_target_in_another_actor_system_and_fail_after_stop
+      kind: auxiliary
+      reason: "#2010 で追加した、別の系の生きている宛先への ask と停止後の即失敗を確かめる回帰試験（AskPattern.scala:147-151）。原典のケースではない。"
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/ActorContextAskTest.java
   name: actor-typed-tests:ActorContextAskTest
@@ -8818,6 +8822,13 @@ nodes:
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/typed/message_adapter_spec.rs
+    tests_not_counted:
+    - test: message_adapters_must_stop_spawned_adapter_via_context_stop
+      kind: auxiliary
+      reason: "#2010 で追加した、spawn_message_adapter を context.stop で止めて dead letters へ流れることを確かめる回帰試験（ActorContextAdapter.scala:85-99）。原典のケースではない。"
+    - test: message_adapters_must_stop_shared_adapter_via_context_stop
+      kind: auxiliary
+      reason: "#2010 で追加した、共有 message_adapter を context.stop で止めて dead letters へ流れることを確かめる回帰試験（ActorContextAdapter.scala:85-99）。原典のケースではない。"
   goal: null
   verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/MonitorSpec.scala
