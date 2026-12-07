@@ -144,8 +144,11 @@ impl<'c, 's> Scan<'c, 's> {
   /// ([`BORROWING_METHODS`]), maybe unwrapped (`slot.as_mut().unwrap()`).
   /// The binding of such a `let` is a place under the lock, like the
   /// parameter of a `with` section: writing through it drops the old value
-  /// under the guard (#1849). It does not keep the guard alive itself; the
-  /// borrow checker ends it before the guard.
+  /// under the guard (#1849). Its fields are those of the guard and those
+  /// read on the way from the guard to the borrowed place (`handler` in
+  /// `&mut state.handler`), as for a write right through the guard. It does
+  /// not keep the guard alive itself; the borrow checker ends it before the
+  /// guard.
   fn borrowed_place(&self, expr: &Expr) -> Option<Vec<FieldUse>> {
     let mut current = user_call::strip_parens(expr);
     loop {
@@ -157,11 +160,12 @@ impl<'c, 's> Scan<'c, 's> {
         | _ => break,
       };
     }
-    let mut place = match current {
+    let borrowed = match current {
       | Expr::Reference(reference) => reference.expr.as_ref(),
       | Expr::MethodCall(call) if BORROWING_METHODS.contains(&call.method.to_string().as_str()) => current,
       | _ => return None,
     };
+    let mut place = borrowed;
     let root = loop {
       place = match place {
         | Expr::Field(field) => &field.base,
@@ -177,8 +181,11 @@ impl<'c, 's> Scan<'c, 's> {
       };
     };
     let binding = self.bindings.iter().rev().find(|binding| binding.name.as_deref() == Some(root.as_str()))?;
-    matches!(binding.kind, BindingKind::Guard | BindingKind::BorrowedGuard | BindingKind::SectionPlace)
-      .then(|| binding.fields.clone())
+    matches!(binding.kind, BindingKind::Guard | BindingKind::BorrowedGuard | BindingKind::SectionPlace).then(|| {
+      let mut fields = binding.fields.clone();
+      fields.extend(user_call::field_uses_on_the_way(borrowed));
+      fields
+    })
   }
 
   /// Records every name `pat` binds as a plain value, so that it shadows a

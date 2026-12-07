@@ -91,17 +91,31 @@ fn the_type_holes_of_issue_1606_are_reported() {
 
 /// #1607：束ねたガードからメソッド呼び出しを経て書く（17、`as_mut().unwrap()`）と、`?` を経て
 /// 書く（22、`get_mut(&key)?`）。#1849：ガードから借りて別の名前に束ねた参照への書き込み（52、
-/// `let inner = slot.as_mut().unwrap()`。58、`entry(key).or_insert(..)`）。`dyn` を持たない欄の同じ形（28）、束ねた名前そのものの付け替え
+/// `let inner = slot.as_mut().unwrap()`。58、`entry(key).or_insert(..)`。88、ガードの中の欄を借りた
+/// `&mut state.handler` で、借りるまでに通った欄 `handler` で引く）。`dyn` を持たない欄の同じ形（28）、束ねた名前そのものの付け替え
 /// （33）、古い値をガードの外で落とす形（39）、ガードでない値への `!` の代入（46）、`dyn` を持たない欄から
-/// 借りた参照への代入（64）、ガードから読んだ値（`len()`）を束ねた名前への代入（70）は報告しない。
+/// 借りた参照への代入（64）、ガードから読んだ値（`len()`）を束ねた名前への代入（70）、`dyn` を持たない
+/// 欄 `count` を借りた参照への代入（94）は報告しない。
 #[test]
 fn writes_through_a_method_call_on_a_bound_guard_are_reported() {
   let found = violations("written_through_method.rs");
-  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![17, 22, 52, 58]);
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![17, 22, 52, 58, 88]);
   assert!(found[0].1.contains("`sink` の古い値の `Drop`"), "{}", found[0].1);
   assert!(found[1].1.contains("`sinks` の古い値の `Drop`"), "{}", found[1].1);
   assert!(found[2].1.contains("`sink` の古い値の `Drop`"), "{}", found[2].1);
   assert!(found[3].1.contains("`sinks` の古い値の `Drop`"), "{}", found[3].1);
+  assert!(found[4].1.contains("`handler` の古い値の `Drop`"), "{}", found[4].1);
+}
+
+/// 型の別名は、使う所の型引数を別名の型引数の場所に置き換えて読む。46：別名 `T` そのもの。58：
+/// `Wrapped<Box<dyn EventSink>>` の引数。報告しないもの：別名 `Slot<T>` の型引数 `T` は同じ名前の別名
+/// `T` と取り違えない（14）、構造体の型引数 `T` は同じ名前の別名より先に効く（24）、別名の中で使わない
+/// 型引数に渡した `dyn`（36）。24 段の別名の連鎖（94）は、別名ごとに一度だけ展開するので時間がかからない。
+#[test]
+fn aliases_are_read_with_their_arguments_in_place() {
+  let started = std::time::Instant::now();
+  assert_eq!(lines("alias_shadowing.rs"), vec![46, 58]);
+  assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
 }
 
 /// #1848：`Clone` の判定も欄の宣言の型を代入の判定と同じ情報で読む。12：構造体の型引数 `T: Clone`

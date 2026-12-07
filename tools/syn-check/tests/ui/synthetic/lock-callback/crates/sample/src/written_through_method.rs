@@ -71,3 +71,26 @@ impl ViaMethod {
     count
   }
 }
+
+pub struct Nested {
+  state: Mutex<State>,
+}
+
+pub struct State {
+  handler: Option<Arc<dyn EventSink>>,
+  count: u32,
+}
+
+impl Nested {
+  pub fn set(&self, s: Arc<dyn EventSink>) {
+    let mut state = self.state.lock().unwrap();
+    let handler = &mut state.handler;
+    *handler = Some(s);
+  }
+
+  pub fn reset(&self) {
+    let mut state = self.state.lock().unwrap();
+    let count = &mut state.count;
+    *count = 0;
+  }
+}

@@ -146,6 +146,20 @@ impl<'a> FnContext<'a> {
     by_param
   }
 
+  /// The names of the type parameters of the struct `owner`.
+  pub(super) fn struct_params(&self, owner: &str) -> Vec<String> {
+    self.facts.struct_generics.get(owner).map_or_else(Vec::new, |generics| {
+      generics
+        .params
+        .iter()
+        .filter_map(|param| match param {
+          | GenericParam::Type(param) => Some(param.ident.to_string()),
+          | _ => None,
+        })
+        .collect()
+    })
+  }
+
   /// The same-file alias named `name`.
   pub(super) fn alias(&self, name: &str) -> Option<&Alias> {
     self.facts.aliases.get(name)
