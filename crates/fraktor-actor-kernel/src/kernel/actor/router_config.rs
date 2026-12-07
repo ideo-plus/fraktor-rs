@@ -163,7 +163,9 @@ impl RouterConfig {
   /// dispatcher is `pekko.actor.deployment.` followed by the router's path
   /// without its first element (`/user`) and `.pool-dispatcher`.
   pub(crate) fn enrich_with_pool_dispatcher(&self, routee_props: Props, router_path: &ActorPath) -> Props {
-    let default = matches!(routee_props.dispatcher(), None | Some(DEFAULT_DISPATCHER_ID));
+    // An empty name is `NoDispatcherGiven`, which Pekko's `Props.dispatcher`
+    // reads as the default dispatcher (`Props.scala:159-162`).
+    let default = matches!(routee_props.dispatcher(), None | Some("" | DEFAULT_DISPATCHER_ID));
     if !self.use_pool_dispatcher || !default {
       return routee_props;
     }
