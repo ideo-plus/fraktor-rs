@@ -49,7 +49,9 @@ const ADDRESS_FIELD: &str = "pekkoAddress";
 ///   SLF4J logger after the log class, or after the log source for a string
 ///   source.
 /// - The field `message` carries the message. An event with a marker has the
-///   field `marker` with its name, and an event with a cause the field `cause`
+///   field `marker` with its name and one field for each property of the
+///   marker, as Pekko puts the properties in SLF4J's MDC; an event with a
+///   cause has the field `cause`
 ///   with the cause's name and message, the parts SLF4J takes as the marker
 ///   and the `Throwable`.
 /// - The fields `pekkoSource`, `sourceActorSystem` and `pekkoAddress`, and one
@@ -96,6 +98,13 @@ impl TracingLogger {
 
   fn log(&self, level: Level, event: &dyn LogEvent) {
     let mut attributes = BTreeMap::new();
+    // Pekko puts the marker's properties in the MDC first (`Slf4jLogger.scala:137-143`),
+    // so an entry of the same name below replaces one.
+    if let Some(marker) = event.marker() {
+      for (key, value) in marker.properties() {
+        attributes.insert(String::from(key), String::from(value));
+      }
+    }
     attributes.insert(String::from(SOURCE_FIELD), String::from(event.log_source()));
     if let Some(system) = &self.system {
       attributes.insert(String::from(ACTOR_SYSTEM_FIELD), system.name.clone());

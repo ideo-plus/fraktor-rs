@@ -51,7 +51,7 @@ impl LogMarkerAdapter {
 
   /// Publishes an informational event that carries `marker`.
   pub fn info(&self, marker: LogMarker, message: &str) {
-    if !self.filter.is_info_enabled_with_marker(None, &self.log_source, marker) {
+    if !self.filter.is_info_enabled_with_marker(None, &self.log_source, &marker) {
       return;
     }
     let event = Info::new(self.log_source.clone(), self.log_class.value(), message).with_marker(marker);
@@ -69,7 +69,7 @@ impl LogMarkerAdapter {
   /// written, and ` WARNING arguments left: <n>` for elements beyond the
   /// placeholders.
   pub fn info_with_args<A: fmt::Display>(&self, marker: LogMarker, template: &str, args: &[A]) {
-    if !self.filter.is_info_enabled_with_marker(None, &self.log_source, marker) {
+    if !self.filter.is_info_enabled_with_marker(None, &self.log_source, &marker) {
       return;
     }
     self.info(marker, &format_template(template, args));
@@ -94,7 +94,7 @@ impl LogMarkerAdapter {
   where
     C: fmt::Debug + fmt::Display,
   {
-    if !self.filter.is_error_enabled_with_marker(None, &self.log_source, marker) {
+    if !self.filter.is_error_enabled_with_marker(None, &self.log_source, &marker) {
       return;
     }
     let event = Error::with_cause_and_message(

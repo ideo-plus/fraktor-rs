@@ -41,8 +41,6 @@ pub struct Info {
   actor_log_class: Option<ActorLogClass>,
   message: String,
   marker: Option<LogMarker>,
-  marker_name: Option<&'static str>,
-  marker_property: Option<(&'static str, &'static str)>,
   mdc: Mdc,
 }
 
@@ -58,8 +56,6 @@ impl Info {
       actor_log_class: None,
       message: message.to_string(),
       marker: None,
-      marker_name: None,
-      marker_property: None,
       mdc: empty_mdc(),
     }
   }
@@ -74,44 +70,21 @@ impl Info {
   }
 
   /// Returns the marker this event carries, if any.
-  pub fn marker(&self) -> Option<LogMarker> {
-    self.marker
-  }
-
-  /// Returns this event carrying marker metadata outside [`LogMarker`].
-  ///
-  /// The dead letter marker reports a name and one property rather than a
-  /// `LogMarker` value, because the public enum stays exhaustive in this
-  /// milestone. The event keeps `marker()` as `None`.
-  #[must_use]
-  pub(crate) fn with_marker_metadata(
-    mut self,
-    marker_name: &'static str,
-    marker_property: (&'static str, &'static str),
-  ) -> Self {
-    self.marker_name = Some(marker_name);
-    self.marker_property = Some(marker_property);
-    self
+  pub fn marker(&self) -> Option<&LogMarker> {
+    self.marker.as_ref()
   }
 
   /// Returns the name of the marker this event carries, if any.
-  ///
-  /// A marker recorded as a [`LogMarker`] reports its own name, so
-  /// `Security` still reports `SECURITY`, while a marker recorded as
-  /// metadata reports the name it was built with.
-  pub fn marker_name(&self) -> Option<&'static str> {
-    match self.marker {
-      | Some(marker) => Some(marker.name()),
-      | None => self.marker_name,
-    }
+  pub fn marker_name(&self) -> Option<&str> {
+    self.marker.as_ref().map(LogMarker::name)
   }
 
   /// Returns the value of the marker property named `key`, if any.
   ///
-  /// A marker without properties, such as `Security`, returns `None` for
-  /// every key.
-  pub fn marker_property(&self, key: &str) -> Option<&'static str> {
-    self.marker_property.and_then(|(property, value)| (property == key).then_some(value))
+  /// A marker without properties, such as [`LogMarker::SECURITY`], returns
+  /// `None` for every key.
+  pub fn marker_property(&self, key: &str) -> Option<&str> {
+    self.marker.as_ref().and_then(|marker| marker.property(key))
   }
 
   /// Attaches the publisher's diagnostic context and source actor type.
@@ -160,11 +133,7 @@ impl LogEvent for Info {
     None
   }
 
-  fn marker_name(&self) -> Option<&str> {
-    Info::marker_name(self)
-  }
-
-  fn marker_property(&self, key: &str) -> Option<&str> {
-    Info::marker_property(self, key)
+  fn marker(&self) -> Option<&LogMarker> {
+    self.marker.as_ref()
   }
 }

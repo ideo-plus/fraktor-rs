@@ -150,7 +150,7 @@ fn a_marker_adapter_asks_the_stream_level() {
   let stream = spec.system().event_stream();
   stream.set_log_level(LogLevel::Warning);
   let marked = LogMarkerAdapter::new(stream.clone(), "LoggingFilterTest", LogClass::new(0));
-  marked.info(LogMarker::Security, "below the level");
+  marked.info(LogMarker::SECURITY, "below the level");
   publisher(&stream).log::<&str>(LogLevel::Warning, "the end", &[]);
 
   assert_eq!(await_seen(&mut spec, &seen, "warning:the end"), ["warning:the end"]);

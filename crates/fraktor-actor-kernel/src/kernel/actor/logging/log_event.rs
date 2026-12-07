@@ -17,6 +17,7 @@
 //! The facts every log event carries.
 
 use crate::kernel::actor::logging::log_level::LogLevel;
+use crate::kernel::actor::logging::log_marker::LogMarker;
 use crate::kernel::actor::logging::ActorLogClass;
 use crate::kernel::actor::logging::Mdc;
 
@@ -77,20 +78,26 @@ pub trait LogEvent {
   fn thread_name(&self) -> Option<&str> {
     None
   }
+  /// Returns the marker this event carries, if any.
+  ///
+  /// Mirrors `LogEventWithMarker.marker`. The default is `None`, so an
+  /// unmarked event kind or external implementor answers as it did before.
+  fn marker(&self) -> Option<&LogMarker> {
+    None
+  }
+
   /// Returns the name of the marker this event carries, if any.
   ///
-  /// Mirrors `LogEventWithMarker.marker.name`. The default is `None`, so an
-  /// unmarked event kind or external implementor answers as it did before.
+  /// Mirrors `LogEventWithMarker.marker.name`.
   fn marker_name(&self) -> Option<&str> {
-    None
+    self.marker().map(LogMarker::name)
   }
 
   /// Returns the value of the marker property named `key`, if any.
   ///
-  /// Mirrors `LogEventWithMarker.marker.properties.get(key)`. The default is
-  /// `None`.
-  fn marker_property(&self, _key: &str) -> Option<&str> {
-    None
+  /// Mirrors `LogEventWithMarker.marker.properties.get(key)`.
+  fn marker_property(&self, key: &str) -> Option<&str> {
+    self.marker().and_then(|marker| marker.property(key))
   }
 
   /// Returns the `TypeId` of the concrete cause value, when the event carries

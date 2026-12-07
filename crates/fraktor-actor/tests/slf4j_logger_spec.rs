@@ -25,6 +25,7 @@
 //   * "log error with stackTrace"
 //   * "log info with parameters"
 //   * "log info with marker"
+//   * "log info with marker and properties"
 //   * "put custom MDC values when specified"
 //   * "support null marker"
 //   * "Support null values in custom MDC"
@@ -38,9 +39,7 @@
 // line a `Throwable` starts with. The first also matches `pekkoUid`, which
 // waits for the system's uid (#1238).
 //
-// The other seven are not ported here (docs/design/issue-1219-tracing-logger.md):
-//   * "log info with marker and properties": `LogMarker` has no properties
-//     (#1354).
+// The other six are not ported here (docs/design/issue-1219-tracing-logger.md):
 //   * "log info with slf4j marker", "log info with slf4j marker and MDC":
 //     SLF4J's `Marker`, which holds child markers, has no counterpart.
 //   * The four cases on `Logging(system, ...)` and `Logging(eventStream, ...)`
@@ -197,10 +196,28 @@ fn slf4j_logger_must_log_info_with_marker() {
   let (mut spec, stream, capture) = start(SYSTEM);
 
   LogMarkerAdapter::new(stream, "pekko://Slf4jLoggerSpecMarker/user/logProducer", LogClass::new(0))
-    .info(LogMarker::Security, "security-wise interesting message");
+    .info(LogMarker::SECURITY, "security-wise interesting message");
 
   let event = await_event(&mut spec, capture, of_system(SYSTEM, "security-wise interesting message"));
   assert_eq!(event.field("marker"), Some("SECURITY"));
+  spec.terminate();
+}
+
+// "log info with marker and properties" (Slf4jLoggerSpec.scala:143-152): each
+// property of the marker is a field, as Pekko puts it in SLF4J's MDC.
+#[test]
+fn slf4j_logger_must_log_info_with_marker_and_properties() {
+  const SYSTEM: &str = "Slf4jLoggerSpecMarkerProperties";
+  let (mut spec, stream, capture) = start(SYSTEM);
+
+  let marker = LogMarker::new("testMarker").with_property("p1", 1).with_property("p2", "B");
+  LogMarkerAdapter::new(stream, "pekko://Slf4jLoggerSpecMarkerProperties/user/logProducer", LogClass::new(0))
+    .info(marker, "interesting message");
+
+  let event = await_event(&mut spec, capture, of_system(SYSTEM, "interesting message"));
+  assert_eq!(event.field("marker"), Some("testMarker"));
+  assert_eq!(event.field("p1"), Some("1"));
+  assert_eq!(event.field("p2"), Some("B"));
   spec.terminate();
 }
 
@@ -269,7 +286,7 @@ fn slf4j_logger_must_support_null_values_in_custom_mdc() {
   spec.terminate();
 }
 
-// RED test for #1354 (docs/pekko-differences.md row 192):
+// The marker of a dead letter (#1354):
 // Pekko v2.0.0 `Slf4jLogger.scala:137-143` puts every property of a
 // `LogEventWithMarker`'s `LogMarker` into MDC before emitting the log event.
 // `DeadLetterListener` publishes an `Info` event carrying marker

@@ -22,7 +22,7 @@ use alloc::{
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
-use crate::kernel::actor::logging::{Info, LogEvent, LogLevel};
+use crate::kernel::actor::logging::{Info, LogEvent, LogLevel, LogMarker};
 use crate::kernel::actor::AnyDeadLetter;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterLogLimit;
@@ -172,9 +172,10 @@ fn default_listener_logs_the_system_message_kind_and_recipient_class() {
     assert_eq!(info.log_source(), path.to_string(), "{kind:?}");
     assert_eq!(info.log_class(), class, "{kind:?}");
     assert!(info.mdc().is_empty(), "{kind:?}");
-    assert_eq!(info.marker(), None, "{kind:?}");
-    assert_eq!(info.marker_name(), Some("pekkoDeadLetter"), "{kind:?}");
     let create = system_message_kind("Create");
+    let marker = LogMarker::new("pekkoDeadLetter").with_property("pekkoMessageClass", &create);
+    assert_eq!(info.marker(), Some(&marker), "{kind:?}");
+    assert_eq!(info.marker_name(), Some("pekkoDeadLetter"), "{kind:?}");
     assert_eq!(info.marker_property("pekkoMessageClass"), Some(create.as_str()), "{kind:?}");
     assert_eq!(info.marker_property("unknown"), None, "{kind:?}");
   }

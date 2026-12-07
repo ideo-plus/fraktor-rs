@@ -26,6 +26,7 @@ use alloc::string::ToString;
 use core::time::Duration;
 
 use crate::kernel::actor::logging::Info;
+use crate::kernel::actor::logging::LogMarker;
 use crate::kernel::actor::AnyDeadLetter;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterLogLimit;
@@ -223,8 +224,9 @@ fn is_wrapped_suppressed(dead: &DeadLetter, is_suppressed: &dyn Fn(&Message) -> 
 /// the single layer the log text unwraps.
 pub(crate) fn dead_letter_info(event: &AnyDeadLetter<'_>, text: &str) -> Info {
   let recipient = event.recipient();
-  Info::new(recipient.path().to_string(), recipient.unhandled_log_class(), text)
-    .with_marker_metadata(DEAD_LETTER_MARKER, (MESSAGE_CLASS_PROPERTY, leaf_message_class(event.message())))
+  Info::new(recipient.path().to_string(), recipient.unhandled_log_class(), text).with_marker(
+    LogMarker::new(DEAD_LETTER_MARKER).with_property(MESSAGE_CLASS_PROPERTY, leaf_message_class(event.message())),
+  )
 }
 
 /// Returns the name a log line names for the payload of `message`: a

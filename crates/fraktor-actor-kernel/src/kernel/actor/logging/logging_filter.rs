@@ -50,7 +50,7 @@ pub trait LoggingFilter: Send + Sync {
     &self,
     log_class: Option<ActorLogClass>,
     log_source: &str,
-    _marker: LogMarker,
+    _marker: &LogMarker,
   ) -> bool {
     self.is_error_enabled(log_class, log_source)
   }
@@ -60,7 +60,7 @@ pub trait LoggingFilter: Send + Sync {
     &self,
     log_class: Option<ActorLogClass>,
     log_source: &str,
-    _marker: LogMarker,
+    _marker: &LogMarker,
   ) -> bool {
     self.is_warning_enabled(log_class, log_source)
   }
@@ -70,7 +70,7 @@ pub trait LoggingFilter: Send + Sync {
     &self,
     log_class: Option<ActorLogClass>,
     log_source: &str,
-    _marker: LogMarker,
+    _marker: &LogMarker,
   ) -> bool {
     self.is_info_enabled(log_class, log_source)
   }
@@ -80,7 +80,7 @@ pub trait LoggingFilter: Send + Sync {
     &self,
     log_class: Option<ActorLogClass>,
     log_source: &str,
-    _marker: LogMarker,
+    _marker: &LogMarker,
   ) -> bool {
     self.is_debug_enabled(log_class, log_source)
   }

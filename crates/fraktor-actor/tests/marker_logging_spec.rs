@@ -134,7 +134,7 @@ fn add_markers_to_logging() {
   // The original also publishes `TestEvent.Mute(EventFilter.info())` before this
   // call; the port has no info filter (see the note at the top), so the case
   // observes the message and the marker from the delivered event instead.
-  logging.info(LogMarker::Security, "This is a security problem");
+  logging.info(LogMarker::SECURITY, "This is a security problem");
   spec.system_mut().run_until_idle();
 
   // `val info = expectMsgType[Info3]`
@@ -160,7 +160,7 @@ fn allow_cause_exceptions_in_error_messages() {
   //
   // The marker is sent with the error, as the original sends `LogMarker.Security`
   // to `error`.
-  logging.error(LogMarker::Security, MyException::new("Security Exception"), "this is a security crash");
+  logging.error(LogMarker::SECURITY, MyException::new("Security Exception"), "this is a security crash");
   spec.system_mut().run_until_idle();
 
   // `expectMsgType[Error]`
@@ -177,7 +177,7 @@ fn allow_cause_exceptions_in_error_messages() {
   // port must not answer with the cause's type name, which is `MyException`.
   assert_eq!(error.cause_message(), Some("Security Exception"));
   // The error keeps the marker the call sent, as `error(marker, ...)` did.
-  assert_eq!(error.marker(), Some(LogMarker::Security));
+  assert_eq!(error.marker(), Some(&LogMarker::SECURITY));
   // The `LogClass` reaches the error event unchanged, as it does for `info`.
   assert_eq!(error.log_class(), i32::MAX);
 
@@ -205,14 +205,14 @@ fn expand_a_non_primitive_array_argument_into_separate_template_placeholders() {
   // `system.eventStream.publish(TestEvent.Mute(EventFilter.info()))` is
   // omitted, as in "add markers to logging" above.
   // `markerLogging.info(LogMarker.Security, "{} {} {}", Array("a", "b", "c"))`
-  logging.info_with_args(LogMarker::Security, "{} {} {}", &["a", "b", "c"]);
+  logging.info_with_args(LogMarker::SECURITY, "{} {} {}", &["a", "b", "c"]);
   spec.system_mut().run_until_idle();
 
   // `expectMsgType[Info3].message should be("a b c")`
   let info: Info = spec.within(default_timeout(), |_| probe.expect_msg_type());
   assert_eq!(info.message(), "a b c");
   // `Info3` is the info event that carries a marker.
-  assert_eq!(info.marker(), Some(LogMarker::Security));
+  assert_eq!(info.marker(), Some(&LogMarker::SECURITY));
 
   spec.terminate();
 }
@@ -227,13 +227,13 @@ fn expand_a_primitive_array_argument_into_separate_template_placeholders() {
   let logging = marker_logging(spec.system(), 0);
 
   // `markerLogging.info(LogMarker.Security, "{} {} {}", Array(1, 2, 3))`
-  logging.info_with_args(LogMarker::Security, "{} {} {}", &[1_i32, 2, 3]);
+  logging.info_with_args(LogMarker::SECURITY, "{} {} {}", &[1_i32, 2, 3]);
   spec.system_mut().run_until_idle();
 
   // `expectMsgType[Info3].message should be("1 2 3")`
   let info: Info = spec.within(default_timeout(), |_| probe.expect_msg_type());
   assert_eq!(info.message(), "1 2 3");
-  assert_eq!(info.marker(), Some(LogMarker::Security));
+  assert_eq!(info.marker(), Some(&LogMarker::SECURITY));
 
   spec.terminate();
 }
