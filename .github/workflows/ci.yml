@@ -678,7 +678,8 @@ jobs:
     # 0.4 more, so the job came to about 5.5 minutes and its 5-minute limit
     # cancelled a merge group (#1971, run 47850391499). The macOS row has
     # three times that. A run from a branch with no cache took 4.8 minutes
-    # (run 47854422843), under half of it.
+    # (run 47854422843), under half of it. With the aarch64-apple-darwin link
+    # of #1974 a run with no cache took 7.3 minutes (run 47863488729), 43%.
     timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 17 || 5 }}
     steps:
       # The scenarios run build scripts; none of them needs the token.
