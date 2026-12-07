@@ -134,14 +134,21 @@ class QuintLeanCoverageCheckTest(unittest.TestCase):
         self.assertTrue(any("M row has empty reason" in e for e in errors), errors)
 
     def test_detects_p_count_above_baseline_and_warns_below(self) -> None:
-        above = self.doc_text.replace("P 基準値: 165", "P 基準値: 164", 1)
-        errors, _ = self._check_modified_doc(above)
-        self.assertTrue(any("P count (165) exceeds baseline (164)" in e for e in errors), errors)
+        import re
 
-        below = self.doc_text.replace("P 基準値: 165", "P 基準値: 166", 1)
+        match = re.search(r"P 基準値:\s*(\d+)", self.doc_text)
+        self.assertIsNotNone(match)
+        assert match is not None
+        base = int(match.group(1))
+
+        above = self.doc_text.replace(f"P 基準値: {base}", f"P 基準値: {base - 1}", 1)
+        errors, _ = self._check_modified_doc(above)
+        self.assertTrue(any(f"P count ({base}) exceeds baseline ({base - 1})" in e for e in errors), errors)
+
+        below = self.doc_text.replace(f"P 基準値: {base}", f"P 基準値: {base + 1}", 1)
         errors2, warnings2 = self._check_modified_doc(below)
         self.assertEqual(errors2, [])
-        self.assertTrue(any("P count (165) is below baseline (166)" in w for w in warnings2), warnings2)
+        self.assertTrue(any(f"P count ({base}) is below baseline ({base + 1})" in w for w in warnings2), warnings2)
 
     def test_ignores_sorry_inside_lean_comments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

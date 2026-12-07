@@ -1,6 +1,6 @@
 # Quint の不変条件・遷移と Lean の定理の対応表（Quint → Lean 棚卸し）
 
-- 作成日：2026-12-07。基準コミット：`origin/main`（`14ab7ccde`）。
+- 作成日：2026-12-07。基準コミット：`origin/main`（`789d6352b`）。
 - 位置づけ：`docs/design/verification-chain.md` の「Quint の不変条件と Lean の定理の対応表（未作成）」に当たる正本。
 - 向き：**Quint → Lean**（振る舞いのマスターは Quint であり、CI の `Quint Verify` を通っている `.qnt` の不変条件と遷移関係から Lean の命題へ翻訳する）。
 - 数え方の台本：`scripts/quint_lean_inventory.py`（本表の件数・一覧はすべて台本の出力から機械集計しており、手数えはしていない）。
@@ -11,31 +11,31 @@
 
 | 区分 | 件数 | 備考 |
 |---|---:|---|
-| リポジトリ全 `.qnt` ファイル | 97 | `git ls-files '*.qnt'` |
-| うち CI `Quint Verify` 対象（`quint-verify/*.json`） | 48 | **本対応表の起点（Quint → Lean 翻訳対象）** |
-| うち `crates/*/specs/*.qnt`（`quint-check-specs.sh` のみ、未登録） | 43 | 型検査・`run`・短シミュレーションのみ。第5節に一覧 |
+| リポジトリ全 `.qnt` ファイル | 100 | `git ls-files '*.qnt'` |
+| うち CI `Quint Verify` 対象（`quint-verify/*.json`） | 56 | **本対応表の起点（Quint → Lean 翻訳対象）** |
+| うち `crates/*/specs/*.qnt`（`quint-check-specs.sh` のみ、未登録） | 38 | 型検査・`run`・短シミュレーションのみ。第5節に一覧 |
 | うち `docs/design/**/*.qnt`（設計用、CI 未登録） | 6 | 第5節に一覧 |
-| Quint Verify 48本の葉不変条件（`val`、`temporal` 含む） | 185 | `temporal` は 0 件 |
-| Quint Verify 48本の `action` 総数 | 581 | うちドメイン遷移 339 件（残りは `init` / `step` / `bug*` 負の対照 / 補助 `action`） |
-| 全 97 本の葉不変条件 / `action` 総数 | 390 / 1234 | `temporal` は 0 件 |
-| `tools/lean/` の `theorem` / `lemma` 総数 | 78 | `.qnt` 由来 3 件（＋補助補題 5 件）、**マスター外 70 件** |
+| Quint Verify 56本の葉不変条件（`val`、`temporal` 含む） | 238 | `temporal` は 0 件 |
+| Quint Verify 56本の `action` 総数 | 724 | うちドメイン遷移 427 件（残りは `init` / `step` / `bug*` 負の対照 / 補助 `action`） |
+| 全 100 本の葉不変条件 / `action` 総数 | 418 / 1289 | `temporal` は 0 件 |
+| `tools/lean/` の `theorem` / `lemma` 総数 | 145 | `.qnt` 由来 3 件（＋補助補題 5 件）、**マスター外 137 件** |
 
-### 1.2 分類件数（Quint Verify 48本の葉不変条件 185件・ドメイン遷移 339件）
+### 1.2 分類件数（Quint Verify 56本の葉不変条件 238件・ドメイン遷移 427件）
 
 - **L**：Lean の定理がある（かつ `.qnt` からの翻訳であるかを確認済み）
 - **P**：純粋な判定の性質で、Lean で証明すべきだがまだ無い（Aeneas で抜く Rust 関数を記載）
 - **M**：並行・順序・寿命の性質で、Quint と MBT が受け持つ（Lean に向かない理由を記載）
 - **?**：判断がつかない（理由を記載）
 
-- 基準値：`P 基準値: 165`（不変条件 75・遷移 90。超えると CI が落ちる。Lean 証明追加で `P` を `L` へ移したら同じ PR で下げる）
+- 基準値：`P 基準値: 244`（不変条件 112・遷移 132。超えると CI が落ちる。Lean 証明追加で `P` を `L` へ移したら同じ PR で下げる）
 
-| 分類 | 葉不変条件（185件） | ドメイン遷移 action（339件） | 合計（524件） |
+| 分類 | 葉不変条件（238件） | ドメイン遷移 action（427件） | 合計（665件） |
 |---|---:|---:|---:|
 | **L** | 4 | 1 | 5 |
-| **P** | 75 | 90 | 165 |
-| **M** | 102 | 243 | 345 |
+| **P** | 112 | 132 | 244 |
+| **M** | 118 | 289 | 407 |
 | **?** | 4 | 5 | 9 |
-| 合計 | 185 | 339 | 524 |
+| 合計 | 238 | 427 | 665 |
 
 ### 1.3 P（Lean で証明すべき未着手項目）と項目2312（J1〜J8）の照合
 
@@ -44,69 +44,77 @@
 | 項目2312順位 | 判定束 | Quint Verify 済み `.qnt`（P を含むもの） | P 不変条件 | P 遷移 | 備考（項目2312との差） |
 |---|---|---|---:|---:|---|
 | 1位 | J2 監督（再起動許可と戦略選び） | `death_pact_supervision.qnt`, `escalate_supervision.qnt`, `failure_cause.qnt`, `pool_routee_supervision.qnt`, `post_restart_supervision.qnt` | 9 | 12 | 最重要。`RestartHistory::request_permission` と `choose_decision` が4本の QV `.qnt` に対応 |
-| 2位 | J5 ask の始め方と返信の完了 | `ask_pipe_timeout.qnt` | 1 | 4 | いま燃えている領域。QV 登録は `ask_pipe_timeout.qnt` の1本のみ（`ask_start`/`ask_reply`/`scatter_gather_reply` は未 QV 登録） |
-| 3位 | J4 タイマ期限の上限と wheel の期限 | `receive_timeout.qnt` | 6 | 6 | QV 登録は `receive_timeout.qnt`（`executor_timer_deadline`/`repeating_message_scheduler` は未 QV 登録） |
-| 4位 | J1 FSM タイマの印・終了・遷移 | `fsm_termination.qnt`, `fsm_transition.qnt` | 6 | 11 | QV 登録は `fsm_termination.qnt`・`fsm_transition.qnt`（`fsm_timing.qnt` は未 QV 登録） |
-| 5位 | J7 断られた封筒の行き先と mailbox 状態語 | `closed_mailbox_routing.qnt`, `mailbox_dead_letter_routing.qnt` | 5 | 6 | `closed_mailbox_routing.qnt`・`mailbox_dead_letter_routing.qnt` が QV 済み |
+| 2位 | J5 ask の始め方と返信の完了 | `ask_pipe_timeout.qnt`, `ask_reply.qnt`, `pipe_to_and_forward.qnt`, `scatter_gather_reply.qnt` | 10 | 17 | `ask_reply` / `pipe_to_and_forward` / `scatter_gather_reply` も QV 登録済み（`ask_start` は未 QV 登録） |
+| 3位 | J4 タイマ期限の上限と wheel の期限 | `actor_timers.qnt`, `executor_timer_deadline.qnt`, `receive_timeout.qnt`, `repeating_message_scheduler.qnt` | 14 | 18 | `actor_timers` / `executor_timer_deadline` / `repeating_message_scheduler` も QV 登録済み |
+| 4位 | J1 FSM タイマの印・終了・遷移 | `fsm_termination.qnt`, `fsm_timing.qnt`, `fsm_transition.qnt` | 19 | 23 | `fsm_timing.qnt` も QV 登録済み |
+| 5位 | J7 断られた封筒の行き先と mailbox 状態語 | `closed_mailbox_routing.qnt`, `control_aware_mailbox.qnt`, `mailbox_dead_letter_routing.qnt` | 11 | 10 | `control_aware_mailbox.qnt` も QV 登録済み |
 | 6位 | J3 子の表と停止待ち | （なし） | 0 | 0 | QV 済みの `top_level_attach.qnt` はライフサイクル主体のため M（`actor_termination`/`constructor_children` は未 QV 登録） |
-| 7位 | J6 パス・名前・UID 照合 | `selection_incarnation.qnt` | 4 | 3 | `selection_incarnation.qnt` が QV 済み（`UidSelector`/`SingleChild` は #1638 で抽出済み、Lean 証明 #1666 は OPEN） |
-| 8位 | J8 子と購読者の順（全順序） | `actor_event_bus_order.qnt`, `listeners_order.qnt` | 3 | 6 | `actor_event_bus_order.qnt`・`listeners_order.qnt` が QV 済み |
+| 7位 | J6 パス・名前・UID 照合 | `selection_incarnation.qnt` | 4 | 3 | `selection_incarnation.qnt` が QV 済み（`UidSelector`/`SingleChild` は #1638 で抽出・#1666 で原典直訳の Lean 証明済みだが `.qnt` 由来ではない） |
+| 8位 | J8 子と購読者の順（全順序） | `actor_event_bus_order.qnt`, `listeners_order.qnt` | 4 | 7 | `actor_event_bus_order.qnt`・`listeners_order.qnt` が QV 済み |
 | 順位外 | - J1〜J8 外の純粋状態機械（`hot_swap`, `dead_letter_listener`, `stash_buffer`, `bounded_stash`, `watch_with_registration`, `receive_while`, `test_latch`, `watch_handle`, `token_bucket` 残り） | `stash_buffer.qnt`, `bounded_stash.qnt`, `dead_letter_listener.qnt`, `death_watch_debug.qnt`, `hot_swap.qnt`, `token_bucket.qnt`, `watch_with_registration.qnt`, `receive_while.qnt`, `test_latch.qnt`, `watch_handle.qnt` | 41 | 42 | 純粋 ADT / 状態機械として Aeneas 適合度は高いが、bug 件数は J1〜J8 より少ない |
 
-## 2. Quint Verify 対象 48 本の全体一覧（起点）
+## 2. Quint Verify 対象 56 本の全体一覧（起点）
 
 | # | `.qnt` ファイル | Quint Verify | 検証対象 `main` / `invariant` | 葉不変条件 (L/P/M/?) | 遷移 action (L/P/M/?) | 項目2312 | 対象 Rust 実装 / 役割 |
 |---:|---|---|---|---|---|---|---|
 | 1 | `crates/fraktor-actor-typed/specs/stash_buffer.qnt` | 対象（CI通過） | `stash_buffer` / `invariant` | 4 (0/4/0/0) | 4 (0/4/0/0) | - | `crates/fraktor-actor-typed/src/stash/stash_buffer.rs` (`try_stash`, `clear`, `unstash_all`) |
 | 2 | `crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt` | 対象（CI通過） | `stash_buffer_lending` / `invariant` | 3 (0/0/0/3) | 5 (0/0/0/5) | - | `crates/fraktor-actor-typed/src/stash/stash_buffer.rs` (`head`, `for_each`, `exists`) |
-| 3 | `crates/fraktor-actor/specs/actor_event_bus_order.qnt` | 対象（CI通過） | `actor_event_bus_order` / `invariant` | 2 (0/2/0/0) | 4 (0/4/0/0) | J8 | `crates/fraktor-actor-kernel/src/kernel/event/actor_event_bus.rs` (`add`, `remove`, `dissociate`) と `ActorRef::cmp` |
+| 3 | `crates/fraktor-actor/specs/actor_event_bus_order.qnt` | 対象（CI通過） | `actor_event_bus_order` / `invariant` | 3 (0/3/0/0) | 5 (0/5/0/0) | J8 | `crates/fraktor-actor-kernel/src/kernel/event/actor_event_bus.rs` (`add`, `remove`, `dissociate`) と `ActorRef::cmp` |
 | 4 | `crates/fraktor-actor/specs/actor_system_close.qnt` | 対象（CI通過） | `actor_system_close` / `invariant` | 1 (0/0/1/0) | 4 (0/0/4/0) | - | close 待機ループと非同期終了フック応答の並行・時間順序（Quint + MBT 受け持ち） |
-| 5 | `crates/fraktor-actor/specs/ask_pipe_timeout.qnt` | 対象（CI通過） | `ask_pipe_timeout` / `invariant` | 1 (0/1/0/0) | 4 (0/4/0/0) | J5 | `crates/fraktor-actor-kernel/src/kernel/pattern/ask_protocol.rs` / `temporary_reply.rs` (`finish`, `pipe`, `time_out`) |
-| 6 | `crates/fraktor-actor/specs/bounded_stash.qnt` | 対象（CI通過） | `bounded_stash` / `invariant` | 4 (0/3/1/0) | 9 (0/5/4/0) | - | `crates/fraktor-actor-kernel/src/kernel/actor/` (bounded stash 状態遷移・最古溢れ判定) |
-| 7 | `crates/fraktor-actor/specs/closed_mailbox_routing.qnt` | 対象（CI通過） | `closed_mailbox_routing` / `invariant` | 2 (0/2/0/0) | 3 (0/3/0/0) | J7 | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` / `mailbox_status.rs` (閉じたメールボックス宛システムメッセージ振り分け表) |
-| 8 | `crates/fraktor-actor/specs/coordinated_shutdown_system.qnt` | 対象（CI通過） | `coordinated_shutdown_system` / `invariant` | 1 (0/0/1/0) | 4 (0/0/4/0) | - | 複数フェーズとアクタ停止待ちの非同期終了調停（ライフサイクル順序のため Quint + MBT） |
-| 9 | `crates/fraktor-actor/specs/dead_letter_listener.qnt` | 対象（CI通過） | `dead_letter_listener` / `invariant` | 6 (0/6/0/0) | 6 (0/5/1/0) | - | `crates/fraktor-actor-kernel/src/kernel/event/dead_letter_listener.rs` (`on_event`, `limit_value`) |
-| 10 | `crates/fraktor-actor/specs/death_pact_supervision.qnt` | 対象（CI通過） | `death_pact_supervision` / `invariant` | 5 (0/4/1/0) | 9 (0/4/5/0) | J2 | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` (`choose_decision`) / `restart_history.rs` (`request_permission`) |
-| 11 | `crates/fraktor-actor/specs/death_watch_debug.qnt` | 対象（CI通過） | `death_watch_debug` / `invariant` | 2 (0/1/1/0) | 5 (0/2/3/0) | - | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` (watch 登録デバッグログ条件) |
-| 12 | `crates/fraktor-actor/specs/dispatch_failure_reporting.qnt` | 対象（CI通過） | `dispatch_failure_reporting` / `invariant` | 1 (0/0/1/0) | 3 (0/0/3/0) | - | スレッドローカル再入ガードとパニック巻き戻し寿命（Quint + MBT 受け持ち） |
-| 13 | `crates/fraktor-actor/specs/escalate_supervision.qnt` | 対象（CI通過） | `escalate_supervision` / `invariant` | 4 (0/2/2/0) | 5 (0/2/3/0) | J2 | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` (`choose_decision`) |
-| 14 | `crates/fraktor-actor/specs/event_stream_init.qnt` | 対象（CI通過） | `event_stream_init` / `invariant` | 9 (0/0/9/0) | 6 (0/0/6/0) | - | 複数呼び出し元の並行 CAS 初期化と購読競合のインターリービング（Quint + MBT 受け持ち） |
-| 15 | `crates/fraktor-actor/specs/event_stream_unsubscriber.qnt` | 対象（CI通過） | `event_stream_unsubscriber` / `invariant` | 5 (0/0/5/0) | 13 (0/0/13/0) | - | EventStream と Unsubscriber アクター間の並行 watch/unwatch・ロック解放順（Quint + MBT 受け持ち） |
-| 16 | `crates/fraktor-actor/specs/execution_permit.qnt` | 対象（CI通過） | `execution_permit` / `invariant` | 10 (0/0/10/0) | 12 (0/0/12/0) | - | 複数スレッドの実行許可排他・待機キュー・デッドロック回避（並行制御のため Quint + MBT） |
-| 17 | `crates/fraktor-actor/specs/failure_catcher_replacement.qnt` | 対象（CI通過） | `failure_catcher_replacement` / `invariant` | 1 (0/0/1/0) | 4 (0/0/4/0) | - | ロック外での旧 catcher の `Drop` 再入と置換順序（Quint + MBT 受け持ち） |
-| 18 | `crates/fraktor-actor/specs/failure_cause.qnt` | 対象（CI通過） | `failure_cause` / `invariant` | 2 (0/1/0/1) | 7 (0/2/5/0) | J2 | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` (`choose_decision` / `PostRestart` 原因ラップ) |
-| 19 | `crates/fraktor-actor/specs/fatal_stop_unwind.qnt` | 対象（CI通過） | `fatal_stop_unwind` / `invariant` | 4 (0/0/4/0) | 7 (0/0/7/0) | - | 致死失敗時のセル `Drop` パニック巻き戻しとロック外解放順（Quint + MBT 受け持ち） |
-| 20 | `crates/fraktor-actor/specs/fsm_handle_reentry.qnt` | 対象（CI通過） | `fsm_handle_reentry` / `invariant` | 2 (0/0/2/0) | 6 (0/0/6/0) | - | ロック解放後のスナップショット可視性とユーザコード再入（Quint + MBT 受け持ち） |
-| 21 | `crates/fraktor-actor/specs/fsm_termination.qnt` | 対象（CI通過） | `fsm_termination` / `invariant` | 4 (0/4/0/0) | 7 (0/7/0/0) | J1 | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs` (`terminate`) |
-| 22 | `crates/fraktor-actor/specs/fsm_transition.qnt` | 対象（CI通過） | `fsm_transition` / `invariant` | 5 (0/2/3/0) | 6 (0/4/2/0) | J1 | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs` (`make_transition`) |
-| 23 | `crates/fraktor-actor/specs/hot_swap.qnt` | 対象（CI通過） | `hot_swap` / `invariant` | 11 (0/11/0/0) | 10 (0/10/0/0) | - | `crates/fraktor-actor-kernel/src/kernel/actor/behavior_stack.rs` (`new`, `change`, `push`, `pop`, `take_running`, `finish_running`) |
-| 24 | `crates/fraktor-actor/specs/index_reentry.qnt` | 対象（CI通過） | `index_reentry` / `invariant` | 3 (0/0/3/0) | 8 (0/0/8/0) | - | 不変テーブル公開・ロック外ユーザコード再入・CAS 再試行（並行制御のため Quint + MBT） |
-| 25 | `crates/fraktor-actor/specs/listeners_order.qnt` | 対象（CI通過） | `listeners_order` / `invariant` | 1 (0/1/0/0) | 2 (0/2/0/0) | J8 | `crates/fraktor-actor-kernel/src/kernel/actor_ref/actor_ref_value.rs` (`Ord::cmp` 全順序) |
-| 26 | `crates/fraktor-actor/specs/lock_owner.qnt` | 対象（CI通過） | `lock_owner` / `invariant` | 5 (0/0/5/0) | 7 (0/0/7/0) | - | `LockCell` / `ReentrantMonitor` のスレッド所有権と待機排他（並行・ロックのため Quint + MBT） |
-| 27 | `crates/fraktor-actor/specs/mailbox_close_drain.qnt` | 対象（CI通過） | `mailbox_close_drain` / `invariant` | 5 (0/0/5/0) | 20 (0/0/20/0) | J7 | メールボックス閉鎖・バッチ排出・子停止待ち・unwind 復元のライフサイクル順序（Quint + MBT 受け持ち） |
-| 28 | `crates/fraktor-actor/specs/mailbox_dead_letter_routing.qnt` | 対象（CI通過） | `mailbox_dead_letter_routing` / `invariant` | 3 (0/3/0/0) | 5 (0/3/2/0) | J7 | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` / `mailbox_status.rs` (溢れ・停止時 dead-letter 振り分け表) |
-| 29 | `crates/fraktor-actor/specs/pool_routee_supervision.qnt` | 対象（CI通過） | `pool_routee_supervision` / `invariant` | 1 (0/1/0/0) | 3 (0/3/0/0) | J2 | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` (`choose_decision`, pool supervision 方針) |
-| 30 | `crates/fraktor-actor/specs/post_restart_supervision.qnt` | 対象（CI通過） | `post_restart_supervision` / `invariant` | 4 (0/1/3/0) | 10 (0/1/9/0) | J2 | `crates/fraktor-actor-kernel/src/kernel/actor_ref/uid_selector.rs` (`admits`) / `executor_value.rs` (`choose_decision`) |
-| 31 | `crates/fraktor-actor/specs/receive_timeout.qnt` | 対象（CI通過） | `receive_timeout` / `invariant` | 11 (0/6/5/0) | 13 (0/6/7/0) | J4 | `crates/fraktor-actor-kernel/src/kernel/actor/receive_timeout.rs` / `receive_timeout_setting.rs` (タイムアウト設定・世代・再武装状態機械) |
-| 32 | `crates/fraktor-actor/specs/router_select_reentry.qnt` | 対象（CI通過） | `router_select_reentry` / `invariant` | 2 (0/0/2/0) | 3 (0/0/3/0) | - | ルーティング選択時のロック外ユーザコード再入と入れ子送信（Quint + MBT 受け持ち） |
-| 33 | `crates/fraktor-actor/specs/selection_incarnation.qnt` | 対象（CI通過） | `selection_incarnation` / `invariant` | 4 (0/4/0/0) | 6 (0/3/3/0) | J6 | `crates/fraktor-actor-kernel/src/kernel/actor_ref/uid_selector.rs` (`admits`) / `single_child.rs` (`pick`) ※Lean 証明 PR #1666 は OPEN |
-| 34 | `crates/fraktor-actor/specs/switch.qnt` | 対象（CI通過） | `switch` / `invariant` | 3 (0/0/3/0) | 7 (0/0/7/0) | - | 原子 `Switch` と `ReentrantMonitor` の並行排他・再入フレーム（Quint + MBT 受け持ち） |
-| 35 | `crates/fraktor-actor/specs/system_replay_tail.qnt` | 対象（CI通過） | `system_replay_tail` / `invariant` | 2 (0/0/2/0) | 4 (0/0/4/0) | J7 | suspend/resume/stop によるシステムメッセージ滞留リプレイのライフサイクル順（Quint + MBT 受け持ち） |
-| 36 | `crates/fraktor-actor/specs/system_scheduler_drive.qnt` | 対象（CI通過） | `system_scheduler_drive` / `invariant` | 3 (0/0/3/0) | 7 (0/0/7/0) | - | `run_one` / `run_until_idle` のスケジューラ駆動と配信ループ順序（Quint + MBT 受け持ち） |
-| 37 | `crates/fraktor-actor/specs/system_termination.qnt` | 対象（CI通過） | `system_termination` / `receiveReentryInvariant` | 2 (0/0/2/0) | 21 (0/0/21/0) | - | `receive`・終了コールバックからの再入終了と複数終了経路の調停（Quint + MBT 受け持ち） |
-| 38 | `crates/fraktor-actor/specs/termination_callback_end.qnt` | 対象（CI通過） | `termination_callback_end` / `invariant` | 4 (0/0/4/0) | 7 (0/0/7/0) | - | 終了コールバック完了待ち・通知重複防止・ウェイクアップ順序（Quint + MBT 受け持ち） |
-| 39 | `crates/fraktor-actor/specs/token_bucket.qnt` | 対象（CI通過） | `token_bucket` / `invariant` | 5 (4/1/0/0) | 2 (1/0/1/0) | - | `crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value.rs` (`offer`, `new`, `init`) |
-| 40 | `crates/fraktor-actor/specs/tokio_tick_shutdown.qnt` | 対象（CI通過） | `tokio_tick_shutdown` / `invariant` | 3 (0/0/3/0) | 11 (0/0/11/0) | - | Tokio 非同期ランタイムの sleep 起床・キャンセル・join 並行順序（Quint + MBT 受け持ち） |
-| 41 | `crates/fraktor-actor/specs/top_level_attach.qnt` | 対象（CI通過） | `top_level_attach` / `invariant` | 6 (0/0/6/0) | 12 (0/0/12/0) | J3 | `/user` ガーディアン配下への非同期アタッチ・起動失敗・FIFO 順序（Quint + MBT 受け持ち） |
-| 42 | `crates/fraktor-actor/specs/watch_with_registration.qnt` | 対象（CI通過） | `watch_with_registration` / `invariant` | 1 (0/1/0/0) | 6 (0/5/1/0) | - | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` (watch / watchWith 登録状態遷移) |
-| 43 | `crates/fraktor-testkit/specs/dead_letter_warning_subscription.qnt` | 対象（CI通過） | `dead_letter_warning_subscription` / `invariant` | 1 (0/0/1/0) | 5 (0/0/5/0) | - | TestEventListener の購読開始・停止と unsubscriber 解除の統合ライフサイクル（Quint + MBT 受け持ち） |
-| 44 | `crates/fraktor-testkit/specs/receive_while.qnt` | 対象（CI通過） | `receive_while` / `invariant` | 4 (0/4/0/0) | 5 (0/3/2/0) | - | `crates/fraktor-testkit/src/test_kit/test_kit_base.rs` (`receive_while` の純粋フィルタ・上限判定ループ) |
-| 45 | `crates/fraktor-testkit/specs/test_actor_auto_receive.qnt` | 対象（CI通過） | `test_actor_auto_receive` / `invariant` | 4 (0/0/4/0) | 11 (0/0/11/0) | - | TestActor の自動受信・停止時キュー排出・別スレッド送信（Quint + MBT 受け持ち） |
-| 46 | `crates/fraktor-testkit/specs/test_latch.qnt` | 対象（CI通過） | `test_latch` / `invariant` | 9 (0/5/4/0) | 9 (0/4/5/0) | - | `crates/fraktor-testkit/src/test_kit/test_latch.rs` (`count_down`, `open`, `reset` の純粋カウンタ部) |
-| 47 | `crates/fraktor-testkit/specs/test_probe_poison_pill.qnt` | 対象（CI通過） | `test_probe_poison_pill` / `invariant` | 4 (0/0/4/0) | 5 (0/0/5/0) | - | TestProbe への PoisonPill 停止と別スレッド送信のライフサイクル（Quint + MBT 受け持ち） |
-| 48 | `crates/fraktor-testkit/specs/watch_handle.qnt` | 対象（CI通過） | `watch_handle` / `invariant` | 6 (0/5/1/0) | 7 (0/4/3/0) | - | `crates/fraktor-testkit/src/coroner/watch_handle.rs` (`Outcome` 単調遷移と `cancel`/`expire_unless_cancelled`) |
+| 5 | `crates/fraktor-actor/specs/actor_timers.qnt` | 対象（CI通過） | `actor_timers` / `invariant` | 8 (0/3/5/0) | 11 (0/4/7/0) | J4 | `crates/fraktor-actor-kernel/src/kernel/actor/timer_scheduler_impl.rs` (単発・繰返しタイマ世代判定とライフサイクル取消) |
+| 6 | `crates/fraktor-actor/specs/ask_pipe_timeout.qnt` | 対象（CI通過） | `ask_pipe_timeout` / `invariant` | 1 (0/1/0/0) | 4 (0/4/0/0) | J5 | `crates/fraktor-actor-kernel/src/kernel/pattern/ask_protocol.rs` / `temporary_reply.rs` (`finish`, `pipe`, `time_out`) |
+| 7 | `crates/fraktor-actor/specs/ask_reply.qnt` | 対象（CI通過） | `ask_reply` / `invariant` | 3 (0/3/0/0) | 5 (0/5/0/0) | J5 | `crates/fraktor-actor-kernel/src/kernel/pattern/temporary_reply.rs` (一時返信アクタの完了・重複返信無視・watch 状態遷移) |
+| 8 | `crates/fraktor-actor/specs/bounded_stash.qnt` | 対象（CI通過） | `bounded_stash` / `invariant` | 4 (0/3/1/0) | 9 (0/5/4/0) | - | `crates/fraktor-actor-kernel/src/kernel/actor/` (bounded stash 状態遷移・最古溢れ判定) |
+| 9 | `crates/fraktor-actor/specs/closed_mailbox_routing.qnt` | 対象（CI通過） | `closed_mailbox_routing` / `invariant` | 2 (0/2/0/0) | 3 (0/3/0/0) | J7 | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` / `mailbox_status.rs` (閉じたメールボックス宛システムメッセージ振り分け表) |
+| 10 | `crates/fraktor-actor/specs/control_aware_mailbox.qnt` | 対象（CI通過） | `control_aware_mailbox` / `invariant` | 6 (0/6/0/0) | 4 (0/4/0/0) | J7 | `crates/fraktor-actor-kernel/src/kernel/dispatch/control_aware_queue.rs` / `bounded_control_aware_queue.rs` (制御メッセージ優先・FIFO・容量上限) |
+| 11 | `crates/fraktor-actor/specs/coordinated_shutdown_system.qnt` | 対象（CI通過） | `coordinated_shutdown_system` / `invariant` | 1 (0/0/1/0) | 4 (0/0/4/0) | - | 複数フェーズとアクタ停止待ちの非同期終了調停（ライフサイクル順序のため Quint + MBT） |
+| 12 | `crates/fraktor-actor/specs/dead_letter_listener.qnt` | 対象（CI通過） | `dead_letter_listener` / `invariant` | 6 (0/6/0/0) | 6 (0/5/1/0) | - | `crates/fraktor-actor-kernel/src/kernel/event/dead_letter_listener.rs` (`on_event`, `limit_value`) |
+| 13 | `crates/fraktor-actor/specs/death_pact_supervision.qnt` | 対象（CI通過） | `death_pact_supervision` / `invariant` | 5 (0/4/1/0) | 9 (0/4/5/0) | J2 | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` (`choose_decision`) / `restart_history.rs` (`request_permission`) |
+| 14 | `crates/fraktor-actor/specs/death_watch_debug.qnt` | 対象（CI通過） | `death_watch_debug` / `invariant` | 2 (0/1/1/0) | 5 (0/2/3/0) | - | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` (watch 登録デバッグログ条件) |
+| 15 | `crates/fraktor-actor/specs/dispatch_failure_reporting.qnt` | 対象（CI通過） | `dispatch_failure_reporting` / `invariant` | 1 (0/0/1/0) | 3 (0/0/3/0) | - | スレッドローカル再入ガードとパニック巻き戻し寿命（Quint + MBT 受け持ち） |
+| 16 | `crates/fraktor-actor/specs/escalate_supervision.qnt` | 対象（CI通過） | `escalate_supervision` / `invariant` | 4 (0/2/2/0) | 5 (0/2/3/0) | J2 | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` (`choose_decision`) |
+| 17 | `crates/fraktor-actor/specs/event_stream_init.qnt` | 対象（CI通過） | `event_stream_init` / `invariant` | 9 (0/0/9/0) | 6 (0/0/6/0) | - | 複数呼び出し元の並行 CAS 初期化と購読競合のインターリービング（Quint + MBT 受け持ち） |
+| 18 | `crates/fraktor-actor/specs/event_stream_unsubscriber.qnt` | 対象（CI通過） | `event_stream_unsubscriber` / `invariant` | 5 (0/0/5/0) | 13 (0/0/13/0) | - | EventStream と Unsubscriber アクター間の並行 watch/unwatch・ロック解放順（Quint + MBT 受け持ち） |
+| 19 | `crates/fraktor-actor/specs/execution_permit.qnt` | 対象（CI通過） | `execution_permit` / `invariant` | 10 (0/0/10/0) | 12 (0/0/12/0) | - | 複数スレッドの実行許可排他・待機キュー・デッドロック回避（並行制御のため Quint + MBT） |
+| 20 | `crates/fraktor-actor/specs/executor_timer_deadline.qnt` | 対象（CI通過） | `executor_timer_deadline` / `invariant` | 3 (0/3/0/0) | 8 (0/5/3/0) | J4 | `crates/fraktor-actor-kernel/src/kernel/scheduler/wheel_state.rs` (wheel 期限計算と短タイマ公称回数・クロック切替順序) |
+| 21 | `crates/fraktor-actor/specs/failure_catcher_replacement.qnt` | 対象（CI通過） | `failure_catcher_replacement` / `invariant` | 1 (0/0/1/0) | 4 (0/0/4/0) | - | ロック外での旧 catcher の `Drop` 再入と置換順序（Quint + MBT 受け持ち） |
+| 22 | `crates/fraktor-actor/specs/failure_cause.qnt` | 対象（CI通過） | `failure_cause` / `invariant` | 2 (0/1/0/1) | 7 (0/2/5/0) | J2 | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` (`choose_decision` / `PostRestart` 原因ラップ) |
+| 23 | `crates/fraktor-actor/specs/fatal_stop_unwind.qnt` | 対象（CI通過） | `fatal_stop_unwind` / `invariant` | 4 (0/0/4/0) | 7 (0/0/7/0) | - | 致死失敗時のセル `Drop` パニック巻き戻しとロック外解放順（Quint + MBT 受け持ち） |
+| 24 | `crates/fraktor-actor/specs/fsm_handle_reentry.qnt` | 対象（CI通過） | `fsm_handle_reentry` / `invariant` | 2 (0/0/2/0) | 6 (0/0/6/0) | - | ロック解放後のスナップショット可視性とユーザコード再入（Quint + MBT 受け持ち） |
+| 25 | `crates/fraktor-actor/specs/fsm_termination.qnt` | 対象（CI通過） | `fsm_termination` / `invariant` | 4 (0/4/0/0) | 7 (0/7/0/0) | J1 | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs` (`terminate`) |
+| 26 | `crates/fraktor-actor/specs/fsm_timing.qnt` | 対象（CI通過） | `fsm_timing` / `invariant` | 13 (0/11/2/0) | 29 (0/11/18/0) | J1 | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `fsm_timer_flush.rs` (FSM 状態/名前付きタイマの印・世代判定とライフサイクル) |
+| 27 | `crates/fraktor-actor/specs/fsm_transition.qnt` | 対象（CI通過） | `fsm_transition` / `invariant` | 9 (0/4/5/0) | 9 (0/5/4/0) | J1 | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs` (`make_transition`) |
+| 28 | `crates/fraktor-actor/specs/hot_swap.qnt` | 対象（CI通過） | `hot_swap` / `invariant` | 11 (0/11/0/0) | 10 (0/10/0/0) | - | `crates/fraktor-actor-kernel/src/kernel/actor/behavior_stack.rs` (`new`, `change`, `push`, `pop`, `take_running`, `finish_running`) |
+| 29 | `crates/fraktor-actor/specs/index_reentry.qnt` | 対象（CI通過） | `index_reentry` / `invariant` | 3 (0/0/3/0) | 8 (0/0/8/0) | - | 不変テーブル公開・ロック外ユーザコード再入・CAS 再試行（並行制御のため Quint + MBT） |
+| 30 | `crates/fraktor-actor/specs/listeners_order.qnt` | 対象（CI通過） | `listeners_order` / `invariant` | 1 (0/1/0/0) | 2 (0/2/0/0) | J8 | `crates/fraktor-actor-kernel/src/kernel/actor_ref/actor_ref_value.rs` (`Ord::cmp` 全順序) |
+| 31 | `crates/fraktor-actor/specs/lock_owner.qnt` | 対象（CI通過） | `lock_owner` / `invariant` | 5 (0/0/5/0) | 7 (0/0/7/0) | - | `LockCell` / `ReentrantMonitor` のスレッド所有権と待機排他（並行・ロックのため Quint + MBT） |
+| 32 | `crates/fraktor-actor/specs/mailbox_close_drain.qnt` | 対象（CI通過） | `mailbox_close_drain` / `invariant` | 5 (0/0/5/0) | 20 (0/0/20/0) | J7 | メールボックス閉鎖・バッチ排出・子停止待ち・unwind 復元のライフサイクル順序（Quint + MBT 受け持ち） |
+| 33 | `crates/fraktor-actor/specs/mailbox_dead_letter_routing.qnt` | 対象（CI通過） | `mailbox_dead_letter_routing` / `invariant` | 3 (0/3/0/0) | 5 (0/3/2/0) | J7 | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` / `mailbox_status.rs` (溢れ・停止時 dead-letter 振り分け表) |
+| 34 | `crates/fraktor-actor/specs/pipe_to_and_forward.qnt` | 対象（CI通過） | `pipe_to_and_forward` / `invariant` | 8 (0/4/4/0) | 9 (0/4/5/0) | J5 | `crates/fraktor-actor-kernel/src/kernel/pattern/pipe.rs` / `actor_context.rs` (`pipe_to` 成否ラップ・`forward` sender 保存とアクタ連鎖配信) |
+| 35 | `crates/fraktor-actor/specs/pool_routee_supervision.qnt` | 対象（CI通過） | `pool_routee_supervision` / `invariant` | 1 (0/1/0/0) | 3 (0/3/0/0) | J2 | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` (`choose_decision`, pool supervision 方針) |
+| 36 | `crates/fraktor-actor/specs/post_restart_supervision.qnt` | 対象（CI通過） | `post_restart_supervision` / `invariant` | 4 (0/1/3/0) | 10 (0/1/9/0) | J2 | `crates/fraktor-actor-kernel/src/kernel/actor_ref/uid_selector.rs` (`admits`) / `executor_value.rs` (`choose_decision`) |
+| 37 | `crates/fraktor-actor/specs/receive_timeout.qnt` | 対象（CI通過） | `receive_timeout` / `invariant` | 11 (0/6/5/0) | 13 (0/6/7/0) | J4 | `crates/fraktor-actor-kernel/src/kernel/actor/receive_timeout.rs` / `receive_timeout_setting.rs` (タイムアウト設定・世代・再武装状態機械) |
+| 38 | `crates/fraktor-actor/specs/repeating_message_scheduler.qnt` | 対象（CI通過） | `repeating_message_scheduler` / `invariant` | 2 (0/2/0/0) | 7 (0/3/4/0) | J4 | `crates/fraktor-actor-kernel/src/kernel/scheduler/repeat_control.rs` / `repeating_message_task.rs` (繰返し送信の停止検知後再登録禁止) |
+| 39 | `crates/fraktor-actor/specs/router_select_reentry.qnt` | 対象（CI通過） | `router_select_reentry` / `invariant` | 2 (0/0/2/0) | 3 (0/0/3/0) | - | ルーティング選択時のロック外ユーザコード再入と入れ子送信（Quint + MBT 受け持ち） |
+| 40 | `crates/fraktor-actor/specs/scatter_gather_reply.qnt` | 対象（CI通過） | `scatter_gather_reply` / `invariant` | 4 (0/2/2/0) | 11 (0/4/7/0) | J5 | `crates/fraktor-actor-kernel/src/kernel/routing/scatter_gather_reply.rs` (ScatterGather 返信状態遷移とタイムアウト・システム停止順序) |
+| 41 | `crates/fraktor-actor/specs/selection_incarnation.qnt` | 対象（CI通過） | `selection_incarnation` / `invariant` | 4 (0/4/0/0) | 6 (0/3/3/0) | J6 | `crates/fraktor-actor-kernel/src/kernel/actor_ref/uid_selector.rs` (`admits`) / `single_child.rs` (`pick`) ※#1666 で原典直訳の ChildSelection 証明はマージ済みだが `.qnt` 由来ではない |
+| 42 | `crates/fraktor-actor/specs/switch.qnt` | 対象（CI通過） | `switch` / `invariant` | 3 (0/0/3/0) | 7 (0/0/7/0) | - | 原子 `Switch` と `ReentrantMonitor` の並行排他・再入フレーム（Quint + MBT 受け持ち） |
+| 43 | `crates/fraktor-actor/specs/system_replay_tail.qnt` | 対象（CI通過） | `system_replay_tail` / `invariant` | 2 (0/0/2/0) | 4 (0/0/4/0) | J7 | suspend/resume/stop によるシステムメッセージ滞留リプレイのライフサイクル順（Quint + MBT 受け持ち） |
+| 44 | `crates/fraktor-actor/specs/system_scheduler_drive.qnt` | 対象（CI通過） | `system_scheduler_drive` / `invariant` | 3 (0/0/3/0) | 7 (0/0/7/0) | - | `run_one` / `run_until_idle` のスケジューラ駆動と配信ループ順序（Quint + MBT 受け持ち） |
+| 45 | `crates/fraktor-actor/specs/system_termination.qnt` | 対象（CI通過） | `system_termination` / `receiveReentryInvariant` | 2 (0/0/2/0) | 21 (0/0/21/0) | - | `receive`・終了コールバックからの再入終了と複数終了経路の調停（Quint + MBT 受け持ち） |
+| 46 | `crates/fraktor-actor/specs/termination_callback_end.qnt` | 対象（CI通過） | `termination_callback_end` / `invariant` | 4 (0/0/4/0) | 7 (0/0/7/0) | - | 終了コールバック完了待ち・通知重複防止・ウェイクアップ順序（Quint + MBT 受け持ち） |
+| 47 | `crates/fraktor-actor/specs/token_bucket.qnt` | 対象（CI通過） | `token_bucket` / `invariant` | 5 (4/1/0/0) | 2 (1/0/1/0) | - | `crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value.rs` (`offer`, `new`, `init`) |
+| 48 | `crates/fraktor-actor/specs/tokio_tick_shutdown.qnt` | 対象（CI通過） | `tokio_tick_shutdown` / `invariant` | 3 (0/0/3/0) | 11 (0/0/11/0) | - | Tokio 非同期ランタイムの sleep 起床・キャンセル・join 並行順序（Quint + MBT 受け持ち） |
+| 49 | `crates/fraktor-actor/specs/top_level_attach.qnt` | 対象（CI通過） | `top_level_attach` / `invariant` | 7 (0/0/7/0) | 12 (0/0/12/0) | J3 | `/user` ガーディアン配下への非同期アタッチ・起動失敗・FIFO 順序（Quint + MBT 受け持ち） |
+| 50 | `crates/fraktor-actor/specs/watch_with_registration.qnt` | 対象（CI通過） | `watch_with_registration` / `invariant` | 1 (0/1/0/0) | 6 (0/5/1/0) | - | `crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs` (watch / watchWith 登録状態遷移) |
+| 51 | `crates/fraktor-testkit/specs/dead_letter_warning_subscription.qnt` | 対象（CI通過） | `dead_letter_warning_subscription` / `invariant` | 1 (0/0/1/0) | 5 (0/0/5/0) | - | TestEventListener の購読開始・停止と unsubscriber 解除の統合ライフサイクル（Quint + MBT 受け持ち） |
+| 52 | `crates/fraktor-testkit/specs/receive_while.qnt` | 対象（CI通過） | `receive_while` / `invariant` | 4 (0/4/0/0) | 5 (0/3/2/0) | - | `crates/fraktor-testkit/src/test_kit/test_kit_base.rs` (`receive_while` の純粋フィルタ・上限判定ループ) |
+| 53 | `crates/fraktor-testkit/specs/test_actor_auto_receive.qnt` | 対象（CI通過） | `test_actor_auto_receive` / `invariant` | 4 (0/0/4/0) | 11 (0/0/11/0) | - | TestActor の自動受信・停止時キュー排出・別スレッド送信（Quint + MBT 受け持ち） |
+| 54 | `crates/fraktor-testkit/specs/test_latch.qnt` | 対象（CI通過） | `test_latch` / `invariant` | 9 (0/5/4/0) | 9 (0/4/5/0) | - | `crates/fraktor-testkit/src/test_kit/test_latch.rs` (`count_down`, `open`, `reset` の純粋カウンタ部) |
+| 55 | `crates/fraktor-testkit/specs/test_probe_poison_pill.qnt` | 対象（CI通過） | `test_probe_poison_pill` / `invariant` | 4 (0/0/4/0) | 5 (0/0/5/0) | - | TestProbe への PoisonPill 停止と別スレッド送信のライフサイクル（Quint + MBT 受け持ち） |
+| 56 | `crates/fraktor-testkit/specs/watch_handle.qnt` | 対象（CI通過） | `watch_handle` / `invariant` | 6 (0/5/1/0) | 7 (0/4/3/0) | - | `crates/fraktor-testkit/src/coroner/watch_handle.rs` (`Outcome` 単調遷移と `cancel`/`expire_unless_cancelled`) |
 
-## 3. Quint Verify 48 本の不変条件・遷移関係 → Lean 命題対応表
+## 3. Quint Verify 56 本の不変条件・遷移関係 → Lean 命題対応表
 
 各仕様について、(a) 検証対象 `invariant` を構成する全葉不変条件、(b) ドメイン遷移 `action`（`init`・`step`・`bug*` 負の対照・補助 `action` は末尾に件数と名前を併記）の順に、分類（L/P/M/?）・根拠・Hoare 形式可否・翻訳した Lean の命題の文（`theorem` の形、証明不要）を挙げる。
 
@@ -162,6 +170,7 @@
 |---|---|---|---|
 | `publishFollowsTheOrder` (`crates/fraktor-actor/specs/actor_event_bus_order.qnt:170`) | **P** | `crates/fraktor-actor-kernel/src/kernel/event/actor_event_bus.rs` (`add`, `remove`, `dissociate`) と `ActorRef::cmp`（https://github.com/ideo-plus/fraktor-rs/issues/1707） | `theorem actor_event_bus_order_publish_follows_the_order (s : State) (h : Inv s) : step s ⦃ s' => publishFollowsTheOrder s' ⦄` |
 | `dissociatedOnBothSides` (`crates/fraktor-actor/specs/actor_event_bus_order.qnt:173`) | **P** | `crates/fraktor-actor-kernel/src/kernel/event/actor_event_bus.rs` (`add`, `remove`, `dissociate`) と `ActorRef::cmp`（https://github.com/ideo-plus/fraktor-rs/issues/1707） | `theorem actor_event_bus_order_dissociated_on_both_sides (s : State) (h : Inv s) : step s ⦃ s' => dissociatedOnBothSides s' ⦄` |
+| `unsubscribeUnwatches` (`crates/fraktor-actor/specs/actor_event_bus_order.qnt:212`) | **P** | `crates/fraktor-actor-kernel/src/kernel/event/actor_event_bus.rs` (`remove`, `unsubscribe`)（https://github.com/ideo-plus/fraktor-rs/issues/1707） | `theorem actor_event_bus_order_unsubscribe_unwatches (s : State) (h : Inv s) : step s ⦃ s' => unsubscribeUnwatches s' ⦄` |
 
 #### 遷移関係（ドメイン遷移 `action`）
 
@@ -171,6 +180,7 @@
 | `unsubscribe` (`crates/fraktor-actor/specs/actor_event_bus_order.qnt:104`) | **P** | `crates/fraktor-actor-kernel/src/kernel/event/actor_event_bus.rs` (`add`, `remove`, `dissociate`) と `ActorRef::cmp`（https://github.com/ideo-plus/fraktor-rs/issues/1707） | 可：`{Pre_unsubscribe(s)}` `unsubscribe` `{Post_unsubscribe(s, s')}` の Hoare 三つ組で書ける | `theorem actor_event_bus_order_unsubscribe_spec (s : State) (hpre : Pre_unsubscribe s) : unsubscribe s ⦃ s' => Post_unsubscribe s s' ⦄` |
 | `stopWith` (`crates/fraktor-actor/specs/actor_event_bus_order.qnt:118`) | **P** | `crates/fraktor-actor-kernel/src/kernel/event/actor_event_bus.rs` (`add`, `remove`, `dissociate`) と `ActorRef::cmp`（https://github.com/ideo-plus/fraktor-rs/issues/1707） | 可：`{Pre_stopWith(s)}` `stopWith` `{Post_stopWith(s, s')}` の Hoare 三つ組で書ける | `theorem actor_event_bus_order_stop_with_spec (s : State) (hpre : Pre_stopWith s) : stopWith s ⦃ s' => Post_stopWith s s' ⦄` |
 | `stop` (`crates/fraktor-actor/specs/actor_event_bus_order.qnt:135`) | **P** | `crates/fraktor-actor-kernel/src/kernel/event/actor_event_bus.rs` (`add`, `remove`, `dissociate`) と `ActorRef::cmp`（https://github.com/ideo-plus/fraktor-rs/issues/1707） | 可：`{Pre_stop(s)}` `stop` `{Post_stop(s, s')}` の Hoare 三つ組で書ける | `theorem actor_event_bus_order_stop_spec (s : State) (hpre : Pre_stop s) : stop s ⦃ s' => Post_stop s s' ⦄` |
+| `unsubscribeWith` (`crates/fraktor-actor/specs/actor_event_bus_order.qnt:123`) | **P** | `crates/fraktor-actor-kernel/src/kernel/event/actor_event_bus.rs` (`remove`, `unsubscribe`)（https://github.com/ideo-plus/fraktor-rs/issues/1707） | 可（Hoare：`Pre: subs 登録済み → Post: 該当組除去時に unwatch 発行`） | `theorem actor_event_bus_order_unsubscribe_with_spec (s : State) (hpre : Pre_unsubscribeWith s) : unsubscribeWith s ⦃ s' => Post_unsubscribeWith s s' ⦄` |
 
 - その他の `action`（計 6 件）: bug: `bugStopKeepsClassifier`(:138), `bugSubscribe`(:141), `stepBugSubscriptionOrder`(:157), `stepBugStopKeepsClassifier`(:163) / init: `init`(:70) / step: `step`(:151)
 
@@ -193,7 +203,40 @@
 
 - その他の `action`（計 2 件）: init: `init`(:35) / step: `step`(:82)
 
-### 3.5 `crates/fraktor-actor/specs/ask_pipe_timeout.qnt`（Quint Verify: 対象 / `main=ask_pipe_timeout` / `invariant=invariant` / 項目2312: J5）
+### 3.5 `crates/fraktor-actor/specs/actor_timers.qnt`（Quint Verify: 対象 / `main=actor_timers` / `invariant=invariant` / 項目2312: J4）
+
+#### 不変条件（`val`）
+
+| 不変条件（file:line） | 分類 | 対応定理 / Aeneas 抽出先 Rust 関数 / M・? の理由 | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|
+| `noActiveTimersInPreRestart` (`crates/fraktor-actor/specs/actor_timers.qnt:394`) | **M** | preRestart/postStop/停止・PoisonPill 境界のタイマ取消と配信順序のライフサイクル性質のため Quint + MBT 受け持ち | `theorem actor_timers_no_active_timers_in_pre_restart (s : State) (h : Inv s) : step s ⦃ s' => noActiveTimersInPreRestart s' ⦄` |
+| `preRestartReceivesUnwrappedMessage` (`crates/fraktor-actor/specs/actor_timers.qnt:398`) | **M** | preRestart/postStop/停止・PoisonPill 境界のタイマ取消と配信順序のライフサイクル性質のため Quint + MBT 受け持ち | `theorem actor_timers_pre_restart_receives_unwrapped_message (s : State) (h : Inv s) : step s ⦃ s' => preRestartReceivesUnwrappedMessage s' ⦄` |
+| `noActiveTimersInPostStop` (`crates/fraktor-actor/specs/actor_timers.qnt:402`) | **M** | preRestart/postStop/停止・PoisonPill 境界のタイマ取消と配信順序のライフサイクル性質のため Quint + MBT 受け持ち | `theorem actor_timers_no_active_timers_in_post_stop (s : State) (h : Inv s) : step s ⦃ s' => noActiveTimersInPostStop s' ⦄` |
+| `stoppedActorHasNoTimers` (`crates/fraktor-actor/specs/actor_timers.qnt:406`) | **M** | preRestart/postStop/停止・PoisonPill 境界のタイマ取消と配信順序のライフサイクル性質のため Quint + MBT 受け持ち | `theorem actor_timers_stopped_actor_has_no_timers (s : State) (h : Inv s) : step s ⦃ s' => stoppedActorHasNoTimers s' ⦄` |
+| `noStaleDelivery` (`crates/fraktor-actor/specs/actor_timers.qnt:410`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/timer_scheduler_impl.rs` (`start_single_timer`, `start_timer_with_fixed_delay`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | `theorem actor_timers_no_stale_delivery (s : State) (h : Inv s) : step s ⦃ s' => noStaleDelivery s' ⦄` |
+| `singleTimerRemovedOnDelivery` (`crates/fraktor-actor/specs/actor_timers.qnt:414`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/timer_scheduler_impl.rs` (`start_single_timer`, `start_timer_with_fixed_delay`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | `theorem actor_timers_single_timer_removed_on_delivery (s : State) (h : Inv s) : step s ⦃ s' => singleTimerRemovedOnDelivery s' ⦄` |
+| `stashedTimerNotWrapped` (`crates/fraktor-actor/specs/actor_timers.qnt:418`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/timer_scheduler_impl.rs` (`start_single_timer`, `start_timer_with_fixed_delay`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | `theorem actor_timers_stashed_timer_not_wrapped (s : State) (h : Inv s) : step s ⦃ s' => stashedTimerNotWrapped s' ⦄` |
+| `poisonPillNeverDeliveredToUserReceive` (`crates/fraktor-actor/specs/actor_timers.qnt:426`) | **M** | preRestart/postStop/停止・PoisonPill 境界のタイマ取消と配信順序のライフサイクル性質のため Quint + MBT 受け持ち | `theorem actor_timers_poison_pill_never_delivered_to_user_receive (s : State) (h : Inv s) : step s ⦃ s' => poisonPillNeverDeliveredToUserReceive s' ⦄` |
+
+#### 遷移関係（ドメイン遷移 `action`）
+
+| 遷移 `action`（file:line） | 分類 | 対応定理 / Rust 関数 / M・? の理由 | Hoare の形（事前・事後条件）に書けるか | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|---|
+| `startTimer` (`crates/fraktor-actor/specs/actor_timers.qnt:124`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/timer_scheduler_impl.rs` (`start_single_timer`, `start_timer_with_fixed_delay`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | 可：`{Pre_startTimer(s)}` `startTimer` `{Post_startTimer(s, s')}` の Hoare 三つ組で書ける | `theorem actor_timers_start_timer_spec (s : State) (hpre : Pre_startTimer s) : startTimer s ⦃ s' => Post_startTimer s s' ⦄` |
+| `startSingle` (`crates/fraktor-actor/specs/actor_timers.qnt:136`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/timer_scheduler_impl.rs` (`start_single_timer`, `start_timer_with_fixed_delay`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | 可：`{Pre_startSingle(s)}` `startSingle` `{Post_startSingle(s, s')}` の Hoare 三つ組で書ける | `theorem actor_timers_start_single_spec (s : State) (hpre : Pre_startSingle s) : startSingle s ⦃ s' => Post_startSingle s s' ⦄` |
+| `startRepeating` (`crates/fraktor-actor/specs/actor_timers.qnt:139`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/timer_scheduler_impl.rs` (`start_single_timer`, `start_timer_with_fixed_delay`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | 可：`{Pre_startRepeating(s)}` `startRepeating` `{Post_startRepeating(s, s')}` の Hoare 三つ組で書ける | `theorem actor_timers_start_repeating_spec (s : State) (hpre : Pre_startRepeating s) : startRepeating s ⦃ s' => Post_startRepeating s s' ⦄` |
+| `fireTimer` (`crates/fraktor-actor/specs/actor_timers.qnt:143`) | **M** | タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | 不可（部分可）：タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | `theorem actor_timers_fire_timer_spec (s : State) (hpre : Pre_fireTimer s) : fireTimer s ⦃ s' => Post_fireTimer s s' ⦄` |
+| `cancelTimer` (`crates/fraktor-actor/specs/actor_timers.qnt:157`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/timer_scheduler_impl.rs` (`start_single_timer`, `start_timer_with_fixed_delay`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | 可：`{Pre_cancelTimer(s)}` `cancelTimer` `{Post_cancelTimer(s, s')}` の Hoare 三つ組で書ける | `theorem actor_timers_cancel_timer_spec (s : State) (hpre : Pre_cancelTimer s) : cancelTimer s ⦃ s' => Post_cancelTimer s s' ⦄` |
+| `deliverNext` (`crates/fraktor-actor/specs/actor_timers.qnt:167`) | **M** | タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | 不可（部分可）：タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | `theorem actor_timers_deliver_next_spec (s : State) (hpre : Pre_deliverNext s) : deliverNext s ⦃ s' => Post_deliverNext s s' ⦄` |
+| `deliverTimerAndFail` (`crates/fraktor-actor/specs/actor_timers.qnt:268`) | **M** | タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | 不可（部分可）：タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | `theorem actor_timers_deliver_timer_and_fail_spec (s : State) (hpre : Pre_deliverTimerAndFail s) : deliverTimerAndFail s ⦃ s' => Post_deliverTimerAndFail s s' ⦄` |
+| `triggerRestart` (`crates/fraktor-actor/specs/actor_timers.qnt:315`) | **M** | タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | 不可（部分可）：タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | `theorem actor_timers_trigger_restart_spec (s : State) (hpre : Pre_triggerRestart s) : triggerRestart s ⦃ s' => Post_triggerRestart s s' ⦄` |
+| `stopActor` (`crates/fraktor-actor/specs/actor_timers.qnt:335`) | **M** | タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | 不可（部分可）：タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | `theorem actor_timers_stop_actor_spec (s : State) (hpre : Pre_stopActor s) : stopActor s ⦃ s' => Post_stopActor s s' ⦄` |
+| `enterStashing` (`crates/fraktor-actor/specs/actor_timers.qnt:348`) | **M** | タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | 不可（部分可）：タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | `theorem actor_timers_enter_stashing_spec (s : State) (hpre : Pre_enterStashing s) : enterStashing s ⦃ s' => Post_enterStashing s s' ⦄` |
+| `stopStashingAndUnstashAll` (`crates/fraktor-actor/specs/actor_timers.qnt:360`) | **M** | タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | 不可（部分可）：タイマ発火・配信・再起動・停止・stash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | `theorem actor_timers_stop_stashing_and_unstash_all_spec (s : State) (hpre : Pre_stopStashingAndUnstashAll s) : stopStashingAndUnstashAll s ⦃ s' => Post_stopStashingAndUnstashAll s s' ⦄` |
+
+- その他の `action`（計 3 件）: init: `initWith`(:117), `init`(:121) / step: `step`(:372)
+
+### 3.6 `crates/fraktor-actor/specs/ask_pipe_timeout.qnt`（Quint Verify: 対象 / `main=ask_pipe_timeout` / `invariant=invariant` / 項目2312: J5）
 
 #### 不変条件（`val`）
 
@@ -212,7 +255,29 @@
 
 - その他の `action`（計 3 件）: helper: `transition`(:25) / init: `init`(:20) / step: `step`(:55)
 
-### 3.6 `crates/fraktor-actor/specs/bounded_stash.qnt`（Quint Verify: 対象 / `main=bounded_stash` / `invariant=invariant` / 項目2312: -）
+### 3.7 `crates/fraktor-actor/specs/ask_reply.qnt`（Quint Verify: 対象 / `main=ask_reply` / `invariant=invariant` / 項目2312: J5）
+
+#### 不変条件（`val`）
+
+| 不変条件（file:line） | 分類 | 対応定理 / Aeneas 抽出先 Rust 関数 / M・? の理由 | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|
+| `resultInvariant` (`crates/fraktor-actor/specs/ask_reply.qnt:46`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/temporary_reply.rs` (`finish`, `stop`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | `theorem ask_reply_result_invariant (s : State) (h : Inv s) : step s ⦃ s' => resultInvariant s' ⦄` |
+| `transitionInvariant` (`crates/fraktor-actor/specs/ask_reply.qnt:49`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/temporary_reply.rs` (`finish`, `stop`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | `theorem ask_reply_transition_invariant (s : State) (h : Inv s) : step s ⦃ s' => transitionInvariant s' ⦄` |
+| `watchInvariant` (`crates/fraktor-actor/specs/ask_reply.qnt:55`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/temporary_reply.rs` (`finish`, `stop`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | `theorem ask_reply_watch_invariant (s : State) (h : Inv s) : step s ⦃ s' => watchInvariant s' ⦄` |
+
+#### 遷移関係（ドメイン遷移 `action`）
+
+| 遷移 `action`（file:line） | 分類 | 対応定理 / Rust 関数 / M・? の理由 | Hoare の形（事前・事後条件）に書けるか | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|---|
+| `reply` (`crates/fraktor-actor/specs/ask_reply.qnt:33`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/temporary_reply.rs` (`finish`, `stop`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_reply(s)}` `reply` `{Post_reply(s, s')}` の Hoare 三つ組で書ける | `theorem ask_reply_reply_spec (s : State) (hpre : Pre_reply s) : reply s ⦃ s' => Post_reply s s' ⦄` |
+| `stopFromSystem` (`crates/fraktor-actor/specs/ask_reply.qnt:34`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/temporary_reply.rs` (`finish`, `stop`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_stopFromSystem(s)}` `stopFromSystem` `{Post_stopFromSystem(s, s')}` の Hoare 三つ組で書ける | `theorem ask_reply_stop_from_system_spec (s : State) (hpre : Pre_stopFromSystem s) : stopFromSystem s ⦃ s' => Post_stopFromSystem s s' ⦄` |
+| `stopFromContext` (`crates/fraktor-actor/specs/ask_reply.qnt:35`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/temporary_reply.rs` (`finish`, `stop`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_stopFromContext(s)}` `stopFromContext` `{Post_stopFromContext(s, s')}` の Hoare 三つ組で書ける | `theorem ask_reply_stop_from_context_spec (s : State) (hpre : Pre_stopFromContext s) : stopFromContext s ⦃ s' => Post_stopFromContext s s' ⦄` |
+| `watch` (`crates/fraktor-actor/specs/ask_reply.qnt:37`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/temporary_reply.rs` (`finish`, `stop`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_watch(s)}` `watch` `{Post_watch(s, s')}` の Hoare 三つ組で書ける | `theorem ask_reply_watch_spec (s : State) (hpre : Pre_watch s) : watch s ⦃ s' => Post_watch s s' ⦄` |
+| `unwatch` (`crates/fraktor-actor/specs/ask_reply.qnt:43`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/temporary_reply.rs` (`finish`, `stop`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_unwatch(s)}` `unwatch` `{Post_unwatch(s, s')}` の Hoare 三つ組で書ける | `theorem ask_reply_unwatch_spec (s : State) (hpre : Pre_unwatch s) : unwatch s ⦃ s' => Post_unwatch s s' ⦄` |
+
+- その他の `action`（計 3 件）: init: `init`(:16) / helper: `transition`(:22) / step: `step`(:44)
+
+### 3.8 `crates/fraktor-actor/specs/bounded_stash.qnt`（Quint Verify: 対象 / `main=bounded_stash` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -239,7 +304,7 @@
 
 - その他の `action`（計 6 件）: bug: `stashNextBugOffByOne`(:103), `unstashAllBugNewest`(:145), `unstashAllBugLosesTerminated`(:146), `stopBugDropsStash`(:206) / init: `init`(:40) / step: `step`(:220)
 
-### 3.7 `crates/fraktor-actor/specs/closed_mailbox_routing.qnt`（Quint Verify: 対象 / `main=closed_mailbox_routing` / `invariant=invariant` / 項目2312: J7）
+### 3.9 `crates/fraktor-actor/specs/closed_mailbox_routing.qnt`（Quint Verify: 対象 / `main=closed_mailbox_routing` / `invariant=invariant` / 項目2312: J7）
 
 #### 不変条件（`val`）
 
@@ -258,7 +323,31 @@
 
 - その他の `action`（計 5 件）: init: `initWith`(:28), `init`(:33), `initDropClosedSend`(:34), `initDropResentStop`(:35) / step: `step`(:67)
 
-### 3.8 `crates/fraktor-actor/specs/coordinated_shutdown_system.qnt`（Quint Verify: 対象 / `main=coordinated_shutdown_system` / `invariant=invariant` / 項目2312: -）
+### 3.10 `crates/fraktor-actor/specs/control_aware_mailbox.qnt`（Quint Verify: 対象 / `main=control_aware_mailbox` / `invariant=invariant` / 項目2312: J7）
+
+#### 不変条件（`val`）
+
+| 不変条件（file:line） | 分類 | 対応定理 / Aeneas 抽出先 Rust 関数 / M・? の理由 | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|
+| `sizeWithinCapacity` (`crates/fraktor-actor/specs/control_aware_mailbox.qnt:221`) | **P** | `crates/fraktor-actor-kernel/src/kernel/dispatch/control_aware_queue.rs` / `crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_control_aware_queue.rs` (`enqueue`, `dequeue`)（https://github.com/ideo-plus/fraktor-rs/issues/1706） | `theorem control_aware_mailbox_size_within_capacity (s : State) (h : Inv s) : step s ⦃ s' => sizeWithinCapacity s' ⦄` |
+| `enqueuedOwnNumber` (`crates/fraktor-actor/specs/control_aware_mailbox.qnt:257`) | **P** | `crates/fraktor-actor-kernel/src/kernel/dispatch/control_aware_queue.rs` / `crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_control_aware_queue.rs` (`enqueue`, `dequeue`)（https://github.com/ideo-plus/fraktor-rs/issues/1706） | `theorem control_aware_mailbox_enqueued_own_number (s : State) (h : Inv s) : step s ⦃ s' => enqueuedOwnNumber s' ⦄` |
+| `controlPriorityRespected` (`crates/fraktor-actor/specs/control_aware_mailbox.qnt:224`) | **P** | `crates/fraktor-actor-kernel/src/kernel/dispatch/control_aware_queue.rs` / `crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_control_aware_queue.rs` (`enqueue`, `dequeue`)（https://github.com/ideo-plus/fraktor-rs/issues/1706） | `theorem control_aware_mailbox_control_priority_respected (s : State) (h : Inv s) : step s ⦃ s' => controlPriorityRespected s' ⦄` |
+| `controlFifoPreserved` (`crates/fraktor-actor/specs/control_aware_mailbox.qnt:230`) | **P** | `crates/fraktor-actor-kernel/src/kernel/dispatch/control_aware_queue.rs` / `crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_control_aware_queue.rs` (`enqueue`, `dequeue`)（https://github.com/ideo-plus/fraktor-rs/issues/1706） | `theorem control_aware_mailbox_control_fifo_preserved (s : State) (h : Inv s) : step s ⦃ s' => controlFifoPreserved s' ⦄` |
+| `normalFifoPreserved` (`crates/fraktor-actor/specs/control_aware_mailbox.qnt:232`) | **P** | `crates/fraktor-actor-kernel/src/kernel/dispatch/control_aware_queue.rs` / `crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_control_aware_queue.rs` (`enqueue`, `dequeue`)（https://github.com/ideo-plus/fraktor-rs/issues/1706） | `theorem control_aware_mailbox_normal_fifo_preserved (s : State) (h : Inv s) : step s ⦃ s' => normalFifoPreserved s' ⦄` |
+| `noMessageLostOrDuplicated` (`crates/fraktor-actor/specs/control_aware_mailbox.qnt:251`) | **P** | `crates/fraktor-actor-kernel/src/kernel/dispatch/control_aware_queue.rs` / `crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_control_aware_queue.rs` (`enqueue`, `dequeue`)（https://github.com/ideo-plus/fraktor-rs/issues/1706） | `theorem control_aware_mailbox_no_message_lost_or_duplicated (s : State) (h : Inv s) : step s ⦃ s' => noMessageLostOrDuplicated s' ⦄` |
+
+#### 遷移関係（ドメイン遷移 `action`）
+
+| 遷移 `action`（file:line） | 分類 | 対応定理 / Rust 関数 / M・? の理由 | Hoare の形（事前・事後条件）に書けるか | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|---|
+| `takeOut` (`crates/fraktor-actor/specs/control_aware_mailbox.qnt:76`) | **P** | `crates/fraktor-actor-kernel/src/kernel/dispatch/control_aware_queue.rs` / `crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_control_aware_queue.rs` (`enqueue`, `dequeue`)（https://github.com/ideo-plus/fraktor-rs/issues/1706） | 可：`{Pre_takeOut(s)}` `takeOut` `{Post_takeOut(s, s')}` の Hoare 三つ組で書ける | `theorem control_aware_mailbox_take_out_spec (s : State) (hpre : Pre_takeOut s) : takeOut s ⦃ s' => Post_takeOut s s' ⦄` |
+| `enqueueControl` (`crates/fraktor-actor/specs/control_aware_mailbox.qnt:87`) | **P** | `crates/fraktor-actor-kernel/src/kernel/dispatch/control_aware_queue.rs` / `crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_control_aware_queue.rs` (`enqueue`, `dequeue`)（https://github.com/ideo-plus/fraktor-rs/issues/1706） | 可：`{Pre_enqueueControl(s)}` `enqueueControl` `{Post_enqueueControl(s, s')}` の Hoare 三つ組で書ける | `theorem control_aware_mailbox_enqueue_control_spec (s : State) (hpre : Pre_enqueueControl s) : enqueueControl s ⦃ s' => Post_enqueueControl s s' ⦄` |
+| `enqueueNormal` (`crates/fraktor-actor/specs/control_aware_mailbox.qnt:108`) | **P** | `crates/fraktor-actor-kernel/src/kernel/dispatch/control_aware_queue.rs` / `crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_control_aware_queue.rs` (`enqueue`, `dequeue`)（https://github.com/ideo-plus/fraktor-rs/issues/1706） | 可：`{Pre_enqueueNormal(s)}` `enqueueNormal` `{Post_enqueueNormal(s, s')}` の Hoare 三つ組で書ける | `theorem control_aware_mailbox_enqueue_normal_spec (s : State) (hpre : Pre_enqueueNormal s) : enqueueNormal s ⦃ s' => Post_enqueueNormal s s' ⦄` |
+| `dequeue` (`crates/fraktor-actor/specs/control_aware_mailbox.qnt:129`) | **P** | `crates/fraktor-actor-kernel/src/kernel/dispatch/control_aware_queue.rs` / `crates/fraktor-actor-kernel/src/kernel/dispatch/bounded_control_aware_queue.rs` (`enqueue`, `dequeue`)（https://github.com/ideo-plus/fraktor-rs/issues/1706） | 可：`{Pre_dequeue(s)}` `dequeue` `{Post_dequeue(s, s')}` の Hoare 三つ組で書ける | `theorem control_aware_mailbox_dequeue_spec (s : State) (hpre : Pre_dequeue s) : dequeue s ⦃ s' => Post_dequeue s s' ⦄` |
+
+- その他の `action`（計 8 件）: init: `init`(:35), `initUnbounded`(:51) / helper: `keepOut`(:68) / bug: `dequeueBugNormalFirst`(:153), `enqueueControlBugExceedsCapacity`(:167), `enqueueControlBugReusesRejectedId`(:185), `dequeueBugControlLifo`(:202) / step: `step`(:215)
+
+### 3.11 `crates/fraktor-actor/specs/coordinated_shutdown_system.qnt`（Quint Verify: 対象 / `main=coordinated_shutdown_system` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -277,7 +366,7 @@
 
 - その他の `action`（計 7 件）: init: `initWith`(:51), `initWaiting`(:62), `initNoTask`(:63), `initNotRunByTerminate`(:64), `initUnwired`(:65), `init`(:93) / step: `step`(:91)
 
-### 3.9 `crates/fraktor-actor/specs/dead_letter_listener.qnt`（Quint Verify: 対象 / `main=dead_letter_listener` / `invariant=invariant` / 項目2312: -）
+### 3.12 `crates/fraktor-actor/specs/dead_letter_listener.qnt`（Quint Verify: 対象 / `main=dead_letter_listener` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -303,7 +392,7 @@
 
 - その他の `action`（計 3 件）: init: `initWith`(:116), `init`(:136) / step: `step`(:238)
 
-### 3.10 `crates/fraktor-actor/specs/death_pact_supervision.qnt`（Quint Verify: 対象 / `main=death_pact_supervision` / `invariant=invariant` / 項目2312: J2）
+### 3.13 `crates/fraktor-actor/specs/death_pact_supervision.qnt`（Quint Verify: 対象 / `main=death_pact_supervision` / `invariant=invariant` / 項目2312: J2）
 
 #### 不変条件（`val`）
 
@@ -331,7 +420,7 @@
 
 - その他の `action`（計 6 件）: bug: `initCurrentBug`(:128) / init: `initConfig`(:109), `initMode`(:119), `init`(:127), `initDefaultRestartsDeathPact`(:129) / step: `step`(:274)
 
-### 3.11 `crates/fraktor-actor/specs/death_watch_debug.qnt`（Quint Verify: 対象 / `main=death_watch_debug` / `invariant=invariant` / 項目2312: -）
+### 3.14 `crates/fraktor-actor/specs/death_watch_debug.qnt`（Quint Verify: 対象 / `main=death_watch_debug` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -352,7 +441,7 @@
 
 - その他の `action`（計 11 件）: init: `initWith`(:62), `initEnabled`(:66), `initDisabled`(:67), `initMissingLogs`(:68), `initSupervisionWith`(:70), `initSupervision`(:74), `initSupervisionDisabled`(:75), `initNoSupervise`(:76), `initLogWhileStopping`(:77), `init`(:79) / step: `step`(:128)
 
-### 3.12 `crates/fraktor-actor/specs/dispatch_failure_reporting.qnt`（Quint Verify: 対象 / `main=dispatch_failure_reporting` / `invariant=invariant` / 項目2312: -）
+### 3.15 `crates/fraktor-actor/specs/dispatch_failure_reporting.qnt`（Quint Verify: 対象 / `main=dispatch_failure_reporting` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -370,7 +459,7 @@
 
 - その他の `action`（計 3 件）: helper: `record`(:39) / init: `init`(:32) / step: `step`(:69)
 
-### 3.13 `crates/fraktor-actor/specs/escalate_supervision.qnt`（Quint Verify: 対象 / `main=escalate_supervision` / `invariant=invariant` / 項目2312: J2）
+### 3.16 `crates/fraktor-actor/specs/escalate_supervision.qnt`（Quint Verify: 対象 / `main=escalate_supervision` / `invariant=invariant` / 項目2312: J2）
 
 #### 不変条件（`val`）
 
@@ -393,7 +482,7 @@
 
 - その他の `action`（計 4 件）: helper: `setWorld`(:142) / init: `initWith`(:179), `init`(:185) / step: `step`(:189)
 
-### 3.14 `crates/fraktor-actor/specs/event_stream_init.qnt`（Quint Verify: 対象 / `main=event_stream_init` / `invariant=invariant` / 項目2312: -）
+### 3.17 `crates/fraktor-actor/specs/event_stream_init.qnt`（Quint Verify: 対象 / `main=event_stream_init` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -422,7 +511,7 @@
 
 - その他の `action`（計 11 件）: bug: `bugCheckEmpty`(:247), `bugStoreAfterCheck`(:264), `bugSnapshotBeforeInstall`(:280), `bugInstallFromSnapshot`(:297), `bugInstallBeforeBoundaryCheck`(:318), `stepBugCheckStoreSplit`(:349), `stepBugReverseSnapshot`(:364), `stepBugNoBoundaryGuard`(:378) / init: `initWith`(:92), `init`(:106) / step: `step`(:334)
 
-### 3.15 `crates/fraktor-actor/specs/event_stream_unsubscriber.qnt`（Quint Verify: 対象 / `main=event_stream_unsubscriber` / `invariant=invariant` / 項目2312: -）
+### 3.18 `crates/fraktor-actor/specs/event_stream_unsubscriber.qnt`（Quint Verify: 対象 / `main=event_stream_unsubscriber` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -454,7 +543,7 @@
 
 - その他の `action`（計 18 件）: bug: `lockToWatchBug`(:219), `watchAndUnlockBug`(:236), `deliverNoticeOwnedOnlyBug`(:313), `stepBugNoRegisterRecheck`(:354), `stepBugNoUnregisterRecheck`(:355), `stepBugLockToWatch`(:356), `stepBugOwnedOnly`(:357), `stepBugLockToWatchRegister`(:362), `stepBugOwnedOnlyForeignRegister`(:375), `stepBugSystemWithoutUnsubscriber`(:401), `stepBugSystemWithoutListener`(:402), `stepBugSystemKeepsStoppedSubscriber`(:403) / init: `init`(:75) / step: `stepWith`(:336), `step`(:351), `stepSystemWith`(:388), `stepSystemStart`(:399), `stepSystemStartOff`(:400)
 
-### 3.16 `crates/fraktor-actor/specs/execution_permit.qnt`（Quint Verify: 対象 / `main=execution_permit` / `invariant=invariant` / 項目2312: -）
+### 3.19 `crates/fraktor-actor/specs/execution_permit.qnt`（Quint Verify: 対象 / `main=execution_permit` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -490,7 +579,32 @@
 
 - その他の `action`（計 14 件）: bug: `bugCallWaitingWhileHolding`(:175), `bugSleepHolding`(:193), `bugLeaveBarging`(:291), `bugReadDeadLettersBorrowing`(:343) / helper: `keepWaits`(:114) / init: `initWith`(:93), `initRefusing`(:110), `init`(:112), `initAny`(:117) / step: `stepPublicationWith`(:363), `stepPublication`(:373), `stepPublicationFromAnotherContext`(:375), `stepPublicationWithoutReuse`(:377), `step`(:379)
 
-### 3.17 `crates/fraktor-actor/specs/failure_catcher_replacement.qnt`（Quint Verify: 対象 / `main=failure_catcher_replacement` / `invariant=invariant` / 項目2312: -）
+### 3.20 `crates/fraktor-actor/specs/executor_timer_deadline.qnt`（Quint Verify: 対象 / `main=executor_timer_deadline` / `invariant=invariant` / 項目2312: J4）
+
+#### 不変条件（`val`）
+
+| 不変条件（file:line） | 分類 | 対応定理 / Aeneas 抽出先 Rust 関数 / M・? の理由 | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|
+| `sameDelayOnSameWheel` (`crates/fraktor-actor/specs/executor_timer_deadline.qnt:154`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/wheel_state.rs` (`reserve`, `poll`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | `theorem executor_timer_deadline_same_delay_on_same_wheel (s : State) (h : Inv s) : step s ⦃ s' => sameDelayOnSameWheel s' ⦄` |
+| `shortTimerNeedsALaterReading` (`crates/fraktor-actor/specs/executor_timer_deadline.qnt:159`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/wheel_state.rs` (`reserve`, `poll`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | `theorem executor_timer_deadline_short_timer_needs_a_later_reading (s : State) (h : Inv s) : step s ⦃ s' => shortTimerNeedsALaterReading s' ⦄` |
+| `shortTimerKeepsNominalOccurrences` (`crates/fraktor-actor/specs/executor_timer_deadline.qnt:164`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/wheel_state.rs` (`reserve`, `poll`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | `theorem executor_timer_deadline_short_timer_keeps_nominal_occurrences (s : State) (h : Inv s) : step s ⦃ s' => shortTimerKeepsNominalOccurrences s' ⦄` |
+
+#### 遷移関係（ドメイン遷移 `action`）
+
+| 遷移 `action`（file:line） | 分類 | 対応定理 / Rust 関数 / M・? の理由 | Hoare の形（事前・事後条件）に書けるか | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|---|
+| `startWheel` (`crates/fraktor-actor/specs/executor_timer_deadline.qnt:47`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/wheel_state.rs` (`reserve`, `poll`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | 可：`{Pre_startWheel(s)}` `startWheel` `{Post_startWheel(s, s')}` の Hoare 三つ組で書ける | `theorem executor_timer_deadline_start_wheel_spec (s : State) (hpre : Pre_startWheel s) : startWheel s ⦃ s' => Post_startWheel s s' ⦄` |
+| `reservePair` (`crates/fraktor-actor/specs/executor_timer_deadline.qnt:52`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/wheel_state.rs` (`reserve`, `poll`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | 可：`{Pre_reservePair(s)}` `reservePair` `{Post_reservePair(s, s')}` の Hoare 三つ組で書ける | `theorem executor_timer_deadline_reserve_pair_spec (s : State) (hpre : Pre_reservePair s) : reservePair s ⦃ s' => Post_reservePair s s' ⦄` |
+| `armShort` (`crates/fraktor-actor/specs/executor_timer_deadline.qnt:61`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/wheel_state.rs` (`reserve`, `poll`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | 可：`{Pre_armShort(s)}` `armShort` `{Post_armShort(s, s')}` の Hoare 三つ組で書ける | `theorem executor_timer_deadline_arm_short_spec (s : State) (hpre : Pre_armShort s) : armShort s ⦃ s' => Post_armShort s s' ⦄` |
+| `poll` (`crates/fraktor-actor/specs/executor_timer_deadline.qnt:79`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/wheel_state.rs` (`reserve`, `poll`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | 可：`{Pre_poll(s)}` `poll` `{Post_poll(s, s')}` の Hoare 三つ組で書ける | `theorem executor_timer_deadline_poll_spec (s : State) (hpre : Pre_poll s) : poll s ⦃ s' => Post_poll s s' ⦄` |
+| `cancel` (`crates/fraktor-actor/specs/executor_timer_deadline.qnt:93`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/wheel_state.rs` (`reserve`, `poll`, `cancel`)（https://github.com/ideo-plus/fraktor-rs/issues/1704） | 可：`{Pre_cancel(s)}` `cancel` `{Post_cancel(s, s')}` の Hoare 三つ組で書ける | `theorem executor_timer_deadline_cancel_spec (s : State) (hpre : Pre_cancel s) : cancel s ⦃ s' => Post_cancel s s' ⦄` |
+| `advance` (`crates/fraktor-actor/specs/executor_timer_deadline.qnt:95`) | **M** | クロック進行と tick 中のクロック差し替えの時間順序・並行制御のため Quint + MBT 受け持ち | 不可（部分可）：クロック進行と tick 中のクロック差し替えの時間順序・並行制御のため Quint + MBT 受け持ち | `theorem executor_timer_deadline_advance_spec (s : State) (hpre : Pre_advance s) : advance s ⦃ s' => Post_advance s s' ⦄` |
+| `replaceClock` (`crates/fraktor-actor/specs/executor_timer_deadline.qnt:127`) | **M** | クロック進行と tick 中のクロック差し替えの時間順序・並行制御のため Quint + MBT 受け持ち | 不可（部分可）：クロック進行と tick 中のクロック差し替えの時間順序・並行制御のため Quint + MBT 受け持ち | `theorem executor_timer_deadline_replace_clock_spec (s : State) (hpre : Pre_replaceClock s) : replaceClock s ⦃ s' => Post_replaceClock s s' ⦄` |
+| `switchClockDuringTick` (`crates/fraktor-actor/specs/executor_timer_deadline.qnt:131`) | **M** | クロック進行と tick 中のクロック差し替えの時間順序・並行制御のため Quint + MBT 受け持ち | 不可（部分可）：クロック進行と tick 中のクロック差し替えの時間順序・並行制御のため Quint + MBT 受け持ち | `theorem executor_timer_deadline_switch_clock_during_tick_spec (s : State) (hpre : Pre_switchClockDuringTick s) : switchClockDuringTick s ⦃ s' => Post_switchClockDuringTick s s' ⦄` |
+
+- その他の `action`（計 3 件）: init: `initWithTick`(:42), `init`(:45) / step: `step`(:144)
+
+### 3.21 `crates/fraktor-actor/specs/failure_catcher_replacement.qnt`（Quint Verify: 対象 / `main=failure_catcher_replacement` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -509,7 +623,7 @@
 
 - その他の `action`（計 2 件）: init: `init`(:35) / step: `step`(:71)
 
-### 3.18 `crates/fraktor-actor/specs/failure_cause.qnt`（Quint Verify: 対象 / `main=failure_cause` / `invariant=invariant` / 項目2312: J2）
+### 3.22 `crates/fraktor-actor/specs/failure_cause.qnt`（Quint Verify: 対象 / `main=failure_cause` / `invariant=invariant` / 項目2312: J2）
 
 #### 不変条件（`val`）
 
@@ -532,7 +646,7 @@
 
 - その他の `action`（計 3 件）: init: `initWith`(:54), `init`(:55) / step: `step`(:155)
 
-### 3.19 `crates/fraktor-actor/specs/fatal_stop_unwind.qnt`（Quint Verify: 対象 / `main=fatal_stop_unwind` / `invariant=invariant` / 項目2312: -）
+### 3.23 `crates/fraktor-actor/specs/fatal_stop_unwind.qnt`（Quint Verify: 対象 / `main=fatal_stop_unwind` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -557,7 +671,7 @@
 
 - その他の `action`（計 5 件）: bug: `unwindBugLeavesFatalClear`(:100), `dropCellBugUnderLock`(:106) / init: `initWith`(:53), `init`(:58) / step: `step`(:121)
 
-### 3.20 `crates/fraktor-actor/specs/fsm_handle_reentry.qnt`（Quint Verify: 対象 / `main=fsm_handle_reentry` / `invariant=invariant` / 項目2312: -）
+### 3.24 `crates/fraktor-actor/specs/fsm_handle_reentry.qnt`（Quint Verify: 対象 / `main=fsm_handle_reentry` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -579,7 +693,7 @@
 
 - その他の `action`（計 3 件）: helper: `unchangedSnapshot`(:84) / init: `init`(:37) / step: `step`(:121)
 
-### 3.21 `crates/fraktor-actor/specs/fsm_termination.qnt`（Quint Verify: 対象 / `main=fsm_termination` / `invariant=invariant` / 項目2312: J1）
+### 3.25 `crates/fraktor-actor/specs/fsm_termination.qnt`（Quint Verify: 対象 / `main=fsm_termination` / `invariant=invariant` / 項目2312: J1）
 
 #### 不変条件（`val`）
 
@@ -604,7 +718,63 @@
 
 - その他の `action`（計 5 件）: bug: `stopExternallyBugIgnoresGuard`(:100), `stopWithDataBugOldData`(:111), `bumpBugKeepsReason`(:128) / init: `init`(:34) / step: `step`(:138)
 
-### 3.22 `crates/fraktor-actor/specs/fsm_transition.qnt`（Quint Verify: 対象 / `main=fsm_transition` / `invariant=invariant` / 項目2312: J1）
+### 3.26 `crates/fraktor-actor/specs/fsm_timing.qnt`（Quint Verify: 対象 / `main=fsm_timing` / `invariant=invariant` / 項目2312: J1）
+
+#### 不変条件（`val`）
+
+| 不変条件（file:line） | 分類 | 対応定理 / Aeneas 抽出先 Rust 関数 / M・? の理由 | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|
+| `namedDispatchMatches` (`crates/fraktor-actor/specs/fsm_timing.qnt:1104`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_timing_named_dispatch_matches (s : State) (h : Inv s) : step s ⦃ s' => namedDispatchMatches s' ⦄` |
+| `armedMatchesSelection` (`crates/fraktor-actor/specs/fsm_timing.qnt:1038`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_timing_armed_matches_selection (s : State) (h : Inv s) : step s ⦃ s' => armedMatchesSelection s' ⦄` |
+| `infiniteNeverArms` (`crates/fraktor-actor/specs/fsm_timing.qnt:1065`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_timing_infinite_never_arms (s : State) (h : Inv s) : step s ⦃ s' => infiniteNeverArms s' ⦄` |
+| `staleStateNeverFires` (`crates/fraktor-actor/specs/fsm_timing.qnt:1067`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_timing_stale_state_never_fires (s : State) (h : Inv s) : step s ⦃ s' => staleStateNeverFires s' ⦄` |
+| `matchingStateMarkIsAccepted` (`crates/fraktor-actor/specs/fsm_timing.qnt:1071`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_timing_matching_state_mark_is_accepted (s : State) (h : Inv s) : step s ⦃ s' => matchingStateMarkIsAccepted s' ⦄` |
+| `currentGenStateMarkIsLive` (`crates/fraktor-actor/specs/fsm_timing.qnt:1078`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_timing_current_gen_state_mark_is_live (s : State) (h : Inv s) : step s ⦃ s' => currentGenStateMarkIsLive s' ⦄` |
+| `staleNamedNeverFires` (`crates/fraktor-actor/specs/fsm_timing.qnt:1082`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_timing_stale_named_never_fires (s : State) (h : Inv s) : step s ⦃ s' => staleNamedNeverFires s' ⦄` |
+| `stoppedNeverArms` (`crates/fraktor-actor/specs/fsm_timing.qnt:1086`) | **M** | アクタ停止ライフサイクル後のタイマ再武装・発火禁止の順序性質のため Quint + MBT 受け持ち | `theorem fsm_timing_stopped_never_arms (s : State) (h : Inv s) : step s ⦃ s' => stoppedNeverArms s' ⦄` |
+| `stoppedNeverFires` (`crates/fraktor-actor/specs/fsm_timing.qnt:1087`) | **M** | アクタ停止ライフサイクル後のタイマ再武装・発火禁止の順序性質のため Quint + MBT 受け持ち | `theorem fsm_timing_stopped_never_fires (s : State) (h : Inv s) : step s ⦃ s' => stoppedNeverFires s' ⦄` |
+| `stateTimerFiresOnce` (`crates/fraktor-actor/specs/fsm_timing.qnt:1089`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_timing_state_timer_fires_once (s : State) (h : Inv s) : step s ⦃ s' => stateTimerFiresOnce s' ⦄` |
+| `singleLeavesTable` (`crates/fraktor-actor/specs/fsm_timing.qnt:1093`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_timing_single_leaves_table (s : State) (h : Inv s) : step s ⦃ s' => singleLeavesTable s' ⦄` |
+| `singleFiresOnce` (`crates/fraktor-actor/specs/fsm_timing.qnt:1097`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_timing_single_fires_once (s : State) (h : Inv s) : step s ⦃ s' => singleFiresOnce s' ⦄` |
+| `repeatStaysInTable` (`crates/fraktor-actor/specs/fsm_timing.qnt:1100`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_timing_repeat_stays_in_table (s : State) (h : Inv s) : step s ⦃ s' => repeatStaysInTable s' ⦄` |
+
+#### 遷移関係（ドメイン遷移 `action`）
+
+| 遷移 `action`（file:line） | 分類 | 対応定理 / Rust 関数 / M・? の理由 | Hoare の形（事前・事後条件）に書けるか | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|---|
+| `applyTransitionWith` (`crates/fraktor-actor/specs/fsm_timing.qnt:349`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_applyTransitionWith(s)}` `applyTransitionWith` `{Post_applyTransitionWith(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_timing_apply_transition_with_spec (s : State) (hpre : Pre_applyTransitionWith s) : applyTransitionWith s ⦃ s' => Post_applyTransitionWith s s' ⦄` |
+| `applyTransition` (`crates/fraktor-actor/specs/fsm_timing.qnt:401`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_applyTransition(s)}` `applyTransition` `{Post_applyTransition(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_timing_apply_transition_spec (s : State) (hpre : Pre_applyTransition s) : applyTransition s ⦃ s' => Post_applyTransition s s' ⦄` |
+| `receiveOrdinaryWith` (`crates/fraktor-actor/specs/fsm_timing.qnt:417`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_receive_ordinary_with_spec (s : State) (hpre : Pre_receiveOrdinaryWith s) : receiveOrdinaryWith s ⦃ s' => Post_receiveOrdinaryWith s s' ⦄` |
+| `receiveOrdinary` (`crates/fraktor-actor/specs/fsm_timing.qnt:440`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_receive_ordinary_spec (s : State) (hpre : Pre_receiveOrdinary s) : receiveOrdinary s ⦃ s' => Post_receiveOrdinary s s' ⦄` |
+| `startNamedTimerWith` (`crates/fraktor-actor/specs/fsm_timing.qnt:446`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_startNamedTimerWith(s)}` `startNamedTimerWith` `{Post_startNamedTimerWith(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_timing_start_named_timer_with_spec (s : State) (hpre : Pre_startNamedTimerWith s) : startNamedTimerWith s ⦃ s' => Post_startNamedTimerWith s s' ⦄` |
+| `startNamedTimer` (`crates/fraktor-actor/specs/fsm_timing.qnt:466`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_startNamedTimer(s)}` `startNamedTimer` `{Post_startNamedTimer(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_timing_start_named_timer_spec (s : State) (hpre : Pre_startNamedTimer s) : startNamedTimer s ⦃ s' => Post_startNamedTimer s s' ⦄` |
+| `cancelNamedTimerWith` (`crates/fraktor-actor/specs/fsm_timing.qnt:470`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_cancelNamedTimerWith(s)}` `cancelNamedTimerWith` `{Post_cancelNamedTimerWith(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_timing_cancel_named_timer_with_spec (s : State) (hpre : Pre_cancelNamedTimerWith s) : cancelNamedTimerWith s ⦃ s' => Post_cancelNamedTimerWith s s' ⦄` |
+| `cancelNamedTimer` (`crates/fraktor-actor/specs/fsm_timing.qnt:490`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_cancelNamedTimer(s)}` `cancelNamedTimer` `{Post_cancelNamedTimer(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_timing_cancel_named_timer_spec (s : State) (hpre : Pre_cancelNamedTimer s) : cancelNamedTimer s ⦃ s' => Post_cancelNamedTimer s s' ⦄` |
+| `namedTimerDue` (`crates/fraktor-actor/specs/fsm_timing.qnt:495`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_named_timer_due_spec (s : State) (hpre : Pre_namedTimerDue s) : namedTimerDue s ⦃ s' => Post_namedTimerDue s s' ⦄` |
+| `stateTimerDueWith` (`crates/fraktor-actor/specs/fsm_timing.qnt:527`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_state_timer_due_with_spec (s : State) (hpre : Pre_stateTimerDueWith s) : stateTimerDueWith s ⦃ s' => Post_stateTimerDueWith s s' ⦄` |
+| `stateTimerDue` (`crates/fraktor-actor/specs/fsm_timing.qnt:559`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_state_timer_due_spec (s : State) (hpre : Pre_stateTimerDue s) : stateTimerDue s ⦃ s' => Post_stateTimerDue s s' ⦄` |
+| `acceptNamedWith` (`crates/fraktor-actor/specs/fsm_timing.qnt:563`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_acceptNamedWith(s)}` `acceptNamedWith` `{Post_acceptNamedWith(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_timing_accept_named_with_spec (s : State) (hpre : Pre_acceptNamedWith s) : acceptNamedWith s ⦃ s' => Post_acceptNamedWith s s' ⦄` |
+| `dropNamed` (`crates/fraktor-actor/specs/fsm_timing.qnt:604`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_dropNamed(s)}` `dropNamed` `{Post_dropNamed(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_timing_drop_named_spec (s : State) (hpre : Pre_dropNamed s) : dropNamed s ⦃ s' => Post_dropNamed s s' ⦄` |
+| `receiveNamedMark` (`crates/fraktor-actor/specs/fsm_timing.qnt:628`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_receive_named_mark_spec (s : State) (hpre : Pre_receiveNamedMark s) : receiveNamedMark s ⦃ s' => Post_receiveNamedMark s s' ⦄` |
+| `acceptState` (`crates/fraktor-actor/specs/fsm_timing.qnt:637`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_acceptState(s)}` `acceptState` `{Post_acceptState(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_timing_accept_state_spec (s : State) (hpre : Pre_acceptState s) : acceptState s ⦃ s' => Post_acceptState s s' ⦄` |
+| `dropState` (`crates/fraktor-actor/specs/fsm_timing.qnt:662`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_dropState(s)}` `dropState` `{Post_dropState(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_timing_drop_state_spec (s : State) (hpre : Pre_dropState s) : dropState s ⦃ s' => Post_dropState s s' ⦄` |
+| `receiveStateMark` (`crates/fraktor-actor/specs/fsm_timing.qnt:684`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_receive_state_mark_spec (s : State) (hpre : Pre_receiveStateMark s) : receiveStateMark s ⦃ s' => Post_receiveStateMark s s' ⦄` |
+| `restartWith` (`crates/fraktor-actor/specs/fsm_timing.qnt:698`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_restart_with_spec (s : State) (hpre : Pre_restartWith s) : restartWith s ⦃ s' => Post_restartWith s s' ⦄` |
+| `restartActor` (`crates/fraktor-actor/specs/fsm_timing.qnt:732`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_restart_actor_spec (s : State) (hpre : Pre_restartActor s) : restartActor s ⦃ s' => Post_restartActor s s' ⦄` |
+| `stopWithTiming` (`crates/fraktor-actor/specs/fsm_timing.qnt:736`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_stop_with_timing_spec (s : State) (hpre : Pre_stopWithTiming s) : stopWithTiming s ⦃ s' => Post_stopWithTiming s s' ⦄` |
+| `stopWith` (`crates/fraktor-actor/specs/fsm_timing.qnt:770`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_stop_with_spec (s : State) (hpre : Pre_stopWith s) : stopWith s ⦃ s' => Post_stopWith s s' ⦄` |
+| `stopActor` (`crates/fraktor-actor/specs/fsm_timing.qnt:773`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_stop_actor_spec (s : State) (hpre : Pre_stopActor s) : stopActor s ⦃ s' => Post_stopActor s s' ⦄` |
+| `receiveStopWith` (`crates/fraktor-actor/specs/fsm_timing.qnt:776`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_receive_stop_with_spec (s : State) (hpre : Pre_receiveStopWith s) : receiveStopWith s ⦃ s' => Post_receiveStopWith s s' ⦄` |
+| `receiveStop` (`crates/fraktor-actor/specs/fsm_timing.qnt:782`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_receive_stop_spec (s : State) (hpre : Pre_receiveStop s) : receiveStop s ⦃ s' => Post_receiveStop s s' ⦄` |
+| `startTimedPoisonPill` (`crates/fraktor-actor/specs/fsm_timing.qnt:815`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_start_timed_poison_pill_spec (s : State) (hpre : Pre_startTimedPoisonPill s) : startTimedPoisonPill s ⦃ s' => Post_startTimedPoisonPill s s' ⦄` |
+| `startZeroRepeat` (`crates/fraktor-actor/specs/fsm_timing.qnt:832`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_start_zero_repeat_spec (s : State) (hpre : Pre_startZeroRepeat s) : startZeroRepeat s ⦃ s' => Post_startZeroRepeat s s' ⦄` |
+| `cancelInFailingHandler` (`crates/fraktor-actor/specs/fsm_timing.qnt:842`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_cancel_in_failing_handler_spec (s : State) (hpre : Pre_cancelInFailingHandler s) : cancelInFailingHandler s ⦃ s' => Post_cancelInFailingHandler s s' ⦄` |
+| `advanceTimedClock` (`crates/fraktor-actor/specs/fsm_timing.qnt:851`) | **M** | メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：メッセージ受信・タイマ満了・再起動・停止・失敗ハンドラ・クロック進行のライフサイクル／時間順序のため Quint + MBT 受け持ち | `theorem fsm_timing_advance_timed_clock_spec (s : State) (hpre : Pre_advanceTimedClock s) : advanceTimedClock s ⦃ s' => Post_advanceTimedClock s s' ⦄` |
+| `setStateTimed` (`crates/fraktor-actor/specs/fsm_timing.qnt:866`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_mark.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/fsm_timer_flush.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_setStateTimed(s)}` `setStateTimed` `{Post_setStateTimed(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_timing_set_state_timed_spec (s : State) (hpre : Pre_setStateTimed s) : setStateTimed s ⦃ s' => Post_setStateTimed s s' ⦄` |
+
+- その他の `action`（計 21 件）: init: `initWithTick`(:259), `init`(:296) / helper: `keepLifecycle`(:298), `keepTimers`(:304), `keepMarks`(:311), `keepStateMachine`(:316), `keepStaleFlags`(:332), `keepFireLog`(:338), `keepNegativeControlGhosts`(:909) / step: `keepTimersDuringTimedStep`(:792), `step`(:999) / bug: `bugForMaxIgnored`(:926), `bugStayDropsDefaultTimeout`(:934), `bugUnhandledDoesNotRearm`(:943), `bugSameStateGotoDoesNotRearm`(:951), `bugNoOverrideNeverArms`(:960), `bugUnhandledOnlyNeverArms`(:969), `bugStayKeepsOldTimer`(:979), `bugRestartReusesInstanceId`(:984), `bugNamedMarkKeepsGeneration`(:989), `bugStateTimerFiresTwice`(:997)
+
+### 3.27 `crates/fraktor-actor/specs/fsm_transition.qnt`（Quint Verify: 対象 / `main=fsm_transition` / `invariant=invariant` / 項目2312: J1）
 
 #### 不変条件（`val`）
 
@@ -615,6 +785,10 @@
 | `stoppedAreOutAfterNotice` (`crates/fraktor-actor/specs/fsm_transition.qnt:206`) | **M** | 停止リスナへの非同期 Terminated 通知と配信順序の競合（Quint + MBT 受け持ち） | （Lean 対象外: Quint + MBT 受け持ち。命題化する場合 `theorem fsm_transition_stopped_are_out_after_notice : Reachable s → stoppedAreOutAfterNotice s`） |
 | `noLiveDeliveryToStopped` (`crates/fraktor-actor/specs/fsm_transition.qnt:207`) | **M** | 停止リスナへの非同期 Terminated 通知と配信順序の競合（Quint + MBT 受け持ち） | （Lean 対象外: Quint + MBT 受け持ち。命題化する場合 `theorem fsm_transition_no_live_delivery_to_stopped : Reachable s → noLiveDeliveryToStopped s`） |
 | `subscribeAnswersCurrent` (`crates/fraktor-actor/specs/fsm_transition.qnt:209`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs` (購読時の現在状態応答判定)（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_transition_subscribe_answers_current (s : State) (h : Inv s) : step s ⦃ s' => subscribeAnswersCurrent s' ⦄` |
+| `nextStateDataClearedAfterTransition` (`crates/fraktor-actor/specs/fsm_transition.qnt:448`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs` (`make_transition`, `next_state_data`)（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_transition_next_state_data_cleared_after_transition (s : State) (h : Inv s) : step s ⦃ s' => nextStateDataClearedAfterTransition s' ⦄` |
+| `onTransitionSawPrevAndNextData` (`crates/fraktor-actor/specs/fsm_transition.qnt:450`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs` (`make_transition`)（https://github.com/ideo-plus/fraktor-rs/issues/1705） | `theorem fsm_transition_on_transition_saw_prev_and_next_data (s : State) (h : Inv s) : step s ⦃ s' => onTransitionSawPrevAndNextData s' ⦄` |
+| `unstashedDeliveredInNewState` (`crates/fraktor-actor/specs/fsm_transition.qnt:453`) | **M** | unstash 後の再配信順序と状態遷移ライフサイクルの結合は Quint + MBT 受け持ち | `theorem fsm_transition_unstashed_delivered_in_new_state (s : State) (h : Inv s) : step s ⦃ s' => unstashedDeliveredInNewState s' ⦄` |
+| `pendingUnstashedOnlyInNewState` (`crates/fraktor-actor/specs/fsm_transition.qnt:455`) | **M** | unstash 保留キューと新状態配信の順序は Quint + MBT 受け持ち | `theorem fsm_transition_pending_unstashed_only_in_new_state (s : State) (h : Inv s) : step s ⦃ s' => pendingUnstashedOnlyInNewState s' ⦄` |
 
 #### 遷移関係（ドメイン遷移 `action`）
 
@@ -626,10 +800,13 @@
 | `processNotice` (`crates/fraktor-actor/specs/fsm_transition.qnt:105`) | **M** | 停止リスナへの非同期 Terminated 通知と配信順序の競合（Quint + MBT 受け持ち） | 不可（非純粋）：並行インターリービング・ロック・非同期寿命を伴うため単一純粋関数の Hoare 三つ組に落ちない | （Lean 対象外: Quint 遷移 `processNotice` + MBT 再生で検証） |
 | `tick` (`crates/fraktor-actor/specs/fsm_transition.qnt:123`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs` (`make_transition`) の状態遷移通知（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_tick(s)}` `tick` `{Post_tick(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_transition_tick_spec (s : State) (hpre : Pre_tick s) : tick s ⦃ s' => Post_tick s s' ⦄` |
 | `stay` (`crates/fraktor-actor/specs/fsm_transition.qnt:138`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs` (`make_transition`) の Stay 無通知遷移（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可：`{Pre_stay(s)}` `stay` `{Post_stay(s, s')}` の Hoare 三つ組で書ける | `theorem fsm_transition_stay_spec (s : State) (hpre : Pre_stay s) : stay s ⦃ s' => Post_stay s s' ⦄` |
+| `stashWork` (`crates/fraktor-actor/specs/fsm_transition.qnt:241`) | **M** | stash 蓄積と再配信順序のため Quint + MBT 受け持ち | 部分可（Hoare 形式で書けるが stash 蓄積と再配信の順序検証は Quint + MBT 受け持ち） | `theorem fsm_transition_stash_work_spec (s : State) (hpre : Pre_stashWork s) : stashWork s ⦃ s' => Post_stashWork s s' ⦄` |
+| `unstashAndGoto` (`crates/fraktor-actor/specs/fsm_transition.qnt:269`) | **P** | `crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs` (`make_transition`)（https://github.com/ideo-plus/fraktor-rs/issues/1705） | 可（Hoare：`Pre: 状態遷移要求 → Post: 新状態へ遷移し unstash 対象を新状態配信へ移す`） | `theorem fsm_transition_unstash_and_goto_spec (s : State) (hpre : Pre_unstashAndGoto s) : unstashAndGoto s ⦃ s' => Post_unstashAndGoto s s' ⦄` |
+| `deliverUnstashed` (`crates/fraktor-actor/specs/fsm_transition.qnt:296`) | **M** | unstash 再配信のライフサイクル順序のため Quint + MBT 受け持ち | 部分可（Hoare 形式で書けるが unstash 再配信のライフサイクル順序は Quint + MBT 受け持ち） | `theorem fsm_transition_deliver_unstashed_spec (s : State) (hpre : Pre_deliverUnstashed s) : deliverUnstashed s ⦃ s' => Post_deliverUnstashed s s' ⦄` |
 
 - その他の `action`（計 4 件）: bug: `stayBugNotifies`(:153), `processNoticeBugKeeps`(:168) / init: `init`(:37) / step: `step`(:186)
 
-### 3.23 `crates/fraktor-actor/specs/hot_swap.qnt`（Quint Verify: 対象 / `main=hot_swap` / `invariant=invariant` / 項目2312: -）
+### 3.28 `crates/fraktor-actor/specs/hot_swap.qnt`（Quint Verify: 対象 / `main=hot_swap` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -664,7 +841,7 @@
 
 - その他の `action`（計 3 件）: init: `init`(:100) / step: `stepBy`(:273), `step`(:287)
 
-### 3.24 `crates/fraktor-actor/specs/index_reentry.qnt`（Quint Verify: 対象 / `main=index_reentry` / `invariant=invariant` / 項目2312: -）
+### 3.29 `crates/fraktor-actor/specs/index_reentry.qnt`（Quint Verify: 対象 / `main=index_reentry` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -689,7 +866,7 @@
 
 - その他の `action`（計 4 件）: bug: `beginBugUnderTheLock`(:165) / helper: `unchangedOuter`(:87) / init: `init`(:37) / step: `step`(:181)
 
-### 3.25 `crates/fraktor-actor/specs/listeners_order.qnt`（Quint Verify: 対象 / `main=listeners_order` / `invariant=invariant` / 項目2312: J8）
+### 3.30 `crates/fraktor-actor/specs/listeners_order.qnt`（Quint Verify: 対象 / `main=listeners_order` / `invariant=invariant` / 項目2312: J8）
 
 #### 不変条件（`val`）
 
@@ -706,7 +883,7 @@
 
 - その他の `action`（計 4 件）: bug: `bugListen`(:57), `stepBugRegistrationOrder`(:68) / init: `init`(:35) / step: `step`(:63)
 
-### 3.26 `crates/fraktor-actor/specs/lock_owner.qnt`（Quint Verify: 対象 / `main=lock_owner` / `invariant=invariant` / 項目2312: -）
+### 3.31 `crates/fraktor-actor/specs/lock_owner.qnt`（Quint Verify: 対象 / `main=lock_owner` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -732,7 +909,7 @@
 
 - その他の `action`（計 4 件）: helper: `unchangedCell`(:59), `unchangedMonitor`(:60) / init: `init`(:41) / step: `step`(:175)
 
-### 3.27 `crates/fraktor-actor/specs/mailbox_close_drain.qnt`（Quint Verify: 対象 / `main=mailbox_close_drain` / `invariant=invariant` / 項目2312: J7）
+### 3.32 `crates/fraktor-actor/specs/mailbox_close_drain.qnt`（Quint Verify: 対象 / `main=mailbox_close_drain` / `invariant=invariant` / 項目2312: J7）
 
 #### 不変条件（`val`）
 
@@ -771,7 +948,7 @@
 
 - その他の `action`（計 2 件）: init: `init`(:59) / step: `step`(:172)
 
-### 3.28 `crates/fraktor-actor/specs/mailbox_dead_letter_routing.qnt`（Quint Verify: 対象 / `main=mailbox_dead_letter_routing` / `invariant=invariant` / 項目2312: J7）
+### 3.33 `crates/fraktor-actor/specs/mailbox_dead_letter_routing.qnt`（Quint Verify: 対象 / `main=mailbox_dead_letter_routing` / `invariant=invariant` / 項目2312: J7）
 
 #### 不変条件（`val`）
 
@@ -793,7 +970,38 @@
 
 - その他の `action`（計 5 件）: init: `initWith`(:25), `init`(:30), `initDropOverflow`(:31), `initDeferStopped`(:32) / step: `step`(:90)
 
-### 3.29 `crates/fraktor-actor/specs/pool_routee_supervision.qnt`（Quint Verify: 対象 / `main=pool_routee_supervision` / `invariant=invariant` / 項目2312: J2）
+### 3.34 `crates/fraktor-actor/specs/pipe_to_and_forward.qnt`（Quint Verify: 対象 / `main=pipe_to_and_forward` / `invariant=invariant` / 項目2312: J5）
+
+#### 不変条件（`val`）
+
+| 不変条件（file:line） | 分類 | 対応定理 / Aeneas 抽出先 Rust 関数 / M・? の理由 | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|
+| `validForwardHop` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:455`) | **M** | 複数アクタ連鎖の生存・停止時 dead-letter・非同期返信到達の順序性質のため Quint + MBT 受け持ち | `theorem pipe_to_and_forward_valid_forward_hop (s : State) (h : Inv s) : step s ⦃ s' => validForwardHop s' ⦄` |
+| `chainHolderAlive` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:499`) | **M** | 複数アクタ連鎖の生存・停止時 dead-letter・非同期返信到達の順序性質のため Quint + MBT 受け持ち | `theorem pipe_to_and_forward_chain_holder_alive (s : State) (h : Inv s) : step s ⦃ s' => chainHolderAlive s' ⦄` |
+| `stopDeadLettersChainMessage` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:502`) | **M** | 複数アクタ連鎖の生存・停止時 dead-letter・非同期返信到達の順序性質のため Quint + MBT 受け持ち | `theorem pipe_to_and_forward_stop_dead_letters_chain_message (s : State) (h : Inv s) : step s ⦃ s' => stopDeadLettersChainMessage s' ⦄` |
+| `askReplyPipedWithoutSender` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:510`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/pipe.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/actor_context.rs` (`pipe_to`, `forward`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | `theorem pipe_to_and_forward_ask_reply_piped_without_sender (s : State) (h : Inv s) : step s ⦃ s' => askReplyPipedWithoutSender s' ⦄` |
+| `pipeSuccessDeliversValueAndSender` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:458`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/pipe.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/actor_context.rs` (`pipe_to`, `forward`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | `theorem pipe_to_and_forward_pipe_success_delivers_value_and_sender (s : State) (h : Inv s) : step s ⦃ s' => pipeSuccessDeliversValueAndSender s' ⦄` |
+| `pipeFailureWrapsStatusFailureAndSender` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:469`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/pipe.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/actor_context.rs` (`pipe_to`, `forward`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | `theorem pipe_to_and_forward_pipe_failure_wraps_status_failure_and_sender (s : State) (h : Inv s) : step s ⦃ s' => pipeFailureWrapsStatusFailureAndSender s' ⦄` |
+| `forwardPreservesOriginalSender` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:480`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/pipe.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/actor_context.rs` (`pipe_to`, `forward`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | `theorem pipe_to_and_forward_forward_preserves_original_sender (s : State) (h : Inv s) : step s ⦃ s' => forwardPreservesOriginalSender s' ⦄` |
+| `replyReachesOriginalSender` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:488`) | **M** | 複数アクタ連鎖の生存・停止時 dead-letter・非同期返信到達の順序性質のため Quint + MBT 受け持ち | `theorem pipe_to_and_forward_reply_reaches_original_sender (s : State) (h : Inv s) : step s ⦃ s' => replyReachesOriginalSender s' ⦄` |
+
+#### 遷移関係（ドメイン遷移 `action`）
+
+| 遷移 `action`（file:line） | 分類 | 対応定理 / Rust 関数 / M・? の理由 | Hoare の形（事前・事後条件）に書けるか | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|---|
+| `startPipe` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:130`) | **M** | 非同期パイプ起動・アクタ間連鎖送信・停止ライフサイクルのため Quint + MBT 受け持ち | 不可（部分可）：非同期パイプ起動・アクタ間連鎖送信・停止ライフサイクルのため Quint + MBT 受け持ち | `theorem pipe_to_and_forward_start_pipe_spec (s : State) (hpre : Pre_startPipe s) : startPipe s ⦃ s' => Post_startPipe s s' ⦄` |
+| `completePipeSuccessWith` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:158`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/pipe.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/actor_context.rs` (`pipe_to`, `forward`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_completePipeSuccessWith(s)}` `completePipeSuccessWith` `{Post_completePipeSuccessWith(s, s')}` の Hoare 三つ組で書ける | `theorem pipe_to_and_forward_complete_pipe_success_with_spec (s : State) (hpre : Pre_completePipeSuccessWith s) : completePipeSuccessWith s ⦃ s' => Post_completePipeSuccessWith s s' ⦄` |
+| `completePipeFailureWith` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:191`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/pipe.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/actor_context.rs` (`pipe_to`, `forward`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_completePipeFailureWith(s)}` `completePipeFailureWith` `{Post_completePipeFailureWith(s, s')}` の Hoare 三つ組で書ける | `theorem pipe_to_and_forward_complete_pipe_failure_with_spec (s : State) (hpre : Pre_completePipeFailureWith s) : completePipeFailureWith s ⦃ s' => Post_completePipeFailureWith s s' ⦄` |
+| `sendTellChain` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:231`) | **M** | 非同期パイプ起動・アクタ間連鎖送信・停止ライフサイクルのため Quint + MBT 受け持ち | 不可（部分可）：非同期パイプ起動・アクタ間連鎖送信・停止ライフサイクルのため Quint + MBT 受け持ち | `theorem pipe_to_and_forward_send_tell_chain_spec (s : State) (hpre : Pre_sendTellChain s) : sendTellChain s ⦃ s' => Post_sendTellChain s s' ⦄` |
+| `sendAskChain` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:263`) | **M** | 非同期パイプ起動・アクタ間連鎖送信・停止ライフサイクルのため Quint + MBT 受け持ち | 不可（部分可）：非同期パイプ起動・アクタ間連鎖送信・停止ライフサイクルのため Quint + MBT 受け持ち | `theorem pipe_to_and_forward_send_ask_chain_spec (s : State) (hpre : Pre_sendAskChain s) : sendAskChain s ⦃ s' => Post_sendAskChain s s' ⦄` |
+| `forwardHopWith` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:293`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/pipe.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/actor_context.rs` (`pipe_to`, `forward`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_forwardHopWith(s)}` `forwardHopWith` `{Post_forwardHopWith(s, s')}` の Hoare 三つ組で書ける | `theorem pipe_to_and_forward_forward_hop_with_spec (s : State) (hpre : Pre_forwardHopWith s) : forwardHopWith s ⦃ s' => Post_forwardHopWith s s' ⦄` |
+| `replierReply` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:325`) | **M** | 非同期パイプ起動・アクタ間連鎖送信・停止ライフサイクルのため Quint + MBT 受け持ち | 不可（部分可）：非同期パイプ起動・アクタ間連鎖送信・停止ライフサイクルのため Quint + MBT 受け持ち | `theorem pipe_to_and_forward_replier_reply_spec (s : State) (hpre : Pre_replierReply s) : replierReply s ⦃ s' => Post_replierReply s s' ⦄` |
+| `stopActor` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:362`) | **M** | 非同期パイプ起動・アクタ間連鎖送信・停止ライフサイクルのため Quint + MBT 受け持ち | 不可（部分可）：非同期パイプ起動・アクタ間連鎖送信・停止ライフサイクルのため Quint + MBT 受け持ち | `theorem pipe_to_and_forward_stop_actor_spec (s : State) (hpre : Pre_stopActor s) : stopActor s ⦃ s' => Post_stopActor s s' ⦄` |
+| `pipeAskReply` (`crates/fraktor-actor/specs/pipe_to_and_forward.qnt:394`) | **P** | `crates/fraktor-actor-kernel/src/kernel/pattern/pipe.rs` / `crates/fraktor-actor-kernel/src/kernel/actor/actor_context.rs` (`pipe_to`, `forward`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_pipeAskReply(s)}` `pipeAskReply` `{Post_pipeAskReply(s, s')}` の Hoare 三つ組で書ける | `theorem pipe_to_and_forward_pipe_ask_reply_spec (s : State) (hpre : Pre_pipeAskReply s) : pipeAskReply s ⦃ s' => Post_pipeAskReply s s' ⦄` |
+
+- その他の `action`（計 5 件）: init: `init`(:105) / step: `startPipeStep`(:425), `sendTellChainStep`(:431), `stopActorStep`(:436), `step`(:441)
+
+### 3.35 `crates/fraktor-actor/specs/pool_routee_supervision.qnt`（Quint Verify: 対象 / `main=pool_routee_supervision` / `invariant=invariant` / 項目2312: J2）
 
 #### 不変条件（`val`）
 
@@ -811,7 +1019,7 @@
 
 - その他の `action`（計 5 件）: init: `initWith`(:62), `init`(:63), `initRestartInPool`(:64), `initGrownRestartsAlone`(:65) / step: `step`(:86)
 
-### 3.30 `crates/fraktor-actor/specs/post_restart_supervision.qnt`（Quint Verify: 対象 / `main=post_restart_supervision` / `invariant=invariant` / 項目2312: J2）
+### 3.36 `crates/fraktor-actor/specs/post_restart_supervision.qnt`（Quint Verify: 対象 / `main=post_restart_supervision` / `invariant=invariant` / 項目2312: J2）
 
 #### 不変条件（`val`）
 
@@ -839,7 +1047,7 @@
 
 - その他の `action`（計 8 件）: init: `initWith`(:52), `init`(:53), `initG2`(:149), `initWithOldFailure`(:220), `initWithoutInstance`(:226), `initG2ForSampling`(:254), `initOldUidForSampling`(:255) / step: `step`(:212)
 
-### 3.31 `crates/fraktor-actor/specs/receive_timeout.qnt`（Quint Verify: 対象 / `main=receive_timeout` / `invariant=invariant` / 項目2312: J4）
+### 3.37 `crates/fraktor-actor/specs/receive_timeout.qnt`（Quint Verify: 対象 / `main=receive_timeout` / `invariant=invariant` / 項目2312: J4）
 
 #### 不変条件（`val`）
 
@@ -877,7 +1085,30 @@
 
 - その他の `action`（計 9 件）: bug: `processReceiveTimeoutBugDiscards`(:315), `deadlineComesBugKeeps`(:331), `childTerminatedBugChecks`(:351), `deadlineComesBugSelfSender`(:369), `processNotInfluencingBugCancels`(:373) / helper: `remember`(:109), `checkedAndRemember`(:117) / init: `init`(:89) / step: `step`(:388)
 
-### 3.32 `crates/fraktor-actor/specs/router_select_reentry.qnt`（Quint Verify: 対象 / `main=router_select_reentry` / `invariant=invariant` / 項目2312: -）
+### 3.38 `crates/fraktor-actor/specs/repeating_message_scheduler.qnt`（Quint Verify: 対象 / `main=repeating_message_scheduler` / `invariant=invariant` / 項目2312: J4）
+
+#### 不変条件（`val`）
+
+| 不変条件（file:line） | 分類 | 対応定理 / Aeneas 抽出先 Rust 関数 / M・? の理由 | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|
+| `invariant` (`crates/fraktor-actor/specs/repeating_message_scheduler.qnt:112`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/repeat_control.rs` / `crates/fraktor-actor-kernel/src/kernel/scheduler/repeating_message_task.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1704） | `theorem repeating_message_scheduler_invariant (s : State) (h : Inv s) : step s ⦃ s' => invariant s' ⦄` |
+| `noRescheduleAfterDetection` (`crates/fraktor-actor/specs/repeating_message_scheduler.qnt:110`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/repeat_control.rs` / `crates/fraktor-actor-kernel/src/kernel/scheduler/repeating_message_task.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1704） | `theorem repeating_message_scheduler_no_reschedule_after_detection (s : State) (h : Inv s) : step s ⦃ s' => noRescheduleAfterDetection s' ⦄` |
+
+#### 遷移関係（ドメイン遷移 `action`）
+
+| 遷移 `action`（file:line） | 分類 | 対応定理 / Rust 関数 / M・? の理由 | Hoare の形（事前・事後条件）に書けるか | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|---|
+| `schedule` (`crates/fraktor-actor/specs/repeating_message_scheduler.qnt:42`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/repeat_control.rs` / `crates/fraktor-actor-kernel/src/kernel/scheduler/repeating_message_task.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1704） | 可：`{Pre_schedule(s)}` `schedule` `{Post_schedule(s, s')}` の Hoare 三つ組で書ける | `theorem repeating_message_scheduler_schedule_spec (s : State) (hpre : Pre_schedule s) : schedule s ⦃ s' => Post_schedule s s' ⦄` |
+| `dropHandle` (`crates/fraktor-actor/specs/repeating_message_scheduler.qnt:49`) | **M** | ハンドル破棄寿命・アクタ終了・周期進行の並行／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：ハンドル破棄寿命・アクタ終了・周期進行の並行／時間順序のため Quint + MBT 受け持ち | `theorem repeating_message_scheduler_drop_handle_spec (s : State) (hpre : Pre_dropHandle s) : dropHandle s ⦃ s' => Post_dropHandle s s' ⦄` |
+| `cancel` (`crates/fraktor-actor/specs/repeating_message_scheduler.qnt:54`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/repeat_control.rs` / `crates/fraktor-actor-kernel/src/kernel/scheduler/repeating_message_task.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1704） | 可：`{Pre_cancel(s)}` `cancel` `{Post_cancel(s, s')}` の Hoare 三つ組で書ける | `theorem repeating_message_scheduler_cancel_spec (s : State) (hpre : Pre_cancel s) : cancel s ⦃ s' => Post_cancel s s' ⦄` |
+| `terminate` (`crates/fraktor-actor/specs/repeating_message_scheduler.qnt:60`) | **M** | ハンドル破棄寿命・アクタ終了・周期進行の並行／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：ハンドル破棄寿命・アクタ終了・周期進行の並行／時間順序のため Quint + MBT 受け持ち | `theorem repeating_message_scheduler_terminate_spec (s : State) (hpre : Pre_terminate s) : terminate s ⦃ s' => Post_terminate s s' ⦄` |
+| `advancePeriod` (`crates/fraktor-actor/specs/repeating_message_scheduler.qnt:65`) | **M** | ハンドル破棄寿命・アクタ終了・周期進行の並行／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：ハンドル破棄寿命・アクタ終了・周期進行の並行／時間順序のため Quint + MBT 受け持ち | `theorem repeating_message_scheduler_advance_period_spec (s : State) (hpre : Pre_advancePeriod s) : advancePeriod s ⦃ s' => Post_advancePeriod s s' ⦄` |
+| `checkTermination` (`crates/fraktor-actor/specs/repeating_message_scheduler.qnt:76`) | **P** | `crates/fraktor-actor-kernel/src/kernel/scheduler/repeat_control.rs` / `crates/fraktor-actor-kernel/src/kernel/scheduler/repeating_message_task.rs`（https://github.com/ideo-plus/fraktor-rs/issues/1704） | 可：`{Pre_checkTermination(s)}` `checkTermination` `{Post_checkTermination(s, s')}` の Hoare 三つ組で書ける | `theorem repeating_message_scheduler_check_termination_spec (s : State) (hpre : Pre_checkTermination s) : checkTermination s ⦃ s' => Post_checkTermination s s' ⦄` |
+| `endRound` (`crates/fraktor-actor/specs/repeating_message_scheduler.qnt:82`) | **M** | ハンドル破棄寿命・アクタ終了・周期進行の並行／時間順序のため Quint + MBT 受け持ち | 不可（部分可）：ハンドル破棄寿命・アクタ終了・周期進行の並行／時間順序のため Quint + MBT 受け持ち | `theorem repeating_message_scheduler_end_round_spec (s : State) (hpre : Pre_endRound s) : endRound s ⦃ s' => Post_endRound s s' ⦄` |
+
+- その他の `action`（計 5 件）: init: `initMode`(:34), `init`(:40) / bug: `stopBugUpgradesTheHandle`(:88), `stopBugUpgradeFails`(:96) / step: `step`(:103)
+
+### 3.39 `crates/fraktor-actor/specs/router_select_reentry.qnt`（Quint Verify: 対象 / `main=router_select_reentry` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -896,7 +1127,36 @@
 
 - その他の `action`（計 2 件）: init: `init`(:28) / step: `step`(:68)
 
-### 3.33 `crates/fraktor-actor/specs/selection_incarnation.qnt`（Quint Verify: 対象 / `main=selection_incarnation` / `invariant=invariant` / 項目2312: J6）
+### 3.40 `crates/fraktor-actor/specs/scatter_gather_reply.qnt`（Quint Verify: 対象 / `main=scatter_gather_reply` / `invariant=invariant` / 項目2312: J5）
+
+#### 不変条件（`val`）
+
+| 不変条件（file:line） | 分類 | 対応定理 / Aeneas 抽出先 Rust 関数 / M・? の理由 | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|
+| `timerInvariant` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:150`) | **M** | タイマ登録・クロック進行およびシステム停止の並行・ライフサイクル順序のため Quint + MBT 受け持ち | `theorem scatter_gather_reply_timer_invariant (s : State) (h : Inv s) : step s ⦃ s' => timerInvariant s' ⦄` |
+| `transitionInvariant` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:156`) | **P** | `crates/fraktor-actor-kernel/src/kernel/routing/scatter_gather_reply.rs` (`reply`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | `theorem scatter_gather_reply_transition_invariant (s : State) (h : Inv s) : step s ⦃ s' => transitionInvariant s' ⦄` |
+| `noticeInvariant` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:182`) | **P** | `crates/fraktor-actor-kernel/src/kernel/routing/scatter_gather_reply.rs` (`reply`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | `theorem scatter_gather_reply_notice_invariant (s : State) (h : Inv s) : step s ⦃ s' => noticeInvariant s' ⦄` |
+| `systemInvariant` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:188`) | **M** | タイマ登録・クロック進行およびシステム停止の並行・ライフサイクル順序のため Quint + MBT 受け持ち | `theorem scatter_gather_reply_system_invariant (s : State) (h : Inv s) : step s ⦃ s' => systemInvariant s' ⦄` |
+
+#### 遷移関係（ドメイン遷移 `action`）
+
+| 遷移 `action`（file:line） | 分類 | 対応定理 / Rust 関数 / M・? の理由 | Hoare の形（事前・事後条件）に書けるか | 翻訳した Lean 命題（`theorem` 形式） |
+|---|---|---|---|---|
+| `startRemote` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:56`) | **M** | リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | 不可（部分可）：リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | `theorem scatter_gather_reply_start_remote_spec (s : State) (hpre : Pre_startRemote s) : startRemote s ⦃ s' => Post_startRemote s s' ⦄` |
+| `startWithoutAsk` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:62`) | **M** | リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | 不可（部分可）：リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | `theorem scatter_gather_reply_start_without_ask_spec (s : State) (hpre : Pre_startWithoutAsk s) : startWithoutAsk s ⦃ s' => Post_startWithoutAsk s s' ⦄` |
+| `replaceClock` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:84`) | **M** | リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | 不可（部分可）：リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | `theorem scatter_gather_reply_replace_clock_spec (s : State) (hpre : Pre_replaceClock s) : replaceClock s ⦃ s' => Post_replaceClock s s' ⦄` |
+| `advance` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:89`) | **M** | リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | 不可（部分可）：リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | `theorem scatter_gather_reply_advance_spec (s : State) (hpre : Pre_advance s) : advance s ⦃ s' => Post_advance s s' ⦄` |
+| `reply` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:96`) | **P** | `crates/fraktor-actor-kernel/src/kernel/routing/scatter_gather_reply.rs` (`reply`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_reply(s)}` `reply` `{Post_reply(s, s')}` の Hoare 三つ組で書ける | `theorem scatter_gather_reply_reply_spec (s : State) (hpre : Pre_reply s) : reply s ⦃ s' => Post_reply s s' ⦄` |
+| `replyAt` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:99`) | **P** | `crates/fraktor-actor-kernel/src/kernel/routing/scatter_gather_reply.rs` (`reply`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_replyAt(s)}` `replyAt` `{Post_replyAt(s, s')}` の Hoare 三つ組で書ける | `theorem scatter_gather_reply_reply_at_spec (s : State) (hpre : Pre_replyAt s) : replyAt s ⦃ s' => Post_replyAt s s' ⦄` |
+| `watch` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:106`) | **P** | `crates/fraktor-actor-kernel/src/kernel/routing/scatter_gather_reply.rs` (`reply`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_watch(s)}` `watch` `{Post_watch(s, s')}` の Hoare 三つ組で書ける | `theorem scatter_gather_reply_watch_spec (s : State) (hpre : Pre_watch s) : watch s ⦃ s' => Post_watch s s' ⦄` |
+| `unwatch` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:112`) | **P** | `crates/fraktor-actor-kernel/src/kernel/routing/scatter_gather_reply.rs` (`reply`, `watch`, `unwatch`)（https://github.com/ideo-plus/fraktor-rs/issues/1703） | 可：`{Pre_unwatch(s)}` `unwatch` `{Post_unwatch(s, s')}` の Hoare 三つ組で書ける | `theorem scatter_gather_reply_unwatch_spec (s : State) (hpre : Pre_unwatch s) : unwatch s ⦃ s' => Post_unwatch s s' ⦄` |
+| `terminate` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:121`) | **M** | リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | 不可（部分可）：リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | `theorem scatter_gather_reply_terminate_spec (s : State) (hpre : Pre_terminate s) : terminate s ⦃ s' => Post_terminate s s' ⦄` |
+| `stopFromSystem` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:126`) | **M** | リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | 不可（部分可）：リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | `theorem scatter_gather_reply_stop_from_system_spec (s : State) (hpre : Pre_stopFromSystem s) : stopFromSystem s ⦃ s' => Post_stopFromSystem s s' ⦄` |
+| `stopFromContext` (`crates/fraktor-actor/specs/scatter_gather_reply.qnt:127`) | **M** | リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | 不可（部分可）：リモート起動・クロック差し替え・時間進行・停止ライフサイクルのため Quint + MBT 受け持ち | `theorem scatter_gather_reply_stop_from_context_spec (s : State) (hpre : Pre_stopFromContext s) : stopFromContext s ⦃ s' => Post_stopFromContext s s' ⦄` |
+
+- その他の `action`（計 3 件）: init: `init`(:50) / helper: `transition`(:68) / step: `step`(:129)
+
+### 3.41 `crates/fraktor-actor/specs/selection_incarnation.qnt`（Quint Verify: 対象 / `main=selection_incarnation` / `invariant=invariant` / 項目2312: J6）
 
 #### 不変条件（`val`）
 
@@ -920,7 +1180,7 @@
 
 - その他の `action`（計 6 件）: bug: `bugSendHeld`(:102), `bugSendByUid`(:107), `stepBugHeld`(:117), `stepBugUid`(:122) / init: `init`(:37) / step: `step`(:112)
 
-### 3.34 `crates/fraktor-actor/specs/switch.qnt`（Quint Verify: 対象 / `main=switch` / `invariant=invariant` / 項目2312: -）
+### 3.42 `crates/fraktor-actor/specs/switch.qnt`（Quint Verify: 対象 / `main=switch` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -944,7 +1204,7 @@
 
 - その他の `action`（計 4 件）: bug: `releaseBugFreesTheMonitor`(:115) / init: `init`(:32), `initOff`(:144) / step: `step`(:127)
 
-### 3.35 `crates/fraktor-actor/specs/system_replay_tail.qnt`（Quint Verify: 対象 / `main=system_replay_tail` / `invariant=invariant` / 項目2312: J7）
+### 3.43 `crates/fraktor-actor/specs/system_replay_tail.qnt`（Quint Verify: 対象 / `main=system_replay_tail` / `invariant=invariant` / 項目2312: J7）
 
 #### 不変条件（`val`）
 
@@ -964,7 +1224,7 @@
 
 - その他の `action`（計 4 件）: init: `initWith`(:35), `init`(:40), `initDropTail`(:41) / step: `step`(:91)
 
-### 3.36 `crates/fraktor-actor/specs/system_scheduler_drive.qnt`（Quint Verify: 対象 / `main=system_scheduler_drive` / `invariant=invariant` / 項目2312: -）
+### 3.44 `crates/fraktor-actor/specs/system_scheduler_drive.qnt`（Quint Verify: 対象 / `main=system_scheduler_drive` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -988,7 +1248,7 @@
 
 - その他の `action`（計 5 件）: bug: `bugDriveWithoutScheduler`(:254), `bugFireAfterDelivery`(:275) / init: `initState`(:59), `init`(:70) / step: `step`(:170)
 
-### 3.37 `crates/fraktor-actor/specs/system_termination.qnt`（Quint Verify: 対象 / `main=system_termination` / `invariant=receiveReentryInvariant` / 項目2312: -）
+### 3.45 `crates/fraktor-actor/specs/system_termination.qnt`（Quint Verify: 対象 / `main=system_termination` / `invariant=receiveReentryInvariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -1025,7 +1285,7 @@
 
 - その他の `action`（計 8 件）: bug: `reenterTerminateBugAtOnce`(:213), `reenterRegisterBugAccepted`(:221), `registerCallbackBugDroppedInTheLock`(:230) / helper: `keepRegistrations`(:77), `keepEnd`(:78), `keepRegion`(:79) / init: `init`(:80) / step: `step`(:247)
 
-### 3.38 `crates/fraktor-actor/specs/termination_callback_end.qnt`（Quint Verify: 対象 / `main=termination_callback_end` / `invariant=invariant` / 項目2312: -）
+### 3.46 `crates/fraktor-actor/specs/termination_callback_end.qnt`（Quint Verify: 対象 / `main=termination_callback_end` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -1050,7 +1310,7 @@
 
 - その他の `action`（計 5 件）: bug: `nestedRunBugEnds`(:125), `terminateBugEnds`(:155) / helper: `keepEnd`(:62) / init: `init`(:48) / step: `step`(:200)
 
-### 3.39 `crates/fraktor-actor/specs/token_bucket.qnt`（Quint Verify: 対象 / `main=token_bucket` / `invariant=invariant` / 項目2312: -）
+### 3.47 `crates/fraktor-actor/specs/token_bucket.qnt`（Quint Verify: 対象 / `main=token_bucket` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -1071,7 +1331,7 @@
 
 - その他の `action`（計 5 件）: init: `initAt`(:31), `init`(:43) / step: `advanceStep`(:98), `offerStep`(:103), `step`(:108)
 
-### 3.40 `crates/fraktor-actor/specs/tokio_tick_shutdown.qnt`（Quint Verify: 対象 / `main=tokio_tick_shutdown` / `invariant=invariant` / 項目2312: -）
+### 3.48 `crates/fraktor-actor/specs/tokio_tick_shutdown.qnt`（Quint Verify: 対象 / `main=tokio_tick_shutdown` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -1099,7 +1359,7 @@
 
 - その他の `action`（計 8 件）: bug: `dropBugTerminatesInline`(:94) / init: `initWith`(:33), `init`(:38), `initReturnEarly`(:39), `initLoseWake`(:40) / step: `beginStep`(:42), `stepSleeps`(:47), `step`(:115)
 
-### 3.41 `crates/fraktor-actor/specs/top_level_attach.qnt`（Quint Verify: 対象 / `main=top_level_attach` / `invariant=invariant` / 項目2312: J3）
+### 3.49 `crates/fraktor-actor/specs/top_level_attach.qnt`（Quint Verify: 対象 / `main=top_level_attach` / `invariant=invariant` / 項目2312: J3）
 
 #### 不変条件（`val`）
 
@@ -1111,6 +1371,7 @@
 | `onlyARefusedRouteeStopsTheSystem` (`crates/fraktor-actor/specs/top_level_attach.qnt:172`) | **M** | `/user` ガーディアン配下への非同期アタッチ・起動失敗・FIFO 順序（Quint + MBT 受け持ち） | （Lean 対象外: Quint + MBT 受け持ち。命題化する場合 `theorem top_level_attach_only_a_refused_routee_stops_the_system : Reachable s → onlyARefusedRouteeStopsTheSystem s`） |
 | `healthyActorStartsOnce` (`crates/fraktor-actor/specs/top_level_attach.qnt:174`) | **M** | `/user` ガーディアン配下への非同期アタッチ・起動失敗・FIFO 順序（Quint + MBT 受け持ち） | （Lean 対象外: Quint + MBT 受け持ち。命題化する場合 `theorem top_level_attach_healthy_actor_starts_once : Reachable s → healthyActorStartsOnce s`） |
 | `keepsTheOrder` (`crates/fraktor-actor/specs/top_level_attach.qnt:180`) | **M** | `/user` ガーディアン配下への非同期アタッチ・起動失敗・FIFO 順序（Quint + MBT 受け持ち） | （Lean 対象外: Quint + MBT 受け持ち。命題化する場合 `theorem top_level_attach_keeps_the_order : Reachable s → keepsTheOrder s`） |
+| `queueBuiltInTheGuardianTurn` (`crates/fraktor-actor/specs/top_level_attach.qnt:200`) | **M** | `/user` ガーディアン番での独自 mailbox キュー生成タイミング・起動順序のため Quint + MBT 受け持ち | `theorem top_level_attach_queue_built_in_the_guardian_turn (s : State) (h : Inv s) : step s ⦃ s' => queueBuiltInTheGuardianTurn s' ⦄` |
 
 #### 遷移関係（ドメイン遷移 `action`）
 
@@ -1131,7 +1392,7 @@
 
 - その他の `action`（計 2 件）: init: `init`(:43) / step: `step`(:153)
 
-### 3.42 `crates/fraktor-actor/specs/watch_with_registration.qnt`（Quint Verify: 対象 / `main=watch_with_registration` / `invariant=invariant` / 項目2312: -）
+### 3.50 `crates/fraktor-actor/specs/watch_with_registration.qnt`（Quint Verify: 対象 / `main=watch_with_registration` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -1152,7 +1413,7 @@
 
 - その他の `action`（計 2 件）: init: `init`(:49) / step: `step`(:97)
 
-### 3.43 `crates/fraktor-testkit/specs/dead_letter_warning_subscription.qnt`（Quint Verify: 対象 / `main=dead_letter_warning_subscription` / `invariant=invariant` / 項目2312: -）
+### 3.51 `crates/fraktor-testkit/specs/dead_letter_warning_subscription.qnt`（Quint Verify: 対象 / `main=dead_letter_warning_subscription` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -1172,7 +1433,7 @@
 
 - その他の `action`（計 2 件）: init: `init`(:17) / step: `step`(:55)
 
-### 3.44 `crates/fraktor-testkit/specs/receive_while.qnt`（Quint Verify: 対象 / `main=receive_while` / `invariant=invariant` / 項目2312: -）
+### 3.52 `crates/fraktor-testkit/specs/receive_while.qnt`（Quint Verify: 対象 / `main=receive_while` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -1195,7 +1456,7 @@
 
 - その他の `action`（計 3 件）: init: `init`(:26), `initWith`(:125) / step: `step`(:110)
 
-### 3.45 `crates/fraktor-testkit/specs/test_actor_auto_receive.qnt`（Quint Verify: 対象 / `main=test_actor_auto_receive` / `invariant=invariant` / 項目2312: -）
+### 3.53 `crates/fraktor-testkit/specs/test_actor_auto_receive.qnt`（Quint Verify: 対象 / `main=test_actor_auto_receive` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -1224,7 +1485,7 @@
 
 - その他の `action`（計 5 件）: bug: `stopBugKeepsTheQueue`(:128), `sendFromAnotherThreadBugSenderFails`(:140), `stopWithAMessageInHandBugKeepsIt`(:151) / init: `init`(:42) / step: `step`(:162)
 
-### 3.46 `crates/fraktor-testkit/specs/test_latch.qnt`（Quint Verify: 対象 / `main=test_latch` / `invariant=invariant` / 項目2312: -）
+### 3.54 `crates/fraktor-testkit/specs/test_latch.qnt`（Quint Verify: 対象 / `main=test_latch` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -1256,7 +1517,7 @@
 
 - その他の `action`（計 3 件）: init: `init`(:37), `initWith`(:137) / step: `step`(:117)
 
-### 3.47 `crates/fraktor-testkit/specs/test_probe_poison_pill.qnt`（Quint Verify: 対象 / `main=test_probe_poison_pill` / `invariant=invariant` / 項目2312: -）
+### 3.55 `crates/fraktor-testkit/specs/test_probe_poison_pill.qnt`（Quint Verify: 対象 / `main=test_probe_poison_pill` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -1279,7 +1540,7 @@
 
 - その他の `action`（計 4 件）: bug: `sendPoisonPillBugQueuesPill`(:71), `sendPoisonPillFromAnotherThreadBugSenderFails`(:79) / init: `init`(:33) / step: `step`(:86)
 
-### 3.48 `crates/fraktor-testkit/specs/watch_handle.qnt`（Quint Verify: 対象 / `main=watch_handle` / `invariant=invariant` / 項目2312: -）
+### 3.56 `crates/fraktor-testkit/specs/watch_handle.qnt`（Quint Verify: 対象 / `main=watch_handle` / `invariant=invariant` / 項目2312: -）
 
 #### 不変条件（`val`）
 
@@ -1308,7 +1569,7 @@
 
 ## 4. `tools/lean/` の全定理棚卸し（マスター由来 vs マスターの外）
 
-`tools/lean/` 配下には全 **78 件** の `theorem` / `lemma` がある。
+`tools/lean/` 配下には全 **145 件** の `theorem` / `lemma` がある。
 
 ### 4.1 `.qnt`（マスター）を翻訳した Lean の定理（3 本＋補助補題 5 本）
 
@@ -1320,7 +1581,7 @@
 
 補助補題（上記3定理の証明部品、`tools/lean/TokenBucket/Proofs.lean`）: `sat_add_val` (`tools/lean/TokenBucket/Proofs.lean:12`), `bmod_small` (`tools/lean/TokenBucket/Proofs.lean:32`), `tail` (`tools/lean/TokenBucket/Proofs.lean:38`), `tail_exact` (`tools/lean/TokenBucket/Proofs.lean:74`), `ediv_eq_of_bounds` (`tools/lean/TokenBucket/Proofs.lean:186`)
 
-### 4.2 マスターの外の定理（`.qnt` に元が無い Lean の定理：70 件）
+### 4.2 マスターの外の定理（`.qnt` に元が無い Lean の定理：137 件）
 
 以下の定理は `.qnt` から翻訳したものではなく、Rust の実装関数または静的検査器の仕様から直接書かれている。Quint を振る舞いのマスターとする鎖に載せるなら、先に `.qnt` 側へ対応仕様を起こすか、「実装・道具の単体証明（マスターの外）」として枠を分ける必要がある。
 
@@ -1396,62 +1657,125 @@
 | `foreign_through_guard_spec` (`tools/lean/syn-check/SynCheck/Refine.lean:372`) | `syn-check` | `tools/syn-check` の lock-callback 静的検査器の正当性証明（アクタ振る舞いの `.qnt` は存在しない） |
 | `foreign_on_the_way_spec` (`tools/lean/syn-check/SynCheck/Refine.lean:392`) | `syn-check` | `tools/syn-check` の lock-callback 静的検査器の正当性証明（アクタ振る舞いの `.qnt` は存在しない） |
 | `judge_spec` (`tools/lean/syn-check/SynCheck/Refine.lean:398`) | `syn-check` | `tools/syn-check` の lock-callback 静的検査器の正当性証明（アクタ振る舞いの `.qnt` は存在しない） |
+| `hash_zero_is_any` (`tools/lean/ChildSelection/Proofs.lean:60`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `get_eq` (`tools/lean/ChildSelection/Proofs.lean:95`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `admits_eq` (`tools/lean/ChildSelection/Proofs.lean:97`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `from_raw_eq` (`tools/lean/ChildSelection/Proofs.lean:102`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `any_eq` (`tools/lean/ChildSelection/Proofs.lean:104`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `from_current_eq` (`tools/lean/ChildSelection/Proofs.lean:108`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `sees_children_eq` (`tools/lean/ChildSelection/Proofs.lean:113`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `pick_eq` (`tools/lean/ChildSelection/Proofs.lean:121`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `pick_any_eq` (`tools/lean/ChildSelection/Proofs.lean:128`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `pick_from_eq` (`tools/lean/ChildSelection/Proofs.lean:134`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `from_current_sees` (`tools/lean/ChildSelection/Proofs.lean:141`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `other_uid_reaches_nobody` (`tools/lean/ChildSelection/Proofs.lean:148`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `terminated_reaches_nobody` (`tools/lean/ChildSelection/Proofs.lean:154`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `one_incarnation` (`tools/lean/ChildSelection/Proofs.lean:160`) | `ChildSelection` | Pekko v2.0.0 の `Children.getSingleChild` / `ActorSelection.deliverSelection` から直接仕様化（#1666、`selection_incarnation.qnt` からの翻訳ではない） |
+| `strictly_approved_count_spec` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:20`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `or_zero_spec` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:28`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `sum_mismatch_spec` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:35`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `green_problems_spec` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:54`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `green_problems_flags` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:74`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `is_negative_spec` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:87`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `is_non_null_non_integer_spec` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:93`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `exceeds_spec` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:99`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `total_equals_spec` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:104`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `ported_required_spec` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:110`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `ported_differs_from_equation_spec` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:119`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `ignored_green_tests_spec` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:127`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `green_count_facts` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:146`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `GreenFacts.done` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:180`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `green_counts_clean` (`tools/lean/ledger-domain/LedgerDomain/CountSpec.lean:208`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `not_built_done` (`tools/lean/ledger-domain/LedgerDomain/Done.lean:17`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `mixed_done` (`tools/lean/ledger-domain/LedgerDomain/Done.lean:33`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `green_done_has_no_ignored_tests` (`tools/lean/ledger-domain/LedgerDomain/Done.lean:49`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `rollup_done_but_counts_reject` (`tools/lean/ledger-domain/LedgerDomain/Gaps.lean:20`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `excluded_without_reason` (`tools/lean/ledger-domain/LedgerDomain/Gaps.lean:52`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `saturating_add_one_ne_zero` (`tools/lean/ledger-domain/LedgerDomain/Goal.lean:13`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `add_spec` (`tools/lean/ledger-domain/LedgerDomain/Goal.lean:22`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `fold_spec` (`tools/lean/ledger-domain/LedgerDomain/Goal.lean:39`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `start_spec` (`tools/lean/ledger-domain/LedgerDomain/Goal.lean:58`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `is_complete_spec` (`tools/lean/ledger-domain/LedgerDomain/Goal.lean:63`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `goal_complete_iff` (`tools/lean/ledger-domain/LedgerDomain/Goal.lean:76`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `ite_ok_false_eq_ok_true` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:21`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `ite_else_ok_false_eq_ok_true` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:25`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `ite_ok_then` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:29`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `ite_ok_else` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:35`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `is_empty_ok` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:42`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `is_empty_eq_ok_true` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:49`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `is_empty_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:55`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `clean_eq` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:77`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `is_zero_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:82`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `is_truthy_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:88`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `of_not_built_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:102`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `integer_counts_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:153`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `excluded_len_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:160`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `excluded_not_list_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:166`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `excluded_invalid_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:172`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `excluded_duplicate_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:178`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `excluded_cross_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:184`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `mixed_negative_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:190`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `mixed_ported_differs_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:201`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `mixed_sum_mismatch_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:210`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `MixedFacts.done` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:229`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `of_mixed_facts_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:254`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `of_mixed_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:273`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `of_mixed_total` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:279`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `counts_as_done_spec` (`tools/lean/ledger-domain/LedgerDomain/Spec.lean:290`) | `ledger-domain` | `tools/ledger-domain` の台帳完了集計ドメインモデルの正当性証明（#1684、アクタ振る舞いの `.qnt` は存在しない） |
+| `ownerMatches_iff` (`tools/lean/syn-check/SynCheck/Properties.lean:18`) | `syn-check` | `tools/syn-check` の lock-callback 静的検査器の正当性証明（アクタ振る舞いの `.qnt` は存在しない） |
+| `owner_matches_spec` (`tools/lean/syn-check/SynCheck/Refine.lean:163`) | `syn-check` | `tools/syn-check` の lock-callback 静的検査器の正当性証明（アクタ振る舞いの `.qnt` は存在しない） |
 
-## 5. Quint Verify 未登録の `.qnt` 一覧（49 本）
 
-これらは CI の `Quint Verify`（Apalache モデル検査、`quint-verify/*.json`）の**対象外**であり、Lean への翻訳起点にはまだ入れない。`crates/*/specs/*.qnt` の 43 本は `scripts/quint-check-specs.sh`（型検査・`run`・短シミュレーション）のみ通過しており、Lean へ進む前に `quint-verify/` への登録を先に済ませる必要がある。
+## 5. Quint Verify 未登録の `.qnt` 一覧（44 本）
+
+これらは CI の `Quint Verify`（Apalache モデル検査、`quint-verify/*.json`）の**対象外**であり、Lean への翻訳起点にはまだ入れない。`crates/*/specs/*.qnt` の 0 本は `scripts/quint-check-specs.sh`（型検査・`run`・短シミュレーション）のみ通過しており、Lean へ進む前に `quint-verify/` への登録を先に済ませる必要がある。
 
 | # | `.qnt` ファイル | 区分 | Quint Verify | 葉不変条件数 | `action` 総数 |
 |---:|---|---|---|---:|---:|
-| 1 | `crates/fraktor-actor/specs/actor_selection_ask.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 12 |
-| 2 | `crates/fraktor-actor/specs/actor_termination.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 39 | 23 |
-| 3 | `crates/fraktor-actor/specs/ask_reply.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 3 | 8 |
-| 4 | `crates/fraktor-actor/specs/ask_start.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 12 |
-| 5 | `crates/fraktor-actor/specs/boundary_close.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 10 |
-| 6 | `crates/fraktor-actor/specs/bounded_death_watch.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 9 |
-| 7 | `crates/fraktor-actor/specs/bounded_push_wait.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 5 | 15 |
-| 8 | `crates/fraktor-actor/specs/child_terminated_siblings.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 6 |
-| 9 | `crates/fraktor-actor/specs/condition_one_clones.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 3 | 5 |
-| 10 | `crates/fraktor-actor/specs/constructor_children.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 4 | 12 |
-| 11 | `crates/fraktor-actor/specs/coordinated_shutdown_tasks.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 7 | 9 |
-| 12 | `crates/fraktor-actor/specs/custom_guardian.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 4 | 10 |
-| 13 | `crates/fraktor-actor/specs/death_watch.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 10 | 14 |
-| 14 | `crates/fraktor-actor/specs/debug_subscriber_failure.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 9 |
-| 15 | `crates/fraktor-actor/specs/event_bus_cleanup.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 2 | 8 |
-| 16 | `crates/fraktor-actor/specs/event_sink_replacement.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 6 |
-| 17 | `crates/fraktor-actor/specs/event_stream_logging.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 5 | 17 |
-| 18 | `crates/fraktor-actor/specs/event_stream_subscriptions.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 2 | 8 |
-| 19 | `crates/fraktor-actor/specs/event_stream_unsubscribe_order.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 2 | 9 |
-| 20 | `crates/fraktor-actor/specs/executor_timer_deadline.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 3 | 11 |
-| 21 | `crates/fraktor-actor/specs/fatal_delivery.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 9 |
-| 22 | `crates/fraktor-actor/specs/fatal_delivery_contexts.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 5 |
-| 23 | `crates/fraktor-actor/specs/fsm_timing.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 13 | 50 |
-| 24 | `crates/fraktor-actor/specs/function_ref.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 8 | 37 |
-| 25 | `crates/fraktor-actor/specs/guardian_delivery.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 19 |
-| 26 | `crates/fraktor-actor/specs/mailbox_scheduling.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 18 | 43 |
-| 27 | `crates/fraktor-actor/specs/mailbox_selection.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 12 |
-| 28 | `crates/fraktor-actor/specs/repeating_message_scheduler.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 2 | 12 |
-| 29 | `crates/fraktor-actor/specs/retry.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 4 | 9 |
-| 30 | `crates/fraktor-actor/specs/routed_startup.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 10 |
-| 31 | `crates/fraktor-actor/specs/router_mailbox_selection.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 10 |
-| 32 | `crates/fraktor-actor/specs/scatter_gather_reply.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 4 | 14 |
-| 33 | `crates/fraktor-actor/specs/terminate_from_receive.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 7 |
-| 34 | `crates/fraktor-actor/specs/test_actor_ref.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 9 | 44 |
-| 35 | `crates/fraktor-actor/specs/test_actor_ref_held.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 3 | 15 |
-| 36 | `crates/fraktor-actor/specs/test_fsm_ref.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 10 | 39 |
-| 37 | `crates/fraktor-actor/specs/test_fsm_ref_decision.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 7 | 13 |
-| 38 | `crates/fraktor-actor/specs/unsubscriber_delivery_order.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 4 |
-| 39 | `crates/fraktor-actor/specs/unsubscriber_turn_order.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 9 |
-| 40 | `crates/fraktor-actor/specs/user_guardian_supervision.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 1 | 6 |
-| 41 | `crates/fraktor-testkit/specs/console_reporter.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 11 | 20 |
-| 42 | `crates/fraktor-testkit/specs/metrics_registry.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 2 | 9 |
-| 43 | `crates/fraktor-testkit/specs/test_actor_ignore.qnt` | `crates/*/specs/` (`quint-check-specs.sh` のみ) | 未登録 | 2 | 5 |
-| 44 | `docs/design/issue-333/child_order.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 0 | 2 |
-| 45 | `docs/design/specs/dead_letter_listener_test.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 6 | 22 |
-| 46 | `docs/design/specs/double_linked_list.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 0 | 12 |
-| 47 | `docs/design/specs/double_linked_list_test.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 0 | 0 |
-| 48 | `docs/design/specs/frequency_sketch.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 0 | 3 |
-| 49 | `docs/design/specs/frequency_sketch_test.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 0 | 0 |
+| 1 | `crates/fraktor-actor/specs/actor_selection_ask.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 12 |
+| 2 | `crates/fraktor-actor/specs/actor_termination.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 39 | 23 |
+| 3 | `crates/fraktor-actor/specs/ask_start.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 12 |
+| 4 | `crates/fraktor-actor/specs/boundary_close.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 10 |
+| 5 | `crates/fraktor-actor/specs/bounded_death_watch.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 9 |
+| 6 | `crates/fraktor-actor/specs/bounded_push_wait.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 5 | 15 |
+| 7 | `crates/fraktor-actor/specs/child_terminated_siblings.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 6 |
+| 8 | `crates/fraktor-actor/specs/condition_one_clones.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 3 | 5 |
+| 9 | `crates/fraktor-actor/specs/constructor_children.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 4 | 12 |
+| 10 | `crates/fraktor-actor/specs/coordinated_shutdown_tasks.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 7 | 9 |
+| 11 | `crates/fraktor-actor/specs/custom_guardian.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 4 | 10 |
+| 12 | `crates/fraktor-actor/specs/death_watch.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 10 | 14 |
+| 13 | `crates/fraktor-actor/specs/debug_subscriber_failure.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 16 |
+| 14 | `crates/fraktor-actor/specs/event_bus_cleanup.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 2 | 8 |
+| 15 | `crates/fraktor-actor/specs/event_sink_replacement.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 6 |
+| 16 | `crates/fraktor-actor/specs/event_stream_logging.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 5 | 17 |
+| 17 | `crates/fraktor-actor/specs/event_stream_subscriptions.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 2 | 8 |
+| 18 | `crates/fraktor-actor/specs/event_stream_unsubscribe_order.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 2 | 9 |
+| 19 | `crates/fraktor-actor/specs/fatal_delivery.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 9 |
+| 20 | `crates/fraktor-actor/specs/fatal_delivery_contexts.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 5 |
+| 21 | `crates/fraktor-actor/specs/function_ref.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 8 | 37 |
+| 22 | `crates/fraktor-actor/specs/guardian_delivery.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 19 |
+| 23 | `crates/fraktor-actor/specs/mailbox_scheduling.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 18 | 43 |
+| 24 | `crates/fraktor-actor/specs/mailbox_selection.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 12 |
+| 25 | `crates/fraktor-actor/specs/retry.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 4 | 9 |
+| 26 | `crates/fraktor-actor/specs/routed_startup.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 10 |
+| 27 | `crates/fraktor-actor/specs/router_mailbox_selection.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 10 |
+| 28 | `crates/fraktor-actor/specs/terminate_from_receive.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 7 |
+| 29 | `crates/fraktor-actor/specs/test_actor_ref.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 9 | 44 |
+| 30 | `crates/fraktor-actor/specs/test_actor_ref_held.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 3 | 15 |
+| 31 | `crates/fraktor-actor/specs/test_fsm_ref.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 10 | 39 |
+| 32 | `crates/fraktor-actor/specs/test_fsm_ref_decision.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 7 | 13 |
+| 33 | `crates/fraktor-actor/specs/unsubscriber_delivery_order.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 4 |
+| 34 | `crates/fraktor-actor/specs/unsubscriber_turn_order.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 9 |
+| 35 | `crates/fraktor-actor/specs/user_guardian_supervision.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 1 | 6 |
+| 36 | `crates/fraktor-testkit/specs/console_reporter.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 11 | 20 |
+| 37 | `crates/fraktor-testkit/specs/metrics_registry.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 2 | 9 |
+| 38 | `crates/fraktor-testkit/specs/test_actor_ignore.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 2 | 5 |
+| 39 | `docs/design/issue-333/child_order.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 0 | 2 |
+| 40 | `docs/design/specs/dead_letter_listener_test.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 6 | 22 |
+| 41 | `docs/design/specs/double_linked_list.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 0 | 12 |
+| 42 | `docs/design/specs/double_linked_list_test.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 0 | 0 |
+| 43 | `docs/design/specs/frequency_sketch.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 0 | 3 |
+| 44 | `docs/design/specs/frequency_sketch_test.qnt` | `docs/design/` (設計用・CI 外) | 未登録 | 0 | 0 |
 
 ## 6. 表と実物の食い違い・P 増加を CI で落とす検査
 
