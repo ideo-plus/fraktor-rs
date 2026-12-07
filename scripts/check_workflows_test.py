@@ -11,6 +11,7 @@ ci.yml before #1040 (#1034).
 from __future__ import annotations
 
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -283,6 +284,75 @@ class CheckPrTest(unittest.TestCase):
             CHECK_PR, scope="fraktor-actor-typed")]
         self.assertFalse([call for call in calls if "fraktor-actor-kernel " in call or "no-test-support" in call], calls)
         self.assertIn("cargo check -p fraktor-actor-typed --target thumbv7em-none-eabihf", calls)
+
+
+class CheckPrJobsTest(unittest.TestCase):
+    """Every job of ci.yml says where it runs before merge_group, and check_pr.sh runs the local ones (#1960)."""
+
+    setUp = CheckPrTest.setUp
+    check_pr = CheckPrTest.check_pr
+    messages = CheckPrTest.messages
+
+    def without(self, line: str) -> Path:
+        text = CHECK_PR.read_text(encoding="utf-8")
+        self.assertIn(line, text)
+        return self.check_pr(text.replace(line, ""))
+
+    def test_a_job_added_to_ci_without_an_entry_does_not_pass(self):
+        ci = self.ci.replace("\n  windows:\n", "\n  riscv:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n\n  windows:\n")
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("job `riscv` が", messages[0])
+
+    def test_an_entry_left_after_its_job_is_gone_does_not_pass(self):
+        ci = self.ci.replace("\n  windows:\n", "\n  windows-host:\n")
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 2, messages)
+        self.assertIn("job `windows-host` が", messages[0])
+        self.assertIn("JOBS の `windows` に当たる job", messages[1])
+
+    def test_each_row_of_a_fixed_os_matrix_is_an_entry(self):
+        ci = self.ci.replace("os: [ubuntu-latest, macos-15-intel]", "os: [ubuntu-latest, macos-15-intel, ubuntu-24.04-arm]")
+        self.assertNotEqual(ci, self.ci)
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("`execution-host-link-check (ubuntu-24.04-arm)`", messages[0])
+
+    def test_check_pr_without_a_command_of_a_local_job_does_not_pass(self):
+        messages = self.messages(self.without(
+            'CARGO_TARGET_DIR="$kernel_tests" cargo test -j "$jobs" --locked --manifest-path tools/kernel-source-tests/Cargo.toml'
+            " --lib --no-default-features --features test-support\n"))
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("job `kernel-no-std` の `cargo test --manifest-path tools/kernel-source-tests/Cargo.toml", messages[0])
+
+    def test_the_coverage_build_needs_the_flags_of_its_job(self):
+        messages = self.messages(self.without('RUSTFLAGS="-C instrument-coverage" '))
+        self.assertEqual(len(messages), 2, messages)
+        self.assertIn("job `fsm-timer-scan-coverage` の `RUSTFLAGS='-C instrument-coverage' cargo test", messages[0])
+        self.assertIn("job `condition-one-coverage` の", messages[1])
+
+    def test_a_script_of_a_local_job_must_be_in_check_pr(self):
+        messages = self.messages(self.without(
+            '  python3 scripts/condition_one_coverage.py --binary "$coverage_binary" --out "$coverage_dir/condition-one-profiles"\n'))
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("job `condition-one-coverage` の `scripts/condition_one_coverage.py`", messages[0])
+
+    def test_a_job_left_to_merge_group_needs_none_of_its_commands_here(self):
+        check_pr = self.without('  python3 scripts/condition_one_coverage.py --binary "$coverage_binary" --out "$coverage_dir/condition-one-profiles"\n')
+        moved = {"condition-one-coverage": (check_workflows_check_pr.MERGE_GROUP, "reason")}
+        with mock.patch.dict(check_workflows_check_pr.JOBS, moved):
+            self.assertEqual(self.messages(check_pr), [])
+
+    def test_the_armv5te_half_is_merge_group_only_until_a_machine_runs_it(self):
+        command = [sys.executable, str(check_workflows_check_pr.__file__), "--merge-group-only"]
+        armv5te = "cargo test -j 4 --locked --manifest-path scripts/issue-263/irq-model/Cargo.toml --target armv5te-unknown-linux-gnueabi"
+        host = "cargo test --locked --manifest-path scripts/issue-263/irq-model/Cargo.toml"
+        self.assertEqual(subprocess.run([*command, armv5te], check=False).returncode, 0)
+        self.assertEqual(subprocess.run([*command, host], check=False).returncode, 1)
+
+    def test_a_scope_that_selects_no_job_runs_none(self):
+        calls = check_workflows_check_pr.check_pr_calls(CHECK_PR, scope="fraktor-actor-typed")
+        self.assertFalse([call for _, call in calls if any("kernel-source-tests" in word or "irq-model" in word for word in call)])
 
 
 if __name__ == "__main__":

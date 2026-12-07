@@ -123,6 +123,7 @@ PYTHON_TESTS = (
     )),
     PythonTest("scripts/check_pr_entry_test.py", yaml=False),
     PythonTest("scripts/select_rust_scope_test.py", yaml=False),
+    PythonTest("scripts/select_check_pr_jobs_test.py", yaml=False),
     PythonTest("scripts/compare_test_runs_test.py", yaml=False),
     PythonTest("scripts/mbt_test_selection_test.py", yaml=False),
     PythonTest("scripts/bug_pr_mbt_test.py", yaml=False, inputs=(
