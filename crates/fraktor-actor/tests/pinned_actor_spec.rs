@@ -29,7 +29,7 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers};
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
@@ -39,9 +39,12 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 fn spec_system() -> ActorSystem {
   let one = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(1).expect("one thread")));
-  let setup = ActorSystemSetup::empty()
-    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
-    .with_setup(Dispatchers::with_defaults().with_pinned(PINNED_DISPATCHER, one));
+  let setup =
+    ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory))).with_setup(
+      Dispatchers::with_defaults()
+        .with_executor(DEFAULT_DISPATCHER_ID, one.clone(), Throughput::new(5))
+        .with_pinned(PINNED_DISPATCHER, one),
+    );
   ActorSystem::with_setup("PinnedActorSpec", Arc::new(ChannelBoundary::new()), setup)
 }
 

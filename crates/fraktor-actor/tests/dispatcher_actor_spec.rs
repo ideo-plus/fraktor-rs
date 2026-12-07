@@ -33,7 +33,7 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput};
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
@@ -43,9 +43,12 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 fn spec_system() -> ActorSystem {
   let pool = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).expect("two threads")));
-  let setup = ActorSystemSetup::empty()
-    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
-    .with_setup(Dispatchers::with_defaults().with_executor(TEST_DISPATCHER, pool, Throughput::new(5)));
+  let setup =
+    ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory))).with_setup(
+      Dispatchers::with_defaults()
+        .with_executor(DEFAULT_DISPATCHER_ID, pool.clone(), Throughput::new(5))
+        .with_executor(TEST_DISPATCHER, pool, Throughput::new(5)),
+    );
   ActorSystem::with_setup("DispatcherActorSpec", Arc::new(ChannelBoundary::new()), setup)
 }
 
