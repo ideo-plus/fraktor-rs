@@ -77,30 +77,30 @@ const DRAIN: Duration = Duration::from_millis(100);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Observed {
-  running:                   bool,
-  watched:                   bool,
-  dead_letters:              u32,
-  terminated:                u32,
-  identified:                u32,
-  unidentified:              u32,
-  sender_failed:             bool,
+  running: bool,
+  watched: bool,
+  dead_letters: u32,
+  terminated: u32,
+  identified: u32,
+  unidentified: u32,
+  sender_failed: bool,
   letters_before_terminated: u32,
-  kill_errors:               u32,
-  auto_pilot_handled:        u32,
-  spawned_children:          u32,
-  supervised_children:       u32,
+  kill_errors: u32,
+  auto_pilot_handled: u32,
+  spawned_children: u32,
+  supervised_children: u32,
 }
 
 #[derive(Deserialize)]
 struct Row {
   action: String,
   #[serde(flatten)]
-  state:  Observed,
+  state: Observed,
 }
 
 #[derive(Debug)]
 struct Diverged {
-  step:  String,
+  step: String,
   model: Observed,
   probe: Observed,
 }
@@ -115,20 +115,20 @@ enum Seen {
 }
 
 struct Replay {
-  system:             ActorSystem,
-  observer:           TestProbe,
-  target:             TestProbe,
-  target_ref:         ActorRef,
-  relay:              ActorRef,
-  sender_failed:      Arc<AtomicBool>,
+  system: ActorSystem,
+  observer: TestProbe,
+  target: TestProbe,
+  target_ref: ActorRef,
+  relay: ActorRef,
+  sender_failed: Arc<AtomicBool>,
   auto_pilot_handled: Arc<AtomicU32>,
-  observed:           Observed,
-  sent:               u32,
+  observed: Observed,
+  sent: u32,
 }
 
 struct FromAnotherThread {
-  target:   ActorRef,
-  sender:   ActorRef,
+  target: ActorRef,
+  sender: ActorRef,
   // `None` sends `Kill`, `Some(id)` sends `Identify` with that id.
   identify: Option<u32>,
 }
@@ -218,18 +218,18 @@ impl Replay {
     let target_ref = target.ref_handle();
     let auto_pilot_handled = Arc::new(AtomicU32::new(0));
     let observed = Observed {
-      running:                   true,
-      watched:                   false,
-      dead_letters:              0,
-      terminated:                0,
-      identified:                0,
-      unidentified:              0,
-      sender_failed:             false,
+      running: true,
+      watched: false,
+      dead_letters: 0,
+      terminated: 0,
+      identified: 0,
+      unidentified: 0,
+      sender_failed: false,
       letters_before_terminated: 0,
-      kill_errors:               0,
-      auto_pilot_handled:        0,
-      spawned_children:          0,
-      supervised_children:       0,
+      kill_errors: 0,
+      auto_pilot_handled: 0,
+      spawned_children: 0,
+      supervised_children: 0,
     };
     Self { system, observer, target, target_ref, relay, sender_failed, auto_pilot_handled, observed, sent: 0 }
   }
