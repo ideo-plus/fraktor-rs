@@ -7,5 +7,5 @@
   "step": "kernel unit tests with the blocking waits (#950)",
   "generator": "scripts/quint_run_fixtures.py",
   "fixture": "crates/fraktor-actor/tests/restart_window_strict_window_boundary_traces.json",
-  "test": "kernel_crate::kernel::supervision::restart_history::tests::restart_window_mbt_test::restart_window_rejects_each_broken_mode"
+  "test": "kernel_crate::kernel::supervision::restart_limit::tests::restart_window_mbt_test::restart_window_rejects_each_broken_mode"
 }
