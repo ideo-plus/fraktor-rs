@@ -26,8 +26,7 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::routing::TimeoutException;
-use fraktor_actor_kernel::kernel::scheduler::Cancellable;
+use fraktor_actor_kernel::kernel::{routing::TimeoutException, scheduler::Cancellable};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal, Terminated},
@@ -35,7 +34,7 @@ use fraktor_actor_typed::{
   timer::{TimerKey, TimerMode},
 };
 use fraktor_testkit_typed::behavior_test_kit::{
-  AskInitiated, BehaviorTestKit, CapturedLogEvent, Effect, Spawned, SpawnedAdapter, SpawnedAnonymous,
+  AskInitiated, BehaviorTestKit, CapturedLogEvent, Effect, Scheduled, Spawned, SpawnedAdapter, SpawnedAnonymous,
   SpawnedAnonymousAdapter, TestInbox,
 };
 
@@ -609,7 +608,8 @@ fn timer_support_must_schedule_and_fire_timers_multiple_times() {
   testkit.expect_effect(&Effect::TimerCancelled(TimerKey::from("abc")));
 }
 
-// "BehaviorTestKit's scheduleOnce" must "return a Cancellable that follows the Cancellable contract".
+// "BehaviorTestKit's scheduleOnce" must "return a Cancellable that follows the Cancellable
+// contract".
 #[test]
 fn behavior_test_kit_schedule_once_must_return_a_cancellable_that_follows_the_cancellable_contract() {
   let mut testkit = BehaviorTestKit::new(parent_init());
@@ -624,14 +624,9 @@ fn behavior_test_kit_schedule_once_must_return_a_cancellable_that_follows_the_ca
     reply_to: reply_to.actor_ref().clone(),
   });
 
-  testkit.expect_effect_matching(|effect| match effect {
-    | Effect::Scheduled(scheduled)
-      if scheduled.delay() == delay && scheduled.message_ref::<String>().map(String::as_str) == Some("hello") =>
-    {
-      Some(())
-    },
-    | _ => None,
-  });
+  // `case Effect.Scheduled(`delay`, _, "hello")` compares the delay and the
+  // message by value (#1989).
+  testkit.expect_effect(&Effect::Scheduled(Scheduled::expected(delay, target.actor_ref(), "hello".to_owned())));
 
   let cancellable = reply_to.receive_message();
   assert!(!cancellable.is_cancelled());
@@ -869,4 +864,127 @@ fn behavior_test_kit_ask_must_not_allow_a_timed_out_ask_to_be_completed_or_timed
   assert!(testkit.log_entries().is_empty());
   assert!(!testkit.has_effects());
   assert!(!testkit.self_inbox().has_messages());
+}
+
+// #1989 (1/3): A child actor spawned from BehaviorTestKit must be able to use
+// Behaviors::with_timers and record TimerScheduled in its child BehaviorTestKit.
+#[test]
+fn a_spawned_child_can_use_with_timers_and_record_timer_effects() {
+  #[derive(Clone, Debug, PartialEq, Eq)]
+  enum ChildMsg {
+    Tick,
+  }
+  #[derive(Clone, Debug, PartialEq, Eq)]
+  enum ParentMsg {
+    SpawnTimerChild,
+  }
+
+  let child_slot: Arc<std::sync::Mutex<Option<ActorRef<ChildMsg>>>> = Arc::new(std::sync::Mutex::new(None));
+  let child_slot_in = Arc::clone(&child_slot);
+  let parent = Behaviors::receive(move |context, msg| match msg {
+    | ParentMsg::SpawnTimerChild => {
+      let child = Behaviors::with_timers(|timers| {
+        timers.start_single_timer("k", ChildMsg::Tick, Duration::from_millis(50));
+        Behaviors::empty()
+      });
+      *child_slot_in.lock().unwrap() = Some(context.spawn(child, "timer-child"));
+      Behaviors::same()
+    },
+  });
+
+  let mut kit = BehaviorTestKit::new(parent);
+  kit.run(ParentMsg::SpawnTimerChild);
+  let child_ref = child_slot.lock().unwrap().clone().expect("child was spawned");
+  let child_kit = kit.child_test_kit(&child_ref);
+  let scheduled = child_kit.expect_effect_matching(|effect| match effect {
+    | Effect::TimerScheduled(timer) => Some(timer.clone()),
+    | _ => None,
+  });
+  assert_eq!(scheduled.msg(), &ChildMsg::Tick);
+}
+
+// #1989: the child of `spawn_message_adapter` is a test kit of the adapter's
+// input type `U` (Pekko StubbedActorContext.scala:175-189), which the test
+// reads with `U`. Pekko also records the input in the child's inbox; fraktor
+// does not, as that would ask `U: Clone` of `spawn_message_adapter`
+// (docs/pekko-differences.md).
+#[test]
+fn spawn_message_adapter_child_is_a_test_kit_of_the_input_type() {
+  #[derive(Clone, Debug, PartialEq, Eq)]
+  enum ParentMsg {
+    Adapted(u32),
+  }
+
+  let adapter_slot: Arc<std::sync::Mutex<Option<ActorRef<u32>>>> = Arc::new(std::sync::Mutex::new(None));
+  let adapter_slot_in = Arc::clone(&adapter_slot);
+  let parent = Behaviors::setup(move |context| {
+    let adapter = context.spawn_message_adapter_named(|n: u32| ParentMsg::Adapted(n), "num");
+    *adapter_slot_in.lock().unwrap() = Some(adapter);
+    Behaviors::empty()
+  });
+
+  let mut kit = BehaviorTestKit::new(parent);
+  let typed_adapter = adapter_slot.lock().unwrap().clone().expect("adapter was spawned");
+  typed_adapter.tell(42u32);
+
+  assert_eq!(kit.self_inbox().receive_all(), vec![ParentMsg::Adapted(42)]);
+  assert!(!kit.child_inbox(&typed_adapter).has_messages());
+  let child_kit = kit.child_test_kit(&typed_adapter);
+  child_kit.run(7);
+  assert!(!child_kit.has_effects());
+}
+
+// #1989: a recorded `Effect::Scheduled` compares equal to the one the test
+// expects with `Scheduled::expected` when the delay, target and message are
+// equal, as Pekko's `final case class Scheduled[U]` (Effect.scala:268-270)
+// does in `expectEffect`.
+#[test]
+fn effect_scheduled_compares_the_message_with_the_expected_one_by_value() {
+  #[derive(Clone, Debug, PartialEq, Eq)]
+  struct ScheduleTwice(ActorRef<String>);
+
+  let behavior = Behaviors::receive(|context, msg: ScheduleTwice| {
+    let _ = context.schedule_once(Duration::from_millis(100), &msg.0, String::from("hello"));
+    let _ = context.schedule_once(Duration::from_millis(100), &msg.0, String::from("hello"));
+    Behaviors::same()
+  });
+
+  let mut kit = BehaviorTestKit::new(behavior);
+  let target = TestInbox::<String>::new();
+  let other = TestInbox::<String>::new();
+  kit.run(ScheduleTwice(target.actor_ref().clone()));
+
+  let delay = Duration::from_millis(100);
+  let expected = Effect::Scheduled(Scheduled::expected(delay, target.actor_ref(), String::from("hello")));
+  let first = kit.retrieve_effect();
+  assert_eq!(first, expected);
+  assert_eq!(expected, first);
+  assert_ne!(first, Effect::Scheduled(Scheduled::expected(delay, target.actor_ref(), String::from("bye"))));
+  assert_ne!(first, Effect::Scheduled(Scheduled::expected(delay * 2, target.actor_ref(), String::from("hello"))));
+  assert_ne!(first, Effect::Scheduled(Scheduled::expected(delay, other.actor_ref(), String::from("hello"))));
+  assert_eq!(first, first.clone());
+  kit.expect_effect(&expected);
+}
+
+// Two recorded `Effect::Scheduled` cannot compare their messages by value;
+// the comparison says so rather than answering "not equal".
+#[test]
+#[should_panic(expected = "compare a recorded one with Scheduled::expected")]
+fn effect_scheduled_refuses_to_compare_two_recorded_messages() {
+  #[derive(Clone, Debug, PartialEq, Eq)]
+  struct ScheduleTwice(ActorRef<String>);
+
+  let behavior = Behaviors::receive(|context, msg: ScheduleTwice| {
+    let _ = context.schedule_once(Duration::from_millis(100), &msg.0, String::from("hello"));
+    let _ = context.schedule_once(Duration::from_millis(100), &msg.0, String::from("hello"));
+    Behaviors::same()
+  });
+
+  let mut kit = BehaviorTestKit::new(behavior);
+  let target = TestInbox::<String>::new();
+  kit.run(ScheduleTwice(target.actor_ref().clone()));
+
+  let first = kit.retrieve_effect();
+  let second = kit.retrieve_effect();
+  let _ = first == second;
 }

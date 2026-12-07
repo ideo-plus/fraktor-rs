@@ -18,7 +18,7 @@
 
 use std::{
   any::{type_name, Any, TypeId},
-  collections::{BTreeMap, VecDeque},
+  collections::BTreeMap,
   convert::Infallible,
   sync::{Arc, Mutex, PoisonError},
   thread::{self, ThreadId},
@@ -35,7 +35,7 @@ use fraktor_actor_typed::{
   behavior::{Behavior, Behaviors},
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter},
   logging::ActorLogger,
-  timer::TimerScheduler,
+  timer::{TimerScheduler, TimerSchedulerImpl},
 };
 
 use crate::behavior_test_kit::{
@@ -44,6 +44,7 @@ use crate::behavior_test_kit::{
   behavior_test_kit_value::BehaviorTestKit,
   captured_log_event::CapturedLogEvent,
   effect::Effect,
+  effect_queue::EffectQueue,
   function_ref::FunctionRef,
   ignore_ref::IgnoreRef,
   message_adapter::MessageAdapter,
@@ -71,11 +72,9 @@ pub struct StubbedActorContext<T: 'static> {
   dead_letters: TestInbox<T>,
   current: Option<Behavior<T>>,
   unhandled: Vec<T>,
-  effects: Arc<Mutex<VecDeque<Effect<T>>>>,
-  /// The active timers every `TimerScheduler` of this actor shares, made
-  /// when the actor first asks for one (`ActiveTimers<T>`, which needs
-  /// `T: Sync`, behind its type).
-  active_timers: Option<Arc<dyn Any + Send + Sync>>,
+  effects: EffectQueue<T>,
+  /// The active timers every `TimerScheduler` of this actor shares.
+  active_timers: ActiveTimers,
   children: BTreeMap<String, StubbedChild>,
   anonymous_children: u64,
   logger: StubbedLogger,
@@ -108,8 +107,8 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       dead_letters,
       current: None,
       unhandled: Vec::new(),
-      effects: Arc::new(Mutex::new(VecDeque::new())),
-      active_timers: None,
+      effects: EffectQueue::new(),
+      active_timers: ActiveTimers::default(),
       children: BTreeMap::new(),
       anonymous_children: 0,
       logger: StubbedLogger::new(),
@@ -224,16 +223,16 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   /// Takes the oldest recorded effect out of the record.
   pub(crate) fn poll_effect(&mut self) -> Option<Effect<T>> {
-    self.effects.lock().unwrap_or_else(PoisonError::into_inner).pop_front()
+    self.effects.poll()
   }
 
   /// Returns whether an effect is recorded and not taken yet.
   pub(crate) fn has_effects(&self) -> bool {
-    !self.effects.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+    !self.effects.is_empty()
   }
 
   fn push_effect(&self, effect: Effect<T>) {
-    self.effects.lock().unwrap_or_else(PoisonError::into_inner).push_back(effect);
+    self.effects.push(effect);
   }
 
   /// Returns the inbox of `child`, a child this context spawned.
@@ -320,13 +319,28 @@ impl<T: Send + 'static> StubbedActorContext<T> {
     };
     let path = self.self_inbox.actor_ref().path().with_child(&child_name);
     let uid = next_uid();
-    let child = StubbedChild::new(ChildBehavior::new(Behaviors::ignore::<Box<dyn Any + Send>>()), path.clone(), uid);
-    self.children.insert(child_name, child);
+    self.children.insert(child_name, StubbedChild::ignoring(path.clone(), uid));
     ActorRef::new(Arc::new(FunctionRef::new(path, uid, self.self_inbox.actor_ref().clone(), adapt)))
   }
 }
 
 impl StubbedActorContext<Box<dyn Any + Send>> {
+  /// Returns a timer scheduler of this context of a child that starts, whose
+  /// messages are of the child's message type, which `clone_message` copies.
+  ///
+  /// It shares the active timers of the child, and records into the child's
+  /// queue, so the child's test kit takes both over.
+  pub(crate) fn erased_timer_scheduler(
+    &self,
+    clone_message: fn(&(dyn Any + Send + Sync)) -> Box<dyn Any + Send>,
+  ) -> Arc<dyn TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>> {
+    let self_ref = self.self_inbox.actor_ref().clone();
+    let deliver = Arc::new(move |message: &Arc<dyn Any + Send + Sync>| self_ref.tell(clone_message(&**message)));
+    let effects = EffectQueue::new();
+    effects.forward_into(self.effects.clone(), move |message: Arc<dyn Any + Send + Sync>| clone_message(&*message));
+    Arc::new(StubbedTimerScheduler::delivering(deliver, effects, Arc::clone(&self.active_timers)))
+  }
+
   /// Returns this context of a child that started, typed with the child's
   /// message type `U`, whose own messages and dead letters are read through
   /// `self_inbox` and `dead_letters`.
@@ -344,10 +358,10 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
       | Ok(message) => *message,
       | Err(_) => panic!("{:?} does not take messages of {}", self_ref, type_name::<U>()),
     };
-    let effects = {
-      let mut guard = self.effects.lock().unwrap_or_else(PoisonError::into_inner);
-      guard.drain(..).map(|effect| effect.map_message(typed.clone())).collect()
-    };
+    // A timer scheduler the child made while it started keeps recording into
+    // the erased queue, which from now on forwards to the typed one.
+    let effects = EffectQueue::new();
+    self.effects.forward_into(effects.clone(), typed.clone());
     let message_adapters = self
       .message_adapters
       .into_iter()
@@ -359,8 +373,8 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
       .collect();
     StubbedActorContext {
       unhandled: self.unhandled.into_iter().map(&typed).collect(),
-      effects: Arc::new(Mutex::new(effects)),
-      active_timers: None,
+      effects,
+      active_timers: self.active_timers,
       self_inbox,
       dead_letters,
       current: None,
@@ -472,15 +486,10 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
   where
     T: Clone + Send + Sync,
   {
-    let shared = self.active_timers.get_or_insert_with(|| Arc::new(ActiveTimers::<T>::default()));
-    let active_timers = match Arc::clone(shared).downcast::<ActiveTimers<T>>() {
-      | Ok(active_timers) => ActiveTimers::clone(&active_timers),
-      | Err(_) => panic!("the active timers of {} hold another message type", self.self_inbox.actor_ref().path()),
-    };
     TimerScheduler::new(Arc::new(StubbedTimerScheduler::new(
       self.self_inbox.actor_ref().clone(),
-      Arc::clone(&self.effects),
-      active_timers,
+      self.effects.clone(),
+      Arc::clone(&self.active_timers),
     )))
   }
 

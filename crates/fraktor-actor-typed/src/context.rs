@@ -21,6 +21,7 @@ mod ask_request;
 mod child_behavior;
 mod erased_actor_context;
 mod erased_context_view;
+mod erased_timer_scheduler_view;
 mod sent_ask;
 
 pub use actor_context::{ActorContext, ErasedMessageAdapter};
@@ -28,4 +29,5 @@ pub use ask_request::{AskRequest, ErasedAskRequestSender, ErasedAskResponseMappe
 pub use child_behavior::ChildBehavior;
 pub use erased_actor_context::ErasedActorContext;
 pub(crate) use erased_context_view::ErasedContextView;
+pub(crate) use erased_timer_scheduler_view::ErasedTimerSchedulerView;
 pub use sent_ask::SentAsk;

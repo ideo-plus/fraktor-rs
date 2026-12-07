@@ -29,6 +29,7 @@ use fraktor_actor_typed::{
   behavior::Behavior,
   context::{ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter},
   logging::ActorLogger,
+  timer::TimerSchedulerImpl,
 };
 
 use crate::behavior_test_kit::{
@@ -141,6 +142,13 @@ impl ErasedActorContext for StartingChild {
 
   fn set_logger_name(&mut self, name: &str) {
     self.context.set_logger_name(name);
+  }
+
+  fn timer_scheduler_erased(
+    &mut self,
+    clone_message: fn(&(dyn Any + Send + Sync)) -> Box<dyn Any + Send>,
+  ) -> Arc<dyn TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>> {
+    self.context.erased_timer_scheduler(clone_message)
   }
 
   fn schedule_once_erased(

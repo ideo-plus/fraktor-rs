@@ -17,9 +17,13 @@
 //! Contract tests for `Behaviors::with_timers`, `TimerScheduler`, and
 //! `ActorContext::schedule_once` in `BehaviorTestKit` (#1335).
 
-use std::time::Duration;
+use std::{
+  sync::{Arc, Mutex},
+  time::Duration,
+};
 
 use fraktor_actor_typed::{
+  actor_ref::ActorRef,
   behavior::Behaviors,
   timer::{TimerKey, TimerMode},
 };
@@ -141,4 +145,174 @@ fn the_timer_schedulers_of_one_actor_share_the_active_timers() {
     .collect();
   assert_eq!(overriding, [false, true]);
   assert_eq!(effects.last(), Some(&Effect::TimerCancelled(TimerKey::from("k"))));
+}
+
+// A child runs `with_timers` on its own test kit, as Pekko's
+// `StubbedActorContext.spawn` makes a `BehaviorTestKitImpl` for each child,
+// whose `EffectfulActorContext.mkTimer` records into the child's own effect
+// queue (EffectfulActorContext.scala:163-209). The scheduler the child took
+// while it started keeps recording into the child's test kit after the test
+// reads the child (#1989).
+#[test]
+fn a_child_keeps_recording_with_the_timer_scheduler_it_took_while_it_started() {
+  let child = Behaviors::with_timers(|timers| {
+    Behaviors::receive(move |_, msg: Msg| {
+      match msg {
+        | Msg::StartSingle(k) => timers.start_single_timer(k, Msg::Tick(k), Duration::from_secs(1)),
+        | Msg::Cancel(k) => timers.cancel(k),
+        | _ => {},
+      }
+      Behaviors::same()
+    })
+  });
+  let slot: Arc<Mutex<Option<ActorRef<Msg>>>> = Arc::new(Mutex::new(None));
+  let slot_in = Arc::clone(&slot);
+  let parent = Behaviors::setup(move |context| {
+    *slot_in.lock().unwrap() = Some(context.spawn(child.clone(), "child"));
+    Behaviors::ignore::<()>()
+  });
+  let mut testkit = BehaviorTestKit::new(parent);
+  let child_ref = slot.lock().unwrap().clone().expect("the child was spawned");
+  let child_kit = testkit.child_test_kit(&child_ref);
+
+  child_kit.run(Msg::StartSingle("k"));
+  let scheduled = child_kit.expect_effect_matching(|effect| match effect {
+    | Effect::TimerScheduled(scheduled) => Some(scheduled.clone()),
+    | _ => None,
+  });
+  assert_eq!(
+    (scheduled.key(), scheduled.msg(), scheduled.overriding()),
+    (&TimerKey::from("k"), &Msg::Tick("k"), false)
+  );
+  scheduled.send();
+  assert_eq!(child_kit.self_inbox().receive_all(), vec![Msg::Tick("k")]);
+
+  child_kit.run(Msg::StartSingle("k"));
+  child_kit.run(Msg::Cancel("k"));
+  let effects = child_kit.retrieve_all_effects();
+  assert_eq!(effects.len(), 2, "{effects:?}");
+  assert_eq!(effects[1], Effect::TimerCancelled(TimerKey::from("k")));
+}
+
+// The timers a child started while it started stay active for the timer
+// schedulers its test kit makes later, as all of them share one actor's
+// active timers (EffectfulActorContext.scala:164).
+#[test]
+fn a_child_shares_its_active_timers_between_its_start_and_its_test_kit() {
+  let child = Behaviors::setup(|context| {
+    context.timer_scheduler().start_timer_with_fixed_delay("k", Msg::Tick("k"), Duration::from_secs(1));
+    Behaviors::receive(|context, msg: Msg| {
+      if msg == Msg::CancelAll {
+        let timers = context.timer_scheduler();
+        assert!(timers.is_timer_active("k"));
+        timers.start_timer_with_fixed_delay("k", Msg::Tick("again"), Duration::from_secs(1));
+        timers.cancel_all();
+      }
+      Behaviors::same()
+    })
+  });
+  let slot: Arc<Mutex<Option<ActorRef<Msg>>>> = Arc::new(Mutex::new(None));
+  let slot_in = Arc::clone(&slot);
+  let parent = Behaviors::setup(move |context| {
+    *slot_in.lock().unwrap() = Some(context.spawn_anonymous(child.clone()));
+    Behaviors::ignore::<()>()
+  });
+  let mut testkit = BehaviorTestKit::new(parent);
+  let child_ref = slot.lock().unwrap().clone().expect("the child was spawned");
+  let child_kit = testkit.child_test_kit(&child_ref);
+  let started = child_kit.expect_effect_matching(|effect| match effect {
+    | Effect::TimerScheduled(scheduled) => Some(scheduled.clone()),
+    | _ => None,
+  });
+  assert_eq!(started.mode(), TimerMode::FixedDelayMode);
+
+  child_kit.run(Msg::CancelAll);
+  let effects = child_kit.retrieve_all_effects();
+  match effects.as_slice() {
+    | [Effect::TimerScheduled(restarted), Effect::TimerCancelled(key)] => {
+      assert!(restarted.overriding(), "the restart overrides the timer the child started while it started");
+      assert_eq!(key, &TimerKey::from("k"));
+    },
+    | other => panic!("unexpected effects {other:?}"),
+  }
+  started.send();
+  assert!(!child_kit.self_inbox().has_messages(), "a cancelled timer sends nothing");
+}
+
+// A grandchild that a child spawns while the child starts also records its
+// timers into its own test kit.
+#[test]
+fn a_grandchild_spawned_while_its_parent_starts_records_its_timers() {
+  let grandchild = Behaviors::with_timers(|timers| {
+    timers.start_single_timer("g", Msg::Tick("g"), Duration::from_secs(3));
+    Behaviors::ignore::<Msg>()
+  });
+  let grandchild_slot: Arc<Mutex<Option<ActorRef<Msg>>>> = Arc::new(Mutex::new(None));
+  let grandchild_slot_in = Arc::clone(&grandchild_slot);
+  let child = Behaviors::setup(move |context| {
+    *grandchild_slot_in.lock().unwrap() = Some(context.spawn(grandchild.clone(), "grandchild"));
+    Behaviors::ignore::<()>()
+  });
+  let child_slot: Arc<Mutex<Option<ActorRef<()>>>> = Arc::new(Mutex::new(None));
+  let child_slot_in = Arc::clone(&child_slot);
+  let parent = Behaviors::setup(move |context| {
+    *child_slot_in.lock().unwrap() = Some(context.spawn(child.clone(), "child"));
+    Behaviors::ignore::<()>()
+  });
+  let mut testkit = BehaviorTestKit::new(parent);
+  let child_ref = child_slot.lock().unwrap().clone().expect("the child was spawned");
+  let child_kit = testkit.child_test_kit(&child_ref);
+  let grandchild_ref = grandchild_slot.lock().unwrap().clone().expect("the grandchild was spawned");
+  let grandchild_kit = child_kit.child_test_kit(&grandchild_ref);
+  let scheduled = grandchild_kit.expect_effect_matching(|effect| match effect {
+    | Effect::TimerScheduled(scheduled) => Some(scheduled.clone()),
+    | _ => None,
+  });
+  assert_eq!(scheduled.msg(), &Msg::Tick("g"));
+}
+
+// What a child records while it starts and after its test kit takes it over
+// stays in the order the child did it, whichever scheduler or context records
+// it, as Pekko's child records everything into one effect queue
+// (EffectfulActorContext.scala:163-209).
+#[test]
+fn a_child_keeps_the_order_of_its_records_across_its_start_scheduler_and_its_context() {
+  let child = Behaviors::setup(|context| {
+    let timers = context.timer_scheduler();
+    timers.start_single_timer("k", Msg::Tick("k"), Duration::from_secs(1));
+    let watched = context.self_ref();
+    context.watch(&watched);
+    Behaviors::receive(move |context, msg: Msg| {
+      if msg == Msg::Cancel("k") {
+        timers.cancel("k");
+        let watched = context.self_ref();
+        context.unwatch(&watched);
+        timers.start_single_timer("k", Msg::Tick("again"), Duration::from_secs(1));
+      }
+      Behaviors::same()
+    })
+  });
+  let slot: Arc<Mutex<Option<ActorRef<Msg>>>> = Arc::new(Mutex::new(None));
+  let slot_in = Arc::clone(&slot);
+  let parent = Behaviors::setup(move |context| {
+    *slot_in.lock().unwrap() = Some(context.spawn(child.clone(), "child"));
+    Behaviors::ignore::<()>()
+  });
+  let mut testkit = BehaviorTestKit::new(parent);
+  let child_ref = slot.lock().unwrap().clone().expect("the child was spawned");
+  let child_kit = testkit.child_test_kit(&child_ref);
+  child_kit.run(Msg::Cancel("k"));
+
+  let order: Vec<&str> = child_kit
+    .retrieve_all_effects()
+    .iter()
+    .map(|effect| match effect {
+      | Effect::TimerScheduled(_) => "scheduled",
+      | Effect::Watched(_) => "watched",
+      | Effect::TimerCancelled(_) => "cancelled",
+      | Effect::Unwatched(_) => "unwatched",
+      | other => panic!("unexpected effect {other:?}"),
+    })
+    .collect();
+  assert_eq!(order, ["scheduled", "watched", "cancelled", "unwatched", "scheduled"]);
 }

@@ -30,6 +30,7 @@ use crate::{
   actor_ref::ActorRef,
   context::{AskRequest, ChildBehavior, ErasedMessageAdapter},
   logging::ActorLogger,
+  timer::TimerSchedulerImpl,
 };
 
 /// The context of an actor whose message type the context does not know.
@@ -89,6 +90,18 @@ pub trait ErasedActorContext {
   /// [`ActorContext::set_logger_name`](crate::context::ActorContext::set_logger_name)
   /// does.
   fn set_logger_name(&mut self, name: &str);
+
+  /// Returns the timer scheduler of the actor with its message type erased,
+  /// as [`ActorContext::timer_scheduler`](crate::context::ActorContext::timer_scheduler)
+  /// does. Every scheduler of the actor shares its active timers.
+  ///
+  /// The scheduled messages are of the actor's message type; the scheduler
+  /// makes an owned copy of one with `clone_message` each time it delivers
+  /// or records it.
+  fn timer_scheduler_erased(
+    &mut self,
+    clone_message: fn(&(dyn Any + Send + Sync)) -> Box<dyn Any + Send>,
+  ) -> Arc<dyn TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>>;
 
   /// Schedules `message` to be sent to `target` after `delay`.
   fn schedule_once_erased(
