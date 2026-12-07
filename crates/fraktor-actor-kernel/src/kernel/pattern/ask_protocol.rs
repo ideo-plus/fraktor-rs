@@ -601,6 +601,18 @@ impl ActorRef {
     timer: AskTimer,
     send: impl FnOnce(ActorRef),
   ) -> AskHandle {
+    self.start_ask_returning(prefix, deadline, timer, send).0
+  }
+
+  /// Does what [`Self::start_ask_with`] does, and also returns what `send`
+  /// returns.
+  pub(crate) fn start_ask_returning<R>(
+    &self,
+    prefix: &str,
+    deadline: AskDeadline,
+    timer: AskTimer,
+    send: impl FnOnce(ActorRef) -> R,
+  ) -> (AskHandle, R) {
     let slot = Arc::new(spin::Mutex::new(AskState::new(deadline, timer)));
     let reply = Arc::new(TemporaryReply::new(AskSink { slot: slot.clone() }));
     let handler = {
@@ -630,8 +642,8 @@ impl ActorRef {
     slot.lock().boundary = Some(Arc::downgrade(&fn_boundary));
     let replier = ActorRef::for_temporary_reply(next_actor_id(), path, fn_boundary, system_route);
     let wait_drivers = self.wait_drivers();
-    send(replier);
-    AskHandle { slot, reply: Some(reply), wait_drivers }
+    let sent = send(replier);
+    (AskHandle { slot, reply: Some(reply), wait_drivers }, sent)
   }
 
   /// Returns a temporary handle under this handle's root that hands each

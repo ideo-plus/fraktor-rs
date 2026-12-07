@@ -5,6 +5,7 @@ pub mod actor_path;
 pub mod actor_ref;
 pub mod actor_system;
 pub mod address;
+pub mod bounded_blocking_queue;
 pub mod broadcast;
 
 mod execution_host;
