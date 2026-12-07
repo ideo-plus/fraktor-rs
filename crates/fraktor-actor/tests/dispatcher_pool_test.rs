@@ -24,10 +24,11 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::dispatch::DispatcherKind;
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
@@ -373,4 +374,75 @@ fn the_guardian_on_an_inline_context_decides_on_a_failure_from_another_pool() {
     system.actor_of(Props::new(move || FailsOnce { restarts: Arc::clone(&restarts) }).with_dispatcher("worker"));
   actor.tell("fail", system.dead_letters());
   restarted.recv_timeout(WAIT).expect("the guardian restarted the actor");
+}
+
+/// The dispatch settings that make the default dispatcher an alias of
+/// `target`.
+fn default_aliased_to(target: &str) -> DispatchSettings {
+  let mut settings = DispatchSettings::new();
+  settings.alias_dispatcher(DEFAULT_DISPATCHER_ID, target);
+  settings
+}
+
+/// The default dispatcher is an alias of a dispatcher with no executor of
+/// its own: the `BootstrapSetup`'s execution context runs the actors that
+/// name no dispatcher, which run on that dispatcher (#1630).
+#[test]
+fn the_bootstrap_context_runs_the_dispatcher_the_default_one_leads_to() {
+  let dispatchers =
+    Dispatchers::new(vec![DispatcherConfig { id: "manual-target".into(), kind: DispatcherKind::ForkJoin }]);
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(default_aliased_to("manual-target"))
+    .with_setup(dispatchers)
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  let mut system = ActorSystem::with_setup("PoolAliasedBootstrap", Arc::new(ChannelBoundary::new()), setup);
+  let (names, named) = mpsc::channel();
+  let echo = system.actor_of(thread_name_echo(&names));
+  echo.tell("what's the name?", system.dead_letters());
+  assert_eq!(named.recv_timeout(WAIT).expect("the actor ran on the context"), "bootstrap-context");
+}
+
+/// The default dispatcher is an alias of a dispatcher with an executor: the
+/// user guardian's turn that starts a top-level actor runs on that executor
+/// too, with no caller driving the system by hand (#1630).
+#[test]
+fn the_guardian_runs_on_the_dispatcher_the_default_one_leads_to() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(default_aliased_to("worker"))
+    .with_setup(Dispatchers::with_defaults().with_executor("worker", two_threads(), Throughput::new(5)));
+  let mut system = ActorSystem::with_setup("PoolAliasedWorker", Arc::new(ChannelBoundary::new()), setup);
+  let (names, named) = mpsc::channel();
+  let echo = system.actor_of(thread_name_echo(&names));
+  echo.tell("what's the name?", system.dead_letters());
+  let name = named.recv_timeout(WAIT).expect("the actor started and ran on the worker's executor");
+  assert!(name.starts_with("PoolAliasedWorker-worker-"), "ran on {name:?}");
+}
+
+/// The default dispatcher cannot lead to a pinned dispatcher, as it cannot
+/// be pinned itself (#1566).
+#[test]
+#[should_panic(expected = "leads to the pinned dispatcher")]
+fn the_default_dispatcher_cannot_lead_to_a_pinned_one() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(default_aliased_to("pinned"))
+    .with_setup(Dispatchers::with_defaults().with_pinned("pinned", two_threads()));
+  drop(ActorSystem::with_setup("PoolAliasedPinned", Arc::new(ChannelBoundary::new()), setup));
+}
+
+/// The default dispatcher cannot lead to the empty name, which names no
+/// dispatcher: the system refuses to start, as Pekko's
+/// `defaultGlobalDispatcher` throws `ConfigurationException` (#1630).
+#[test]
+#[should_panic(expected = "leads to the empty dispatcher name")]
+fn the_default_dispatcher_cannot_lead_to_the_empty_name() {
+  let mut settings = default_aliased_to("");
+  settings.define_dispatcher("", MailboxDefinition::new(None, None));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(settings)
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  drop(ActorSystem::with_setup("PoolAliasedEmpty", Arc::new(ChannelBoundary::new()), setup));
 }
