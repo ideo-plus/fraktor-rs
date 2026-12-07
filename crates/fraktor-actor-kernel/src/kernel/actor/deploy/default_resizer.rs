@@ -77,6 +77,12 @@ impl DefaultResizer {
         reason: alloc::format!("upperBound must be >= lowerBound, was: [{upper_bound}] < [{lower_bound}]"),
       });
     }
+    // The original's bounds are `Int`s; a larger one has no pool size.
+    if i32::try_from(upper_bound).is_err() {
+      return Err(DeployError::InvalidResizer {
+        reason: alloc::format!("upperBound must be <= {}, was [{upper_bound}]", i32::MAX),
+      });
+    }
     if rampup_rate < 0.0 {
       return Err(DeployError::InvalidResizer {
         reason: alloc::format!("rampupRate must be >= 0.0, was [{rampup_rate}]"),

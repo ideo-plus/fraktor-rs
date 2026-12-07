@@ -362,3 +362,62 @@ fn clamp_adjust_pool_size_shrink_to_lower_bound() {
   router.tell(AdjustPoolSize::new(-10), system.dead_letters());
   assert_eq!(routee_size(&mut system, &router), 2);
 }
+
+// The initial resize creates its routees with the head's `actorOf`, so a
+// routee whose deployment names a missing dispatcher refuses the router as
+// `ConfigurationException` (`RoutedActorCell.scala:114-130`,
+// `ActorRefProvider.scala:745-762`) instead of stopping the process.
+fn refusing_routee_system() -> ActorSystem {
+  let section = DeploymentSection { dispatcher: "missing".to_string(), ..DeploymentSection::default() };
+  let deployer =
+    Deployer::from_sections([("/router/*".to_string(), section.clone()), ("/parent/router/*".to_string(), section)])
+      .expect("the sections are valid");
+  ActorSystem::with_setup(
+    "ResizerSpec",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(deployer),
+  )
+}
+
+#[test]
+fn a_top_level_pool_whose_initial_resize_is_refused_does_not_start() {
+  let mut system = refusing_routee_system();
+  let router =
+    system.actor_of_named(Props::new(|| TestActor).with_router(round_robin(resizer(1, 3))), "router").unwrap();
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&router), "the refused pool does not run");
+}
+
+struct Parent {
+  outcome: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl Actor for Parent {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    let result = context.actor_of(Props::new(|| TestActor).with_router(round_robin(resizer(1, 3))), "router");
+    *self.outcome.lock().unwrap() = Some(match result {
+      | Ok(_) => "created".to_string(),
+      | Err(error) => format!("{error}"),
+    });
+  }
+}
+
+#[test]
+fn a_child_pool_whose_initial_resize_is_refused_is_a_configuration_error() {
+  let mut system = refusing_routee_system();
+  let outcome = Arc::new(std::sync::Mutex::new(None));
+  let parent = system
+    .actor_of_named(
+      Props::new({
+        let outcome = Arc::clone(&outcome);
+        move || Parent { outcome: Arc::clone(&outcome) }
+      }),
+      "parent",
+    )
+    .unwrap();
+  system.run_until_idle();
+  parent.tell(1_u32, system.dead_letters());
+  system.run_until_idle();
+  let outcome = outcome.lock().unwrap().clone().expect("the parent tried");
+  assert!(outcome.contains("Dispatcher [missing] not configured"), "{outcome}");
+}

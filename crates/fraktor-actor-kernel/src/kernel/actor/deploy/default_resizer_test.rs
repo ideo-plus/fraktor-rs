@@ -47,6 +47,16 @@ fn with_threshold(pressure_threshold: i32) -> DefaultResizer {
   DefaultResizer::new(1, 10, pressure_threshold, 0.2, 0.3, 0.1, 10).expect("the values are valid")
 }
 
+// The original's bounds are `Int`s (`DefaultResizer(lowerBound: Int, upperBound: Int, ...)`).
+#[test]
+fn bounds_that_an_int_cannot_hold_are_refused() {
+  let above = u32::try_from(i32::MAX).unwrap() + 1;
+  assert!(DefaultResizer::new(above, above, 1, 0.2, 0.3, 0.1, 10).is_err());
+  assert!(DefaultResizer::new(1, above, 1, 0.2, 0.3, 0.1, 10).is_err());
+  let max = u32::try_from(i32::MAX).unwrap();
+  assert_eq!(DefaultResizer::new(max, max, 1, 0.2, 0.3, 0.1, 10).expect("an Int bound").clamp(0), i32::MAX);
+}
+
 #[test]
 fn is_time_for_resize_every_messages_per_resize_from_the_initial_resize() {
   let resizer = DefaultResizer::new(1, 10, 1, 0.2, 0.3, 0.1, 3).unwrap();
