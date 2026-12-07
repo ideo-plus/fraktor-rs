@@ -28,22 +28,24 @@
 // The steps:
 // - `startPipe(kind, sender)`: `pattern::pipe_to` (or `pipe_to_selection` for an `ActorSelection`
 //   of the replier's path) of a future the replay completes later, with the sender. The replay
-//   polls it once: it must stay pending and deliver nothing.
+//   polls it once: it must stay pending and send nothing, not even to the dead letters.
 // - `completePipeSuccessWith`, `completePipeFailureWith`: the future completes with the value or
 //   the error, and the replay polls the pipe to its end.
 // - `sendTellChain(origin)`, `sendAskChain`: the chain message, told to the first forwarder from
 //   the origin or asked of it.
 // - `forwardHopWith`, `replierReply`: `ActorSystem::run_one`, which hands the chain message to the
-//   actor that holds it. A reply to the ask must be the chain message itself.
+//   actor that holds it; the replay checks that the actor the model names handled it. A reply to
+//   the ask must be the chain message itself. The ask's handle gets the number 2 at the first
+//   forwarder.
 // - `pipeAskReply`: `AskFuture::pipe_to` of the completed ask to the origin; the port sends from a
 //   no-op reference in place of Pekko's `noSender`, which the replay counts as 0.
 // - `stopActor(id)`: `ActorSystem::stop`.
 //
 // The system runs to idle after a step only when no chain message is in flight
 // in the model, so the steps of the chain replay one at a time. A stop of an
-// actor that does not hold the chain message while one is in flight would let
-// that run move the chain on as well; no replayed run has one, and the replay
-// rejects it.
+// actor that does not hold the chain message, or the start of a pipe, while
+// one is in flight would let that run move the chain on as well; no replayed
+// run has one, and the replay rejects it.
 //
 // The replay compares when no pipe and no chain message is in flight in the
 // model: the last delivery (its kind, sender and target), the dead letters
@@ -131,6 +133,8 @@ struct Shared {
   deliveries: Mutex<Vec<Delivery>>,
   /// The senders of the dead letters, in order.
   dead_letters: Mutex<Vec<i64>>,
+  /// The actors that handled a chain message, by the spec's numbers, in order.
+  handled: Mutex<Vec<i64>>,
 }
 
 impl Shared {
@@ -154,6 +158,17 @@ impl Shared {
     }
   }
 
+  /// Notes that actor `me` handled a chain message from `sender`. The sender
+  /// is the ask's handle when the chain was asked; it gets the spec's number
+  /// 2 the first time it is seen, at the first forwarder, so a stop later in
+  /// the chain finds it.
+  fn handle_chain(&self, me: i64, sender: &ActorRef) {
+    if self.id_of(sender) == -1 {
+      self.refs.lock().unwrap().push((ORIGIN_ASK, sender.clone()));
+    }
+    self.handled.lock().unwrap().push(me);
+  }
+
   fn record(&self, kind: Kind, sender: &ActorRef, target: i64) {
     let sender = self.sender_id(sender);
     self.deliveries.lock().unwrap().push(Delivery { kind, sender, target });
@@ -165,12 +180,8 @@ struct Replier(Arc<Shared>);
 impl Actor for Replier {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if message.is::<Chain>() {
-      // The sender of the chain message is the ask's handle when the chain
-      // was asked; it gets the spec's number 2 the first time it is seen.
       let sender = context.sender();
-      if self.0.id_of(&sender) == -1 {
-        self.0.refs.lock().unwrap().push((ORIGIN_ASK, sender.clone()));
-      }
+      self.0.handle_chain(REPLIER, &sender);
       sender.tell(message, context.self_ref());
     } else if message.is::<i32>() {
       self.0.record(Kind::Value, &context.sender(), REPLIER);
@@ -182,11 +193,16 @@ impl Actor for Replier {
   }
 }
 
-struct Forwarder(ActorRef);
+/// A forwarder: its spec's number, the next actor of the chain, and what the
+/// replay shares.
+struct Forwarder(i64, ActorRef, Arc<Shared>);
 
 impl Actor for Forwarder {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    self.0.forward(message, context);
+    if message.is::<Chain>() {
+      self.2.handle_chain(self.0, &context.sender());
+    }
+    self.1.forward(message, context);
   }
 }
 
@@ -206,10 +222,11 @@ impl Actor for Chains {
     let mut next = replier;
     for id in FORWARDERS.iter().rev() {
       let forward_to = next.clone();
+      let (id, shared) = (*id, Arc::clone(&self.0));
       next = context
-        .actor_of(Props::new(move || Forwarder(forward_to.clone())), &format!("forwarder{id}"))
+        .actor_of(Props::new(move || Forwarder(id, forward_to.clone(), Arc::clone(&shared))), &format!("forwarder{id}"))
         .expect("spawn a forwarder");
-      refs.push((*id, next.clone()));
+      refs.push((id, next.clone()));
     }
     self.0.refs.lock().unwrap().extend(refs);
   }
@@ -332,6 +349,8 @@ struct World {
   ask: Option<AskFuture>,
   /// Whether the chain message in flight was asked rather than told.
   asked: bool,
+  /// The actor that holds the chain message in the model, or 0.
+  holder: i64,
   /// The last delivery of the model's sense: the delivery the last pipe or
   /// reply made, or none when it went to the dead letters.
   last_delivery: Delivery,
@@ -363,7 +382,7 @@ impl World {
     system.run_until_idle();
     let replier = shared.actor(REPLIER);
     let first = shared.actor(FORWARDERS[0]);
-    Self { system, shared, replier, first, pipe: None, ask: None, asked: false, last_delivery: EMPTY }
+    Self { system, shared, replier, first, pipe: None, ask: None, asked: false, holder: 0, last_delivery: EMPTY }
   }
 
   fn actor(&self, id: i64) -> ActorRef {
@@ -390,10 +409,11 @@ impl World {
       Box::pin(async move { pipe_to(future, &replier, sender).await })
     };
     let mut pipe = Pipe { completion, piping };
-    let before = self.deliveries();
+    let before = (self.deliveries(), self.shared.dead_letters.lock().unwrap().len());
     assert_eq!(pipe.poll(), Poll::Pending, "a pipe waits for its future");
     self.system.run_until_idle();
-    assert_eq!(self.deliveries(), before, "a pipe sends nothing before its future completes");
+    let after = (self.deliveries(), self.shared.dead_letters.lock().unwrap().len());
+    assert_eq!(after, before, "a pipe sends nothing, not even to the dead letters, before its future completes");
     self.pipe = Some(pipe);
   }
 
@@ -410,9 +430,12 @@ impl World {
     self.shared.deliveries.lock().unwrap().len()
   }
 
-  /// Hands the chain message to the actor that holds it.
+  /// Hands the chain message to the actor that holds it in the model, and
+  /// checks that this actor handled it.
   fn hop(&mut self) {
     assert!(self.system.run_one(), "the chain message is in a mailbox");
+    let handled = self.shared.handled.lock().unwrap().last().copied();
+    assert_eq!(handled, Some(self.holder), "the actor the model names handles the chain message");
   }
 
   /// The reply that ends the chain: the replier's answer to the origin, or the
@@ -446,7 +469,10 @@ impl World {
     let arguments = row.arguments();
     match (row.name(), arguments.as_slice()) {
       | ("init", _) => {},
-      | ("startPipe", [route, sender]) => self.start_pipe(route, actor_id(sender)),
+      | ("startPipe", [route, sender]) => {
+        assert_eq!(row.fwd_hop, 0, "a pipe started while the chain message is in flight is not replayed");
+        self.start_pipe(route, actor_id(sender));
+      },
       | ("completePipeSuccessWith", _) => self.complete_pipe(false),
       | ("completePipeFailureWith", _) => self.complete_pipe(true),
       | ("sendTellChain", [origin]) => {
@@ -470,6 +496,7 @@ impl World {
     if row.fwd_hop == 0 {
       self.system.run_until_idle();
     }
+    self.holder = row.fwd_hop;
   }
 
   fn observe(&self) -> Observed {
