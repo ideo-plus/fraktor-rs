@@ -595,3 +595,16 @@ fn a_selection_from_a_router_head_reaches_its_routees() {
   assert_eq!(seen.lock().len(), 2);
   assert!(generations.dead.lock().is_empty());
 }
+
+#[test]
+fn the_first_actor_of_a_fresh_system_keeps_the_user_guardian_as_its_parent_after_it_stopped() {
+  let mut system = ActorSystem::new("FreshParent", Arc::new(ChannelBoundary::new()));
+  let first = system.actor_of_named(Props::new(|| NoOp), "first").expect("the first actor starts");
+  system.run_until_idle();
+  system.stop(&first);
+  system.run_until_idle();
+
+  let tree = system.dead_letters().system_tables().expect("the system is alive").actor_tree();
+  let parent = tree.parent_of(&first).expect("the user guardian was created before the first actor");
+  assert_eq!(parent.path(), first.path().parent());
+}
