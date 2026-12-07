@@ -13,8 +13,8 @@ together with the recorded counts and the approval record shapes.
 """
 from pathlib import Path
 
-from ledger_case_fields import (NOT_COUNTED, OUTSIDE, _approved_count, _approved_names,
-                                _check_not_counted, _is_int)
+from ledger_case_fields import (NOT_COUNTED, OUTSIDE, _approved_names, _check_not_counted, _is_int,
+                                green_count_problems)
 from ledger_case_paths import _resolve_repo_path
 from ledger_ignored_cases import carried_test, ignored_counted_tests
 from ledger_outside_check import _check_outside, _check_overlaps
@@ -101,25 +101,7 @@ def _check_counts(node, cases, computed, original_cases, prefix, errors,
                                    f"{len(original_cases)} cases")
     if node.get("status") != "green":
         return
-    if not all(_is_int(v) for v in (total, ported, passing)):
-        errors.append(prefix + "a green node needs integer cases.total, cases.ported and cases.passing")
-        return
-    if passing != ported:
-        errors.append(prefix + f"a green node needs cases.passing == cases.ported ({passing} != {ported})")
-    excluded_count = _approved_count(cases.get("excluded"), "excluded")
-    not_built_count = _approved_count(cases.get("not_built"), "not_built")
-    if excluded_count is None:
-        errors.append(prefix + "cases.excluded has an unapproved or duplicate record")
-        excluded_count = 0
-    if not_built_count is None:
-        errors.append(prefix + "cases.not_built has an unapproved or duplicate record")
-        not_built_count = 0
-    if total != ported + excluded_count + not_built_count:
-        errors.append(prefix + f"a green node needs cases.total == ported + approved "
-                               f"excluded + approved not_built ({total} != {ported} + "
-                               f"{excluded_count} + {not_built_count})")
-    if ported < carried_count:
-        errors.append(prefix + f"cases.ported {ported} is below the carried count {carried_count}")
+    errors.extend(green_count_problems(cases, carried_count, prefix))
 
 
 def check_node(node, repo_root, pekko_root, source_verified, completion=False):

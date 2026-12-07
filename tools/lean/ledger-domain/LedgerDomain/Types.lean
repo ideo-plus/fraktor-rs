@@ -107,7 +107,7 @@ structure domain.node_facts.NodeFacts where
   ignored_counted : Std.U32
 
 /-- [ledger_domain::domain::count_problems::GreenProblems]
-    Source: 'src/domain/count_problems.rs', lines 62:0-69:1 -/
+    Source: 'src/domain/count_problems.rs', lines 77:0-84:1 -/
 structure domain.count_problems.GreenProblems where
   needs_integers : Bool
   passing_differs : Bool

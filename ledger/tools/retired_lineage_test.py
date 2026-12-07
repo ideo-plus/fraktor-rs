@@ -189,6 +189,10 @@ PLAIN_PROVIDER = """nodes:
   pekko:
     module: m
   status: green
+  cases:
+    total: 0
+    ported: 0
+    passing: 0
   needs:
     testkit: []
     premise_flags: []

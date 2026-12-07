@@ -41,7 +41,7 @@ env:
   LEAN_DIR: tools/lean
   CHILD_SELECTION_START: crate::kernel::actor_ref::single_child::SingleChild::pick_from,crate::kernel::actor_ref::uid_selector::UidSelector::from_raw,crate::kernel::actor_ref::uid_selector::UidSelector::ANY,crate::kernel::actor_ref::actor_uid::ActorUid::new,crate::kernel::actor_ref::actor_uid::ActorUid::UNDEFINED,crate::kernel::actor_ref::parent_cell::ParentCell::from_current
   BITS_START: crate::kernel::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::frequency_sketch::bits::Bits::power_of_two_exponent
-  LEDGER_START: crate::domain::rollup_problems::is_done,crate::domain::rollup_problems::RollupProblems::of,crate::domain::count_problems::CountProblems::of,crate::domain::goal_tally::GoalTally::start,crate::domain::goal_tally::GoalTally::add,crate::domain::goal_tally::GoalTally::is_complete
+  LEDGER_START: crate::domain::rollup_problems::is_done,crate::domain::rollup_problems::RollupProblems::of,crate::domain::count_problems::CountProblems::of,crate::domain::count_problems::CountProblems::green_counts_clean,crate::domain::goal_tally::GoalTally::start,crate::domain::goal_tally::GoalTally::add,crate::domain::goal_tally::GoalTally::is_complete
 
 jobs:
   verify:
