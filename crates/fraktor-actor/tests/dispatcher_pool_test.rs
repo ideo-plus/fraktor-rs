@@ -487,11 +487,13 @@ fn the_bootstrap_context_takes_the_default_dispatcher_over_its_registered_execut
 struct Refusing {
   inner: Box<dyn DispatcherExecutor>,
   refuse: Arc<AtomicBool>,
+  refused: Arc<AtomicUsize>,
 }
 
 impl DispatcherExecutor for Refusing {
   fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
     if self.refuse.load(Ordering::SeqCst) {
+      self.refused.fetch_add(1, Ordering::SeqCst);
       return Err(RejectedExecution::new(task));
     }
     self.inner.execute(task)
@@ -504,12 +506,13 @@ impl DispatcherExecutor for Refusing {
 
 struct RefusingFactory {
   refuse: Arc<AtomicBool>,
+  refused: Arc<AtomicUsize>,
 }
 
 impl DispatcherExecutorFactory for RefusingFactory {
   fn create(&self, name: &str) -> Box<dyn DispatcherExecutor> {
     let inner = ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).unwrap()).create(name);
-    Box::new(Refusing { inner, refuse: Arc::clone(&self.refuse) })
+    Box::new(Refusing { inner, refuse: Arc::clone(&self.refuse), refused: Arc::clone(&self.refused) })
   }
 
   fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
@@ -547,9 +550,11 @@ impl EventSink for HoldingSink {
 #[test]
 fn a_refusal_on_another_thread_during_a_report_is_reported_too() {
   let refuse = Arc::new(AtomicBool::new(false));
+  let refused = Arc::new(AtomicUsize::new(0));
+  let factory = RefusingFactory { refuse: Arc::clone(&refuse), refused: Arc::clone(&refused) };
   let dispatchers = Dispatchers::with_defaults()
     .with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5))
-    .with_executor("refusing", Arc::new(RefusingFactory { refuse: Arc::clone(&refuse) }), Throughput::new(5));
+    .with_executor("refusing", Arc::new(factory), Throughput::new(5));
   let mut system = pooled_system("PoolRefusalReports", dispatchers);
   let (first_tx, first) = mpsc::channel();
   let (release, release_rx) = mpsc::channel();
@@ -574,7 +579,15 @@ fn a_refusal_on_another_thread_during_a_report_is_reported_too() {
   });
   first.recv_timeout(WAIT).expect("the first refusal is being reported");
   let other = std::thread::spawn(move || two.tell("refused too", sender));
-  std::thread::sleep(Duration::from_millis(300));
+  // The other thread's ticket is refused twice (the first thread's two are
+  // counted already) before the first report is let go, so its report comes
+  // while the first one is under way.
+  let deadline = std::time::Instant::now() + WAIT;
+  while refused.load(Ordering::SeqCst) < 4 {
+    assert!(std::time::Instant::now() < deadline, "the other thread's ticket is refused");
+    std::thread::yield_now();
+  }
+  std::thread::sleep(Duration::from_millis(100));
   release.send(()).unwrap();
   reporting.join().unwrap();
   other.join().unwrap();
