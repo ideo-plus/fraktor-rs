@@ -3681,6 +3681,15 @@ impl SharedTables {
     }
   }
 
+  /// Returns the kind of the dispatcher `id` selects, following an alias to
+  /// the dispatcher it names, or `None` when it selects none.
+  fn dispatcher_kind_in(state: &ExecutorState, id: Option<&str>) -> Option<DispatcherKind> {
+    match Self::lookup_dispatcher_in(state, id) {
+      | DispatcherLookup::Configured(terminal) => state.dispatchers.kind_of(terminal),
+      | _ => None,
+    }
+  }
+
   /// Returns the dispatcher id a name selects, treating the empty
   /// string as the default id Pekko uses for an unspecified name.
   fn effective_dispatcher(id: Option<&str>) -> &str {
@@ -5629,10 +5638,9 @@ impl SharedTables {
     // `dispatch` runs it on the sender's thread
     // (`CallingThreadDispatcher.scala:232-246`): a temporary difference,
     // #1831.
-    let dispatcher = Self::effective_dispatcher(props.dispatcher()).to_string();
-    let (weak_gate, calling_thread) = self
-      .inner
-      .with(|s| (s.self_handle.clone(), s.dispatchers.kind_of(&dispatcher) == Some(DispatcherKind::CallingThread)));
+    let (weak_gate, calling_thread) = self.inner.with(|s| {
+      (s.self_handle.clone(), Self::dispatcher_kind_in(s, props.dispatcher()) == Some(DispatcherKind::CallingThread))
+    });
     let weak_gate = weak_gate.filter(|_| calling_thread);
     let gate = weak_gate.as_ref().and_then(Weak::upgrade);
     let mut hold = gate.as_deref().map(|gate| ParkedRunsHold::new(self, gate));
@@ -5687,8 +5695,7 @@ impl SharedTables {
       }
       self.require_restart_clock(&guardian_strategy);
     }
-    let dispatcher_name = Self::effective_dispatcher(props.dispatcher()).to_string();
-    let dispatcher_kind = self.inner.with(|s| s.dispatchers.kind_of(&dispatcher_name));
+    let dispatcher_kind = self.inner.with(|s| Self::dispatcher_kind_in(s, props.dispatcher()));
     if builtin_parent {
       let label = match name {
         | Some(name) => name.to_string(),

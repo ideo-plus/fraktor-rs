@@ -96,6 +96,12 @@ module calling_thread_dispatch {
 
   def canRun(t: Thread): bool = outerHolder == NONE or outerHolder == t
 
+  // Whether `m` was sent already. Each send carries a value of its own, so a
+  // value names one send (`pendingStillQueued` reads the queue by it).
+  def alreadySent(m: int): bool =
+    m == pendingSend or queue.indices().exists(i => queue[i] == m)
+      or processed.indices().exists(i => processed[i] == m)
+
   // Whether the handler of `m` tells its own actor from inside `receive`.
   pure def echoes(m: int): bool = m < ECHO and m % 2 == 1
 
@@ -162,6 +168,7 @@ module calling_thread_dispatch {
   action send(t: Thread, m: int): bool = all {
     sent < MAX_SENDS,
     m < ECHO,
+    not(alreadySent(m)),
     // A send from the thread that runs the actor comes from its handler.
     runner != t,
     sent' = sent + 1,
@@ -323,6 +330,7 @@ module calling_thread_dispatch {
   action directReceive(t: Thread, m: int): bool = all {
     sent < MAX_SENDS,
     m < ECHO,
+    not(alreadySent(m)),
     runner == NONE,
     pendingSend == -1,
     not(suspended),
