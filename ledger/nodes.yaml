@@ -5535,10 +5535,10 @@ nodes:
     module: actor-tests
     class: SchedulerSpec
     test_cases_approx: 2
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "原典52件のうち48件を移植し、48件が通る（#204）。負の Duration 4 件（L714-721, L734-741, L776-783 x2）は元帥項目 1328（e25500）でオーナー承認済みの除外。L870（LightArrayRevolverSchedulerAdjustConfigSpec）は #1174 の補正の口で移植した。#1174 で入った起動中の tick の補正の警告の出し先のずれ（docs/pekko-differences.md、#1187）が閉じるまで、一時的なずれのあるノードとして red のままにする。"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'event-filter', 'test-latch', 'within', 'await-assert', 'await-cond']
     premise_flags: ['thread-sleep', 'nano-time']
@@ -5616,6 +5616,7 @@ nodes:
       kind: auxiliary
       reason: "#1211 系の終了で close のタスクが失敗したとき、原典の close（LightArrayRevolverScheduler.scala:188-205）どおり系の log に出し、後のタスクも走ることを検証する回帰テスト。"
   goal: G0issue204
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/SegmentedRecencyListSpec.scala
   name: actor-tests:SegmentedRecencyListSpec
   kind: test

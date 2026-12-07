@@ -1466,7 +1466,7 @@ impl Executor {
       // created, before any logger starts, so only the `StandardOutLogger`
       // that `startStdoutLogger` subscribed first prints it
       // (`ActorSystem.scala:985-996`, `LightArrayRevolverScheduler.scala:62-87`).
-      let source = format!("{SYSTEM_LOG_SOURCE_PREFIX}({})", root.root().name());
+      let source = alloc::format!("{SYSTEM_LOG_SOURCE_PREFIX}({})", root.root().name());
       StandardOutLogger::print(&Warning::new(source, 0, &warning));
     }
     let dead_letters_shared = Arc::new(DeadLettersShared::new());

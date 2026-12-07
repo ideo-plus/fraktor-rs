@@ -31,6 +31,7 @@ actor-tests/src/test/scala/org/apache/pekko/actor/ProviderSelectionSpec.scala	no
 actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/RelativeActorPathSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/RestartStrategySpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/actor/SchedulerSpec.scala	unclassified
 actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorMiscSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorTreeSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/Ticket669Spec.scala	no-report
