@@ -228,7 +228,7 @@ fn outcome_of_a_guardian_on(name: &str, props: Props) -> GuardianOutcome {
   let dead_letters = Arc::new(Mutex::new(0_usize));
   let count = Arc::clone(&dead_letters);
   let listener =
-    sys.classic().downgrade().function_ref("dead-letters", move |_: &ClassicActorRef, message: Message| {
+    sys.classic().downgrade().function_ref("dead-letters", move |_: Option<&ClassicActorRef>, message: Message| {
       if message.downcast_ref::<DeadLetter>().is_some() {
         *count.lock().expect("lock dead letters") += 1;
       }
