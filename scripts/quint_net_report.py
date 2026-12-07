@@ -8,7 +8,7 @@ failure there means a merged change broke a spec or a fixture without the
 merge group seeing it. The issue names the commit, the PR in its squash
 title, the failed jobs, and the one-line switch that turns the merge group
 back to running every part. Run by .github/workflows/quint-net.yml with
-RUN_ID, RUN_URL and HEAD_SHA.
+RUN_ID, RUN_ATTEMPT, RUN_URL and HEAD_SHA.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SWITCH_FILE = "scripts/ci_quint_parts.py"
-SWITCH = "MERGE_GROUP_SELECTIVE = True"
+SWITCH = re.compile(r"^MERGE_GROUP_SELECTIVE = (True|False)$")
 NET_PARTS = ("quint (specs)", "quint (fixtures)")
 LABELS = ("bug", "severity:major", "ci")
 MILESTONE = "基盤：crate 構造・CI・検証の仕組み"
@@ -42,7 +42,7 @@ def pr_number(message: str) -> str | None:
 
 def switch_line(text: str) -> int | None:
     for number, line in enumerate(text.splitlines(), start=1):
-        if line.strip() == SWITCH:
+        if SWITCH.match(line.strip()):
             return number
     return None
 
@@ -52,7 +52,7 @@ def title(sha: str) -> str:
 
 
 def body(sha: str, run_url: str, parts: list[str], pr: str | None, line: int | None) -> str:
-    where = f"`{SWITCH_FILE}` の {line} 行目" if line else f"`{SWITCH_FILE}` の `{SWITCH}` の行"
+    where = f"`{SWITCH_FILE}` の {line} 行目" if line else f"`{SWITCH_FILE}` の `MERGE_GROUP_SELECTIVE` の行"
     origin = f"#{pr}" if pr else "（コミットの題から PR を読めなかった）"
     jobs = "\n".join(f"- {name}" for name in parts)
     return f"""# 起票のきっかけ
@@ -95,7 +95,10 @@ def gh(*args: str) -> str:
 def main() -> int:
     repo = os.environ["GITHUB_REPOSITORY"]
     run_id, run_url, sha = os.environ["RUN_ID"], os.environ["RUN_URL"], os.environ["HEAD_SHA"]
-    jobs = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"))
+    # The attempt of the event: a re-run must not hide the failure it reports.
+    attempt = os.environ.get("RUN_ATTEMPT", "1")
+    jobs = json.loads(gh("api", "--paginate", "--slurp",
+                         f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"))
     parts = failed_parts([job for page in jobs for job in page["jobs"]])
     if not parts:
         print("No spec or fixture part failed; nothing to report.")

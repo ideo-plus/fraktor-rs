@@ -80,8 +80,12 @@ def changed_paths(merge_group_base: str) -> list[str] | None:
     if not merge_group_base:
         return git_diff("HEAD^1")
     try:
-        subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", merge_group_base],
-                       check=True, capture_output=True, text=True)
+        present = subprocess.run(["git", "cat-file", "-e", f"{merge_group_base}^{{commit}}"],
+                                 capture_output=True).returncode == 0
+        if not present:
+            # The repository is public, so the fetch needs no credentials.
+            subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", merge_group_base],
+                           check=True, capture_output=True, text=True)
         return git_diff(merge_group_base)
     except subprocess.CalledProcessError as error:
         print(f"::warning::cannot diff against the merge group base {merge_group_base}; "

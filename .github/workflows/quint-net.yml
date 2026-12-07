@@ -18,6 +18,10 @@ permissions: {}
 jobs:
   report:
     name: Report a failed Quint part on main
+    # Reports of one commit take turns, so a second one finds the first issue.
+    concurrency:
+      group: quint-net-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
     if: ${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'failure' }}
     permissions:
       actions: read
@@ -33,6 +37,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: python3 scripts/quint_net_report.py
