@@ -139,26 +139,45 @@ def render_report(
     return "\n".join(lines)
 
 
-def upsert_daily_issue(repository: str, body: str) -> str:
-    """Create or update the single open daily tracking issue."""
-    listed = subprocess.check_output(
-        ["gh", "issue", "list", "--repo", repository, "--state", "open", "--limit", "100", "--json", "number,title"],
+def upsert_daily_issue(repository: str, body: str, *, run_cmd=subprocess.run) -> str:
+    """Create or update the single open daily tracking issue via title search."""
+    listed = run_cmd(
+        [
+            "gh",
+            "issue",
+            "list",
+            "--repo",
+            repository,
+            "--state",
+            "open",
+            "--search",
+            f'in:title "{DAILY_ISSUE_TITLE}"',
+            "--limit",
+            "20",
+            "--json",
+            "number,title",
+        ],
+        check=True,
+        capture_output=True,
         text=True,
-    )
+    ).stdout
     existing = next((i["number"] for i in json.loads(listed) if i["title"] == DAILY_ISSUE_TITLE), None)
     if existing is not None:
-        subprocess.run(
+        run_cmd(
             ["gh", "issue", "edit", str(existing), "--repo", repository, "--body-file", "-"],
             input=body,
             text=True,
             check=True,
+            capture_output=True,
         )
         return f"updated #{existing}"
-    out = subprocess.check_output(
+    out = run_cmd(
         ["gh", "issue", "create", "--repo", repository, "--title", DAILY_ISSUE_TITLE, "--body-file", "-"],
         input=body,
         text=True,
-    ).strip()
+        check=True,
+        capture_output=True,
+    ).stdout.strip()
     return f"created {out}"
 
 

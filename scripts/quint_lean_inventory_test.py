@@ -24,7 +24,12 @@ from quint_lean_coverage_guard import (  # noqa: E402
     guard_errors,
     is_refresh_pr,
 )
-from quint_lean_daily_report import check_stale_grandfathered, collect_exempt_lines_since  # noqa: E402
+from quint_lean_daily_report import (  # noqa: E402
+    DAILY_ISSUE_TITLE,
+    check_stale_grandfathered,
+    collect_exempt_lines_since,
+    upsert_daily_issue,
+)
 from quint_lean_inventory import LEAN_THM_RE  # noqa: E402
 from quint_lean_pr_scope import PrScopeOptions, check_pr_scope  # noqa: E402
 
@@ -420,6 +425,23 @@ class QuintLeanDailyReportTest(unittest.TestCase):
             self.assertEqual(len(exempts), 1)
             self.assertEqual(exempts[0][2], "myAction")
             self.assertIn("並行順序", exempts[0][3])
+
+    def test_upsert_daily_issue_updates_existing_past_100_open_issues(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            if cmd[:3] == ["gh", "issue", "list"]:
+                self.assertIn("--search", cmd)
+                self.assertIn(f'in:title "{DAILY_ISSUE_TITLE}"', cmd)
+                payload = [{"number": 999, "title": DAILY_ISSUE_TITLE}]
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        result = upsert_daily_issue("ideo-plus/fraktor-rs", "report body", run_cmd=fake_run)
+        self.assertEqual(result, "updated #999")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][:4], ["gh", "issue", "edit", "999"])
 
 
 if __name__ == "__main__":

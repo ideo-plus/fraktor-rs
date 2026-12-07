@@ -1803,7 +1803,7 @@
    - `Lean 対象外：<項目名>（理由）`：項目名が一致し、括弧内の理由が空でないことを確かめる。
    - 表（`docs/design/quint-lean-coverage.md`）に既に行がある項目はそのまま通る。
 4. **一度きりの一時除外リスト（`GRANDFATHERED_OPEN_PRS`）**：
-   - `#1710` 導入時点で既に open だった PR 9 本（`#1681`, `#1716`, `#1721`, `#1729`, `#1738`, `#1770`, `#1808`, `#1811`, `#1817`。元の 13 本のうち `#1508`, `#1806`, `#1711`, `#1807` はマージ済み）を `scripts/quint_lean_pr_scope.py` に名指しで載せ、`pull_request` / `merge_group` で一度きり通す。
+   - `python3 scripts/quint_lean_probe_open_prs.py --exclude-pr 1710 --ignore-exemptions` で全 open PR（下書き含む）へ当て込み、検査で落ちた 7 本（`#1681`, `#1721`, `#1729`, `#1738`, `#1770`, `#1808`, `#1817`）を `scripts/quint_lean_pr_scope.py` に名指しで載せ、`pull_request` / `merge_group` で一度きり通す。
    - 消し忘れ防止（一覧の PR がすべて閉じたら一覧を空にするよう求めて落とす検査）は毎日の定時 workflow（`scripts/quint_lean_daily_report.py`）だけに置き、PR ごとの検査や `merge_group` には置かない。
 
 ### 6.3 負の対照の試験（`scripts/quint_lean_inventory_test.py`）

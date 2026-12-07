@@ -34,7 +34,7 @@ GATE_INPUTS = {
         "scripts/check_test_files_run*.py", "tools/opencode-router/*", "*_test.py", "*.sh",
         "scripts/quint_lean_inventory*.py", "scripts/quint_lean_coverage_check.py",
         "scripts/quint_lean_coverage_guard.py", "scripts/quint_lean_pr_scope.py",
-        "scripts/quint_lean_daily_report.py",
+        "scripts/quint_lean_daily_report.py", "scripts/quint_lean_probe_open_prs.py",
         "docs/design/quint-lean-coverage.md", "*.qnt", "tools/lean/*.lean",
         "package.json", "rust-toolchain.toml",
     ),
