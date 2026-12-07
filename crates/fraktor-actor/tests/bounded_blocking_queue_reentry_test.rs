@@ -30,10 +30,10 @@ use std::time::Duration;
 // The bundle defines the std execution host the kernel links against.
 use fraktor_actor as _;
 use fraktor_actor_adaptor_std::CondvarQueueConditionFactory;
-use fraktor_actor_kernel::kernel::bounded_blocking_queue::{BoundedBlockingQueue, DrainTarget};
+use fraktor_actor_kernel::kernel::bounded_blocking_queue::{BoundedBlockingQueue, DrainTarget, Tagged};
 use fraktor_actor_kernel::kernel::sync::SpinLockFactory;
 
-type Queue<E> = BoundedBlockingQueue<E, VecDeque<E>>;
+type Queue<E> = BoundedBlockingQueue<E, VecDeque<Tagged<E>>>;
 
 fn queue<E>(capacity: usize) -> Queue<E> {
   BoundedBlockingQueue::new(capacity, Some(VecDeque::new()), &SpinLockFactory, &CondvarQueueConditionFactory)
@@ -180,4 +180,33 @@ fn a_call_from_inside_an_element_equality_panics() {
   WATCHED.with(|slot| *slot.borrow_mut() = None);
   assert!(inside.is_err(), "the call from inside the equality must panic");
   assert_eq!(watched.len(), 1, "the queue is usable again after the panic");
+}
+
+// The iterator's `remove` takes out the very element `next` returned, as
+// Pekko's does by `eq` (`BoundedBlockingQueue.scala:265-276`, #1768): an
+// equal element put in after the snapshot is another element and stays.
+#[test]
+fn iterator_remove_takes_out_the_element_it_returned_and_not_an_equal_one() {
+  let source = queue(2);
+  source.put(String::from("a"));
+  let mut iterator = source.iterator();
+  assert_eq!(iterator.next().as_deref(), Some("a"));
+  assert_eq!(source.poll().as_deref(), Some("a"));
+  source.put(String::from("a"));
+  iterator.remove();
+  assert_eq!(source.to_vec(), [String::from("a")], "the equal element put in later is not the one returned");
+}
+
+#[test]
+fn iterator_remove_takes_out_the_element_it_returned_while_the_queue_holds_it() {
+  let source = queue(3);
+  for element in ["a", "b", "a"] {
+    source.put(String::from(element));
+  }
+  let mut iterator = source.iterator();
+  assert_eq!(iterator.next().as_deref(), Some("a"));
+  assert_eq!(iterator.next().as_deref(), Some("b"));
+  assert_eq!(iterator.next().as_deref(), Some("a"));
+  iterator.remove();
+  assert_eq!(source.to_vec(), [String::from("a"), String::from("b")], "the last `a` returned is the one removed");
 }

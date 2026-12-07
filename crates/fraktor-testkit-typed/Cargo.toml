@@ -120,6 +120,15 @@ path = "tests/testkit/actor_test_kit_spec.rs"
 name = "actor_test_kit_java_test"
 path = "tests/testkit/actor_test_kit_java_test.rs"
 
+# Contract tests for ActorContext message adapters and ask (#1334).
+[[test]]
+name = "behavior_test_kit_adapter_ask_test"
+path = "tests/testkit/behavior_test_kit_adapter_ask_test.rs"
+
+# MBT replay of actor_context_adapter_ask.qnt (#1334).
+[[test]]
+name = "actor_context_adapter_ask_mbt_test"
+path = "tests/testkit/actor_context_adapter_ask_mbt_test.rs"
 # The typed actors of a kernel system through ActorTestKit and TestProbe (#1394).
 [[test]]
 name = "actor_test_kit_test"

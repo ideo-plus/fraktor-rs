@@ -17,26 +17,38 @@
 //! Synchronous testing of a behavior without an actor system.
 
 mod actor_thread_guard;
+mod adapt_registered;
 mod any_inbox_ref;
+mod ask_initiated;
 mod behavior_test_kit_value;
 mod captured_log_event;
 mod effect;
+mod function_ref;
+mod ignore_ref;
 mod inbox_ref;
+mod message_adapter;
 mod message_queue;
+mod registered_adapter_ref;
 mod reply_inbox;
 mod spawned;
+mod spawned_adapter;
 mod spawned_anonymous;
+mod spawned_anonymous_adapter;
 mod starting_child;
 mod stubbed_actor_context;
 mod stubbed_child;
 mod stubbed_logger;
 mod test_inbox;
 
+pub use ask_initiated::AskInitiated;
 pub use behavior_test_kit_value::BehaviorTestKit;
 pub use captured_log_event::CapturedLogEvent;
 pub use effect::Effect;
+pub use message_adapter::MessageAdapter;
 pub use reply_inbox::ReplyInbox;
 pub use spawned::Spawned;
+pub use spawned_adapter::SpawnedAdapter;
 pub use spawned_anonymous::SpawnedAnonymous;
+pub use spawned_anonymous_adapter::SpawnedAnonymousAdapter;
 pub use stubbed_actor_context::StubbedActorContext;
 pub use test_inbox::TestInbox;

@@ -15,6 +15,10 @@
   (on the step, the job's defaults or the workflow's defaults). pwsh, the
   default there, does not stop at a failing line, so only the last line
   decides the step (#1034).
+- check-pr: every step of ci.yml's check job is one scripts/check_pr.sh runs
+  too or one listed as CI-only with the reason, and every cargo command of the
+  job is among the calls of `check_pr.sh --all`, so a combination merge_group
+  builds is built before the push (#1956, check_workflows_check_pr.py).
 
 These are the CI design bugs (type 3) of the shift-left classification of item 2226.
 """
@@ -29,6 +33,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_workflows_check_pr  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -135,7 +142,13 @@ def windows_shell_violations(path: str, workflow: dict) -> list[Violation]:
     return found
 
 
-RULES = (edited_violations, bot_event_violations, windows_shell_violations)
+def check_pr_violations(path: str, workflow: dict) -> list[Violation]:
+    return check_workflows_check_pr.check_pr_violations(
+        path, workflow, lambda rule, message: Violation(path, rule, message),
+    )
+
+
+RULES = (edited_violations, bot_event_violations, windows_shell_violations, check_pr_violations)
 
 
 def lint(path: str, text: str) -> list[Violation]:
