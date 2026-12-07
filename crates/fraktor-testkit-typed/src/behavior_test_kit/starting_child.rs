@@ -27,6 +27,7 @@ use fraktor_actor_typed::{
 };
 
 use crate::behavior_test_kit::{
+  actor_thread_guard::ActorThreadGuard,
   behavior_test_kit_value::BehaviorTestKit,
   message_queue::MessageQueue,
   stubbed_actor_context::StubbedActorContext,
@@ -76,6 +77,12 @@ impl StartingChild {
     let (path, uid, queue) = self.dead_letters;
     let dead_letters = TestInbox::over(path, uid, queue);
     BehaviorTestKit::resumed(initial, current, self.context.into_typed(self_inbox, dead_letters))
+  }
+
+  /// Marks the calling thread as the one the child runs on until the guard
+  /// is dropped.
+  pub(crate) fn enter_actor_thread(&self) -> ActorThreadGuard {
+    self.context.enter_actor_thread()
   }
 }
 

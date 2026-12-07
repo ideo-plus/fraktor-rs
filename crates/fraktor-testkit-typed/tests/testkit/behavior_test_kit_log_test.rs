@@ -140,3 +140,26 @@ fn actor_context_adapter_log_is_noop_in_running_system() {
   actor.tell("ok");
   probe.expect_message("ok");
 }
+
+// A child of the stubbed context starts on its own actor thread, so its
+// setup may log, and the lines are read through the child's test kit.
+#[test]
+fn a_spawned_child_may_log_while_it_starts() {
+  let child = Behaviors::setup(|context: &mut dyn ActorContext<()>| {
+    context.set_logger_name("child.logger");
+    context.log().info("child");
+    Behaviors::empty::<()>()
+  });
+  let spawned = std::sync::Arc::new(std::sync::Mutex::new(None));
+  let spawned_in_parent = std::sync::Arc::clone(&spawned);
+  let parent = Behaviors::receive(move |context, (): ()| {
+    let child_ref = context.spawn(child.clone(), "child");
+    *spawned_in_parent.lock().unwrap() = Some(child_ref);
+    Behaviors::same()
+  });
+  let mut testkit = BehaviorTestKit::new(parent);
+  testkit.run(());
+  let child_ref = spawned.lock().unwrap().take().expect("the parent spawned the child");
+  let kit = testkit.child_test_kit(&child_ref);
+  assert_eq!(kit.log_entries(), vec![CapturedLogEvent::new(LogLevel::Info, "child")]);
+}

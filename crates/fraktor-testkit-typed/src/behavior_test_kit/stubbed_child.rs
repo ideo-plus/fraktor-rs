@@ -56,7 +56,13 @@ impl StubbedChild {
     let queue = MessageQueue::default();
     let actor_ref = ActorRef::new(Arc::new(AnyInboxRef::new(path.clone(), uid, queue.clone())));
     let mut context = StartingChild::new(actor_ref.clone(), path, uid, queue);
-    let started = behavior.start(&mut context);
+    // The child starts on its own actor thread, as its own test kit's
+    // constructor runs it in Pekko, so its setup may use its context's log;
+    // the guard is released on a panic as well.
+    let started = {
+      let _guard = context.enter_actor_thread();
+      behavior.start(&mut context)
+    };
     Self { behavior, actor_ref, started: Some((started, context)), test_kit: None }
   }
 
