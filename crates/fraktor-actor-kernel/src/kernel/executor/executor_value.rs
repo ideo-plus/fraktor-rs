@@ -2661,9 +2661,7 @@ impl SharedTables {
 
   /// Panics when a finite receive timeout cannot be timed.
   pub(crate) fn require_receive_timeout_clock(&self) {
-    if self.now_opt().is_none() {
-      panic!("a finite receive timeout needs a monotonic clock, but this system has none");
-    }
+    assert!(self.now_opt().is_some(), "a finite receive timeout needs a monotonic clock, but this system has none");
   }
 
   /// Registers a payload type whose messages do not influence the receive
@@ -5679,11 +5677,7 @@ impl SharedTables {
       // (`TestActorRef.scala:37-41` refuses only a `RepointableActorRef`).
       let provided_guardian = self.has_provided_user_guardian() && &parent == self.user_guardian();
       if let Some(created) = self.mailbox_of(&parent).and_then(|mailbox| mailbox.cell_is_created()) {
-        if !created && !self.is_running(&parent) && !provided_guardian {
-          panic!(
-            "cannot attach a TestActor to an unstarted top-level actor, ensure that it is started by sending a message and observing the reply"
-          );
-        }
+        assert!(created || self.is_running(&parent) || provided_guardian, "cannot attach a TestActor to an unstarted top-level actor, ensure that it is started by sending a message and observing the reply");
       }
       let strategy = match existing_strategy {
         | Some(strategy) => strategy,
@@ -5741,9 +5735,7 @@ impl SharedTables {
   /// system to this call.
   #[cfg(feature = "test-support")]
   fn receive_directly_in_run(&self, target: &ActorRef, message: Message, sender: ActorRef) -> RunOutcome {
-    if self.is_actor_terminated(target) {
-      panic!("underlying actor is terminated");
-    }
+    assert!(!self.is_actor_terminated(target), "underlying actor is terminated");
     let mailbox = self.mailbox_of(target);
     let Some(AcquireCell::Acquired(cell)) = mailbox.as_ref().map(|mailbox| mailbox.acquire_cell_for_run()) else {
       panic!("cannot receive directly while the actor cell is outside its mailbox");
@@ -9988,9 +9980,7 @@ impl SharedTables {
   fn fail_unsuspended_restart(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
     let message =
       alloc::format!("assertion failed: mailbox must be suspended during restart, status={}", mailbox.current_status());
-    if self.inner.with(|s| s.catcher.is_none()) {
-      panic!("{message}");
-    }
+    assert!(!self.inner.with(|s| s.catcher.is_none()), "{message}");
     let failure = Failure {
       child: cell.self_ref(),
       kind: FailureKind::NonException,

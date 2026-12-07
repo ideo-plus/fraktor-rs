@@ -120,9 +120,7 @@ impl SchedulerSettings {
     if self.tick_duration >= minimum {
       return (self, None);
     }
-    if self.error_on_tick_duration_verification_failed {
-      panic!("{requirement}");
-    }
+    assert!(!self.error_on_tick_duration_verification_failed, "{requirement}");
     let adjusted = Self { tick_duration: minimum, ..self };
     let millis = minimum.as_millis();
     (adjusted, Some(alloc::format!("{requirement}, adjusted to {millis}ms now.")))
@@ -136,9 +134,7 @@ impl SchedulerSettings {
   /// Panics when `ticks_per_wheel` is not a positive power of two, matching
   /// Pekko's `LightArrayRevolverScheduler` requirement.
   pub fn with_ticks_per_wheel(mut self, ticks_per_wheel: u32) -> Self {
-    if !ticks_per_wheel.is_power_of_two() {
-      panic!("ticks-per-wheel must be a power of 2");
-    }
+    assert!(ticks_per_wheel.is_power_of_two(), "ticks-per-wheel must be a power of 2");
     self.ticks_per_wheel = ticks_per_wheel;
     self
   }

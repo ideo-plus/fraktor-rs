@@ -117,9 +117,7 @@ impl Actor for ParentActor {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&str>() == Some(&"boom") {
-      panic!("boom");
-    }
+    assert!(message.downcast_ref::<&str>() != Some(&"boom"), "boom");
   }
 }
 
@@ -660,9 +658,10 @@ fn a_failing_debug_subscriber_fails_neither_the_lifecycle_nor_the_system() {
   let source = system.dead_letters().path().parent().with_child("user").with_child("target").to_string();
   let failing_source = source.clone();
   let failing = system.function_ref("failingDebugSubscriber", move |_: Option<&ActorRef>, message: Message| {
-    if message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == failing_source) {
-      panic!("the Debug subscriber fails");
-    }
+    assert!(
+      !message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == failing_source),
+      "the Debug subscriber fails"
+    );
   });
   assert!(system.event_stream().subscribe(Some(failing), EventClass::of::<Debug>()));
 

@@ -180,9 +180,7 @@ impl Actor for TimerActor {
         context.stash();
       }
     } else if let Some(payload) = message.downcast_ref::<Payload>() {
-      if self.fail_on_payload {
-        panic!("the spec's deliverTimerAndFail");
-      }
+      assert!(!self.fail_on_payload, "the spec's deliverTimerAndFail");
       if self.stashing {
         context.stash();
       } else {

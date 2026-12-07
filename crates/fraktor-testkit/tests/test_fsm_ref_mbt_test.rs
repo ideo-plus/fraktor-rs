@@ -178,9 +178,7 @@ struct Crash;
 struct NamedTimerMessage;
 
 fn transition(cell: &Cell, message: &Message) -> Option<FsmState<u8, u32>> {
-  if message.is::<Crash>() {
-    panic!("the replay restarts the machine");
-  }
+  assert!(!message.is::<Crash>(), "the replay restarts the machine");
   if !(message.is::<Ordinary>() || message.is::<NamedTimerMessage>() || message.is::<StateTimeout>()) {
     return None;
   }

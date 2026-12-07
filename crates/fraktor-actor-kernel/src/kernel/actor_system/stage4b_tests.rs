@@ -139,9 +139,7 @@ impl Actor for Worker {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure of {}", self.name);
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of {}", self.name);
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.log.lock().unwrap().push(std::format!("{}:{text}", self.name));
     }
@@ -163,9 +161,7 @@ struct Parent {
 
 impl Actor for Parent {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure of {}", self.name);
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of {}", self.name);
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.log.lock().unwrap().push(std::format!("{}:receive:{text}", self.name));
     }
@@ -664,9 +660,7 @@ impl Actor for LateStarter {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure of {}", self.name);
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of {}", self.name);
   }
 }
 
@@ -745,9 +739,7 @@ impl Actor for WaitsForItsChild {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure of the waiting child");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the waiting child");
   }
 }
 
@@ -832,9 +824,7 @@ impl Actor for KeepsItsChild {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure of the keeping parent");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the keeping parent");
   }
 }
 
@@ -901,9 +891,7 @@ impl Actor for CreatesFromPreRestart {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure of the creating parent");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the creating parent");
   }
 }
 
@@ -985,9 +973,7 @@ impl Actor for FailsPostRestart {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure of the post_restart actor");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the post_restart actor");
   }
 }
 

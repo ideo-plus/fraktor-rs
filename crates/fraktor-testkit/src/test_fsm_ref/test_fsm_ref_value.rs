@@ -220,9 +220,7 @@ where
         break;
       }
     }
-    if system.is_actor_terminated(&actor_ref) {
-      panic!("the machine at {} failed to start", actor_ref.path());
-    }
+    assert!(!system.is_actor_terminated(&actor_ref), "the machine at {} failed to start", actor_ref.path());
     handle.set_actor_ref(actor_ref.clone());
     let name = actor_ref.path().name().to_string();
     let stop_driver = Arc::new(AtomicBool::new(false));
@@ -267,9 +265,7 @@ where
   /// Panics as Pekko's `underlyingActor` does once the machine has
   /// stopped. Every accessor that goes through it calls this first.
   fn check_not_terminated(&self) {
-    if self.actor_gone() {
-      panic!("underlying actor is terminated");
-    }
+    assert!(!self.actor_gone(), "underlying actor is terminated");
   }
 
   /// Processes everything sent to the machine before this call, then
@@ -291,9 +287,11 @@ where
     let sentinel = self.handle.send_sentinel();
     let started = Instant::now();
     while self.handle.processed_sequence() < sentinel && !self.actor_gone() {
-      if started.elapsed() > PROBE_TIMEOUT {
-        panic!("timeout while waiting for the machine at {} to process what was sent before", self.actor_ref.path());
-      }
+      assert!(
+        started.elapsed() <= PROBE_TIMEOUT,
+        "timeout while waiting for the machine at {} to process what was sent before",
+        self.actor_ref.path()
+      );
       if !self.system.run_one() {
         std::thread::sleep(Duration::from_millis(1));
       }
@@ -434,9 +432,11 @@ where
     let result = self.handle.set_state_on_caller(&self.system, state_name, state_data, timeout, stop_reason, |probe| {
       let started = Instant::now();
       while !probe() && !self.actor_gone() {
-        if started.elapsed() > PROBE_TIMEOUT {
-          panic!("timeout while waiting for the machine at {} to process what was sent before", self.actor_ref.path());
-        }
+        assert!(
+          started.elapsed() <= PROBE_TIMEOUT,
+          "timeout while waiting for the machine at {} to process what was sent before",
+          self.actor_ref.path()
+        );
         if !system.run_one() {
           std::thread::sleep(Duration::from_millis(1));
         }

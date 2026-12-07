@@ -125,9 +125,7 @@ struct DroppedActor {
 impl Drop for DroppedActor {
   fn drop(&mut self) {
     self.log.lock().unwrap().push("cell dropped");
-    if self.panics && !std::thread::panicking() {
-      panic!("the cell's drop failed");
-    }
+    assert!(!self.panics || std::thread::panicking(), "the cell's drop failed");
   }
 }
 

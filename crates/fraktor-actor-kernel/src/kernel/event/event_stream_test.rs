@@ -305,9 +305,10 @@ fn stream_with_failing_debug_recipient(
   let subscriber = system.function_ref("subscriber", |_: Option<&ActorRef>, _: Message| {});
   let trigger = format!("unsubscribing {} {removal}", subscriber.path());
   let failing = system.function_ref("failingRecipient", move |_: Option<&ActorRef>, message: Message| {
-    if message.downcast_ref::<Debug>().is_some_and(|debug| debug.message().starts_with(&trigger)) {
-      panic!("the Debug recipient fails");
-    }
+    assert!(
+      !message.downcast_ref::<Debug>().is_some_and(|debug| debug.message().starts_with(&trigger)),
+      "the Debug recipient fails"
+    );
   });
   stream.subscribe(Some(recorder), EventClass::of::<Debug>());
   stream.subscribe(Some(failing), EventClass::of::<Debug>());
