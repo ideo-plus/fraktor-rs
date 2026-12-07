@@ -19,14 +19,12 @@
 //   (Pekko v2.0.0)
 // Original test names are kept as comments next to the ported cases.
 //
-// Five of the nine cases are ported here: the three that check
-// `onTermination` on its own (#302) and the two `LoggingFSM` cases
-// (`:263-313`, `:315-333`, #1658). The others are not in this file yet:
-// "unlock the lock" (`:120-169`) logs through the actor's own `log.warning`,
-// "log termination" (`:171-187`) reads the error's logger name, "allow
-// transforming of state results" (`:335-352`) needs `transform`, and "allow
-// cancelling stateTimeout by issuing forMax(Duration.Inf)" (`:354-384`) is a
-// timing case. The termination contract of the first and of the
+// Eight of the nine cases are ported here: "unlock the lock" (`:120-169`),
+// "log termination" (`:171-187`), the three `onTermination` cases (`:189-261`),
+// the two `LoggingFSM` cases (`:263-313`, `:315-333`, #1658), and "allow
+// cancelling stateTimeout by issuing forMax(Duration.Inf)" (`:354-386`). The
+// remaining case, "allow transforming of state results" (`:335-352`), needs
+// `transform`. The termination contract of the first and of the
 // `LoggingFSM` case is checked in `fsm_termination_test.rs`.
 //
 // The original's machines are `FSM[Int, Null]` and `FSM[String, Null]`, whose
@@ -42,18 +40,19 @@ use core::time::Duration;
 
 use std::sync::{Arc, OnceLock};
 
-use fraktor_actor_kernel::kernel::actor::logging::{ActorLogClass, Debug, LogEvent, LogLevel};
+use fraktor_actor_kernel::kernel::actor::logging::{ActorLogClass, Debug, Error as LoggingError, LogEvent, LogLevel};
 use fraktor_actor_kernel::kernel::actor::{
-  ActorContext, CurrentState, DebugSettings, Fsm, FsmLogEntry, FsmState, FsmStopReason, FsmView, LoggingSettings,
-  Props, SubscribeTransitionCallBack,
+  Actor, ActorContext, CurrentState, DebugSettings, Fsm, FsmLogEntry, FsmState, FsmStopReason, FsmTimeout, FsmView,
+  LoggingSettings, Props, StateTimeout, SubscribeTransitionCallBack, Transition,
 };
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
-use fraktor_testkit::test_kit::TestProbe;
+use fraktor_testkit::test_kit::{TestLatch, TestProbe};
 
 const SPEC_SYSTEM_NAME: &str = "FSMActorSpec";
 
@@ -228,6 +227,270 @@ fn cancels_all_timers_when_terminated() {
 
   fsm.tell("stop", spec.test_actor());
   spec.expect_msg_within(Duration::from_secs(1), &"stopped");
+  spec.terminate();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LockState {
+  Locked,
+  Open,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CodeState {
+  so_far: String,
+  code: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Hello;
+
+#[derive(Clone, Copy, Debug)]
+struct Bye;
+
+struct LockLatches {
+  unlocked: TestLatch,
+  locked: TestLatch,
+  unhandled: TestLatch,
+  terminated: TestLatch,
+  transition: TestLatch,
+  initial_state: TestLatch,
+  transition_callback: TestLatch,
+}
+
+impl LockLatches {
+  fn new(spec: &FraktorSpec) -> Self {
+    let settings = spec.test_kit_settings();
+    Self {
+      unlocked: TestLatch::new(1, settings),
+      locked: TestLatch::new(1, settings),
+      unhandled: TestLatch::new(1, settings),
+      terminated: TestLatch::new(1, settings),
+      transition: TestLatch::new(1, settings),
+      initial_state: TestLatch::new(1, settings),
+      transition_callback: TestLatch::new(1, settings),
+    }
+  }
+}
+
+struct TransitionTester {
+  initial_state: TestLatch,
+  transition_callback: TestLatch,
+}
+
+impl Actor for TransitionTester {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<Transition<LockState>>().is_some() {
+      self.transition_callback.open();
+      return;
+    }
+    if let Some(current) = message.downcast_ref::<CurrentState<LockState>>() {
+      if current.state == LockState::Locked {
+        self.initial_state.open();
+      }
+    }
+  }
+}
+
+struct LockTester {
+  lock: ActorRef,
+  answer_latch: TestLatch,
+}
+
+impl Actor for LockTester {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<Hello>().is_some() {
+      self.lock.tell("hello", context.self_ref());
+    } else if word(&message) == Some("world") {
+      self.answer_latch.open();
+    } else if message.downcast_ref::<Bye>().is_some() {
+      self.lock.tell("bye", context.self_ref());
+    }
+  }
+}
+
+// "unlock the lock" (`:120-169`)
+#[test]
+fn unlocks_the_lock() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let timeout = Duration::from_secs(2);
+  let latches = Arc::new(LockLatches::new(&spec));
+
+  let lock_latches = Arc::clone(&latches);
+  let lock = spec.system_mut().actor_of(Props::new(move || {
+    let latches = Arc::clone(&lock_latches);
+    let mut fsm: Fsm<LockState, CodeState> = Fsm::new();
+    fsm.start_with(LockState::Locked, CodeState { so_far: String::new(), code: String::from("33221") });
+    let unlocked = latches.unlocked.clone();
+    fsm.when(
+      LockState::Locked,
+      move |_context: &mut ActorContext<'_>, _view: &FsmView<LockState>, event: &Message, data: &CodeState| {
+        if let Some(&digit) = event.downcast_ref::<char>() {
+          let mut next = data.so_far.clone();
+          next.push(digit);
+          if next.len() < data.code.len() {
+            return Some(FsmState::stay().using(CodeState { so_far: next, code: data.code.clone() }));
+          }
+          if next == data.code {
+            unlocked.open();
+            return Some(
+              FsmState::goto(LockState::Open)
+                .using(CodeState { so_far: String::new(), code: data.code.clone() })
+                .for_max(FsmTimeout::After(Duration::from_secs(1))),
+            );
+          }
+          return Some(FsmState::stay().using(CodeState { so_far: String::new(), code: data.code.clone() }));
+        }
+        match word(event)? {
+          | "hello" => Some(FsmState::stay().replying("world")),
+          | "bye" => Some(FsmState::stop_with_reason(FsmStopReason::Shutdown)),
+          | _ => None,
+        }
+      },
+    );
+    let locked = latches.locked.clone();
+    fsm.when(
+      LockState::Open,
+      move |_context: &mut ActorContext<'_>, _view: &FsmView<LockState>, event: &Message, _data: &CodeState| {
+        if event.downcast_ref::<StateTimeout>().is_some() {
+          locked.open();
+          return Some(FsmState::goto(LockState::Locked));
+        }
+        None
+      },
+    );
+    let unhandled = latches.unhandled.clone();
+    fsm.when_unhandled(
+      move |_context: &mut ActorContext<'_>, _view: &FsmView<LockState>, _event: &Message, _data: &CodeState| {
+        unhandled.open();
+        None
+      },
+    );
+    let transition = latches.transition.clone();
+    fsm.on_transition(move |_context, from, to| {
+      if (*from, *to) == (LockState::Locked, LockState::Open) {
+        transition.open();
+      }
+    });
+    let terminated = latches.terminated.clone();
+    fsm.on_termination(move |_context, reason, state, _data| {
+      if matches!(reason, FsmStopReason::Shutdown) && *state == LockState::Locked {
+        terminated.open();
+      }
+    });
+    fsm.initialize();
+    fsm
+  }));
+
+  let initial_state = latches.initial_state.clone();
+  let transition_callback = latches.transition_callback.clone();
+  let transition_tester = spec.system_mut().actor_of(Props::new(move || TransitionTester {
+    initial_state: initial_state.clone(),
+    transition_callback: transition_callback.clone(),
+  }));
+
+  let sender = spec.test_actor();
+  lock.tell(SubscribeTransitionCallBack(transition_tester), sender.clone());
+  latches.initial_state.ready(spec.system(), timeout);
+
+  for digit in ['3', '3', '2', '2', '1'] {
+    lock.tell(digit, sender.clone());
+  }
+
+  latches.unlocked.ready(spec.system(), timeout);
+  latches.transition.ready(spec.system(), timeout);
+  latches.transition_callback.ready(spec.system(), timeout);
+  latches.locked.ready(spec.system(), timeout);
+
+  let warning = EventFilter::warning().start("unhandled event").with_occurrences(1);
+  spec.intercept(&warning, |spec| {
+    lock.tell("not_handled", sender.clone());
+    latches.unhandled.ready(spec.system(), timeout);
+  });
+
+  let answer_latch = TestLatch::new(1, spec.test_kit_settings());
+  let tester_lock = lock.clone();
+  let tester_answer = answer_latch.clone();
+  let tester = spec
+    .system_mut()
+    .actor_of(Props::new(move || LockTester { lock: tester_lock.clone(), answer_latch: tester_answer.clone() }));
+  tester.tell(Hello, sender.clone());
+  answer_latch.ready(spec.system(), timeout);
+
+  tester.tell(Bye, sender);
+  latches.terminated.ready(spec.system(), timeout);
+  spec.terminate();
+}
+
+// "log termination" (`:171-187`)
+#[test]
+fn logs_termination() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let fsm = TestFsmRef::new(spec.system_mut(), || {
+    let mut fsm: Fsm<i32, ()> = Fsm::new();
+    fsm.with_state_display();
+    fsm.start_with(1, ());
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, event: &Message, _: &()| match word(event)? {
+      | "go" => Some(FsmState::goto(2)),
+      | _ => None,
+    });
+    fsm
+  });
+  let name = fsm.actor_ref().path().to_string();
+  let filter = EventFilter::error().with_message("Next state 2 does not exist").with_occurrences(1);
+  let mut probe = TestProbe::new(spec.system_mut());
+  spec.intercept(&filter, |spec| {
+    let _ = spec.system().event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<LoggingError>());
+    fsm.tell("go", spec.test_actor());
+    let expected_name = name.clone();
+    let found = probe.fish_for_message(Duration::from_secs(1), |message| {
+      message
+        .downcast_ref::<LoggingError>()
+        .is_some_and(|error| error.log_source() == expected_name && error.message() == "Next state 2 does not exist")
+    });
+    assert!(found.downcast_ref::<LoggingError>().is_some(), "expected LoggingError from {name}");
+    let _ = spec.system().event_stream().unsubscribe(Some(probe.ref_handle()), EventClass::of::<LoggingError>());
+  });
+  spec.terminate();
+}
+
+// "allow cancelling stateTimeout by issuing forMax(Duration.Inf)" (`:354-386`)
+#[test]
+fn allows_cancelling_state_timeout_by_issuing_for_max_infinite() {
+  const OVERRIDE_TIMEOUT_TO_INF: &str = "override-timeout-to-inf";
+
+  let mut spec = FraktorSpec::new("fsmEvent");
+  let mut probe = TestProbe::new(spec.system_mut());
+  let probe_ref = probe.ref_handle();
+
+  let fsm = spec.system_mut().actor_of(Props::new(move || {
+    let probe_ref = probe_ref.clone();
+    let mut fsm: Fsm<&'static str, &'static str> = Fsm::new();
+    fsm.start_with("init", "");
+    fsm.when_with_state_timeout(
+      "init",
+      Some(Duration::from_millis(300)),
+      move |context: &mut ActorContext<'_>, _view: &FsmView<&'static str>, event: &Message, _: &&'static str| {
+        if event.downcast_ref::<StateTimeout>().is_some() {
+          probe_ref.tell(StateTimeout, context.self_ref());
+          return Some(FsmState::stay());
+        }
+        if word(event) == Some(OVERRIDE_TIMEOUT_TO_INF) {
+          probe_ref.tell(OVERRIDE_TIMEOUT_TO_INF, context.self_ref());
+          return Some(FsmState::stay().for_max(FsmTimeout::Infinite));
+        }
+        None
+      },
+    );
+    fsm.initialize();
+    fsm
+  }));
+
+  let _ = probe.expect_msg_type::<StateTimeout>();
+
+  fsm.tell(OVERRIDE_TIMEOUT_TO_INF, spec.test_actor());
+  probe.expect_msg(&OVERRIDE_TIMEOUT_TO_INF);
+  probe.expect_no_message(Duration::from_secs(1));
   spec.terminate();
 }
 
