@@ -210,6 +210,7 @@ fn setting_the_depth_back_to_zero_stops_the_earlier_log() {
     fsm
   }));
   fsm.tell("go", spec.test_actor());
-  spec.expect_msg(&0_usize);
+  let recorded: usize = spec.expect_msg_type();
+  assert_eq!(recorded, 0, "the earlier log records nothing once the depth is set back to zero");
   spec.terminate();
 }
