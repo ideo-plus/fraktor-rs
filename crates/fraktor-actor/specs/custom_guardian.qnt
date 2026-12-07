@@ -79,7 +79,10 @@ module custom_guardian {
 
   action terminate = all { not(ended), endSystem, refused' = refused, accepted' = accepted, told' = told }
 
-  action step = any { createOutside, tellGuardian, stopGuardian, poisonGuardian, failGuardian, terminate }
+  // An ended system stays as it is.
+  action idle = all { ended, refused' = refused, accepted' = accepted, told' = told, unchangedLife }
+
+  action step = any { createOutside, tellGuardian, stopGuardian, poisonGuardian, failGuardian, terminate, idle }
 
   val neverAccepted = accepted == 0
   val endsInOrder = ended implies log == ["child", "guardian", "service"]

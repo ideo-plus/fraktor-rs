@@ -194,6 +194,7 @@ impl Driver for Replay {
         return Ok(());
       },
       | "complete" => {},
+      | "idle" => return Ok(()),
       | "ping" => self.parent().tell(Ping(self.probe.clone()), self.system.dead_letters()),
       | "crash" => self.parent().tell(Crash, self.system.dead_letters()),
       | "stop" => {
