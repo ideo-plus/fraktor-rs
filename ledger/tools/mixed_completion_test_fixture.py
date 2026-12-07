@@ -277,7 +277,9 @@ BROKEN_INPUTS = {
     "carried_also_excluded": (FOUR, [excluded("one")], NOT_BUILT, ("one", "excluded")),
     "carried_also_not_built": (FOUR, EXCLUDED, [not_built("one")], ("one", "not_built")),
     "excluded_also_not_built": (FOUR, EXCLUDED, [not_built("three")], ("three", "not_built")),
-    "excluded_also_not_built_with_spaces": (FOUR, EXCLUDED, [not_built(" three ")], ("three", "not_built")),
+    # A name with white space around it fails the record rule itself (#1611) before the overlap check.
+    "excluded_also_not_built_with_spaces": (FOUR, EXCLUDED, [not_built(" three ")],
+                                            ("cases.not_built has an unapproved or duplicate record",)),
 }
 
 
