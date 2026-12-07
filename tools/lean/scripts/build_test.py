@@ -5,6 +5,7 @@ first on PATH, so no test builds Lean.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -50,42 +51,54 @@ class BuildScriptTest(unittest.TestCase):
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
-    def ticket(self, started=True, exclusive=True):
+    def ticket(self, started=True, exclusive=False, kind="lean"):
+        record = {"pid": 1, "exclusive": exclusive}
+        if kind is not None:
+            record["kind"] = kind
         ticket = self.root / "1-1.ticket"
-        ticket.write_text(json.dumps({"pid": 1, "exclusive": exclusive}))
+        ticket.write_text(json.dumps(record))
         if started:
             Path(f"{ticket}.started").write_text("")
         return str(ticket)
 
-    def test_lake_outside_a_ticket_goes_through_heavy_queue_exclusive(self):
+    def test_lake_outside_a_ticket_goes_through_heavy_queue_kind_lean(self):
         self.assertEqual(self.build("lake", "build", "RoundUp").returncode, 0)
-        self.assertEqual(self.calls()[0], "heavy-queue run --exclusive -- lake build RoundUp")
+        self.assertEqual(self.calls()[0], "heavy-queue run --kind lean -- lake build RoundUp")
 
-    def test_one_file_goes_through_heavy_queue_exclusive_too(self):
+    def test_one_file_goes_through_heavy_queue_kind_lean_too(self):
         self.build("lake", "env", "lean", "Proof.lean")
-        self.assertEqual(self.calls()[0], "heavy-queue run --exclusive -- lake env lean Proof.lean")
+        self.assertEqual(self.calls()[0], "heavy-queue run --kind lean -- lake env lean Proof.lean")
 
-    def test_charon_and_run_go_through_heavy_queue_exclusive(self):
+    def test_charon_and_run_go_through_heavy_queue_kind_lean(self):
         self.build("charon", "version")
         self.build("run", "python3", "mutants.py")
-        self.assertEqual(self.calls()[0], f"heavy-queue run --exclusive -- {self.lean.resolve()}/.aeneas/charon version")
-        self.assertEqual(self.calls()[1], "heavy-queue run --exclusive -- python3 mutants.py")
+        self.assertEqual(self.calls()[0], f"heavy-queue run --kind lean -- {self.lean.resolve()}/.aeneas/charon version")
+        self.assertEqual(self.calls()[1], "heavy-queue run --kind lean -- python3 mutants.py")
 
-    def test_lake_inside_an_exclusive_ticket_runs_as_it_is(self):
+    def test_lake_inside_a_lean_ticket_runs_as_it_is(self):
         self.assertEqual(self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket()}).returncode, 0)
         self.assertEqual(self.calls()[0], "lake build")
 
+    def test_lake_inside_an_exclusive_ticket_runs_as_it_is(self):
+        held = self.ticket(exclusive=True, kind=None)
+        self.assertEqual(self.build("lake", "build", env={"HEAVY_QUEUE_HELD": held}).returncode, 0)
+        self.assertEqual(self.calls()[0], "lake build")
+
     def test_a_shared_ticket_does_not_count(self):
-        self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket(exclusive=False)})
-        self.assertEqual(self.calls()[0], "heavy-queue run --exclusive -- lake build")
+        self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket(kind=None)})
+        self.assertEqual(self.calls()[0], "heavy-queue run --kind lean -- lake build")
+
+    def test_an_apalache_ticket_does_not_count(self):
+        self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket(kind="apalache")})
+        self.assertEqual(self.calls()[0], "heavy-queue run --kind lean -- lake build")
 
     def test_a_ticket_not_started_does_not_count(self):
         self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket(started=False)})
-        self.assertTrue(self.calls()[0].startswith("heavy-queue run --exclusive --"))
+        self.assertTrue(self.calls()[0].startswith("heavy-queue run --kind lean --"))
 
     def test_a_named_ticket_that_does_not_exist_does_not_count(self):
         self.build("lake", "build", env={"HEAVY_QUEUE_HELD": str(self.root / "gone.ticket")})
-        self.assertTrue(self.calls()[0].startswith("heavy-queue run --exclusive --"))
+        self.assertTrue(self.calls()[0].startswith("heavy-queue run --kind lean --"))
 
     def test_github_actions_runs_as_it_is(self):
         self.build("lake", "build", env={"GITHUB_ACTIONS": "true"})
@@ -98,8 +111,35 @@ class BuildScriptTest(unittest.TestCase):
 
     def test_in_ticket(self):
         self.assertEqual(self.build("in-ticket").returncode, 1)
-        self.assertEqual(self.build("in-ticket", env={"HEAVY_QUEUE_HELD": self.ticket(exclusive=False)}).returncode, 1)
+        self.assertEqual(self.build("in-ticket", env={"HEAVY_QUEUE_HELD": self.ticket(kind=None)}).returncode, 1)
+        self.assertEqual(self.build("in-ticket", env={"HEAVY_QUEUE_HELD": self.ticket(kind="apalache")}).returncode, 1)
         self.assertEqual(self.build("in-ticket", env={"HEAVY_QUEUE_HELD": self.ticket()}).returncode, 0)
+        held = self.ticket(exclusive=True, kind=None)
+        self.assertEqual(self.build("in-ticket", env={"HEAVY_QUEUE_HELD": held}).returncode, 0)
+
+
+class GuardMarkersTest(unittest.TestCase):
+    """The two Lean guards let Lean run in the same tickets as build.sh's in_ticket.
+
+    Lean is not run here; build.sh's behaviour is tested above, and these tests hold the guards to
+    the markers it accepts: a ticket of `run --kind lean` or of `run --exclusive`."""
+
+    MARKERS = {'"kind": "lean"', '"exclusive": true'}
+
+    def lean_markers(self, name):
+        text = (SCRIPTS.parent / name).read_text()
+        found = set(re.findall(r'"(\\"[a-z]+\\": [a-z\\"]+)"', text))
+        return {marker.replace('\\"', '"') for marker in found}
+
+    def test_build_sh_accepts_the_lean_and_the_exclusive_ticket(self):
+        text = (SCRIPTS / "build.sh").read_text()
+        self.assertEqual(set(re.findall(r"""grep -q '([^']+)'""", text)), self.MARKERS)
+
+    def test_the_initializer_accepts_the_same_tickets(self):
+        self.assertEqual(self.lean_markers("HeavyQueueGuard.lean"), self.MARKERS)
+
+    def test_the_lakefile_accepts_the_same_tickets(self):
+        self.assertEqual(self.lean_markers("lakefile.lean"), self.MARKERS)
 
 
 class GuardImportsTest(unittest.TestCase):
