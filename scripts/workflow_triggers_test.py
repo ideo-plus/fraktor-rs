@@ -27,6 +27,11 @@ the negative control.
 
 The check job warns when it takes more than half of its limit (#1543), from
 an env value that must equal its timeout-minutes.
+
+A push to main runs one CI at a time and a newer push replaces the waiting
+one; a call from main-pr-ci.yml and every other event take a group of their
+own (#1839). In a merge group, Fraktor CI Gate and quint-parts take a
+self-hosted runner (#1839).
 """
 
 from __future__ import annotations
@@ -764,6 +769,66 @@ class CheckTimeLimit(unittest.TestCase):
         self.assertEqual(steps[0]["name"], "Record the job's start")
         self.assertEqual(steps[-1]["name"], "Run time against the limit")
         self.assertIn("elapsed * 2 > limit", steps[-1]["run"])
+
+
+SELF_HOSTED_LABELS = ["self-hosted", "linux", "ARM64", "fraktor"]
+
+
+def ci_context(event: str, run_id: int = 7, attempt: int = 1, ref: str = "refs/heads/main") -> dict:
+    return {"github": {"event_name": event, "run_id": run_id, "run_attempt": attempt, "ref": ref,
+                       "event": {"pull_request": {"number": PR}, "merge_group": {"head_sha": "abc"}}}}
+
+
+def ci_group(workflow: dict, context: dict) -> object:
+    concurrency = workflow.get("concurrency")
+    return evaluate(concurrency["group"], context) if concurrency else None
+
+
+def push_runs_take_turns(workflow: dict) -> bool:
+    """Two pushes to main share one group that never cancels the running one."""
+    first, second = ci_group(workflow, ci_context("push", 1)), ci_group(workflow, ci_context("push", 2))
+    return first is not None and first == second and not workflow["concurrency"].get("cancel-in-progress")
+
+
+class PushToMainRunsTheNewestCommit(unittest.TestCase):
+    def setUp(self):
+        self.ci = load("ci.yml")
+
+    def test_pushes_to_main_take_turns_without_cancelling_the_running_one(self):
+        self.assertTrue(push_runs_take_turns(self.ci))
+
+    def test_before_every_push_ran(self):
+        before = dict(self.ci)
+        del before["concurrency"]
+        self.assertFalse(push_runs_take_turns(before))
+
+    def test_called_and_other_runs_never_share_a_group(self):
+        caller = load("main-pr-ci.yml")
+        for event in ("pull_request", "merge_group", "workflow_dispatch"):
+            first, second = ci_group(self.ci, ci_context(event, 1)), ci_group(self.ci, ci_context(event, 2))
+            self.assertNotEqual(first, second, event)
+            self.assertNotEqual(first, ci_group(self.ci, ci_context("push", 1)), event)
+            self.assertNotEqual(first, evaluate(caller["concurrency"]["group"], ci_context(event, 1)), event)
+        rerun = ci_group(self.ci, ci_context("merge_group", 1, attempt=2))
+        self.assertNotEqual(rerun, ci_group(self.ci, ci_context("merge_group", 1)))
+
+
+class MergeGroupGateTakesASelfHostedRunner(unittest.TestCase):
+    def setUp(self):
+        self.runs_on = {"gate": load("main-pr-ci.yml")["jobs"]["gate"]["runs-on"],
+                        "quint-parts": load("ci.yml")["jobs"]["quint-parts"]["runs-on"]}
+
+    def test_a_merge_group_runs_them_self_hosted(self):
+        for job, runs_on in self.runs_on.items():
+            self.assertEqual(evaluate(runs_on, ci_context("merge_group")), SELF_HOSTED_LABELS, job)
+
+    def test_other_events_stay_on_github(self):
+        for job, runs_on in self.runs_on.items():
+            for event in ("pull_request", "push", "workflow_dispatch"):
+                self.assertEqual(evaluate(runs_on, ci_context(event)), "ubuntu-latest", (job, event))
+
+    def test_before_the_merge_group_queued_behind_github(self):
+        self.assertNotEqual(evaluate("ubuntu-latest", ci_context("merge_group")), SELF_HOSTED_LABELS)
 
 
 if __name__ == "__main__":

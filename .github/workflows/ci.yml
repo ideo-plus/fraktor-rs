@@ -38,6 +38,19 @@ on:
         type: string
         default: ""
 
+# A push to main runs one CI at a time, and a newer push replaces the one
+# waiting, so only the newest commit waits (#1839). The running one is not
+# cancelled: PR runs restore the Rust caches the push runs save. A replaced
+# run ends cancelled, which quint-net.yml skips; the newest run covers the
+# older commits, since a push runs every part. Every other event, including a
+# call from main-pr-ci.yml (whose own group would deadlock with a shared
+# name), takes a group of its own.
+concurrency:
+  group: >-
+    ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-push-main'
+      || format('ci-run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: false
+
 env:
   # The factor the test kits dilate their waits by (#1586), Pekko's
   # pekko.test.timefactor. Tests are written with times that pass locally at
@@ -357,7 +370,9 @@ jobs:
   # the job id `quint`, which the MBT replay registrations name.
   quint-parts:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
-    runs-on: ubuntu-latest
+    # In a merge group the quint parts wait for this job, so it takes a
+    # self-hosted runner instead of queueing behind GitHub's (#1839).
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.choose.outputs.matrix }}
