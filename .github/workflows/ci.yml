@@ -346,7 +346,7 @@ jobs:
   # the job id `quint`, which the MBT replay registrations name.
   quint-parts:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.choose.outputs.matrix }}
@@ -455,7 +455,7 @@ jobs:
   # example for a board. It is its own job so the check job keeps its time.
   no-std-reentry:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'no-std-reentry' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     # A first measured run sets a tighter bound (#221).
     timeout-minutes: 15
     steps:
@@ -485,7 +485,7 @@ jobs:
   # product defines no test-only host (#1021, #931 S10).
   kernel-no-std:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'kernel-no-std' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     # A first measured run sets a tighter bound (#221).
     timeout-minutes: 20
     steps:
@@ -585,7 +585,7 @@ jobs:
   # system runs it.
   embedded-link-check:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'embedded-link-check' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     # The first three runs, one of them with a cold cache, took at most 1.1
     # minutes; 5 minutes is a floor (#221).
     timeout-minutes: 5
@@ -605,7 +605,7 @@ jobs:
 
   fsm-timer-scan-coverage:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'fsm-timer-scan-coverage' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       RUSTFLAGS: -C instrument-coverage
@@ -633,7 +633,7 @@ jobs:
   # setup and the teardown cancel out of the difference.
   condition-one-coverage:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'condition-one-coverage' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
     # A first measured run sets a tighter bound (#221).
     timeout-minutes: 15
     env:

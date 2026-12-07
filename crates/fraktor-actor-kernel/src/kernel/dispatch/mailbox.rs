@@ -21,6 +21,10 @@ use core::{mem, time::Duration};
 
 use portable_atomic::{AtomicBool, Ordering};
 
+use crate::kernel::dispatch::AcquireCell;
+use crate::kernel::dispatch::ClassifiedEnvelope;
+use crate::kernel::dispatch::CloseDrain;
+use crate::kernel::dispatch::UnstartedQueue;
 #[cfg(feature = "test-support")]
 use crate::kernel::{actor::test_support::ActorHandle, dispatch::DispatcherKind, supervision::SupervisorStrategy};
 use crate::kernel::{
@@ -58,6 +62,8 @@ enum Offer {
   Closed(Envelope),
   /// The queue is full; the sender may wait for room and offer again.
   Full(Envelope),
+  /// An attached actor's real queue took over after the envelope was classified.
+  Repointed(Envelope),
 }
 
 /// The state guarded by the mailbox's single gate lock: queued system messages
@@ -89,30 +95,6 @@ impl<C> MailboxGate<C> {
     if let Some(enqueues) = &mut self.startup_enqueues {
       *enqueues = enqueues.wrapping_add(1);
     }
-  }
-}
-
-/// The outcome of acquiring a cell at the start of a [`MailboxRun`].
-pub(crate) enum AcquireCell<C> {
-  /// The mailbox is open and the cell was moved out for this run.
-  Acquired(Box<C>),
-  /// The mailbox has closed; the run exits cleanly without panicking.
-  Closed,
-  /// The mailbox is open but the slot is empty (concurrent run violation).
-  Occupied,
-}
-
-/// Everything drained from a mailbox when it closes, to be routed or dropped
-/// outside every lock.
-pub(crate) struct CloseDrain<C> {
-  pub(crate) messages: Vec<Envelope>,
-  pub(crate) system: Vec<SystemMessage>,
-  pub(crate) cell: Option<Box<C>>,
-}
-
-impl<C> CloseDrain<C> {
-  fn empty() -> Self {
-    Self { messages: Vec::new(), system: Vec::new(), cell: None }
   }
 }
 
@@ -169,6 +151,7 @@ pub(crate) struct Mailbox<C> {
   reservations: Option<Arc<ReservationTracker>>,
   refused_route: Arc<dyn Fn(Envelope) + Send + Sync>,
   refused_system_route: Option<Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync>>,
+  unstarted: Option<Arc<UnstartedQueue>>,
 }
 
 impl<C> Mailbox<C> {
@@ -234,7 +217,44 @@ impl<C: MailboxCell> Mailbox<C> {
       reservations: None,
       refused_route,
       refused_system_route: None,
+      unstarted: None,
     }
+  }
+
+  /// Marks the mailbox of an attached actor whose queue is `unstarted`.
+  pub(crate) fn with_unstarted_queue(mut self, unstarted: Arc<UnstartedQueue>) -> Self {
+    self.unstarted = Some(unstarted);
+    self
+  }
+
+  /// Returns the queue of an attached actor that waits for its guardian.
+  pub(crate) fn unstarted_queue(&self) -> Option<&Arc<UnstartedQueue>> {
+    self.unstarted.as_ref()
+  }
+
+  /// Builds an attached actor's real queue ([`UnstartedQueue::build_and_move`]).
+  pub(crate) fn build_unstarted_queue(&self, refused: impl FnMut(Envelope)) -> Option<PanicPayload> {
+    let offer = |real: &dyn MessageQueue, classified: ClassifiedEnvelope| {
+      self.gate.with(|gate| {
+        if self.status.is_closed() {
+          return Some(classified.into_envelope());
+        }
+        gate.note_normal_enqueue();
+        real.enqueue_classified(classified).err()
+      })
+    };
+    self.unstarted.as_ref()?.build_and_move(|work| self.gate.with(|_| work()), offer, refused)
+  }
+
+  /// Returns whether an attached actor's real queue has been built.
+  fn is_pointed(&self) -> bool {
+    self.unstarted.as_ref().is_none_or(|unstarted| unstarted.has_real())
+  }
+
+  /// Returns whether a send classified while `pointed_before` held offers
+  /// once more, classified by the real queue built since.
+  fn offers_again(&self, pointed_before: bool) -> bool {
+    !pointed_before && self.is_pointed()
   }
 
   /// Holds incoming messages without scheduling until the parent starts the mailbox.
@@ -305,17 +325,27 @@ impl<C: MailboxCell> Mailbox<C> {
     buffering: &AtomicBool,
     envelope: Envelope,
   ) -> Result<Option<Envelope>, Envelope> {
-    let envelope = mailbox.queue.classify(envelope);
-    let to_route = mailbox.gate.with(|gate| {
-      if mailbox.is_closed() {
-        Err(envelope.into_envelope())
-      } else if !buffering.load(Ordering::Relaxed) {
-        Ok(Some(envelope.into_envelope()))
-      } else {
-        gate.note_normal_enqueue();
-        mailbox.queue.enqueue_classified(envelope).map(|()| None)
+    let mut envelope = envelope;
+    let to_route = loop {
+      let pointed_before = mailbox.is_pointed();
+      let classified = mailbox.queue.classify(envelope);
+      let offered = mailbox.gate.with(|gate| {
+        if mailbox.is_closed() {
+          Err(classified.into_envelope())
+        } else if !buffering.load(Ordering::Relaxed) {
+          Ok(Ok(Some(classified.into_envelope())))
+        } else if mailbox.offers_again(pointed_before) {
+          Ok(Err(classified.into_envelope()))
+        } else {
+          gate.note_normal_enqueue();
+          mailbox.queue.enqueue_classified(classified).map(|()| Ok(None))
+        }
+      })?;
+      match offered {
+        | Ok(to_route) => break to_route,
+        | Err(again) => envelope = again,
       }
-    })?;
+    };
     if to_route.is_none() {
       Self::schedule(mailbox);
     }
@@ -407,6 +437,7 @@ impl<C: MailboxCell> Mailbox<C> {
       match self.offer(envelope) {
         | Offer::Accepted => return Ok(()),
         | Offer::Closed(refused) => return Err(refused),
+        | Offer::Repointed(again) => envelope = again,
         | Offer::Full(refused) => {
           if !self.queue.wait_for_room(&mut spent) {
             return Err(refused);
@@ -423,12 +454,15 @@ impl<C: MailboxCell> Mailbox<C> {
     // The queue may run a function the user gave it; it runs here, before
     // the gate is taken, and a panic in it drops the envelope outside every
     // lock (invariant I16).
+    let pointed_before = self.is_pointed();
     let envelope = self.queue.classify(envelope);
     let status = &self.status;
     let queue = &self.queue;
     self.gate.with(|gate| {
       if status.is_closed() {
         Offer::Closed(envelope.into_envelope())
+      } else if self.offers_again(pointed_before) {
+        Offer::Repointed(envelope.into_envelope())
       } else {
         gate.note_normal_enqueue();
         match queue.enqueue_classified(envelope) {

@@ -20,11 +20,13 @@
 //! Every actor of a system has a mailbox, which the dispatcher its caller
 //! drives by hand runs.
 
+mod acquire_cell;
 mod blocking_bounded_queue;
 mod bounded_control_aware_queue;
 mod bounded_queue;
 mod cause_origin;
 mod classified_envelope;
+mod close_drain;
 mod control_aware_queue;
 mod control_message;
 mod dispatch_failure_reporting;
@@ -56,12 +58,15 @@ mod system_message;
 mod throughput;
 mod throughput_deadline;
 mod unbounded_queue;
+mod unstarted_queue;
 
+pub(crate) use acquire_cell::AcquireCell;
 pub use blocking_bounded_queue::BlockingBoundedQueue;
 pub use bounded_control_aware_queue::BoundedControlAwareQueue;
 pub use bounded_queue::BoundedQueue;
 pub(crate) use cause_origin::CauseOrigin;
 pub use classified_envelope::ClassifiedEnvelope;
+pub(crate) use close_drain::CloseDrain;
 pub use control_aware_queue::ControlAwareQueue;
 pub use control_message::ControlMessage;
 pub use dispatch_failure_reporting::DispatchFailureReporting;
@@ -74,7 +79,7 @@ pub use dispatchers::{Dispatchers, DEFAULT_DISPATCHER_ID};
 pub(crate) use execution_context_executor::ExecutionContextExecutor;
 pub(crate) use initialization_wrapper::InitializationWrapper;
 pub use logger_queue::LoggerQueue;
-pub(crate) use mailbox::{AcquireCell, Mailbox};
+pub(crate) use mailbox::Mailbox;
 pub(crate) use mailbox_cell::MailboxCell;
 pub(crate) use mailbox_run::MailboxRun;
 pub(crate) use manual_executor::{ManualExecutor, ReadyTask, UserTurn};
@@ -92,3 +97,4 @@ pub(crate) use system_message::{ActorInitializationException, Failure, RestartCa
 pub use throughput::Throughput;
 pub use throughput_deadline::ThroughputDeadline;
 pub use unbounded_queue::UnboundedQueue;
+pub(crate) use unstarted_queue::UnstartedQueue;
