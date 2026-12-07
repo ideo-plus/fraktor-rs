@@ -1,0 +1,12 @@
+{
+  "_comment": "kernel の試験でないコードの、ファイルごとの直の spin::Mutex の記述の数の上限（#1286 の段0）。上げる向きの変更は検査が落とす。下がったら `python3 scripts/check_direct_spin_mutex.py --update` で下げる。一覧（direct-spin-mutex-exclusions.json）の行は数えない。",
+  "files": {
+    "crates/fraktor-actor-kernel/src/kernel/actor_system/wait_drivers.rs": 2,
+    "crates/fraktor-actor-kernel/src/kernel/dispatch/dispatcher_pool.rs": 4,
+    "crates/fraktor-actor-kernel/src/kernel/dispatch/execution_context_executor.rs": 1,
+    "crates/fraktor-actor-kernel/src/kernel/dispatch/reservation_tracker.rs": 2,
+    "crates/fraktor-actor-kernel/src/kernel/dispatch/unstarted_queue.rs": 2,
+    "crates/fraktor-actor-kernel/src/kernel/executor/gated_executor.rs": 2,
+    "crates/fraktor-actor-kernel/src/kernel/pattern/ask_protocol.rs": 5
+  }
+}

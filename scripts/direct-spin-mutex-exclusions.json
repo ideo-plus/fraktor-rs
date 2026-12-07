@@ -1,0 +1,53 @@
+{
+  "_comment": "この一覧に足すにはオーナーの許可が要る。検査（scripts/check_direct_spin_mutex.py）は、オーナーが承認した項目（APPROVED_EXCLUSION_DIGESTS の digest）だけを受け付ける。項目を広げる（locations を足す）のも足すのと同じ。消すのに許可は要らない。まだ移せない項目には、移す issue の番号を書く（#1286 の段0、2026-12-08 オーナーの判断、元帥の項目2404）。",
+  "entries": [
+    {
+      "id": "sync-lock-fn",
+      "kind": "definition",
+      "reason": "kernel::sync::lock の定義。取れなければ already borrowed で panic する、直の spin::Mutex を受ける関数そのもの（使うのは GatedExecutor の permit だけ）。",
+      "locations": [
+        {"file": "crates/fraktor-actor-kernel/src/kernel/sync.rs", "line": "pub(crate) fn lock<T>(mutex: &spin::Mutex<T>) -> spin::MutexGuard<'_, T> {"}
+      ]
+    },
+    {
+      "id": "spin-raw-lock",
+      "kind": "definition",
+      "reason": "SpinRawLock の実装。LockCell が既定で乗る port の RawLock の、spin による実装そのもの。",
+      "locations": [
+        {"file": "crates/fraktor-actor-kernel/src/kernel/sync/spin_lock_factory.rs", "line": "Box::new(SpinRawLock(spin::Mutex::new(())))"},
+        {"file": "crates/fraktor-actor-kernel/src/kernel/sync/spin_lock_factory.rs", "line": "struct SpinRawLock(spin::Mutex<()>);"}
+      ]
+    },
+    {
+      "id": "permit",
+      "kind": "pending",
+      "issue": 1737,
+      "reason": "GatedExecutor の permit。ガードを関数の間で渡し、その間に利用者の work を走らせる実行の許可で、LockCell の閉区間にすると lock-callback に当たる。",
+      "locations": [
+        {"file": "crates/fraktor-actor-kernel/src/kernel/executor/gated_executor.rs", "line": "permit: spin::Mutex<()>,"},
+        {"file": "crates/fraktor-actor-kernel/src/kernel/executor/gated_executor.rs", "line": "Refusing { _guard: spin::MutexGuard<'a, ()> },"},
+        {"file": "crates/fraktor-actor-kernel/src/kernel/executor/gated_executor.rs", "line": "permit: spin::Mutex::new(()),"}
+      ]
+    },
+    {
+      "id": "static-locks",
+      "kind": "pending",
+      "issue": 1962,
+      "reason": "static の REPORTING と WAITING_HOLDS。LockCell::new は Box<dyn RawLock> を受けるので const にできず、static の初期化に使えない。",
+      "locations": [
+        {"file": "crates/fraktor-actor-kernel/src/kernel/dispatch/dispatch_failure_reporting.rs", "line": "static REPORTING: spin::Mutex<Vec<usize>> = spin::Mutex::new(Vec::new());"},
+        {"file": "crates/fraktor-actor-kernel/src/kernel/executor/gated_executor.rs", "line": "static WAITING_HOLDS: spin::Mutex<BTreeMap<usize, usize>> = spin::Mutex::new(BTreeMap::new());"}
+      ]
+    },
+    {
+      "id": "fsm-control-set-state-data",
+      "kind": "pending",
+      "issue": 1963,
+      "reason": "公開 enum FsmControl::SetState（test-support）の data。公開 enum のフィールドなので、crate の中だけの LockCell を出せない。",
+      "locations": [
+        {"file": "crates/fraktor-actor-kernel/src/kernel/actor/test_support/fsm_control.rs", "line": "use spin::Mutex;"},
+        {"file": "crates/fraktor-actor-kernel/src/kernel/actor/test_support/fsm_control.rs", "line": "data: Option<Arc<Mutex<Option<D>>>>,"}
+      ]
+    }
+  ]
+}
