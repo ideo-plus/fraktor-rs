@@ -160,8 +160,16 @@ theorem ty_holds_foreign_spec (rule : Rule) (cx : Context) (ty : Slice TyNode) :
   simpa [tyHoldsForeign] using this
 
 @[step]
-theorem decl_matches_spec (rule : Rule) (cx : Context) (n : U32) (d : FieldDecl) :
-    replaced_drop.decl_matches rule cx n d ⦃ r => r = declMatches rule cx n d ⦄ := by
+theorem owner_matches_spec (rule : Rule) (o : Option U32) (d : U32) :
+    replaced_drop.owner_matches rule o d ⦃ r => r = ownerMatches rule o d ⦄ := by
+  unfold replaced_drop.owner_matches ownerMatches
+  cases o with
+  | none => simp
+  | some o => by_cases h : rule.match_owner <;> simp [h]
+
+@[step]
+theorem decl_matches_spec (rule : Rule) (cx : Context) (f : FieldRef) (d : FieldDecl) :
+    replaced_drop.decl_matches rule cx f d ⦃ r => r = declMatches rule cx f d ⦄ := by
   unfold replaced_drop.decl_matches declMatches
   split
   · step*
@@ -170,9 +178,9 @@ theorem decl_matches_spec (rule : Rule) (cx : Context) (n : U32) (d : FieldDecl)
     simp [*]
   · simp [*]
 
-theorem field_holds_foreign_loop_spec (rule : Rule) (cx : Context) (n : U32) (i : Usize) :
-    replaced_drop.field_holds_foreign_loop rule cx n i
-      ⦃ r => r = (cx.fields.val.drop i.val).any (declMatches rule cx n) ⦄ := by
+theorem field_holds_foreign_loop_spec (rule : Rule) (cx : Context) (f : FieldRef) (i : Usize) :
+    replaced_drop.field_holds_foreign_loop rule cx f i
+      ⦃ r => r = (cx.fields.val.drop i.val).any (declMatches rule cx f) ⦄ := by
   unfold replaced_drop.field_holds_foreign_loop
   dsimp only
   split
@@ -185,28 +193,28 @@ termination_by cx.fields.length - i.val
 decreasing_by scalar_decr_tac
 
 @[step]
-theorem field_holds_foreign_spec (rule : Rule) (cx : Context) (n : U32) :
-    replaced_drop.field_holds_foreign rule cx n ⦃ r => r = fieldHoldsForeign rule cx n ⦄ := by
-  have := field_holds_foreign_loop_spec rule cx n 0#usize
+theorem field_holds_foreign_spec (rule : Rule) (cx : Context) (f : FieldRef) :
+    replaced_drop.field_holds_foreign rule cx f ⦃ r => r = fieldHoldsForeign rule cx f ⦄ := by
+  have := field_holds_foreign_loop_spec rule cx f 0#usize
   simpa [fieldHoldsForeign] using this
 
-theorem first_foreign_loop_spec (rule : Rule) (cx : Context) (fs : Slice U32) (i : Usize) :
+theorem first_foreign_loop_spec (rule : Rule) (cx : Context) (fs : Slice FieldRef) (i : Usize) :
     replaced_drop.first_foreign_loop rule cx fs i
-      ⦃ r => r = (fs.val.drop i.val).find? (fieldHoldsForeign rule cx) ⦄ := by
+      ⦃ r => r = ((fs.val.drop i.val).find? (fieldHoldsForeign rule cx)).map (·.«name») ⦄ := by
   unfold replaced_drop.first_foreign_loop
   dsimp only
   split
   · have hql : i.val < fs.val.length := by scalar_tac
     rw [find_drop_step _ _ _ hql]
     step*
-    all_goals (subst_vars; simp [*])
+    subst_vars; simp [*]
   · have : fs.val.drop i.val = [] := by simp; scalar_tac
     simp [this]
 termination_by fs.length - i.val
 decreasing_by scalar_decr_tac
 
 @[step]
-theorem first_foreign_spec (rule : Rule) (cx : Context) (fs : Slice U32) :
+theorem first_foreign_spec (rule : Rule) (cx : Context) (fs : Slice FieldRef) :
     replaced_drop.first_foreign rule cx fs ⦃ r => r = firstForeign rule cx fs.val ⦄ := by
   have := first_foreign_loop_spec rule cx fs 0#usize
   simpa [firstForeign] using this

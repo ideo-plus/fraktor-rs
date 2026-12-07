@@ -94,18 +94,49 @@ structure replaced_drop.Generic where
   bounds : alloc.vec.Vec replaced_drop.Trait
 
 /-- [syn_check_judge::replaced_drop::FieldDecl]
-    Source: 'judge/src/replaced_drop.rs', lines 39:0-43:1
+    Source: 'judge/src/replaced_drop.rs', lines 39:0-45:1
     Visibility: public -/
 structure replaced_drop.FieldDecl where
+  owner : Std.U32
   «name» : Std.U32
   ty : alloc.vec.Vec replaced_drop.TyNode
 
+/-- [syn_check_judge::replaced_drop::FieldRef]
+    Source: 'judge/src/replaced_drop.rs', lines 51:0-54:1
+    Visibility: public -/
+structure replaced_drop.FieldRef where
+  «name» : Std.U32
+  owner : Option Std.U32
+
+/-- [syn_check_judge::replaced_drop::{impl core::clone::Clone for syn_check_judge::replaced_drop::FieldRef}::clone]:
+    Source: 'judge/src/replaced_drop.rs', lines 50:9-50:14
+    Visibility: public -/
+def replaced_drop.FieldRef.Insts.CoreCloneClone.clone
+  (self : replaced_drop.FieldRef) : Result replaced_drop.FieldRef := do
+  ok self
+
+/-- Trait implementation: [syn_check_judge::replaced_drop::{impl core::clone::Clone for syn_check_judge::replaced_drop::FieldRef}]
+    Source: 'judge/src/replaced_drop.rs', lines 50:9-50:14 -/
+@[reducible]
+def replaced_drop.FieldRef.Insts.CoreCloneClone : core.clone.Clone
+  replaced_drop.FieldRef := {
+  clone := replaced_drop.FieldRef.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [syn_check_judge::replaced_drop::{impl core::marker::Copy for syn_check_judge::replaced_drop::FieldRef}]
+    Source: 'judge/src/replaced_drop.rs', lines 50:16-50:20 -/
+@[reducible]
+def replaced_drop.FieldRef.Insts.CoreMarkerCopy : core.marker.Copy
+  replaced_drop.FieldRef := {
+  cloneInst := replaced_drop.FieldRef.Insts.CoreCloneClone
+}
+
 /-- [syn_check_judge::replaced_drop::Step]
-    Source: 'judge/src/replaced_drop.rs', lines 48:0-68:1
+    Source: 'judge/src/replaced_drop.rs', lines 59:0-79:1
     Visibility: public -/
 @[discriminant isize]
 inductive replaced_drop.Step where
-| Field : Std.U32 → replaced_drop.Step
+| Field : replaced_drop.FieldRef → replaced_drop.Step
 | Unnamed : replaced_drop.Step
 | MethodCall : replaced_drop.Step
 | Index : replaced_drop.Step
@@ -117,14 +148,14 @@ inductive replaced_drop.Step where
 | Group : replaced_drop.Step
 
 /-- [syn_check_judge::replaced_drop::{impl core::clone::Clone for syn_check_judge::replaced_drop::Step}::clone]:
-    Source: 'judge/src/replaced_drop.rs', lines 47:9-47:14
+    Source: 'judge/src/replaced_drop.rs', lines 58:9-58:14
     Visibility: public -/
 def replaced_drop.Step.Insts.CoreCloneClone.clone
   (self : replaced_drop.Step) : Result replaced_drop.Step := do
   ok self
 
 /-- Trait implementation: [syn_check_judge::replaced_drop::{impl core::clone::Clone for syn_check_judge::replaced_drop::Step}]
-    Source: 'judge/src/replaced_drop.rs', lines 47:9-47:14 -/
+    Source: 'judge/src/replaced_drop.rs', lines 58:9-58:14 -/
 @[reducible]
 def replaced_drop.Step.Insts.CoreCloneClone : core.clone.Clone
   replaced_drop.Step := {
@@ -132,7 +163,7 @@ def replaced_drop.Step.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [syn_check_judge::replaced_drop::{impl core::marker::Copy for syn_check_judge::replaced_drop::Step}]
-    Source: 'judge/src/replaced_drop.rs', lines 47:16-47:20 -/
+    Source: 'judge/src/replaced_drop.rs', lines 58:16-58:20 -/
 @[reducible]
 def replaced_drop.Step.Insts.CoreMarkerCopy : core.marker.Copy
   replaced_drop.Step := {
@@ -140,7 +171,7 @@ def replaced_drop.Step.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [syn_check_judge::replaced_drop::Root]
-    Source: 'judge/src/replaced_drop.rs', lines 72:0-79:1
+    Source: 'judge/src/replaced_drop.rs', lines 83:0-90:1
     Visibility: public -/
 @[discriminant isize]
 inductive replaced_drop.Root where
@@ -149,14 +180,14 @@ inductive replaced_drop.Root where
 | Other : replaced_drop.Root
 
 /-- [syn_check_judge::replaced_drop::{impl core::clone::Clone for syn_check_judge::replaced_drop::Root}::clone]:
-    Source: 'judge/src/replaced_drop.rs', lines 71:9-71:14
+    Source: 'judge/src/replaced_drop.rs', lines 82:9-82:14
     Visibility: public -/
 def replaced_drop.Root.Insts.CoreCloneClone.clone
   (self : replaced_drop.Root) : Result replaced_drop.Root := do
   ok self
 
 /-- Trait implementation: [syn_check_judge::replaced_drop::{impl core::clone::Clone for syn_check_judge::replaced_drop::Root}]
-    Source: 'judge/src/replaced_drop.rs', lines 71:9-71:14 -/
+    Source: 'judge/src/replaced_drop.rs', lines 82:9-82:14 -/
 @[reducible]
 def replaced_drop.Root.Insts.CoreCloneClone : core.clone.Clone
   replaced_drop.Root := {
@@ -164,7 +195,7 @@ def replaced_drop.Root.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [syn_check_judge::replaced_drop::{impl core::marker::Copy for syn_check_judge::replaced_drop::Root}]
-    Source: 'judge/src/replaced_drop.rs', lines 71:16-71:20 -/
+    Source: 'judge/src/replaced_drop.rs', lines 82:16-82:20 -/
 @[reducible]
 def replaced_drop.Root.Insts.CoreMarkerCopy : core.marker.Copy
   replaced_drop.Root := {
@@ -172,14 +203,14 @@ def replaced_drop.Root.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [syn_check_judge::replaced_drop::Place]
-    Source: 'judge/src/replaced_drop.rs', lines 81:0-84:1
+    Source: 'judge/src/replaced_drop.rs', lines 92:0-95:1
     Visibility: public -/
 structure replaced_drop.Place where
   steps : alloc.vec.Vec replaced_drop.Step
   root : replaced_drop.Root
 
 /-- [syn_check_judge::replaced_drop::BindingKind]
-    Source: 'judge/src/replaced_drop.rs', lines 87:0-97:1
+    Source: 'judge/src/replaced_drop.rs', lines 98:0-108:1
     Visibility: public -/
 @[discriminant isize]
 inductive replaced_drop.BindingKind where
@@ -190,14 +221,14 @@ inductive replaced_drop.BindingKind where
 | Value : replaced_drop.BindingKind
 
 /-- [syn_check_judge::replaced_drop::{impl core::clone::Clone for syn_check_judge::replaced_drop::BindingKind}::clone]:
-    Source: 'judge/src/replaced_drop.rs', lines 86:9-86:14
+    Source: 'judge/src/replaced_drop.rs', lines 97:9-97:14
     Visibility: public -/
 def replaced_drop.BindingKind.Insts.CoreCloneClone.clone
   (self : replaced_drop.BindingKind) : Result replaced_drop.BindingKind := do
   ok self
 
 /-- Trait implementation: [syn_check_judge::replaced_drop::{impl core::clone::Clone for syn_check_judge::replaced_drop::BindingKind}]
-    Source: 'judge/src/replaced_drop.rs', lines 86:9-86:14 -/
+    Source: 'judge/src/replaced_drop.rs', lines 97:9-97:14 -/
 @[reducible]
 def replaced_drop.BindingKind.Insts.CoreCloneClone : core.clone.Clone
   replaced_drop.BindingKind := {
@@ -205,7 +236,7 @@ def replaced_drop.BindingKind.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [syn_check_judge::replaced_drop::{impl core::marker::Copy for syn_check_judge::replaced_drop::BindingKind}]
-    Source: 'judge/src/replaced_drop.rs', lines 86:16-86:20 -/
+    Source: 'judge/src/replaced_drop.rs', lines 97:16-97:20 -/
 @[reducible]
 def replaced_drop.BindingKind.Insts.CoreMarkerCopy : core.marker.Copy
   replaced_drop.BindingKind := {
@@ -213,7 +244,7 @@ def replaced_drop.BindingKind.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [syn_check_judge::replaced_drop::{impl core::cmp::PartialEq<syn_check_judge::replaced_drop::BindingKind> for syn_check_judge::replaced_drop::BindingKind}::eq]:
-    Source: 'judge/src/replaced_drop.rs', lines 86:22-86:31
+    Source: 'judge/src/replaced_drop.rs', lines 97:22-97:31
     Visibility: public -/
 def replaced_drop.BindingKind.Insts.CoreCmpPartialEqBindingKind.eq
   (self : replaced_drop.BindingKind) (other : replaced_drop.BindingKind) :
@@ -224,7 +255,7 @@ def replaced_drop.BindingKind.Insts.CoreCmpPartialEqBindingKind.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [syn_check_judge::replaced_drop::{impl core::cmp::PartialEq<syn_check_judge::replaced_drop::BindingKind> for syn_check_judge::replaced_drop::BindingKind}]
-    Source: 'judge/src/replaced_drop.rs', lines 86:22-86:31 -/
+    Source: 'judge/src/replaced_drop.rs', lines 97:22-97:31 -/
 @[reducible]
 def replaced_drop.BindingKind.Insts.CoreCmpPartialEqBindingKind :
   core.cmp.PartialEq replaced_drop.BindingKind replaced_drop.BindingKind := {
@@ -232,14 +263,14 @@ def replaced_drop.BindingKind.Insts.CoreCmpPartialEqBindingKind :
 }
 
 /-- Trait implementation: [syn_check_judge::replaced_drop::{impl core::marker::StructuralPartialEq for syn_check_judge::replaced_drop::BindingKind}]
-    Source: 'judge/src/replaced_drop.rs', lines 86:22-86:31 -/
+    Source: 'judge/src/replaced_drop.rs', lines 97:22-97:31 -/
 @[reducible]
 def replaced_drop.BindingKind.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq replaced_drop.BindingKind := {
 }
 
 /-- Trait implementation: [syn_check_judge::replaced_drop::{impl core::cmp::Eq for syn_check_judge::replaced_drop::BindingKind}]
-    Source: 'judge/src/replaced_drop.rs', lines 86:33-86:35 -/
+    Source: 'judge/src/replaced_drop.rs', lines 97:33-97:35 -/
 @[reducible]
 def replaced_drop.BindingKind.Insts.CoreCmpEq : core.cmp.Eq
   replaced_drop.BindingKind := {
@@ -247,15 +278,15 @@ def replaced_drop.BindingKind.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [syn_check_judge::replaced_drop::Binding]
-    Source: 'judge/src/replaced_drop.rs', lines 100:0-105:1
+    Source: 'judge/src/replaced_drop.rs', lines 111:0-116:1
     Visibility: public -/
 structure replaced_drop.Binding where
   «name» : Option Std.U32
   kind : replaced_drop.BindingKind
-  fields : alloc.vec.Vec Std.U32
+  fields : alloc.vec.Vec replaced_drop.FieldRef
 
 /-- [syn_check_judge::replaced_drop::Context]
-    Source: 'judge/src/replaced_drop.rs', lines 108:0-113:1
+    Source: 'judge/src/replaced_drop.rs', lines 119:0-124:1
     Visibility: public -/
 structure replaced_drop.Context where
   fields : alloc.vec.Vec replaced_drop.FieldDecl
@@ -263,14 +294,14 @@ structure replaced_drop.Context where
   bindings : alloc.vec.Vec replaced_drop.Binding
 
 /-- [syn_check_judge::replaced_drop::Assign]
-    Source: 'judge/src/replaced_drop.rs', lines 116:0-120:1
+    Source: 'judge/src/replaced_drop.rs', lines 127:0-131:1
     Visibility: public -/
 structure replaced_drop.Assign where
   live : Bool
   place : replaced_drop.Place
 
 /-- [syn_check_judge::replaced_drop::Rule]
-    Source: 'judge/src/replaced_drop.rs', lines 123:0-134:1
+    Source: 'judge/src/replaced_drop.rs', lines 134:0-148:1
     Visibility: public -/
 structure replaced_drop.Rule where
   only_while_live : Bool
@@ -278,9 +309,10 @@ structure replaced_drop.Rule where
   closure_traits : Array replaced_drop.Trait 3#usize
   through_bound_guards : Bool
   guard_kinds : Array replaced_drop.BindingKind 3#usize
+  match_owner : Bool
 
 /-- [syn_check_judge::replaced_drop::LOCK_CALLBACK]
-    Source: 'judge/src/replaced_drop.rs', lines 136:0-142:2
+    Source: 'judge/src/replaced_drop.rs', lines 150:0-157:2
     Visibility: public -/
 @[global_simps, irreducible]
 def replaced_drop.LOCK_CALLBACK : replaced_drop.Rule :=
@@ -298,11 +330,12 @@ def replaced_drop.LOCK_CALLBACK : replaced_drop.Rule :=
         replaced_drop.BindingKind.Guard,
         replaced_drop.BindingKind.BorrowedGuard,
         replaced_drop.BindingKind.SectionPlace
-        ])
+        ]),
+    match_owner := true
   }
 
 /-- [syn_check_judge::replaced_drop::same_kind]:
-    Source: 'judge/src/replaced_drop.rs', lines 272:0-281:1 -/
+    Source: 'judge/src/replaced_drop.rs', lines 287:0-296:1 -/
 def replaced_drop.same_kind
   (a : replaced_drop.BindingKind) (b : replaced_drop.BindingKind) :
   Result Bool
@@ -345,7 +378,7 @@ def replaced_drop.same_kind
     | replaced_drop.BindingKind.Value => ok true
 
 /-- [syn_check_judge::replaced_drop::is_guard_kind]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 263:2-270:1
+    Source: 'judge/src/replaced_drop.rs', lines 278:2-285:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.is_guard_kind_loop
@@ -365,7 +398,7 @@ def replaced_drop.is_guard_kind_loop
 partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::is_guard_kind]:
-    Source: 'judge/src/replaced_drop.rs', lines 261:0-270:1
+    Source: 'judge/src/replaced_drop.rs', lines 276:0-285:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.is_guard_kind
@@ -375,7 +408,7 @@ def replaced_drop.is_guard_kind
   replaced_drop.is_guard_kind_loop rule kind 0#usize
 
 /-- [syn_check_judge::replaced_drop::innermost]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 247:2-259:1
+    Source: 'judge/src/replaced_drop.rs', lines 262:2-274:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.innermost_loop
@@ -399,7 +432,7 @@ def replaced_drop.innermost_loop
 partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::innermost]:
-    Source: 'judge/src/replaced_drop.rs', lines 245:0-259:1
+    Source: 'judge/src/replaced_drop.rs', lines 260:0-274:1
     Visibility: public -/
 def replaced_drop.innermost
   (cx : replaced_drop.Context) («name» : Std.U32) :
@@ -409,7 +442,7 @@ def replaced_drop.innermost
   replaced_drop.innermost_loop cx.bindings «name» i
 
 /-- [syn_check_judge::replaced_drop::is_bare_path]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 231:2-242:1
+    Source: 'judge/src/replaced_drop.rs', lines 246:2-257:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.is_bare_path_loop
@@ -443,7 +476,7 @@ def replaced_drop.is_bare_path_loop
 partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::is_bare_path]:
-    Source: 'judge/src/replaced_drop.rs', lines 229:0-242:1
+    Source: 'judge/src/replaced_drop.rs', lines 244:0-257:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.is_bare_path
@@ -451,7 +484,7 @@ def replaced_drop.is_bare_path
   replaced_drop.is_bare_path_loop place 0#usize
 
 /-- [syn_check_judge::replaced_drop::written_binding]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 206:2-226:1
+    Source: 'judge/src/replaced_drop.rs', lines 221:2-241:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.written_binding_loop
@@ -505,7 +538,7 @@ def replaced_drop.written_binding_loop
 partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::written_binding]:
-    Source: 'judge/src/replaced_drop.rs', lines 201:0-226:1
+    Source: 'judge/src/replaced_drop.rs', lines 216:0-241:1
     Visibility: public -/
 def replaced_drop.written_binding
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
@@ -518,7 +551,7 @@ def replaced_drop.written_binding
   else replaced_drop.written_binding_loop rule cx place 0#usize
 
 /-- [syn_check_judge::replaced_drop::same_trait]:
-    Source: 'judge/src/replaced_drop.rs', lines 362:0-364:1 -/
+    Source: 'judge/src/replaced_drop.rs', lines 384:0-386:1 -/
 def replaced_drop.same_trait
   (a : replaced_drop.Trait) (b : replaced_drop.Trait) : Result Bool := do
   match a with
@@ -543,7 +576,7 @@ def replaced_drop.same_trait
   | replaced_drop.Trait.Other => ok false
 
 /-- [syn_check_judge::replaced_drop::is_closure_trait]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 351:2-358:1
+    Source: 'judge/src/replaced_drop.rs', lines 373:2-380:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.is_closure_trait_loop
@@ -562,7 +595,7 @@ def replaced_drop.is_closure_trait_loop
 partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::is_closure_trait]:
-    Source: 'judge/src/replaced_drop.rs', lines 349:0-358:1
+    Source: 'judge/src/replaced_drop.rs', lines 371:0-380:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.is_closure_trait
@@ -570,7 +603,7 @@ def replaced_drop.is_closure_trait
   replaced_drop.is_closure_trait_loop rule t 0#usize
 
 /-- [syn_check_judge::replaced_drop::bounds_have_closure]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 340:2-347:1
+    Source: 'judge/src/replaced_drop.rs', lines 362:2-369:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.bounds_have_closure_loop
@@ -592,7 +625,7 @@ def replaced_drop.bounds_have_closure_loop
 partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::bounds_have_closure]:
-    Source: 'judge/src/replaced_drop.rs', lines 338:0-347:1
+    Source: 'judge/src/replaced_drop.rs', lines 360:0-369:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.bounds_have_closure
@@ -602,7 +635,7 @@ def replaced_drop.bounds_have_closure
   replaced_drop.bounds_have_closure_loop rule bounds 0#usize
 
 /-- [syn_check_judge::replaced_drop::generic_matches]:
-    Source: 'judge/src/replaced_drop.rs', lines 334:0-336:1
+    Source: 'judge/src/replaced_drop.rs', lines 356:0-358:1
     Visibility: public -/
 def replaced_drop.generic_matches
   (rule : replaced_drop.Rule) (generic : replaced_drop.Generic)
@@ -616,7 +649,7 @@ def replaced_drop.generic_matches
   else ok false
 
 /-- [syn_check_judge::replaced_drop::generic_is_closure]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 324:2-331:1
+    Source: 'judge/src/replaced_drop.rs', lines 346:2-353:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.generic_is_closure_loop
@@ -638,7 +671,7 @@ def replaced_drop.generic_is_closure_loop
 partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::generic_is_closure]:
-    Source: 'judge/src/replaced_drop.rs', lines 322:0-331:1
+    Source: 'judge/src/replaced_drop.rs', lines 344:0-353:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.generic_is_closure
@@ -649,7 +682,7 @@ def replaced_drop.generic_is_closure
   replaced_drop.generic_is_closure_loop rule generics «name» 0#usize
 
 /-- [syn_check_judge::replaced_drop::node_is_foreign]:
-    Source: 'judge/src/replaced_drop.rs', lines 312:0-319:1
+    Source: 'judge/src/replaced_drop.rs', lines 334:0-341:1
     Visibility: public -/
 def replaced_drop.node_is_foreign
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
@@ -665,7 +698,7 @@ def replaced_drop.node_is_foreign
   | replaced_drop.TyNode.Other => ok false
 
 /-- [syn_check_judge::replaced_drop::ty_holds_foreign]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 303:2-310:1
+    Source: 'judge/src/replaced_drop.rs', lines 325:2-332:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.ty_holds_foreign_loop
@@ -687,7 +720,7 @@ def replaced_drop.ty_holds_foreign_loop
 partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::ty_holds_foreign]:
-    Source: 'judge/src/replaced_drop.rs', lines 301:0-310:1
+    Source: 'judge/src/replaced_drop.rs', lines 323:0-332:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.ty_holds_foreign
@@ -697,27 +730,43 @@ def replaced_drop.ty_holds_foreign
   := do
   replaced_drop.ty_holds_foreign_loop rule cx ty 0#usize
 
-/-- [syn_check_judge::replaced_drop::decl_matches]:
-    Source: 'judge/src/replaced_drop.rs', lines 297:0-299:1
-    Visibility: public -/
-def replaced_drop.decl_matches
-  (rule : replaced_drop.Rule) (cx : replaced_drop.Context) («name» : Std.U32)
-  (decl : replaced_drop.FieldDecl) :
+/-- [syn_check_judge::replaced_drop::owner_matches]:
+    Source: 'judge/src/replaced_drop.rs', lines 316:0-321:1 -/
+def replaced_drop.owner_matches
+  (rule : replaced_drop.Rule) (owner : Option Std.U32) (declared : Std.U32) :
   Result Bool
   := do
-  if decl.name = «name»
+  match owner with
+  | none => ok true
+  | some owner1 => if rule.match_owner
+                   then ok (owner1 = declared)
+                   else ok true
+
+/-- [syn_check_judge::replaced_drop::decl_matches]:
+    Source: 'judge/src/replaced_drop.rs', lines 312:0-314:1
+    Visibility: public -/
+def replaced_drop.decl_matches
+  (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
+  (field : replaced_drop.FieldRef) (decl : replaced_drop.FieldDecl) :
+  Result Bool
+  := do
+  if decl.name = field.name
   then
-    let s := alloc.vec.Vec.deref decl.ty
-    replaced_drop.ty_holds_foreign rule cx s
+    let b ← replaced_drop.owner_matches rule field.owner decl.owner
+    if b
+    then
+      let s := alloc.vec.Vec.deref decl.ty
+      replaced_drop.ty_holds_foreign rule cx s
+    else ok false
   else ok false
 
 /-- [syn_check_judge::replaced_drop::field_holds_foreign]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 287:2-294:1
+    Source: 'judge/src/replaced_drop.rs', lines 302:2-309:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.field_holds_foreign_loop
-  (rule : replaced_drop.Rule) (cx : replaced_drop.Context) («name» : Std.U32)
-  (i : Std.Usize) :
+  (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
+  (field : replaced_drop.FieldRef) (i : Std.Usize) :
   Result Bool
   := do
   let i1 := alloc.vec.Vec.len cx.fields
@@ -726,61 +775,61 @@ def replaced_drop.field_holds_foreign_loop
     let fd ←
       alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
         replaced_drop.FieldDecl) cx.fields i
-    let b ← replaced_drop.decl_matches rule cx «name» fd
+    let b ← replaced_drop.decl_matches rule cx field fd
     if b
     then ok true
     else
       let i2 ← i + 1#usize
-      replaced_drop.field_holds_foreign_loop rule cx «name» i2
+      replaced_drop.field_holds_foreign_loop rule cx field i2
   else ok false
 partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::field_holds_foreign]:
-    Source: 'judge/src/replaced_drop.rs', lines 285:0-294:1
+    Source: 'judge/src/replaced_drop.rs', lines 300:0-309:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.field_holds_foreign
-  (rule : replaced_drop.Rule) (cx : replaced_drop.Context) («name» : Std.U32)
-  :
+  (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
+  (field : replaced_drop.FieldRef) :
   Result Bool
   := do
-  replaced_drop.field_holds_foreign_loop rule cx «name» 0#usize
+  replaced_drop.field_holds_foreign_loop rule cx field 0#usize
 
 /-- [syn_check_judge::replaced_drop::first_foreign]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 190:2-197:1
+    Source: 'judge/src/replaced_drop.rs', lines 205:2-212:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.first_foreign_loop
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
-  (fields : Slice Std.U32) (i : Std.Usize) :
+  (fields : Slice replaced_drop.FieldRef) (i : Std.Usize) :
   Result (Option Std.U32)
   := do
   let i1 := Slice.len fields
   if i < i1
   then
-    let i2 ← Slice.index_usize fields i
-    let b ← replaced_drop.field_holds_foreign rule cx i2
+    let fr ← Slice.index_usize fields i
+    let b ← replaced_drop.field_holds_foreign rule cx fr
     if b
-    then ok (some i2)
+    then ok (some fr.name)
     else
-      let i3 ← i + 1#usize
-      replaced_drop.first_foreign_loop rule cx fields i3
+      let i2 ← i + 1#usize
+      replaced_drop.first_foreign_loop rule cx fields i2
   else ok none
 partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::first_foreign]:
-    Source: 'judge/src/replaced_drop.rs', lines 188:0-197:1
+    Source: 'judge/src/replaced_drop.rs', lines 203:0-212:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.first_foreign
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
-  (fields : Slice Std.U32) :
+  (fields : Slice replaced_drop.FieldRef) :
   Result (Option Std.U32)
   := do
   replaced_drop.first_foreign_loop rule cx fields 0#usize
 
 /-- [syn_check_judge::replaced_drop::foreign_through_guard]:
-    Source: 'judge/src/replaced_drop.rs', lines 180:0-185:1
+    Source: 'judge/src/replaced_drop.rs', lines 195:0-200:1
     Visibility: public -/
 def replaced_drop.foreign_through_guard
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
@@ -798,7 +847,7 @@ def replaced_drop.foreign_through_guard
     replaced_drop.first_foreign rule cx s
 
 /-- [syn_check_judge::replaced_drop::foreign_on_the_way]: loop 0:
-    Source: 'judge/src/replaced_drop.rs', lines 164:2-176:1
+    Source: 'judge/src/replaced_drop.rs', lines 179:2-191:1
     Visibility: public -/
 @[rust_loop]
 def replaced_drop.foreign_on_the_way_loop
@@ -813,10 +862,10 @@ def replaced_drop.foreign_on_the_way_loop
       alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
         replaced_drop.Step) place.steps i
     match s with
-    | replaced_drop.Step.Field «name» =>
-      let b ← replaced_drop.field_holds_foreign rule cx «name»
+    | replaced_drop.Step.Field field =>
+      let b ← replaced_drop.field_holds_foreign rule cx field
       if b
-      then ok (some «name»)
+      then ok (some field.name)
       else
         let i2 ← i + 1#usize
         replaced_drop.foreign_on_the_way_loop rule cx place i2
@@ -851,7 +900,7 @@ def replaced_drop.foreign_on_the_way_loop
 partial_fixpoint
 
 /-- [syn_check_judge::replaced_drop::foreign_on_the_way]:
-    Source: 'judge/src/replaced_drop.rs', lines 162:0-176:1
+    Source: 'judge/src/replaced_drop.rs', lines 177:0-191:1
     Visibility: public -/
 @[reducible]
 def replaced_drop.foreign_on_the_way
@@ -862,7 +911,7 @@ def replaced_drop.foreign_on_the_way
   replaced_drop.foreign_on_the_way_loop rule cx place 0#usize
 
 /-- [syn_check_judge::replaced_drop::judge]:
-    Source: 'judge/src/replaced_drop.rs', lines 145:0-159:1
+    Source: 'judge/src/replaced_drop.rs', lines 160:0-174:1
     Visibility: public -/
 def replaced_drop.judge
   (rule : replaced_drop.Rule) (cx : replaced_drop.Context)
