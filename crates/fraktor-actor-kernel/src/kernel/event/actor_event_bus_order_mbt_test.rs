@@ -83,7 +83,12 @@ const NAMES: [&str; 4] = ["a", "b", "c", "d"];
 struct ActorEventBusOrderState {
   members: BTreeSet<(i64, i64)>,
   before: BTreeSet<(i64, i64, i64)>,
+  #[serde(rename = "lastSenders")]
+  last_senders: BTreeSet<(i64, String)>,
 }
+
+/// Each subscriber's rank with the sender its event carried.
+type SenderLog = Arc<Mutex<Vec<(i64, Option<ActorRef>)>>>;
 
 struct World {
   system: ActorSystem,
@@ -91,21 +96,25 @@ struct World {
   classifiers: Vec<ActorRef>,
   subscribers: Vec<ActorRef>,
   received: Arc<Mutex<Vec<i64>>>,
+  senders: SenderLog,
 }
 
 impl World {
   fn new() -> Self {
     let mut system = ActorSystem::new("ActorEventBusOrderMbt", Arc::new(ChannelBoundary::new()));
     let received = Arc::new(Mutex::new(Vec::new()));
+    let senders = Arc::new(Mutex::new(Vec::new()));
     let mut subscribers: Vec<ActorRef> = NAMES
       .iter()
       .enumerate()
       .rev()
       .map(|(rank, name)| {
         let received = Arc::clone(&received);
-        system.function_ref(name, move |_: Option<&ActorRef>, message: Message| {
+        let senders = Arc::clone(&senders);
+        system.function_ref(name, move |sender: Option<&ActorRef>, message: Message| {
           if message.is::<i64>() {
             received.lock().push(rank as i64);
+            senders.lock().push((rank as i64, sender.cloned()));
           }
         })
       })
@@ -116,7 +125,27 @@ impl World {
       let classifiers = classifiers.clone();
       move |event: &i64| classifiers[(*event - 1) as usize].clone()
     });
-    Self { system, bus, classifiers, subscribers, received }
+    Self { system, bus, classifiers, subscribers, received, senders }
+  }
+
+  /// Publishes one event to classifier `c` and returns each subscriber it
+  /// reached with the sender it carried: `noSender` for none, `subscriber`
+  /// for the subscriber itself.
+  fn publish(&mut self, c: i64) -> Result<BTreeSet<(i64, String)>> {
+    self.senders.lock().clear();
+    self.bus.publish(&c);
+    self.system.run_until_idle();
+    let reached = core::mem::take(&mut *self.senders.lock());
+    reached
+      .into_iter()
+      .map(|(rank, sender)| match sender {
+        | None => Ok((rank, String::from("noSender"))),
+        | Some(sender) if sender == self.subscribers[rank as usize] => Ok((rank, String::from("subscriber"))),
+        | Some(sender) => {
+          Err(std::io::Error::other(format!("subscriber {rank} received the event from {sender}")).into())
+        },
+      })
+      .collect()
   }
 
   fn pair(&self, s: i64, c: i64) -> Result<(ActorRef, ActorRef)> {
@@ -196,6 +225,7 @@ impl World {
 struct ActorEventBusOrderDriver {
   world: Option<World>,
   walks: BTreeMap<i64, Vec<i64>>,
+  last_senders: BTreeSet<(i64, String)>,
 }
 
 impl ActorEventBusOrderDriver {
@@ -214,7 +244,7 @@ impl State<ActorEventBusOrderDriver> for ActorEventBusOrderState {
         before.extend(walk[i + 1..].iter().map(|y| (*c, *x, *y)));
       }
     }
-    Ok(Self { members, before })
+    Ok(Self { members, before, last_senders: driver.last_senders.clone() })
   }
 }
 
@@ -222,6 +252,7 @@ impl Driver for ActorEventBusOrderDriver {
   type State = ActorEventBusOrderState;
 
   fn step(&mut self, step: &Step) -> Result {
+    self.last_senders.clear();
     match step.action_taken.as_str() {
       | "init" => {
         if let Some(mut old) = self.world.replace(World::new()) {
@@ -239,6 +270,7 @@ impl Driver for ActorEventBusOrderDriver {
         world.bus.unsubscribe(&subscriber, &classifier);
       },
       | "stop" | "bugStopKeepsClassifier" => self.world()?.stop(pick_i64(step, "s")?)?,
+      | "publish" | "bugPublishFromSubscriber" => self.last_senders = self.world()?.publish(pick_i64(step, "c")?)?,
       | other => {
         return Err(std::io::Error::other(format!("unexpected actor event bus order action `{other}`")).into())
       },
@@ -374,6 +406,30 @@ fn rust_rejects_traces_that_keep_the_watch_until_the_last_pair() {
     ActorEventBusOrderDriver::default(),
     Some("stop"),
     |model, rust| model.members != rust.members,
+    |observed| run_test(observed, config),
+  )]);
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_traces_that_publish_from_the_subscriber() {
+  let config = Config {
+    test_name: String::from("actor_event_bus_order_stepBugPublishFromSubscriber"),
+    gen_config: RunConfig {
+      spec: String::from(SPEC),
+      main: None,
+      init: None,
+      step: Some(String::from("stepBugPublishFromSubscriber")),
+      max_samples: Some(SAMPLES),
+      max_steps: Some(STEPS),
+      seed: String::from(SEED),
+    },
+  };
+  assert_all_rejected([rejected_as_named(
+    "stepBugPublishFromSubscriber",
+    ActorEventBusOrderDriver::default(),
+    Some("bugPublishFromSubscriber"),
+    |model, rust| model.last_senders != rust.last_senders,
     |observed| run_test(observed, config),
   )]);
 }

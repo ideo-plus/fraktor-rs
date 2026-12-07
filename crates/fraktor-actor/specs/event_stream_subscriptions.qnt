@@ -1,21 +1,30 @@
 // Pekko v2.0.0: event/EventBus.scala (SubchannelClassification),
 // util/SubclassifiedIndex.scala (addKey and addValue), and event/Logging.scala (LoggingBus).
 // Fraktor declares subclass links explicitly and can restart an existing logger.
+//
+// `EventStream.publish(event, subscriber)` sends `subscriber ! event` from the
+// stream, which is no actor, so every delivery carries `Actor.noSender`
+// (event/EventStream.scala:51-54). `senders` holds the senders the
+// deliveries of the last step carried (Issue #1810).
+//
+// Broken shape before #1810: each subscriber received the event from itself.
 module event_stream_subscriptions {
   type Channel = Parent | Child | Leaf
   type Link = ChildToParent | LeafToChild
   type Recipient = First | Second | Logger
   type Level = Error | Warning | Info | Debug
   type LoggerLevel = Unset | At({ level: Level })
+  type Sender = NoSender | Subscriber
   type Action = Init | Subscribe({ who: Recipient, channel: Channel }) | Declare({ link: Link })
     | Publish({ channel: Channel }) | StartLoggers({ level: Level }) | PublishLog({ level: Level })
+    | BugPublishFromSubscriber({ channel: Channel })
 
   type SubscriptionTable = {
     links: Set[(Channel, Channel)],
     channels: Channel -> Set[Recipient],
     logChannels: Set[Level],
   }
-  type Observation = { logLevel: LoggerLevel, delivered: List[Recipient] }
+  type Observation = { logLevel: LoggerLevel, delivered: List[Recipient], senders: Set[Sender] }
 
   var table: SubscriptionTable
   var observed: Observation
@@ -66,6 +75,9 @@ module event_stream_subscriptions {
   pure def afterStart(t: SubscriptionTable, level: Level): SubscriptionTable =
     { ...t, logChannels: acceptedLevels(level) }
 
+  pure def sentFrom(delivered: List[Recipient], sender: Sender): Set[Sender] =
+    if (delivered == List()) Set() else Set(sender)
+
   action update(subscriptions: SubscriptionTable, observation: Observation, label: Action): bool = all {
     table' = subscriptions,
     observed' = observation,
@@ -73,28 +85,36 @@ module event_stream_subscriptions {
   }
 
   action init = update({ links: Set(), channels: Map(), logChannels: Set() },
-    { logLevel: Unset, delivered: List() }, Init)
+    { logLevel: Unset, delivered: List(), senders: Set() }, Init)
 
   action subscribe(who: Recipient, channel: Channel): bool =
     update({ ...table, channels: addRecipients(ensure(table.channels, channel), table.links, channel, Set(who)) },
-      { ...observed, delivered: List() }, Subscribe({ who: who, channel: channel }))
+      { ...observed, delivered: List(), senders: Set() }, Subscribe({ who: who, channel: channel }))
 
   action declare(link: Link): bool =
-    update(afterDeclare(table, link), { ...observed, delivered: List() }, Declare({ link: link }))
+    update(afterDeclare(table, link), { ...observed, delivered: List(), senders: Set() }, Declare({ link: link }))
 
-  action publish(channel: Channel): bool = {
+  action publishFrom(channel: Channel, sender: Sender, label: Action): bool = {
     val known = ensure(table.channels, channel)
     val delivered = List(First, Second).select(who => known.get(channel).contains(who))
-    update({ ...table, channels: known }, { ...observed, delivered: delivered }, Publish({ channel: channel }))
+    update({ ...table, channels: known }, { ...observed, delivered: delivered, senders: sentFrom(delivered, sender) },
+      label)
   }
 
+  action publish(channel: Channel): bool = publishFrom(channel, NoSender, Publish({ channel: channel }))
+
+  // The broken shape of #1810: the subscriber is the sender of its event.
+  action bugPublishFromSubscriber(channel: Channel): bool =
+    publishFrom(channel, Subscriber, BugPublishFromSubscriber({ channel: channel }))
+
   action startLoggers(level: Level): bool =
-    update(afterStart(table, level), { logLevel: At({ level: level }), delivered: List() },
+    update(afterStart(table, level), { logLevel: At({ level: level }), delivered: List(), senders: Set() },
       StartLoggers({ level: level }))
 
   action publishLog(level: Level): bool = {
     val delivered = if (table.logChannels.contains(level)) List(Logger) else List()
-    update(table, { ...observed, delivered: delivered }, PublishLog({ level: level }))
+    update(table, { ...observed, delivered: delivered, senders: sentFrom(delivered, NoSender) },
+      PublishLog({ level: level }))
   }
 
   action step = any {
@@ -111,7 +131,8 @@ module event_stream_subscriptions {
     | Unset => Set()
     | At(setting) => acceptedLevels(setting.level)
   })
-  val invariant = inheritedSubscriptionsReachChildren and loggerHasExactSubscriptions
+  val deliveriesComeFromNoSender = observed.senders.subseteq(Set(NoSender))
+  val invariant = inheritedSubscriptionsReachChildren and loggerHasExactSubscriptions and deliveriesComeFromNoSender
 
   val subscribed = match lastAction { | Subscribe(_) => true | _ => false }
   val declared = match lastAction { | Declare(_) => true | _ => false }
@@ -148,4 +169,22 @@ module event_stream_subscriptions {
       .expect(observed.delivered == List())
       .then(publishLog(Error))
       .expect(observed.delivered == List(Logger))
+
+  // #1810: the subscribers and the logger receive their events from no sender.
+  run publishFromNoSenderTest =
+    init
+      .then(subscribe(First, Parent))
+      .then(subscribe(Second, Parent))
+      .then(publish(Parent))
+      .expect(observed.delivered == List(First, Second) and observed.senders == Set(NoSender) and invariant)
+      .then(startLoggers(Info))
+      .then(publishLog(Info))
+      .expect(observed.delivered == List(Logger) and observed.senders == Set(NoSender) and invariant)
+
+  // Negative control of #1810: the subscriber as its own sender breaks the invariant.
+  run bugPublishFromSubscriberBreaksTheInvariantTest =
+    init
+      .then(subscribe(First, Parent))
+      .then(bugPublishFromSubscriber(Parent))
+      .expect(observed.senders == Set(Subscriber) and not(deliveriesComeFromNoSender) and not(invariant))
 }
