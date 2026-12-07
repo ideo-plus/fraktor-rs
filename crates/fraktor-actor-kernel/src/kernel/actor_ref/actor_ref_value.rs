@@ -63,7 +63,6 @@ pub(crate) enum ActorRefKind {
   Empty,
   /// The stand-in for Pekko's `Actor.noSender` where no dead letters stand
   /// in for it, which a function reference hands to its function as `None`.
-  #[cfg(feature = "blocking-api")]
   NoSender,
   Unclassified,
 }
@@ -80,9 +79,7 @@ impl ActorRefKind {
       | Self::RouterHead => -5,
       #[cfg(feature = "test-support")]
       | Self::TestActor => -6,
-      #[cfg(feature = "blocking-api")]
-      | Self::NoSender => 0,
-      | Self::TemporaryReply | Self::Empty | Self::Unclassified => 0,
+      | Self::TemporaryReply | Self::NoSender | Self::Empty | Self::Unclassified => 0,
     }
   }
 }
@@ -674,7 +671,6 @@ impl ActorRef {
   /// Returns this handle as the sender a function reference hands to its
   /// function: `None` for the stand-in of Pekko's `Actor.noSender`.
   pub(crate) fn as_sender(&self) -> Option<&ActorRef> {
-    #[cfg(feature = "blocking-api")]
     if self.kind == ActorRefKind::NoSender {
       return None;
     }
