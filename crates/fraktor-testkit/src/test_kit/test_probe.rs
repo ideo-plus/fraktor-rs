@@ -79,6 +79,7 @@ impl TestProbe {
   }
 
   /// Returns the handle of the probe's test actor, corresponding to `ref`.
+  #[must_use]
   pub fn ref_handle(&self) -> ActorRef {
     self.base.test_actor()
   }
@@ -94,6 +95,7 @@ impl TestProbe {
   ///
   /// Panics when no message has been taken yet, as Pekko's `lastMessage`
   /// yields `NullMessage` and any use of it fails.
+  #[must_use]
   pub fn last_message(&self) -> &ReceivedMessage {
     self.base.last_message().expect("no message has been received yet")
   }

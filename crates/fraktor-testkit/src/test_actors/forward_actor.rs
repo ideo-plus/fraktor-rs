@@ -29,6 +29,7 @@ pub struct ForwardActor {
 
 impl ForwardActor {
   /// Returns the recipe that starts a `ForwardActor` towards `target`.
+  #[must_use]
   pub fn props(target: ActorRef) -> Props {
     Props::new(move || ForwardActor { target: target.clone() })
   }

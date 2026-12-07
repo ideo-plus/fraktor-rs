@@ -34,6 +34,7 @@ pub struct RoundRobinRoutingLogic {
 
 impl RoundRobinRoutingLogic {
   /// Creates a new `RoundRobinRoutingLogic` starting at index zero.
+  #[must_use]
   pub const fn new() -> Self {
     Self { next: AtomicU64::new(0) }
   }

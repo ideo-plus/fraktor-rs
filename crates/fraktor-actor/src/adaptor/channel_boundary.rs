@@ -26,6 +26,7 @@ pub struct ChannelBoundary {
 
 impl ChannelBoundary {
   /// Creates a boundary whose two ends are held by this one object.
+  #[must_use]
   pub fn new() -> Self {
     Self { transport: fraktor_actor_adaptor_std::ChannelBoundary::new() }
   }

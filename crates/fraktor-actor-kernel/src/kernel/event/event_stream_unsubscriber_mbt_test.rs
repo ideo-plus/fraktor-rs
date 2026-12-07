@@ -410,7 +410,7 @@ impl EventStreamUnsubscriberDriver {
   fn subscribe_on_system_stream(&mut self, step: &Step) -> Result {
     let world = self.world()?;
     let subscriber = world.subscriber(pick_i64(step, "s")?)?;
-    world.stream.subscribe(Some(subscriber), EventClass::of::<i32>());
+    let _ = world.stream.subscribe(Some(subscriber), EventClass::of::<i32>());
     world.settle_registration_notices();
     Ok(())
   }
@@ -421,7 +421,7 @@ impl EventStreamUnsubscriberDriver {
     let subscriber = world.subscriber(s)?;
     match kind {
       | Kind::Register => {
-        world.stream.bus.subscribe(Some(subscriber), EventClass::of::<i32>());
+        let _ = world.stream.bus.subscribe(Some(subscriber), EventClass::of::<i32>());
       },
       | Kind::Unregister => world.stream.bus.unsubscribe_all(&subscriber),
     }
@@ -493,7 +493,7 @@ impl Driver for EventStreamUnsubscriberDriver {
       | "listenerSubscribesBeforeStart" => {
         let world = self.world()?;
         let listener = world.subscriber(0)?;
-        world.stream.subscribe(Some(listener), EventClass::of::<i32>());
+        let _ = world.stream.subscribe(Some(listener), EventClass::of::<i32>());
         Ok(())
       },
       | "startUnsubscriber" => self.start_unsubscriber(),

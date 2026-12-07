@@ -64,7 +64,7 @@ impl Actor for Reentering {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
     // The call reaches the executor that is delivering this message, on the
     // same thread, and returns, as a call from Pekko's `receive` does.
-    self.system.run_one();
+    let _ = self.system.run_one();
     self.returned.store(true, Ordering::SeqCst);
   }
 }

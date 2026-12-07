@@ -43,6 +43,7 @@ pub enum AnyDeadLetter<'a> {
 impl<'a> AnyDeadLetter<'a> {
   /// Returns the view of the event `message` carries, or `None` when it
   /// carries none of the four kinds.
+  #[must_use]
   pub fn from_message(message: &'a Message) -> Option<Self> {
     if let Some(event) = message.downcast_ref::<DeadLetter>() {
       return Some(Self::DeadLetter(event));
@@ -60,6 +61,7 @@ impl<'a> AnyDeadLetter<'a> {
   }
 
   /// Returns the message the event reports.
+  #[must_use]
   pub fn message(&self) -> &Message {
     match self {
       | Self::DeadLetter(event) => event.message(),
@@ -72,6 +74,7 @@ impl<'a> AnyDeadLetter<'a> {
   /// Returns the actor that sent the reported message, or `None` for a
   /// [`Dropped`] sent without a sender: Pekko's `AllDeadLetters.sender` is
   /// `null` there.
+  #[must_use]
   pub fn sender(&self) -> Option<&ActorRef> {
     match self {
       | Self::DeadLetter(event) => Some(event.sender()),
@@ -82,6 +85,7 @@ impl<'a> AnyDeadLetter<'a> {
   }
 
   /// Returns the actor the event names as its recipient.
+  #[must_use]
   pub fn recipient(&self) -> &ActorRef {
     match self {
       | Self::DeadLetter(event) => event.recipient(),

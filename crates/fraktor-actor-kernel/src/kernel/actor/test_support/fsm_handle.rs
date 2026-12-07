@@ -119,6 +119,7 @@ impl<S, D> FsmShared<S, D> {
 
 impl<S, D> FsmHandle<S, D> {
   /// Creates an empty handle: no snapshot, no timers, no actor yet.
+  #[must_use]
   pub fn new() -> Self {
     Self {
       shared: Arc::new(LockCell::new(
@@ -144,6 +145,7 @@ impl<S, D> FsmHandle<S, D> {
 
   /// Returns the state name of the snapshot, or `None` before the
   /// machine has written one and once it has stopped for good.
+  #[must_use]
   pub fn state_name(&self) -> Option<S>
   where
     S: Clone,
@@ -154,6 +156,7 @@ impl<S, D> FsmHandle<S, D> {
 
   /// Returns a copy of the state data of the snapshot, or `None` before
   /// the machine has written one and once it has stopped for good.
+  #[must_use]
   pub fn state_data(&self) -> Option<D>
   where
     D: Clone + 'static,
@@ -163,6 +166,7 @@ impl<S, D> FsmHandle<S, D> {
   }
 
   /// Returns whether a timer of `name` stands in the machine's table.
+  #[must_use]
   pub fn is_timer_active(&self, name: &str) -> bool {
     self.shared.with(|shared| shared.timers.iter().any(|(used, _)| used == name))
   }
@@ -170,27 +174,32 @@ impl<S, D> FsmHandle<S, D> {
   /// Returns whether the state timer reads as active. As in Pekko, the
   /// state timer still reads as active after it has fired, until the
   /// next ordinary message the machine receives cancels it.
+  #[must_use]
   pub fn is_state_timer_active(&self) -> bool {
     self.shared.with(|shared| shared.state_timer_active)
   }
 
   /// Returns the timer records the firing side works from.
+  #[must_use]
   pub fn timer_records(&self) -> Vec<(String, FsmTimerRecord)> {
     self.shared.with(|shared| shared.timers.clone())
   }
 
   /// Returns the record of the armed state timer, if one is armed.
+  #[must_use]
   pub fn state_timer_record(&self) -> Option<FsmStateTimerRecord> {
     self.shared.with(|shared| shared.state_timer)
   }
 
   /// Returns the highest sequence number among the control messages the
   /// machine has processed.
+  #[must_use]
   pub fn processed_sequence(&self) -> u64 {
     self.shared.with(|shared| shared.processed_sequence)
   }
 
   /// Hands out the next sequence number for a control message.
+  #[must_use]
   pub fn allocate_sequence(&self) -> u64 {
     self.shared.with(|shared| {
       shared.next_sequence += 1;
@@ -237,6 +246,7 @@ impl<S, D> FsmHandle<S, D> {
   /// created it has returned, so
   /// `TestFsmRef` runs the dispatcher until this holds or the machine has
   /// stopped.
+  #[must_use]
   pub fn has_started(&self) -> bool {
     self.shared.with(|shared| shared.started)
   }
@@ -249,6 +259,7 @@ impl<S, D> FsmHandle<S, D> {
   }
 
   /// Returns the reference of the machine this handle is attached to.
+  #[must_use]
   pub fn actor_ref(&self) -> Option<ActorRef> {
     self.shared.with(|shared| shared.actor_ref.clone())
   }
@@ -257,6 +268,7 @@ impl<S, D> FsmHandle<S, D> {
   /// and the machine's own generation, so a generation is never reused:
   /// a mark struck for an older timer or an older arming of the state
   /// timer can never match again, across restarts included.
+  #[must_use]
   pub fn next_generation(&self) -> u64 {
     self.shared.with(|shared| {
       shared.generation += 1;
@@ -265,6 +277,7 @@ impl<S, D> FsmHandle<S, D> {
   }
 
   /// Returns the current generation.
+  #[must_use]
   pub fn generation(&self) -> u64 {
     self.shared.with(|shared| shared.generation)
   }

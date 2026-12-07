@@ -41,6 +41,7 @@ impl MetricKey {
   /// Creates a key of one sanitized part.
   ///
   /// Mirrors `MetricKey.fromString`.
+  #[must_use]
   pub fn from_string(root: &str) -> Self {
     Self { path: sanitize_part(root) }
   }
@@ -48,11 +49,13 @@ impl MetricKey {
   /// Appends a sanitized part after a `.`.
   ///
   /// Mirrors the original's `/` operator.
+  #[must_use]
   pub fn child(&self, part: &str) -> Self {
     Self { path: format!("{}.{}", self.path, sanitize_part(part)) }
   }
 
   /// Returns the path.
+  #[must_use]
   pub fn as_str(&self) -> &str {
     &self.path
   }

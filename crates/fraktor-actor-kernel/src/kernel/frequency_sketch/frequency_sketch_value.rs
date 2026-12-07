@@ -97,6 +97,7 @@ impl<A: ?Sized, H: FrequencySketchHasher<A> + Default> FrequencySketch<A, H> {
   /// two, when the counter size is not 2, 4, 8, 16, 32 or 64 bits, or when
   /// the depth is negative, as the original's `require` checks throw
   /// `IllegalArgumentException`.
+  #[must_use]
   pub fn new(capacity: i32, settings: FrequencySketchSettings) -> Self {
     Self::with_hasher(capacity, settings, H::default())
   }

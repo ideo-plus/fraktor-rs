@@ -111,6 +111,7 @@ impl<A: Ord + Clone> SegmentedRecencyList<A> {
   /// # Panics
   ///
   /// Panics if `limits` is empty.
+  #[must_use]
   pub fn empty(limits: &[usize]) -> Self {
     Self::new(limits, None)
   }
@@ -121,6 +122,7 @@ impl<A: Ord + Clone> SegmentedRecencyList<A> {
   /// # Panics
   ///
   /// Panics if `limits` is empty.
+  #[must_use]
   pub fn new(limits: &[usize], clock: Option<Arc<dyn Clock>>) -> Self {
     let limits = SegmentLimits::new(limits);
     Self {
@@ -133,11 +135,13 @@ impl<A: Ord + Clone> SegmentedRecencyList<A> {
   }
 
   /// Returns the number of values in all segments.
+  #[must_use]
   pub fn len(&self) -> usize {
     self.nodes.len()
   }
 
   /// Returns whether the list holds no values.
+  #[must_use]
   pub fn is_empty(&self) -> bool {
     self.nodes.is_empty()
   }
@@ -147,6 +151,7 @@ impl<A: Ord + Clone> SegmentedRecencyList<A> {
   /// # Panics
   ///
   /// Panics if `level` is not a segment of this list.
+  #[must_use]
   pub fn len_of(&self, level: usize) -> usize {
     self.segments[level].len()
   }

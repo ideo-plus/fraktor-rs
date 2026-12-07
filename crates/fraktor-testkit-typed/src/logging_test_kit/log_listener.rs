@@ -106,7 +106,7 @@ impl LogListener {
     for class in
       [EventClass::of::<Error>(), EventClass::of::<Warning>(), EventClass::of::<Info>(), EventClass::of::<Debug>()]
     {
-      event_stream.subscribe(Some(listener.clone()), class);
+      let _subscribed = event_stream.subscribe(Some(listener.clone()), class);
     }
     Self { system_key, system: weak, event_stream, listener, state }
   }

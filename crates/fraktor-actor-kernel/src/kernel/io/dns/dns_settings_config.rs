@@ -79,61 +79,73 @@ impl DnsSettingsConfig {
   }
 
   /// Replaces the `nameservers` setting.
+  #[must_use]
   pub fn with_nameservers(self, nameservers: NameserversSetting) -> Self {
     Self { nameservers, ..self }
   }
 
   /// Replaces the `search-domains` setting.
+  #[must_use]
   pub fn with_search_domains(self, search_domains: SearchDomainsSetting) -> Self {
     Self { search_domains, ..self }
   }
 
   /// Replaces the `ndots` setting.
+  #[must_use]
   pub fn with_ndots(self, ndots: NdotsSetting) -> Self {
     Self { ndots, ..self }
   }
 
   /// Replaces the `positive-ttl` setting.
+  #[must_use]
   pub fn with_positive_ttl(self, positive_ttl: TtlSetting) -> Self {
     Self { positive_ttl, ..self }
   }
 
   /// Replaces the `negative-ttl` setting.
+  #[must_use]
   pub fn with_negative_ttl(self, negative_ttl: TtlSetting) -> Self {
     Self { negative_ttl, ..self }
   }
 
   /// Returns the raw `nameservers` setting.
+  #[must_use]
   pub fn nameservers(&self) -> &NameserversSetting {
     &self.nameservers
   }
 
   /// Returns the `resolve-timeout`.
+  #[must_use]
   pub fn resolve_timeout(&self) -> Duration {
     self.resolve_timeout
   }
 
   /// Returns the raw `search-domains` setting.
+  #[must_use]
   pub fn search_domains(&self) -> &SearchDomainsSetting {
     &self.search_domains
   }
 
   /// Returns the raw `ndots` setting.
+  #[must_use]
   pub fn ndots(&self) -> NdotsSetting {
     self.ndots
   }
 
   /// Returns the raw `positive-ttl` setting.
+  #[must_use]
   pub fn positive_ttl(&self) -> TtlSetting {
     self.positive_ttl
   }
 
   /// Returns the raw `negative-ttl` setting.
+  #[must_use]
   pub fn negative_ttl(&self) -> TtlSetting {
     self.negative_ttl
   }
 
   /// Returns the `id-generator-policy` text as written.
+  #[must_use]
   pub fn id_generator_policy(&self) -> &str {
     &self.id_generator_policy
   }

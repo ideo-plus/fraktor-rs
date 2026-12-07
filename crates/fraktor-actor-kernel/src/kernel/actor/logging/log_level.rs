@@ -49,6 +49,7 @@ impl LogLevel {
   ///
   /// Panics for [`LogLevel::Off`], which no event has, as Pekko's
   /// `Logging.classFor` throws `IllegalArgumentException`.
+  #[must_use]
   pub fn event_class(&self) -> EventClass {
     match self {
       | Self::Off => panic!("Unsupported log level [{self:?}]"),

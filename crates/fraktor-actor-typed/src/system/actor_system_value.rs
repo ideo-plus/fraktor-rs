@@ -106,6 +106,7 @@ impl<T: Send + 'static> ActorSystem<T> {
   }
 
   /// Returns the reference of the user guardian.
+  #[must_use]
   pub fn guardian(&self) -> &ActorRef<T> {
     &self.guardian
   }
@@ -113,11 +114,13 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Returns the path of the user guardian.
   ///
   /// Mirrors `ActorSystem.path`.
+  #[must_use]
   pub fn path(&self) -> &ActorPath {
     self.guardian.path()
   }
 
   /// Returns the name of the system.
+  #[must_use]
   pub fn name(&self) -> &str {
     self.classic.name()
   }
@@ -128,6 +131,7 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// `ActorSystemAdapter` builds as `new Settings(classicSystem.settings)`:
   /// their text replaces the name of the user the shard boundary reports
   /// with `<username>`.
+  #[must_use]
   pub fn settings(&self) -> Settings {
     Settings::new(self.classic.settings())
   }
@@ -162,6 +166,7 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Returns the future that completes once the system has terminated.
   ///
   /// Mirrors `ActorSystem.whenTerminated`.
+  #[must_use]
   pub fn when_terminated(&self) -> TerminationFuture {
     self.classic.when_terminated()
   }
@@ -169,6 +174,7 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Returns the kernel system behind this one.
   ///
   /// Mirrors `ActorSystemAdapter.toClassic`.
+  #[must_use]
   pub fn classic(&self) -> &ClassicActorSystem {
     &self.classic
   }

@@ -179,7 +179,7 @@ impl World {
       | "Subscribe" => {
         let who: Recipient = pick_enum(step, "who")?;
         let channel: Channel = pick_enum(step, "channel")?;
-        self.stream.subscribe(Some(self.recipients[who as usize].clone()), channel.event_class());
+        let _ = self.stream.subscribe(Some(self.recipients[who as usize].clone()), channel.event_class());
       },
       | "Declare" => match pick_enum(step, "link")? {
         | Link::ChildToParent => self.stream.declare_subclass::<Child, Parent>(),

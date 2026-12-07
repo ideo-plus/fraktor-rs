@@ -46,6 +46,7 @@ impl Debug {
   /// Creates a debug event without a cause.
   ///
   /// Mirrors `Debug(logSource, logClass, message = "")`.
+  #[must_use]
   pub fn new(log_source: String, log_class: i32, message: &str) -> Self {
     Self {
       origin: EventOrigin::now(),

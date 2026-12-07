@@ -32,21 +32,25 @@ pub struct FsmTimerRecord {
 
 impl FsmTimerRecord {
   /// Creates a record for a timer started with `generation`.
+  #[must_use]
   pub fn new(generation: u64, kind: FsmTimerKind, delay: Duration) -> Self {
     Self { generation, kind, delay }
   }
 
   /// Returns the generation the timer was started with.
+  #[must_use]
   pub fn generation(&self) -> u64 {
     self.generation
   }
 
   /// Returns how the timer repeats after it fires.
+  #[must_use]
   pub fn kind(&self) -> FsmTimerKind {
     self.kind
   }
 
   /// Returns how long the timer waits between firings.
+  #[must_use]
   pub fn delay(&self) -> Duration {
     self.delay
   }

@@ -216,7 +216,7 @@ struct StopOnDrop<'a> {
 
 impl Drop for StopOnDrop<'_> {
   fn drop(&mut self) {
-    self.timer.stop();
+    let _stopped = self.timer.stop();
   }
 }
 
@@ -266,6 +266,7 @@ pub struct MetricsKit {
 
 impl MetricsKit {
   /// Creates a kit that reports to the standard output.
+  #[must_use]
   pub fn new(settings: MetricsKitSettings) -> Self {
     Self::with_output(settings, Box::new(std::io::stdout()))
   }
@@ -276,6 +277,7 @@ impl MetricsKit {
   /// call the kit's `shutdown_metrics`, drop, `report_metrics` or
   /// `report_and_clear_metrics` methods from inside `write` or
   /// `flush`; registering a metric on the kit from there is fine.
+  #[must_use]
   pub fn with_output(settings: MetricsKitSettings, output: Box<dyn Write + Send>) -> Self {
     let has_console = settings.reporters.iter().any(|kind| matches!(kind, MetricsReporterKind::Console));
     let shared = Arc::new(MetricsKitShared {
@@ -312,6 +314,7 @@ impl MetricsKit {
   /// Returns a snapshot of the registered metrics.
   ///
   /// Mirrors `registeredMetrics`.
+  #[must_use]
   pub fn registered_metrics(&self) -> BTreeMap<String, Metric> {
     self.shared.registry.lock().expect("registry lock").metrics.clone()
   }

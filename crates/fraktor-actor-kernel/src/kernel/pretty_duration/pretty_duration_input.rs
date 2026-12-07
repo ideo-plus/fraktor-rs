@@ -57,6 +57,7 @@ const UNITS: [(u128, &str); 7] = [
 impl PrettyDurationInput {
   /// Formats this duration with the most appropriate unit and 4 digits of
   /// precision, as the original's `pretty` does.
+  #[must_use]
   pub fn pretty(&self) -> String {
     self.pretty_with(false, NonZeroUsize::new(4).expect("4 is not zero"))
   }
@@ -68,6 +69,7 @@ impl PrettyDurationInput {
   /// `FiniteDuration` is built within ±(2^63−1) ns, while a
   /// `core::time::Duration` reaches further, and that range is formatted
   /// from the full value (an extension the original has no case for).
+  #[must_use]
   pub fn pretty_with(&self, include_nanos: bool, precision: NonZeroUsize) -> String {
     match self {
       | Self::Finite(duration) => {

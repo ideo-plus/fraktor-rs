@@ -36,21 +36,25 @@ pub struct ChildFailed {
 
 impl ChildFailed {
   /// Creates the failure of the child `actor_ref` names.
+  #[must_use]
   pub fn new<T: 'static>(actor_ref: &ActorRef<T>, cause: FailureCause) -> Self {
     Self { terminated: Terminated::new(actor_ref), cause }
   }
 
   /// Returns the termination of the child.
+  #[must_use]
   pub fn terminated(&self) -> &Terminated {
     &self.terminated
   }
 
   /// Returns the child that failed.
+  #[must_use]
   pub fn actor_ref(&self) -> &ActorRef<Infallible> {
     self.terminated.actor_ref()
   }
 
   /// Returns the cause of the failure.
+  #[must_use]
   pub fn cause(&self) -> &FailureCause {
     &self.cause
   }

@@ -50,6 +50,7 @@ pub struct SpawnedActorSystem {
 #[cfg(feature = "tokio")]
 impl SpawnedActorSystem {
   /// Returns a handle that completes when the system terminates.
+  #[must_use]
   pub fn when_terminated(&self) -> TerminationFuture {
     self.terminated.clone()
   }

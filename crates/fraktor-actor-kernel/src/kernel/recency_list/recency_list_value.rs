@@ -63,11 +63,13 @@ impl<A: Ord + Clone> RecencyList<A> {
   }
 
   /// Returns the number of values in the list.
+  #[must_use]
   pub fn len(&self) -> usize {
     self.sequence_of.len()
   }
 
   /// Returns whether the list holds no values.
+  #[must_use]
   pub fn is_empty(&self) -> bool {
     self.sequence_of.is_empty()
   }

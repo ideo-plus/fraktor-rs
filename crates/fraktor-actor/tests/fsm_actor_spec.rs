@@ -598,7 +598,7 @@ fn logs_events_and_transitions_if_asked_to_do_so() {
     }
     assert!(cancel_seen && normal_seen);
     spec.test_kit_mut().expect_no_message(Duration::from_secs(1));
-    spec.system().event_stream().unsubscribe(Some(spec.test_actor()), EventClass::of::<Debug>());
+    let _ = spec.system().event_stream().unsubscribe(Some(spec.test_actor()), EventClass::of::<Debug>());
   });
   spec.terminate();
 }

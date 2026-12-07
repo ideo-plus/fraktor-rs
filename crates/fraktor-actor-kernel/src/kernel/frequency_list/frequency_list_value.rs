@@ -279,6 +279,7 @@ impl<A> FrequencyBuckets<A> {
 
 impl<A: Ord + Clone> FrequencyList<A> {
   /// Creates an empty list without overall recency.
+  #[must_use]
   pub fn empty(dynamic_aging: bool) -> Self {
     Self::new(dynamic_aging, None)
   }
@@ -296,11 +297,13 @@ impl<A: Ord + Clone> FrequencyList<A> {
   }
 
   /// Returns the number of values in the list.
+  #[must_use]
   pub fn len(&self) -> usize {
     self.nodes.len()
   }
 
   /// Returns whether the list holds no values.
+  #[must_use]
   pub fn is_empty(&self) -> bool {
     self.nodes.is_empty()
   }

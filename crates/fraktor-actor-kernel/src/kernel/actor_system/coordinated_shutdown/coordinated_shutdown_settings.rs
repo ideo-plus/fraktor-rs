@@ -117,6 +117,7 @@ impl TryFrom<CoordinatedShutdownConfig> for CoordinatedShutdownSettings {
 impl CoordinatedShutdownSettings {
   /// Returns the settings `reference.conf` describes, the validated
   /// [`CoordinatedShutdownConfig::default`].
+  #[must_use]
   pub fn defaults() -> Self {
     Self::try_from(CoordinatedShutdownConfig::default()).expect("the phases of reference.conf form a chain")
   }
@@ -134,18 +135,21 @@ impl CoordinatedShutdownSettings {
   }
 
   /// Returns how long `ActorSystem::close` waits for the system to end.
+  #[must_use]
   pub fn close_actor_system_timeout(&self) -> Duration {
     self.close_actor_system_timeout
   }
 
   /// Returns whether a shutdown hook of the process runs the coordinated
   /// shutdown (`run-by-jvm-shutdown-hook`).
+  #[must_use]
   pub fn run_by_shutdown_hook(&self) -> bool {
     self.run_by_shutdown_hook
   }
 
   /// Returns whether terminating the actor system runs the coordinated
   /// shutdown (`run-by-actor-system-terminate`).
+  #[must_use]
   pub fn run_by_actor_system_terminate(&self) -> bool {
     self.run_by_actor_system_terminate
   }
@@ -153,12 +157,14 @@ impl CoordinatedShutdownSettings {
   /// Returns whether the last phase terminates the actor system when the
   /// shutdown runs for `reason` (`terminate-actor-system` with the
   /// overrides of `reason`).
+  #[must_use]
   pub fn terminate_actor_system(&self, reason: Option<&dyn Reason>) -> bool {
     self.override_for(reason).and_then(|values| values.terminate_actor_system).unwrap_or(self.terminate_actor_system)
   }
 
   /// Returns whether the process exits after the shutdown that runs for
   /// `reason` (`exit-jvm` with the overrides of `reason`).
+  #[must_use]
   pub fn exit_process(&self, reason: Option<&dyn Reason>) -> bool {
     self.override_for(reason).and_then(|values| values.exit_process).unwrap_or(self.exit_process)
   }
@@ -168,11 +174,13 @@ impl CoordinatedShutdownSettings {
   ///
   /// Mirrors reading `exit-code` from `confWithOverrides`
   /// (`CoordinatedShutdown.scala:205-212`).
+  #[must_use]
   pub fn exit_code(&self, reason: Option<&dyn Reason>) -> i32 {
     self.override_for(reason).and_then(|values| values.exit_code).unwrap_or(self.exit_code)
   }
 
   /// Returns the phases by name, with their defaults applied.
+  #[must_use]
   pub const fn phases(&self) -> &BTreeMap<String, ShutdownPhase> {
     &self.phases
   }
@@ -183,6 +191,7 @@ impl CoordinatedShutdownSettings {
   ///
   /// Mirrors `CoordinatedShutdown.orderedPhases`
   /// (`CoordinatedShutdown.scala:397`).
+  #[must_use]
   pub fn ordered_phases(&self) -> &[String] {
     &self.ordered_phases
   }

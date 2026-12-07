@@ -293,8 +293,8 @@ impl World {
       let dead_letters = dead_letters.clone();
       move |_: Option<&ActorRef>, message: Message| dead_letters.lock().unwrap().push(dead_letter_kind(&message))
     });
-    bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
-    bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
+    let _ = bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+    let _ = bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
     Self { executor, other, _bus: bus, refs, names, delivered, dead_letters }
   }
 

@@ -42,7 +42,7 @@ fn test_actor_stop_sends_queued_dead_letters_before_terminated() {
   let target = TestProbe::new(spec.system_mut());
   let target_ref = target.ref_handle();
 
-  spec.system().event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<DeadLetter>());
+  let _ = spec.system().event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<DeadLetter>());
   observer.watch(&target_ref);
 
   target_ref.tell("leftover", spec.system().dead_letters());
@@ -69,7 +69,7 @@ fn test_actor_kill_logs_error_event_before_stopping() {
   let target = TestProbe::new(spec.system_mut());
   let target_ref = target.ref_handle();
 
-  spec.system().event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<Error>());
+  let _ = spec.system().event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<Error>());
   observer.watch(&target_ref);
 
   target_ref.tell(Kill, spec.system().dead_letters());

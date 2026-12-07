@@ -171,8 +171,8 @@ impl Replay {
     let mut system = ActorSystem::new("TestActorAutoReceiveMbt", Arc::new(ChannelBoundary::new()));
     let observer = TestProbe::with_name(&mut system, "observer");
     let target = TestProbe::with_name(&mut system, "target");
-    system.event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<DeadLetter>());
-    system.event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<Error>());
+    let _ = system.event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<DeadLetter>());
+    let _ = system.event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<Error>());
     let sender_failed = Arc::new(AtomicBool::new(false));
     let relay = system.actor_of(Props::new({
       let sender_failed = Arc::clone(&sender_failed);

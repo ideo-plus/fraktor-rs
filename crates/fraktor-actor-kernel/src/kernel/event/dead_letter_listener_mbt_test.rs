@@ -420,7 +420,7 @@ impl ListenerLifecycle {
         bus.upgrade().expect("live event stream").unsubscribe(&stopped_recipient, EventClass::of::<Info>());
       }
     });
-    stream.subscribe(Some(probe), EventClass::of::<Info>());
+    let _ = stream.subscribe(Some(probe), EventClass::of::<Info>());
     let listener = system.start_dead_letter_listener(settings);
     system.run_until_idle();
     Self { system, subscriber, listener, starts: 1, info }
@@ -479,7 +479,7 @@ impl ListenerLifecycle {
         self.system.run_until_idle();
       },
       | "SubscribeInfo" => {
-        self.system.event_stream().subscribe(Some(self.subscriber.clone()), EventClass::of::<Info>());
+        let _ = self.system.event_stream().subscribe(Some(self.subscriber.clone()), EventClass::of::<Info>());
       },
       | "SendToStoppedSubscriber" => {
         self.subscriber.tell("trigger", self.system.dead_letters());

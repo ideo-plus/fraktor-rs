@@ -30,6 +30,7 @@ impl ManualSchedulerTask {
   /// A pending registration can be cancelled. Cancelling a running repeat
   /// stops subsequent executions. Cancelling a completed or already cancelled
   /// registration, or cancelling after the scheduler is dropped, returns false.
+  #[must_use]
   pub fn cancel(&self) -> bool {
     match self.shared.upgrade() {
       | Some(shared) => shared.remove(self.id),

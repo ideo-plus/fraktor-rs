@@ -82,6 +82,7 @@ impl LoggingTestKit {
   /// Returns a test kit without conditions, which accepts every event once.
   ///
   /// Mirrors `LoggingTestKit.empty`: one occurrence, and excess events fail.
+  #[must_use]
   pub fn empty() -> Self {
     let mut hierarchy = CauseHierarchy::with_builtin();
     // `TestException extends RuntimeException with NoStackTrace`.
@@ -137,6 +138,7 @@ impl LoggingTestKit {
   /// Returns a test kit for the warnings whose cause has the type `A`.
   ///
   /// Mirrors `LoggingTestKit.warn[A]`.
+  #[must_use]
   pub fn warn_cause<A: Any>() -> Self {
     Self::empty().with_log_level(LogLevel::Warning).with_cause::<A>()
   }
@@ -152,6 +154,7 @@ impl LoggingTestKit {
   /// Returns a test kit for the errors whose cause has the type `A`.
   ///
   /// Mirrors `LoggingTestKit.error[A]`.
+  #[must_use]
   pub fn error_cause<A: Any>() -> Self {
     Self::empty().with_log_level(LogLevel::Error).with_cause::<A>()
   }
@@ -174,6 +177,7 @@ impl LoggingTestKit {
   /// Returns a test kit for the logging of dead letters.
   ///
   /// Mirrors `LoggingTestKit.deadLetters`.
+  #[must_use]
   pub fn dead_letters() -> Self {
     Self::empty().with_log_level(LogLevel::Info).with_message_regex(DEAD_LETTERS_REGEX)
   }

@@ -114,6 +114,7 @@ impl TerminationFuture {
   }
 
   /// Returns whether the system has terminated.
+  #[must_use]
   pub fn is_completed(&self) -> bool {
     self.slot.with(|slot| slot.outcome.is_some())
   }
@@ -124,6 +125,7 @@ impl TerminationFuture {
   /// a root guardian failure answers `Err` with its [`TerminationFailure`].
   /// A failure of `/user` or `/system` still ends the system normally, as the
   /// original's root guardian strategy stops it without a failure of its own.
+  #[must_use]
   pub fn result(&self) -> Option<TerminationOutcome> {
     self.slot.with(|slot| slot.outcome())
   }

@@ -94,6 +94,7 @@ impl<A: ?Sized, H: FrequencySketchHasher<A> + Default> FastFrequencySketch<A, H>
   /// Panics when the width overflows `i32` or is not a positive power of
   /// two, as the original's `require` checks throw
   /// `IllegalArgumentException`.
+  #[must_use]
   pub fn new(capacity: i32, settings: FastFrequencySketchSettings) -> Self {
     Self::with_hasher(capacity, settings, H::default())
   }

@@ -143,7 +143,7 @@ fn senders(spec: &mut FraktorSpec) -> [ActorRef; 3] {
 
 fn subscribe_to_unhandled(spec: &mut FraktorSpec) -> TestProbe {
   let subscriber = TestProbe::new(spec.system_mut());
-  spec.system().event_stream().subscribe(Some(subscriber.ref_handle()), EventClass::of::<UnhandledMessage>());
+  let _ = spec.system().event_stream().subscribe(Some(subscriber.ref_handle()), EventClass::of::<UnhandledMessage>());
   subscriber
 }
 

@@ -153,6 +153,7 @@ impl Message {
   /// with its `Display`; a plain string, an integer, or a boolean
   /// answers with its own text, without quotes; anything else answers
   /// with the name of its type.
+  #[must_use]
   pub fn display_text(&self) -> alloc::string::String {
     if (*self.payload).has_display() {
       return alloc::format!("{}", DisplayAdapter(&*self.payload));
@@ -206,6 +207,7 @@ impl Message {
   }
 
   /// Returns the payload as the given type, or `None` if it has another type.
+  #[must_use]
   pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
     (*self.payload).as_any().downcast_ref::<T>()
   }
@@ -230,11 +232,13 @@ impl Message {
   ///
   /// Mirrors the `getClass.getName` a Pekko log line prints for a message:
   /// the dead letter listener names the message it reports this way.
+  #[must_use]
   pub fn payload_type_name(&self) -> &'static str {
     (*self.payload).type_name()
   }
 
   /// Returns whether the payload has the given type.
+  #[must_use]
   pub fn is<T: Any>(&self) -> bool {
     (*self.payload).as_any().is::<T>()
   }

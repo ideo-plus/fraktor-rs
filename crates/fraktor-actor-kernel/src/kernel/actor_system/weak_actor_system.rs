@@ -98,6 +98,7 @@ impl WeakActorSystem {
   /// # Panics
   ///
   /// Panics when the system is gone.
+  #[must_use]
   pub fn uid(&self) -> i64 {
     self.upgrade().executor().system_uid()
   }
@@ -123,6 +124,7 @@ impl WeakActorSystem {
   /// applies with the guardian's configured strategy as the parent strategy.
   /// Ordinary top-level creation through the actor system supplies no child
   /// strategy, so the user guardian alone decides that actor's failure.
+  #[must_use]
   pub fn spawn_child(
     &self,
     parent: &ActorRef,
@@ -228,6 +230,7 @@ impl WeakActorSystem {
   /// the behaviour because the handler already holds the cell.
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
+  #[must_use]
   pub fn receive_directly(&self, target: &ActorRef, message: Message, sender: ActorRef) -> RunOutcome {
     Executor::lend(&self.upgrade(), |executor| executor.receive_directly(target, message, sender))
   }
@@ -237,6 +240,7 @@ impl WeakActorSystem {
   /// whether it did. A `false` means the read must go through a probe.
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
+  #[must_use]
   pub fn read_failed_directly(&self, target: &ActorRef) -> bool {
     Executor::lend(&self.upgrade(), |executor| executor.read_failed_directly(target))
   }
@@ -276,6 +280,7 @@ impl WeakActorSystem {
   /// A call from inside `receive` on the same thread reuses that call's
   /// permit with `std`. See the type documentation for the re-entry
   /// boundary.
+  #[must_use]
   pub fn resolve_actor_ref(&self, path: &crate::kernel::actor_path::ActorPath) -> ActorRef {
     Executor::lend(&self.upgrade(), |executor| executor.resolve_actor_ref(path))
   }
@@ -290,6 +295,7 @@ impl WeakActorSystem {
   /// can take it while the executor is lent elsewhere; the upgrade of the
   /// executor only keeps the owned handle alive for the duration of the
   /// call, which is what makes the answer valid without a borrow.
+  #[must_use]
   pub fn dead_letters(&self) -> ActorRef {
     let _executor = self.upgrade();
     self.dead_letters.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name)).as_ref().clone()
@@ -298,6 +304,7 @@ impl WeakActorSystem {
   /// Returns the tick duration of the system's scheduler, as the
   /// system's `SchedulerSettings` gave it.
   #[cfg(feature = "test-support")]
+  #[must_use]
   pub fn scheduler_tick_duration(&self) -> Duration {
     Executor::lend(&self.upgrade(), |executor| executor.scheduler_tick_duration())
   }
@@ -307,12 +314,14 @@ impl WeakActorSystem {
   /// The scheduler handle is held weakly alongside the executor, so calling
   /// this from inside an actor's `receive` or from another thread never takes
   /// the execution permit and cannot be refused as a concurrent use.
+  #[must_use]
   pub fn scheduler(&self) -> Arc<dyn Scheduler> {
     let _executor = self.upgrade();
     self.scheduler.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name))
   }
 
   /// Returns the default task executor for scheduled tasks on this system.
+  #[must_use]
   pub fn default_task_executor(&self) -> Arc<dyn TaskExecutor> {
     let _executor = self.upgrade();
     self.default_task_executor.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name))
@@ -490,6 +499,7 @@ impl WeakActorSystem {
   /// reference, which [`stop`](Self::stop) stops in every phase. Pekko stops
   /// any other target directly, which needs the permit here; use
   /// [`stop`](Self::stop) for it.
+  #[must_use]
   pub fn stop_through_guardian(&self, target: &ActorRef) -> bool {
     self.upgrade().executor().tell_guardian_to_stop(target)
   }
@@ -501,6 +511,7 @@ impl WeakActorSystem {
   /// reached through a non-owning handle: a handle reports false while its actor
   /// runs and true once the actor has stopped. The scope and its limits are the
   /// ones `watch` documents.
+  #[must_use]
   pub fn is_actor_terminated(&self, target: &ActorRef) -> bool {
     Executor::lend(&self.upgrade(), |executor| executor.is_actor_terminated(target))
   }
@@ -561,6 +572,7 @@ impl WeakActorSystem {
   /// such as the timers of `ActorContext::timers()`, without holding the
   /// system's permit, so the messages that work sends are among those the call
   /// delivers (#938).
+  #[must_use]
   pub fn run_one(&self) -> bool {
     self.fire_due_scheduler_tasks();
     // The upgraded executor is held for the whole call, as in
@@ -603,6 +615,7 @@ impl WeakActorSystem {
   /// system's function references handled. Returns whether work came,
   /// without delivering anything; call `run_one` or `run_until_idle` to
   /// deliver it.
+  #[must_use]
   pub fn await_envelope(&self, max: Duration) -> bool {
     Executor::lend(&self.upgrade(), |executor| executor.await_envelope(max))
   }

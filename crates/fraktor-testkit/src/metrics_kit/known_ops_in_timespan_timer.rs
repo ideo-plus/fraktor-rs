@@ -43,6 +43,7 @@ pub struct KnownOpsInTimespanTimer {
 
 impl KnownOpsInTimespanTimer {
   /// Starts a timer of `expected_ops` operations.
+  #[must_use]
   pub fn new(expected_ops: i64) -> Self {
     Self {
       expected_ops,
@@ -55,6 +56,7 @@ impl KnownOpsInTimespanTimer {
   }
 
   /// Stops the timer. Only the first call returns `true`.
+  #[must_use]
   pub fn stop(&self) -> bool {
     let mut stopped_at = self.state.stopped_at.lock().expect("timer lock");
     if stopped_at.is_some() {
@@ -67,6 +69,7 @@ impl KnownOpsInTimespanTimer {
   /// Returns the expected number of operations.
   ///
   /// Mirrors `getCount`.
+  #[must_use]
   pub fn count(&self) -> i64 {
     self.expected_ops
   }
@@ -80,6 +83,7 @@ impl KnownOpsInTimespanTimer {
   /// as zero and the value stays fixed until the stop. The value therefore
   /// measures the time of a stopped timer only; it does not grow while the
   /// timer runs and it cannot be compared with another timer's value.
+  #[must_use]
   pub fn elapsed(&self) -> i64 {
     let stopped_at = self.state.stopped_at.lock().expect("timer lock");
     match *stopped_at {
@@ -93,6 +97,7 @@ impl KnownOpsInTimespanTimer {
   ///
   /// Mirrors `avgDuration`. Computed from the value [`Self::elapsed`] reads
   /// for this call.
+  #[must_use]
   pub fn avg_duration_nanos(&self) -> i64 {
     average_nanos(self.elapsed(), self.expected_ops)
   }
@@ -102,6 +107,7 @@ impl KnownOpsInTimespanTimer {
   /// Mirrors `opsPerSecond`. Computed from the value [`Self::elapsed`] reads
   /// for this call; it is infinite for a zero elapsed time and NaN when both
   /// the operations and the elapsed time are zero.
+  #[must_use]
   pub fn ops_per_second(&self) -> f64 {
     operations_per_second(self.elapsed(), self.expected_ops)
   }

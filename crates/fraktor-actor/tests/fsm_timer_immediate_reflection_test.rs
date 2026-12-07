@@ -81,7 +81,7 @@ impl World {
         dl_sink.lock().unwrap().push(letter.recipient().clone());
       }
     });
-    system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
+    let _ = system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
     let tester = system.function_ref("tester", |_: Option<&ActorRef>, _: Message| {});
     Self { system, clock, log, dead_letters, tester }
   }

@@ -139,7 +139,7 @@ fn a_cancelled_watch_reports_true_and_writes_nothing() {
 fn cancelling_an_expired_watch_keeps_it_expired() {
   let out = Captured::default();
   let coroner = watch(Duration::from_millis(10), "Expired", out);
-  coroner.ready(Duration::from_secs(5));
+  let _ = coroner.ready(Duration::from_secs(5));
 
   coroner.cancel();
 

@@ -83,6 +83,7 @@ impl EventFilter {
   ///
   /// Mirrors `EventFilter.error()`, which builds an `ErrorFilter` for
   /// `Logging.Error.NoCause`'s class.
+  #[must_use]
   pub fn error() -> Self {
     Self {
       level: LogLevel::Error,
@@ -97,6 +98,7 @@ impl EventFilter {
   /// Creates the filter for warning events.
   ///
   /// Mirrors `EventFilter.warning()`.
+  #[must_use]
   pub fn warning() -> Self {
     Self {
       level: LogLevel::Warning,
@@ -111,6 +113,7 @@ impl EventFilter {
   /// Creates the filter for info events.
   ///
   /// Mirrors `EventFilter.info()`.
+  #[must_use]
   pub fn info() -> Self {
     Self {
       level: LogLevel::Info,
@@ -125,6 +128,7 @@ impl EventFilter {
   /// Creates the filter for debug events.
   ///
   /// Mirrors `EventFilter.debug()`.
+  #[must_use]
   pub fn debug() -> Self {
     Self {
       level: LogLevel::Debug,
@@ -141,6 +145,7 @@ impl EventFilter {
   ///
   /// Mirrors `EventFilter[A]()`, which takes the runtime class of the cause
   /// type. The port takes the name that the cause reports.
+  #[must_use]
   pub fn typed(cause_name: &str) -> Self {
     Self {
       level: LogLevel::Error,
@@ -162,6 +167,7 @@ impl EventFilter {
   /// Rust values have no subclasses, so only the exact type `T` matches;
   /// the names of Pekko's exception hierarchy go through
   /// [`typed`](Self::typed).
+  #[must_use]
   pub fn of<T: Any>() -> Self {
     Self {
       level: LogLevel::Error,

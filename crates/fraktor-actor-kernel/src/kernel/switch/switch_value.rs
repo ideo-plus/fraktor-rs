@@ -51,6 +51,7 @@ pub struct Switch {
 impl Switch {
   /// Creates a switch that starts on if `start_as_on` is true, and off
   /// otherwise.
+  #[must_use]
   pub fn new(start_as_on: bool) -> Self {
     Self { on: AtomicBool::new(start_as_on), monitor: ReentrantMonitor::new() }
   }

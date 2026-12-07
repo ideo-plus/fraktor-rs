@@ -28,11 +28,13 @@ pub struct MessagePriority(i32);
 
 impl MessagePriority {
   /// The priority Pekko's generator writes as `rank`: 0 goes before 1.
+  #[must_use]
   pub const fn new(rank: i32) -> Self {
     Self(rank)
   }
 
   /// Returns the rank, where a lower number is a higher priority.
+  #[must_use]
   pub const fn rank(self) -> i32 {
     self.0
   }

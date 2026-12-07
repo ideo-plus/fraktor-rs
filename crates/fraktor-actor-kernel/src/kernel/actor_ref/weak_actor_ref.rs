@@ -45,6 +45,7 @@ impl WeakActorRef {
   }
 
   /// Returns a handle to the actor while some [`ActorRef`] to it still exists.
+  #[must_use]
   pub fn upgrade(&self) -> Option<ActorRef> {
     self.endpoint.upgrade().map(|endpoint| self.identity.with_endpoint(endpoint))
   }

@@ -77,11 +77,13 @@ impl<T> ActorRef<T> {
   /// actor receives only what its typed references send, so a message told
   /// through the kernel's reference fails the actor, as a message of another
   /// class fails a Pekko behavior with a `ClassCastException`.
+  #[must_use]
   pub fn classic_ref(&self) -> Option<ClassicActorRef> {
     self.inner.classic_ref()
   }
 
   /// Returns the path of the actor.
+  #[must_use]
   pub fn path(&self) -> &ActorPath {
     self.inner.path()
   }
@@ -94,6 +96,7 @@ impl<T: 'static> ActorRef<T> {
   /// `ActorRef[Nothing]`; signals such as `Terminated` carry that type.
   /// Rust has no variance on this handle, so the conversion is explicit, and
   /// `Infallible` plays the part of `Nothing`.
+  #[must_use]
   pub fn to_nothing(&self) -> ActorRef<Infallible> {
     ActorRef::new(Arc::new(NothingRef::new(self.inner.clone())))
   }

@@ -27,11 +27,13 @@ pub struct RestartLimit(Option<u32>);
 impl RestartLimit {
   /// Creates a finite allowance. Every unsigned value is valid; zero denies
   /// the first request and positive values allow that many requests.
+  #[must_use]
   pub fn new(maximum: u32) -> Self {
     Self(Some(maximum))
   }
 
   /// Omits the maximum. A strategy with no time window allows every restart.
+  #[must_use]
   pub fn unlimited() -> Self {
     Self(None)
   }

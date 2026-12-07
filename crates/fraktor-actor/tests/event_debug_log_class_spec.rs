@@ -223,7 +223,7 @@ fn direct_dead_letters_publication_delivers_exactly_one_notification_and_one_deb
   publisher.system_mut().start_dead_letter_listener(DeadLetterSettings::new(DeadLetterLogLimit::Off, None));
   let stream = publisher.system().event_stream();
   stream.start_unhandled_message_forwarder();
-  stream.subscribe(Some(observer.test_actor()), EventClass::any());
+  let _ = stream.subscribe(Some(observer.test_actor()), EventClass::any());
   let dead_letters = publisher.system().dead_letters();
   stream.publish(UnhandledMessage::new(42, dead_letters.clone(), dead_letters.clone()));
   publisher.system_mut().run_until_idle();
@@ -262,29 +262,29 @@ fn stream_watch_unwatch_and_termination_debug_keep_class_zero() {
   let all = format!("unsubscribing {path} from all channels");
   let first = EventClass::of::<i32>();
   let second = EventClass::of::<bool>();
-  stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>());
+  let _ = stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>());
   expect_zero_class_logs(&mut spec, &[&watch(&observer)]);
 
   for channel in [first, second] {
-    stream.subscribe(Some(target.clone()), channel);
+    let _ = stream.subscribe(Some(target.clone()), channel);
     expect_zero_class_logs(&mut spec, &[&format!("subscribing {path} to channel {channel}"), &watch(&target)]);
   }
-  stream.unsubscribe(Some(target.clone()), first);
+  let _ = stream.unsubscribe(Some(target.clone()), first);
   expect_zero_class_logs(&mut spec, &[&format!("unsubscribing {path} from channel {first}")]);
-  stream.unsubscribe(Some(target.clone()), second);
+  let _ = stream.unsubscribe(Some(target.clone()), second);
   expect_zero_class_logs(&mut spec, &[&format!("unsubscribing {path} from channel {second}"), &unwatch]);
 
-  stream.subscribe(Some(target.clone()), first);
+  let _ = stream.subscribe(Some(target.clone()), first);
   expect_zero_class_logs(&mut spec, &[&format!("subscribing {path} to channel {first}"), &watch(&target)]);
   stream.unsubscribe_all(Some(target.clone()));
   expect_zero_class_logs(&mut spec, &[&all, &unwatch]);
 
-  stream.subscribe(Some(target.clone()), first);
+  let _ = stream.subscribe(Some(target.clone()), first);
   expect_zero_class_logs(&mut spec, &[&format!("subscribing {path} to channel {first}"), &watch(&target)]);
   target.tell(PoisonPill, observer);
   expect_zero_class_logs(&mut spec, &[&terminated, &all, &unwatch]);
 
-  stream.subscribe(Some(target.clone()), first);
+  let _ = stream.subscribe(Some(target.clone()), first);
   expect_zero_class_logs(
     &mut spec,
     &[&format!("subscribing {path} to channel {first}"), &watch(&target), &terminated, &all, &unwatch],
@@ -296,7 +296,7 @@ fn stream_watch_unwatch_and_termination_debug_keep_class_zero() {
 fn actor_event_bus_watch_removal_and_termination_debug_keep_class_zero() {
   let mut spec = FraktorSpec::new("ActorBusWatchDebug");
   let stream = spec.system().event_stream();
-  stream.subscribe(Some(spec.test_actor()), EventClass::of::<Debug>());
+  let _ = stream.subscribe(Some(spec.test_actor()), EventClass::of::<Debug>());
   let mut bus = ActorEventBus::new(spec.system().downgrade(), stream, "bus", true, ActorRef::clone);
   let target = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
   let path = target.path();

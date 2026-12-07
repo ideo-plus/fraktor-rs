@@ -204,6 +204,7 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
   }
 
   /// Returns the name the bus reports in its debug events.
+  #[must_use]
   pub fn name(&self) -> &str {
     &self.name
   }

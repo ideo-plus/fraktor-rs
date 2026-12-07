@@ -70,6 +70,7 @@ impl ProviderSelection {
   /// including [`LOCAL_PROVIDER_FQCN`], the empty string, and strings
   /// that differ only in case or surrounding whitespace — is kept as
   /// [`Custom`](Self::Custom) without any check.
+  #[must_use]
   pub fn from_setting(value: &str) -> Self {
     match value {
       | "local" => Self::Local,
@@ -83,6 +84,7 @@ impl ProviderSelection {
   ///
   /// Mirrors `ProviderSelection.fqcn`: the built-in selections answer
   /// their constant and `Custom` answers the string it keeps.
+  #[must_use]
   pub fn fqcn(&self) -> &str {
     match self {
       | Self::Local => LOCAL_PROVIDER_FQCN,
@@ -96,6 +98,7 @@ impl ProviderSelection {
   ///
   /// Mirrors `ProviderSelection.hasCluster`, which only `Cluster`
   /// answers with `true`.
+  #[must_use]
   pub fn has_cluster(&self) -> bool {
     matches!(self, Self::Cluster)
   }

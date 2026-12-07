@@ -111,11 +111,13 @@ impl MdcValue {
   }
 
   /// Returns the value when it is a `T`.
+  #[must_use]
   pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
     (*self.value).downcast_ref::<T>()
   }
 
   /// Returns whether the value is a `T`.
+  #[must_use]
   pub fn is<T: Any>(&self) -> bool {
     (*self.value).type_id() == TypeId::of::<T>()
   }

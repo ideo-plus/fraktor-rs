@@ -34,11 +34,13 @@ pub struct ScatterGatherFirstCompletedRoutingLogic {
 
 impl ScatterGatherFirstCompletedRoutingLogic {
   /// Creates a routing logic with the given time limit for each routee's ask.
+  #[must_use]
   pub const fn new(within: Duration) -> Self {
     Self { within }
   }
 
   /// Returns the time limit for each routee's ask.
+  #[must_use]
   pub const fn within(&self) -> Duration {
     self.within
   }

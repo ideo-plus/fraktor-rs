@@ -36,6 +36,7 @@ pub struct UnsupportedOperationException {
 
 impl UnsupportedOperationException {
   /// Creates the error with `message`.
+  #[must_use]
   pub fn new(message: String) -> Self {
     Self { cause: message }
   }
@@ -43,6 +44,7 @@ impl UnsupportedOperationException {
   /// Creates the error for a top-level actor created from outside a system
   /// with a provided guardian, with the message of `actorOf(props, name)`
   /// when a name is given and of `actorOf(props)` otherwise.
+  #[must_use]
   pub fn outside_top_level(name: Option<&str>) -> Self {
     let cause = match name {
       | Some(name) => {
@@ -58,6 +60,7 @@ impl UnsupportedOperationException {
   /// Mirrors Pekko's `e match { case _: T => ... }`: a caller that holds a
   /// concrete error narrows it the same way it would narrow a caught
   /// exception.
+  #[must_use]
   pub fn is<T: Any>(&self) -> bool {
     core::any::TypeId::of::<T>() == core::any::TypeId::of::<Self>()
   }

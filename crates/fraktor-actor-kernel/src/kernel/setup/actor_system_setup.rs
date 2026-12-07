@@ -43,6 +43,7 @@ impl ActorSystemSetup {
   ///
   /// Mirrors `ActorSystemSetup.empty`, and `ActorSystemSetup()` or the Java
   /// `ActorSystemSetup.create()` called with no setups.
+  #[must_use]
   pub fn empty() -> Self {
     Self::default()
   }
@@ -62,6 +63,7 @@ impl ActorSystemSetup {
   /// Returns the setup of concrete type `T`, if this set holds one.
   ///
   /// Mirrors both `get[T]` and the Java `get(Class<T>)`.
+  #[must_use]
   pub fn get<T: Setup>(&self) -> Option<&T> {
     let setup: &dyn Any = self.setups.get(&TypeId::of::<T>())?.as_ref();
     setup.downcast_ref::<T>()

@@ -615,7 +615,7 @@ fn weak_spawn_child_after_terminate_is_rejected() {
   let weak = system.downgrade();
   system.terminate();
 
-  weak.spawn_child(
+  let _ = weak.spawn_child(
     &parent,
     Props::new(|| NoOp),
     Some("late"),
@@ -1337,7 +1337,7 @@ fn weak_spawn_child_with_a_live_name_is_refused() {
   );
   assert!(!system.is_actor_terminated(&first));
 
-  system.downgrade().spawn_child(
+  let _ = system.downgrade().spawn_child(
     &parent,
     Props::new(|| NoOp),
     Some("bob"),
@@ -2558,7 +2558,7 @@ fn a_weak_named_child_of_a_stopped_parent_is_refused() {
   // The parent stops in its own run (Pekko's `Terminate`).
   system.run_until_idle();
 
-  system.downgrade().spawn_child(
+  let _ = system.downgrade().spawn_child(
     &parent,
     Props::new(|| NoOp),
     Some("kid"),
@@ -2577,7 +2577,7 @@ fn a_weak_unnamed_child_of_a_stopped_parent_is_refused() {
 
   let attempted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     let creations = Arc::clone(&creations);
-    system.downgrade().spawn_child(
+    let _ = system.downgrade().spawn_child(
       &parent,
       Props::new(move || {
         creations.fetch_add(1, Ordering::SeqCst);

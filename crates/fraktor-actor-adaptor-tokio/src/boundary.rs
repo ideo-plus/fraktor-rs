@@ -57,6 +57,7 @@ pub struct TokioChannel<E> {
 
 impl<E> TokioChannel<E> {
   /// Creates a channel whose two ends are held by this one object.
+  #[must_use]
   pub fn new() -> Self {
     let (sender, receiver) = mpsc::unbounded_channel();
     Self {

@@ -34,16 +34,19 @@ impl Broadcast {
   }
 
   /// Wraps an existing [`Message`] in a broadcast router envelope.
+  #[must_use]
   pub fn from_message(message: Message) -> Self {
     Self(message)
   }
 
   /// Returns a reference to the wrapped [`Message`].
+  #[must_use]
   pub fn message(&self) -> &Message {
     &self.0
   }
 
   /// Consumes this envelope and returns the wrapped [`Message`].
+  #[must_use]
   pub fn into_message(self) -> Message {
     self.0
   }

@@ -49,6 +49,7 @@ impl ActorPath {
   }
 
   /// Parses an actor path, returning `None` when the string is malformed.
+  #[must_use]
   pub fn from_string(s: &str) -> Option<Self> {
     let parts = UriParts::parse(s)?;
     let address = Address::from_uri_parts(&parts)?;
@@ -112,6 +113,7 @@ impl ActorPath {
   ///
   /// Panics when `child` contains the path separator `/` or the fragment
   /// separator `#`.
+  #[must_use]
   pub fn with_child(&self, child: &str) -> Self {
     assert!(!child.contains('/'), "/ is a path separator and is not legal in ActorPath names: [{}]", child);
     assert!(!child.contains('#'), "# is a fragment separator and is not legal in ActorPath names: [{}]", child);
@@ -121,11 +123,13 @@ impl ActorPath {
   }
 
   /// Returns the root of this path.
+  #[must_use]
   pub fn root(&self) -> &RootActorPath {
     &self.root
   }
 
   /// Returns the names from the root to this path.
+  #[must_use]
   pub fn elements(&self) -> Vec<String> {
     if self.elements.is_empty() {
       vec![String::new()]
@@ -139,6 +143,7 @@ impl ActorPath {
   ///
   /// Mirrors `org.apache.pekko.actor.ActorPath.name`, which a test compares
   /// with the name an actor was created under.
+  #[must_use]
   pub fn name(&self) -> &str {
     match self.elements.last() {
       | Some(name) => name.as_str(),
@@ -150,6 +155,7 @@ impl ActorPath {
   /// element.
   ///
   /// Mirrors `org.apache.pekko.actor.ActorPath.parent`.
+  #[must_use]
   pub fn parent(&self) -> Self {
     let mut elements = self.elements.clone();
     elements.pop();
@@ -166,6 +172,7 @@ impl ActorPath {
   ///
   /// The order is not an [`Ord`]: two paths whose roots render the same
   /// text compare equal without being equal.
+  #[must_use]
   pub fn compare_to(&self, other: &ActorPath) -> Ordering {
     let mut left = self.elements.iter().rev();
     let mut right = other.elements.iter().rev();
@@ -187,12 +194,14 @@ impl ActorPath {
   }
 
   /// Returns the path elements joined as `/a/b`, or `/` for the root.
+  #[must_use]
   pub fn to_string_without_address(&self) -> String {
     format!("/{}", self.elements.join("/"))
   }
 
   /// Returns this path, replacing the address with `address` unless the
   /// path already carries a host.
+  #[must_use]
   pub fn to_string_with_address(&self, address: &Address) -> String {
     if self.root.address().host().is_some() {
       self.to_string()

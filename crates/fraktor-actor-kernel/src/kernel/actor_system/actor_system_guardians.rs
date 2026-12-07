@@ -67,6 +67,7 @@ impl ActorSystem {
   /// Mirrors `ExtendedActorSystem.guardian` (`ActorSystem.scala:764`). For
   /// a system created by [`with_guardian`](Self::with_guardian), this is the
   /// guardian it was given.
+  #[must_use]
   pub fn guardian(&self) -> ActorRef {
     Executor::lend(&self.executor, |executor| executor.user_guardian().clone())
   }
@@ -75,6 +76,7 @@ impl ActorSystem {
   /// actors [`system_actor_of`](Self::system_actor_of) creates.
   ///
   /// Mirrors `ExtendedActorSystem.systemGuardian` (`ActorSystem.scala:769`).
+  #[must_use]
   pub fn system_guardian(&self) -> ActorRef {
     Executor::lend(&self.executor, |executor| executor.system_guardian_handle())
   }

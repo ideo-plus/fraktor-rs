@@ -30,6 +30,7 @@ impl TimeoutException {
   }
 
   /// Returns the detail of the timeout.
+  #[must_use]
   pub fn message(&self) -> &str {
     &self.message
   }

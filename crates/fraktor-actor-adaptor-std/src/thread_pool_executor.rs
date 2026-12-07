@@ -78,6 +78,7 @@ impl ThreadPoolExecutor {
   /// Panics when the operating system refuses to start a thread, after the
   /// threads already started have been told to end, and when `name`
   /// contains a NUL byte, which a thread's name cannot hold.
+  #[must_use]
   pub fn new(name: &str, threads: NonZeroUsize) -> Self {
     assert!(!name.contains('\0'), "the name of a thread pool cannot contain a NUL byte: {name:?}");
     let pool = Self {

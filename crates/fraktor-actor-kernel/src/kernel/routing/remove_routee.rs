@@ -32,16 +32,19 @@ pub struct RemoveRoutee {
 
 impl RemoveRoutee {
   /// Creates a `RemoveRoutee` command for `routee`.
+  #[must_use]
   pub fn new(routee: Routee) -> Self {
     Self { routee }
   }
 
   /// Returns a reference to the routee to remove.
+  #[must_use]
   pub fn routee(&self) -> &Routee {
     &self.routee
   }
 
   /// Consumes this command and returns the routee to remove.
+  #[must_use]
   pub fn into_routee(self) -> Routee {
     self.routee
   }

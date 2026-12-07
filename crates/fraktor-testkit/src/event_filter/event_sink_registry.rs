@@ -74,6 +74,7 @@ struct ArmedFilter {
 impl EventSinkRegistry {
   /// Creates an empty registry preloaded with the built-in exception
   /// hierarchy.
+  #[must_use]
   pub fn new() -> Self {
     Self {
       state: Mutex::new(RegistryState { armed: Vec::new(), hierarchy: CauseHierarchy::with_builtin(), next_id: 0 }),

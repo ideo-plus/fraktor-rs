@@ -34,11 +34,13 @@ pub struct Timeout {
 
 impl Timeout {
   /// Creates a timeout from the given duration.
+  #[must_use]
   pub fn new(duration: Duration) -> Self {
     Self { duration }
   }
 
   /// Returns the wrapped duration.
+  #[must_use]
   pub fn duration(&self) -> Duration {
     self.duration
   }

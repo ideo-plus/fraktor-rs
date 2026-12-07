@@ -34,6 +34,7 @@ pub struct RejectedExecutionException;
 impl RejectedExecutionException {
   /// Creates the error for a system that has already terminated or has
   /// begun running its termination callbacks.
+  #[must_use]
   pub fn actor_system_already_terminated() -> Self {
     Self
   }

@@ -40,12 +40,14 @@ impl TerminationFailure {
   }
 
   /// Returns the name of the failure's cause, such as `ActorKilledException`.
+  #[must_use]
   pub fn cause_name(&self) -> &str {
     &self.cause_name
   }
 
   /// Returns the message the failure carried, such as `Kill`, or `None`
   /// when it carried none (Pekko's `getMessage` is `null`).
+  #[must_use]
   pub fn message(&self) -> Option<&str> {
     self.message.as_deref()
   }

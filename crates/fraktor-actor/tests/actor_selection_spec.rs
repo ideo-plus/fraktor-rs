@@ -635,7 +635,7 @@ fn an_actor_selection_has_a_stringly_serializable_path() {
 fn an_actor_selection_sends_selection_targeted_to_missing_actor_to_dead_letters() {
   let mut f = Fixture::new();
   let mut p = TestProbe::new(f.spec.system_mut());
-  f.spec.system().event_stream().subscribe(Some(p.ref_handle()), EventClass::of::<DeadLetter>());
+  let _ = f.spec.system().event_stream().subscribe(Some(p.ref_handle()), EventClass::of::<DeadLetter>());
   let test_actor = f.spec.test_actor();
   f.spec.system().actor_selection_from_string("/user/missing").tell("boom", test_actor.clone());
   let d = p.expect_msg_type::<DeadLetter>();

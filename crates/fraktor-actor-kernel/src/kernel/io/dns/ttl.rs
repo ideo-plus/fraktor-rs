@@ -48,6 +48,7 @@ impl Ttl {
   }
 
   /// Returns the TTL duration.
+  #[must_use]
   pub fn value(&self) -> Duration {
     self.value
   }

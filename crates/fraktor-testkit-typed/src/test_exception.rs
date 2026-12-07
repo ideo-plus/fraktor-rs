@@ -35,6 +35,7 @@ impl TestException {
   }
 
   /// Returns the message of the exception.
+  #[must_use]
   pub fn message(&self) -> &str {
     &self.message
   }

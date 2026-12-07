@@ -55,7 +55,7 @@ fn an_actor_on_signal_behavior_must_correctly_install_the_signal_handler() {
       | _ => Behaviors::unhandled(),
     })
   });
-  kit.spawn(behavior);
+  let _ = kit.spawn(behavior);
   probe.expect_message(Done);
 }
 

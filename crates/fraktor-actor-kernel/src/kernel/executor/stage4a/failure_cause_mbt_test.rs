@@ -356,7 +356,7 @@ fn spawn_parent(system: &ActorSystem, grandparent: &ActorRef, shared: &Shared) {
       answer(&shared, next)
     }
   };
-  system.downgrade().spawn_child(
+  let _ = system.downgrade().spawn_child(
     grandparent,
     Props::new({
       let shared = shared.clone();

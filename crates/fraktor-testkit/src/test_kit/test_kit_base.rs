@@ -561,7 +561,7 @@ impl TestKitBase {
   /// Waits at most `max` for a message at the boundary and delivers one.
   fn await_one(&self, max: Duration) {
     if self.system.await_envelope(max) {
-      self.system.run_one();
+      let _ran = self.system.run_one();
     }
   }
 

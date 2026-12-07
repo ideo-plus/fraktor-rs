@@ -58,6 +58,7 @@ impl LoggingReceive {
   ///
   /// Mirrors `new LoggingReceive(source, r)`, which decorates whatever the
   /// settings say.
+  #[must_use]
   pub fn new(source: Option<String>, receive: Box<dyn Receive>) -> Self {
     Self { source, receive, label: None, log_level: LogLevel::Debug }
   }
@@ -66,6 +67,7 @@ impl LoggingReceive {
   /// is on, and returns it unchanged otherwise.
   ///
   /// Mirrors `LoggingReceive.apply(r)`.
+  #[must_use]
   pub fn apply(context: &ActorContext<'_>, receive: Box<dyn Receive>) -> Box<dyn Receive> {
     Self::with_label(context, None, LogLevel::Debug, receive)
   }
@@ -74,6 +76,7 @@ impl LoggingReceive {
   /// on, and returns it unchanged otherwise.
   ///
   /// Mirrors `LoggingReceive.apply(logLevel)(r)`.
+  #[must_use]
   pub fn apply_with_level(
     context: &ActorContext<'_>,
     log_level: LogLevel,

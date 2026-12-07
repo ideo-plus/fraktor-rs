@@ -54,32 +54,38 @@ impl<T: 'static> StashBuffer<T> {
   /// Creates an empty buffer that holds up to `capacity` messages.
   ///
   /// Mirrors `StashBuffer(ctx, capacity)`.
+  #[must_use]
   pub fn new(capacity: usize) -> Self {
     let state = StashState { messages: VecDeque::new(), next_key: 0, capacity, unstashing: None };
     Self { state: Arc::new(Mutex::new(state)) }
   }
 
   /// Returns whether the buffer holds no message.
+  #[must_use]
   pub fn is_empty(&self) -> bool {
     self.lock().messages.is_empty()
   }
 
   /// Returns whether the buffer holds a message.
+  #[must_use]
   pub fn non_empty(&self) -> bool {
     !self.is_empty()
   }
 
   /// Returns the number of messages in the buffer.
+  #[must_use]
   pub fn size(&self) -> usize {
     self.lock().messages.len()
   }
 
   /// Returns how many messages the buffer can hold.
+  #[must_use]
   pub fn capacity(&self) -> usize {
     self.lock().capacity
   }
 
   /// Returns whether the buffer holds as many messages as it can.
+  #[must_use]
   pub fn is_full(&self) -> bool {
     let state = self.lock();
     state.messages.len() == state.capacity
@@ -141,6 +147,7 @@ impl<T: 'static> StashBuffer<T> {
   /// # Panics
   ///
   /// Panics as [`Self::exists`] does.
+  #[must_use]
   pub fn head(&self) -> Option<T>
   where
     T: Clone,

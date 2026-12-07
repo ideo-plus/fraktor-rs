@@ -84,26 +84,31 @@ impl<T: 'static> AskRequest<T> {
   }
 
   /// Returns the target actor reference with its message type erased.
+  #[must_use]
   pub fn target(&self) -> &ActorRef<Infallible> {
     &self.target
   }
 
   /// Returns the timeout configured for this ask.
+  #[must_use]
   pub fn response_timeout(&self) -> Duration {
     self.response_timeout
   }
 
   /// Returns the `TypeId` of the expected response message.
+  #[must_use]
   pub fn response_type(&self) -> TypeId {
     self.response_type
   }
 
   /// Returns the type name of the expected response message.
+  #[must_use]
   pub fn response_type_name(&self) -> &'static str {
     self.response_type_name
   }
 
   /// Returns the type name of the request message.
+  #[must_use]
   pub fn request_type_name(&self) -> &'static str {
     self.request_type_name
   }
@@ -125,6 +130,7 @@ impl<T: 'static> AskRequest<T> {
 
   /// Executes the request sender with `reply_to` and returns the sent ask
   /// metadata, captured request message, and response mapper.
+  #[must_use]
   pub fn send(self, reply_to: ActorRef<Box<dyn Any + Send>>) -> SentAsk<T> {
     let ask_message = (self.send_request)(reply_to);
     SentAsk {

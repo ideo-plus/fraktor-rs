@@ -40,11 +40,13 @@ pub struct Address {
 
 impl Address {
   /// Creates a local address without host or port.
+  #[must_use]
   pub fn new(protocol: &str, system: &str) -> Self {
     Self::from_parts(protocol, system, None, None)
   }
 
   /// Creates an address with a host and port.
+  #[must_use]
   pub fn with_host_port(protocol: &str, system: &str, host: &str, port: u16) -> Self {
     Self::from_parts(protocol, system, Some(host.to_string()), Some(port))
   }
@@ -59,36 +61,43 @@ impl Address {
   }
 
   /// Returns the protocol, for example `pekko`.
+  #[must_use]
   pub fn protocol(&self) -> &str {
     &self.protocol
   }
 
   /// Returns the actor system name.
+  #[must_use]
   pub fn system(&self) -> &str {
     &self.system
   }
 
   /// Returns the host when the address is reachable from other nodes.
+  #[must_use]
   pub fn host(&self) -> Option<&str> {
     self.host.as_deref()
   }
 
   /// Returns the port, which is present only together with a host.
+  #[must_use]
   pub fn port(&self) -> Option<u16> {
     self.port
   }
 
   /// Returns `true` when this address is locally scoped (no host).
+  #[must_use]
   pub fn has_local_scope(&self) -> bool {
     self.host.is_none()
   }
 
   /// Returns `true` when this address has global scope (host is present).
+  #[must_use]
   pub fn has_global_scope(&self) -> bool {
     self.host.is_some()
   }
 
   /// Returns `system` or `system@host:port` without the `protocol://` prefix.
+  #[must_use]
   pub fn host_port(&self) -> String {
     let mut rendered = self.system.clone();
     if let Some(host) = &self.host {
@@ -103,6 +112,7 @@ impl Address {
   }
 
   /// Reports whether the host contains characters that a URI would reject.
+  #[must_use]
   pub fn has_invalid_host_characters(&self) -> bool {
     self.host.as_deref().is_some_and(|host| host.rsplit('.').next().is_some_and(|last| last.contains('_')))
   }

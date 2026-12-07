@@ -190,7 +190,7 @@ fn an_actor_must_log_death_watch_events_if_requested() {
     .actor_ref();
   let path = child.path().to_string();
 
-  supervisor.watch(&child);
+  let _ = supervisor.watch(&child);
   let watched = probe.fish_for_specific_message(TIMEOUT, |message| {
     message
       .downcast_ref::<Debug>()
@@ -199,7 +199,7 @@ fn an_actor_must_log_death_watch_events_if_requested() {
   });
   assert_eq!(watched.actor_log_class(), Some(ActorLogClass::of::<TestLogActor>()));
 
-  supervisor.unwatch(&child);
+  let _ = supervisor.unwatch(&child);
   let unwatched = probe.fish_for_specific_message(TIMEOUT, |message| {
     message
       .downcast_ref::<Debug>()

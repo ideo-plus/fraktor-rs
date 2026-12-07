@@ -38,6 +38,7 @@ impl InvalidMessageException {
   /// Mirrors the `InvalidMessageException("[null] is not an allowed
   /// message")` of the typed adapters' `tell`
   /// (`ActorRefAdapter.scala:36`, `ActorSystemAdapter.scala:71`).
+  #[must_use]
   pub fn null_message() -> Self {
     Self { message: String::from("[null] is not an allowed message") }
   }
@@ -45,6 +46,7 @@ impl InvalidMessageException {
   /// Returns the message of the error.
   ///
   /// Mirrors `InvalidMessageException.message`.
+  #[must_use]
   pub fn message(&self) -> &str {
     &self.message
   }

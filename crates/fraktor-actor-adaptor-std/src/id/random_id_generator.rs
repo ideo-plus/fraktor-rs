@@ -76,6 +76,7 @@ impl RandomIdGenerator {
   }
 
   /// Returns the policy this generator uses.
+  #[must_use]
   pub fn policy(&self) -> IdGeneratorPolicy {
     match self.policy {
       | RandomSource::ThreadLocalRandom => IdGeneratorPolicy::ThreadLocalRandom,

@@ -87,6 +87,7 @@ impl Props {
   /// behaves the same way, because `aroundReceive` calls `unhandled` for a
   /// message `emptyBehavior` does not match. A subscriber that watches
   /// unhandled messages must handle or ignore them.
+  #[must_use]
   pub fn empty() -> Self {
     Self::new(|| EmptyActor)
   }
@@ -280,6 +281,7 @@ impl Props {
   /// [`DispatchSettings`](crate::kernel::actor::dispatch_settings::DispatchSettings)
   /// and the resolved definition decides the actor's stash and mailbox
   /// capacities.
+  #[must_use]
   pub fn with_dispatcher(mut self, name: &str) -> Self {
     self.dispatcher = Some(Arc::from(name));
     self
@@ -288,6 +290,7 @@ impl Props {
   /// Returns the dispatcher name the recipe records, when one was set.
   ///
   /// Mirrors `Props.dispatcher`, narrowed to the name record this port keeps.
+  #[must_use]
   pub fn dispatcher(&self) -> Option<&str> {
     self.dispatcher.as_deref()
   }
@@ -303,6 +306,7 @@ impl Props {
   /// capacity from `default-mailbox` when its own capacity is unset. The stash
   /// capacity can fall back to the dispatcher's definition.
   /// A router uses this mailbox for its head and, for a pool, its routees.
+  #[must_use]
   pub fn with_mailbox(mut self, name: &str) -> Self {
     self.mailbox = Some(Arc::from(name));
     self
@@ -311,6 +315,7 @@ impl Props {
   /// Returns the mailbox name the recipe records, when one was set.
   ///
   /// Mirrors `Props.mailbox`, narrowed to the name record this port keeps.
+  #[must_use]
   pub fn mailbox(&self) -> Option<&str> {
     self.mailbox.as_deref()
   }
@@ -323,6 +328,7 @@ impl Props {
   ///
   /// Mirrors `Props.withRouter(router)`. A supported pool creates a router
   /// head and uses this recipe to create its child routees.
+  #[must_use]
   pub fn with_router(mut self, router: crate::kernel::actor::RouterConfig) -> Self {
     self.router = Some(router);
     self.group_router = None;
@@ -335,6 +341,7 @@ impl Props {
   ///
   /// Mirrors `Props.routerConfig` narrowed to the record this port
   /// keeps.
+  #[must_use]
   pub fn router(&self) -> Option<&crate::kernel::actor::RouterConfig> {
     self.router.as_ref()
   }
@@ -343,6 +350,7 @@ impl Props {
   /// router configuration previously set on this recipe.
   ///
   /// Mirrors `Props.withRouter(group)`.
+  #[must_use]
   pub fn with_group_router(mut self, router: crate::kernel::actor::GroupRouterConfig) -> Self {
     self.group_router = Some(router);
     self.router = None;
@@ -352,6 +360,7 @@ impl Props {
   }
 
   /// Returns the group router the recipe records, when one was set.
+  #[must_use]
   pub fn group_router(&self) -> Option<&crate::kernel::actor::GroupRouterConfig> {
     self.group_router.as_ref()
   }
@@ -362,6 +371,7 @@ impl Props {
   ///
   /// Mirrors `Props.withRouter(FromConfig)`, which `FromConfig.props`
   /// builds.
+  #[must_use]
   pub fn with_from_config(mut self, from_config: crate::kernel::actor::FromConfig) -> Self {
     self.from_config = Some(from_config);
     self.router = None;

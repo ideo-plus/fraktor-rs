@@ -30,11 +30,13 @@ pub struct Unsubscribe {
 impl Unsubscribe {
   /// Creates a message that removes `actor` from the set of the broadcaster it
   /// reaches.
+  #[must_use]
   pub fn new(actor: ActorRef) -> Self {
     Self { actor }
   }
 
   /// Returns the actor to remove.
+  #[must_use]
   pub fn actor(&self) -> &ActorRef {
     &self.actor
   }

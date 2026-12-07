@@ -57,6 +57,7 @@ impl<T: 'static> AskInitiated<T> {
   /// Mirrors `Effects.askInitiated(target, responseTimeout, responseClass)`.
   /// Calling [`Self::respond_with`] or [`Self::timeout`] on an expected
   /// instance panics, as in Pekko.
+  #[must_use]
   pub fn expected<Req: 'static, Res: 'static>(target: &ActorRef<Req>, response_timeout: Duration) -> Self {
     Self {
       target: target.to_nothing(),
@@ -107,16 +108,19 @@ impl<T: 'static> AskInitiated<T> {
   }
 
   /// Returns the target actor reference with its message type erased.
+  #[must_use]
   pub fn target(&self) -> &ActorRef<Infallible> {
     &self.target
   }
 
   /// Returns the response timeout configured for this ask.
+  #[must_use]
   pub fn response_timeout(&self) -> Duration {
     self.response_timeout
   }
 
   /// Returns the `TypeId` of the expected response type.
+  #[must_use]
   pub fn response_type_id(&self) -> TypeId {
     self.response_type
   }
@@ -160,6 +164,7 @@ impl<T: 'static> AskInitiated<T> {
   /// # Panics
   ///
   /// Panics if this effect was created with [`Self::expected`].
+  #[must_use]
   pub fn adapt_timeout(&self) -> T {
     let message = self.default_timeout_message();
     self.adapt_timeout_with_message(&message)
@@ -173,6 +178,7 @@ impl<T: 'static> AskInitiated<T> {
   /// # Panics
   ///
   /// Panics if this effect was created with [`Self::expected`].
+  #[must_use]
   pub fn adapt_timeout_with_message(&self, msg: &str) -> T {
     let mapper = self.mapper();
     mapper(Err(TimeoutException::new(msg)))

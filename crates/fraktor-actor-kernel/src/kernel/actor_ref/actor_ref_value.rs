@@ -134,6 +134,7 @@ impl ActorRef {
   /// messages go alive.
   ///
   /// See [`WeakActorRef`] for when to hold one instead of an `ActorRef`.
+  #[must_use]
   pub fn downgrade(&self) -> WeakActorRef {
     let identity = self.with_endpoint(Endpoint::Boundary(Arc::new(NoOpBoundary)));
     WeakActorRef::new(identity, self.endpoint.downgrade())
@@ -286,6 +287,7 @@ impl ActorRef {
   /// incarnation, such as a guardian or the dead letters. The typed layer
   /// tells two incarnations at one path apart by it, as Pekko's typed
   /// `ActorRef` equality does through the classic reference it wraps.
+  #[must_use]
   pub const fn uid(&self) -> i32 {
     self.uid.get()
   }
@@ -340,11 +342,13 @@ impl ActorRef {
   ///
   /// The order is not an [`Ord`] because it disagrees with the equality of
   /// handles, which compares the handle identity rather than the path.
+  #[must_use]
   pub fn compare_to(&self, other: &ActorRef) -> core::cmp::Ordering {
     self.path.compare_to(&other.path).then_with(|| self.uid.get().cmp(&other.uid.get()))
   }
 
   /// Returns the path of the actor.
+  #[must_use]
   pub fn path(&self) -> ActorPath {
     (*self.path).clone()
   }
@@ -369,6 +373,7 @@ impl ActorRef {
   /// answers false.
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
+  #[must_use]
   pub fn is_mailbox_closed(&self) -> bool {
     self.mailbox_is_closed()
   }

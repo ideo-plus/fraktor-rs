@@ -37,6 +37,7 @@ mod tests;
 /// if it has not within `timeout`.
 ///
 /// Mirrors `org.apache.pekko.pattern.gracefulStop(target, timeout)`.
+#[must_use]
 pub fn graceful_stop(target: &ActorRef, timeout: Duration) -> GracefulStopFuture {
   graceful_stop_with(target, timeout, Message::new(PoisonPill))
 }
@@ -67,6 +68,7 @@ pub fn graceful_stop(target: &ActorRef, timeout: Duration) -> GracefulStopFuture
 /// has processed the termination: the stop and the release of the target's
 /// name to its parent are separate, so creating a child under the same name
 /// right after the result may still be refused.
+#[must_use]
 pub fn graceful_stop_with(target: &ActorRef, timeout: Duration, stop_message: Message) -> GracefulStopFuture {
   graceful_stop_on(target, timeout, stop_message, AskTimer::LINKED)
 }

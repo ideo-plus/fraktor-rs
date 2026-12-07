@@ -109,6 +109,7 @@ impl RouterSelection {
   /// class name at startup, so [`NO_ROUTER_FQCN`] is `Custom` here and
   /// the interpretation step refuses it unless a user's router is
   /// registered under it.
+  #[must_use]
   pub fn from_setting(value: &str) -> Self {
     match value {
       | "from-code" => Self::FromCode,
@@ -137,6 +138,7 @@ impl RouterSelection {
   /// it keeps. `FromCode` answers [`NO_ROUTER_FQCN`], which
   /// [`from_setting`](Self::from_setting) does not accept back; the
   /// round trip holds for every other selection.
+  #[must_use]
   pub fn fqcn(&self) -> &str {
     match self {
       | Self::FromCode => NO_ROUTER_FQCN,

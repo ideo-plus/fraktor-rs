@@ -81,6 +81,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   /// Mirrors `new StubbedActorContext(name, currentBehaviorProvider)` with a
   /// provider that is never called: asking this context for its current
   /// behavior panics.
+  #[must_use]
   pub fn new(name: &str) -> Self {
     Self::at(Self::user_guardian().with_child(name), next_uid())
   }
@@ -128,16 +129,19 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   }
 
   /// Returns the inbox of the actor's own reference.
+  #[must_use]
   pub fn self_inbox(&self) -> &TestInbox<T> {
     &self.self_inbox
   }
 
   /// Returns the inbox of the messages sent to the dead letters.
+  #[must_use]
   pub fn dead_letters(&self) -> &TestInbox<T> {
     &self.dead_letters
   }
 
   /// Returns the messages the behavior left unhandled, oldest first.
+  #[must_use]
   pub fn unhandled_messages(&self) -> &[T] {
     &self.unhandled
   }
@@ -151,6 +155,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   /// without clearing them.
   ///
   /// Mirrors `StubbedActorContext.logEntries`.
+  #[must_use]
   pub fn log_entries(&self) -> Vec<CapturedLogEvent> {
     self.logger.entries()
   }

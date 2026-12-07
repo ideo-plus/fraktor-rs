@@ -44,6 +44,7 @@ pub struct LogMarkerAdapter {
 
 impl LogMarkerAdapter {
   /// Creates an adapter that publishes on `event_stream`.
+  #[must_use]
   pub fn new(event_stream: EventStream, log_source: &str, log_class: LogClass) -> Self {
     let filter = DefaultLoggingFilter::new(&event_stream);
     Self { event_stream, log_source: log_source.to_string(), log_class, filter }

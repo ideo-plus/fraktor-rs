@@ -56,6 +56,7 @@ impl LogMarker {
   /// Creates a marker named `name` without properties.
   ///
   /// Mirrors `LogMarker(name)`.
+  #[must_use]
   pub fn new(name: &str) -> Self {
     Self { name: String::from(name), properties: Mdc::new() }
   }
@@ -63,12 +64,14 @@ impl LogMarker {
   /// Creates a marker named `name` with `properties`.
   ///
   /// Mirrors `LogMarker(name, properties)`.
+  #[must_use]
   pub fn with_properties(name: &str, properties: Mdc) -> Self {
     Self { name: String::from(name), properties }
   }
 
   /// Returns the marker Pekko publishes as `LogMarker.Security`, named
   /// `SECURITY` and without properties.
+  #[must_use]
   pub fn security() -> Self {
     Self::new("SECURITY")
   }
@@ -76,6 +79,7 @@ impl LogMarker {
   /// Returns the name the marker reports.
   ///
   /// Mirrors `LogMarker.name`.
+  #[must_use]
   pub fn name(&self) -> &str {
     &self.name
   }
@@ -83,6 +87,7 @@ impl LogMarker {
   /// Returns the properties of the marker.
   ///
   /// Mirrors `LogMarker.properties`.
+  #[must_use]
   pub const fn properties(&self) -> &Mdc {
     &self.properties
   }

@@ -41,22 +41,26 @@ pub struct ImmutableIntMap {
 
 impl ImmutableIntMap {
   /// Creates an empty map.
+  #[must_use]
   pub fn empty() -> Self {
     Self { entries: Vec::new() }
   }
 
   /// Returns the number of entries in the map.
+  #[must_use]
   pub fn size(&self) -> usize {
     self.entries.len()
   }
 
   /// Returns `true` when the map has no entries.
+  #[must_use]
   pub fn is_empty(&self) -> bool {
     self.entries.is_empty()
   }
 
   /// Returns the value stored for `key`, or `i32::MIN` when the key is not
   /// present. Worst case `O(log n)`, allocation free.
+  #[must_use]
   pub fn get(&self, key: i32) -> i32 {
     match self.entries.binary_search_by_key(&key, |entry| entry[0]) {
       | Ok(index) => self.entries[index][1],
@@ -65,12 +69,14 @@ impl ImmutableIntMap {
   }
 
   /// Returns `true` when `key` is present. Worst case `O(log n)`.
+  #[must_use]
   pub fn contains(&self, key: i32) -> bool {
     self.entries.binary_search_by_key(&key, |entry| entry[0]).is_ok()
   }
 
   /// Returns a new map with `key` associated to `value`, replacing the old
   /// value when the key was already present. Worst case `O(n)`.
+  #[must_use]
   pub fn updated(&self, key: i32, value: i32) -> Self {
     match self.entries.binary_search_by_key(&key, |entry| entry[0]) {
       | Ok(index) => {
@@ -92,6 +98,7 @@ impl ImmutableIntMap {
   /// The original takes the value by name, so it is not evaluated when the
   /// key is present. This port takes it by value; the difference is only
   /// observable through side effects of computing the value.
+  #[must_use]
   pub fn update_if_absent(&self, key: i32, value: i32) -> Self {
     match self.entries.binary_search_by_key(&key, |entry| entry[0]) {
       | Ok(_) => self.clone(),
@@ -105,6 +112,7 @@ impl ImmutableIntMap {
 
   /// Returns a new map without `key`, and a map equal to this one when the
   /// key was not present. Worst case `O(n)`.
+  #[must_use]
   pub fn remove(&self, key: i32) -> Self {
     match self.entries.binary_search_by_key(&key, |entry| entry[0]) {
       | Ok(index) => {

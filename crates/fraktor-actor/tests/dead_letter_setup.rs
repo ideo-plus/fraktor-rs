@@ -41,7 +41,7 @@ fn dead_letter_logs(limit: DeadLetterLogLimit, messages: i32) -> Vec<String> {
   let probe = system.function_ref("info", move |_: Option<&ActorRef>, message: Message| {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().message().to_string());
   });
-  system.event_stream().subscribe(Some(probe), EventClass::of::<Info>());
+  let _ = system.event_stream().subscribe(Some(probe), EventClass::of::<Info>());
   let actor = system.actor_of(echo_actor_props());
   system.stop(&actor);
   system.run_until_idle();
@@ -115,7 +115,7 @@ impl ListenerRestart {
         logs.fetch_add(1, Ordering::SeqCst);
       }
     });
-    system.event_stream().subscribe(Some(probe), EventClass::of::<Info>());
+    let _ = system.event_stream().subscribe(Some(probe), EventClass::of::<Info>());
     Self { kit: TestKit::new(system), settings, final_logs }
   }
 

@@ -44,6 +44,7 @@ impl GuardianSupervisorStrategy {
   }
 
   /// Creates the strategy for one system.
+  #[must_use]
   pub fn create(&self) -> SupervisorStrategy {
     (self.create)()
   }

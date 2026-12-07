@@ -78,6 +78,7 @@ impl<U: Send + 'static> ErasedBehavior for Behavior<U> {
 
 impl ChildBehavior {
   /// Erases the message type of `behavior`.
+  #[must_use]
   pub fn new<U: Send + 'static>(behavior: Behavior<U>) -> Self {
     Self {
       behavior: Arc::new(behavior),
@@ -88,6 +89,7 @@ impl ChildBehavior {
   }
 
   /// Returns the behavior, when its messages are of type `U`.
+  #[must_use]
   pub fn downcast<U: 'static>(&self) -> Option<Behavior<U>> {
     self.behavior.as_any().downcast_ref::<Behavior<U>>().cloned()
   }

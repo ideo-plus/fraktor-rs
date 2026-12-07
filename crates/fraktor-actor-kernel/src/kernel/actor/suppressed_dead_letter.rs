@@ -50,21 +50,25 @@ impl SuppressedDeadLetter {
   }
 
   /// Creates the report of an already wrapped `message`.
+  #[must_use]
   pub fn from_message(message: Message, sender: ActorRef, recipient: ActorRef) -> Self {
     Self { message, sender, recipient }
   }
 
   /// Returns the message that was not delivered.
+  #[must_use]
   pub fn message(&self) -> &Message {
     &self.message
   }
 
   /// Returns the actor that sent the message.
+  #[must_use]
   pub fn sender(&self) -> &ActorRef {
     &self.sender
   }
 
   /// Returns the reference that processed the message.
+  #[must_use]
   pub fn recipient(&self) -> &ActorRef {
     &self.recipient
   }

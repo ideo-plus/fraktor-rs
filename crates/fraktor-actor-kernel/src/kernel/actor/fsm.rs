@@ -658,7 +658,7 @@ where
   #[cfg(feature = "test-support")]
   pub(super) fn cancel_state_timer(&mut self) {
     if let Some(handle) = &self.handle {
-      handle.next_generation();
+      let _generation = handle.next_generation();
       self.state_timer = None;
       handle.set_state_timer(None, false);
     }

@@ -48,6 +48,7 @@ pub struct BehaviorTestKit<T: 'static> {
 
 impl<T: Send + 'static> BehaviorTestKit<T> {
   /// Starts `initial_behavior` as the actor named `testkit`.
+  #[must_use]
   pub fn new(initial_behavior: Behavior<T>) -> Self {
     Self::named(initial_behavior, "testkit")
   }
@@ -58,6 +59,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// # Panics
   ///
   /// Panics when the started behavior is `same` or `unhandled`.
+  #[must_use]
   pub fn named(initial_behavior: Behavior<T>, name: &str) -> Self {
     let path = StubbedActorContext::<T>::user_guardian().with_child(name);
     Self::started(initial_behavior, StubbedActorContext::at(path, next_uid()))
@@ -141,6 +143,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   }
 
   /// Returns the inbox of the actor's own reference.
+  #[must_use]
   pub fn self_inbox(&self) -> &TestInbox<T> {
     self.context.self_inbox()
   }
@@ -160,12 +163,14 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   }
 
   /// Returns the behavior the last message or signal left the actor with.
+  #[must_use]
   pub fn current_behavior(&self) -> &Behavior<T> {
     &self.current
   }
 
   /// Returns the behavior the last message or signal returned, before it was
   /// resolved against the current one.
+  #[must_use]
   pub fn returned_behavior(&self) -> &Behavior<T> {
     &self.returned
   }
@@ -212,6 +217,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// Returns whether an effect is recorded and not taken yet.
   ///
   /// Mirrors `BehaviorTestKit.hasEffects`.
+  #[must_use]
   pub fn has_effects(&self) -> bool {
     self.context.has_effects()
   }
@@ -285,6 +291,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   }
 
   /// Returns whether the actor is still alive.
+  #[must_use]
   pub fn is_alive(&self) -> bool {
     self.current.is_alive()
   }
@@ -293,6 +300,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// clearing them.
   ///
   /// Mirrors `BehaviorTestKit.logEntries`.
+  #[must_use]
   pub fn log_entries(&self) -> Vec<CapturedLogEvent> {
     self.context.log_entries()
   }

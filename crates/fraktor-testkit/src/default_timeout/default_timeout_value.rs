@@ -31,6 +31,7 @@ pub struct DefaultTimeout;
 
 impl DefaultTimeout {
   /// Returns the `DefaultTimeout` of the settings of the given system.
+  #[must_use]
   pub fn timeout(system: &ActorSystem) -> Timeout {
     TestKitSettings::from_system(system).default_timeout()
   }

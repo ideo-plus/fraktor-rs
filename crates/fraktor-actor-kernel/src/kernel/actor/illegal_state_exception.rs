@@ -37,6 +37,7 @@ pub struct IllegalStateException {
 
 impl IllegalStateException {
   /// Creates the error with `message`.
+  #[must_use]
   pub fn new(message: String) -> Self {
     Self { cause: message }
   }
@@ -45,6 +46,7 @@ impl IllegalStateException {
   ///
   /// Mirrors the `IllegalStateException` that `Children.attachChild` throws
   /// when a defunct guardian is asked for a child.
+  #[must_use]
   pub fn terminating() -> Self {
     Self { cause: String::from("cannot create children while terminating or terminated") }
   }
@@ -54,6 +56,7 @@ impl IllegalStateException {
   /// Mirrors Pekko's `e match { case _: T => ... }`: a caller that holds a
   /// concrete error narrows it the same way it would narrow a caught
   /// exception.
+  #[must_use]
   pub fn is<T: Any>(&self) -> bool {
     core::any::TypeId::of::<T>() == core::any::TypeId::of::<Self>()
   }

@@ -138,6 +138,7 @@ impl EventStream {
   /// receives those four types and any additional child types you explicitly
   /// register with [`Self::declare_subclass`]. A stream owned by a system and
   /// one made directly both get these links, and clones share them.
+  #[must_use]
   pub fn new(system: WeakActorSystem, debug: bool) -> Self {
     // The boundary is taken once, here: the handle the system was
     // created with holds it in weak form, so taking it never borrows
@@ -222,6 +223,7 @@ impl EventStream {
   ///
   /// Panics with `subscriber is null` when `subscriber` is `None`, as Pekko
   /// throws `IllegalArgumentException` for a null subscriber.
+  #[must_use]
   pub fn subscribe(&self, subscriber: Option<ActorRef>, event_class: EventClass) -> bool {
     let subscriber = EventStreamBus::require_subscriber(subscriber);
     if self.debug {
@@ -244,6 +246,7 @@ impl EventStream {
   /// # Panics
   ///
   /// Panics with `subscriber is null` when `subscriber` is `None`.
+  #[must_use]
   pub fn unsubscribe(&self, subscriber: Option<ActorRef>, event_class: EventClass) -> bool {
     let subscriber = EventStreamBus::require_subscriber(subscriber);
     let changed = self.bus.unsubscribe(&subscriber, event_class);
@@ -361,6 +364,7 @@ impl EventStream {
   /// the initial subscribers and the initialization Debug event; a
   /// refused caller registers nothing and, with debugging on, publishes
   /// one Debug event that names the installed handle instead.
+  #[must_use]
   pub fn init_unsubscriber(&self, unsubscriber: ActorRef) -> bool {
     // A stream made from the handle of a system that is already gone
     // has no system: Pekko answers `false` when `sys` is null
@@ -429,11 +433,11 @@ impl EventStream {
       let class = candidate.event_class();
       if candidate <= level {
         for logger in loggers {
-          self.subscribe(Some(logger.clone()), class);
+          let _subscribed = self.subscribe(Some(logger.clone()), class);
         }
       } else {
         for logger in loggers {
-          self.unsubscribe(Some(logger.clone()), class);
+          let _unsubscribed = self.unsubscribe(Some(logger.clone()), class);
         }
       }
     }
@@ -488,7 +492,7 @@ impl EventStream {
     let stdout = StandardOutLogger::actor_ref();
     for candidate in LOG_LEVELS {
       if candidate <= level {
-        self.subscribe(Some(stdout.clone()), candidate.event_class());
+        let _subscribed = self.subscribe(Some(stdout.clone()), candidate.event_class());
       }
     }
     let _entered = self.logging_guard.enter(self.context());
@@ -566,9 +570,9 @@ impl EventStream {
     let class = level.event_class();
     for logger in loggers {
       if subscribe {
-        self.subscribe(Some(logger.clone()), class);
+        let _subscribed = self.subscribe(Some(logger.clone()), class);
       } else {
-        self.unsubscribe(Some(logger.clone()), class);
+        let _unsubscribed = self.unsubscribe(Some(logger.clone()), class);
       }
     }
   }
@@ -617,7 +621,7 @@ impl EventStream {
         let text = format!("unhandled message from {}: {message_text}", unhandled.sender());
         bus.publish(Debug::new(source, unhandled.recipient().unhandled_log_class(), &text));
       });
-    self.bus.subscribe(Some(forwarder), EventClass::of::<crate::kernel::actor::UnhandledMessage>());
+    let _subscribed = self.bus.subscribe(Some(forwarder), EventClass::of::<crate::kernel::actor::UnhandledMessage>());
   }
 
   /// Posts the registration notice for each of `subscribers` to

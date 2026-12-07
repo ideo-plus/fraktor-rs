@@ -44,6 +44,7 @@ impl NonPositiveAskTimeoutError {
   }
 
   /// Returns the description of the failure.
+  #[must_use]
   pub fn message(&self) -> &str {
     &self.message
   }

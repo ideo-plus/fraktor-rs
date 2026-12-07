@@ -62,6 +62,7 @@ impl AskTimeoutException {
   }
 
   /// Returns the detail of the ask failure.
+  #[must_use]
   pub fn message(&self) -> &str {
     &self.message
   }

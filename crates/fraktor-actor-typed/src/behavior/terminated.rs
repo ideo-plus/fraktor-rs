@@ -31,11 +31,13 @@ pub struct Terminated {
 
 impl Terminated {
   /// Creates the termination of the actor `actor_ref` names.
+  #[must_use]
   pub fn new<T: 'static>(actor_ref: &ActorRef<T>) -> Self {
     Self { actor_ref: actor_ref.to_nothing() }
   }
 
   /// Returns the actor that stopped.
+  #[must_use]
   pub fn actor_ref(&self) -> &ActorRef<Infallible> {
     &self.actor_ref
   }

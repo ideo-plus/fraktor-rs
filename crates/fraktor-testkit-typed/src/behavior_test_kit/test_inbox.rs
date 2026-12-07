@@ -61,6 +61,7 @@ pub struct TestInbox<T> {
 
 impl<T: Send + 'static> TestInbox<T> {
   /// Creates an inbox named `inbox`.
+  #[must_use]
   pub fn new() -> Self {
     Self::named("inbox")
   }
@@ -69,6 +70,7 @@ impl<T: Send + 'static> TestInbox<T> {
   /// `pekko.actor.typed.inbox://anonymous/<name>`.
   ///
   /// Mirrors `TestInbox(name)`.
+  #[must_use]
   pub fn named(name: &str) -> Self {
     let root = RootActorPath::new(Address::new("pekko.actor.typed.inbox", "anonymous"));
     Self::at(root.with_child(name), next_uid())
@@ -95,6 +97,7 @@ impl<T: Send + 'static> TestInbox<T> {
   /// Returns the reference whose messages this inbox collects.
   ///
   /// Mirrors `TestInbox.ref`.
+  #[must_use]
   pub fn actor_ref(&self) -> &ActorRef<T> {
     &self.actor_ref
   }
@@ -104,6 +107,7 @@ impl<T: Send + 'static> TestInbox<T> {
   /// # Panics
   ///
   /// Panics when the inbox is empty.
+  #[must_use]
   pub fn receive_message(&self) -> T {
     match self.poll() {
       | Some(message) => message,
@@ -134,6 +138,7 @@ impl<T: Send + 'static> TestInbox<T> {
   }
 
   /// Returns whether the inbox holds a message.
+  #[must_use]
   pub fn has_messages(&self) -> bool {
     !self.queue.is_empty()
   }

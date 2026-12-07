@@ -27,6 +27,7 @@ pub struct InlineTaskExecutor;
 
 impl InlineTaskExecutor {
   /// Creates an inline task executor.
+  #[must_use]
   pub const fn new() -> Self {
     Self
   }

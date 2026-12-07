@@ -100,7 +100,7 @@ fn the_test_kit_names_and_stops_the_actors_it_spawns() {
 fn a_spawn_the_guardian_refuses_answers_with_a_stopped_actor() {
   let kit = ActorTestKit::new("ActorTestKitTest");
   let probe = kit.create_test_probe::<String>();
-  kit.spawn_named(Behaviors::ignore::<String>(), "taken");
+  let _ = kit.spawn_named(Behaviors::ignore::<String>(), "taken");
   let refused = kit.spawn_named(Behaviors::ignore::<String>(), "taken");
   assert!(refused.path().name().starts_with('$'), "{refused:?}");
   probe.expect_terminated(&refused);

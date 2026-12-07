@@ -35,6 +35,7 @@ impl SpawnedAnonymous {
   /// Expects a child that runs `behavior`.
   ///
   /// Mirrors `Effect.SpawnedAnonymous(behavior)`, which has no reference.
+  #[must_use]
   pub fn new<U: Send + 'static>(behavior: Behavior<U>) -> Self {
     Self { behavior: ChildBehavior::new(behavior), child: None }
   }
@@ -45,6 +46,7 @@ impl SpawnedAnonymous {
   }
 
   /// Returns the behavior the child runs.
+  #[must_use]
   pub fn behavior(&self) -> &ChildBehavior {
     &self.behavior
   }
@@ -52,6 +54,7 @@ impl SpawnedAnonymous {
   /// Returns the reference of the child, when the effect was recorded.
   ///
   /// Mirrors `SpawnedAnonymous.ref`, which is `null` in an expected effect.
+  #[must_use]
   pub fn child_ref(&self) -> Option<&ActorRef<Infallible>> {
     self.child.as_ref()
   }

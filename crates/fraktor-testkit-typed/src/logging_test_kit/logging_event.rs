@@ -179,49 +179,58 @@ impl LoggingEvent {
   }
 
   /// Returns the level of the event.
+  #[must_use]
   pub const fn level(&self) -> LogLevel {
     self.level
   }
 
   /// Returns the message of the event.
+  #[must_use]
   pub fn message(&self) -> &str {
     &self.message
   }
 
   /// Returns the name of the logger that logged the event.
+  #[must_use]
   pub fn logger_name(&self) -> &str {
     &self.logger_name
   }
 
   /// Returns the name of the thread the event was logged on, when the host
   /// can tell it.
+  #[must_use]
   pub fn thread_name(&self) -> Option<&str> {
     self.thread_name.as_deref()
   }
 
   /// Returns the milliseconds since the Unix epoch the event was logged at,
   /// when the host has a wall clock.
+  #[must_use]
   pub const fn time_stamp(&self) -> Option<i64> {
     self.time_stamp
   }
 
   /// Returns the name of the marker of the event, if it has one.
+  #[must_use]
   pub fn marker(&self) -> Option<&str> {
     self.marker.as_deref()
   }
 
   /// Returns the name of the cause, or `None` when the event has no cause.
+  #[must_use]
   pub fn cause_name(&self) -> Option<&str> {
     self.cause_name.as_deref()
   }
 
   /// Returns the concrete type of the cause, when the event carries one
   /// whose type is known.
+  #[must_use]
   pub const fn cause_type_id(&self) -> Option<TypeId> {
     self.cause_type_id
   }
 
   /// Returns the diagnostic context of the event.
+  #[must_use]
   pub const fn mdc(&self) -> &BTreeMap<String, String> {
     &self.mdc
   }

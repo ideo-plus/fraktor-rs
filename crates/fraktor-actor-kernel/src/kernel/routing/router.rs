@@ -44,22 +44,26 @@ impl Router {
   }
 
   /// Returns the routing logic used by this router.
+  #[must_use]
   pub fn logic(&self) -> &Arc<dyn RoutingLogic> {
     &self.logic
   }
 
   /// Returns the current routees of this router.
+  #[must_use]
   pub fn routees(&self) -> &[Routee] {
     &self.routees
   }
 
   /// Returns a new `Router` with the same logic and `routees` replacing the
   /// current routee list.
+  #[must_use]
   pub fn with_routees(&self, routees: Vec<Routee>) -> Self {
     Self { logic: Arc::clone(&self.logic), routees }
   }
 
   /// Returns a new `Router` with `routee` appended.
+  #[must_use]
   pub fn add_routee(&self, routee: Routee) -> Self {
     let mut routees = self.routees.clone();
     routees.push(routee);
@@ -67,6 +71,7 @@ impl Router {
   }
 
   /// Returns a new `Router` with all entries equal to `routee` removed.
+  #[must_use]
   pub fn remove_routee(&self, routee: &Routee) -> Self {
     let mut routees = self.routees.clone();
     routees.retain(|candidate| candidate != routee);

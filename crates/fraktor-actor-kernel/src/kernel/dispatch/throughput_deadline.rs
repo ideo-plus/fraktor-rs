@@ -29,6 +29,7 @@ pub struct ThroughputDeadline(Duration);
 
 impl ThroughputDeadline {
   /// A deadline of `duration`, or none when it is under one millisecond.
+  #[must_use]
   pub fn new(duration: Duration) -> Option<Self> {
     if duration >= Duration::from_millis(1) {
       Some(Self(duration))

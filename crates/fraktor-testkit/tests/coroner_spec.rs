@@ -75,7 +75,7 @@ fn capture_output<A>(f: impl FnOnce(CapturedOutput) -> A) -> (A, String) {
 fn generate_a_report_if_enough_time_passes() {
   let (_, report) = capture_output(|out| {
     let coroner = coroner::watch(Duration::from_millis(100), "XXXX", out);
-    coroner.ready(Duration::from_secs(5));
+    let _ = coroner.ready(Duration::from_secs(5));
     coroner.cancel();
   });
   assert!(report.contains("Coroner's Report"), "report: {report}");
@@ -88,7 +88,7 @@ fn not_generate_a_report_if_cancelled_early() {
   let (_, report) = capture_output(|out| {
     let coroner = coroner::watch(Duration::from_secs(60), "XXXX", out);
     coroner.cancel();
-    coroner.ready(Duration::from_secs(1));
+    let _ = coroner.ready(Duration::from_secs(1));
   });
   assert_eq!(report, "");
 }

@@ -161,12 +161,14 @@ impl SupervisorStrategy {
   /// [`FailureKind::DeathPact`], and [`FailureKind::PostRestart`], restarts
   /// on [`FailureKind::MessageHandling`], and escalates
   /// [`FailureKind::NonException`].
+  #[must_use]
   pub fn default_decider(_child: &ActorRef, cause: &FailureCause) -> Directive {
     default_directive(cause.kind())
   }
 
   /// Returns the strategy that restarts a failed child, corresponding to
   /// `SupervisorStrategy.defaultStrategy`.
+  #[must_use]
   pub fn default_strategy() -> Self {
     Self {
       policy: Policy::RestartAlways,
@@ -181,6 +183,7 @@ impl SupervisorStrategy {
   /// `SupervisorStrategy.stoppingStrategy`.
   ///
   /// `TestProbe.childActorOf(props)` uses it, as Pekko does.
+  #[must_use]
   pub fn stopping_strategy() -> Self {
     Self {
       policy: Policy::StopAlways,
@@ -197,6 +200,7 @@ impl SupervisorStrategy {
   /// Mirrors `OneForOneStrategy(maxNrOfRetries = max_retries)` with a decider
   /// whose default case restarts. A child that fails while it is being started
   /// is stopped, as the default decider does for `ActorInitializationException`.
+  #[must_use]
   pub fn one_for_one(max_retries: u32) -> Self {
     Self::one_for_one_with_window(RestartLimit::new(max_retries), RestartWindow::Unbounded)
   }
@@ -207,6 +211,7 @@ impl SupervisorStrategy {
   /// Mirrors `OneForOneStrategy(maxNrOfRetries = max_retries)` with a decider
   /// that maps `ActorInitializationException` to `Restart`, as the ported test
   /// uses to count the startup attempts of a child that never starts.
+  #[must_use]
   pub fn one_for_one_restarting_initialization_failures(max_retries: u32) -> Self {
     Self {
       policy: Policy::OneForOne {
@@ -242,6 +247,7 @@ impl SupervisorStrategy {
   /// while it is being started is stopped, as `one_for_one` does. The window is
   /// truncated to whole milliseconds and capped at 2_147_483_647 ms
   /// (`i32::MAX`), as Pekko's `withinTimeRange` is.
+  #[must_use]
   pub fn one_for_one_with_window(max_retries: RestartLimit, window: RestartWindow) -> Self {
     Self {
       policy: Policy::OneForOne { max_retries, window, restart_initialization_failures: false },
@@ -264,6 +270,7 @@ impl SupervisorStrategy {
   /// requires monotonic time from the system boundary or an installed clock, is
   /// truncated to whole milliseconds, and is capped at 2_147_483_647 ms
   /// (`i32::MAX`), as Pekko's `withinTimeRange` is.
+  #[must_use]
   pub fn all_for_one(max_retries: u32, window: RestartWindow) -> Self {
     Self::all_for_one_with_window(RestartLimit::new(max_retries), window)
   }
@@ -380,12 +387,14 @@ impl SupervisorStrategy {
   ///
   /// Mirrors `SupervisorStrategy.loggingEnabled` (default `true`). The
   /// strategy applies the chosen directive regardless of this setting.
+  #[must_use]
   pub fn with_logging_enabled(mut self, logging_enabled: bool) -> Self {
     self.logging_enabled = logging_enabled;
     self
   }
 
   /// Returns whether failure logging is enabled for this strategy.
+  #[must_use]
   pub fn is_logging_enabled(&self) -> bool {
     self.logging_enabled
   }

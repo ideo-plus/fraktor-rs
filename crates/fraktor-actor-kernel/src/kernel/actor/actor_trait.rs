@@ -79,6 +79,7 @@ pub trait Actor: Send {
   /// The system reads the declaration from the [`Props`](crate::kernel::actor::Props)
   /// recipe before creating an actor instance. Actors that require deque
   /// semantics for stashing can return [`MailboxRequirement::Deque`].
+  #[must_use]
   fn mailbox_requirement() -> Option<MailboxRequirement>
   where
     Self: Sized,

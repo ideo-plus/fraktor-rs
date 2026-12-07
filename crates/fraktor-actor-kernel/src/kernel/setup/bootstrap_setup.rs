@@ -51,6 +51,7 @@ impl BootstrapSetup {
   }
 
   /// Returns the execution context of the default dispatcher, if given.
+  #[must_use]
   pub fn default_execution_context(&self) -> Option<&Arc<dyn TaskExecutor>> {
     self.default_execution_context.as_ref()
   }

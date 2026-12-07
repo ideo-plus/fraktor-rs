@@ -42,6 +42,7 @@ pub struct ResolveOneFuture {
 
 impl ResolveOneFuture {
   /// Returns whether the underlying identification ask has completed.
+  #[must_use]
   pub fn is_completed(&self) -> bool {
     self.ask.is_completed()
   }
@@ -68,6 +69,7 @@ impl ActorSelection {
   /// `Identify(None)` via [`ActorSelection::ask_with_timeout`] and returns a
   /// [`ResolveOneFuture`] that yields the identified actor or
   /// [`ActorNotFound`].
+  #[must_use]
   pub fn resolve_one(&self, timeout: Timeout) -> ResolveOneFuture {
     let ask = self.ask_with_timeout(Identify::new(Option::<()>::None), timeout);
     ResolveOneFuture { ask, path: self.path() }

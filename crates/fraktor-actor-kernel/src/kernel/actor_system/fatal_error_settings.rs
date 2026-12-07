@@ -43,16 +43,19 @@ impl Default for FatalErrorSettings {
 
 impl FatalErrorSettings {
   /// Returns the default setting, which enables process exit.
+  #[must_use]
   pub const fn defaults() -> Self {
     Self::new(true)
   }
 
   /// Creates a setting that enables process exit when `exit_on_fatal_error` is true.
+  #[must_use]
   pub const fn new(exit_on_fatal_error: bool) -> Self {
     Self { exit_on_fatal_error }
   }
 
   /// Returns whether process exit is enabled.
+  #[must_use]
   pub const fn exit_on_fatal_error(&self) -> bool {
     self.exit_on_fatal_error
   }

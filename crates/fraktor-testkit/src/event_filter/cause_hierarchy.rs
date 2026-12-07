@@ -81,12 +81,14 @@ pub struct CauseHierarchy {
 
 impl CauseHierarchy {
   /// Creates an empty hierarchy with no subtype edges.
+  #[must_use]
   pub fn new() -> Self {
     Self::default()
   }
 
   /// Creates a hierarchy preloaded with the built-in JVM/Scala and Pekko
   /// exception subtype relations.
+  #[must_use]
   pub fn with_builtin() -> Self {
     let mut hierarchy = Self::new();
     for &(child, parent) in BUILTIN_EDGES {
@@ -116,6 +118,7 @@ impl CauseHierarchy {
   /// through declared subtype edges.
   ///
   /// Tracks visited nodes so cyclic declarations terminate safely.
+  #[must_use]
   pub fn is_instance(&self, actual: &str, expected: &str) -> bool {
     if actual == expected {
       return true;

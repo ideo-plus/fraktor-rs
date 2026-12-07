@@ -26,6 +26,7 @@ impl ActorSystem {
   ///
   /// Mirrors `ActorSystem.actorSelection`. The selection captures the
   /// shard boundary, so it never borrows the executor when it sends.
+  #[must_use]
   pub fn actor_selection(&self, path: &ActorPath) -> ActorSelection {
     Executor::lend(&self.executor, |executor| executor.actor_selection(path.clone()))
   }
@@ -36,6 +37,7 @@ impl ActorSystem {
   /// with `/`, the empty path and any other relative path are all anchored at
   /// the root guardian, an absolute path at the root guardian of its address,
   /// and a malformed path selects dead letters.
+  #[must_use]
   pub fn actor_selection_from_string(&self, path: &str) -> ActorSelection {
     Executor::lend(&self.executor, |executor| executor.actor_selection_from_string(executor.root_guardian(), path))
   }

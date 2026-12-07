@@ -96,6 +96,7 @@ impl<T: 'static> Behavior<T> {
   /// Returns whether an actor with this behavior keeps running.
   ///
   /// Mirrors `Behavior.isAlive`.
+  #[must_use]
   pub fn is_alive(&self) -> bool {
     !matches!(self.kind, Kind::Stopped)
   }
@@ -103,11 +104,13 @@ impl<T: 'static> Behavior<T> {
   /// Returns whether this is the `unhandled` behavior.
   ///
   /// Mirrors `Behavior.isUnhandled`.
+  #[must_use]
   pub fn is_unhandled(&self) -> bool {
     matches!(self.kind, Kind::Unhandled)
   }
 
   /// Returns whether this is the `same` behavior.
+  #[must_use]
   pub fn is_same(&self) -> bool {
     matches!(self.kind, Kind::Same)
   }
@@ -115,6 +118,7 @@ impl<T: 'static> Behavior<T> {
   /// Returns whether this behavior is built by a factory when it starts.
   ///
   /// Mirrors `Behavior.isDeferred`.
+  #[must_use]
   pub fn is_deferred(&self) -> bool {
     matches!(self.kind, Kind::Deferred(_))
   }
@@ -127,6 +131,7 @@ impl<T: 'static> Behavior<T> {
   ///
   /// Panics for `same` and `unhandled`, which only make sense relative to a
   /// current behavior.
+  #[must_use]
   pub fn validate_as_initial(self) -> Self {
     if matches!(self.kind, Kind::Same | Kind::Unhandled) {
       panic!("cannot use {self:?} as initial behavior");

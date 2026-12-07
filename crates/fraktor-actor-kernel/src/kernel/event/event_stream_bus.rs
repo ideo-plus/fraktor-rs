@@ -57,6 +57,7 @@ pub struct EventStreamBus {
 
 impl EventStreamBus {
   /// Creates an empty subscription table.
+  #[must_use]
   pub fn new() -> Self {
     Self { state: Arc::new(LockCell::new(SpinLockFactory.new_lock(), "EventStreamBus::state", BusState::new())) }
   }
@@ -113,6 +114,7 @@ impl EventStreamBus {
   ///
   /// Panics with `subscriber is null` when `subscriber` is `None`, as Pekko
   /// throws `IllegalArgumentException` for a null subscriber.
+  #[must_use]
   pub fn subscribe(&self, subscriber: Option<ActorRef>, event_class: EventClass) -> bool {
     let subscriber = Self::require_subscriber(subscriber);
     self.state.with(|state| state.subscribe(&subscriber, event_class))

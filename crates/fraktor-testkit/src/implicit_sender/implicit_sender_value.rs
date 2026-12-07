@@ -30,6 +30,7 @@ pub struct ImplicitSender;
 
 impl ImplicitSender {
   /// Returns the test actor of the given spec, which is the implicit sender.
+  #[must_use]
   pub fn self_actor_ref(spec: &FraktorSpec) -> ActorRef {
     spec.test_actor()
   }

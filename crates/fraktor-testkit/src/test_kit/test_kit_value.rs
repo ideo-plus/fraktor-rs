@@ -58,6 +58,7 @@ pub struct TestKit {
 
 impl TestKit {
   /// Creates the test kit on top of `system` and creates the test actor in it.
+  #[must_use]
   pub fn new(system: ActorSystem) -> Self {
     let settings = TestKitSettings::from_system(&system);
     Self::with_settings(system, settings)
@@ -70,6 +71,7 @@ impl TestKit {
   }
 
   /// Returns the actor system of the test.
+  #[must_use]
   pub fn system(&self) -> &ActorSystem {
     &self.system
   }
@@ -80,12 +82,14 @@ impl TestKit {
   }
 
   /// Returns the settings of the test.
+  #[must_use]
   pub fn test_kit_settings(&self) -> TestKitSettings {
     self.base.settings()
   }
 
   /// Returns the handle of the test actor, corresponding to Pekko's
   /// `testActor`.
+  #[must_use]
   pub fn test_actor(&self) -> ActorRef {
     self.base.test_actor()
   }
@@ -141,6 +145,7 @@ impl TestKit {
   }
 
   /// Returns the last message the test actor handed to a waiting method.
+  #[must_use]
   pub fn last_message(&self) -> Option<&ReceivedMessage> {
     self.base.last_message()
   }

@@ -59,11 +59,13 @@ impl FunctionRef {
 
   /// Returns the handle as a plain actor reference, for the places
   /// that address it as a destination or watch it as one.
+  #[must_use]
   pub fn as_actor_ref(&self) -> ActorRef {
     self.inner.clone()
   }
 
   /// Returns the path of the function reference, below its parent.
+  #[must_use]
   pub fn path(&self) -> ActorPath {
     self.inner.path()
   }

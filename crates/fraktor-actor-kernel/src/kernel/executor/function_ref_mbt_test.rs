@@ -297,7 +297,7 @@ impl FunctionRefDriver {
           }
         }
       });
-    dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>());
+    let _ = dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>());
 
     let ref_ids = Arc::new(spin::Mutex::new(RefIds::new()));
     let ended_refs = Arc::new(spin::Mutex::new(Vec::new()));

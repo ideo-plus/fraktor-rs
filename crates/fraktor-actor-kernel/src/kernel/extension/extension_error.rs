@@ -66,11 +66,13 @@ impl ExtensionError {
   }
 
   /// Returns the name of the cause this failure stands for.
+  #[must_use]
   pub fn cause_name(&self) -> &'static str {
     self.cause_name
   }
 
   /// Returns the message the failure carries.
+  #[must_use]
   pub fn message(&self) -> &str {
     &self.message
   }

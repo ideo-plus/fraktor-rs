@@ -45,21 +45,25 @@ impl DeadLetter {
   /// Used when a delivery that never reached its actor is handed to the dead
   /// letters handle with its payload intact, as the mailbox clean-up does
   /// with the messages left in a stopped actor's stash or queue.
+  #[must_use]
   pub fn from_message(message: Message, sender: ActorRef, recipient: ActorRef) -> Self {
     Self { message, sender, recipient }
   }
 
   /// Returns the message that was not delivered.
+  #[must_use]
   pub fn message(&self) -> &Message {
     &self.message
   }
 
   /// Returns the actor that sent the message.
+  #[must_use]
   pub fn sender(&self) -> &ActorRef {
     &self.sender
   }
 
   /// Returns the actor the message was addressed to.
+  #[must_use]
   pub fn recipient(&self) -> &ActorRef {
     &self.recipient
   }
@@ -67,6 +71,7 @@ impl DeadLetter {
   /// Returns the recipient's log class for the test logger's warning.
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
+  #[must_use]
   pub fn recipient_log_class(&self) -> i32 {
     self.recipient.unhandled_log_class()
   }

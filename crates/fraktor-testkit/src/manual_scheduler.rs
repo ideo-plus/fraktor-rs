@@ -110,6 +110,7 @@ pub struct ManualScheduler {
 
 impl ManualScheduler {
   /// Creates a scheduler whose clock starts at zero with no registrations.
+  #[must_use]
   pub fn new() -> Self {
     Self { shared: Arc::new(SharedState::new()) }
   }

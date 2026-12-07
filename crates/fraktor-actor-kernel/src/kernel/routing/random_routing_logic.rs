@@ -45,6 +45,7 @@ impl RandomRoutingLogic {
   }
 
   /// Creates a new `RandomRoutingLogic` initialized with an explicit `seed`.
+  #[must_use]
   pub const fn with_seed(seed: u64) -> Self {
     Self { state: AtomicU64::new(seed) }
   }

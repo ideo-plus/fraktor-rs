@@ -38,6 +38,7 @@ impl Signal {
   ///
   /// Pekko's `ChildFailed` is a `Terminated`, so `Terminated(ref)` matches it
   /// too; this answers for both variants.
+  #[must_use]
   pub fn terminated(&self) -> Option<&Terminated> {
     match self {
       | Self::Terminated(terminated) => Some(terminated),

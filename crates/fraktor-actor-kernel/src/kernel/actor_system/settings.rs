@@ -63,6 +63,7 @@ impl Settings {
   /// Returns the name of the system.
   ///
   /// Mirrors `Settings.name`.
+  #[must_use]
   pub fn name(&self) -> &str {
     &self.name
   }
@@ -70,6 +71,7 @@ impl Settings {
   /// Returns the setup the system was created with.
   ///
   /// Mirrors `Settings.setup`.
+  #[must_use]
   pub fn setup(&self) -> &ActorSystemSetup {
     &self.setup
   }

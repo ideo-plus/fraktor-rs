@@ -49,6 +49,7 @@ pub struct GlobPattern {
 impl GlobPattern {
   /// Builds a pattern from its text. Every string is a valid pattern, so
   /// this never fails.
+  #[must_use]
   pub fn new(pattern: &str) -> Self {
     Self { pattern: pattern.chars().collect() }
   }
@@ -58,6 +59,7 @@ impl GlobPattern {
   /// The scan keeps the resume position of the most recent `*` as a
   /// subslice of `input`, so matching allocates nothing and never
   /// collects the input.
+  #[must_use]
   pub fn matches(&self, input: &str) -> bool {
     let pattern = &self.pattern;
     let mut p = 0usize;

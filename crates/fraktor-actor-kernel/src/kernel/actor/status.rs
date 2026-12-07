@@ -49,6 +49,7 @@ impl Status {
   }
 
   /// Creates a success carrying an already wrapped message.
+  #[must_use]
   pub fn success_message(message: Message) -> Self {
     Self { repr: StatusRepr::Success(message) }
   }
@@ -60,16 +61,19 @@ impl Status {
   }
 
   /// Returns whether this status reports a value.
+  #[must_use]
   pub fn is_success(&self) -> bool {
     matches!(self.repr, StatusRepr::Success(_))
   }
 
   /// Returns whether this status reports a failure.
+  #[must_use]
   pub fn is_failure(&self) -> bool {
     matches!(self.repr, StatusRepr::Failure(_))
   }
 
   /// Returns the carried value, if this is a success.
+  #[must_use]
   pub fn value(&self) -> Option<&Message> {
     match &self.repr {
       | StatusRepr::Success(message) => Some(message),
@@ -78,6 +82,7 @@ impl Status {
   }
 
   /// Returns the carried cause, if this is a failure.
+  #[must_use]
   pub fn cause(&self) -> Option<&(dyn Error + Send + Sync + 'static)> {
     match &self.repr {
       | StatusRepr::Success(_) => None,

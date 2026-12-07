@@ -37,6 +37,7 @@ pub struct ReceiveWhile {
 impl ReceiveWhile {
   /// Returns the limits with every default: no `max`, no `idle`, and no limit
   /// on the count.
+  #[must_use]
   pub const fn new() -> Self {
     Self { max: None, idle: None, messages: None }
   }

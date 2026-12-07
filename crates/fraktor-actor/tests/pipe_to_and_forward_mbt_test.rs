@@ -365,7 +365,7 @@ impl World {
       let shared = Arc::clone(&shared);
       system.actor_of(Props::new(move || DeadLetterCounter(Arc::clone(&shared))))
     };
-    system.event_stream().subscribe(Some(dead), EventClass::of::<DeadLetter>());
+    let _ = system.event_stream().subscribe(Some(dead), EventClass::of::<DeadLetter>());
     let origin = {
       let shared = Arc::clone(&shared);
       system.actor_of(Props::new(move || Origin(Arc::clone(&shared))))

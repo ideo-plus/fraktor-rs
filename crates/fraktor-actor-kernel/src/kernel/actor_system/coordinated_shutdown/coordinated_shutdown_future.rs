@@ -58,11 +58,13 @@ impl CoordinatedShutdownFuture {
   }
 
   /// Returns whether the run has ended.
+  #[must_use]
   pub fn is_completed(&self) -> bool {
     self.slot.with(|slot| slot.outcome.is_some())
   }
 
   /// Returns the result of the run once it has ended.
+  #[must_use]
   pub fn result(&self) -> Option<RunOutcome> {
     self.slot.with(|slot| slot.outcome.clone())
   }

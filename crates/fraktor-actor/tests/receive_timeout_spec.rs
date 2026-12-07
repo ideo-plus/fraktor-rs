@@ -631,7 +631,7 @@ impl Actor for StoppingSelfActor {
 fn cancels_receive_timeout_task_when_actor_stops() {
   let mut spec = new_spec();
   let mut probe = TestProbe::new(spec.system_mut());
-  spec.system().event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<DeadLetter>());
+  let _ = spec.system().event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<DeadLetter>());
   let probe_ref = probe.ref_handle();
   let actor = spec.system_mut().actor_of(Props::new(move || StoppingSelfActor { probe: probe_ref.clone() }));
   actor.tell("Stop", spec.system().dead_letters());

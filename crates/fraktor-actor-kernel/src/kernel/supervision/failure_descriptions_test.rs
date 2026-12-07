@@ -71,7 +71,7 @@ fn published_failures(system: &mut ActorSystem, payload: fn() -> Box<dyn Any + S
       ));
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
+  let _ = system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
   let thrower = system.actor_of(Props::new(move || Thrower(payload)));
   system.run_until_idle();
   thrower.tell("fail", thrower.clone());

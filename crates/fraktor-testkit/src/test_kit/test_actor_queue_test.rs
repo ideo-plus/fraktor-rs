@@ -39,7 +39,7 @@ impl TestActorQueue {
 
 fn dead_letter_listener(system: &mut ActorSystem) -> TestProbe {
   let listener = TestProbe::with_name(system, "listener");
-  system.event_stream().subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>());
+  let _ = system.event_stream().subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>());
   listener
 }
 

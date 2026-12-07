@@ -38,11 +38,13 @@ pub struct StashOverflowException {
 
 impl StashOverflowException {
   /// Creates the exception for a stash whose capacity is `capacity`.
+  #[must_use]
   pub fn new(capacity: usize) -> Self {
     Self { message: alloc::format!("stash capacity ({capacity}) exceeded") }
   }
 
   /// Returns the description of the failure.
+  #[must_use]
   pub fn message(&self) -> &str {
     &self.message
   }

@@ -50,7 +50,7 @@ fn no_message_window() -> Duration {
 }
 
 fn subscribe(spec: &FraktorSpec, probe: &TestProbe, class: EventClass) {
-  spec.system().event_stream().subscribe(Some(probe.ref_handle()), class);
+  let _ = spec.system().event_stream().subscribe(Some(probe.ref_handle()), class);
 }
 
 fn spawn_stopped_actor(spec: &mut FraktorSpec, sender: &ActorRef) -> ActorRef {
@@ -314,7 +314,7 @@ fn r6_queued_identify_drained_after_poison_pill_replies_none_without_dead_letter
       dead_inbox.lock().unwrap().push(event.clone());
     }
   });
-  system.event_stream().subscribe(Some(dead_listener), EventClass::of::<DeadLetter>());
+  let _ = system.event_stream().subscribe(Some(dead_listener), EventClass::of::<DeadLetter>());
 
   let suppressed_events: Arc<Mutex<Vec<SuppressedDeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
   let suppressed_inbox = Arc::clone(&suppressed_events);
@@ -323,7 +323,7 @@ fn r6_queued_identify_drained_after_poison_pill_replies_none_without_dead_letter
       suppressed_inbox.lock().unwrap().push(event.clone());
     }
   });
-  system.event_stream().subscribe(Some(suppressed_listener), EventClass::of::<SuppressedDeadLetter>());
+  let _ = system.event_stream().subscribe(Some(suppressed_listener), EventClass::of::<SuppressedDeadLetter>());
 
   // Enqueue `PoisonPill` followed immediately by `Identify` before driving the executor.
   target.tell(PoisonPill, dead_letters.clone());
@@ -454,7 +454,7 @@ fn r9_down_user_guardian_replies_none_without_dead_letter() {
       dead_inbox.lock().unwrap().push(event.clone());
     }
   });
-  system.event_stream().subscribe(Some(dead_listener), EventClass::of::<DeadLetter>());
+  let _ = system.event_stream().subscribe(Some(dead_listener), EventClass::of::<DeadLetter>());
 
   let suppressed_events: Arc<Mutex<Vec<SuppressedDeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
   let suppressed_inbox = Arc::clone(&suppressed_events);
@@ -463,7 +463,7 @@ fn r9_down_user_guardian_replies_none_without_dead_letter() {
       suppressed_inbox.lock().unwrap().push(event.clone());
     }
   });
-  system.event_stream().subscribe(Some(suppressed_listener), EventClass::of::<SuppressedDeadLetter>());
+  let _ = system.event_stream().subscribe(Some(suppressed_listener), EventClass::of::<SuppressedDeadLetter>());
 
   let user_path = actor_path(system_name, &["user"]);
   system.actor_selection(&user_path).tell(PoisonPill, dead_letters.clone());

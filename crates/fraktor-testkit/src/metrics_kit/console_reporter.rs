@@ -205,6 +205,7 @@ pub struct ConsoleReporter {
 impl ConsoleReporter {
   /// Creates a reporter. `verbose` adds the percentile distribution of
   /// histograms to the report.
+  #[must_use]
   pub fn new(verbose: bool) -> Self {
     Self { verbose }
   }

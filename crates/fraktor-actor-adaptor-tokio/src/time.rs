@@ -43,6 +43,7 @@ pub struct TokioClock {
 
 impl TokioClock {
   /// Creates a clock of the runtime `handle` names, whose epoch is now.
+  #[must_use]
   pub fn new(handle: &Handle) -> Self {
     let _entered = handle.enter();
     Self { handle: handle.clone(), epoch: Instant::now() }

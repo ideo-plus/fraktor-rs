@@ -200,6 +200,7 @@ impl ActorSelection {
   /// Mirrors `org.apache.pekko.actor.ActorSelection.apply(anchorRef, path)`.
   /// Repeated, leading, and trailing `/` characters are ignored, matching
   /// Pekko's `path.split("/+")` followed by empty-element filtering.
+  #[must_use]
   pub fn from_path(anchor: ActorRef, path: &str) -> Self {
     Self::from_elements(anchor, path.split('/'))
   }
@@ -234,6 +235,7 @@ impl ActorSelection {
   }
 
   /// Returns the path this selection resolves.
+  #[must_use]
   pub fn path(&self) -> ActorPath {
     self.inner.path.clone()
   }
@@ -265,6 +267,7 @@ impl ActorSelection {
   /// The original writes the anchor's path with the provider's default
   /// address; a local anchor's path already carries the system's own
   /// address, which is that default address for a local provider.
+  #[must_use]
   pub fn to_serialization_format(&self) -> String {
     let mut builder = self.original_anchor().path().to_string();
     if !self.inner.elements.is_empty() {

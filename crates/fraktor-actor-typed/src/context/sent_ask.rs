@@ -39,36 +39,43 @@ pub struct SentAsk<T: 'static> {
 
 impl<T: 'static> SentAsk<T> {
   /// Returns the target actor reference with its message type erased.
+  #[must_use]
   pub fn target(&self) -> &ActorRef<Infallible> {
     &self.target
   }
 
   /// Returns the timeout configured for this ask.
+  #[must_use]
   pub fn response_timeout(&self) -> Duration {
     self.response_timeout
   }
 
   /// Returns the `TypeId` of the expected response message.
+  #[must_use]
   pub fn response_type(&self) -> TypeId {
     self.response_type
   }
 
   /// Returns the type name of the expected response message.
+  #[must_use]
   pub fn response_type_name(&self) -> &'static str {
     self.response_type_name
   }
 
   /// Returns the type name of the request message.
+  #[must_use]
   pub fn request_type_name(&self) -> &'static str {
     self.request_type_name
   }
 
   /// Returns the captured request message, if any.
+  #[must_use]
   pub fn ask_message(&self) -> Option<&Arc<dyn Any + Send + Sync>> {
     self.ask_message.as_ref()
   }
 
   /// Returns the response mapper.
+  #[must_use]
   pub fn map_response(&self) -> &ErasedAskResponseMapper<T> {
     &self.map_response
   }

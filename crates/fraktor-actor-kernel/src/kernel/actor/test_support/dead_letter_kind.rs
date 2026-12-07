@@ -43,6 +43,7 @@ pub enum DeadLetterKind {
 
 impl DeadLetterKind {
   /// Classifies a dead letter for the test logger. `Terminate` has no warning.
+  #[must_use]
   pub fn classify(dead_letter: &DeadLetter, local_dead_letters: &ActorRef) -> Option<Self> {
     match dead_letter.message().downcast_ref::<SystemMessage>() {
       | Some(SystemMessage::Terminate) => None,

@@ -688,8 +688,8 @@ impl HandleDriver {
       }
     });
     let stream = system.event_stream();
-    stream.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
-    stream.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
+    let _ = stream.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+    let _ = stream.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
     let parent = system.actor_of(Props::new(|| Parent));
     let seen = Arc::new(Mutex::new(None));
     let handle = ActorHandle::new();

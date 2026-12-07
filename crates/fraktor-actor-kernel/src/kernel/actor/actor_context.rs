@@ -99,6 +99,7 @@ impl<'a> ActorContext<'a> {
   }
 
   /// Returns a handle to the actor that is handling the message.
+  #[must_use]
   pub fn self_ref(&self) -> ActorRef {
     self.self_ref.clone()
   }
@@ -107,6 +108,7 @@ impl<'a> ActorContext<'a> {
   /// address.
   ///
   /// Mirrors `ActorContext.actorSelection(path: ActorPath)`.
+  #[must_use]
   pub fn actor_selection(&self, path: &ActorPath) -> ActorSelection {
     self.shared.actor_selection(path.clone())
   }
@@ -118,11 +120,13 @@ impl<'a> ActorContext<'a> {
   /// with `/` and the empty path are anchored at the root guardian, any other
   /// relative path at this actor, an absolute path at the root guardian of
   /// its address, and a malformed path selects dead letters.
+  #[must_use]
   pub fn actor_selection_from_string(&self, path: &str) -> ActorSelection {
     self.shared.actor_selection_from_string(self.self_ref, path)
   }
 
   /// Returns a handle to the actor that sent the message being handled.
+  #[must_use]
   pub fn sender(&self) -> ActorRef {
     self.sender.clone()
   }
@@ -168,6 +172,7 @@ impl<'a> ActorContext<'a> {
   /// Mirrors `context.system.deadLetters`. An actor that reports a message
   /// it dropped on purpose names this handle as the sender of the report,
   /// which is the port's convention for a report with no real sender.
+  #[must_use]
   pub fn dead_letters(&self) -> ActorRef {
     self.shared.dead_letters()
   }
@@ -182,6 +187,7 @@ impl<'a> ActorContext<'a> {
   /// The context itself is lent for one `receive` call, so unlike Pekko's
   /// thread-safe `ActorContext.system`, the handle is taken on the actor's
   /// thread. The handle it returns is `Send + Sync` and may be kept.
+  #[must_use]
   pub fn system(&self) -> WeakActorSystem {
     self.shared.weak_system()
   }
@@ -190,6 +196,7 @@ impl<'a> ActorContext<'a> {
   /// does, reached from inside an actor that is running in the system.
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
+  #[must_use]
   pub fn resolve_actor_ref(&self, path: &crate::kernel::actor_path::ActorPath) -> ActorRef {
     self.shared.resolve_actor_ref(path)
   }
@@ -466,6 +473,7 @@ impl<'a> ActorContext<'a> {
   /// Returns whether the function reference `watcher` watches `target`.
   ///
   /// Mirrors `FunctionRef.isWatching`.
+  #[must_use]
   pub fn function_ref_is_watching(&self, watcher: &FunctionRef, target: &ActorRef) -> bool {
     self.shared.function_ref_is_watching(watcher, target)
   }
@@ -531,6 +539,7 @@ impl<'a> ActorContext<'a> {
   /// Mirrors `ActorContext.child(name)`. A child that has stopped and
   /// whose end this actor has handled is no longer in the table, so the
   /// answer is `None` for it, as it is for a name no child ever held.
+  #[must_use]
   pub fn child(&self, name: &str) -> Option<ActorRef> {
     self.shared.child_of(self.self_ref, name)
   }
@@ -728,6 +737,7 @@ impl<'a> ActorContext<'a> {
   /// Returns whether this actor watches `target`.
   ///
   /// Mirrors `ActorContext.isWatching(ref)`.
+  #[must_use]
   pub fn is_watching(&self, target: &ActorRef) -> bool {
     let watcher = self.self_ref();
     if self.shared.is_user_guardian(&watcher) {
@@ -766,6 +776,7 @@ impl<'a> ActorContext<'a> {
   ///
   /// # Panics
   /// Panics if `old` is live or does not address an actor on this shard.
+  #[must_use]
   pub fn stopped_noop_ref(&self, old: &ActorRef) -> ActorRef {
     self.shared.stopped_noop_ref(old)
   }
@@ -773,11 +784,13 @@ impl<'a> ActorContext<'a> {
   /// Returns the scheduler of the actor system this actor runs in.
   ///
   /// Mirrors `ActorContext.system.scheduler`.
+  #[must_use]
   pub fn scheduler(&self) -> Arc<dyn Scheduler> {
     self.shared.scheduler()
   }
 
   /// Returns the default task executor for scheduled tasks on this system.
+  #[must_use]
   pub fn default_task_executor(&self) -> Arc<dyn TaskExecutor> {
     self.shared.default_task_executor()
   }
@@ -809,6 +822,7 @@ impl<'a> ActorContext<'a> {
   /// to a restarted actor keeps reporting false after the restart. A handle of
   /// another system, or the reply address of an `ask`, has no cell here and
   /// reports true, the same limit `watch` documents.
+  #[must_use]
   pub fn is_terminated(&self, target: &ActorRef) -> bool {
     self.shared.is_actor_terminated(target)
   }
@@ -840,6 +854,7 @@ impl<'a> ActorContext<'a> {
   /// Returns the receive timeout this actor set last.
   ///
   /// Mirrors `ActorContext.receiveTimeout`.
+  #[must_use]
   pub fn receive_timeout(&self) -> ReceiveTimeoutSetting {
     self.shared.receive_timeout_setting(self.self_ref.key())
   }

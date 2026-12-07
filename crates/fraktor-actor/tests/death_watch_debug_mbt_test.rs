@@ -128,10 +128,10 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
     match step.action.as_str() {
       | "initEnabled" | "initDisabled" | "initMissingLogs" => {},
       | "addWatch" => {
-        watcher.watch(&watchee);
+        let _ = watcher.watch(&watchee);
       },
       | "removeWatch" => {
-        watcher.unwatch(&watchee);
+        let _ = watcher.unwatch(&watchee);
       },
       | action => panic!("unrecognized DeathWatch action {action}"),
     }

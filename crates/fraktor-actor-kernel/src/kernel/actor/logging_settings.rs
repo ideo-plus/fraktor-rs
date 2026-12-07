@@ -44,6 +44,7 @@ impl Default for LoggingSettings {
 impl LoggingSettings {
   /// Returns the settings Pekko's `reference.conf` gives by default:
   /// `pekko.loglevel = "INFO"` and `pekko.stdout-loglevel = "WARNING"`.
+  #[must_use]
   pub const fn defaults() -> Self {
     Self { log_level: LogLevel::Info, stdout_log_level: LogLevel::Warning }
   }
@@ -58,6 +59,7 @@ impl LoggingSettings {
   }
 
   /// Returns `pekko.loglevel`.
+  #[must_use]
   pub const fn log_level(&self) -> LogLevel {
     self.log_level
   }
@@ -74,6 +76,7 @@ impl LoggingSettings {
   }
 
   /// Returns `pekko.stdout-loglevel`.
+  #[must_use]
   pub const fn stdout_log_level(&self) -> LogLevel {
     self.stdout_log_level
   }

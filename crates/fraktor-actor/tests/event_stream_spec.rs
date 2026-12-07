@@ -123,8 +123,8 @@ impl Actor for MyLog {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(initialize) = message.downcast_ref::<InitializeLogger>() {
       let bus = initialize.bus();
-      bus.subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>());
-      bus.subscribe(Some(context.self_ref()), EventClass::of::<UnhandledMessage>());
+      let _ = bus.subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>());
+      let _ = bus.subscribe(Some(context.self_ref()), EventClass::of::<UnhandledMessage>());
       let sender = context.sender();
       context.tell(&sender, LoggerInitialized);
       return;
@@ -324,7 +324,7 @@ fn an_event_stream_must_manage_subscriptions() {
   bus.start_unsubscriber();
   let subscriber = spec.test_actor();
 
-  bus.subscribe(Some(subscriber.clone()), EventClass::of::<M>());
+  let _ = bus.subscribe(Some(subscriber.clone()), EventClass::of::<M>());
   bus.publish(M(42));
   spec.within(default_timeout(), |spec| {
     expect_event(spec, &M(42));
@@ -385,7 +385,7 @@ fn an_event_stream_must_be_able_to_log_unhandled_messages() {
   stream.start_unhandled_message_forwarder();
   let dead_letters = other.system().dead_letters();
   let subscriber = spec.test_actor();
-  stream.subscribe(Some(subscriber.clone()), EventClass::any());
+  let _ = stream.subscribe(Some(subscriber.clone()), EventClass::any());
 
   stream.publish(UnhandledMessage::new(42, dead_letters.clone(), dead_letters.clone()));
   let messages = spec.test_kit_mut().receive_n(2, default_timeout());

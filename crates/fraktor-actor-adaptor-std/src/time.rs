@@ -33,6 +33,7 @@ pub struct SystemClock {
 
 impl SystemClock {
   /// Creates a clock whose epoch is now.
+  #[must_use]
   pub fn new() -> Self {
     Self { epoch: Instant::now() }
   }

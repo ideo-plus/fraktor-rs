@@ -35,6 +35,7 @@ pub struct ClassOf<T> {
 
 impl ClassOf<()> {
   /// Returns the tag of `T`.
+  #[must_use]
   pub fn of<T: Any>() -> ClassOf<T> {
     ClassOf { marker: PhantomData }
   }
@@ -42,6 +43,7 @@ impl ClassOf<()> {
 
 impl<T: Any> ClassOf<T> {
   /// Returns whether `message` carries a value of the tagged type.
+  #[must_use]
   pub fn matches(&self, message: &Message) -> bool {
     message.is::<T>()
   }

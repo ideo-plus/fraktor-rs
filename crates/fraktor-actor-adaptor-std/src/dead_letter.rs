@@ -42,6 +42,7 @@ pub struct SenderThreadTrampoline;
 impl SenderThreadTrampoline {
   /// Creates the trampoline. The state it works through is thread-local,
   /// so every value of this type on one thread shares one queue.
+  #[must_use]
   pub fn new() -> Self {
     Self
   }

@@ -34,6 +34,7 @@ impl SpawnedAdapter {
   /// Creates an expected `SpawnedAdapter` effect with `name` and no reference.
   ///
   /// Mirrors `Effects.spawnedAdapter(name)`.
+  #[must_use]
   pub fn new(name: &str) -> Self {
     Self { name: name.to_owned(), adapter_ref: None }
   }
@@ -44,11 +45,13 @@ impl SpawnedAdapter {
   }
 
   /// Returns the name of the spawned adapter.
+  #[must_use]
   pub fn name(&self) -> &str {
     &self.name
   }
 
   /// Returns the adapter reference, when the effect was recorded.
+  #[must_use]
   pub fn adapter_ref(&self) -> Option<&ActorRef<Infallible>> {
     self.adapter_ref.as_ref()
   }

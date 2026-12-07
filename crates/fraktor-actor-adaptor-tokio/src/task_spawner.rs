@@ -27,6 +27,7 @@ pub struct TokioSpawner(Handle);
 
 impl TokioSpawner {
   /// Uses the runtime named by `handle`.
+  #[must_use]
   pub fn new(handle: &Handle) -> Self {
     Self(handle.clone())
   }

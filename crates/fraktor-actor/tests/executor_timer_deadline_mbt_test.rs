@@ -214,7 +214,7 @@ impl World {
         rejected.fetch_add(1, Ordering::SeqCst);
       }
     });
-    system.event_stream().subscribe(Some(listener), EventClass::of::<LogError>());
+    let _ = system.event_stream().subscribe(Some(listener), EventClass::of::<LogError>());
     system.run_until_idle();
     Self {
       system,

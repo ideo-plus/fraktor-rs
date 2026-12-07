@@ -27,11 +27,13 @@ pub struct Throughput(u32);
 
 impl Throughput {
   /// A throughput of `messages`, where 0 counts as 1.
+  #[must_use]
   pub const fn new(messages: u32) -> Self {
     Self(if messages == 0 { 1 } else { messages })
   }
 
   /// Returns the number of messages, at least 1.
+  #[must_use]
   pub const fn messages(self) -> u32 {
     self.0
   }

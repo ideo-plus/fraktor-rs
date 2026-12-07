@@ -58,6 +58,7 @@ impl ActorCreationError {
   /// inside the variant, so a configuration refusal is not mistaken for a name
   /// or state refusal, and the name and state refusals are not mistaken for
   /// each other.
+  #[must_use]
   pub fn is<T: Any>(&self) -> bool {
     match self {
       | ActorCreationError::InvalidName(error) => error.is::<T>(),

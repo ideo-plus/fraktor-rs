@@ -267,7 +267,7 @@ fn bounded_capacity_names_make_a_bounded_queue_of_that_capacity() {
       seen.lock().unwrap().push(probe.0);
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
+  let _ = system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
   for capacity in [1, 3, 5] {
     let name = format!("bounded-capacity:{capacity}");
     let actor = system

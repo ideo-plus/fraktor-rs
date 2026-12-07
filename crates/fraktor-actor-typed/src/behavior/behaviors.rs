@@ -57,6 +57,7 @@ impl Behaviors {
   /// Returns the behavior that keeps the current behavior.
   ///
   /// Mirrors `Behaviors.same`.
+  #[must_use]
   pub fn same<T: 'static>() -> Behavior<T> {
     Behavior::same()
   }
@@ -65,6 +66,7 @@ impl Behaviors {
   /// input as unhandled.
   ///
   /// Mirrors `Behaviors.unhandled`.
+  #[must_use]
   pub fn unhandled<T: 'static>() -> Behavior<T> {
     Behavior::unhandled()
   }
@@ -72,6 +74,7 @@ impl Behaviors {
   /// Returns the behavior that stops the actor.
   ///
   /// Mirrors `Behaviors.stopped`.
+  #[must_use]
   pub fn stopped<T: 'static>() -> Behavior<T> {
     Behavior::stopped()
   }
@@ -79,6 +82,7 @@ impl Behaviors {
   /// Returns the behavior that leaves every message and signal unhandled.
   ///
   /// Mirrors `Behaviors.empty`.
+  #[must_use]
   pub fn empty<T: 'static>() -> Behavior<T> {
     Behavior::empty()
   }
@@ -87,6 +91,7 @@ impl Behaviors {
   /// itself.
   ///
   /// Mirrors `Behaviors.ignore`.
+  #[must_use]
   pub fn ignore<T: 'static>() -> Behavior<T> {
     Behavior::ignore()
   }

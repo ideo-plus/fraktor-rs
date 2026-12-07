@@ -44,16 +44,19 @@ impl Terminated {
   }
 
   /// Returns the actor that stopped.
+  #[must_use]
   pub fn target(&self) -> &ActorRef {
     &self.target
   }
 
   /// Returns whether the watch confirmed that the actor existed.
+  #[must_use]
   pub fn existence_confirmed(&self) -> bool {
     self.existence_confirmed
   }
 
   /// Returns whether a remote address terminated rather than the actor.
+  #[must_use]
   pub fn address_terminated(&self) -> bool {
     self.address_terminated
   }

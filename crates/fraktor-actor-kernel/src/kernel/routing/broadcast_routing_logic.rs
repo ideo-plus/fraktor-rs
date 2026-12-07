@@ -28,6 +28,7 @@ pub struct BroadcastRoutingLogic;
 
 impl BroadcastRoutingLogic {
   /// Creates a new `BroadcastRoutingLogic`.
+  #[must_use]
   pub const fn new() -> Self {
     Self
   }

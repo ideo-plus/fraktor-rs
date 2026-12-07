@@ -42,11 +42,13 @@ pub struct ConfigurationException {
 
 impl ConfigurationException {
   /// Creates the error with its message.
+  #[must_use]
   pub fn new(message: String) -> Self {
     Self { cause: message, source: None, thrown: None }
   }
 
   /// Creates the error with its message and inner cause.
+  #[must_use]
   pub fn with_source(message: String, source: ConfigurationException) -> Self {
     Self { cause: message, source: Some(Box::new(source)), thrown: None }
   }

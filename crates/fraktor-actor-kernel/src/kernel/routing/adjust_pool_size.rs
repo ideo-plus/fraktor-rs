@@ -29,11 +29,13 @@ pub struct AdjustPoolSize {
 
 impl AdjustPoolSize {
   /// Creates an `AdjustPoolSize` command with the signed delta `change`.
+  #[must_use]
   pub const fn new(change: i32) -> Self {
     Self { change }
   }
 
   /// Returns the signed routee count adjustment.
+  #[must_use]
   pub const fn change(&self) -> i32 {
     self.change
   }

@@ -58,6 +58,7 @@ pub struct ExtensionStartup {
 impl ExtensionStartup {
   /// Creates an empty startup list: the system starts with no extensions
   /// registered.
+  #[must_use]
   pub fn new() -> Self {
     Self { library: Vec::new(), listed: Vec::new() }
   }

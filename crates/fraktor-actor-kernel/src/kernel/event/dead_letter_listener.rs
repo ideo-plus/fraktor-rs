@@ -73,6 +73,7 @@ pub struct DeadLetterListener {
 impl DeadLetterListener {
   /// Creates the listener state for `settings`, naming `dead_letters` as
   /// the handle that stands for "no real sender" in the log lines.
+  #[must_use]
   pub fn new(settings: DeadLetterSettings, dead_letters: ActorRef) -> Self {
     Self { settings, dead_letters, count: 0, suspended_until: None, stopped: false }
   }
@@ -82,6 +83,7 @@ impl DeadLetterListener {
   /// listener stops its own actor. The actor reads this right after
   /// feeding the event that stopped the machine and calls
   /// `context.stop(self)`, as the original does.
+  #[must_use]
   pub fn is_stopped(&self) -> bool {
     self.stopped
   }

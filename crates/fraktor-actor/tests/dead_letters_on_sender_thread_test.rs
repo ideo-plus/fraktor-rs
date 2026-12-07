@@ -106,8 +106,8 @@ fn subscribe_collector(system: &mut ActorSystem) -> Log {
     sink.lock().unwrap().push(seen);
   });
   let stream = system.event_stream();
-  stream.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
-  stream.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
+  let _ = stream.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+  let _ = stream.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
   log
 }
 

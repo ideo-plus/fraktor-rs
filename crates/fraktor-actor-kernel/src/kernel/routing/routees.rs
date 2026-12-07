@@ -31,16 +31,19 @@ pub struct Routees {
 
 impl Routees {
   /// Creates a `Routees` reply containing `routees`.
+  #[must_use]
   pub fn new(routees: Vec<Routee>) -> Self {
     Self { routees }
   }
 
   /// Returns a slice of the contained routees.
+  #[must_use]
   pub fn routees(&self) -> &[Routee] {
     &self.routees
   }
 
   /// Consumes this reply and returns the underlying vector of routees.
+  #[must_use]
   pub fn into_routees(self) -> Vec<Routee> {
     self.routees
   }

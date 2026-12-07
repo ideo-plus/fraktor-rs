@@ -26,6 +26,7 @@ pub struct EchoActor;
 
 impl EchoActor {
   /// Returns the recipe that starts an `EchoActor`.
+  #[must_use]
   pub fn props() -> Props {
     Props::new(|| EchoActor)
   }

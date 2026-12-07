@@ -44,6 +44,7 @@ impl GracefulStopFuture {
 
   /// Returns whether the stop has completed with a result, a failure, or a
   /// timeout.
+  #[must_use]
   pub fn is_completed(&self) -> bool {
     self.handle.is_completed()
   }
@@ -54,6 +55,7 @@ impl GracefulStopFuture {
   ///
   /// Panics if the wait or the stop's own timeout expires first, or if the
   /// stop failed.
+  #[must_use]
   pub fn await_result(&self, max: Duration) -> bool {
     match self.try_await_result(max) {
       | Ok(stopped) => stopped,

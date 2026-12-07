@@ -50,6 +50,7 @@ pub struct ChannelBoundary<E> {
 
 impl<E> ChannelBoundary<E> {
   /// Creates a boundary whose two ends are held by this one object.
+  #[must_use]
   pub fn new() -> Self {
     Self {
       queue: Mutex::new(VecDeque::new()),

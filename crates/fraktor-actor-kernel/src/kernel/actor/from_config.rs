@@ -63,12 +63,14 @@ impl FromConfig {
   }
 
   /// Returns the resizer, when one is set.
+  #[must_use]
   pub fn resizer(&self) -> Option<&DefaultResizer> {
     self.resizer.as_ref()
   }
 
   /// Returns the strategy set for the routees, or `None` for
   /// `Pool.defaultSupervisorStrategy`.
+  #[must_use]
   pub fn supervisor_strategy(&self) -> Option<&SupervisorStrategy> {
     self.supervisor_strategy.as_ref()
   }

@@ -35,6 +35,7 @@ pub struct InvalidActorNameException {
 
 impl InvalidActorNameException {
   /// Creates the error for `name` being taken by a live child of the parent.
+  #[must_use]
   pub fn name_taken(name: &str) -> Self {
     Self { cause: format!("actor name [{}] is not unique!", name) }
   }
@@ -48,6 +49,7 @@ impl InvalidActorNameException {
   /// refusal (a leading `$`, a bad `%` escape, a non-ASCII character, a
   /// forbidden character and its position) is the one message of
   /// `validatePathElement`.
+  #[must_use]
   pub fn invalid_name(message: String) -> Self {
     Self { cause: message }
   }
@@ -56,6 +58,7 @@ impl InvalidActorNameException {
   ///
   /// Mirrors the empty half of `Children.checkName`'s
   /// "actor name must not be empty" refusal.
+  #[must_use]
   pub fn empty_name() -> Self {
     Self { cause: String::from("actor name must not be empty") }
   }
@@ -66,6 +69,7 @@ impl InvalidActorNameException {
   /// "actor name must not be null" refusal. A Rust `&str` cannot be
   /// null, so the port reaches this error through the `None` a caller
   /// passes where Pekko receives `null`.
+  #[must_use]
   pub fn null_name() -> Self {
     Self { cause: String::from("actor name must not be null") }
   }
@@ -76,6 +80,7 @@ impl InvalidActorNameException {
   /// concrete error narrows it the same way it would narrow a caught
   /// exception. The port keeps the shape on the error so a caller reads a
   /// single value instead of matching a wrapper.
+  #[must_use]
   pub fn is<T: Any>(&self) -> bool {
     core::any::TypeId::of::<T>() == core::any::TypeId::of::<Self>()
   }

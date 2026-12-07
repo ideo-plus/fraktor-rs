@@ -44,23 +44,27 @@ impl<'a> LockedSwitch<'a> {
   }
 
   /// Returns whether the switch is on.
+  #[must_use]
   pub fn is_on(&self) -> bool {
     self.switch.is_on()
   }
 
   /// Returns whether the switch is off.
+  #[must_use]
   pub fn is_off(&self) -> bool {
     self.switch.is_off()
   }
 
   /// Switches the switch on if it is off, without entering the monitor
   /// again. Returns whether the state changed.
+  #[must_use]
   pub fn switch_on(&self) -> bool {
     self.switch.state().compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
   }
 
   /// Switches the switch off if it is on, without entering the monitor
   /// again. Returns whether the state changed.
+  #[must_use]
   pub fn switch_off(&self) -> bool {
     self.switch.state().compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok()
   }

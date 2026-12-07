@@ -52,21 +52,25 @@ impl CapturedLogEvent {
   }
 
   /// Returns the severity level of this event.
+  #[must_use]
   pub fn level(&self) -> LogLevel {
     self.level
   }
 
   /// Returns the log message text.
+  #[must_use]
   pub fn message(&self) -> &str {
     &self.message
   }
 
   /// Returns the failure cause attached to this event, if any.
+  #[must_use]
   pub fn cause(&self) -> Option<&FailureCause> {
     self.cause.as_ref()
   }
 
   /// Returns the marker name attached to this event, if any.
+  #[must_use]
   pub fn marker(&self) -> Option<&str> {
     self.marker.as_deref()
   }

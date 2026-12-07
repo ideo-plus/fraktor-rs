@@ -148,7 +148,7 @@ fn not_execute_task_if_cancelled_immediately() {
   let scope = TestScope::new();
 
   let task = scope.scheduler.schedule(Duration::from_secs(5), Duration::from_secs(5), Arc::clone(&scope.runnable));
-  task.cancel();
+  let _ = task.cancel();
 
   scope.scheduler.time_passes(Duration::from_secs(7));
 

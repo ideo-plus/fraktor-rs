@@ -44,6 +44,7 @@ impl DefaultLoggingFilter {
   ///
   /// Mirrors `new DefaultLoggingFilter(settings, eventStream)`, which passes
   /// `() => eventStream.logLevel` to the primary constructor.
+  #[must_use]
   pub fn new(event_stream: &EventStream) -> Self {
     Self { level: Arc::from(Box::new(event_stream.log_level_source()) as Box<LevelSource>) }
   }

@@ -40,6 +40,7 @@ impl DebugSettings {
   /// Returns the settings Pekko's `reference.conf` gives by default:
   /// `pekko.actor.debug.receive`, `autoreceive`, `lifecycle`, `fsm` and
   /// `event-stream` are `off`.
+  #[must_use]
   pub const fn defaults() -> Self {
     Self { receive: false, autoreceive: false, lifecycle: false, event_stream: false, fsm: false }
   }
@@ -59,6 +60,7 @@ impl DebugSettings {
   }
 
   /// Returns whether `pekko.actor.debug.receive` is enabled.
+  #[must_use]
   pub const fn receive(&self) -> bool {
     self.receive
   }
@@ -75,6 +77,7 @@ impl DebugSettings {
   }
 
   /// Returns whether `pekko.actor.debug.autoreceive` is enabled.
+  #[must_use]
   pub const fn autoreceive(&self) -> bool {
     self.autoreceive
   }
@@ -88,6 +91,7 @@ impl DebugSettings {
   }
 
   /// Returns whether `pekko.actor.debug.lifecycle` is enabled.
+  #[must_use]
   pub const fn lifecycle(&self) -> bool {
     self.lifecycle
   }
@@ -106,6 +110,7 @@ impl DebugSettings {
   }
 
   /// Returns whether `pekko.actor.debug.event-stream` is enabled.
+  #[must_use]
   pub const fn event_stream(&self) -> bool {
     self.event_stream
   }
@@ -125,6 +130,7 @@ impl DebugSettings {
   }
 
   /// Returns whether `pekko.actor.debug.fsm` is enabled.
+  #[must_use]
   pub const fn fsm(&self) -> bool {
     self.fsm
   }

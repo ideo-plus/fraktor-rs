@@ -62,6 +62,7 @@ impl RouterConfig {
   /// and the routees on the recipe's dispatcher.
   ///
   /// Mirrors `RoundRobinPool(nrOfInstances)` and its siblings.
+  #[must_use]
   pub fn new(pool: PoolKind, nr_of_instances: usize) -> Self {
     Self {
       pool,
@@ -117,6 +118,7 @@ impl RouterConfig {
   /// Returns the resizer, when one is set.
   ///
   /// Mirrors `Pool.resizer`.
+  #[must_use]
   pub fn resizer(&self) -> Option<&DefaultResizer> {
     self.resizer.as_ref()
   }
@@ -125,6 +127,7 @@ impl RouterConfig {
   /// `Pool.defaultSupervisorStrategy`, which escalates every failure.
   ///
   /// Mirrors `Pool.supervisorStrategy`.
+  #[must_use]
   pub fn supervisor_strategy(&self) -> Option<&SupervisorStrategy> {
     self.supervisor_strategy.as_ref()
   }
@@ -132,6 +135,7 @@ impl RouterConfig {
   /// Returns whether the routees run on the pool's own dispatcher.
   ///
   /// Mirrors `Pool.usePoolDispatcher`.
+  #[must_use]
   pub fn use_pool_dispatcher(&self) -> bool {
     self.use_pool_dispatcher
   }

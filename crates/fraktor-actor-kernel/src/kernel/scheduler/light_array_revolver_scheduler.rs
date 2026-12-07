@@ -566,11 +566,13 @@ impl LightArrayRevolverScheduler {
   }
 
   /// Returns `true` once [`close`](Self::close) has been called.
+  #[must_use]
   pub fn is_closed(&self) -> bool {
     self.inner.is_closed()
   }
 
   /// Returns the configured tick duration.
+  #[must_use]
   pub fn tick_duration(&self) -> Duration {
     self.inner.tick_duration
   }

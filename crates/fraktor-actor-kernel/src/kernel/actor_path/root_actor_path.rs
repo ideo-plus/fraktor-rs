@@ -38,6 +38,7 @@ pub struct RootActorPath {
 
 impl RootActorPath {
   /// Creates a root path for `address` with the default name `/`.
+  #[must_use]
   pub fn new(address: Address) -> Self {
     Self { address, name: "/".to_string() }
   }
@@ -48,6 +49,7 @@ impl RootActorPath {
   ///
   /// Panics when `name` contains the path separator `/` after its first
   /// character, or the fragment separator `#`.
+  #[must_use]
   pub fn with_name(address: Address, name: &str) -> Self {
     assert!(
       !name.chars().skip(1).any(|c| c == '/'),
@@ -62,11 +64,13 @@ impl RootActorPath {
   }
 
   /// Returns the address of this actor system.
+  #[must_use]
   pub fn address(&self) -> &Address {
     &self.address
   }
 
   /// Returns the root name, which is `/` by default.
+  #[must_use]
   pub fn name(&self) -> &str {
     &self.name
   }
@@ -76,17 +80,20 @@ impl RootActorPath {
   /// # Panics
   ///
   /// Panics when `child` contains `'/'` or `'#'`.
+  #[must_use]
   pub fn with_child(&self, child: &str) -> ActorPath {
     ActorPath::new(self.clone(), Vec::new()).with_child(child)
   }
 
   /// Returns the path without its address, which is `/` for the root.
+  #[must_use]
   pub fn to_string_without_address(&self) -> String {
     "/".to_string()
   }
 
   /// Returns this root path, replacing the address with `address` unless it
   /// already carries a host.
+  #[must_use]
   pub fn to_string_with_address(&self, address: &Address) -> String {
     if self.address.host().is_some() {
       self.to_string()

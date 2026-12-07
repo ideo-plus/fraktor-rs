@@ -49,6 +49,7 @@ impl LoggingFilterSetup {
   }
 
   /// Builds the filter for `event_stream`.
+  #[must_use]
   pub fn create(&self, event_stream: &EventStream) -> Arc<dyn LoggingFilter> {
     (self.factory)(event_stream)
   }

@@ -310,6 +310,7 @@ where
   }
 
   /// Returns the handle of the running machine.
+  #[must_use]
   pub fn actor_ref(&self) -> ActorRef {
     self.actor_ref.clone()
   }
@@ -322,11 +323,13 @@ where
   }
 
   /// Returns the name the machine was started under.
+  #[must_use]
   pub fn name(&self) -> &str {
     &self.name
   }
 
   /// Returns the parent the machine was started under.
+  #[must_use]
   pub fn supervisor(&self) -> ActorRef {
     self.supervisor.clone()
   }
@@ -339,6 +342,7 @@ where
   ///
   /// Panics with `underlying actor is terminated` once the machine
   /// has stopped, as Pekko's `underlyingActor` throws then.
+  #[must_use]
   pub fn state_name(&self) -> S {
     self.check_not_terminated();
     self.handle.state_name().expect("the machine has written its starting state")
@@ -352,6 +356,7 @@ where
   ///
   /// Panics with `underlying actor is terminated` once the machine
   /// has stopped, as Pekko's `underlyingActor` throws then.
+  #[must_use]
   pub fn state_data(&self) -> D {
     self.check_not_terminated();
     self.handle.state_data().expect("the machine has written its starting state")
@@ -607,6 +612,7 @@ where
   ///
   /// Panics with `underlying actor is terminated` once the machine
   /// has stopped, as Pekko's `underlyingActor` throws then.
+  #[must_use]
   pub fn is_timer_active(&self, name: &str) -> bool {
     self.check_not_terminated();
     self.handle.is_timer_active(name)
@@ -618,6 +624,7 @@ where
   ///
   /// Panics with `underlying actor is terminated` once the machine
   /// has stopped, as Pekko's `underlyingActor` throws then.
+  #[must_use]
   pub fn is_state_timer_active(&self) -> bool {
     self.check_not_terminated();
     self.handle.is_state_timer_active()
@@ -625,6 +632,7 @@ where
 
   /// Sends the numbered control message that does nothing and returns its
   /// number.
+  #[must_use]
   pub fn send_sentinel(&self) -> u64 {
     // Sent even while a decision is held, unlike the handle's sentinel,
     // so a wait on it still lets the parent decide.
@@ -637,6 +645,7 @@ where
 
   /// Returns the highest number among the control messages the machine has
   /// processed.
+  #[must_use]
   pub fn processed_sequence(&self) -> u64 {
     self.handle.processed_sequence()
   }

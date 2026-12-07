@@ -262,6 +262,7 @@ impl CoordinatedShutdown {
   /// first run.
   ///
   /// Mirrors `CoordinatedShutdown.shutdownReason` (`CoordinatedShutdown.scala:682`).
+  #[must_use]
   pub fn shutdown_reason(&self) -> Option<Arc<dyn Reason>> {
     self.shared.reason.with(|reason| reason.clone())
   }

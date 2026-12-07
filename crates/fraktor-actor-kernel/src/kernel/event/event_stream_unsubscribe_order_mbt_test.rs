@@ -120,7 +120,7 @@ impl World {
       }
     });
     let debug_channel = EventClass::of::<Debug>();
-    stream.subscribe(Some(recorder), debug_channel);
+    let _ = stream.subscribe(Some(recorder), debug_channel);
     if failing {
       let removal = format!("unsubscribing {} from", subscriber.path());
       let failing_recipient = system.function_ref("failingRecipient", move |_: Option<&ActorRef>, message: Message| {
@@ -128,11 +128,11 @@ impl World {
           panic!("the Debug recipient fails");
         }
       });
-      stream.subscribe(Some(failing_recipient), debug_channel);
+      let _ = stream.subscribe(Some(failing_recipient), debug_channel);
     }
     for ch in [1, 2] {
       let channel = channel_of(ch).expect("the channel is in range");
-      stream.subscribe(Some(subscriber.clone()), channel);
+      let _ = stream.subscribe(Some(subscriber.clone()), channel);
     }
     system.run_until_idle();
     Self { system, stream, subscriber, received, records, failing }
@@ -185,7 +185,7 @@ impl EventStreamUnsubscribeOrderDriver {
   fn subscribe(&mut self, ch: i64) -> Result {
     let channel = channel_of(ch)?;
     self.world()?.call(|stream, subscriber| {
-      stream.subscribe(Some(subscriber), channel);
+      let _ = stream.subscribe(Some(subscriber), channel);
     });
     Ok(())
   }
@@ -193,7 +193,7 @@ impl EventStreamUnsubscribeOrderDriver {
   fn unsubscribe_one(&mut self, ch: i64) -> Result {
     let channel = channel_of(ch)?;
     self.world()?.call(|stream, subscriber| {
-      stream.unsubscribe(Some(subscriber), channel);
+      let _ = stream.unsubscribe(Some(subscriber), channel);
     });
     Ok(())
   }

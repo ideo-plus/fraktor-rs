@@ -50,6 +50,7 @@ impl Setup for FailureDescriptions {}
 
 impl FailureDescriptions {
   /// Returns descriptions that list no type.
+  #[must_use]
   pub fn empty() -> Self {
     Self::default()
   }

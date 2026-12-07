@@ -50,6 +50,7 @@ pub enum MailboxKind {
 
 impl MailboxKind {
   /// Returns the [`MailboxSemantics`] produced by this mailbox kind.
+  #[must_use]
   pub fn semantics(&self) -> MailboxSemantics {
     match self {
       | Self::Unbounded => MailboxSemantics::Unbounded,

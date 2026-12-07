@@ -57,6 +57,7 @@ impl StatusReply {
   }
 
   /// Creates a successful reply carrying the [StatusReplyAck] acknowledgement.
+  #[must_use]
   pub fn ack() -> Self {
     Self::success(StatusReplyAck)
   }
@@ -118,11 +119,13 @@ impl StatusReply {
   }
 
   /// Returns whether this reply carries a successful value.
+  #[must_use]
   pub fn is_success(&self) -> bool {
     self.result.is_ok()
   }
 
   /// Returns whether this reply carries an error.
+  #[must_use]
   pub fn is_error(&self) -> bool {
     self.result.is_err()
   }
@@ -133,6 +136,7 @@ impl StatusReply {
   }
 
   /// Returns the carried error, if this is a failed reply.
+  #[must_use]
   pub fn get_error(&self) -> Option<&(dyn Error + Send + Sync + 'static)> {
     self.get_value().err()
   }

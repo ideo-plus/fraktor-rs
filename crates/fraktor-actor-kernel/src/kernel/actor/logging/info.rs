@@ -48,6 +48,7 @@ impl Info {
   /// Creates an informational event without a cause.
   ///
   /// Mirrors `Info(logSource, logClass, message = "")`.
+  #[must_use]
   pub fn new(log_source: String, log_class: i32, message: &str) -> Self {
     Self {
       origin: EventOrigin::now(),
@@ -72,6 +73,7 @@ impl Info {
   /// Returns the marker this event carries, if any.
   ///
   /// Mirrors `Info3.marker`.
+  #[must_use]
   pub const fn marker(&self) -> Option<&LogMarker> {
     self.marker.as_ref()
   }

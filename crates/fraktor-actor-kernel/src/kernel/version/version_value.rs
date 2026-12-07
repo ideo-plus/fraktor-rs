@@ -103,6 +103,7 @@ impl Version {
   }
 
   /// Returns the original text this version was parsed from.
+  #[must_use]
   pub fn as_str(&self) -> &str {
     &self.text
   }

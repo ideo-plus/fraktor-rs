@@ -37,21 +37,25 @@ impl ShutdownPhase {
   }
 
   /// Returns the phases that must complete before this one starts.
+  #[must_use]
   pub const fn depends_on(&self) -> &BTreeSet<String> {
     &self.depends_on
   }
 
   /// Returns how long the tasks of this phase may run.
+  #[must_use]
   pub const fn timeout(&self) -> Duration {
     self.timeout
   }
 
   /// Returns whether a failure or timeout of a task continues the shutdown.
+  #[must_use]
   pub const fn recover(&self) -> bool {
     self.recover
   }
 
   /// Returns whether the tasks of this phase run.
+  #[must_use]
   pub const fn enabled(&self) -> bool {
     self.enabled
   }

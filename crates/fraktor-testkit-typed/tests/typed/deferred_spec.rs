@@ -80,7 +80,7 @@ fn deferred_behavior_must_create_underlying() {
     target(reply.clone())
   });
   probe.expect_no_message(); // not yet
-  kit.spawn(behavior);
+  let _ = kit.spawn(behavior);
   // It's supposed to be created immediately (not waiting for the first
   // message).
   probe.expect_message(Event::Started);
@@ -107,7 +107,7 @@ fn deferred_behavior_must_stop_when_deferred_result_it_stopped() {
       },
     )
   });
-  kit.spawn(behavior);
+  let _ = kit.spawn(behavior);
   probe.expect_message(Event::Pong);
 }
 
@@ -137,7 +137,7 @@ fn deferred_behavior_must_stop_when_exception_from_factory() {
     )
   });
   LoggingTestKit::error_cause_named(ACTOR_INITIALIZATION_EXCEPTION).expect(kit.system(), || {
-    kit.spawn(behavior);
+    let _ = kit.spawn(behavior);
     probe.expect_message(Event::Started);
     probe.expect_message(Event::Pong);
   });
@@ -155,7 +155,7 @@ fn deferred_behavior_must_create_underlying_when_nested() {
       target(reply.clone())
     })
   });
-  kit.spawn(behavior);
+  let _ = kit.spawn(behavior);
   probe.expect_message(Event::Started);
 }
 
@@ -167,7 +167,7 @@ fn deferred_stubbed_must_create_underlying_deferred_behavior_immediately() {
     reply.tell(Event::Started);
     target(reply.clone())
   });
-  BehaviorTestKit::new(behavior);
+  let _ = BehaviorTestKit::new(behavior);
   // It's supposed to be created immediately (not waiting for the first
   // message).
   assert_eq!(inbox.receive_message(), Event::Started);

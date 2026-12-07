@@ -53,6 +53,7 @@ pub struct TestKitSettings {
 impl TestKitSettings {
   /// Returns the settings for the given actor system, with the time factor
   /// that `FRAKTOR_TEST_TIME_FACTOR` names (1.0 when it is unset or invalid).
+  #[must_use]
   pub fn from_system(_system: &ActorSystem) -> Self {
     Self::with_time_factor(TestTimeFactor::from_env())
   }
@@ -70,27 +71,32 @@ impl TestKitSettings {
   }
 
   /// Returns `fraktor.test.timefactor`.
+  #[must_use]
   pub fn test_time_factor(&self) -> f64 {
     self.test_time_factor.value()
   }
 
   /// Returns `fraktor.test.single-expect-default`.
+  #[must_use]
   pub fn single_expect_default_timeout(&self) -> Duration {
     self.single_expect_default_timeout
   }
 
   /// Returns `fraktor.test.expect-no-message-default`.
+  #[must_use]
   pub fn expect_no_message_default_timeout(&self) -> Duration {
     self.expect_no_message_default_timeout
   }
 
   /// Returns `fraktor.test.filter-leeway`.
+  #[must_use]
   pub fn test_event_filter_leeway(&self) -> Duration {
     self.test_event_filter_leeway
   }
 
   /// Returns `fraktor.test.default-timeout`, the implicit timeout of
   /// `DefaultTimeout`.
+  #[must_use]
   pub fn default_timeout(&self) -> Timeout {
     self.default_timeout
   }
@@ -99,6 +105,7 @@ impl TestKitSettings {
   ///
   /// Mirrors `org.apache.pekko.testkit.TestKitSettings.dilated`, used by the
   /// test kit to scale every waiting time.
+  #[must_use]
   pub fn dilated(&self, duration: Duration) -> Duration {
     self.test_time_factor.dilate(duration)
   }

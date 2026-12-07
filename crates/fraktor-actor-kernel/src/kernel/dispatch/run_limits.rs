@@ -37,6 +37,7 @@ pub struct RunLimits {
 
 impl RunLimits {
   /// Limits a run to `throughput` messages, without a deadline.
+  #[must_use]
   pub fn new(throughput: Throughput) -> Self {
     Self { throughput, deadline: None }
   }

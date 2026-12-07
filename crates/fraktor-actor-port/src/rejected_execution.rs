@@ -32,6 +32,7 @@ pub struct RejectedExecution {
 
 impl RejectedExecution {
   /// Wraps the refused `task`.
+  #[must_use]
   pub fn new(task: Box<dyn FnOnce() + Send>) -> Self {
     Self { task }
   }

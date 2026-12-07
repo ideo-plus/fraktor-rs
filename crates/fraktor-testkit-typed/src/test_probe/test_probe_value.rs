@@ -83,6 +83,7 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   /// Creates a probe in `system`.
   ///
   /// Mirrors `TestProbe()(system)`.
+  #[must_use]
   pub fn new<S: Send + 'static>(system: &ActorSystem<S>) -> Self {
     Self::named(system, DEFAULT_PROBE_NAME)
   }
@@ -95,6 +96,7 @@ impl<M: Send + Debug + 'static> TestProbe<M> {
   ///
   /// Panics when the system refuses the probe's actor, as when it has
   /// terminated.
+  #[must_use]
   pub fn named<S: Send + 'static>(system: &ActorSystem<S>, name: &str) -> Self {
     Self::with_settings(system, name, TestKitSettings::new())
   }

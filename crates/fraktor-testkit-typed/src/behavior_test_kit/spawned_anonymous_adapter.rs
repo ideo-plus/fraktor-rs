@@ -33,6 +33,7 @@ impl SpawnedAnonymousAdapter {
   /// Creates an expected `SpawnedAnonymousAdapter` effect with no reference.
   ///
   /// Mirrors `Effects.spawnedAnonymousAdapter()`.
+  #[must_use]
   pub fn new() -> Self {
     Self { adapter_ref: None }
   }
@@ -44,6 +45,7 @@ impl SpawnedAnonymousAdapter {
   }
 
   /// Returns the adapter reference, when the effect was recorded.
+  #[must_use]
   pub fn adapter_ref(&self) -> Option<&ActorRef<Infallible>> {
     self.adapter_ref.as_ref()
   }

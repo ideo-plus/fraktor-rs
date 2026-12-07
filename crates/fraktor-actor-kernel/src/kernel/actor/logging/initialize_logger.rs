@@ -31,11 +31,13 @@ pub struct InitializeLogger {
 
 impl InitializeLogger {
   /// Creates the request that carries `bus`.
+  #[must_use]
   pub fn new(bus: EventStreamBus) -> Self {
     Self { bus }
   }
 
   /// Returns the bus the logger subscribes to.
+  #[must_use]
   pub fn bus(&self) -> &EventStreamBus {
     &self.bus
   }

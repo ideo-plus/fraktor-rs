@@ -25,12 +25,14 @@ pub struct FileDescriptorMetricSet;
 
 impl FileDescriptorMetricSet {
   /// Creates the set.
+  #[must_use]
   pub fn new() -> Self {
     Self
   }
 
   /// Returns the gauges with the names the original registers them under,
   /// before the names are sanitized into registry keys.
+  #[must_use]
   pub fn gauges(&self) -> [(&'static str, FileDescriptorGauge); 3] {
     Self::gauges_from(FileDescriptorReads::OS)
   }

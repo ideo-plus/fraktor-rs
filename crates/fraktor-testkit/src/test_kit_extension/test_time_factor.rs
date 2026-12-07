@@ -16,6 +16,7 @@ impl TestTimeFactor {
   /// # Panics
   ///
   /// Panics when `factor` is not finite and strictly positive.
+  #[must_use]
   pub fn new(factor: f64) -> Self {
     assert!(factor.is_finite() && factor > 0.0, "the time factor must be a finite positive number, was {factor}");
     Self(factor)
@@ -23,6 +24,7 @@ impl TestTimeFactor {
 
   /// Returns the factor that `FRAKTOR_TEST_TIME_FACTOR` names, or 1.0 when it
   /// is unset or is not a finite positive number.
+  #[must_use]
   pub fn from_env() -> Self {
     Self::from_env_value(std::env::var(TEST_TIME_FACTOR_ENV).ok().as_deref())
   }

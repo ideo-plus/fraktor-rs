@@ -79,7 +79,7 @@ fn subscribe_errors(system: &mut ActorSystem) -> SeenErrors {
       });
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
+  let _ = system.event_stream().subscribe(Some(listener), EventClass::of::<Error>());
   seen
 }
 
@@ -91,7 +91,7 @@ fn subscribe_unhandled(system: &mut ActorSystem) -> SeenUnhandled {
       sink.lock().unwrap().push(unhandled.clone());
     }
   });
-  system.event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>());
+  let _ = system.event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>());
   seen
 }
 

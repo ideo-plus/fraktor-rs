@@ -76,8 +76,9 @@ impl WatchHandle {
 
   /// Waits at most `max` for the watch to be cancelled or to expire, and
   /// returns the handle, as `Await.ready` does.
+  #[must_use]
   pub fn ready(&self, max: Duration) -> &Self {
-    self.result(max);
+    let _settled = self.result(max);
     self
   }
 
@@ -85,6 +86,7 @@ impl WatchHandle {
   ///
   /// Mirrors `WatchHandle.result`: returns `true` when it was cancelled, and
   /// `false` when it expired or when `max` passed first.
+  #[must_use]
   pub fn result(&self, max: Duration) -> bool {
     let progress = self.lock();
     let (progress, _) = self

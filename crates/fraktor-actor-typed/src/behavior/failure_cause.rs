@@ -36,6 +36,7 @@ impl FailureCause {
   }
 
   /// Borrows the value as `&E` when it has the type `E`.
+  #[must_use]
   pub fn downcast_ref<E: Any>(&self) -> Option<&E> {
     self.value.downcast_ref::<E>()
   }

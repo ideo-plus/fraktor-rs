@@ -29,16 +29,19 @@ pub struct ActorLogClass {
 
 impl ActorLogClass {
   /// Identifies a concrete actor type.
+  #[must_use]
   pub fn of<A: 'static>() -> Self {
     Self { id: TypeId::of::<A>(), name: type_name::<A>() }
   }
 
   /// Returns the type identity within this program.
+  #[must_use]
   pub fn type_id(self) -> TypeId {
     self.id
   }
 
   /// Returns the type name for display.
+  #[must_use]
   pub fn type_name(self) -> &'static str {
     self.name
   }

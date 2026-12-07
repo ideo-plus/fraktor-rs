@@ -47,16 +47,19 @@ impl UnsupportedFraktorVersion {
   }
 
   /// Returns the name of the library that required the version.
+  #[must_use]
   pub fn library_name(&self) -> &str {
     &self.library_name
   }
 
   /// Returns the version the library required.
+  #[must_use]
   pub fn required_version(&self) -> &str {
     &self.required_version
   }
 
   /// Returns the current version.
+  #[must_use]
   pub fn current_version(&self) -> &str {
     &self.current_version
   }

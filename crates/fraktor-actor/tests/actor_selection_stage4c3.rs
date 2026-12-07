@@ -116,7 +116,7 @@ fn collect_dead_letters(spec: &mut FraktorSpec) -> Arc<Mutex<Vec<String>>> {
         sink.lock().expect("dead letter lock").push(letter.recipient().path().to_string_without_address());
       }
     });
-  spec.system().event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
+  let _ = spec.system().event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
   dead
 }
 

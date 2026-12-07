@@ -225,7 +225,7 @@ fn set_log_level_from_a_handler_inside_set_log_level_enters_again() {
       }
     })
   };
-  stream.subscribe(Some(reentrant.clone()), EventClass::of::<Debug>());
+  let _ = stream.subscribe(Some(reentrant.clone()), EventClass::of::<Debug>());
   assert!(!fired.load(Ordering::SeqCst), "nothing reached the handler before the outer call");
 
   // The call runs on its own thread, so a guard that made it wait for itself
@@ -266,7 +266,7 @@ fn concurrent_start_unhandled_message_forwarder_starts_one_forwarder() {
 
   for round in 0..ROUNDS {
     let stream = EventStream::new(system.downgrade(), false);
-    stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>());
+    let _ = stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>());
     let barrier = Barrier::new(THREADS);
     std::thread::scope(|scope| {
       for _ in 0..THREADS {
@@ -308,10 +308,10 @@ fn stream_with_failing_debug_recipient(
       panic!("the Debug recipient fails");
     }
   });
-  stream.subscribe(Some(recorder), EventClass::of::<Debug>());
-  stream.subscribe(Some(failing), EventClass::of::<Debug>());
+  let _ = stream.subscribe(Some(recorder), EventClass::of::<Debug>());
+  let _ = stream.subscribe(Some(failing), EventClass::of::<Debug>());
   let channel = EventClass::of::<u32>();
-  stream.subscribe(Some(subscriber.clone()), channel);
+  let _ = stream.subscribe(Some(subscriber.clone()), channel);
   system.run_until_idle();
   (system, stream, subscriber, channel, recorded)
 }

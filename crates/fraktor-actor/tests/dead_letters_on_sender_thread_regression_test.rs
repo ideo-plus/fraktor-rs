@@ -73,8 +73,8 @@ fn subscribe_collector(system: &mut ActorSystem, stream: fraktor_actor_kernel::k
       sink.lock().unwrap().push(seen);
     }
   });
-  stream.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
-  stream.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
+  let _ = stream.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+  let _ = stream.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
   log
 }
 

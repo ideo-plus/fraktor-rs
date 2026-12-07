@@ -40,6 +40,7 @@ impl ActorNotFound {
   }
 
   /// Returns the path of the selection that could not be resolved.
+  #[must_use]
   pub fn path(&self) -> &ActorPath {
     &self.path
   }

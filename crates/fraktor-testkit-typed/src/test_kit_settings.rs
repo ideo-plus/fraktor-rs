@@ -40,6 +40,7 @@ impl TestKitSettings {
   /// Returns the settings of `reference.conf`, with the time factor that
   /// `FRAKTOR_TEST_TIME_FACTOR` names (1.0 when it is unset or is not a finite
   /// positive number).
+  #[must_use]
   pub fn new() -> Self {
     Self::with_time_factor(Self::time_factor_from_env_value(std::env::var(TIME_FACTOR_ENV).ok().as_deref()))
   }
@@ -54,11 +55,13 @@ impl TestKitSettings {
   /// Returns the settings that dilate every timeout by `time_factor`.
   ///
   /// Mirrors `pekko.actor.testkit.typed.timefactor`.
+  #[must_use]
   pub const fn with_time_factor(time_factor: f64) -> Self {
     Self { time_factor }
   }
 
   /// Returns the time factor.
+  #[must_use]
   pub const fn time_factor(&self) -> f64 {
     self.time_factor
   }
@@ -66,40 +69,47 @@ impl TestKitSettings {
   /// Returns `duration` scaled by the time factor.
   ///
   /// Mirrors `TestKitSettings.dilated`.
+  #[must_use]
   pub fn dilated(&self, duration: Duration) -> Duration {
     duration.mul_f64(self.time_factor)
   }
 
   /// Returns how long an expectation waits by default (`single-expect-default`).
+  #[must_use]
   pub fn single_expect_default_timeout(&self) -> Duration {
     self.dilated(Duration::from_secs(3))
   }
 
   /// Returns how long `expect_no_message` waits by default
   /// (`expect-no-message-default`).
+  #[must_use]
   pub fn expect_no_message_default_timeout(&self) -> Duration {
     self.dilated(Duration::from_millis(100))
   }
 
   /// Returns how long `LoggingTestKit::expect` waits for the events it
   /// expects (`filter-leeway`).
+  #[must_use]
   pub fn filter_leeway(&self) -> Duration {
     self.dilated(Duration::from_secs(3))
   }
 
   /// Returns how long the test kit waits for its guardian (`default-timeout`).
+  #[must_use]
   pub fn default_timeout(&self) -> Duration {
     self.dilated(Duration::from_secs(5))
   }
 
   /// Returns how long shutting the test kit down waits for its system
   /// (`system-shutdown-default`).
+  #[must_use]
   pub fn default_actor_system_shutdown_timeout(&self) -> Duration {
     self.dilated(Duration::from_secs(10))
   }
 
   /// Returns whether a shutdown that times out fails
   /// (`throw-on-shutdown-timeout`).
+  #[must_use]
   pub const fn throw_on_shutdown_timeout(&self) -> bool {
     true
   }

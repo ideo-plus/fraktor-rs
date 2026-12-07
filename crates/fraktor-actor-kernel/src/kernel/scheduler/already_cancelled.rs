@@ -27,6 +27,7 @@ pub struct AlreadyCancelled;
 
 impl AlreadyCancelled {
   /// Creates an already-cancelled handle.
+  #[must_use]
   pub const fn new() -> Self {
     Self
   }

@@ -43,16 +43,19 @@ impl<T: 'static> MessageAdapter<T> {
   }
 
   /// Returns the `TypeId` of the adapted input message type.
+  #[must_use]
   pub fn message_type_id(&self) -> TypeId {
     self.message_type
   }
 
   /// Returns the Rust type name of the adapted input message type.
+  #[must_use]
   pub fn message_type_name(&self) -> &'static str {
     self.message_type_name
   }
 
   /// Returns whether this adapter accepts messages of type `U`.
+  #[must_use]
   pub fn is_for<U: 'static>(&self) -> bool {
     self.message_type == TypeId::of::<U>()
   }

@@ -35,6 +35,7 @@ impl Identify {
   }
 
   /// The identifier the sender attached.
+  #[must_use]
   pub fn message_id(&self) -> &Message {
     &self.message_id
   }

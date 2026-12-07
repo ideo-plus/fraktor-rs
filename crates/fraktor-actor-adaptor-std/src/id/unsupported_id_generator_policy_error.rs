@@ -37,6 +37,7 @@ impl UnsupportedIdGeneratorPolicyError {
   }
 
   /// Returns the rejected policy.
+  #[must_use]
   pub fn policy(&self) -> IdGeneratorPolicy {
     self.policy
   }

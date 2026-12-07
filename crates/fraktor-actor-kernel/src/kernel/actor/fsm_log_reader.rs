@@ -62,6 +62,7 @@ impl<S, D> FsmLogReader<S, D> {
   /// Returns how many entries the log keeps.
   ///
   /// Mirrors `LoggingFSM.logDepth`.
+  #[must_use]
   pub fn log_depth(&self) -> usize {
     self.depth
   }
@@ -92,6 +93,7 @@ impl<S: Clone, D: Clone> FsmLogReader<S, D> {
   /// Mirrors `LoggingFSM.getLog`: the log is filled with each incoming
   /// event before the state function handles it, so the entry of the
   /// event being handled is the last one.
+  #[must_use]
   pub fn get_log(&self) -> Vec<FsmLogEntry<S, D>> {
     // Only the shared entries are taken under the lock; the state and
     // data are copied after it is released.

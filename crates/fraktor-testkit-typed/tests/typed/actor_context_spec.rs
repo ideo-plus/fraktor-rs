@@ -233,7 +233,7 @@ fn an_actor_context_must_watch_a_child_actor_before_its_termination() {
     let probe = kit.create_test_probe::<Event>();
     let reply = probe.actor_ref().clone();
     let child = stopping_child(decoration);
-    kit.spawn(decoration.decorate(Behaviors::setup(move |context: &mut dyn ActorContext<Command>| {
+    let _ = kit.spawn(decoration.decorate(Behaviors::setup(move |context: &mut dyn ActorContext<Command>| {
       let child_ref = context.spawn(child.clone(), "A");
       context.watch(&child_ref);
       reply.tell(Event::ChildMade(child_ref));

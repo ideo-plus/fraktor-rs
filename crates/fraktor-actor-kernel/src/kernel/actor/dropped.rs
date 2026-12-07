@@ -45,22 +45,26 @@ impl Dropped {
   }
 
   /// Returns the message that was dropped.
+  #[must_use]
   pub fn message(&self) -> &Message {
     &self.message
   }
 
   /// Returns why the actor dropped the message.
+  #[must_use]
   pub fn reason(&self) -> &str {
     &self.reason
   }
 
   /// Returns the actor that sent the message, or `None` when it was sent
   /// without a sender.
+  #[must_use]
   pub fn sender(&self) -> Option<&ActorRef> {
     self.sender.as_ref()
   }
 
   /// Returns the actor that dropped the message.
+  #[must_use]
   pub fn recipient(&self) -> &ActorRef {
     &self.recipient
   }

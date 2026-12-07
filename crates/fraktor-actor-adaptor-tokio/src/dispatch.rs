@@ -44,6 +44,7 @@ pub struct TokioSignal {
 
 impl TokioSignal {
   /// Creates a signal that is not raised.
+  #[must_use]
   pub fn new() -> Self {
     Self::default()
   }

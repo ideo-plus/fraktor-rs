@@ -71,6 +71,7 @@ pub use warning::Warning;
 /// Returns the empty diagnostic context that an event without one carries.
 ///
 /// Mirrors `org.apache.pekko.event.Logging.emptyMDC`.
+#[must_use]
 pub fn empty_mdc() -> Mdc {
   Mdc::new()
 }

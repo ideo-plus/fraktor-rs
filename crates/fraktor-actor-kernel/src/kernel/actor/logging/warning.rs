@@ -50,6 +50,7 @@ impl Warning {
   /// Creates a warning event without a cause.
   ///
   /// Mirrors `Warning(logSource, logClass, message)`.
+  #[must_use]
   pub fn new(log_source: String, log_class: i32, message: &str) -> Self {
     Self {
       origin: EventOrigin::now(),

@@ -43,6 +43,7 @@ impl EventClass {
   ///
   /// `T` may be unsized, as a trait object such as `dyn LogEvent` is, so one
   /// channel can name every event type the stream declares below it.
+  #[must_use]
   pub fn of<T: ?Sized + 'static>() -> Self {
     Self { type_id: Some(TypeId::of::<T>()), name: core::any::type_name::<T>() }
   }
@@ -60,6 +61,7 @@ impl EventClass {
   ///
   /// Mirrors `classOf[Any]`, the channel a subscriber listens to when it wants
   /// every event of the stream.
+  #[must_use]
   pub fn any() -> Self {
     Self { type_id: None, name: "core::any::Any" }
   }

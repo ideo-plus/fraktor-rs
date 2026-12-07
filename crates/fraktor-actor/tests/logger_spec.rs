@@ -114,7 +114,7 @@ impl TestLogger {
 impl Actor for TestLogger {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(initialize) = message.downcast_ref::<InitializeLogger>() {
-      initialize.bus().subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>());
+      let _ = initialize.bus().subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>());
       context.tell(&context.sender(), LoggerInitialized);
       return;
     }

@@ -73,6 +73,7 @@ impl ActorTestKit {
   ///
   /// Panics when the scrubbed name is not a valid system name: when it is
   /// empty or starts with `-` or `_`.
+  #[must_use]
   pub fn new(name: &str) -> Self {
     Self::with_settings(name, TestKitSettings::new())
   }
@@ -84,6 +85,7 @@ impl ActorTestKit {
   /// # Panics
   ///
   /// Panics as [`Self::new`] does.
+  #[must_use]
   pub fn with_settings(name: &str, settings: TestKitSettings) -> Self {
     let name = scrub_actor_system_name(name);
     let system = ActorSystem::new(TestKitCommand::guardian(), &name, Arc::new(ChannelBoundary::new()));
@@ -95,6 +97,7 @@ impl ActorTestKit {
   /// Returns the system of the test kit.
   ///
   /// Mirrors `ActorTestKit.system`.
+  #[must_use]
   pub fn system(&self) -> &ActorSystem<TestKitCommand> {
     &self.system
   }
@@ -102,6 +105,7 @@ impl ActorTestKit {
   /// Returns the settings the test kit waits with.
   ///
   /// Mirrors `ActorTestKit.testKitSettings`.
+  #[must_use]
   pub fn test_kit_settings(&self) -> TestKitSettings {
     self.settings
   }
@@ -114,6 +118,7 @@ impl ActorTestKit {
   /// # Panics
   ///
   /// Panics when the guardian does not answer within the default timeout.
+  #[must_use]
   pub fn spawn<T: Send + 'static>(&self, behavior: Behavior<T>) -> ActorRef<T> {
     self.spawn_with(move |context| context.spawn_anonymous(behavior))
   }
@@ -126,6 +131,7 @@ impl ActorTestKit {
   /// # Panics
   ///
   /// Panics when the guardian does not answer within the default timeout.
+  #[must_use]
   pub fn spawn_named<T: Send + 'static>(&self, behavior: Behavior<T>, name: &str) -> ActorRef<T> {
     let name = name.to_owned();
     self.spawn_with(move |context| context.spawn(behavior, &name))
@@ -168,6 +174,7 @@ impl ActorTestKit {
   /// Creates a probe in the test kit's system.
   ///
   /// Mirrors `ActorTestKit.createTestProbe()`.
+  #[must_use]
   pub fn create_test_probe<M: Send + Debug + 'static>(&self) -> TestProbe<M> {
     TestProbe::with_settings(&self.system, "testProbe", self.settings)
   }
@@ -176,6 +183,7 @@ impl ActorTestKit {
   /// `name`.
   ///
   /// Mirrors `ActorTestKit.createTestProbe(name)`.
+  #[must_use]
   pub fn create_test_probe_named<M: Send + Debug + 'static>(&self, name: &str) -> TestProbe<M> {
     TestProbe::with_settings(&self.system, name, self.settings)
   }

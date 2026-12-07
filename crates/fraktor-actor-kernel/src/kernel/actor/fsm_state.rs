@@ -86,6 +86,7 @@ impl<S, D> FsmState<S, D> {
   ///
   /// Mirrors `FSM.stay()`, which is `goto(stateName)` with the notification
   /// switched off.
+  #[must_use]
   pub fn stay() -> Self {
     Self {
       target: None,
@@ -104,6 +105,7 @@ impl<S, D> FsmState<S, D> {
   /// through the transition handlers or the listeners: the replies recorded
   /// with [`replying`](Self::replying) are sent, the machine records the
   /// reason, ends its timers, and asks its actor to stop.
+  #[must_use]
   pub fn stop() -> Self {
     Self::stop_with_reason(FsmStopReason::Normal)
   }
@@ -111,6 +113,7 @@ impl<S, D> FsmState<S, D> {
   /// Stops the machine with `reason`, keeping the current state and data.
   ///
   /// Mirrors `FSM.stop(reason)`, which is `stop(reason, stateData)`.
+  #[must_use]
   pub fn stop_with_reason(reason: FsmStopReason) -> Self {
     Self::stay().with_stop_reason(reason)
   }

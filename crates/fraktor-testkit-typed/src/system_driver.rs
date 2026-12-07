@@ -52,13 +52,13 @@ impl SystemDriver {
       if remaining.is_zero() {
         // The scheduler's work whose time came during the last wait runs
         // here, before the wait gives up.
-        self.system.run_one();
+        let _ran = self.system.run_one();
         return done();
       }
       if self.system.run_one() {
         continue;
       }
-      self.system.await_envelope(remaining.min(POLL_INTERVAL));
+      let _arrived = self.system.await_envelope(remaining.min(POLL_INTERVAL));
     }
   }
 }

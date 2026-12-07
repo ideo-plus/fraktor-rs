@@ -38,16 +38,19 @@ pub struct ResolvConf {
 
 impl ResolvConf {
   /// Creates a configuration from its search list and `ndots`.
+  #[must_use]
   pub fn new(search: Vec<String>, ndots: i32) -> Self {
     Self { search, ndots }
   }
 
   /// Returns the domains to search, in order.
+  #[must_use]
   pub fn search(&self) -> &[String] {
     &self.search
   }
 
   /// Returns the number of dots a name needs before it is tried as absolute.
+  #[must_use]
   pub fn ndots(&self) -> i32 {
     self.ndots
   }

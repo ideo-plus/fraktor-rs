@@ -53,6 +53,7 @@ impl AskFuture {
   }
 
   /// Returns whether the ask has completed with a reply, a failure, or a timeout.
+  #[must_use]
   pub fn is_completed(&self) -> bool {
     self.handle.is_completed()
   }
@@ -62,6 +63,7 @@ impl AskFuture {
   /// # Panics
   ///
   /// Panics if the wait or the ask expires before a reply is returned.
+  #[must_use]
   pub fn await_result(&self, max: Duration) -> Message {
     match self.try_await_result(max) {
       | Ok(message) => message,

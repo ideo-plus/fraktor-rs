@@ -105,8 +105,8 @@ fn subscribe_dead_letters(system: &mut ActorSystem) -> Arc<Mutex<Vec<Seen>>> {
     };
     sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(seen);
   });
-  system.event_stream().subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
-  system.event_stream().subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
+  let _ = system.event_stream().subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+  let _ = system.event_stream().subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
   log
 }
 
@@ -408,7 +408,7 @@ mod death_watch_retention {
         *rejection_log.lock().unwrap() += 1;
       }
     });
-    system.event_stream().subscribe(Some(subscriber), EventClass::of::<SuppressedDeadLetter>());
+    let _ = system.event_stream().subscribe(Some(subscriber), EventClass::of::<SuppressedDeadLetter>());
 
     system.run_until_idle();
     watcher.tell(Command::Watch, watcher.clone());

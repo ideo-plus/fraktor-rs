@@ -38,16 +38,19 @@ impl ActorIdentity {
   }
 
   /// Creates the reply from an already wrapped `correlation_id`.
+  #[must_use]
   pub fn from_message(correlation_id: Message, actor_ref: Option<ActorRef>) -> Self {
     Self { correlation_id, actor_ref }
   }
 
   /// Returns the identifier copied from the `Identify` request.
+  #[must_use]
   pub fn correlation_id(&self) -> &Message {
     &self.correlation_id
   }
 
   /// Returns the identified actor, or `None` when no actor matched.
+  #[must_use]
   pub fn actor_ref(&self) -> Option<&ActorRef> {
     self.actor_ref.as_ref()
   }

@@ -65,6 +65,7 @@ impl Error {
   ///
   /// Mirrors `Error(logSource, logClass, message)`, which supplies
   /// `Error.NoCause` as the cause.
+  #[must_use]
   pub fn new(log_source: String, log_class: i32, message: &str) -> Self {
     Self {
       origin: EventOrigin::now(),
@@ -109,6 +110,7 @@ impl Error {
   /// of the exception that Pekko would throw for a failing actor. Unlike
   /// [`Error::with_cause`], the name is not passed through `Debug`, so it is
   /// compared and reported as written.
+  #[must_use]
   pub fn with_cause_name(cause_name: &str, log_source: String, log_class: i32, message: &str) -> Self {
     Self {
       origin: EventOrigin::now(),
@@ -252,11 +254,13 @@ impl Error {
   /// Returns the marker this event carries, if any.
   ///
   /// Mirrors `Error3.marker`.
+  #[must_use]
   pub const fn marker(&self) -> Option<&LogMarker> {
     self.marker.as_ref()
   }
 
   /// Returns the cause's `Display` text, if the event was built with one.
+  #[must_use]
   pub fn cause_message(&self) -> Option<&str> {
     self.cause_message.as_deref()
   }

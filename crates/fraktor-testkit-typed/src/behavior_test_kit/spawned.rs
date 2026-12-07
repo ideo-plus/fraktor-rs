@@ -37,6 +37,7 @@ impl Spawned {
   /// Expects a child named `child_name` that runs `behavior`.
   ///
   /// Mirrors `Effect.Spawned(behavior, childName)`, which has no reference.
+  #[must_use]
   pub fn new<U: Send + 'static>(behavior: Behavior<U>, child_name: &str) -> Self {
     Self { behavior: ChildBehavior::new(behavior), child_name: child_name.to_owned(), child: None }
   }
@@ -47,11 +48,13 @@ impl Spawned {
   }
 
   /// Returns the behavior the child runs.
+  #[must_use]
   pub fn behavior(&self) -> &ChildBehavior {
     &self.behavior
   }
 
   /// Returns the name of the child.
+  #[must_use]
   pub fn child_name(&self) -> &str {
     &self.child_name
   }
@@ -59,6 +62,7 @@ impl Spawned {
   /// Returns the reference of the child, when the effect was recorded.
   ///
   /// Mirrors `Spawned.ref`, which is `null` in an expected effect.
+  #[must_use]
   pub fn child_ref(&self) -> Option<&ActorRef<Infallible>> {
     self.child.as_ref()
   }

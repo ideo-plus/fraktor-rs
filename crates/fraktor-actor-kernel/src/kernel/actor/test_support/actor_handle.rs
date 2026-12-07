@@ -66,6 +66,7 @@ impl Default for ActorHandle {
 impl ActorHandle {
   /// Creates an empty handle: the actor has not started, no probe has
   /// been processed, and no snapshot has been taken.
+  #[must_use]
   pub fn new() -> Self {
     Self {
       shared: Arc::new(LockCell::new(
@@ -87,6 +88,7 @@ impl ActorHandle {
   }
 
   /// Returns whether the first instance has run `pre_start`.
+  #[must_use]
   pub fn has_started(&self) -> bool {
     self.shared.with(|shared| shared.has_started)
   }
@@ -95,16 +97,19 @@ impl ActorHandle {
   /// this before any watcher is told, so a read that races the stop
   /// answers at once instead of waiting for a probe that will never be
   /// processed.
+  #[must_use]
   pub fn is_terminated(&self) -> bool {
     self.shared.with(|shared| shared.terminated)
   }
 
   /// Returns the generation of the instance; it rises at every restart.
+  #[must_use]
   pub fn generation(&self) -> u64 {
     self.shared.with(|shared| shared.generation)
   }
 
   /// Returns the highest probe number the actor has processed.
+  #[must_use]
   pub fn processed_sequence(&self) -> u64 {
     self.shared.with(|shared| shared.processed_sequence)
   }
@@ -114,6 +119,7 @@ impl ActorHandle {
   /// convention for a message with no real sender; the probe's
   /// processing does not read the sender. The probe rearms the receive
   /// timeout as any received message does.
+  #[must_use]
   pub fn send_probe(&self, target: &ActorRef) -> u64 {
     self.enqueue_probe(target, false)
   }
@@ -123,6 +129,7 @@ impl ActorHandle {
   /// deadline in place, as Pekko reads an initialized actor directly;
   /// before that it rearms the deadline as `InternalGetActor` does.
   #[doc(hidden)]
+  #[must_use]
   pub fn send_read_probe(&self, target: &ActorRef) -> u64 {
     self.enqueue_probe(target, true)
   }
@@ -142,6 +149,7 @@ impl ActorHandle {
   /// Returns the snapshot the last processed probe took, cloned, when
   /// its type is `T`. The snapshot stays in the handle, so a test may
   /// read it more than once.
+  #[must_use]
   pub fn read_snapshot<T: Any + Clone>(&self) -> Option<T> {
     let snapshot = self.shared.with(|shared| shared.snapshot.as_ref().map(Arc::clone));
     snapshot.and_then(|snapshot| snapshot.downcast_ref::<T>().cloned())
@@ -149,6 +157,7 @@ impl ActorHandle {
 
   /// Returns the receive timeout the actor had when the last probe was
   /// processed; `Undefined` before the first probe.
+  #[must_use]
   pub fn receive_timeout(&self) -> ReceiveTimeoutSetting {
     self.shared.with(|shared| shared.receive_timeout)
   }
@@ -156,6 +165,7 @@ impl ActorHandle {
   /// Returns the kind the executor resolved for the actor's dispatcher
   /// at creation; `None` when only a `DispatchSettings` defines the
   /// name.
+  #[must_use]
   pub fn dispatcher_kind(&self) -> Option<DispatcherKind> {
     self.shared.with(|shared| shared.dispatcher_kind)
   }
@@ -222,6 +232,7 @@ impl ActorHandle {
 
   /// Returns whether a snapshot stands in the handle, of whatever type
   /// the actor published.
+  #[must_use]
   pub fn has_snapshot(&self) -> bool {
     self.shared.with(|shared| shared.snapshot.is_some())
   }

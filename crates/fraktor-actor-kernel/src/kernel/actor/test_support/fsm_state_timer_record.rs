@@ -29,16 +29,19 @@ pub struct FsmStateTimerRecord {
 
 impl FsmStateTimerRecord {
   /// Creates a record for a state timer armed with `generation`.
+  #[must_use]
   pub fn new(generation: u64, delay: Duration) -> Self {
     Self { generation, delay }
   }
 
   /// Returns the generation the state timer was armed with.
+  #[must_use]
   pub fn generation(&self) -> u64 {
     self.generation
   }
 
   /// Returns how long the state timer waits before it fires.
+  #[must_use]
   pub fn delay(&self) -> Duration {
     self.delay
   }

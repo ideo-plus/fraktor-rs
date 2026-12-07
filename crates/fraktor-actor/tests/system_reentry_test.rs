@@ -352,7 +352,7 @@ fn the_system_is_free_again_after_a_nested_call_unwinds() {
   let failing = system.actor_of(on_receive(|_: &mut ActorContext<'_>| panic!("inner failed")));
   let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
     failing.tell("fail", context.self_ref());
-    context.system().run_one();
+    let _ = context.system().run_one();
   }));
   system.run_until_idle();
   outer.tell("go", system.dead_letters());

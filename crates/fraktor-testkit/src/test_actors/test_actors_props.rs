@@ -24,12 +24,14 @@ use crate::test_actors::ForwardActor;
 
 /// Returns the recipe of an [`EchoActor`], corresponding to
 /// `TestActors.echoActorProps`.
+#[must_use]
 pub fn echo_actor_props() -> Props {
   EchoActor::props()
 }
 
 /// Returns the recipe of a [`ForwardActor`] towards `target`, corresponding to
 /// `TestActors.forwardActorProps(ref)`.
+#[must_use]
 pub fn forward_actor_props(target: ActorRef) -> Props {
   ForwardActor::props(target)
 }

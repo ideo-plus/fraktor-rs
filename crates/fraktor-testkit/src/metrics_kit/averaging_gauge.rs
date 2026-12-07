@@ -36,6 +36,7 @@ pub struct AveragingGauge {
 
 impl AveragingGauge {
   /// Creates a gauge with no values.
+  #[must_use]
   pub fn new() -> Self {
     Self { state: Arc::new(GaugeState { sum_and_count: Mutex::new((0, 0)) }) }
   }
@@ -62,6 +63,7 @@ impl AveragingGauge {
   /// Returns the sum divided by the number of values, `NaN` when empty.
   ///
   /// Mirrors `getValue`.
+  #[must_use]
   pub fn value(&self) -> f64 {
     let sum_and_count = self.state.sum_and_count.lock().expect("gauge lock");
     sum_and_count.0 as f64 / sum_and_count.1 as f64

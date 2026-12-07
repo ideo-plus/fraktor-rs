@@ -277,7 +277,7 @@ impl World {
   }
 
   fn direct<M: core::any::Any + Send + Sync>(&self, message: M, sender: ActorRef) {
-    self.system.downgrade().receive_directly(&self.fsm, Message::new(message), sender);
+    let _ = self.system.downgrade().receive_directly(&self.fsm, Message::new(message), sender);
   }
 }
 

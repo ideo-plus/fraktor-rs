@@ -31,6 +31,7 @@ impl LogClass {
   /// Creates a log class for `value`.
   ///
   /// Every `i32` is a valid log class, so this keeps `value` unchanged.
+  #[must_use]
   pub const fn new(value: i32) -> Self {
     Self(value)
   }

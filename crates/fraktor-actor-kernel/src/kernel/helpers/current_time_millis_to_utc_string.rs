@@ -36,6 +36,7 @@ use core::fmt::Write;
 /// remainder of the timestamp, so a time before the epoch keeps its minus
 /// signs, and a part below ten (below a hundred for the milliseconds) gets the
 /// same leading zeros.
+#[must_use]
 pub fn current_time_millis_to_utc_string(timestamp: i64) -> String {
   let time_of_day = timestamp % 86_400_000;
   let hours = time_of_day / 3_600_000;

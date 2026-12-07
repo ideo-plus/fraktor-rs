@@ -134,7 +134,7 @@ impl PartialEq for WatchValue {
 impl Drop for WatchValue {
   fn drop(&mut self) {
     self.locks.enter();
-    self.system.run_one();
+    let _ = self.system.run_one();
   }
 }
 

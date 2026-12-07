@@ -106,6 +106,7 @@ impl LogPublisher {
   ///
   /// Mirrors `Logging(bus, logSource)`, whose `BusLogging` asks a
   /// `DefaultLoggingFilter` over the bus's level, not the system's filter.
+  #[must_use]
   pub fn new(event_stream: &EventStream, log_source: &str, log_class: LogClass) -> Self {
     let filter: Box<dyn LoggingFilter> = Box::new(DefaultLoggingFilter::new(event_stream));
     Self {
@@ -264,6 +265,7 @@ impl LogPublisher {
   ///
   /// Mirrors `LoggingAdapter.isEnabled(level)`, which answers `false` for
   /// `OffLevel`, the level no event has.
+  #[must_use]
   pub fn is_enabled(&self, level: LogLevel) -> bool {
     match level {
       | LogLevel::Off => false,
@@ -275,21 +277,25 @@ impl LogPublisher {
   }
 
   /// Mirrors `LoggingAdapter.isErrorEnabled`.
+  #[must_use]
   pub fn is_error_enabled(&self) -> bool {
     self.filter.as_ref().is_none_or(|filter| filter.is_error_enabled(self.actor_log_class, &self.log_source))
   }
 
   /// Mirrors `LoggingAdapter.isWarningEnabled`.
+  #[must_use]
   pub fn is_warning_enabled(&self) -> bool {
     self.filter.as_ref().is_none_or(|filter| filter.is_warning_enabled(self.actor_log_class, &self.log_source))
   }
 
   /// Mirrors `LoggingAdapter.isInfoEnabled`.
+  #[must_use]
   pub fn is_info_enabled(&self) -> bool {
     self.filter.as_ref().is_none_or(|filter| filter.is_info_enabled(self.actor_log_class, &self.log_source))
   }
 
   /// Mirrors `LoggingAdapter.isDebugEnabled`.
+  #[must_use]
   pub fn is_debug_enabled(&self) -> bool {
     self.filter.as_ref().is_none_or(|filter| filter.is_debug_enabled(self.actor_log_class, &self.log_source))
   }

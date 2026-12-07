@@ -103,6 +103,7 @@ impl FailureCause {
   }
 
   /// Returns the class of the failure, as `defaultDecider` tells them apart.
+  #[must_use]
   pub fn kind(&self) -> FailureKind {
     self.link().kind
   }
@@ -110,6 +111,7 @@ impl FailureCause {
   /// Returns `Throwable.getMessage`: the text of the actor's panic, or the
   /// wrapper's own text, or `None` when the panic carried no text (where
   /// `getMessage` is `null`).
+  #[must_use]
   pub fn message(&self) -> Option<&str> {
     self.link().message.as_deref()
   }
@@ -140,12 +142,14 @@ impl FailureCause {
   }
 
   /// Returns `getCause` of a wrapper: the cause it was raised around.
+  #[must_use]
   pub fn cause(&self) -> Option<&FailureCause> {
     self.link().cause.as_ref()
   }
 
   /// Returns `PostRestartException.originalCause`: the cause of the restart
   /// that failed. It shares the chain this cause belongs to.
+  #[must_use]
   pub fn original_cause(&self) -> Option<FailureCause> {
     let next = self.at + 1;
     (next < self.chain.len()).then(|| Self { chain: Arc::clone(&self.chain), at: next })
@@ -153,6 +157,7 @@ impl FailureCause {
 
   /// Returns the actor a wrapper names (`ActorInitializationException.getActor`),
   /// as its path.
+  #[must_use]
   pub fn actor_path(&self) -> Option<&ActorPath> {
     self.link().actor_path.as_ref()
   }

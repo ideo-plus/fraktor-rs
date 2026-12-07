@@ -49,6 +49,7 @@ pub struct Subscribers {
 
 impl Subscribers {
   /// Creates an empty subscriber set.
+  #[must_use]
   pub fn new() -> Self {
     Self { actors: Vec::new() }
   }

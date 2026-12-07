@@ -48,6 +48,7 @@ impl InvalidActorSystemNameException {
   }
 
   /// Returns the name that was refused.
+  #[must_use]
   pub fn name(&self) -> &str {
     &self.name
   }

@@ -137,11 +137,13 @@ impl HdrHistogram {
   }
 
   /// Returns the number of recorded values.
+  #[must_use]
   pub fn count(&self) -> u64 {
     self.inner.lock().expect("histogram lock").len()
   }
 
   /// Returns the unit shown when printing.
+  #[must_use]
   pub fn unit(&self) -> &str {
     &self.unit
   }
@@ -149,6 +151,7 @@ impl HdrHistogram {
   /// Returns the lowest recorded value, `0` when empty.
   ///
   /// Mirrors `getData.getMinValue`.
+  #[must_use]
   pub fn min(&self) -> u64 {
     self.inner.lock().expect("histogram lock").min()
   }
@@ -156,6 +159,7 @@ impl HdrHistogram {
   /// Returns the highest recorded value, `0` when empty.
   ///
   /// Mirrors `getData.getMaxValue`.
+  #[must_use]
   pub fn max(&self) -> u64 {
     self.inner.lock().expect("histogram lock").max()
   }

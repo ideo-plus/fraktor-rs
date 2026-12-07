@@ -25,6 +25,7 @@ pub struct AddressFromUriString;
 
 impl AddressFromUriString {
   /// Parses an address, returning `None` when the string is not a valid address URI.
+  #[must_use]
   pub fn try_apply(addr: &str) -> Option<Address> {
     UriParts::parse(addr).and_then(|parts| Address::from_uri_parts(&parts))
   }
@@ -39,6 +40,7 @@ impl AddressFromUriString {
   /// # Panics
   ///
   /// Panics when `addr` is not a valid address URI.
+  #[must_use]
   pub fn apply(addr: &str) -> Address {
     match Self::try_apply(addr) {
       | Some(address) => address,

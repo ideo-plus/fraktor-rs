@@ -25,7 +25,7 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::string::ToString;
-use core::any::{Any, TypeId};
+use core::any::TypeId;
 use core::fmt;
 use core::time::Duration;
 
@@ -59,7 +59,7 @@ use crate::kernel::event::EventStream;
 use crate::kernel::executor::Executor;
 use crate::kernel::executor::GatedExecutor;
 use crate::kernel::executor::ShardBoundary;
-use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionId, ExtensionStartup, LibraryExtension};
+use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionStartup, LibraryExtension};
 use crate::kernel::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
 use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::supervision::{DescribingCatcher, FailureDescriptions};
@@ -113,7 +113,7 @@ pub struct ActorSystem {
   default_task_executor: Arc<dyn TaskExecutor>,
   event_stream: EventStream,
   setup: ActorSystemSetup,
-  extensions: BTreeMap<TypeId, ExtensionEntry>,
+  pub(super) extensions: BTreeMap<TypeId, ExtensionEntry>,
 }
 
 impl ActorSystem {
@@ -431,11 +431,13 @@ impl ActorSystem {
   /// Mirrors `ActorSystem.uid` (`provider.systemUid`), which Pekko marks
   /// internal; the port makes it public so that a logger in another crate can
   /// put it in its output as `Slf4jLogger` puts `pekkoUid`.
+  #[must_use]
   pub fn uid(&self) -> i64 {
     self.executor.executor().system_uid()
   }
 
   /// Returns the name the system was created with.
+  #[must_use]
   pub fn name(&self) -> &str {
     &self.name
   }
@@ -445,6 +447,7 @@ impl ActorSystem {
   /// Mirrors `system.settings.setup`. The port has no settings layer, so the
   /// system returns its setup directly. A system created with
   /// [`new`](Self::new) returns an empty setup.
+  #[must_use]
   pub fn setup(&self) -> &ActorSystemSetup {
     &self.setup
   }
@@ -453,6 +456,7 @@ impl ActorSystem {
   ///
   /// Mirrors `ActorSystem.Settings.JvmExitOnFatalError`. This reads the
   /// setting fixed at construction, including after the system terminates.
+  #[must_use]
   pub fn exit_on_fatal_error(&self) -> bool {
     self.executor.executor().exit_on_fatal_error()
   }
@@ -548,6 +552,7 @@ impl ActorSystem {
   /// path of this system resolves to a handle that keeps the path and
   /// answers nothing (Pekko's `EmptyLocalActorRef`); a path whose root
   /// belongs to another system resolves to the dead letters.
+  #[must_use]
   pub fn resolve_actor_ref(&self, path: &ActorPath) -> ActorRef {
     Executor::lend(&self.executor, |executor| executor.resolve_actor_ref(path))
   }
@@ -579,77 +584,6 @@ impl ActorSystem {
       return Err(error);
     }
     Ok(system)
-  }
-
-  /// Creates the extension of `id` in this system, or returns the instance
-  /// an earlier registration created.
-  ///
-  /// Mirrors `ExtensionId.apply` and `ActorSystem.registerExtension`: the
-  /// first request for an id type creates the extension, and every later
-  /// request returns that same instance. A creation failure is kept and
-  /// returned to later requests instead of being retried, as Pekko keeps
-  /// the `Throwable` a creation raised. A request that arrives while the
-  /// extension is being created — including one the creation itself makes
-  /// for its own id — fails with an in-progress error. If a creation
-  /// panics, the panic propagates and the id stays marked as being
-  /// created, so later requests return the in-progress error rather than
-  /// the panic's content; Pekko rethrows the kept exception there.
-  pub fn register_extension<E: ExtensionId>(&mut self, id: &E) -> Result<Arc<E::Ext>, ExtensionError> {
-    let key = TypeId::of::<E>();
-    match self.extensions.get(&key) {
-      | Some(ExtensionEntry::Created(erased)) => return Ok(Self::downcast_extension::<E>(erased)),
-      | Some(ExtensionEntry::Failed(error)) => return Err(error.clone()),
-      | Some(ExtensionEntry::Creating) => return Err(ExtensionError::in_progress()),
-      | None => {},
-    }
-    self.extensions.insert(key, ExtensionEntry::Creating);
-    // A panic in create_extension propagates with the `Creating` marker
-    // left in place, as documented: the kernel has no way to catch it.
-    match id.create_extension(self) {
-      | Ok(extension) => {
-        let erased: Arc<dyn Any + Send + Sync> = Arc::new(extension);
-        self.extensions.insert(key, ExtensionEntry::Created(erased.clone()));
-        Ok(Self::downcast_extension::<E>(&erased))
-      },
-      | Err(error) => {
-        self.extensions.insert(key, ExtensionEntry::Failed(error.clone()));
-        Err(error)
-      },
-    }
-  }
-
-  /// Returns the extension of `id` when it has been created in this
-  /// system, without creating it.
-  ///
-  /// Mirrors `ActorSystem.extension`, which only looks up: an id that was
-  /// never registered fails, a creation that failed returns its kept
-  /// failure, and a creation still in progress returns an in-progress
-  /// error.
-  pub fn extension<E: ExtensionId>(&self, _id: &E) -> Result<Arc<E::Ext>, ExtensionError> {
-    match self.extensions.get(&TypeId::of::<E>()) {
-      | Some(ExtensionEntry::Created(erased)) => Ok(Self::downcast_extension::<E>(erased)),
-      | Some(ExtensionEntry::Failed(error)) => Err(error.clone()),
-      | Some(ExtensionEntry::Creating) => Err(ExtensionError::in_progress()),
-      | None => Err(ExtensionError::not_registered()),
-    }
-  }
-
-  /// Returns whether the extension of `id` has been created successfully
-  /// in this system.
-  ///
-  /// Mirrors `ActorSystem.hasExtension` within the promise of its
-  /// documentation: an id whose creation failed answers `false` here,
-  /// where Pekko's `hasExtension` rethrows the kept failure. Use
-  /// [`extension`](Self::extension) to see the failure itself.
-  pub fn has_extension<E: ExtensionId>(&self, _id: &E) -> bool {
-    matches!(self.extensions.get(&TypeId::of::<E>()), Some(ExtensionEntry::Created(_)))
-  }
-
-  /// Narrows a stored extension back to the type its id created. The
-  /// registry only ever stores the value `create_extension` returned for
-  /// the id type it is keyed under, so the narrowing cannot fail.
-  fn downcast_extension<E: ExtensionId>(erased: &Arc<dyn Any + Send + Sync>) -> Arc<E::Ext> {
-    erased.clone().downcast::<E::Ext>().expect("the registry stores the type the id created")
   }
 
   /// Asks `target` to stop. Its watchers are told once it has stopped.
@@ -684,6 +618,7 @@ impl ActorSystem {
   /// after the restart, because the restarted cell answers for the same
   /// identifier and generation. A handle of another system, or the reply
   /// address of an `ask`, has no cell here and reports true.
+  #[must_use]
   pub fn is_actor_terminated(&self, target: &ActorRef) -> bool {
     Executor::lend(&self.executor, |executor| executor.is_actor_terminated(target))
   }
@@ -725,11 +660,13 @@ impl ActorSystem {
   ///
   /// Mirrors `FunctionRef.isWatching`: the registration survives the
   /// target's end until the reference unwatches or stops.
+  #[must_use]
   pub fn function_ref_is_watching(&self, watcher: &FunctionRef, target: &ActorRef) -> bool {
     Executor::lend(&self.executor, |executor| executor.function_ref_is_watching(watcher, target))
   }
 
   /// Returns a handle that can reach the executor without owning the system.
+  #[must_use]
   pub fn downgrade(&self) -> WeakActorSystem {
     WeakActorSystem::new(
       self.name.clone(),
@@ -744,11 +681,13 @@ impl ActorSystem {
   /// Returns the scheduler of the system.
   ///
   /// Mirrors `ActorSystem.scheduler`.
+  #[must_use]
   pub fn scheduler(&self) -> Arc<dyn Scheduler> {
     Arc::clone(&self.scheduler) as Arc<dyn Scheduler>
   }
 
   /// Returns the default task executor used for scheduled tasks on this system.
+  #[must_use]
   pub fn default_task_executor(&self) -> Arc<dyn TaskExecutor> {
     Arc::clone(&self.default_task_executor)
   }
@@ -756,6 +695,7 @@ impl ActorSystem {
   /// Advances the system's scheduler by a single deterministic tick step.
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
+  #[must_use]
   pub fn advance_scheduler_tick(&self) -> TickOutcome {
     self.scheduler.next_tick()
   }
@@ -765,6 +705,7 @@ impl ActorSystem {
   /// Mirrors `ActorSystem.eventStream`: the returned handle shares the
   /// subscribers of this system, so subscribing to it reaches the same stream
   /// that the system publishes its own events to.
+  #[must_use]
   pub fn event_stream(&self) -> EventStream {
     self.event_stream.clone()
   }
@@ -808,6 +749,7 @@ impl ActorSystem {
   /// `ReceiveTimeoutCompat`. Not a public API promise.
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
+  #[must_use]
   pub fn is_not_influence_receive_timeout(&self, message: &crate::kernel::message::Message) -> bool {
     Executor::lend(&self.executor, |executor| executor.is_not_influence_receive_timeout(message))
   }
@@ -839,9 +781,9 @@ impl ActorSystem {
     }
     let listener = Executor::lend(&self.executor, |executor| executor.start_dead_letter_listener(settings));
     if limit != DeadLetterLogLimit::Off {
-      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<DeadLetter>());
-      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<Dropped>());
-      self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<UnhandledMessage>());
+      let _subscribed = self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<DeadLetter>());
+      let _subscribed = self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<Dropped>());
+      let _subscribed = self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<UnhandledMessage>());
     }
     listener
   }
@@ -851,6 +793,7 @@ impl ActorSystem {
   /// Mirrors `ActorSystem.deadLetters`. Pekko names the handle below the root
   /// path; the port makes one when the system is created and answers that same
   /// handle afterwards.
+  #[must_use]
   pub fn dead_letters(&self) -> ActorRef {
     self.dead_letters.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name)).as_ref().clone()
   }
@@ -988,6 +931,7 @@ impl ActorSystem {
   /// The call only copies a handle: it does not borrow the executor, so it
   /// can be taken from inside `receive` or after the system has been dropped.
   /// [`Terminated`]: crate::kernel::actor::Terminated
+  #[must_use]
   pub fn when_terminated(&self) -> TerminationFuture {
     self.when_terminated.clone()
   }
@@ -1049,6 +993,7 @@ impl ActorSystem {
   }
 
   /// Returns whether the system has been terminated.
+  #[must_use]
   pub fn is_terminated(&self) -> bool {
     Executor::lend(&self.executor, |executor| executor.is_terminated())
   }
@@ -1057,6 +1002,7 @@ impl ActorSystem {
   ///
   /// A waiting `ask` uses the same identity, taken from the recipient handle,
   /// to find the step that drives this system.
+  #[must_use]
   pub fn shard_key(&self) -> usize {
     Executor::lend(&self.executor, |executor| executor.boundary_key())
   }
@@ -1065,6 +1011,7 @@ impl ActorSystem {
   ///
   /// The test kit reads it back to arm an `EventFilter` for the duration of an
   /// `intercept`.
+  #[must_use]
   pub fn event_sink(&self) -> Option<Arc<dyn crate::kernel::actor::logging::EventSink>> {
     Executor::lend(&self.executor, |executor| executor.event_sink())
   }

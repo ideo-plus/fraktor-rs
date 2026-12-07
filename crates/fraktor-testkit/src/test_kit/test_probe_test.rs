@@ -214,7 +214,7 @@ impl AutoPilot for PanicOnBoom {
 fn a_failing_pilot_restarts_the_probe_without_its_pilot_and_filter() {
   let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
   let mut listener = TestProbe::with_name(&mut system, "listener");
-  system.event_stream().subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>());
+  let _ = system.event_stream().subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>());
   let mut probe = TestProbe::new(&mut system);
   let probe_ref = probe.ref_handle();
   probe.ignore_msg(|message| *message == "ignored");
@@ -291,7 +291,7 @@ fn a_message_sent_after_the_poison_pill_goes_to_dead_letters() {
   let mut target = TestProbe::with_name(&mut system, "target");
   let mut watcher = TestProbe::with_name(&mut system, "watcher");
   let mut listener = TestProbe::with_name(&mut system, "listener");
-  system.event_stream().subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>());
+  let _ = system.event_stream().subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>());
   let target_ref = target.ref_handle();
   watcher.watch(&target_ref);
 
@@ -312,7 +312,7 @@ fn a_probe_that_subscribes_to_dead_letters_does_not_receive_its_own_after_the_po
   let target = TestProbe::with_name(&mut system, "target");
   let mut watcher = TestProbe::with_name(&mut system, "watcher");
   let target_ref = target.ref_handle();
-  system.event_stream().subscribe(Some(target_ref.clone()), EventClass::of::<AllDeadLetters>());
+  let _ = system.event_stream().subscribe(Some(target_ref.clone()), EventClass::of::<AllDeadLetters>());
   watcher.watch(&target_ref);
 
   let (sent, done) = mpsc::channel();
@@ -346,7 +346,7 @@ fn a_message_in_hand_when_the_probe_stops_goes_to_dead_letters() {
   let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
   let target = TestProbe::with_name(&mut system, "target");
   let mut listener = TestProbe::with_name(&mut system, "listener");
-  system.event_stream().subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>());
+  let _ = system.event_stream().subscribe(Some(listener.ref_handle()), EventClass::of::<DeadLetter>());
   let target_ref = target.ref_handle();
   target.set_auto_pilot(StopOwnProbe { system: system.downgrade(), probe: target_ref.clone() });
 

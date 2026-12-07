@@ -84,6 +84,7 @@ pub struct DispatchSettings {
 
 impl DispatchSettings {
   /// Creates settings with the built-in mailbox definitions.
+  #[must_use]
   pub fn new() -> Self {
     Self::default()
   }

@@ -96,6 +96,7 @@ impl TestLatch {
   /// Pekko takes the actor system to read the time factor from its test kit
   /// extension; the port takes the settings, which is where a spec built with
   /// a time factor keeps it (`FraktorSpec::test_kit_settings`).
+  #[must_use]
   pub fn new(count: usize, settings: TestKitSettings) -> Self {
     Self { state: Arc::new(Mutex::new(LatchState::new(count))), count, settings }
   }
@@ -108,6 +109,7 @@ impl TestLatch {
   }
 
   /// Returns whether the latch has been counted down to zero.
+  #[must_use]
   pub fn is_open(&self) -> bool {
     self.lock().remaining == 0
   }
@@ -154,7 +156,7 @@ impl TestLatch {
         self.settings.test_time_factor()
       );
       if !system.run_one() {
-        system.await_envelope(left.min(POLL_INTERVAL));
+        let _arrived = system.await_envelope(left.min(POLL_INTERVAL));
       }
     }
   }

@@ -357,6 +357,7 @@ impl TestActorRef {
   }
 
   /// Returns the handle of the actor this reference wraps.
+  #[must_use]
   pub fn actor_ref(&self) -> ActorRef {
     self.actor_ref.clone()
   }
@@ -369,11 +370,13 @@ impl TestActorRef {
   }
 
   /// Returns the name the actor was started under.
+  #[must_use]
   pub fn name(&self) -> &str {
     &self.name
   }
 
   /// Returns the parent the actor was started under.
+  #[must_use]
   pub fn supervisor(&self) -> ActorRef {
     self.supervisor.clone()
   }
@@ -382,6 +385,7 @@ impl TestActorRef {
   ///
   /// Mirrors `TestActorRef.isTerminated`, which reads `mailbox.isClosed`
   /// without taking a lock.
+  #[must_use]
   pub fn is_terminated(&self) -> bool {
     self.actor_gone()
   }
@@ -441,6 +445,7 @@ impl TestActorRef {
   /// `IllegalActorStateException` cause, when the actor publishes no
   /// snapshot or one of another type, and when the probe is not
   /// processed within the default timeout.
+  #[must_use]
   pub fn underlying_snapshot<T: Any + Clone + Send + Sync>(&self) -> T {
     self.sync_with_probe();
     match self.handle.read_snapshot::<T>() {
@@ -464,6 +469,7 @@ impl TestActorRef {
   ///
   /// Panics as [`underlying_snapshot`](Self::underlying_snapshot)
   /// does, apart from the snapshot's own causes.
+  #[must_use]
   pub fn receive_timeout(&self) -> ReceiveTimeoutSetting {
     self.sync_with_probe();
     self.handle.receive_timeout()
@@ -475,6 +481,7 @@ impl TestActorRef {
   /// Mirrors reading the runtime class of Pekko's
   /// `underlying.dispatcher`; the port has no runtime class, so it
   /// answers with the resolved kind instead.
+  #[must_use]
   pub fn dispatcher_kind(&self) -> Option<DispatcherKind> {
     self.handle.dispatcher_kind()
   }
@@ -483,6 +490,7 @@ impl TestActorRef {
   /// returns `subject`.
   ///
   /// Mirrors `TestActorRef.watch`.
+  #[must_use]
   pub fn watch(&self, subject: &ActorRef) -> ActorRef {
     self.system.watch(&self.actor_ref, subject);
     subject.clone()
@@ -492,6 +500,7 @@ impl TestActorRef {
   /// `subject`.
   ///
   /// Mirrors `TestActorRef.unwatch`.
+  #[must_use]
   pub fn unwatch(&self, subject: &ActorRef) -> ActorRef {
     self.system.unwatch(&self.actor_ref, subject);
     subject.clone()

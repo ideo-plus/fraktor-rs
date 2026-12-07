@@ -301,8 +301,8 @@ fn replay(setup: &Setup) -> Outcome {
       }
     }
   });
-  bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
-  bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
+  let _ = bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+  let _ = bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
 
   for text in ["a", "b", "c"] {
     owner.tell(text, sender.clone());

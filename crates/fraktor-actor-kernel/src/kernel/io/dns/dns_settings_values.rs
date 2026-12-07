@@ -106,36 +106,43 @@ impl DnsSettingsValues {
   }
 
   /// Returns the resolved name servers.
+  #[must_use]
   pub fn name_servers(&self) -> &[SocketAddr] {
     &self.name_servers
   }
 
   /// Returns the resolve timeout.
+  #[must_use]
   pub fn resolve_timeout(&self) -> Duration {
     self.resolve_timeout
   }
 
   /// Returns the positive cache policy.
+  #[must_use]
   pub fn positive_cache_policy(&self) -> CachePolicy {
     self.positive_cache_policy
   }
 
   /// Returns the negative cache policy.
+  #[must_use]
   pub fn negative_cache_policy(&self) -> CachePolicy {
     self.negative_cache_policy
   }
 
   /// Returns the resolved ID generator policy.
+  #[must_use]
   pub fn id_generator_policy(&self) -> IdGeneratorPolicy {
     self.id_generator_policy
   }
 
   /// Returns the resolved search domains.
+  #[must_use]
   pub fn search_domains(&self) -> &[String] {
     &self.search_domains
   }
 
   /// Returns the resolved `ndots` threshold.
+  #[must_use]
   pub fn ndots(&self) -> i32 {
     self.ndots
   }

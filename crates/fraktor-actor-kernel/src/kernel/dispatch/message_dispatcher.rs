@@ -42,6 +42,7 @@ impl MessageDispatcher {
   /// Returns the id of the dispatcher, after any alias.
   ///
   /// Mirrors `MessageDispatcher.id`.
+  #[must_use]
   pub fn id(&self) -> &str {
     &self.id
   }
@@ -49,6 +50,7 @@ impl MessageDispatcher {
   /// Returns how many messages a mailbox of the dispatcher takes per run.
   ///
   /// Mirrors `MessageDispatcher.throughput`.
+  #[must_use]
   pub fn throughput(&self) -> Throughput {
     self.throughput
   }

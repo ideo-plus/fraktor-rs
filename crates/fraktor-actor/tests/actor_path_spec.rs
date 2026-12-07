@@ -254,7 +254,7 @@ fn not_allow_path_separators_in_root_actor_path_name() {
   // check that creating such path still works
   assert!(ActorPath::from_string("pekko://mysys/user/boom/*").is_some());
 
-  RootActorPath::with_name(address("pekko", "mysys"), "/user/boom/*");
+  let _ = RootActorPath::with_name(address("pekko", "mysys"), "/user/boom/*");
 }
 
 // "An ActorPath" must { "detect valid and invalid chars in host names when not using

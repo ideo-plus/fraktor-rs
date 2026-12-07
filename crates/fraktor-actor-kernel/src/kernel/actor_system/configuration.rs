@@ -38,6 +38,7 @@ impl ActorSystem {
   /// Mirrors `ActorSystem.settings` (`ActorSystem.scala:541`). Their text
   /// replaces the name of the user the shard boundary reports with
   /// `<username>`, as Pekko reads `user.name` when it renders them.
+  #[must_use]
   pub fn settings(&self) -> Settings {
     let user_name = self.boundary.upgrade().and_then(|boundary| boundary.user_name());
     Settings::new(self.name().to_string(), self.setup().clone(), user_name)

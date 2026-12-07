@@ -41,6 +41,7 @@ pub struct SmallestMailboxRoutingLogic {
 
 impl SmallestMailboxRoutingLogic {
   /// Creates a new `SmallestMailboxRoutingLogic`.
+  #[must_use]
   pub const fn new() -> Self {
     Self { fallback: RandomRoutingLogic::with_seed(FALLBACK_SEED) }
   }

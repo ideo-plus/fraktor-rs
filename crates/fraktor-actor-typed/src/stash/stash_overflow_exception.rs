@@ -34,6 +34,7 @@ pub struct StashOverflowException {
 impl StashOverflowException {
   /// Creates the failure of adding a message of type `M` to a buffer whose
   /// capacity is `capacity`.
+  #[must_use]
   pub fn new<M>(capacity: usize) -> Self {
     Self {
       message: format!(
@@ -44,6 +45,7 @@ impl StashOverflowException {
   }
 
   /// Returns the description of the failure.
+  #[must_use]
   pub fn message(&self) -> &str {
     &self.message
   }

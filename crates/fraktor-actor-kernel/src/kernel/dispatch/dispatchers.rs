@@ -55,6 +55,7 @@ pub struct Dispatchers {
 
 impl Dispatchers {
   /// Creates a table holding `configs` plus the default dispatcher.
+  #[must_use]
   pub fn new(configs: Vec<DispatcherConfig>) -> Self {
     Self { configs, default_id: DEFAULT_DISPATCHER_ID.to_string(), executors: Vec::new() }
   }
@@ -123,6 +124,7 @@ impl Dispatchers {
   }
 
   /// Returns the table with only the default dispatcher.
+  #[must_use]
   pub fn with_defaults() -> Self {
     Self::new(Vec::new())
   }
@@ -130,11 +132,13 @@ impl Dispatchers {
   /// Returns whether `id` names a dispatcher in this table.
   ///
   /// Mirrors `Dispatchers.hasDispatcher`.
+  #[must_use]
   pub fn has_dispatcher(&self, id: &str) -> bool {
     id == self.default_id || self.configs.iter().any(|config| config.id == id)
   }
 
   /// Returns the kind of the dispatcher `id` names, when known.
+  #[must_use]
   pub fn kind_of(&self, id: &str) -> Option<DispatcherKind> {
     if id == self.default_id {
       return Some(DispatcherKind::Default);
@@ -143,6 +147,7 @@ impl Dispatchers {
   }
 
   /// Returns the id of the default dispatcher.
+  #[must_use]
   pub fn default_id(&self) -> &str {
     &self.default_id
   }

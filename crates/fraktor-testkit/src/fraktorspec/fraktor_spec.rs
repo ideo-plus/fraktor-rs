@@ -72,6 +72,7 @@ pub struct FraktorSpec {
 impl FraktorSpec {
   /// Creates the actor system with the given name, its test kit, and the test
   /// actor, then runs `at_startup`.
+  #[must_use]
   pub fn with_hooks(system_name: &str, hooks: Box<dyn FraktorSpecHooks>) -> Self {
     Self::with_hooks_and_settings(system_name, hooks, None)
   }
@@ -80,6 +81,7 @@ impl FraktorSpec {
   ///
   /// Mirrors `PekkoSpec(Map("pekko.test.timefactor" -> factor))`: every dilated
   /// duration the spec and the probes built from it use is scaled by `factor`.
+  #[must_use]
   pub fn with_time_factor(system_name: &str, factor: TestTimeFactor) -> Self {
     Self::with_hooks_and_settings(system_name, Box::new(NoHooks), Some(factor))
   }
@@ -93,6 +95,7 @@ impl FraktorSpec {
   /// a definition in `configs` whose id is the calling-thread
   /// dispatcher's own id is the one the system uses, because the
   /// caller's definitions are placed before the testkit's.
+  #[must_use]
   pub fn with_dispatchers(system_name: &str, configs: Vec<DispatcherConfig>) -> Self {
     Self::with_hooks_and_setup(system_name, Box::new(NoHooks), None, configs, ActorSystemSetup::empty())
   }
@@ -105,6 +108,7 @@ impl FraktorSpec {
   /// calling-thread dispatcher definitions to `setup`, replacing any
   /// `Dispatchers` value `setup` holds; use
   /// [`with_dispatchers`](Self::with_dispatchers) for dispatchers.
+  #[must_use]
   pub fn with_setup(system_name: &str, setup: ActorSystemSetup) -> Self {
     Self::with_hooks_and_setup(system_name, Box::new(NoHooks), None, Vec::new(), setup)
   }
@@ -160,17 +164,19 @@ impl FraktorSpec {
         registry.receive_dead_letter(letter, &local_dead_letters);
       }
     });
-    system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
+    let _subscribed = system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
     system.set_event_sink(registry);
     system.run_until_idle();
   }
 
   /// Creates the spec with the given name and no startup or shutdown hooks.
+  #[must_use]
   pub fn new(system_name: &str) -> Self {
     Self::with_hooks(system_name, Box::new(NoHooks))
   }
 
   /// Returns the actor system owned by this spec.
+  #[must_use]
   pub fn system(&self) -> &ActorSystem {
     self.test_kit.system()
   }
@@ -187,11 +193,13 @@ impl FraktorSpec {
   }
 
   /// Returns the test kit settings of the actor system.
+  #[must_use]
   pub fn test_kit_settings(&self) -> TestKitSettings {
     self.test_kit.test_kit_settings()
   }
 
   /// Returns the handle of the test actor, corresponding to Pekko's `testActor`.
+  #[must_use]
   pub fn test_actor(&self) -> ActorRef {
     self.test_kit.test_actor()
   }
@@ -429,6 +437,7 @@ impl FraktorSpec {
   /// # Panics
   ///
   /// Panics when called outside of a `within` block.
+  #[must_use]
   pub fn remaining(&self) -> Duration {
     self.test_kit.remaining()
   }
