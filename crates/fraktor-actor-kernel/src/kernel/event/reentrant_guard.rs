@@ -21,7 +21,8 @@ use core::{mem, time::Duration};
 
 use fraktor_actor_port::{execution_host, WakeSignal};
 
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "reentrant_guard_test.rs"]
@@ -54,7 +55,7 @@ type LeaveSignal = Arc<Box<dyn WakeSignal>>;
 /// behind their own short locks, so an entry from further in on the
 /// holder's call stack never reaches a value an outer entry is changing.
 pub(crate) struct ReentrantGuard {
-  state: spin::Mutex<Holding>,
+  state: LockCell<Holding>,
 }
 
 /// Who holds the guard, how many times it entered, and who waits.
@@ -72,8 +73,9 @@ pub(crate) struct Entered<'a> {
 }
 
 impl ReentrantGuard {
-  pub(crate) const fn new() -> Self {
-    Self { state: spin::Mutex::new(Holding { owner: None, depth: 0, waiting: Vec::new() }) }
+  pub(crate) fn new() -> Self {
+    let holding = Holding { owner: None, depth: 0, waiting: Vec::new() };
+    Self { state: LockCell::new(SpinLockFactory.new_lock(), "ReentrantGuard::state", holding) }
   }
 
   /// Enters the guard for `context`, waiting while another context holds it.
@@ -112,23 +114,27 @@ impl ReentrantGuard {
   /// [`Self::enter`] does.
   pub(crate) fn try_enter(&self, context: Option<usize>) -> Option<Entered<'_>> {
     let context = named(context);
-    let mut holding = self.state.lock();
-    match (holding.owner, context) {
+    let entered = self.state.with(|holding| match (holding.owner, context) {
       | (None, _) => {
         holding.owner = Some(context.unwrap_or(NO_CONTEXT));
         holding.depth = 1;
+        Some(true)
       },
-      | (Some(_), None) => {
-        drop(holding);
-        panic!(
-          "the logging guard of the event stream is already held, and the caller names no execution context: \
-           re-entrant or concurrent use cannot be told apart"
-        );
+      | (Some(_), None) => None,
+      | (Some(owner), Some(context)) if owner == context => {
+        holding.depth += 1;
+        Some(true)
       },
-      | (Some(owner), Some(context)) if owner == context => holding.depth += 1,
-      | (Some(_), Some(_)) => return None,
+      | (Some(_), Some(_)) => Some(false),
+    });
+    match entered {
+      | Some(true) => Some(Entered { guard: self }),
+      | Some(false) => None,
+      | None => panic!(
+        "the logging guard of the event stream is already held, and the caller names no execution context: \
+         re-entrant or concurrent use cannot be told apart"
+      ),
     }
-    Some(Entered { guard: self })
   }
 
   /// Puts `signal` among the waiters while another context than `context`
@@ -137,28 +143,27 @@ impl ReentrantGuard {
   /// so a leave between the refusal and the sleep is not lost.
   fn wait_on(&self, signal: &LeaveSignal, context: Option<usize>) -> bool {
     let context = named(context);
-    let mut holding = self.state.lock();
-    let held_by_another = holding.owner.is_some_and(|owner| Some(owner) != context);
-    if held_by_another && !holding.waiting.iter().any(|waiting| Arc::ptr_eq(waiting, signal)) {
-      holding.waiting.push(Arc::clone(signal));
-    }
-    held_by_another
+    self.state.with(|holding| {
+      let held_by_another = holding.owner.is_some_and(|owner| Some(owner) != context);
+      if held_by_another && !holding.waiting.iter().any(|waiting| Arc::ptr_eq(waiting, signal)) {
+        holding.waiting.push(Arc::clone(signal));
+      }
+      held_by_another
+    })
   }
 
   /// Takes `signal` out of the waiters, if a leave has not already.
   fn stop_waiting(&self, signal: &LeaveSignal) {
-    let removed = {
-      let mut holding = self.state.lock();
+    let removed = self.state.with(|holding| {
       holding.waiting.iter().position(|waiting| Arc::ptr_eq(waiting, signal)).map(|at| holding.waiting.swap_remove(at))
-    };
+    });
     drop(removed);
   }
 }
 
 impl Drop for Entered<'_> {
   fn drop(&mut self) {
-    let waiting = {
-      let mut holding = self.guard.state.lock();
+    let waiting = self.guard.state.with(|holding| {
       holding.depth -= 1;
       if holding.depth == 0 {
         holding.owner = None;
@@ -166,7 +171,7 @@ impl Drop for Entered<'_> {
       } else {
         Vec::new()
       }
-    };
+    });
     for signal in waiting {
       signal.notify();
     }
