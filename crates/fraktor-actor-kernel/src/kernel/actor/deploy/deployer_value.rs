@@ -33,7 +33,6 @@ use super::router_selection::RouterSelection;
 use super::scope::Scope;
 use crate::kernel::actor::InvalidActorNameException;
 use crate::kernel::actor::PoolKind;
-use crate::kernel::actor::Props;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::setup::Setup;
 use crate::kernel::wildcard_index::WildcardIndex;
@@ -174,21 +173,16 @@ impl Deployer {
     self.lookup(&refs)
   }
 
-  /// Returns `props` as the deployment found for `path` overrides them.
-  ///
-  /// Mirrors `LocalActorRefProvider.actorOf`, which looks a creation's
-  /// path up with `lookup(path.elements.drop(1))`. In the non-router
-  /// branch the deployment's dispatcher and mailbox override the
-  /// `Props`; in the router branch only the deployment's router is
-  /// taken, by `withFallback` over the router of the `Props`.
-  pub(crate) fn deployed_props(&self, path: &ActorPath, props: Props) -> Props {
+  /// Returns a copy of the deployment found for `path`, looked up with
+  /// `lookup(path.elements.drop(1))` as `LocalActorRefProvider.actorOf` does.
+  /// [`Deploy::applied_props`] then overrides the creation's `Props`: in the
+  /// non-router branch the deployment's dispatcher and mailbox, in the
+  /// router branch only the deployment's router, by `withFallback` over the
+  /// router of the `Props`.
+  pub(crate) fn deployment_for(&self, path: &ActorPath) -> Option<Deploy> {
     let elements = path.elements();
     let refs: Vec<&str> = elements.iter().skip(1).map(String::as_str).collect();
-    match self.lookup(&refs) {
-      | Some(deploy) if props.has_router() => deploy.routed_props(props),
-      | Some(deploy) => deploy.override_props(props),
-      | None => props,
-    }
+    self.lookup(&refs).cloned()
   }
 }
 

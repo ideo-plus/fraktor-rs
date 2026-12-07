@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Replay PR events through the trigger and concurrency expressions of the PR workflows (#1251, #1411, #1453, #1457).
+"""Replay PR events through the trigger and concurrency expressions of the PR workflows (#1249, #1251, #1411, #1453, #1457).
 
 Review Thread Resolution must start runs only from PR events, evaluate every
 push and every human review event, and skip the bot events that do not change
 the verdict. A skipped run must take a group of its own, so that it never
 replaces a pending run that would evaluate. The definition on main before
-#1251 was reopened is replayed as the negative control.
+#1251 was reopened is replayed as the negative control. Manual runs of one PR
+collapse the same way, and the merge group evaluation writes nothing on the PR
+head, so it does not queue behind the PR's refreshes (#1249).
 
 No workflow starts a run on a PR title, body or base edit (#1411). A base
 change is caught by the merge group run instead: every required check is
@@ -243,6 +245,84 @@ class ReviewThreadResolutionTriggers(unittest.TestCase):
         events = [pr_event("synchronize", "j5ik2o"),
                   review("submitted", "j5ik2o", "対応済み：直した")]
         self.assertEqual(burst(self.group, self.job_if, self.triggers, events), (2, 2))
+
+
+def manual(pr_number: str, fix_commit_head: str = "", wait_for_other_checks: bool = True) -> dict:
+    github = {"event_name": "workflow_dispatch", "event": {}, "run_id": "4000", "run_attempt": "1"}
+    inputs = {"pr_number": pr_number, "fix_commit_head": fix_commit_head, "wait_for_other_checks": wait_for_other_checks}
+    return {"github": github, "inputs": inputs}
+
+
+def merge_group_queue_problems(workflow: dict) -> list[str]:
+    """Why the merge group evaluation would wait behind a PR's refreshes, or race them on the PR head."""
+    job = workflow["jobs"]["merge-group-review"]
+    group = str((job.get("concurrency") or {}).get("group", ""))
+    publishes_on_pr_head = str(job["with"].get("publish_status", "true")).lower() != "false"
+    found = []
+    if "review-thread-writer-pr-" in group:
+        found.append("joins the PR writer queue")
+    elif publishes_on_pr_head:
+        found.append("publishes on the PR head outside the writer queue")
+    return found
+
+
+def cancelling_groups(workflow: dict) -> list[str]:
+    """Groups that cancel a run in progress; its cancelled check run would stay on the head (#1114)."""
+    found = []
+    if workflow["concurrency"].get("cancel-in-progress") not in (False, None):
+        found.append("workflow")
+    for name, job in workflow["jobs"].items():
+        if (job.get("concurrency") or {}).get("cancel-in-progress") not in (False, None):
+            found.append(name)
+    return found
+
+
+class ReviewThreadResolutionQueues(unittest.TestCase):
+    """The merge group evaluation does not queue behind refreshes, and manual runs of a PR collapse (#1249)."""
+
+    def setUp(self):
+        self.workflow = load("review-thread-resolution.yml")
+        self.group = self.workflow["concurrency"]["group"]
+
+    def test_manual_runs_of_one_pr_share_a_group_apart_from_events(self):
+        first = evaluate(self.group, manual("42"))
+        self.assertTrue(first.startswith("review-thread-manual-pr-42-"), first)
+        self.assertEqual(evaluate(self.group, manual("42")), first)
+        self.assertNotEqual(evaluate(self.group, manual("43")), first)
+        event_name, payload = pr_event("synchronize", "j5ik2o")
+        self.assertNotEqual(evaluate(self.group, context(event_name, payload, 4001)), first)
+
+    def test_a_manual_request_with_other_inputs_is_not_replaced(self):
+        plain = evaluate(self.group, manual("42"))
+        self.assertNotEqual(evaluate(self.group, manual("42", fix_commit_head="abc123")), plain)
+        self.assertNotEqual(evaluate(self.group, manual("42", wait_for_other_checks=False)), plain)
+
+    def test_refresh_all_runs_are_never_replaced(self):
+        for pr_number in ("", "null"):
+            self.assertEqual(evaluate(self.group, manual(pr_number)), "review-thread-run-4000")
+
+    def test_merge_group_evaluation_neither_queues_nor_writes_the_pr_head(self):
+        self.assertEqual(merge_group_queue_problems(self.workflow), [])
+
+    def test_before_the_merge_group_evaluation_queued_behind_refreshes(self):
+        before = load("review-thread-resolution.yml")
+        job = before["jobs"]["merge-group-review"]
+        job["concurrency"] = {"group": "review-thread-writer-pr-${{ needs.merge-group-pr.outputs.number }}",
+                              "queue": "max"}
+        job["with"].pop("publish_status", None)
+        self.assertEqual(merge_group_queue_problems(before), ["joins the PR writer queue"])
+
+    def test_leaving_the_queue_while_still_writing_the_pr_head_is_caught(self):
+        broken = load("review-thread-resolution.yml")
+        broken["jobs"]["merge-group-review"]["with"].pop("publish_status", None)
+        self.assertEqual(merge_group_queue_problems(broken), ["publishes on the PR head outside the writer queue"])
+
+    def test_no_group_cancels_a_run_in_progress(self):
+        self.assertEqual(cancelling_groups(self.workflow), [])
+        broken = load("review-thread-resolution.yml")
+        broken["concurrency"]["cancel-in-progress"] = True
+        broken["jobs"]["refresh"]["concurrency"]["cancel-in-progress"] = True
+        self.assertEqual(cancelling_groups(broken), ["workflow", "refresh"])
 
 
 class BugPrMbtTriggers(unittest.TestCase):
