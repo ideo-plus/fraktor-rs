@@ -26,14 +26,21 @@ module death_watch_debug {
 
   var registration: Registration
 
-  type ParentLine = Started | NowSupervising
-  type SupervisionMode = Supervised | NoSupervise | LogWhileStopping
+  type ParentLine = Started | NowSupervising | Restarting | Restarted | Stopping | Stopped
+  type SupervisionMode = Supervised | NoSupervise | LogWhileStopping | MissingLifecycleLog
 
   type Supervision = {
     debug: bool,
     mode: SupervisionMode,
     parentStarted: bool,
     parentStopping: bool,
+    parentStopped: bool,
+    hasChild: bool,
+    startedInStep: bool,
+    supervisedInStep: bool,
+    restartedInStep: bool,
+    stoppedInStep: bool,
+    stoppedWithChildInStep: bool,
     // Supervise messages on the parent's system queue (each step queues at most one).
     queued: int,
     // The parent's lines of the step, in order.
@@ -55,6 +62,13 @@ module death_watch_debug {
     mode: mode,
     parentStarted: false,
     parentStopping: false,
+    parentStopped: false,
+    hasChild: false,
+    startedInStep: false,
+    supervisedInStep: false,
+    restartedInStep: false,
+    stoppedInStep: false,
+    stoppedWithChildInStep: false,
     queued: 0,
     emitted: [],
   }
@@ -75,6 +89,7 @@ module death_watch_debug {
   action initSupervisionDisabled = initSupervisionWith(false, Supervised)
   action initNoSupervise = initSupervisionWith(true, NoSupervise)
   action initLogWhileStopping = initSupervisionWith(true, LogWhileStopping)
+  action initMissingLifecycleLog = initSupervisionWith(true, MissingLifecycleLog)
 
   action init = any { initEnabled, initDisabled }
 
@@ -86,8 +101,18 @@ module death_watch_debug {
     { ...state, wasWatching: state.watching, watching: watching, emitted: emitted }
   }
 
-  action addWatch = all { registration' = change(registration, true), supervision' = { ...supervision, emitted: [] } }
-  action removeWatch = all { registration' = change(registration, false), supervision' = { ...supervision, emitted: [] } }
+  pure def clearStepFlags(state: Supervision): Supervision = {
+    ...state,
+    startedInStep: false,
+    supervisedInStep: false,
+    restartedInStep: false,
+    stoppedInStep: false,
+    stoppedWithChildInStep: false,
+    emitted: [],
+  }
+
+  action addWatch = all { registration' = change(registration, true), supervision' = clearStepFlags(supervision) }
+  action removeWatch = all { registration' = change(registration, false), supervision' = clearStepFlags(supervision) }
 
   // The parent handles its queued Supervise messages, one line each.
   pure def supervise(state: Supervision): List[ParentLine] =
@@ -100,8 +125,9 @@ module death_watch_debug {
   // drives to idle: `started` comes first, then the parent's Supervise turn.
   action startParentWithChild = all {
     not(supervision.parentStarted),
-    val created = { ...supervision, parentStarted: true, queued: 1 }
-    val started = if (supervision.debug) [Started] else []
+    val base = clearStepFlags(supervision)
+    val created = { ...base, parentStarted: true, hasChild: true, startedInStep: true, supervisedInStep: true, queued: 1 }
+    val started = if (supervision.debug and supervision.mode != MissingLifecycleLog) [Started] else []
     supervision' = { ...created, queued: 0, emitted: started.concat(supervise(created)) },
     registration' = registration,
   }
@@ -110,7 +136,9 @@ module death_watch_debug {
   action spawnFromMessage = all {
     supervision.parentStarted,
     not(supervision.parentStopping),
-    val spawned = { ...supervision, queued: 1 }
+    not(supervision.parentStopped),
+    val base = clearStepFlags(supervision)
+    val spawned = { ...base, hasChild: true, supervisedInStep: true, queued: 1 }
     supervision' = { ...spawned, queued: 0, emitted: supervise(spawned) },
     registration' = registration,
   }
@@ -120,16 +148,63 @@ module death_watch_debug {
   action stopThenSpawn = all {
     supervision.parentStarted,
     not(supervision.parentStopping),
-    val spawned = { ...supervision, parentStopping: true, queued: 1 }
+    not(supervision.parentStopped),
+    val base = clearStepFlags(supervision)
+    val spawned = { ...base, parentStopping: true, hasChild: false, queued: 1 }
     supervision' = { ...spawned, queued: 0, emitted: supervise(spawned) },
     registration' = registration,
   }
 
-  action step = any { addWatch, removeWatch, startParentWithChild, spawnFromMessage, stopThenSpawn }
+  // FaultHandling.scala:99,290: debug.lifecycle logs restarting then restarted on restart;
+  // default preRestart stops existing children.
+  action restartParent = all {
+    supervision.parentStarted,
+    not(supervision.parentStopping),
+    not(supervision.parentStopped),
+    val base = clearStepFlags(supervision)
+    val lines = if (supervision.debug and supervision.mode != MissingLifecycleLog) [Restarting, Restarted] else []
+    supervision' = { ...base, hasChild: false, restartedInStep: true, emitted: lines },
+    registration' = registration,
+  }
 
-  // A parent logs taking a child only when lifecycle logging is on, only
-  // after its own `started`, and never once it has begun to stop.
+  // FaultHandling.scala:200-211,270-271: debug.lifecycle logs stopping then stopped when
+  // waiting for children, or only stopped when no child is alive.
+  action finishStopParent = all {
+    supervision.parentStarted,
+    not(supervision.parentStopped),
+    val base = clearStepFlags(supervision)
+    val withChild = supervision.hasChild
+    val expected = if (withChild) [Stopping, Stopped] else [Stopped]
+    val lines = if (supervision.debug and supervision.mode != MissingLifecycleLog) expected else []
+    supervision' = {
+      ...base,
+      parentStopping: true,
+      parentStopped: true,
+      hasChild: false,
+      stoppedInStep: true,
+      stoppedWithChildInStep: withChild,
+      emitted: lines,
+    },
+    registration' = registration,
+  }
+
+  action step = any {
+    addWatch, removeWatch, startParentWithChild, spawnFromMessage, stopThenSpawn,
+    restartParent, finishStopParent,
+  }
+
+  // A parent logs taking a child iff lifecycle logging is on and it supervised
+  // while live, only after its own `started`, and never once it has begun to stop.
+  // Restart and stop transitions emit their lifecycle lines iff lifecycle logging is on.
   val supervisionInvariant = all {
+    (supervision.debug and supervision.supervisedInStep) ==
+      supervision.emitted.indices().exists(i => supervision.emitted[i] == NowSupervising),
+    (supervision.debug and supervision.startedInStep) ==
+      supervision.emitted.indices().exists(i => supervision.emitted[i] == Started),
+    (supervision.debug and supervision.restartedInStep) ==
+      (supervision.emitted == [Restarting, Restarted]),
+    (supervision.debug and supervision.stoppedInStep) ==
+      (supervision.emitted == (if (supervision.stoppedWithChildInStep) [Stopping, Stopped] else [Stopped])),
     supervision.emitted.indices().forall(i =>
       supervision.emitted[i] == NowSupervising implies all {
         supervision.debug,
@@ -183,11 +258,30 @@ module death_watch_debug {
 
   run noSuperviseTest =
     initNoSupervise
-      .then(startParentWithChild).expect(not(superviseWitness))
-      .then(spawnFromMessage).expect(not(superviseWitness))
+      .then(startParentWithChild).expect(not(superviseWitness) and not(supervisionInvariant) and not(invariant))
+      .then(spawnFromMessage).expect(not(superviseWitness) and not(supervisionInvariant) and not(invariant))
 
   run logWhileStoppingTest =
     initLogWhileStopping
-      .then(startParentWithChild).expect(supervisionInvariant)
-      .then(stopThenSpawn).expect(not(supervisionInvariant))
+      .then(startParentWithChild).expect(supervisionInvariant and invariant)
+      .then(stopThenSpawn).expect(not(supervisionInvariant) and not(invariant))
+
+  run lifecycleRestartAndStopTest =
+    initSupervision
+      .then(startParentWithChild).expect(supervision.emitted == [Started, NowSupervising] and invariant)
+      .then(restartParent).expect(supervision.emitted == [Restarting, Restarted] and invariant)
+      .then(spawnFromMessage).expect(supervision.emitted == [NowSupervising] and invariant)
+      .then(finishStopParent).expect(supervision.emitted == [Stopping, Stopped] and invariant)
+
+  run lifecycleStopWithoutChildTest =
+    initSupervision
+      .then(startParentWithChild).expect(supervision.emitted == [Started, NowSupervising] and invariant)
+      .then(restartParent).expect(supervision.emitted == [Restarting, Restarted] and invariant)
+      .then(finishStopParent).expect(supervision.emitted == [Stopped] and invariant)
+
+  run missingLifecycleLogTest =
+    initMissingLifecycleLog
+      .then(startParentWithChild).expect(not(supervisionInvariant) and not(invariant))
+      .then(restartParent).expect(supervision.emitted == [] and not(supervisionInvariant) and not(invariant))
+      .then(finishStopParent).expect(supervision.emitted == [] and not(supervisionInvariant) and not(invariant))
 }
