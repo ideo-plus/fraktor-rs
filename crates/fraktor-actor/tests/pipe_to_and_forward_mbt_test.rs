@@ -26,14 +26,24 @@
 // `Status` failure with its sender.
 //
 // The steps:
-// - `startPipe(kind, sender)`: the replay notes the route and the sender.
-// - `completePipeSuccessWith`, `completePipeFailureWith`: `pattern::pipe_to`
-//   (or `pipe_to_selection` for an `ActorSelection` of the replier's path) of a
-//   ready future with the value or the error, with the noted sender.
-// - `sendTellChain(origin)`, `sendAskChain`: the chain message, told to the
-//   first forwarder from the origin or asked of it. The system runs the whole
-//   chain, so `forwardHopWith` and `replierReply` take no step of their own.
+// - `startPipe(kind, sender)`: `pattern::pipe_to` (or `pipe_to_selection` for an `ActorSelection`
+//   of the replier's path) of a future the replay completes later, with the sender. The replay
+//   polls it once: it must stay pending and deliver nothing.
+// - `completePipeSuccessWith`, `completePipeFailureWith`: the future completes with the value or
+//   the error, and the replay polls the pipe to its end.
+// - `sendTellChain(origin)`, `sendAskChain`: the chain message, told to the first forwarder from
+//   the origin or asked of it.
+// - `forwardHopWith`, `replierReply`: `ActorSystem::run_one`, which hands the chain message to the
+//   actor that holds it. A reply to the ask must be the chain message itself.
+// - `pipeAskReply`: `AskFuture::pipe_to` of the completed ask to the origin; the port sends from a
+//   no-op reference in place of Pekko's `noSender`, which the replay counts as 0.
 // - `stopActor(id)`: `ActorSystem::stop`.
+//
+// The system runs to idle after a step only when no chain message is in flight
+// in the model, so the steps of the chain replay one at a time. A stop of an
+// actor that does not hold the chain message while one is in flight would let
+// that run move the chain on as well; no replayed run has one, and the replay
+// rejects it.
 //
 // The replay compares when no pipe and no chain message is in flight in the
 // model: the last delivery (its kind, sender and target), the dead letters
@@ -44,22 +54,32 @@
 // one defect's branch on the steps the spec runs with "none": `forward` sends
 // with the forwarder as the sender, a failed future sends nothing or sends its
 // error without `Status::failure`, and a piped value goes out with no sender.
-// The system must reject each at a step it compares.
+// The system must reject each at the step that defect changes, with the
+// delivery the mutant expects against the one the system makes.
 
-use core::error::Error;
-use core::fmt;
-use core::future::{ready, Future};
-use core::pin::pin;
-use core::task::{Context, Poll, Waker};
-use std::sync::{Arc, Mutex};
+use core::{
+  cell::RefCell,
+  error::Error,
+  fmt,
+  future::{poll_fn, Future},
+  pin::Pin,
+  task::{Context, Poll, Waker},
+  time::Duration,
+};
+use std::{
+  rc::Rc,
+  sync::{Arc, Mutex},
+};
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Props, Status};
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::event::EventClass;
-use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::pattern::{pipe_to, pipe_to_selection, AskFuture};
+use fraktor_actor_kernel::kernel::{
+  actor::{Actor, ActorContext, DeadLetter, Props, Status},
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  event::EventClass,
+  message::Message,
+  pattern::{pipe_to, pipe_to_selection, AskFuture},
+};
 use serde::Deserialize;
 
 const NO_SENDER: i64 = 0;
@@ -81,7 +101,7 @@ impl fmt::Display for Failed {
 impl Error for Failed {}
 
 /// The message the chain carries to the replier.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Chain;
 
 /// A message one of the actors received, by the spec's numbers.
@@ -109,8 +129,6 @@ struct Shared {
   refs: Mutex<Vec<(i64, ActorRef)>>,
   /// The deliveries the replier and the origin received, in order.
   deliveries: Mutex<Vec<Delivery>>,
-  /// Whether the replier received a chain message.
-  chain_reached: Mutex<bool>,
   /// The senders of the dead letters, in order.
   dead_letters: Mutex<Vec<i64>>,
 }
@@ -120,8 +138,24 @@ impl Shared {
     self.refs.lock().unwrap().iter().find(|(_, known)| known == actor).map_or(-1, |(id, _)| *id)
   }
 
+  fn actor(&self, id: i64) -> ActorRef {
+    let refs = self.refs.lock().unwrap();
+    refs.iter().find(|(known, _)| *known == id).map(|(_, actor)| actor.clone()).unwrap_or_else(|| {
+      panic!("actor {id} is not known yet");
+    })
+  }
+
+  /// The spec's number of a sender. The no-op reference `AskFuture::pipe_to`
+  /// sends from, in place of Pekko's `noSender`, counts as no sender.
+  fn sender_id(&self, sender: &ActorRef) -> i64 {
+    match self.id_of(sender) {
+      | -1 if is_pipe_sender(sender) => NO_SENDER,
+      | id => id,
+    }
+  }
+
   fn record(&self, kind: Kind, sender: &ActorRef, target: i64) {
-    let sender = self.id_of(sender);
+    let sender = self.sender_id(sender);
     self.deliveries.lock().unwrap().push(Delivery { kind, sender, target });
   }
 }
@@ -131,7 +165,6 @@ struct Replier(Arc<Shared>);
 impl Actor for Replier {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if message.is::<Chain>() {
-      *self.0.chain_reached.lock().unwrap() = true;
       // The sender of the chain message is the ask's handle when the chain
       // was asked; it gets the spec's number 2 the first time it is seen.
       let sender = context.sender();
@@ -157,6 +190,33 @@ impl Actor for Forwarder {
   }
 }
 
+/// The parent of the forwarders and the replier. A stop of a child reaches
+/// the child's mailbox as a system message, ahead of the messages that wait
+/// there, which then go to the dead letters (`Mailbox.cleanUp`); a stop of a
+/// top-level actor goes through the guardian and comes after them.
+struct Chains(Arc<Shared>);
+
+impl Actor for Chains {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let replier = {
+      let shared = Arc::clone(&self.0);
+      context.actor_of(Props::new(move || Replier(Arc::clone(&shared))), "replier").expect("spawn the replier")
+    };
+    let mut refs = vec![(REPLIER, replier.clone())];
+    let mut next = replier;
+    for id in FORWARDERS.iter().rev() {
+      let forward_to = next.clone();
+      next = context
+        .actor_of(Props::new(move || Forwarder(forward_to.clone())), &format!("forwarder{id}"))
+        .expect("spawn a forwarder");
+      refs.push((*id, next.clone()));
+    }
+    self.0.refs.lock().unwrap().extend(refs);
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
 struct Origin(Arc<Shared>);
 
 impl Actor for Origin {
@@ -172,7 +232,7 @@ struct DeadLetterCounter(Arc<Shared>);
 impl Actor for DeadLetterCounter {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
     if let Some(letter) = message.downcast_ref::<DeadLetter>() {
-      let sender = self.0.id_of(letter.sender());
+      let sender = self.0.sender_id(letter.sender());
       self.0.dead_letters.lock().unwrap().push(sender);
     }
   }
@@ -240,10 +300,26 @@ fn actor_id(name: &str) -> i64 {
   }
 }
 
-/// Runs `future` once; the replay pipes only ready futures.
-fn finish(future: impl Future<Output = ()>) {
-  let poll = pin!(future).poll(&mut Context::from_waker(Waker::noop()));
-  assert_eq!(poll, Poll::Ready(()), "a ready future pipes at once");
+/// Whether `sender` is the no-op reference `AskFuture::pipe_to` sends from.
+fn is_pipe_sender(sender: &ActorRef) -> bool {
+  sender.path().to_string().contains("/temp/pipe")
+}
+
+/// The result a started pipe waits for; the replay sets it to complete the
+/// future.
+type Completion = Rc<RefCell<Option<Result<i32, Failed>>>>;
+
+/// A pipe `startPipe` started: the completion its future waits for and the
+/// pipe itself.
+struct Pipe {
+  completion: Completion,
+  piping: Pin<Box<dyn Future<Output = ()>>>,
+}
+
+impl Pipe {
+  fn poll(&mut self) -> Poll<()> {
+    self.piping.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+  }
 }
 
 struct World {
@@ -251,9 +327,11 @@ struct World {
   shared: Arc<Shared>,
   replier: ActorRef,
   first: ActorRef,
-  /// The route and the sender of the pipe `startPipe` noted.
-  pipe: Option<(String, i64)>,
+  /// The pipe `startPipe` started.
+  pipe: Option<Pipe>,
   ask: Option<AskFuture>,
+  /// Whether the chain message in flight was asked rather than told.
+  asked: bool,
   /// The last delivery of the model's sense: the delivery the last pipe or
   /// reply made, or none when it went to the dead letters.
   last_delivery: Delivery,
@@ -269,37 +347,27 @@ impl World {
       system.actor_of(Props::new(move || DeadLetterCounter(Arc::clone(&shared))))
     };
     system.event_stream().subscribe(Some(dead), EventClass::of::<DeadLetter>());
-    let replier = {
-      let shared = Arc::clone(&shared);
-      system.actor_of(Props::new(move || Replier(Arc::clone(&shared))))
-    };
     let origin = {
       let shared = Arc::clone(&shared);
       system.actor_of(Props::new(move || Origin(Arc::clone(&shared))))
     };
-    let mut next = replier.clone();
-    let mut forwarders = Vec::new();
-    for id in FORWARDERS.iter().rev() {
-      let forward_to = next.clone();
-      next = system.actor_of(Props::new(move || Forwarder(forward_to.clone())));
-      forwarders.push((*id, next.clone()));
-    }
     {
       let mut refs = shared.refs.lock().unwrap();
       refs.push((NO_SENDER, system.dead_letters()));
       refs.push((ORIGIN_TELL, origin));
-      refs.push((REPLIER, replier.clone()));
-      refs.extend(forwarders);
+    }
+    {
+      let shared = Arc::clone(&shared);
+      system.actor_of(Props::new(move || Chains(Arc::clone(&shared))));
     }
     system.run_until_idle();
-    Self { system, shared, replier, first: next, pipe: None, ask: None, last_delivery: EMPTY }
+    let replier = shared.actor(REPLIER);
+    let first = shared.actor(FORWARDERS[0]);
+    Self { system, shared, replier, first, pipe: None, ask: None, asked: false, last_delivery: EMPTY }
   }
 
   fn actor(&self, id: i64) -> ActorRef {
-    let refs = self.shared.refs.lock().unwrap();
-    refs.iter().find(|(known, _)| *known == id).map(|(_, actor)| actor.clone()).unwrap_or_else(|| {
-      panic!("actor {id} is not known yet");
-    })
+    self.shared.actor(id)
   }
 
   /// The deliveries this step makes, from the deliveries recorded before it.
@@ -307,54 +375,100 @@ impl World {
     self.shared.deliveries.lock().unwrap()[before..].last().copied()
   }
 
-  fn complete_pipe(&mut self, failure: bool) {
-    let (route, sender) = self.pipe.take().expect("a pipe was started");
+  fn start_pipe(&mut self, route: &str, sender: i64) {
     let sender = self.actor(sender);
-    let before = self.shared.deliveries.lock().unwrap().len();
-    let result = if failure { Err(Failed) } else { Ok(VALUE) };
-    if route == "ActorSelection" {
+    let completion: Completion = Rc::new(RefCell::new(None));
+    let future = {
+      let completion = Rc::clone(&completion);
+      poll_fn(move |_| completion.borrow_mut().take().map_or(Poll::Pending, Poll::Ready))
+    };
+    let piping: Pin<Box<dyn Future<Output = ()>>> = if route == "ActorSelection" {
       let selection = self.system.actor_selection(&self.replier.path());
-      finish(pipe_to_selection(ready(result), &selection, sender));
+      Box::pin(async move { pipe_to_selection(future, &selection, sender).await })
     } else {
-      finish(pipe_to(ready(result), &self.replier, sender));
-    }
+      let replier = self.replier.clone();
+      Box::pin(async move { pipe_to(future, &replier, sender).await })
+    };
+    let mut pipe = Pipe { completion, piping };
+    let before = self.deliveries();
+    assert_eq!(pipe.poll(), Poll::Pending, "a pipe waits for its future");
+    self.system.run_until_idle();
+    assert_eq!(self.deliveries(), before, "a pipe sends nothing before its future completes");
+    self.pipe = Some(pipe);
+  }
+
+  fn complete_pipe(&mut self, failure: bool) {
+    let mut pipe = self.pipe.take().expect("a pipe was started");
+    let before = self.deliveries();
+    *pipe.completion.borrow_mut() = Some(if failure { Err(Failed) } else { Ok(VALUE) });
+    assert_eq!(pipe.poll(), Poll::Ready(()), "a completed future pipes at once");
     self.system.run_until_idle();
     self.last_delivery = self.made_since(before).unwrap_or(EMPTY);
   }
 
-  fn send_chain(&mut self, origin: Option<i64>) {
-    let before = self.shared.deliveries.lock().unwrap().len();
-    *self.shared.chain_reached.lock().unwrap() = false;
-    match origin {
-      | Some(origin) => self.first.tell(Chain, self.actor(origin)),
-      | None => self.ask = Some(self.first.ask(Chain)),
-    }
+  fn deliveries(&self) -> usize {
+    self.shared.deliveries.lock().unwrap().len()
+  }
+
+  /// Hands the chain message to the actor that holds it.
+  fn hop(&mut self) {
+    assert!(self.system.run_one(), "the chain message is in a mailbox");
+  }
+
+  /// The reply that ends the chain: the replier's answer to the origin, or the
+  /// ask's reply, which must be the chain message.
+  fn reply(&mut self) {
+    let before = self.deliveries();
+    self.hop();
     self.system.run_until_idle();
-    if *self.shared.chain_reached.lock().unwrap() {
-      let ask_reply = self.ask.as_ref().is_some_and(AskFuture::is_completed) && origin.is_none();
-      self.last_delivery = match self.made_since(before) {
-        | Some(delivery) => delivery,
-        | None if ask_reply => Delivery { kind: Kind::Value, sender: REPLIER, target: ORIGIN_ASK },
-        | None => EMPTY,
-      };
-    }
+    let answered = self.asked
+      && self
+        .ask
+        .as_ref()
+        .and_then(|ask| ask.try_await_result(Duration::ZERO).ok())
+        .is_some_and(|reply| reply.downcast_ref::<Chain>() == Some(&Chain));
+    self.last_delivery = match self.made_since(before) {
+      | Some(delivery) => delivery,
+      | None if answered => Delivery { kind: Kind::Value, sender: REPLIER, target: ORIGIN_ASK },
+      | None => EMPTY,
+    };
+  }
+
+  fn pipe_ask_reply(&mut self) {
+    let before = self.deliveries();
+    let origin = self.actor(ORIGIN_TELL);
+    self.ask.as_ref().expect("the chain was asked").pipe_to(origin);
+    self.system.run_until_idle();
+    self.last_delivery = self.made_since(before).unwrap_or(EMPTY);
   }
 
   fn apply(&mut self, row: &Row) {
     let arguments = row.arguments();
     match (row.name(), arguments.as_slice()) {
-      | ("init" | "forwardHopWith" | "replierReply", _) => {},
-      | ("startPipe", [route, sender]) => self.pipe = Some((route.to_string(), actor_id(sender))),
+      | ("init", _) => {},
+      | ("startPipe", [route, sender]) => self.start_pipe(route, actor_id(sender)),
       | ("completePipeSuccessWith", _) => self.complete_pipe(false),
       | ("completePipeFailureWith", _) => self.complete_pipe(true),
-      | ("sendTellChain", [origin]) => self.send_chain(Some(actor_id(origin))),
-      | ("sendAskChain", _) => self.send_chain(None),
+      | ("sendTellChain", [origin]) => {
+        self.asked = false;
+        self.first.tell(Chain, self.actor(actor_id(origin)));
+      },
+      | ("sendAskChain", _) => {
+        self.asked = true;
+        self.ask = Some(self.first.ask(Chain));
+      },
+      | ("forwardHopWith", _) => self.hop(),
+      | ("replierReply", _) => self.reply(),
+      | ("pipeAskReply", _) => self.pipe_ask_reply(),
       | ("stopActor", [id]) => {
         let actor = self.actor(actor_id(id));
         self.system.stop(&actor);
-        self.system.run_until_idle();
+        assert_eq!(row.fwd_hop, 0, "a stop while the chain message is in flight elsewhere is not replayed");
       },
       | (other, _) => panic!("unexpected step `{other}` in `{}`", row.action),
+    }
+    if row.fwd_hop == 0 {
+      self.system.run_until_idle();
     }
   }
 
@@ -407,6 +521,7 @@ struct Runs {
   pipe_to_stopped_target_dead_letters_test: Option<Vec<Row>>,
   forward_on_tell_test: Option<Vec<Row>>,
   forward_on_ask_with_pipe_to_test: Option<Vec<Row>>,
+  stop_chain_holder_dead_letters_test: Option<Vec<Row>>,
   all_actions_reachable_test: Option<Vec<Row>>,
 }
 
@@ -419,6 +534,7 @@ fn runs(json: &str) -> Vec<(&'static str, Vec<Row>)> {
     ("pipeToStoppedTargetDeadLettersTest", runs.pipe_to_stopped_target_dead_letters_test),
     ("forwardOnTellTest", runs.forward_on_tell_test),
     ("forwardOnAskWithPipeToTest", runs.forward_on_ask_with_pipe_to_test),
+    ("stopChainHolderDeadLettersTest", runs.stop_chain_holder_dead_letters_test),
     ("allActionsReachableTest", runs.all_actions_reachable_test),
   ]
   .into_iter()
@@ -429,7 +545,7 @@ fn runs(json: &str) -> Vec<(&'static str, Vec<Row>)> {
 #[test]
 fn pipe_to_and_forward_replays_the_runs() {
   let runs = runs(include_str!("pipe_to_and_forward_traces.json"));
-  assert_eq!(runs.len(), 7, "the fixture holds every positive run");
+  assert_eq!(runs.len(), 8, "the fixture holds every positive run");
   for (run, rows) in runs {
     if let Err(departure) = replay(&rows) {
       panic!("{run}: {departure:?}");
@@ -437,25 +553,63 @@ fn pipe_to_and_forward_replays_the_runs() {
   }
 }
 
+/// What each mutant must show: the step it departs at, the delivery the
+/// mutant expects there, and the delivery the system makes.
+struct Expected {
+  mutant: &'static str,
+  json: &'static str,
+  action: &'static str,
+  expected: Delivery,
+  observed: Delivery,
+}
+
 #[test]
 fn pipe_to_and_forward_rejects_each_mutant() {
-  for (mutant, json) in [
-    ("forward_overwrites_sender", include_str!("pipe_to_and_forward_forward_overwrites_sender_traces.json")),
-    ("pipe_drops_failure", include_str!("pipe_to_and_forward_pipe_drops_failure_traces.json")),
-    ("pipe_raw_failure", include_str!("pipe_to_and_forward_pipe_raw_failure_traces.json")),
-    ("pipe_drops_sender", include_str!("pipe_to_and_forward_pipe_drops_sender_traces.json")),
+  let value = |sender, target| Delivery { kind: Kind::Value, sender, target };
+  let failure = Delivery { kind: Kind::StatusFailure, sender: ORIGIN_TELL, target: REPLIER };
+  for case in [
+    // The replier answers the last forwarder instead of the origin.
+    Expected {
+      mutant: "forward_overwrites_sender",
+      json: include_str!("pipe_to_and_forward_forward_overwrites_sender_traces.json"),
+      action: "replierReply",
+      expected: value(REPLIER, FORWARDERS[2]),
+      observed: value(REPLIER, ORIGIN_TELL),
+    },
+    Expected {
+      mutant: "pipe_drops_failure",
+      json: include_str!("pipe_to_and_forward_pipe_drops_failure_traces.json"),
+      action: "completePipeFailureWith",
+      expected: EMPTY,
+      observed: failure,
+    },
+    Expected {
+      mutant: "pipe_raw_failure",
+      json: include_str!("pipe_to_and_forward_pipe_raw_failure_traces.json"),
+      action: "completePipeFailureWith",
+      expected: Delivery { kind: Kind::RawError, ..failure },
+      observed: failure,
+    },
+    // The first pipe of the run has no sender anyway; the second shows it.
+    Expected {
+      mutant: "pipe_drops_sender",
+      json: include_str!("pipe_to_and_forward_pipe_drops_sender_traces.json"),
+      action: "completePipeSuccessWith",
+      expected: value(NO_SENDER, REPLIER),
+      observed: value(ORIGIN_TELL, REPLIER),
+    },
   ] {
-    let runs = runs(json);
-    assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
+    let runs = runs(case.json);
+    assert!(!runs.is_empty(), "{}: the fixture holds runs of the mutant", case.mutant);
     for (run, rows) in runs {
-      // Each mutant departs in the delivery it changes; the dead letters
-      // follow the run.
       match replay(&rows) {
         | Err(departure)
-          if departure.2.last_delivery != departure.3.last_delivery
+          if rows[departure.0].name() == case.action
+            && departure.2.last_delivery == case.expected
+            && departure.3.last_delivery == case.observed
             && departure.2.dead_letters == departure.3.dead_letters => {},
-        | Err(departure) => panic!("{mutant} {run}: departs elsewhere: {departure:?}"),
-        | Ok(()) => panic!("{mutant} {run}: the system follows the mutant"),
+        | Err(departure) => panic!("{} {run}: departs elsewhere: {departure:?}", case.mutant),
+        | Ok(()) => panic!("{} {run}: the system follows the mutant", case.mutant),
       }
     }
   }

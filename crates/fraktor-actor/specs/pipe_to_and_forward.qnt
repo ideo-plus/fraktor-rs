@@ -47,14 +47,15 @@ module pipe_to_and_forward {
     "send_ask_chain",
     "forward_hop",
     "replier_reply",
-    "stop_actor"
+    "stop_actor",
+    "pipe_ask_reply"
   )
 
   type Delivery = {
     kind: str,    // "None" | "Value" | "StatusFailure" | "RawError"
     sender: int,
     target: int,
-    via: str,     // "None" | "ActorRef" | "ActorSelection" | "Forward"
+    via: str,     // "None" | "ActorRef" | "ActorSelection" | "Forward" | "AskPipe"
   }
 
   pure val EmptyDelivery: Delivery = {
@@ -257,21 +258,23 @@ module pipe_to_and_forward {
   }
 
   // ForwardActorSpec.scala:56-60 — chain.ask(msg) creates PromiseActorRef (OriginAsk) as sender.
+  // An ask of a stopped first forwarder fails at once without a reply
+  // handle; ask_start.qnt models it, so this action asks a live one only.
   action sendAskChain: bool = {
-    val firstLive = alive.get(Forwarder1)
     all {
       fwdHop == 0,
       alive.get(OriginAsk),
+      alive.get(Forwarder1),
       alive' = alive,
       pipePending' = pipePending,
       pipeTargetKind' = pipeTargetKind,
       pipeSender' = pipeSender,
-      fwdHop' = if (firstLive) Forwarder1 else 0,
-      fwdSender' = if (firstLive) OriginAsk else NoSender,
-      fwdOrigin' = if (firstLive) OriginAsk else NoSender,
+      fwdHop' = Forwarder1,
+      fwdSender' = OriginAsk,
+      fwdOrigin' = OriginAsk,
       lastDelivery' = lastDelivery,
-      deadLetters' = if (firstLive) deadLetters else deadLetters + 1,
-      lastDeadLetterSender' = if (firstLive) lastDeadLetterSender else OriginAsk,
+      deadLetters' = deadLetters,
+      lastDeadLetterSender' = lastDeadLetterSender,
       originTellReplies' = originTellReplies,
       askCompleted' = false,
       lastOp' = "send_ask_chain",
@@ -280,7 +283,7 @@ module pipe_to_and_forward {
       preFwdHop' = 0,
       preFwdSender' = OriginAsk,
       preDeadLetters' = deadLetters,
-      preTargetAlive' = firstLive,
+      preTargetAlive' = true,
       preReplyTargetAlive' = preReplyTargetAlive,
       seenActions' = seenActions.union(Set("send_ask_chain")),
     }
@@ -293,6 +296,7 @@ module pipe_to_and_forward {
     val nextSender = if (bug == "forward_overwrites_sender") fwdHop else fwdSender
     all {
       Forwarders.contains(fwdHop),
+      alive.get(fwdHop),
       alive' = alive,
       pipePending' = pipePending,
       pipeTargetKind' = pipeTargetKind,
@@ -326,6 +330,7 @@ module pipe_to_and_forward {
       else EmptyDelivery
     all {
       fwdHop == Replier,
+      alive.get(Replier),
       alive' = alive,
       pipePending' = pipePending,
       pipeTargetKind' = pipeTargetKind,
@@ -351,30 +356,70 @@ module pipe_to_and_forward {
   }
 
   // Stop an actor (e.g. destination stops before Future completes or mid-forwarding).
-  action stopActor(id: int): bool = all {
-    LiveActorIds.contains(id),
-    alive.get(id),
-    alive' = alive.set(id, false),
-    pipePending' = pipePending,
-    pipeTargetKind' = pipeTargetKind,
-    pipeSender' = pipeSender,
-    fwdHop' = fwdHop,
-    fwdSender' = fwdSender,
-    fwdOrigin' = fwdOrigin,
-    lastDelivery' = lastDelivery,
-    deadLetters' = deadLetters,
-    lastDeadLetterSender' = lastDeadLetterSender,
-    originTellReplies' = originTellReplies,
-    askCompleted' = askCompleted,
-    lastOp' = "stop_actor",
-    prePipeSender' = pipeSender,
-    prePipeTargetKind' = pipeTargetKind,
-    preFwdHop' = fwdHop,
-    preFwdSender' = fwdSender,
-    preDeadLetters' = deadLetters,
-    preTargetAlive' = alive.get(Replier),
-    preReplyTargetAlive' = preReplyTargetAlive,
-    seenActions' = seenActions.union(Set("stop_actor")),
+  // The chain message waiting in the stopped actor's mailbox goes to the dead
+  // letters with its sender (Mailbox.cleanUp sends the queued messages to
+  // deadLetters; fraktor: `queued_to_dead_letters`), and the chain ends.
+  action stopActor(id: int): bool = {
+    val holdsChain = fwdHop != 0 and fwdHop == id
+    all {
+      LiveActorIds.contains(id),
+      alive.get(id),
+      alive' = alive.set(id, false),
+      pipePending' = pipePending,
+      pipeTargetKind' = pipeTargetKind,
+      pipeSender' = pipeSender,
+      fwdHop' = if (holdsChain) 0 else fwdHop,
+      fwdSender' = if (holdsChain) NoSender else fwdSender,
+      fwdOrigin' = if (holdsChain) NoSender else fwdOrigin,
+      lastDelivery' = lastDelivery,
+      deadLetters' = if (holdsChain) deadLetters + 1 else deadLetters,
+      lastDeadLetterSender' = if (holdsChain) fwdSender else lastDeadLetterSender,
+      originTellReplies' = originTellReplies,
+      askCompleted' = askCompleted,
+      lastOp' = "stop_actor",
+      prePipeSender' = pipeSender,
+      prePipeTargetKind' = pipeTargetKind,
+      preFwdHop' = fwdHop,
+      preFwdSender' = fwdSender,
+      preDeadLetters' = deadLetters,
+      preTargetAlive' = alive.get(Replier),
+      preReplyTargetAlive' = preReplyTargetAlive,
+      seenActions' = seenActions.union(Set("stop_actor")),
+    }
+  }
+
+  // ForwardActorSpec.scala:56-59 — `chain.ask(ExpectedMessage).pipeTo(testActor)`:
+  // the reply of the completed ask goes to the test actor (OriginTell) with no
+  // sender (PipeToSupport.scala:31, `sender: ActorRef = Actor.noSender`).
+  action pipeAskReply: bool = {
+    val targetLive = alive.get(OriginTell)
+    all {
+      askCompleted,
+      fwdHop == 0,
+      alive' = alive,
+      pipePending' = pipePending,
+      pipeTargetKind' = pipeTargetKind,
+      pipeSender' = pipeSender,
+      fwdHop' = fwdHop,
+      fwdSender' = fwdSender,
+      fwdOrigin' = fwdOrigin,
+      lastDelivery' =
+        if (targetLive) { kind: "Value", sender: NoSender, target: OriginTell, via: "AskPipe" }
+        else EmptyDelivery,
+      deadLetters' = if (targetLive) deadLetters else deadLetters + 1,
+      lastDeadLetterSender' = if (targetLive) lastDeadLetterSender else NoSender,
+      originTellReplies' = if (targetLive) originTellReplies + 1 else originTellReplies,
+      askCompleted' = askCompleted,
+      lastOp' = "pipe_ask_reply",
+      prePipeSender' = pipeSender,
+      prePipeTargetKind' = pipeTargetKind,
+      preFwdHop' = fwdHop,
+      preFwdSender' = fwdSender,
+      preDeadLetters' = deadLetters,
+      preTargetAlive' = targetLive,
+      preReplyTargetAlive' = preReplyTargetAlive,
+      seenActions' = seenActions.union(Set("pipe_ask_reply")),
+    }
   }
 
   action startPipeStep = {
@@ -402,6 +447,7 @@ module pipe_to_and_forward {
     forwardHopWith("none"),
     replierReply,
     stopActorStep,
+    pipeAskReply,
   }
 
   // --- Safety Invariants ---
@@ -448,8 +494,33 @@ module pipe_to_and_forward {
         deadLetters == preDeadLetters + 1 and lastDelivery == EmptyDelivery
     )
 
+  // Only a live actor holds the chain message: stopping the holder sends the
+  // message to the dead letters.
+  val chainHolderAlive: bool =
+    fwdHop != 0 implies alive.get(fwdHop)
+
+  val stopDeadLettersChainMessage: bool =
+    lastOp == "stop_actor" implies (
+      if (preFwdHop != 0 and not(alive.get(preFwdHop)))
+        fwdHop == 0 and deadLetters == preDeadLetters + 1 and lastDeadLetterSender == preFwdSender
+      else
+        fwdHop == preFwdHop and deadLetters == preDeadLetters
+    )
+
+  val askReplyPipedWithoutSender: bool =
+    lastOp == "pipe_ask_reply" implies (
+      if (preTargetAlive)
+        lastDelivery == { kind: "Value", sender: NoSender, target: OriginTell, via: "AskPipe" }
+          and deadLetters == preDeadLetters
+      else
+        lastDelivery == EmptyDelivery and deadLetters == preDeadLetters + 1 and lastDeadLetterSender == NoSender
+    )
+
   val invariant: bool =
     validForwardHop
+      and chainHolderAlive
+      and stopDeadLettersChainMessage
+      and askReplyPipedWithoutSender
       and pipeSuccessDeliversValueAndSender
       and pipeFailureWrapsStatusFailureAndSender
       and forwardPreservesOriginalSender
@@ -512,9 +583,20 @@ module pipe_to_and_forward {
       .then(forwardHopWith("none"))
       .then(replierReply)
       .expect(askCompleted and lastDelivery.target == OriginAsk)
-      .then(startPipe("ActorRef", OriginAsk))
-      .then(completePipeSuccessWith("none"))
-      .expect(lastDelivery == { kind: "Value", sender: OriginAsk, target: Replier, via: "ActorRef" } and invariant)
+      .then(pipeAskReply)
+      .expect(lastDelivery == { kind: "Value", sender: NoSender, target: OriginTell, via: "AskPipe" }
+        and originTellReplies == 1 and invariant)
+
+  // A forwarder stopped while the chain message waits in its mailbox sends it
+  // to the dead letters with the original sender; the chain ends there.
+  run stopChainHolderDeadLettersTest =
+    init
+      .then(sendTellChain(OriginTell))
+      .then(forwardHopWith("none"))
+      .expect(fwdHop == Forwarder2)
+      .then(stopActor(Forwarder2))
+      .expect(fwdHop == 0 and deadLetters == 1 and lastDeadLetterSender == OriginTell
+        and originTellReplies == 0 and invariant)
 
   // Action reachability witness: every action in `step` fires at least once.
   run allActionsReachableTest =
@@ -533,6 +615,7 @@ module pipe_to_and_forward {
       .then(forwardHopWith("none"))
       .then(forwardHopWith("none"))
       .then(replierReply)
+      .then(pipeAskReply)
       .then(stopActor(Replier))
       .expect(seenActions == AllActionNames and invariant)
 

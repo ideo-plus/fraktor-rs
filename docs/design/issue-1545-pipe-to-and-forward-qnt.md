@@ -68,17 +68,30 @@
 ### 見直し（quint-modeling の手順）
 
 - **恒真でないか**：不変条件の2〜5は、直前の手の更新式を言い直した関係の不変条件で、`bug` 引数の分岐でしか偽にならない。そのため、`bug` の分岐を `"none"` の手でも取る変異を4つ作り（下の表）、どれも `quint run --invariant=invariant`（seed 0x1545、5000 本×20 手）で違反することを確かめた。元の仕様は同じ条件で違反しない。
-- **各 action が起きるか**：`allActionsReachableTest` が step の8種の手をすべて通る。
+- **各 action が起きるか**：`allActionsReachableTest` が step の9種の手をすべて通る。
+- **レビューで直した点**（PR #1694）：
+  - 転送中のメッセージを持つアクターを止めると、そのメッセージは元の送り手のまま dead letters へ行き、連鎖はそこで終わる（原典の `Mailbox.cleanUp`、fraktor の `queued_to_dead_letters`）。以前の `stopActor` は生死だけを変え、止まったアクターがそのまま転送や返信を続けられた。`stopActor` がメッセージを dead letters へ送るようにし、`forwardHopWith`・`replierReply` は生きている持ち手からだけ取るようにした。不変条件 `chainHolderAlive`・`stopDeadLettersChainMessage` と、run `stopChainHolderDeadLettersTest` を足した。
+  - 止まった入口への `ask` は、返信を待たずにすぐ失敗する（一時の参照で待たない）。これは `ask_start.qnt` が持つので、`sendAskChain` は生きている入口にだけ取る。
+  - `ForwardActorSpec` L56-59 は `chain.ask(ExpectedMessage).pipeTo(testActor)` で、`ask` の返信そのものを、送り手なし（`pipeTo` の既定の `Actor.noSender`）で試験のアクターへ送る。以前の run は、返信のあとに別の値の pipe を始めていた。手 `pipeAskReply` を足し、完了した `ask` の返信を `OriginTell`（試験のアクター）へ送り手 0 で届けるようにした。不変条件 `askReplyPipedWithoutSender` で縛る。
 - **本番の関数との対応**：fraktor の `pattern::pipe_to`・`pipe_to_selection`（`crates/fraktor-actor-kernel/src/kernel/pattern/pipe.rs`）は、値をそのまま、失敗を `Status::failure` で、渡された送り手から送る。`ActorRef::forward` は受けたメッセージの送り手のまま送る。原典の `NoSender` は、fraktor では系の dead letters を送り手にすることに当たる。
-- **検査の大きさ**：Apalache（`quint verify`）は 6 手で約10秒、8 手で約6秒（`quint-verify/pipe_to_and_forward.json` の上限 60 秒・90 秒の半分を下回る）。
+- **検査の大きさ**：Apalache（`quint verify`）は、レビューの直しのあとで 6 手が約3秒、8 手が約6秒（`quint-verify/pipe_to_and_forward.json` の上限 60 秒・90 秒の半分を下回る）。
 
 ### Rust の再生
 
-`crates/fraktor-actor/tests/pipe_to_and_forward_mbt_test.rs` が、`scripts/quint_fixtures/pipe_to_and_forward.py` の fixture を本物の系で再生する。アクターは仕様の番号どおりで、2 は `ask` の一時の参照（受け手が最初に見た送り手）。転送の連鎖は系が一度に走らせるので、`forwardHopWith`・`replierReply` の手は再生では何もしない。モデルで転送中のメッセージと実行中の pipe が無い段で、最後の配送（種類・送り手・宛先）、dead letters の数と最後の送り手、元の送り手が受けた返信の数、`ask` の完了を比べる。`via` は、どちらの道で送ったかを手が決めるので、比べない。
+`crates/fraktor-actor/tests/pipe_to_and_forward_mbt_test.rs` が、`scripts/quint_fixtures/pipe_to_and_forward.py` の fixture を本物の系で再生する。アクターは仕様の番号どおりで、2 は `ask` の一時の参照（受け手が最初に見た送り手）。
 
-正の run 7本（`bug*Test` の4本は、壊した遷移を起こす呼び出しが再生に無いので外す。理由は `mbt-replays/pipe-to-and-forward.json`）が通る。
+- 中継と受け手は、親のアクターの子にする。子の停止は system message として子のメールボックスに入り、待っているメッセージより先に処理されて、待つメッセージは dead letters へ行く。最上位のアクターの `ActorSystem::stop` は守護者を通るので、待つメッセージのほうが先に処理される（原典も同じ）。
+- `forwardHopWith`・`replierReply` は `ActorSystem::run_one` で、持ち手にメッセージを1通ずつ渡す。系を空になるまで回すのは、モデルで転送中のメッセージが無い段だけ。転送中に持ち手でないアクターを止める段は、空になるまで回すと連鎖も進んでしまうので、再生しない（再生する run には無く、来たら再生が止まる）。
+- `startPipe` は、試験が後で完了させる future で `pipe_to`・`pipe_to_selection` を始め、1度 poll して、待ちのままで何も送らないことを確かめる。`completePipe*` で future を完了させ、もう1度 poll する。
+- `ask` の返信の段では、`AskFuture` の結果が連鎖のメッセージそのものであることを確かめてから、返信の配送として数える。`pipeAskReply` は `AskFuture::pipe_to` で、fraktor は `noSender` の代わりに何もしない一時の参照から送る。再生ではそれを送り手 0 と数える。
+
+モデルで転送中のメッセージと実行中の pipe が無い段で、最後の配送（種類・送り手・宛先）、dead letters の数と最後の送り手、元の送り手が受けた返信の数、`ask` の完了を比べる。`via` は、どちらの道で送ったかを手が決めるので、比べない。
+
+正の run 8本（`bug*Test` の4本は、壊した遷移を起こす呼び出しが再生に無いので外す。理由は `mbt-replays/pipe-to-and-forward.json`）が通る。
 
 ### 負の対照（変異）
+
+変異ごとに、退ける段の手と、そこで変異が期待する配送と本物の配送を決めて照らす（ほかの段や別の形の食い違いでは退けたことにしない）。
 
 | 変異 | 当てる run | 退ける段 |
 |:---|:---|:---|

@@ -16,6 +16,7 @@ RUNS = (
     "pipeToStoppedTargetDeadLettersTest",
     "forwardOnTellTest",
     "forwardOnAskWithPipeToTest",
+    "stopChainHolderDeadLettersTest",
     "allActionsReachableTest",
 )
 
