@@ -52,7 +52,11 @@ impl Actor for Counter {
 /// with the default throughput, 5.
 fn pooled_system(name: &str, threads: usize, dispatcher: &str, throughput: u32) -> ActorSystem {
   let pool = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(threads).expect("at least one thread")));
-  let dispatchers = Dispatchers::with_defaults().with_executor(dispatcher, pool, Throughput::new(throughput));
+  // The user guardian starts the actors in its turn on the default
+  // dispatcher, so that dispatcher runs on the pool too.
+  let dispatchers = Dispatchers::with_defaults()
+    .with_executor(DEFAULT_DISPATCHER_ID, pool.clone(), Throughput::new(5))
+    .with_executor(dispatcher, pool, Throughput::new(throughput));
   let setup = ActorSystemSetup::empty()
     .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
     .with_setup(dispatchers);

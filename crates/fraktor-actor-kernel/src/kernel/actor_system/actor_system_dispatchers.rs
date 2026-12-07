@@ -30,9 +30,11 @@ impl ActorSystem {
   ///
   /// # Panics
   ///
-  /// Never: every system knows its default dispatcher.
+  /// Panics when the default dispatcher's id is an alias that leads nowhere,
+  /// as Pekko's `defaultGlobalDispatcher` throws `ConfigurationException`
+  /// (`Dispatchers.scala:129`, `Dispatchers.scala:149`).
   pub fn dispatcher(&self) -> MessageDispatcher {
-    self.lookup_dispatcher(DEFAULT_DISPATCHER_ID).expect("every system knows its default dispatcher")
+    self.lookup_dispatcher(DEFAULT_DISPATCHER_ID).unwrap_or_else(|error| panic!("{error}"))
   }
 
   /// Returns the dispatcher `id` names, following aliases.

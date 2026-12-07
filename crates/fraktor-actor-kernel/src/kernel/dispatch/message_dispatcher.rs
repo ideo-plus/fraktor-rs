@@ -23,10 +23,11 @@ use crate::kernel::dispatch::Throughput;
 /// A dispatcher a system knows: its id and the throughput of its mailboxes.
 ///
 /// Mirrors what Pekko's `Dispatchers.lookup` returns
-/// (`Dispatchers.scala:149`). Pekko returns the same `MessageDispatcher`
-/// for an id each time, and an alias returns the dispatcher it names, so
-/// two lookups that resolve to the same dispatcher are equal; here they are
-/// equal because they name the same dispatcher.
+/// (`Dispatchers.scala:149`). Two values are equal when they name the same
+/// dispatcher id, after any alias, with the same throughput: equality is of
+/// the configuration, not of an executor. Pekko returns the same instance
+/// for a shared dispatcher, but a new `PinnedDispatcher` on each lookup, and
+/// the actors of a pinned dispatcher each run on an executor of their own.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct MessageDispatcher {
   id: String,
