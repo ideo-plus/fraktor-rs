@@ -32,6 +32,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -68,6 +69,10 @@ class Verdict:
     wait: bool
     reason: str
     until: datetime | None = None
+    # The first time the verdict can change with no event: a waiting bot's
+    # start window or the limit ending (#2016). A bot that has started ends its
+    # wait with its check_run event instead.
+    next_change: datetime | None = None
 
 
 def has_not_come(bot: Bot, runs: list[CheckRun], pushed: datetime, now: datetime) -> bool:
@@ -83,14 +88,15 @@ def verdict(runs: list[CheckRun], bots: list[Bot], limit: timedelta, now: dateti
     if not started:
         # Right after a push no check run may have started yet; the hold's own
         # status then dates the push for the fallback schedule.
-        return Verdict(True, "no check run has started on the head yet", now + limit)
+        return Verdict(True, "no check run has started on the head yet", now + limit, now + limit)
     pushed = min(started)
     until = pushed + limit
     if now >= until:
         return Verdict(False, f"{limit.total_seconds() / 60:.0f} minutes have passed since the push")
-    waiting = [bot.slug for bot in bots if bot.slug not in declined and has_not_come(bot, runs, pushed, now)]
+    waiting = [bot for bot in bots if bot.slug not in declined and has_not_come(bot, runs, pushed, now)]
     if waiting:
-        return Verdict(True, "waiting for " + ", ".join(waiting), until)
+        window_ends = [pushed + bot.start_window for bot in waiting if not any(run.app == bot.slug for run in runs)]
+        return Verdict(True, "waiting for " + ", ".join(bot.slug for bot in waiting), until, min(window_ends + [until]))
     return Verdict(False, "every review bot has completed its check run")
 
 
@@ -170,7 +176,26 @@ def decide(args: argparse.Namespace, now: datetime) -> int:
         return 0
 
 
-def hold_or_evaluate(args: argparse.Namespace, now: datetime) -> int:
+def decide_once(args: argparse.Namespace, now: datetime) -> Verdict:
+    runs = check_runs(args.repo, args.sha)
+    started = [run.started_at for run in runs if run.started_at is not None]
+    declined = declined_bots(comments(args.repo, args.pr), parse_marks(args.declined_marks), min(started)) \
+        if started and args.declined_marks else frozenset()
+    limit = timedelta(minutes=args.limit_minutes)
+    return verdict(runs, [Bot.parse(text, limit) for text in args.bots], limit, now, declined)
+
+
+def hold_or_evaluate(args: argparse.Namespace, now: datetime, clock=None, sleep=time.sleep) -> int:
+    """Hold or evaluate; a change due within --wait-in-job minutes is waited out here (#2016).
+
+    No event comes when a bot never opens its check run, so the job itself
+    waits for a near start window (Cursor Bugbot's 5 minutes) and decides
+    again. A far one (the 60-minute limit) is left to the clock that
+    dispatches `held_only` runs.
+    """
+    if clock is None:
+        started = time.monotonic()
+        clock = lambda: now + timedelta(seconds=time.monotonic() - started)  # noqa: E731
     found = pr_of_head(args.repo, args.pr, args.sha)
     if found is None:
         print(f"{args.sha[:9]} is not the head of an open PR to main; the events of the new head decide it.")
@@ -178,12 +203,7 @@ def hold_or_evaluate(args: argparse.Namespace, now: datetime) -> int:
         return 0
     args.pr, args.sha = found
     write_output("pr", args.pr)
-    runs = check_runs(args.repo, args.sha)
-    started = [run.started_at for run in runs if run.started_at is not None]
-    declined = declined_bots(comments(args.repo, args.pr), parse_marks(args.declined_marks), min(started)) \
-        if started and args.declined_marks else frozenset()
-    limit = timedelta(minutes=args.limit_minutes)
-    result = verdict(runs, [Bot.parse(text, limit) for text in args.bots], limit, now, declined)
+    result = decide_once(args, now)
     print(f"#{args.pr} {args.sha[:9]}: {'wait' if result.wait else 'evaluate'} ({result.reason})")
     if result.wait:
         try:
@@ -192,6 +212,15 @@ def hold_or_evaluate(args: argparse.Namespace, now: datetime) -> int:
             # Without the pending status the head would keep an old verdict; evaluate as before #1958.
             print(f"::warning::could not post the pending status, so the review state is evaluated now: {error.stderr}")
             result = Verdict(False, "the pending status could not be posted")
+    in_job = timedelta(minutes=args.wait_in_job_minutes)
+    while result.wait and in_job > timedelta(0) and result.next_change is not None and result.next_change - clock() <= in_job:
+        sleep(max(0.0, (result.next_change - clock()).total_seconds()) + 5)
+        if pr_of_head(args.repo, args.pr, args.sha) is None:
+            print(f"{args.sha[:9]} is no longer the head of #{args.pr}; its own events decide the new head.")
+            write_output("evaluate", "false")
+            return 0
+        result = decide_once(args, clock())
+        print(f"#{args.pr} {args.sha[:9]} after waiting: {'wait' if result.wait else 'evaluate'} ({result.reason})")
     write_output("evaluate", "false" if result.wait else "true")
     return 0
 
@@ -252,6 +281,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bots", nargs="+", required=True,
                         help="<app slug>[=<minutes it may take to open its check run>] of each review bot")
     parser.add_argument("--limit-minutes", type=int, required=True)
+    parser.add_argument("--wait-in-job-minutes", type=float, default=0,
+                        help="wait out a change due within this many minutes in the job (#2016)")
     parser.add_argument("--declined-marks", default=os.environ.get("DECLINED_MARKS", ""),
                         help="<bot>\\t<text> lines: a bot comment with the text means the bot will not review")
     commands = parser.add_subparsers(dest="command", required=True)

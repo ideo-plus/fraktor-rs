@@ -240,7 +240,7 @@ class Decide(unittest.TestCase):
                     mock.patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}), redirect_stdout(io.StringIO()):
                 args = review_bot_wait.main.__globals__["argparse"].Namespace(
                     repo="o/r", bots=["coderabbitai=60", "cursor=5"], limit_minutes=60, pr=pr, sha=sha,
-                    declined_marks="")
+                    declined_marks="", wait_in_job_minutes=0)
                 review_bot_wait.decide(args, at("13:10:00"))
             lines = output.read_text(encoding="utf-8").split()
             return next(line for line in lines if line.startswith("evaluate=")), calls
@@ -282,6 +282,70 @@ class Decide(unittest.TestCase):
         self.assertEqual(evaluate, "evaluate=true")
 
 
+def head_1983(now: str) -> list[CheckRun]:
+    """#1983 head 4e11160c4: CodeRabbit 17:32:44 to 17:35:42, no Cursor Bugbot check run."""
+    return [run("github-actions", "17:32:44", True), run("coderabbitai", "17:32:44", now >= "17:35:42")]
+
+
+class InJobClock(unittest.TestCase):
+    """#2016: with no event after a bot's start window, the job itself waits it out."""
+
+    def run_hold(self, start: str, wait_in_job: float, runs_at=head_1983):
+        clock = [at(start)]
+        posted = []
+
+        def fake_gh(*args):
+            path = args[-1] if args[0] == "api" else ""
+            if "-X" in args:
+                posted.append(args)
+                return "{}"
+            if path.endswith("/pulls/1983"):
+                return json.dumps({"number": 1983, "state": "open", "base": {"ref": "main"}, "head": {"sha": "a" * 40}})
+            if "/check-runs" in path:
+                now = clock[0].strftime("%H:%M:%S")
+                return json.dumps([{"check_runs": [{"app": {"slug": r.app}, "status": r.status,
+                                                    "started_at": r.started_at.isoformat().replace("+00:00", "Z")}
+                                                   for r in runs_at(now)]}])
+            return "[]"
+
+        def fake_sleep(seconds):
+            clock[0] = clock[0] + timedelta(seconds=seconds)
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "out"
+            with mock.patch.object(review_bot_wait, "gh", fake_gh), \
+                    mock.patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}), redirect_stdout(io.StringIO()):
+                args = review_bot_wait.main.__globals__["argparse"].Namespace(
+                    repo="o/r", bots=["coderabbitai=60", "cursor=5"], limit_minutes=60, pr="1983", sha="a" * 40,
+                    declined_marks="", wait_in_job_minutes=wait_in_job)
+                review_bot_wait.hold_or_evaluate(args, clock[0], clock=lambda: clock[0], sleep=fake_sleep)
+            lines = output.read_text(encoding="utf-8").split()
+            return next(line for line in lines if line.startswith("evaluate=")), clock[0], posted
+
+    def test_1983_is_evaluated_when_cursors_window_ends(self):
+        evaluate, ended, posted = self.run_hold("17:35:54", 6)
+        self.assertEqual(evaluate, "evaluate=true")
+        self.assertLess(ended, at("17:38:00"))
+        self.assertEqual(len(posted), 1)
+
+    def test_before_the_hold_stayed_until_a_schedule_that_did_not_run(self):
+        evaluate, ended, _ = self.run_hold("17:35:54", 0)
+        self.assertEqual(evaluate, "evaluate=false")
+        self.assertEqual(ended, at("17:35:54"))
+
+    def test_a_far_change_is_not_waited_out_in_the_job(self):
+        evaluate, ended, _ = self.run_hold("17:33:00", 6, runs_at=lambda now: [run("github-actions", "17:32:44", True),
+                                                                                run("cursor", "17:32:45", True)])
+        self.assertEqual(evaluate, "evaluate=false")
+        self.assertEqual(ended, at("17:33:00"))
+
+    def test_the_next_change_is_the_nearest_start_window_or_the_limit(self):
+        result = verdict(head_1983("17:35:54"), BOTS, LIMIT, at("17:35:54"))
+        self.assertEqual(result.next_change, at("17:37:44"))
+        running = verdict(head_1937("13:10:00"), BOTS, LIMIT, at("13:10:00"))
+        self.assertEqual(running.next_change, at("14:06:40"))
+
+
 class Workflow(unittest.TestCase):
     def test_the_bots_of_the_job_and_of_the_script_agree(self):
         text = (ROOT / ".github/workflows/review-thread-resolution.yml").read_text(encoding="utf-8")
@@ -296,7 +360,10 @@ class Workflow(unittest.TestCase):
         self.assertIn("extra_ignored_auto_report_author_patterns: *ignored_report_authors", text)
         self.assertIn("if: ${{ needs.review-bots.outputs.evaluate == 'true' }}", text)
         self.assertIn('- cron: "*/10 * * * *"', text)
-        self.assertIn("[[ \"$SCHEDULE\" == '*/10 * * * *' ]]", text)
+        self.assertIn("[[ \"$SCHEDULE\" == '*/10 * * * *' || \"$HELD_ONLY\" == true ]]", text)
+        self.assertIn("types: [opened, synchronize, reopened, ready_for_review]", text)
+        self.assertIn("--limit-minutes 60 --wait-in-job-minutes 6 decide --pr \"$PR_NUMBER\" --sha \"$HEAD_SHA\"", text)
+        self.assertIn("held_only:", text)
 
 
 if __name__ == "__main__":

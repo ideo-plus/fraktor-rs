@@ -6,7 +6,9 @@ on:
   # not change the review state (#694).
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened]
+    # ready_for_review: the review bots skip a draft, so its hold is decided
+    # again when it leaves draft (#2016).
+    types: [opened, synchronize, reopened, ready_for_review]
   # A new review comment, a reply included, comes with a submitted review,
   # whose run sees it (#1249). `pull_request_review_comment` is not
   # subscribed (#1251): in three hours every one of its 79 runs came from a
@@ -47,6 +49,11 @@ on:
         description: With pr_number, also check that the fixes cited by resolved threads were pushed before this head (default the PR head).
         required: false
         type: string
+      held_only:
+        description: Refresh only the PRs held for the review bots past the limit (#2016). The clock in ideo-plus/actions-runner dispatches this every 5 minutes.
+        required: false
+        default: false
+        type: boolean
 
 # The events of one PR form one group: one run in progress and at most one
 # pending. A newer event replaces the pending run before any of its jobs
@@ -112,7 +119,8 @@ jobs:
       statuses: write
       pull-requests: read
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Up to 6 minutes are waited out in the job for a near start window (#2016).
+    timeout-minutes: 12
     outputs:
       evaluate: ${{ steps.decide.outputs.evaluate }}
       pr: ${{ steps.decide.outputs.pr }}
@@ -132,7 +140,7 @@ jobs:
             coderabbitai	Review limit reached
             cursor	Bugbot couldn't run - usage limit reached
             chatgpt-codex-connector	Codex Review Summary
-        run: python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 decide --pr "$PR_NUMBER" --sha "$HEAD_SHA"
+        run: python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 --wait-in-job-minutes 6 decide --pr "$PR_NUMBER" --sha "$HEAD_SHA"
 
   refresh:
     needs: review-bots
@@ -216,10 +224,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_PR: ${{ inputs.pr_number }}
           SCHEDULE: ${{ github.event.schedule }}
+          HELD_ONLY: ${{ inputs.held_only }}
         run: |
-          # The 10-minute schedule takes the PRs held past the limit; refreshing
-          # every PR leaves out those still held for the review bots (#1958).
-          if [[ "$SCHEDULE" == '*/10 * * * *' ]]; then
+          # The 10-minute schedule and the held_only dispatch of the clock take
+          # the PRs held past the limit; refreshing every PR leaves out those
+          # still held for the review bots (#1958, #2016). GitHub's schedule
+          # did not run for hours on 2026-12-07, so the clock dispatches too.
+          if [[ "$SCHEDULE" == '*/10 * * * *' || "$HELD_ONLY" == true ]]; then
             python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 select held
             exit 0
           fi
