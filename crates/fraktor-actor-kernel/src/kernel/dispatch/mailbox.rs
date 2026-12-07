@@ -143,8 +143,6 @@ pub(crate) struct Mailbox<C> {
   reservations: Option<Arc<ReservationTracker>>,
   refused_route: Arc<dyn Fn(Envelope) + Send + Sync>,
   refused_system_route: Option<Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync>>,
-  #[cfg(feature = "blocking-api")]
-  dead_letters: Weak<ActorRef>,
   unstarted: Option<Arc<UnstartedQueue>>,
 }
 
@@ -209,8 +207,6 @@ impl<C: MailboxCell> Mailbox<C> {
       reservations: None,
       refused_route,
       refused_system_route: None,
-      #[cfg(feature = "blocking-api")]
-      dead_letters: Weak::new(),
       unstarted: None,
     }
   }
@@ -264,19 +260,11 @@ impl<C: MailboxCell> Mailbox<C> {
     self
   }
 
-  /// Knows the dead letters of the system that runs this mailbox, which a
-  /// message sent to the actor without a sender names as its sender.
-  #[cfg(feature = "blocking-api")]
-  pub(crate) fn with_dead_letters(mut self, dead_letters: Weak<ActorRef>) -> Self {
-    self.dead_letters = dead_letters;
-    self
-  }
-
   /// Returns the dead letters of the system that runs this mailbox, or `None`
-  /// once the system is gone or when none was installed.
+  /// once the system is gone.
   #[cfg(feature = "blocking-api")]
   pub(crate) fn dead_letters(&self) -> Option<ActorRef> {
-    self.dead_letters.upgrade().map(|dead_letters| dead_letters.as_ref().clone())
+    self.executor().and_then(|executor| executor.dead_letters())
   }
 
   /// Installs the route that handles a system message this mailbox turns away

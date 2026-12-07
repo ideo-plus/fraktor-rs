@@ -22,12 +22,16 @@ use alloc::vec::Vec;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(feature = "blocking-api")]
+use crate::kernel::actor_ref::ActorRef;
+#[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::ManualTask;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::LockCell;
+#[cfg(feature = "blocking-api")]
+use crate::kernel::sync::Weak;
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::WakeSignal;
 
@@ -50,6 +54,10 @@ pub(crate) struct ManualExecutor<C> {
   /// for a reply from an actor of the system finds them.
   #[cfg(feature = "blocking-api")]
   wait_drivers: Option<Arc<WaitDrivers>>,
+  /// The dead letters of the system, which a message sent to one of its actors
+  /// without a sender names as its sender.
+  #[cfg(feature = "blocking-api")]
+  dead_letters: Weak<ActorRef>,
 }
 
 impl<C: MailboxCell> ManualExecutor<C> {
@@ -65,6 +73,8 @@ impl<C: MailboxCell> ManualExecutor<C> {
       pending_dwms: AtomicUsize::new(0),
       #[cfg(feature = "blocking-api")]
       wait_drivers: None,
+      #[cfg(feature = "blocking-api")]
+      dead_letters: Weak::new(),
     }
   }
 
@@ -74,6 +84,20 @@ impl<C: MailboxCell> ManualExecutor<C> {
   pub(crate) fn with_wait_drivers(mut self, wait_drivers: Arc<WaitDrivers>) -> Self {
     self.wait_drivers = Some(wait_drivers);
     self
+  }
+
+  /// The dispatcher, knowing the dead letters of its system.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn with_dead_letters(mut self, dead_letters: Weak<ActorRef>) -> Self {
+    self.dead_letters = dead_letters;
+    self
+  }
+
+  /// Returns the dead letters of the dispatcher's system, or `None` once the
+  /// system is gone.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn dead_letters(&self) -> Option<ActorRef> {
+    self.dead_letters.upgrade().map(|dead_letters| dead_letters.as_ref().clone())
   }
 
   /// Returns the contexts whose blocking waits may drive the dispatcher's
