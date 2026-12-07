@@ -461,10 +461,10 @@ nodes:
     module: actor-testkit-typed
     class: LoggingEventFilterSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 'LoggingTestKit（#1395）で、原典の12件を logging_test_kit_spec.rs に移して成功した（差に触れるケースは無い）。LoggingTestKit そのものに一時的な差が2つ残るので green にしない（docs/pekko-differences.md：LoggingEvent にスレッド名と時刻が無い #1219、trace が無い #1719）。'
   needs:
     testkit: ['actor-test-kit', 'logging-test-kit', 'log-capturing']
     premise_flags: ['current-time-millis']
@@ -472,13 +472,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 12
+    passing: 12
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/logging_test_kit_spec.rs
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/LoggingTestKitTest.java
   name: actor-testkit-typed:LoggingTestKitTest
@@ -698,10 +698,10 @@ nodes:
     module: actor-testkit-typed
     class: TestAppenderSpec
     test_cases_approx: 7
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 'LoggingTestKit（#1395）で、原典の7件を test_appender_spec.rs に移して成功した（差に触れるケースは無い）。LoggingTestKit そのものに一時的な差が2つ残るので green にしない（docs/pekko-differences.md：LoggingEvent にスレッド名と時刻が無い #1219、trace が無い #1719）。'
   needs:
     testkit: ['actor-test-kit', 'logging-test-kit', 'log-capturing']
     premise_flags: ['thread-sleep']
@@ -709,13 +709,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 7
+    ported: 7
+    passing: 7
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/testkit/test_appender_spec.rs
   goal: null
 - id: actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/TestProbeSpec.scala
   name: actor-testkit-typed:TestProbeSpec
@@ -7578,7 +7578,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典9件（DeferredSpec 7件・DeferredStubbedSpec 2件）のうち、今の口で書ける5件を deferred_spec.rs に移した（#1394）。残る4件は、must stop when exception from factory と must not allow setup(same) が LoggingTestKit（#1395）、wrapped by transformMessages が transformMessages（#1311）、wrapped by monitor が Behaviors.monitor（#1394）を待つ。'
+    reason: '原典9件（DeferredSpec 7件・DeferredStubbedSpec 2件）のうち、今の口で書ける5件を deferred_spec.rs に移した（#1394）。must stop when exception from factory と must not allow setup(same) は LoggingTestKit（#1395）で移した（原因は kernel が名前で出す ActorInitializationException で照合する）。残る2件は、wrapped by transformMessages が transformMessages（#1311）、wrapped by monitor が Behaviors.monitor（#1394）を待つ。'
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -7587,8 +7587,8 @@ nodes:
     coverage: approx
   cases:
     total: 9
-    ported: 5
-    passing: 5
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-testkit-typed
@@ -9594,7 +9594,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典19件のうち、T1（#1394）だけを待つ8件を stash_spec.rs に移した（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）。残る11件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけが1件、unhandled と dead letters の probe（#1396）が2件を待つ（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md）。'
+    reason: '原典19件のうち、T1（#1394）だけを待つ8件を stash_spec.rs に移した（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）。残る11件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけを待っていた1件（signal PostStop to the latest unstashed behavior on failure）は #1395 で書いたが、最後に unstash した振る舞いに PostStop が届かない（#1713）ので ignore を付けて数えない（失敗のログの文面は #1714）、unhandled と dead letters の probe（#1396）が2件を待つ（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []

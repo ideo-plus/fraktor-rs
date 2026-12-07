@@ -40,7 +40,8 @@ ALLOWED = {
     KERNEL: {PORT},
     BUNDLE: {PORT, KERNEL, ADAPTOR_STD, ADAPTOR_TOKIO},
     TYPED: {PORT, KERNEL},
-    TESTKIT_TYPED: {PORT, KERNEL, TYPED, BUNDLE},
+    # As actor-testkit-typed depends on testkit in Pekko's build.sbt (owner, 2026-12-07, #1728).
+    TESTKIT_TYPED: {PORT, KERNEL, TYPED, BUNDLE, "fraktor-testkit"},
 }
 KERNEL_TEST_ALLOWED = {KERNEL_TESTS: {PORT}, KERNEL_TEST_HOST: {PORT}}
 DEV_ONLY = {BUNDLE: {"fraktor-testkit"}, KERNEL_TESTS: {KERNEL_TEST_HOST}}

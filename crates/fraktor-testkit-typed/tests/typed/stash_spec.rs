@@ -33,10 +33,14 @@
 //! `context.log.debug` lines only log, and are left out until the typed
 //! context has a log (#1336).
 //!
-//! The other eleven cases wait for supervision (#1397), `LoggingTestKit`
-//! (#1395), and the probes of unhandled messages and dead letters (#1396).
+//! "signal PostStop to the latest unstashed behavior on failure" expects the
+//! failure's error through `LoggingTestKit` (#1395); it is written and ignored
+//! while the PostStop does not reach the latest unstashed behavior (#1713) and
+//! the error of a non-string panic has no text (#1714). The other ten cases
+//! wait for supervision (#1397), and the probes of unhandled messages and dead
+//! letters (#1396).
 
-use std::sync::Mutex;
+use std::{panic::panic_any, sync::Mutex};
 
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
@@ -44,7 +48,7 @@ use fraktor_actor_typed::{
   context::ActorContext,
   stash::StashBuffer,
 };
-use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
+use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, TestException};
 
 #[derive(Clone, Debug)]
 enum Command {
@@ -494,4 +498,93 @@ fn unstashing_must_work_with_initial_same() {
   actor.tell(String::from("unstash"));
   probe.expect_message(String::from("one"));
   probe.expect_message(String::from("two"));
+}
+
+/// The `unstashing(n)` of `UnstashingSpec.stashingBehavior`.
+fn unstashing_counted(stash: StashBuffer<String>, probe: ActorRef<String>, n: usize) -> Behavior<String> {
+  let on_signal_probe = probe.clone();
+  Behaviors::receive_with_signal(
+    move |context, message: String| match message.as_str() {
+      | "stash" => {
+        probe.tell(format!("unstashing-{n}"));
+        unstashing_counted(stash.clone(), probe.clone(), n + 1)
+      },
+      | "stash-fail" => {
+        probe.tell(format!("stash-fail-{n}"));
+        panic_any(TestException::new("unstash-fail"))
+      },
+      | "get-current" => {
+        probe.tell(format!("current-{n}"));
+        Behaviors::same()
+      },
+      | "get-stash-size" => {
+        probe.tell(format!("stash-size-{}", stash.size()));
+        Behaviors::same()
+      },
+      | "unstash" => stash.unstash_all(context, unstashing_counted(stash.clone(), probe.clone(), n)),
+      | _ => Behaviors::unhandled(),
+    },
+    move |_, signal| {
+      match signal {
+        | Signal::PreRestart => on_signal_probe.tell(format!("pre-restart-{n}")),
+        | Signal::PostStop => on_signal_probe.tell(format!("post-stop-{n}")),
+        | _ => {},
+      }
+      Behaviors::same()
+    },
+  )
+}
+
+/// `UnstashingSpec.stashingBehavior`, without the slow stopping child that
+/// only the restart cases spawn.
+fn stashing_behavior(probe: ActorRef<String>) -> Behavior<String> {
+  Behaviors::with_stash(10, move |stash| {
+    let probe = probe.clone();
+    Behaviors::receive(move |context, message: String| {
+      if message.starts_with("stash") {
+        stash.stash(message);
+        return Behaviors::same();
+      }
+      match message.as_str() {
+        | "unstash" => stash.unstash_all(context, unstashing_counted(stash.clone(), probe.clone(), 0)),
+        | "get-current" => {
+          probe.tell(String::from("current-00"));
+          Behaviors::same()
+        },
+        | "get-stash-size" => {
+          probe.tell(format!("stash-size-{}", stash.size()));
+          Behaviors::same()
+        },
+        | _ => Behaviors::unhandled(),
+      }
+    })
+  })
+}
+
+/// `UnstashingSpec.testPostStop`.
+fn test_post_stop(
+  kit: &ActorTestKit,
+  probe: &fraktor_testkit_typed::test_probe::TestProbe<String>,
+  actor: &ActorRef<String>,
+) {
+  actor.tell(String::from("stash"));
+  actor.tell(String::from("stash"));
+  actor.tell(String::from("stash-fail"));
+  actor.tell(String::from("stash"));
+  LoggingTestKit::error_cause::<TestException>().with_message_contains("unstash-fail").expect(kit.system(), || {
+    actor.tell(String::from("unstash"));
+    probe.expect_message(String::from("unstashing-0"));
+    probe.expect_message(String::from("unstashing-1"));
+    probe.expect_message(String::from("stash-fail-2"));
+    probe.expect_message(String::from("post-stop-2"));
+  });
+}
+
+#[test]
+#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1713"]
+fn unstashing_must_signal_post_stop_to_the_latest_unstashed_behavior_on_failure() {
+  let kit = ActorTestKit::new("StashSpec");
+  let probe = kit.create_test_probe::<String>();
+  let actor = kit.spawn(stashing_behavior(probe.actor_ref().clone()));
+  test_post_stop(&kit, &probe, &actor);
 }

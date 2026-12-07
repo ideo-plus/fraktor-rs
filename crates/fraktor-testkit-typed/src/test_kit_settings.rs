@@ -81,6 +81,12 @@ impl TestKitSettings {
     self.dilated(Duration::from_millis(100))
   }
 
+  /// Returns how long `LoggingTestKit::expect` waits for the events it
+  /// expects (`filter-leeway`).
+  pub fn filter_leeway(&self) -> Duration {
+    self.dilated(Duration::from_secs(3))
+  }
+
   /// Returns how long the test kit waits for its guardian (`default-timeout`).
   pub fn default_timeout(&self) -> Duration {
     self.dilated(Duration::from_secs(5))

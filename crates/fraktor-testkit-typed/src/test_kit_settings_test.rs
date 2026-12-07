@@ -53,5 +53,6 @@ fn every_default_timeout_is_dilated_by_the_time_factor() {
   assert_eq!(settings.single_expect_default_timeout(), Duration::from_secs(9));
   assert_eq!(settings.expect_no_message_default_timeout(), Duration::from_millis(300));
   assert_eq!(settings.default_timeout(), Duration::from_secs(15));
+  assert_eq!(settings.filter_leeway(), Duration::from_secs(9));
   assert_eq!(settings.default_actor_system_shutdown_timeout(), Duration::from_secs(30));
 }

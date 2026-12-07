@@ -21,12 +21,13 @@
 //! checks them with `TestProbe`s; `DeferredStubbedSpec` runs the behavior in
 //! a `BehaviorTestKit` and checks a `TestInbox`.
 //!
-//! Four cases of `DeferredSpec` wait: "must stop when exception from factory"
-//! and "must not allow setup(same)" expect an error log through
-//! `LoggingTestKit` (#1395), "must un-defer underlying when wrapped by
-//! transformMessages" waits for `transformMessages` (#1311), and "must
-//! un-defer underlying when wrapped by monitor" for `Behaviors.monitor`
-//! (#1394).
+//! "must stop when exception from factory" and "must not allow setup(same)"
+//! expect the error of the failed creation through `LoggingTestKit` (#1395).
+//! The kernel names the cause `ActorInitializationException`, as Pekko
+//! wraps the failure, so the port matches the cause by that name. Two cases
+//! wait: "must un-defer underlying when wrapped by transformMessages" for
+//! `transformMessages` (#1311), and "must un-defer underlying when wrapped by
+//! monitor" for `Behaviors.monitor` (#1394).
 
 use std::panic::{self, AssertUnwindSafe};
 
@@ -38,7 +39,11 @@ use fraktor_actor_typed::{
 use fraktor_testkit_typed::{
   actor_test_kit::ActorTestKit,
   behavior_test_kit::{BehaviorTestKit, TestInbox},
+  logging_test_kit::LoggingTestKit,
 };
+
+/// The name the kernel gives the failure of an actor's creation.
+const ACTOR_INITIALIZATION_EXCEPTION: &str = "ActorInitializationException";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Command {
@@ -107,6 +112,38 @@ fn deferred_behavior_must_stop_when_deferred_result_it_stopped() {
 }
 
 #[test]
+fn deferred_behavior_must_stop_when_exception_from_factory() {
+  let kit = ActorTestKit::new("DeferredSpec");
+  let probe = kit.create_test_probe_named::<Event>("evt");
+  let reply = probe.actor_ref().clone();
+  let behavior = Behaviors::setup(move |context: &mut dyn ActorContext<Command>| {
+    let started = reply.clone();
+    let child: ActorRef<Command> =
+      context.spawn_anonymous(Behaviors::setup(move |_: &mut dyn ActorContext<Command>| -> Behavior<Command> {
+        started.tell(Event::Started);
+        panic!("simulated exc from factory")
+      }));
+    context.watch(&child);
+    let reply = reply.clone();
+    Behaviors::receive_with_signal(
+      |_, _: Command| Behaviors::same(),
+      move |_, signal| match signal {
+        | Signal::Terminated(terminated) if terminated.actor_ref() == &child => {
+          reply.tell(Event::Pong);
+          Behaviors::stopped()
+        },
+        | _ => Behaviors::unhandled(),
+      },
+    )
+  });
+  LoggingTestKit::error_cause_named(ACTOR_INITIALIZATION_EXCEPTION).expect(kit.system(), || {
+    kit.spawn(behavior);
+    probe.expect_message(Event::Started);
+    probe.expect_message(Event::Pong);
+  });
+}
+
+#[test]
 fn deferred_behavior_must_create_underlying_when_nested() {
   let kit = ActorTestKit::new("DeferredSpec");
   let probe = kit.create_test_probe_named::<Event>("evt");
@@ -149,4 +186,17 @@ fn deferred_stubbed_must_stop_when_exception_from_factory() {
   };
   assert_eq!(payload.downcast_ref::<&str>(), Some(&"simulated exc from factory"));
   assert_eq!(inbox.receive_message(), Event::Started);
+}
+
+#[test]
+fn deferred_behavior_must_not_allow_setup_same() {
+  let kit = ActorTestKit::new("DeferredSpec");
+  let probe = kit.create_test_probe::<()>();
+  let behavior = Behaviors::setup(|_: &mut dyn ActorContext<Command>| {
+    Behaviors::setup(|_: &mut dyn ActorContext<Command>| Behaviors::same())
+  });
+  LoggingTestKit::error_cause_named(ACTOR_INITIALIZATION_EXCEPTION).expect(kit.system(), || {
+    let actor = kit.spawn(behavior);
+    probe.expect_terminated(&actor);
+  });
 }

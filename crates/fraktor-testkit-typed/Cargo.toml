@@ -13,6 +13,8 @@ workspace = true
 fraktor-actor = { path = "../fraktor-actor" }
 fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }
 fraktor-actor-typed = { path = "../fraktor-actor-typed" }
+fraktor-testkit = { path = "../fraktor-testkit" }
+regex-lite = "=0.1.9"
 
 # The ported specs of Pekko's actor-typed-tests live under tests/typed, apart
 # from those of actor-testkit-typed (docs/design/actor-typed-plan.md §3.3).
@@ -104,6 +106,25 @@ path = "tests/testkit/actor_test_kit_java_test.rs"
 [[test]]
 name = "actor_test_kit_test"
 path = "tests/testkit/actor_test_kit_test.rs"
+
+# The ported specs of Pekko's LoggingTestKit (#1395).
+[[test]]
+name = "logging_test_kit_spec"
+path = "tests/testkit/logging_test_kit_spec.rs"
+
+[[test]]
+name = "test_appender_spec"
+path = "tests/testkit/test_appender_spec.rs"
+
+# The nesting, the listener's lifetime and the failures of LoggingTestKit (#1395).
+[[test]]
+name = "logging_test_kit_test"
+path = "tests/testkit/logging_test_kit_test.rs"
+
+# Replays crates/fraktor-testkit-typed/specs/logging_test_kit.qnt (#1395).
+[[test]]
+name = "logging_test_kit_mbt_test"
+path = "tests/testkit/logging_test_kit_mbt_test.rs"
 
 [dev-dependencies]
 serde = { version = "1.0", features = ["derive"] }

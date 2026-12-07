@@ -137,7 +137,7 @@ class CrateDependenciesTest(unittest.TestCase):
             ("fraktor-actor-typed", ("fraktor-actor-kernel", "fraktor-actor-port")),
             (
                 "fraktor-testkit-typed",
-                ("fraktor-actor-kernel", "fraktor-actor-port", "fraktor-actor-typed", "fraktor-actor"),
+                ("fraktor-actor-kernel", "fraktor-actor-port", "fraktor-actor-typed", "fraktor-actor", "fraktor-testkit"),
             ),
         ):
             typed = next(p for p in metadata["packages"] if p["name"] == name)
@@ -163,9 +163,9 @@ class CrateDependenciesTest(unittest.TestCase):
                         violations(metadata), [f"fraktor-actor-typed depends on {target} ({kind or 'normal'})"]
                     )
 
-    def test_the_typed_test_kit_reaching_an_adaptor_or_the_classic_test_kit_fails(self) -> None:
+    def test_the_typed_test_kit_reaching_an_adaptor_fails(self) -> None:
         adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
-        for target in ("fraktor-actor-adaptor-std", "fraktor-actor-adaptor-tokio", "fraktor-testkit"):
+        for target in ("fraktor-actor-adaptor-std", "fraktor-actor-adaptor-tokio"):
             with self.subTest(target=target):
                 metadata = workspace(adaptor)
                 testkit = next(p for p in metadata["packages"] if p["name"] == "fraktor-testkit-typed")
