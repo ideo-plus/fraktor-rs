@@ -22,8 +22,6 @@
 
 //! An identifier generator that draws DNS message ids from randomness.
 
-#![deny(clippy::unreachable)]
-
 use core::cell::Cell;
 use core::hash::BuildHasher;
 use core::hash::Hasher;

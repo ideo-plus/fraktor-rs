@@ -14,8 +14,6 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-#![deny(clippy::unreachable)]
-
 // #393: replays `specs/fatal_delivery.qnt` traces (written by
 // scripts/fatal_delivery_traces.py) against a system whose failure catcher
 // lets an actor's panic through. With `jvm-exit-on-fatal-error` on, the

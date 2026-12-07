@@ -16,8 +16,6 @@
 
 //! The reporter that prints the registered metrics.
 
-#![deny(clippy::unreachable)]
-
 use core::time::Duration;
 use std::collections::BTreeMap;
 use std::io;
