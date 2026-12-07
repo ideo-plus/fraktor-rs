@@ -1,4 +1,5 @@
 -- Prints the axioms of each theorem; check.sh fails on any beyond the standard three.
+import HeavyQueueGuard
 import LedgerDomain
 open ledger_domain
 #print axioms not_built_done

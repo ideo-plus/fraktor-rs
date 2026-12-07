@@ -2,6 +2,7 @@
 Rule gaps the ledger tools still have, each shown by a concrete node (#1610,
 #1611). These are theorems about the tools as they are, not properties they should have.
 -/
+import HeavyQueueGuard
 import LedgerDomain.CountSpec
 open Aeneas Aeneas.Std Result
 

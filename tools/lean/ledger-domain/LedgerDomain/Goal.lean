@@ -2,6 +2,7 @@
 The goal completion of `rollup.py --goal`, folded over the members with the
 generated `GoalTally.add`.
 -/
+import HeavyQueueGuard
 import LedgerDomain.Funs
 open Aeneas Aeneas.Std Result
 
