@@ -70,7 +70,8 @@ FIXTURE = actor_fixture("actor_termination",
             ("ignore_undecided_recreate", "IgnoreUndecidedRecreate", ("anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",)),
             ("no_survivor_recreate", "NoSurvivorRecreate",
              ("aParentsRestartRecreatesTheChildrenItKeepsTest",
-              "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest")),
+              "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
+              "threeLevelMiddleKillRestartsChildChainTest")),
             ("guardian_keeps_spawning", "GuardianKeepsSpawning", ("noTopLevelActorStartsUnderADownGuardianTest",)),
             ("guardian_ignores_failure", "GuardianIgnoresFailure", ("aFailingGuardianDeciderStopsTheGuardianTest",)),
             ("pre_restart_panic_aborts", "PreRestartPanicAborts", ("aPanickingPreRestartStillRestartsTest",)),
@@ -93,6 +94,8 @@ FIXTURE = actor_fixture("actor_termination",
              ("childSuspendAndRecreateGoByNameTest",)),
             ("creation_order_terminate", "CreationOrderTerminate",
              ("childTerminateGoesByNameTest", "childTerminateOfARetriedStartGoesByNameTest")),
+            # #1542 (SupervisorMiscSpec L143): a terminating parent spawns a child.
+            ("spawn_while_terminating", "SpawnWhileTerminating", ("spawnWhileTerminatingViolatesInvariantTest",)),
         )
     ) + (
         # fraktor before #1150 (#1278): the bug actions that `step` does not

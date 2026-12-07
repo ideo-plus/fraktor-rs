@@ -934,7 +934,7 @@ fn actor_termination_runs_replay_on_the_system() {
 /// the system parts from it, the action that led there, and what differs there.
 type Rejection = (&'static str, &'static str, &'static [(&'static str, usize, &'static str, &'static [&'static str])]);
 
-const REJECTIONS: [Rejection; 21] = [
+const REJECTIONS: [Rejection; 22] = [
   (
     "NotifyBeforePostStop",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_notify_before_post_stop_traces.json"),
@@ -963,6 +963,7 @@ const REJECTIONS: [Rejection; 21] = [
     &[
       ("aParentsRestartRecreatesTheChildrenItKeepsTest", 9, "sysStep(\"c1\", true)", &["c1"]),
       ("anEscalatedStartFailureIsRetriedAfterTheParentRestartTest", 7, "sysStep(\"c1\", true)", &["c1"]),
+      ("threeLevelMiddleKillRestartsChildChainTest", 12, "sysStep(\"g\", true)", &["g"]),
     ],
   ),
   (
@@ -1107,6 +1108,11 @@ const REJECTIONS: [Rejection; 21] = [
       ("childTerminateGoesByNameTest", 8, "sysStep(\"p\", true)", &["childSends"]),
       ("childTerminateOfARetriedStartGoesByNameTest", 9, "sysStep(\"p\", true)", &["childSends"]),
     ],
+  ),
+  (
+    "SpawnWhileTerminating",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_spawn_while_terminating_traces.json"),
+    &[("spawnWhileTerminatingViolatesInvariantTest", 7, "spawn(\"c2\")", &["c2", "p"])],
   ),
 ];
 
