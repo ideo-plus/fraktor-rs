@@ -22,36 +22,42 @@ use std::{
 };
 
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
-use fraktor_actor_typed::{actor_ref::ActorRef, context::ChildBehavior};
+use fraktor_actor_typed::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior};
 
 use crate::behavior_test_kit::{
   any_inbox_ref::AnyInboxRef, behavior_test_kit_value::BehaviorTestKit, message_queue::MessageQueue,
-  test_inbox::TestInbox,
+  starting_child::StartingChild,
 };
 
 /// A child of a stubbed actor context.
 ///
 /// Mirrors the `BehaviorTestKitImpl` that Pekko's `StubbedActorContext` keeps
-/// for each child. The context does not know the child's message type when it
-/// spawns the child, so it keeps the behavior and the inbox with the type
-/// erased, and makes the child's test kit when the test first reads the child
-/// with its type (docs/design/issue-1333-actor-context-spawn-stop-watch.md
-/// §3).
+/// for each child. The child's behavior starts when the child is spawned
+/// ([`Self::start`]). The context does not know the child's message type then,
+/// so it keeps what the child did while it started with the type erased, and
+/// makes the child's test kit when the test first reads the child with its
+/// type (docs/design/issue-1361-stubbed-child-start.md).
 pub(crate) struct StubbedChild {
   behavior: ChildBehavior,
-  path: ActorPath,
-  uid: i32,
-  queue: MessageQueue,
   actor_ref: ActorRef<Box<dyn Any + Send>>,
+  started: Option<(Box<dyn Any + Send>, StartingChild)>,
   test_kit: Option<Box<dyn Any + Send>>,
 }
 
 impl StubbedChild {
-  /// Creates the child at `path` with `uid` that runs `behavior`.
+  /// Creates the child at `path` with `uid` and starts `behavior` in it.
+  ///
+  /// # Panics
+  ///
+  /// Panics with the behavior's own panic when it fails to start, as the
+  /// constructor of `BehaviorTestKitImpl` throws in Pekko's
+  /// `StubbedActorContext.spawn`.
   pub(crate) fn new(behavior: ChildBehavior, path: ActorPath, uid: i32) -> Self {
     let queue = MessageQueue::default();
     let actor_ref = ActorRef::new(Arc::new(AnyInboxRef::new(path.clone(), uid, queue.clone())));
-    Self { behavior, path, uid, queue, actor_ref, test_kit: None }
+    let mut context = StartingChild::new(actor_ref.clone(), path, uid, queue);
+    let started = behavior.start(&mut context);
+    Self { behavior, actor_ref, started: Some((started, context)), test_kit: None }
   }
 
   /// Returns the reference of the child.
@@ -59,19 +65,26 @@ impl StubbedChild {
     &self.actor_ref
   }
 
-  /// Returns the test kit of the child, made and started with the child's
-  /// behavior on the first call.
+  /// Returns the test kit of the child, made on the first call from what the
+  /// child did while it started.
   ///
   /// # Panics
   ///
   /// Panics when the messages of the child are not of type `U`.
   pub(crate) fn test_kit<U: Send + 'static>(&mut self) -> &mut BehaviorTestKit<U> {
-    if self.test_kit.is_none() {
-      let Some(behavior) = self.behavior.downcast::<U>() else {
+    if self.started.is_some() {
+      // The types are checked before the started state is taken, so a read
+      // with another type leaves the child readable with its own.
+      let Some(initial) = self.behavior.downcast::<U>() else {
         panic!("{:?} does not take messages of {}", self.actor_ref, type_name::<U>());
       };
-      let inbox = TestInbox::over(self.path.clone(), self.uid, self.queue.clone());
-      self.test_kit = Some(Box::new(BehaviorTestKit::with_inbox(behavior, inbox)));
+      if let Some((started, context)) = self.started.take() {
+        let current = match started.downcast::<Behavior<U>>() {
+          | Ok(current) => *current,
+          | Err(_) => unreachable!("a child starts with a behavior of the type its behavior has"),
+        };
+        self.test_kit = Some(Box::new(context.into_test_kit(initial, current)));
+      }
     }
     match self.test_kit.as_mut().and_then(|test_kit| test_kit.downcast_mut::<BehaviorTestKit<U>>()) {
       | Some(test_kit) => test_kit,
