@@ -26,7 +26,6 @@ use super::terminated_system_operations_mbt_test::replay;
 /// makes, publish a DeadLetter on its event stream, as Pekko's dead letter
 /// mailbox does after the system terminated.
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/2017"]
 fn tells_to_a_terminated_system_publish_a_dead_letter() {
   let failures: Vec<_> = replay(&[
     "tellStoppedAfterTerminationPublishesTest",
