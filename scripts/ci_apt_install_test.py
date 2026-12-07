@@ -65,12 +65,6 @@ class BoundedRetry(unittest.TestCase):
         self.assertEqual(calls[:1], ["update"])
         self.assertLessEqual(len(calls), 2)
 
-    def test_the_workflow_installs_through_the_script(self):
-        workflow = (SCRIPT.parent.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        job = workflow[workflow.index("  id-allocator:"):workflow.index("  execution-host-link-check:")]
-        self.assertIn("bash scripts/ci_apt_install.sh gcc-arm-linux-gnueabi libc6-dev-armel-cross qemu-user", job)
-        self.assertNotIn("sudo apt-get", job)
-
 
 if __name__ == "__main__":
     unittest.main()

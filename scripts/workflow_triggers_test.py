@@ -1247,5 +1247,15 @@ class ExecutionHostLinkCheckRunners(unittest.TestCase):
         self.assertNotIn("macos-15", load("ci.yml")["jobs"]["execution-host-link-check"]["strategy"]["matrix"]["os"])
 
 
+class IdAllocatorAptInstall(unittest.TestCase):
+    """The apt step of id-allocator bounds and retries each apt-get call (#2011)."""
+
+    def test_the_workflow_installs_through_the_script(self):
+        steps = load("ci.yml")["jobs"]["id-allocator"]["steps"]
+        step = next(s for s in steps if s.get("name") == "armv5te linker and qemu-user")
+        self.assertIn("bash scripts/ci_apt_install.sh gcc-arm-linux-gnueabi libc6-dev-armel-cross qemu-user", step["run"])
+        self.assertNotIn("sudo apt-get", step["run"])
+
+
 if __name__ == "__main__":
     unittest.main()
