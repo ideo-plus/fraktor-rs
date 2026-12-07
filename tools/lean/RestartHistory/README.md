@@ -16,10 +16,13 @@
 
 ## 前提
 
-`request_permission_refines` は、模型と同じ2つの前提を置く。
+`request_permission_refines` は3つの前提を置く。
 
 - 数（`count`）が `u32` の最大値より小さい。模型は上限の無い整数で数え、コードは最大値で止まる。
-- `now` が 0 ではない。模型の時計は 1 から始まる。Pekko は窓の始まりの 0 を「窓が無い」の印に使う（`FaultHandling.scala:73`）ので、時刻 0 で開いた窓は、Pekko では次の要求で開き直し、fraktor では `Some(0)` として残る。違いはこの1点だけで、単調な時計が 0 を返すことは無い。
+- `now` が 0 ではない。模型の時計は 1 から始まる。
+- 保存済みの窓の始まりも 0 ではない（`StartNonZero h`）。定理はこれを次の状態にも保つので、`now` が一度も 0 でなければ成り立つ。時刻 0 で窓を開いた履歴では、次の `now` が 0 でなくてもこの前提を満たさない。
+
+証明はこの3つが成り立つときに限る。Pekko は窓の始まりの 0 を「窓が無い」の印に使う（`FaultHandling.scala:73`）ので、時刻 0 で開いた窓は、Pekko では次の要求で開き直し、fraktor では `Some(0)` として残る。時計は 0 を返しうる（一時停止したテストの実行時の `TokioClock` は、起動の直後に `Duration::ZERO` を返す。`crates/fraktor-actor-adaptor-tokio/src/time_test.rs`）ので、この場合は原典と答えが食い違いうる。
 
 ## 流し方
 
@@ -28,6 +31,7 @@
 ```sh
 cd tools/lean
 heavy-queue run -- bash RestartHistory/extract.sh          # 訳し直し（.extract に出る）
+cp RestartHistory/.extract/Types.lean RestartHistory/.extract/Funs.lean RestartHistory/
 heavy-queue run -- lake build RestartHistory
 heavy-queue run -- lake env lean RestartHistory/Axioms.lean
 cd RestartHistory && heavy-queue run -- python3 mutants.py
@@ -35,7 +39,7 @@ cd RestartHistory && heavy-queue run -- python3 mutants.py
 
 ## 壊したコードと Spec
 
-`python3 mutants.py` が、下の 9 通りをそれぞれ訳し直して `lake build` する。9 通りとも証明が通らない。何も変えない対照（`control`）は通る。
+`python3 mutants.py` が、下の 9 通りをそれぞれ訳し直して `lake build` する。`Proofs.lean` の証明の誤りだけを KILLED と数え、heartbeat の打ち切りは TIMEOUT、生成物や模型の誤りは BUILD-FAILED と分けて出す。9 通りとも KILLED になる。何も変えない対照（`control`）は通る。
 
 | 名前 | 壊し方 | 原典の行 |
 |---|---|---|
@@ -49,4 +53,4 @@ cd RestartHistory && heavy-queue run -- python3 mutants.py
 | `spec-boundary-exclusive` | Spec の側で窓の境界を含めない | 77 |
 | `spec-no-reset` | Spec の側で窓を過ぎても数を 1 に戻さない | 82 |
 
-`window-unlimited` は、証明の失敗ではなく `whnf` の heartbeat の打ち切りで落ちる（上限が `u32::MAX` になり、比較の展開が終わらない）。
+`window-unlimited` は、以前は `1#u32` と `4294967295#u32` の単一化で heartbeat が尽きて落ちていた。今は既定の上限を目標から取り、`(1#u32).val = 1` の補題で落ちるので、証明の失敗として数える。

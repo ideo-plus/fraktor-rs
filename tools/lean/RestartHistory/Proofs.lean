@@ -203,7 +203,13 @@ theorem request_permission_refines (h : RestartHistory) (limit : RestartLimit)
         RestartLimit.for_window, RestartLimit.new]
       step*
       simp only [Spec.requestRestartPermission, Option.map_none, Option.map_some]
-      exact retries_in_window_okay_refines count start 1#u32 w now hc hn hs
+      -- The limit the code defaults to is taken from the goal, not written here, so a code that
+      -- defaults to another limit fails on `hone` instead of on unifying two literals.
+      refine WP.spec_mono (retries_in_window_okay_refines count start _ w now hc hn hs) ?_
+      intro r hr
+      have hone : (1#u32 : Std.U32).val = 1 := by scalar_tac
+      rw [hone] at hr
+      exact hr
   | some m =>
     by_cases hm : m.val = 0
     · have hlt : m.val < 1 := by scalar_tac

@@ -7,8 +7,9 @@ A code mutant edits the Rust source in the working tree, translates it with extr
 the source back before anything else runs, also when the translation fails. A Spec mutant edits
 the copy of Spec.lean only. Each mutant is then built with lake in a scratch copy of the
 tools/lean project that reuses the Aeneas release and the built packages.
-A mutant that still builds is printed as SURVIVED, one whose proofs fail as KILLED, and one whose
-build breaks without a proof error as BUILD-FAILED.
+A mutant that still builds is printed as SURVIVED, one with a proof error in Proofs.lean as
+KILLED, one whose only errors in Proofs.lean are heartbeat timeouts as TIMEOUT, and one whose
+build breaks outside Proofs.lean (the generated or model files) as BUILD-FAILED.
 """
 import os, shutil, subprocess, sys, tempfile
 
@@ -98,9 +99,14 @@ def run(name, target, old, new):
     shutil.rmtree(work, ignore_errors=True)
     if b.returncode == 0:
         return "SURVIVED"
-    if not errors:
-        return "BUILD-FAILED (no proof error; the build itself broke)\n" + out[-500:]
-    return "KILLED " + errors[0]
+    proof = [l for l in errors if l.startswith("error: RestartHistory/Proofs.lean:")]
+    if not proof:
+        # An error in the generated or model files means the mutant broke the translation, not
+        # that a proof caught it.
+        return "BUILD-FAILED (no error in Proofs.lean)\n" + "\n".join(errors[:3] or [out[-500:]])
+    if all("heartbeats" in l for l in proof):
+        return "TIMEOUT (Proofs.lean ran out of heartbeats; not a proof failure)\n" + proof[0]
+    return "KILLED " + next(l for l in proof if "heartbeats" not in l)
 
 
 if __name__ == "__main__":
