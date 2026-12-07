@@ -243,6 +243,7 @@ impl ActorSystem {
     // logger, so the scheduler's tick warning (:996) is printed.
     let event_stream = EventStream::new(system, debug.event_stream());
     event_stream.start_stdout_logger(logging.stdout_log_level());
+    event_stream.set_logger_startup_timeout(logging.logger_startup_timeout());
     Executor::lend(&executor, |executor| executor.set_event_stream(event_stream.clone()));
     // Pekko `LoggingBus.startDefaultLoggers` sets `pekko.loglevel` and takes
     // the standard out logger off (`event/Logging.scala:120-178`).
