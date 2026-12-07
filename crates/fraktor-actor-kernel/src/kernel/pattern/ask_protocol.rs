@@ -29,9 +29,11 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
+use core::ops::ControlFlow;
 use core::task::Waker;
 use core::time::Duration;
 
+use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::{deadline_timer, execution_host, DeadlineDecision};
 use portable_atomic::{AtomicU64, Ordering};
 
@@ -46,7 +48,7 @@ use crate::kernel::message::Message;
 use crate::kernel::pattern::{ReplyOutcome, ReplySink, TemporaryReply};
 use crate::kernel::routing::AskTimeoutException;
 use crate::kernel::scheduler::ScheduleError;
-use crate::kernel::sync::{Arc, Weak};
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
 use crate::kernel::timeout::Timeout;
 
 #[cfg(test)]
@@ -113,7 +115,12 @@ static NEXT_REPLIER: AtomicU64 = AtomicU64::new(0);
 
 /// The reply slot of one ask, under the kernel's lock. The waits that sleep
 /// until it changes keep their wakers in its state.
-type AskSlot = spin::Mutex<AskState>;
+type AskSlot = LockCell<AskState>;
+
+/// Returns the slot of an ask in `state`.
+fn new_slot(state: AskState) -> AskSlot {
+  LockCell::new(SpinLockFactory.new_lock(), "AskHandle::slot", state)
+}
 
 /// The temporary reply address of one ask: it ends once, through
 /// [`TemporaryReply::finish`], and hands its outcome to the reply slot.
@@ -342,8 +349,7 @@ struct AskSink {
 
 impl ReplySink for AskSink {
   fn deliver(&self, outcome: ReplyOutcome, notify: &mut dyn FnMut()) {
-    let (timed_out, (pending, forwarded), boundary, temp, deadline_timer, wakers, settle) = {
-      let mut state = self.slot.lock();
+    let (timed_out, (pending, forwarded), boundary, temp, deadline_timer, wakers, settle) = self.slot.with(|state| {
       // The deadline is read with the time the outcome is recorded at, under
       // the same lock: a reply or a stop that comes after the deadline ends
       // the ask as timed out, whatever an earlier look saw.
@@ -372,7 +378,7 @@ impl ReplySink for AskSink {
         state.take_wakers(),
         settle,
       )
-    };
+    });
     if let Some(boundary) = boundary.and_then(|boundary| boundary.upgrade()) {
       boundary.close();
     }
@@ -411,7 +417,7 @@ impl ReplySink for AskSink {
 /// Ends the ask as timed out once its deadline has passed. Every entry checks
 /// it first, so a reply after the deadline finds the ask timed out.
 fn expire_if_due(reply: &AskReply) {
-  let due = reply.sink().slot.lock().due();
+  let due = reply.sink().slot.with(|state| state.due());
   if let Some(cause) = due {
     reply.finish(ReplyOutcome::TimedOut(cause));
   }
@@ -422,19 +428,18 @@ fn expire_if_due(reply: &AskReply) {
 /// time, and a pending one keeps no deadline, so it stays pending until a
 /// reply or a stop.
 fn end_deadline_with_system(reply: &AskReply) -> Option<AskTimeoutException> {
-  let (due, armed) = {
-    let mut state = reply.sink().slot.lock();
+  let (due, armed) = reply.sink().slot.with(|state| {
     if state.outcome.is_some() {
       return None;
     }
-    match state.due() {
+    Some(match state.due() {
       | Some(cause) => (Some(cause), None),
       | None => {
         state.deadline = AskDeadline::Discarded;
         (None, state.deadline_timer.take())
       },
-    }
-  };
+    })
+  })?;
   if let Some(armed) = armed {
     armed.stop();
   }
@@ -466,7 +471,7 @@ fn wake_all(wakers: Vec<Waker>) {
 
 /// The ask an armed deadline keeps alive, with its reply address when the
 /// arming side has it, until the ask ends.
-type ReplyHold = Arc<spin::Mutex<Option<(Arc<AskReply>, Option<ActorRef>)>>>;
+type ReplyHold = Arc<LockCell<Option<(Arc<AskReply>, Option<ActorRef>)>>>;
 
 /// The armed deadline of an ask that is watched or piped: what stops its
 /// decision, and the hold through which the decision keeps the ask.
@@ -488,7 +493,7 @@ impl ArmedDeadline {
   /// Stops the decision and lets go of the ask.
   fn stop(self) {
     (self.cancel)();
-    let held = self.hold.lock().take();
+    let held = self.hold.with(Option::take);
     drop(held);
   }
 }
@@ -496,12 +501,13 @@ impl ArmedDeadline {
 /// Arms the deadline of `reply`, unless it is armed, the ask has no deadline,
 /// or the ask has ended.
 fn arm_deadline(reply: &Arc<AskReply>, address: Option<&ActorRef>) {
-  let mut state = reply.sink().slot.lock();
-  if state.outcome.is_none() && state.deadline_timer.is_none() {
-    if let Some(deadline) = state.deadline.instant() {
-      state.deadline_timer = Some(schedule_deadline(reply, address.cloned(), deadline, state.timer));
+  reply.sink().slot.with(|state| {
+    if state.outcome.is_none() && state.deadline_timer.is_none() {
+      if let Some(deadline) = state.deadline.instant() {
+        state.deadline_timer = Some(schedule_deadline(reply, address.cloned(), deadline, state.timer));
+      }
     }
-  }
+  });
 }
 
 /// Arms the deadline of the ask whose reply address is `reply`.
@@ -512,15 +518,15 @@ fn schedule_deadline(
   timer: AskTimer,
 ) -> ArmedDeadline {
   let delay = deadline.saturating_sub((timer.now)());
-  let hold: ReplyHold = Arc::new(spin::Mutex::new(Some((Arc::clone(reply), address))));
+  let hold: ReplyHold =
+    Arc::new(LockCell::new(SpinLockFactory.new_lock(), "ArmedDeadline::hold", Some((Arc::clone(reply), address))));
   let held = Arc::clone(&hold);
   // The decision runs in the timer's context and calls no user code: it only
   // decides that the deadline has passed, and the expiry, which tells the
   // watchers and the piped recipients, goes back to the timer as the delivery.
   let decide: TimerDecision = Box::new(move || {
-    let (reply, address) = held.lock().clone()?;
-    let (due, previous) = {
-      let mut state = reply.sink().slot.lock();
+    let (reply, address) = held.with(|held| held.clone())?;
+    let (due, previous) = reply.sink().slot.with(|state| {
       let due = state.due().is_some();
       // A deadline the asked actor's system discarded is not armed again.
       let previous = if !due && state.outcome.is_none() && state.deadline.instant().is_some() {
@@ -529,7 +535,7 @@ fn schedule_deadline(
         None
       };
       (due, previous)
-    };
+    });
     drop(previous);
     if due {
       let delivery: TimerJob = Box::new(move || expire_if_due(&reply));
@@ -585,7 +591,7 @@ impl AskHandle {
   fn settled(outcome: AskOutcome) -> Self {
     let mut state = AskState::new(AskDeadline::Unspecified, AskTimer::LINKED);
     state.outcome = Some(outcome);
-    Self { slot: Arc::new(spin::Mutex::new(state)), reply: None, wait_drivers: None, address: None }
+    Self { slot: Arc::new(new_slot(state)), reply: None, wait_drivers: None, address: None }
   }
 
   fn expire_if_due(&self) {
@@ -598,7 +604,7 @@ impl AskHandle {
   /// timeout.
   pub(crate) fn is_completed(&self) -> bool {
     self.expire_if_due();
-    self.slot.lock().outcome.is_some()
+    self.slot.with(|state| state.outcome.is_some())
   }
 
   /// Waits for a reply, at most `max`, and tells the ask's deadline from the
@@ -615,29 +621,36 @@ impl AskHandle {
     let waker = sleeper.as_ref().map_or_else(|| Waker::noop().clone(), |sleeper| Waker::from(Arc::clone(sleeper)));
     loop {
       self.expire_if_due();
-      let mut state = self.slot.lock();
-      if let Some(result) = state.result_for_wait(outer) {
-        state.forget(&waker);
-        return result;
+      // `Break(Ok(..))` is the answer, `Break(Err(cause))` a deadline that
+      // passed before the wait's limit, and `Continue(sleep)` the next sleep.
+      let step = self.slot.with(|state| {
+        if let Some(result) = state.result_for_wait(outer) {
+          state.forget(&waker);
+          return ControlFlow::Break(Ok(result));
+        }
+        if limit.passed() {
+          state.forget(&waker);
+          // Another thread may be ending the ask as timed out and not have
+          // recorded it yet; a deadline before this wait's limit still decides.
+          let due = state.due().filter(|_| state.deadline.instant().is_some_and(|deadline| deadline <= outer));
+          return match due {
+            | Some(cause) => ControlFlow::Break(Err(cause)),
+            | None => ControlFlow::Break(Ok(Err(AskFailure::WaitTimedOut))),
+          };
+        }
+        state.register(&waker);
+        ControlFlow::Continue(WaitDeadline::At(state.wait_deadline(outer)))
+      });
+      match step {
+        | ControlFlow::Break(Ok(result)) => return result,
+        | ControlFlow::Break(Err(cause)) => {
+          // End the ask before answering that it timed out, so that its reply
+          // address leaves `/temp` and its holds now, not at the next look.
+          self.expire_if_due();
+          return self.slot.with(|state| state.result_for_wait(outer)).unwrap_or(Err(AskFailure::AskTimedOut(cause)));
+        },
+        | ControlFlow::Continue(sleep) => sleep.pause(sleeper.as_ref().map(|sleeper| sleeper.signal()), Duration::MAX),
       }
-      if limit.passed() {
-        state.forget(&waker);
-        // Another thread may be ending the ask as timed out and not have
-        // recorded it yet; a deadline before this wait's limit still decides.
-        let due = state.due().filter(|_| state.deadline.instant().is_some_and(|deadline| deadline <= outer));
-        drop(state);
-        let Some(cause) = due else {
-          return Err(AskFailure::WaitTimedOut);
-        };
-        // End the ask before answering that it timed out, so that its reply
-        // address leaves `/temp` and its holds now, not at the next look.
-        self.expire_if_due();
-        return self.slot.lock().result_for_wait(outer).unwrap_or(Err(AskFailure::AskTimedOut(cause)));
-      }
-      state.register(&waker);
-      let sleep = WaitDeadline::At(state.wait_deadline(outer));
-      drop(state);
-      sleep.pause(sleeper.as_ref().map(|sleeper| sleeper.signal()), Duration::MAX);
     }
   }
 
@@ -648,13 +661,10 @@ impl AskHandle {
   /// `PromiseActorRef`, whose scheduled timeout is cancelled on completion
   /// (`AskSupport.scala:728-744`, `PromiseActorRef.apply`).
   pub(crate) fn on_settle(&self, settle: AskSettle) {
-    let (settled, replaced) = {
-      let mut state = self.slot.lock();
-      match state.final_result() {
-        | Some(result) => (Some((settle, result)), None),
-        | None => (None, state.on_settle.replace(settle)),
-      }
-    };
+    let (settled, replaced) = self.slot.with(|state| match state.final_result() {
+      | Some(result) => (Some((settle, result)), None),
+      | None => (None, state.on_settle.replace(settle)),
+    });
     // A callback registered before is dropped here, after the lock is released.
     drop(replaced);
     match settled {
@@ -672,7 +682,7 @@ impl AskHandle {
   pub(crate) fn pipe_to(&self, recipient: ActorRef) {
     let sender = recipient.no_sender();
     self.expire_if_due();
-    let piped = self.slot.lock().pipe(recipient.clone(), sender.clone());
+    let piped = self.slot.with(|state| state.pipe(recipient.clone(), sender.clone()));
     match piped {
       | Piped::Settled(message) => recipient.tell(message, sender),
       | Piped::Queued => {
@@ -719,7 +729,7 @@ impl ActorRef {
     timer: AskTimer,
     send: impl FnOnce(ActorRef) -> R,
   ) -> (AskHandle, Option<R>) {
-    let slot = Arc::new(spin::Mutex::new(AskState::new(deadline, timer)));
+    let slot = Arc::new(new_slot(AskState::new(deadline, timer)));
     let reply = Arc::new(TemporaryReply::new(AskSink { slot: slot.clone() }));
     let handler = {
       let reply = reply.clone();
@@ -746,11 +756,12 @@ impl ActorRef {
       },
       | message => TemporaryReply::route_system_message(Some(&*route_reply), message, recipient),
     });
-    slot.lock().boundary = Some(Arc::downgrade(&fn_boundary));
+    let replaced = slot.with(|state| state.boundary.replace(Arc::downgrade(&fn_boundary)));
+    drop(replaced);
     // The deadline rides on the scheduler of the asked actor's system, as
     // Pekko's `PromiseActorRef.apply` takes the scheduler of the recipient's
     // provider (`AskSupport.scala` L379, L725), so it ends with that system.
-    if !matches!(slot.lock().deadline, AskDeadline::Unspecified) {
+    if slot.with(|state| !matches!(state.deadline, AskDeadline::Unspecified)) {
       if let Some(system) = self.system_tables() {
         let deadline = Box::new(AskDeadlineWithSystem(Arc::downgrade(&reply)));
         if let Err(cause) = system.register_system_bound_deadline(deadline) {
@@ -764,7 +775,8 @@ impl ActorRef {
     // the provider of the asked actor (`pattern/AskSupport.scala` L598-599).
     if let Some(tree) = self.actor_tree() {
       let temp = TempActorRegistration::register(&tree, name, &replier);
-      slot.lock().temp = Some(temp);
+      let replaced = slot.with(|state| state.temp.replace(temp));
+      drop(replaced);
     }
     let wait_drivers = self.wait_drivers();
     let address = replier.clone();
