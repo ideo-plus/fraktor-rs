@@ -1,4 +1,4 @@
-use crate::domain::{CaseFacts, Count, NodeFacts, RecordList, Status};
+use crate::domain::{CaseFacts, Count, CountProblems, NodeFacts, RecordList, Status};
 
 /// The problems `rollup.not_built_problems` reports for one node, one field
 /// per message. A `u32` field counts a message reported once per record.
@@ -236,5 +236,8 @@ fn mixed_sum_mismatch(cases: CaseFacts, records_len: u32) -> bool {
 
 /// `rollup.is_done`.
 pub fn is_done(node: NodeFacts) -> bool {
-  node.status.counts_as_done() && RollupProblems::of(node).is_empty() && node.ignored_green_tests() == 0
+  node.status.counts_as_done()
+    && RollupProblems::of(node).is_empty()
+    && CountProblems::green_counts_clean(node)
+    && node.ignored_green_tests() == 0
 }

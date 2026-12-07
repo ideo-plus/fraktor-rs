@@ -23,31 +23,25 @@ use core::time::Duration;
 use std::cell::RefCell;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::time::Instant;
 
-use fraktor_actor_kernel::kernel::actor::ActorIdentity;
-use fraktor_actor_kernel::kernel::actor::DeadLetter;
-use fraktor_actor_kernel::kernel::actor::Identify;
-use fraktor_actor_kernel::kernel::actor::Kill;
-use fraktor_actor_kernel::kernel::actor::PoisonPill;
 use fraktor_actor_kernel::kernel::actor::Props;
-use fraktor_actor_kernel::kernel::actor::SuppressedDeadLetter;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_ref::WeakActorRef;
 use fraktor_actor_kernel::kernel::actor_system::WeakActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 
 use crate::test_kit::expected_messages::ClassOf;
+use crate::test_kit::set_auto_pilot::SetAutoPilot;
+use crate::test_kit::set_ignore::SetIgnore;
 use crate::test_kit::AutoPilot;
 use crate::test_kit::ReceiveWhile;
 use crate::test_kit::ReceivedMessage;
 use crate::test_kit::TestActor;
+use crate::test_kit::TestActorQueue;
 use crate::test_kit_extension::TestKitSettings;
 
 #[cfg(test)]
@@ -65,6 +59,12 @@ static TEST_ACTOR_ID: AtomicUsize = AtomicUsize::new(0);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// The default interval at which Pekko's `awaitCond` evaluates a condition.
 const CONDITION_INTERVAL: Duration = Duration::from_millis(100);
+/// The most messages a wait whose time is up delivers while it looks for a
+/// message to the test actor.
+const SETTLE_LIMIT: usize = 1024;
+/// How long `TestKitBase` waits for its test actor to start, before dilation,
+/// as Pekko's `testActor` does.
+const TEST_ACTOR_START_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The part of a test kit that receives messages and checks them.
 ///
@@ -79,7 +79,7 @@ const CONDITION_INTERVAL: Duration = Duration::from_millis(100);
 pub(crate) struct TestKitBase {
   system: WeakActorSystem,
   test_actor: ActorRef,
-  actor: Arc<TestActor>,
+  queue: Arc<TestActorQueue>,
   last_message: Option<ReceivedMessage>,
   settings: TestKitSettings,
   scope: Rc<RefCell<Option<Instant>>>,
@@ -88,29 +88,48 @@ pub(crate) struct TestKitBase {
 
 impl TestKitBase {
   /// Creates the test actor named `name`, or the default name, in `system`.
+  ///
+  /// Mirrors `TestKitBase.testActor`: the actor starts below `/system` with a
+  /// name numbered apart from every other test actor, and the call waits until
+  /// it has started, as Pekko's `awaitCond(isStarted)` does for three dilated
+  /// seconds.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the system refuses the actor or it does not start in time.
   pub(crate) fn new(system: WeakActorSystem, settings: TestKitSettings, name: Option<&str>) -> Self {
-    let actor = Arc::new(TestActor::new());
-    let handler_actor = Arc::clone(&actor);
-    let label = match name {
-      | Some(name) => format!("{name}-{}", TEST_ACTOR_ID.fetch_add(1, Ordering::Relaxed)),
-      | None => format!("{DEFAULT_TEST_ACTOR_NAME}-{}", TEST_ACTOR_ID.fetch_add(1, Ordering::Relaxed)),
-    };
-    let test_actor = spawn_function_ref(&system, &label, handler_actor);
-    // The test actor places the children a test starts under it under
-    // a stopping strategy, as Pekko's `TestActor` does: it forwards
-    // its supervisor strategy, which `TestKit` sets to
-    // `OneForOneStrategy` with a stop directive, to the actor it
-    // delegates to. The port's test actor is a function reference,
-    // whose strategy for children is recorded on its entry instead.
-    system.register_supervisor_strategy(&test_actor, SupervisorStrategy::stopping_strategy());
-    Self {
+    let queue = Arc::new(TestActorQueue::new());
+    let label =
+      format!("{}-{}", name.unwrap_or(DEFAULT_TEST_ACTOR_NAME), TEST_ACTOR_ID.fetch_add(1, Ordering::Relaxed));
+    let test_actor = spawn_test_actor(&system, &label, Arc::clone(&queue));
+    let base = Self {
       system,
       test_actor,
-      actor,
+      queue,
       last_message: None,
       settings,
       scope: Rc::new(RefCell::new(None)),
       last_was_no_msg: false,
+    };
+    base.await_start(settings.dilated(TEST_ACTOR_START_TIMEOUT));
+    base
+  }
+
+  /// Drives the system until the test actor has started, checking every
+  /// [`POLL_INTERVAL`] as Pekko's `awaitCond(isStarted, .., 10.millis)` does.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the test actor has not started within `max`.
+  fn await_start(&self, max: Duration) {
+    let deadline = Instant::now() + max;
+    while !self.queue.has_started() {
+      let left = deadline.saturating_duration_since(Instant::now());
+      assert!(left > Duration::ZERO, "timeout {max:?} expired while the test actor started");
+      if self.system.run_one() {
+        continue;
+      }
+      self.await_one(left.min(POLL_INTERVAL));
     }
   }
 
@@ -169,13 +188,19 @@ impl TestKitBase {
   }
 
   /// Installs the filter that drops matching messages before they are queued.
+  ///
+  /// Mirrors `ignoreMsg`, which tells the test actor `SetIgnore`: messages
+  /// already in its mailbox are still judged by the filter they were sent
+  /// under.
   pub(crate) fn ignore_msg(&self, filter: Box<dyn Fn(&Message) -> bool + Send>) {
-    self.actor.set_ignore(filter);
+    self.test_actor.tell(SetIgnore::new(filter), self.system.dead_letters());
   }
 
   /// Installs the pilot that runs for each message before it is queued.
+  ///
+  /// Mirrors `setAutoPilot`, which tells the test actor `SetAutoPilot`.
   pub(crate) fn set_auto_pilot(&self, pilot: Box<dyn AutoPilot>) {
-    self.actor.set_auto_pilot(pilot);
+    self.test_actor.tell(SetAutoPilot::new(pilot), self.system.dead_letters());
   }
 
   /// Waits for the next message and returns it when it equals `expected`.
@@ -228,10 +253,11 @@ impl TestKitBase {
   /// costs at most `max` rather than `n * max`.
   pub(crate) fn receive_n(&mut self, n: usize, max: Duration) -> Vec<ReceivedMessage> {
     let stop = Instant::now() + max;
+    let mut budget = SETTLE_LIMIT;
     let mut received = Vec::with_capacity(n);
     for got in 0..n {
       let remaining = stop.saturating_duration_since(Instant::now());
-      let Some(message) = self.receive_one(remaining) else {
+      let Some(message) = self.receive_one_settling(remaining, &mut budget) else {
         panic!("timeout ({max:?}) while expecting {n} messages (got {got})");
       };
       received.push(message);
@@ -272,13 +298,14 @@ impl TestKitBase {
     let mut picked = Vec::new();
     let mut last_picked = None;
     let mut waited = false;
+    let mut budget = SETTLE_LIMIT;
     while picked.len() < limits.message_limit() {
       waited = true;
       let mut wait = stop.saturating_duration_since(Instant::now());
       if let Some(idle) = limits.idle_limit() {
         wait = wait.min(idle);
       }
-      let Some(received) = self.receive_one(wait) else {
+      let Some(received) = self.receive_one_settling(wait, &mut budget) else {
         break;
       };
       match pick(received.message()) {
@@ -287,7 +314,7 @@ impl TestKitBase {
           last_picked = Some(received);
         },
         | None => {
-          self.actor.put_back(received);
+          self.queue.put_back(received);
           break;
         },
       }
@@ -360,7 +387,7 @@ impl TestKitBase {
     let start = Instant::now();
     let finish = start + max;
     loop {
-      if let Some(received) = self.actor.take_next() {
+      if let Some(received) = self.queue.take_next() {
         let elapsed = start.elapsed();
         panic!(
           "assertion failed: received unexpected message {:?} after {} millis",
@@ -370,6 +397,10 @@ impl TestKitBase {
       }
       let left = finish.saturating_duration_since(Instant::now());
       if left == Duration::ZERO {
+        let mut budget = SETTLE_LIMIT;
+        if self.settle(&mut budget) {
+          continue;
+        }
         self.last_was_no_msg = true;
         return;
       }
@@ -393,9 +424,10 @@ impl TestKitBase {
   /// abandoned at the deadline.
   pub(crate) fn fish_for_message(&mut self, max: Duration, predicate: impl Fn(&Message) -> bool) -> Message {
     let end = Instant::now() + max;
+    let mut budget = SETTLE_LIMIT;
     loop {
       let remaining = end.saturating_duration_since(Instant::now());
-      let Some(received) = self.receive_one(remaining) else {
+      let Some(received) = self.receive_one_settling(remaining, &mut budget) else {
         panic!("timeout ({max:?}) during fishForMessage");
       };
       if predicate(received.message()) {
@@ -413,9 +445,10 @@ impl TestKitBase {
   /// that is already queued is still taken at the deadline.
   pub(crate) fn fish_for_specific_message<T>(&mut self, max: Duration, pick: impl Fn(&Message) -> Option<T>) -> T {
     let end = Instant::now() + max;
+    let mut budget = SETTLE_LIMIT;
     loop {
       let remaining = end.saturating_duration_since(Instant::now());
-      let Some(received) = self.receive_one(remaining) else {
+      let Some(received) = self.receive_one_settling(remaining, &mut budget) else {
         panic!("timeout ({max:?}) during fishForSpecificMessage");
       };
       if let Some(value) = pick(received.message()) {
@@ -539,26 +572,41 @@ impl TestKitBase {
   /// `TestKitBase.receiveOne`:
   ///
   /// 1. Take a queued message if there is one.
-  /// 2. If the deadline has passed, report that nothing arrived.
+  /// 2. If the deadline has passed, [`settle`](Self::settle) the system once
+  ///    and take the message that settling queued, or report that nothing
+  ///    arrived.
   /// 3. Otherwise deliver one message of the system, so an actor that runs on
-  ///    the test thread queues its reply within the same call, as it would on
-  ///    the calling-thread dispatcher.
+  ///    the test thread queues its reply within the same call.
   /// 4. When nothing was ready, wait a short interval at the boundary and
   ///    deliver one message, then try again.
   ///
-  /// Because the deadline is checked between single deliveries, a wait ends on
-  /// time even while another actor keeps sending.
+  /// Because the deadline is checked between single deliveries and settling
+  /// is bounded, a wait ends on time even while another actor keeps sending.
   pub(crate) fn receive_one(&mut self, max: Duration) -> Option<ReceivedMessage> {
+    let mut budget = SETTLE_LIMIT;
+    self.receive_one_settling(max, &mut budget)
+  }
+
+  /// Does what [`receive_one`](Self::receive_one) does, settling at most
+  /// `budget` messages once the time is up and spending them from `budget`.
+  ///
+  /// A call that waits for several messages under one deadline shares one
+  /// budget across its waits, so messages that keep arriving after the
+  /// deadline cannot keep it settling.
+  fn receive_one_settling(&mut self, max: Duration, budget: &mut usize) -> Option<ReceivedMessage> {
     let max = self.clamp(max);
     self.last_was_no_msg = false;
     let deadline = Instant::now() + max;
     loop {
-      if let Some(received) = self.actor.take_next() {
+      if let Some(received) = self.queue.take_next() {
         self.last_message = Some(received.clone());
         return Some(received);
       }
       let remaining = deadline.saturating_duration_since(Instant::now());
       if remaining == Duration::ZERO {
+        if self.settle(budget) {
+          continue;
+        }
         self.last_message = None;
         return None;
       }
@@ -567,6 +615,26 @@ impl TestKitBase {
       }
       self.await_one(remaining.min(POLL_INTERVAL));
     }
+  }
+
+  /// Delivers the messages the system still holds, until the test actor has
+  /// queued one, nothing is left, or `budget` is spent. Each delivery spends
+  /// one from `budget`. Returns whether the queue of the test actor holds a message.
+  ///
+  /// Pekko's test actor runs on the calling-thread dispatcher, so a message
+  /// sent to it is in the queue before `tell` returns, and a wait whose time
+  /// is up still finds it. The port's test actor has a mailbox, so a wait
+  /// whose time is up settles the system before it reports that nothing
+  /// arrived. The limit keeps an actor that never stops sending from holding
+  /// the wait past its deadline.
+  fn settle(&self, budget: &mut usize) -> bool {
+    while *budget > 0 && !self.queue.has_messages() {
+      if !self.system.run_one() {
+        break;
+      }
+      *budget -= 1;
+    }
+    self.queue.has_messages()
   }
 
   /// Starts a child of the test actor.
@@ -582,68 +650,9 @@ impl TestKitBase {
   }
 }
 
-/// Creates a function reference in `system` whose messages run `actor`.
-///
-/// The reference receives `PoisonPill`, `Kill`, and `Identify` itself, as
-/// Pekko's `ActorCell.autoReceiveMessage` does for the `TestActor`, so none of
-/// them reaches `actor`. `Identify` is answered with an `ActorIdentity` naming
-/// the reference, sent from the reference. `PoisonPill` stops the reference,
-/// and so does `Kill`, because the `ActorKilledException` it raises reaches
-/// the system guardian, whose default decider stops the child.
-///
-/// The handler runs on the sender's thread, which may not hold the system's
-/// permit while another thread drives the system. It therefore asks the
-/// system guardian to stop the reference, as Pekko's `ActorSystem.stop` does,
-/// and the reference stops when the system next runs the guardian, as the
-/// pill runs from the `TestActor`'s mailbox in Pekko. A message that arrives
-/// after the pill or `Kill` goes to dead letters, as one queued behind it in
-/// Pekko's mailbox does once the actor has stopped; a dead letter that
-/// arrives then is dropped, as the stopped reference drops it, so a probe
-/// that subscribes to dead letters does not receive its own forever. The
-/// handler names its own reference through a weak handle, because a strong
-/// one would keep its own handler alive.
-///
-/// Whatever stops the reference, `actor` then sends its queue to dead letters,
-/// as `TestActor.postStop` does. The termination callback holds `actor`
-/// weakly, because the system keeps the callback until it ends; the stopped
-/// reference it is given still holds the handler, and through it `actor`.
-fn spawn_function_ref(system: &WeakActorSystem, name: &str, actor: Arc<TestActor>) -> ActorRef {
-  let own = Arc::new(OnceLock::<WeakActorRef>::new());
-  let handler_own = Arc::clone(&own);
-  let handler_actor = Arc::clone(&actor);
-  let stopper = system.clone();
-  let stop_requested = AtomicBool::new(false);
-  let reference = system.function_ref(name, move |sender: &ActorRef, message: Message| {
-    let stops = message.is::<PoisonPill>() || message.is::<Kill>();
-    if !stops && !message.is::<Identify>() && !stop_requested.load(Ordering::Acquire) {
-      handler_actor.receive(sender, message);
-      return;
-    }
-    let Some(reference) = handler_own.get().and_then(WeakActorRef::upgrade) else {
-      return;
-    };
-    if stops && !stop_requested.swap(true, Ordering::AcqRel) {
-      stopper.stop_through_guardian(&reference);
-    } else if !stop_requested.load(Ordering::Acquire) {
-      if let Some(identify) = message.downcast_ref::<Identify>() {
-        sender.tell(ActorIdentity::from_message(identify.message_id().clone(), Some(reference.clone())), reference);
-      }
-    } else if !message.is::<DeadLetter>() && !message.is::<SuppressedDeadLetter>() {
-      let letter = DeadLetter::from_message(message, sender.clone(), reference);
-      stopper.dead_letters().tell(letter, sender.clone());
-    }
-  });
-  own.set(reference.downgrade()).ok();
-  let path = reference.path();
-  let stopped_actor = Arc::downgrade(&actor);
-  let stopped_system = system.clone();
-  system.on_termination(move |stopped: &ActorRef| {
-    if stopped.path() != path {
-      return;
-    }
-    if let Some(actor) = stopped_actor.upgrade() {
-      actor.post_stop(stopped, stopped_system.dead_letters());
-    }
-  });
-  reference
+/// Starts the test actor named `name` below `/system`, queueing into `queue`.
+fn spawn_test_actor(system: &WeakActorSystem, name: &str, queue: Arc<TestActorQueue>) -> ActorRef {
+  system
+    .system_actor_of(TestActor::props(queue), name)
+    .unwrap_or_else(|error| panic!("the test actor {name} could not start: {error:?}"))
 }
