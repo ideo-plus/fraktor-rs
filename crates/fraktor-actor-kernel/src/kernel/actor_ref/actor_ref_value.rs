@@ -587,6 +587,17 @@ impl ActorRef {
     self.detached
   }
 
+  /// Returns this handle with its system messages dropped, so a `Watch` on
+  /// it never answers that it has stopped, while its messages keep their
+  /// delivery.
+  ///
+  /// Mirrors Pekko's `MinimalActorRef`, whose `sendSystemMessage` does
+  /// nothing (`ActorRef.scala:475・489`): a reference outside every system,
+  /// such as the standard out logger, is never watched to its end.
+  pub(crate) fn minimal(self) -> Self {
+    Self { detached: true, ..self }
+  }
+
   /// Returns a handle with this actor's identity that posts into a delivery
   /// entity that swallows everything.
   ///

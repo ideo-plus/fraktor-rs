@@ -64,12 +64,13 @@ impl StandardOutLogger {
   ///
   /// Mirrors `StandardOutLogger` as the `MinimalActorRef` it is in Pekko:
   /// outside every system, it prints each log event it is told on the spot,
-  /// and has no mailbox.
+  /// has no mailbox, and drops its system messages, so the unsubscriber that
+  /// watches it never takes it off.
   pub(crate) fn actor_ref() -> ActorRef {
     REFERENCE
       .call_once(|| {
         let path = ActorPath::from_string(PATH).expect("the path of the standard out logger is valid");
-        next_actor_ref(path, Arc::new(FunctionBoundary::new(Arc::new(receive))))
+        next_actor_ref(path, Arc::new(FunctionBoundary::new(Arc::new(receive)))).minimal()
       })
       .clone()
   }

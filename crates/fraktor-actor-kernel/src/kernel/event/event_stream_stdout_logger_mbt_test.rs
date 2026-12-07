@@ -80,11 +80,19 @@ fn observe(stream: &EventStream, action: &str) -> Row {
   Row { action: action.to_string(), subs, level }
 }
 
+/// Where a replay leaves the run: a row no call reproduces, or the first row
+/// whose state the stream does not reach.
+#[derive(Debug, PartialEq)]
+enum Departure {
+  NoCall { step: usize, action: String },
+  Differs { step: usize, expected: Row, observed: Row },
+}
+
 /// Replays `rows`, answering the first row the stream departs from.
-fn replay(rows: &[Row]) -> Result<(), String> {
+fn replay(rows: &[Row]) -> Result<(), Departure> {
   let system = ActorSystem::new("StdoutLoggerMbt", Arc::new(ChannelBoundary::new()));
   let stream = EventStream::new(system.downgrade(), false);
-  for (index, row) in rows.iter().enumerate() {
+  for (step, row) in rows.iter().enumerate() {
     match row.action.as_str() {
       | "init" => {},
       | "startStdoutLogger" => stream.start_stdout_logger(LogLevel::Warning),
@@ -94,11 +102,12 @@ fn replay(rows: &[Row]) -> Result<(), String> {
         stream.start_default_loggers(&[StandardOutLogger::actor_ref()], LogLevel::Info);
       },
       | "stopDefaultLoggersWith(\"none\")" => drop(stream.stop_default_loggers()),
-      | other => return Err(format!("step {index}: no call for `{other}`")),
+      | other => return Err(Departure::NoCall { step, action: other.to_string() }),
     }
     let observed = observe(&stream, &row.action);
     if observed != *row {
-      return Err(format!("step {index}: expected {row:?}, observed {observed:?}"));
+      let expected = Row { action: row.action.clone(), subs: row.subs.clone(), level: row.level };
+      return Err(Departure::Differs { step, expected, observed });
     }
   }
   Ok(())
@@ -110,25 +119,56 @@ fn stdout_logger_replays_the_runs() {
   assert_eq!(runs.len(), 3, "the fixture holds the three runs");
   for (run, rows) in runs {
     if let Err(departure) = replay(&rows) {
-      panic!("{run} {departure}");
+      panic!("{run} {departure:?}");
     }
   }
 }
 
 // Negative control: each mutant, written by scripts/quint_run_fixtures.py,
-// breaks one of the three points, and what the real stream does is not its run.
+// breaks one of the three points, and the real stream departs from its run at
+// the action the mutant breaks, with the state the original reaches there.
 #[test]
 fn stdout_logger_rejects_each_mutant() {
-  for (mutant, fixture) in [
-    ("keep_after_start", include_str!("../../../../fraktor-actor/tests/stdout_logger_keep_after_start_traces.json")),
-    ("default_keeps", include_str!("../../../../fraktor-actor/tests/stdout_logger_default_keeps_traces.json")),
-    ("no_resetup", include_str!("../../../../fraktor-actor/tests/stdout_logger_no_resetup_traces.json")),
+  for (mutant, fixture, step, action, subs, level) in [
+    (
+      "keep_after_start",
+      include_str!("../../../../fraktor-actor/tests/stdout_logger_keep_after_start_traces.json"),
+      2,
+      "endStartupLoggingWith(\"none\")",
+      &[][..],
+      3,
+    ),
+    (
+      "default_keeps",
+      include_str!("../../../../fraktor-actor/tests/stdout_logger_default_keeps_traces.json"),
+      2,
+      "startDefaultLoggersWith(\"none\", false)",
+      &[][..],
+      3,
+    ),
+    (
+      "no_resetup",
+      include_str!("../../../../fraktor-actor/tests/stdout_logger_no_resetup_traces.json"),
+      3,
+      "stopDefaultLoggersWith(\"none\")",
+      &[1, 2][..],
+      2,
+    ),
   ] {
     let runs = runs(fixture);
     assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
     for (run, rows) in runs {
       let departure = replay(&rows).expect_err(&format!("{mutant} {run}: the stream follows the mutant"));
-      assert!(departure.starts_with("step "), "{mutant} {run}: {departure}");
+      let Departure::Differs { step: departed, expected, observed } = departure else {
+        panic!("{mutant} {run}: a row has no call: {departure:?}");
+      };
+      assert_eq!((departed, expected.action.as_str()), (step, action), "{mutant} {run}: departs elsewhere");
+      let observed_subs: Vec<i64> = observed.subs.into_iter().collect();
+      assert_eq!(
+        (observed_subs.as_slice(), observed.level),
+        (subs, level),
+        "{mutant} {run}: the stream reaches another state"
+      );
     }
   }
 }
