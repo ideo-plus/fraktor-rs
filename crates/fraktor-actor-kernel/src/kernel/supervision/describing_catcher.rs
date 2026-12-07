@@ -17,6 +17,8 @@
 //! A failure catcher that names the values its inner catcher cannot.
 
 use alloc::boxed::Box;
+use alloc::string::String;
+use core::any::Any;
 
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 
@@ -40,13 +42,41 @@ impl DescribingCatcher {
   pub(crate) fn wrap(inner: Arc<dyn FailureCatcher>, descriptions: FailureDescriptions) -> Arc<dyn FailureCatcher> {
     Arc::from(Box::new(Self { inner, descriptions }) as Box<dyn FailureCatcher>)
   }
+
+  /// Describes `payload` under the inner catcher, so a `Display` that panics
+  /// leaves the failure undescribed instead of unwinding through the caller's
+  /// supervision.
+  fn describe(&self, payload: &(dyn Any + Send)) -> Option<(&'static str, String)> {
+    let mut described = None;
+    if let RunOutcome::Failed { payload: Some(thrown), .. } =
+      self.inner.run(&mut || described = self.descriptions.describe(payload))
+    {
+      self.drop_caught(thrown);
+    }
+    described
+  }
+
+  /// Drops the value a panicking description threw under the inner catcher,
+  /// a few times over for a value whose `Drop` panics again, and leaks what
+  /// is left after that.
+  fn drop_caught(&self, thrown: Box<dyn Any + Send>) {
+    let mut later = thrown;
+    for _ in 0..3 {
+      let mut slot = Some(later);
+      match self.inner.run(&mut || drop(slot.take())) {
+        | RunOutcome::Failed { payload: Some(next), .. } => later = next,
+        | RunOutcome::Completed | RunOutcome::Failed { payload: None, .. } => return,
+      }
+    }
+    core::mem::forget(later);
+  }
 }
 
 impl FailureCatcher for DescribingCatcher {
   fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
     match self.inner.run(body) {
       | RunOutcome::Failed { message: None, cause_type, payload: Some(payload) } => {
-        match self.descriptions.describe(payload.as_ref()) {
+        match self.describe(payload.as_ref()) {
           | Some((cause_type, message)) => {
             RunOutcome::Failed { message: Some(message), cause_type, payload: Some(payload) }
           },

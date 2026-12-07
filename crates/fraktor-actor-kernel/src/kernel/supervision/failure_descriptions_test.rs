@@ -125,6 +125,31 @@ fn a_boxed_error_is_described_without_a_listing() {
   );
 }
 
+#[derive(Debug)]
+struct UndisplayableError;
+
+impl fmt::Display for UndisplayableError {
+  fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    panic!("the description itself fails")
+  }
+}
+
+impl core::error::Error for UndisplayableError {}
+
+#[test]
+fn a_description_that_panics_leaves_the_failure_undescribed() {
+  let mut system = ActorSystem::new("undisplayable", Arc::new(ChannelBoundary::new()));
+  let errors = published_failures(&mut system, || {
+    let error: Box<dyn core::error::Error + Send + Sync> = Box::new(UndisplayableError);
+    Box::new(error)
+  });
+  assert_eq!(
+    errors,
+    [(String::new(), Some(String::from(core::any::type_name::<Box<dyn Any + Send>>())), false)],
+    "the failure still reaches supervision and is logged as it was before the description"
+  );
+}
+
 #[test]
 fn string_payloads_are_described_as_before() {
   let mut system = ActorSystem::with_setup("strings", Arc::new(ChannelBoundary::new()), listing_boom());
