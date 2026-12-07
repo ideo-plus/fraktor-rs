@@ -65,9 +65,6 @@ fn new_bus(spec: &FraktorSpec) -> ActorEventBus<Notification> {
 // `dissociate(monitored, monitor)` sends `Unregister(monitor, seqNr)` on every removed pair,
 // and `ActorClassificationUnsubscriber` immediately calls `context.unwatch(actor)` and publishes
 // `"unregistered watch of <actor> in <bus>"` even while other subscriptions remain.
-//
-// In fraktor (`actor_event_bus.rs:171-175`), `unwatch` and the debug event are emitted only
-// after the last subscription of the subscriber is removed, so this test fails (RED).
 #[test]
 fn partial_unsubscribe_emits_unregistered_watch_debug_immediately_as_in_pekko() {
   let mut spec = FraktorSpec::new("ActorEventBusUnwatchDebugRedSpec");
@@ -105,9 +102,12 @@ fn partial_unsubscribe_emits_unregistered_watch_debug_immediately_as_in_pekko() 
 //    producing a `DeadLetter` whose recipient is `subs`.
 // 2. `bus.unsubscribe(&subs, &a2)` still returns `true`.
 //
-// In fraktor (`actor_event_bus.rs:171`), `subs` stays watched until its last subscription is
-// removed, so stopping `subs` removes `(a2, subs)` cleanly, `publish` produces no `DeadLetter`,
-// and `bus.unsubscribe(&subs, &a2)` returns `false` — causing this test to fail (RED).
+// The bus runs its termination callback after the `Terminated` notices of the stopped actor,
+// so the `Terminated` of `subs` alone does not show that the callback has run. A control
+// subscriber that stays watched is stopped afterwards, and the test waits for the debug event
+// its callback reports; the executor handles one stopped actor at a time, so by then the
+// callback for `subs` has run too, and a bus that still watched `subs` would have dropped
+// `(a2, subs)`.
 #[test]
 fn termination_after_partial_unsubscribe_leaves_remaining_subscription_and_dead_letters_as_in_pekko() {
   let mut spec = FraktorSpec::new("ActorEventBusUnwatchDeadLetterRedSpec");
@@ -117,12 +117,17 @@ fn termination_after_partial_unsubscribe_leaves_remaining_subscription_and_dead_
   let a2 = spawn_forwarder(&mut spec, dead_letters);
   let test_actor = spec.test_actor();
   let subs = spawn_forwarder(&mut spec, test_actor);
+  let control_target = spec.system().dead_letters();
+  let control = spawn_forwarder(&mut spec, control_target);
 
   let mut dead_letter_probe = TestProbe::new(spec.system_mut());
   let _ = spec.system().event_stream().subscribe(Some(dead_letter_probe.ref_handle()), EventClass::of::<DeadLetter>());
+  let mut debug_probe = TestProbe::new(spec.system_mut());
+  let _ = spec.system().event_stream().subscribe(Some(debug_probe.ref_handle()), EventClass::of::<LoggingDebug>());
 
   assert!(bus.subscribe(subs.clone(), a1.clone()));
   assert!(bus.subscribe(subs.clone(), a2.clone()));
+  assert!(bus.subscribe(control.clone(), a1.clone()));
 
   // Partial unsubscribe: Pekko unwatches `subs` here; fraktor keeps watching `subs`.
   assert!(bus.unsubscribe(&subs, &a1));
@@ -132,6 +137,24 @@ fn termination_after_partial_unsubscribe_leaves_remaining_subscription_and_dead_
   let sender = ImplicitSender::self_actor_ref(&spec);
   subs.tell(PoisonPill, sender);
   spec.test_kit_mut().expect_msg_terminated(Duration::from_secs(3));
+
+  // Stop the control subscriber, which the bus still watches, and wait for its callback.
+  spec.test_kit_mut().watch(&control);
+  control.tell(PoisonPill, ImplicitSender::self_actor_ref(&spec));
+  spec.test_kit_mut().expect_msg_terminated(Duration::from_secs(3));
+  let control_detached = format!("actor {} has terminated, unsubscribing it from {}", control.path(), bus.name());
+  let subs_detached = format!("actor {} has terminated, unsubscribing it from {}", subs.path(), bus.name());
+  let detached = debug_probe.fish_for_message(Duration::from_secs(3), |message| {
+    message.downcast_ref::<LoggingDebug>().is_some_and(|event| {
+      assert_ne!(
+        event.message(),
+        subs_detached.as_str(),
+        "the bus no longer watches `subs` after the partial unsubscribe"
+      );
+      event.message() == control_detached.as_str()
+    })
+  });
+  assert!(detached.downcast_ref::<LoggingDebug>().is_some(), "expected {control_detached:?}");
 
   // Publish on the remaining classifier `a2`.
   let event = Notification { reference: a2.clone(), payload: 42 };
