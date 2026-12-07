@@ -106,7 +106,10 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   where
     U: Clone + Send + Sync,
   {
-    panic!("the child {} cannot create a typed TimerScheduler while starting with erased messages", self.erased.self_ref().path())
+    panic!(
+      "the child {} cannot create a typed TimerScheduler while starting with erased messages",
+      self.erased.self_ref().path()
+    )
   }
 
   fn schedule_once_erased(

@@ -33,7 +33,7 @@ use fraktor_actor_typed::{
   timer::{TimerKey, TimerMode},
 };
 use fraktor_testkit_typed::behavior_test_kit::{
-  BehaviorTestKit, CapturedLogEvent, Effect, Scheduled, Spawned, SpawnedAnonymous, TestInbox, TimerScheduled,
+  BehaviorTestKit, CapturedLogEvent, Effect, Spawned, SpawnedAnonymous, TestInbox,
 };
 
 /// The commands of the original `Parent` that the typed context supports so

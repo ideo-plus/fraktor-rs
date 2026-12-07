@@ -22,11 +22,7 @@ use core::{any::Any, convert::Infallible, time::Duration};
 use fraktor_actor_kernel::kernel::scheduler::Cancellable;
 
 use crate::{
-  actor_ref::ActorRef,
-  behavior::Behavior,
-  context::ChildBehavior,
-  logging::ActorLogger,
-  timer::TimerScheduler,
+  actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior, logging::ActorLogger, timer::TimerScheduler,
 };
 
 /// What a behavior can ask of the actor that runs it.

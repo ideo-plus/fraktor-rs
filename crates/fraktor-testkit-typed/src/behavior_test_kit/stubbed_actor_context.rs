@@ -304,7 +304,7 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
     };
     let effects = {
       let mut guard = self.effects.lock().unwrap_or_else(PoisonError::into_inner);
-      guard.drain(..).map(|effect| effect.map_message(&typed)).collect()
+      guard.drain(..).map(|effect| effect.map_message(typed)).collect()
     };
     StubbedActorContext {
       unhandled: self.unhandled.into_iter().map(&typed).collect(),
