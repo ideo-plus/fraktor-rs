@@ -3,6 +3,9 @@ name: Lean Verify
 # Proves properties of functions in fraktor-actor-kernel with Lean, from
 # Lean generated out of the Rust code by Charon and Aeneas (#1148, #1198). It is
 # not a required check. Design and measurements: docs/design/lean-pilot.md.
+# The ledger's completion accounting (tools/ledger-domain, item 2292) is proved
+# here too; ledger-domain-differential.yml compares its Rust model with the
+# Python ledger tools. Design: docs/design/tools-domain-lean.md.
 on:
   pull_request:
     paths:
@@ -17,6 +20,7 @@ on:
       - crates/fraktor-actor-port/src/time.rs
       - tools/lean/**
       - tools/syn-check/judge/**
+      - tools/ledger-domain/**
       - .github/workflows/lean-verify.yml
   workflow_dispatch:
   schedule:
@@ -38,6 +42,7 @@ env:
   LEAN_DIR: tools/lean
   CHILD_SELECTION_START: crate::kernel::actor_ref::single_child::SingleChild::pick_from,crate::kernel::actor_ref::uid_selector::UidSelector::from_raw,crate::kernel::actor_ref::uid_selector::UidSelector::ANY,crate::kernel::actor_ref::actor_uid::ActorUid::new,crate::kernel::actor_ref::actor_uid::ActorUid::UNDEFINED,crate::kernel::actor_ref::parent_cell::ParentCell::from_current
   BITS_START: crate::kernel::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::frequency_sketch::bits::Bits::power_of_two_exponent
+  LEDGER_START: crate::domain::rollup_problems::is_done,crate::domain::rollup_problems::RollupProblems::of,crate::domain::count_problems::CountProblems::of,crate::domain::goal_tally::GoalTally::start,crate::domain::goal_tally::GoalTally::add,crate::domain::goal_tally::GoalTally::is_complete
 
 jobs:
   verify:
@@ -113,6 +118,14 @@ jobs:
           "$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/charon" cargo --preset=aeneas \
             --dest-file "$GITHUB_WORKSPACE/out/Judge.llbc" -- --lib
 
+      # The completion accounting of the ledger (item 2292), proved in tools/lean/ledger-domain.
+      - name: Charon (ledger domain)
+        working-directory: tools/ledger-domain
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/charon" cargo --preset=aeneas --start-from="$LEDGER_START" \
+            --rustc-arg=--cap-lints=warn --dest-file "$GITHUB_WORKSPACE/out/LedgerDomain.llbc" -- --lib
+
       - name: Aeneas
         working-directory: out
         run: |
@@ -124,6 +137,8 @@ jobs:
           "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_restart_history RestartHistory.llbc
           "$aeneas" -backend lean -no-progress-bar -loops-to-rec -dest gen_child_selection ChildSelection.llbc
           "$aeneas" -backend lean -no-progress-bar -all-computable -loops-to-rec -dest gen_syn_check Judge.llbc
+          "$aeneas" -backend lean -no-progress-bar -all-computable -loops-to-rec -split-files \
+            -dest gen_ledger_domain LedgerDomain.llbc
 
       # The committed Lean records what the proofs were written against. The
       # proofs are checked against the regenerated Lean below, so a change
@@ -143,6 +158,10 @@ jobs:
             diff -u "$LEAN_DIR/RestartHistory/$f.lean" "out/gen_restart_history/$f.lean" | tee -a out/generated.diff || status=1
           done
           diff -u "$LEAN_DIR/syn-check/SynCheck/Judge.lean" out/gen_syn_check/Judge.lean | tee -a out/generated.diff || status=1
+          for f in Types Funs; do
+            diff -u "$LEAN_DIR/ledger-domain/LedgerDomain/$f.lean" "out/gen_ledger_domain/$f.lean" \
+              | tee -a out/generated.diff || status=1
+          done
           exit $status
 
       - name: Report a stale committed Lean
@@ -177,6 +196,8 @@ jobs:
           cp "$GITHUB_WORKSPACE/out/gen_token_bucket/Types.lean" "$GITHUB_WORKSPACE/out/gen_token_bucket/Funs.lean" TokenBucket/
           cp "$GITHUB_WORKSPACE/out/gen_restart_history/Types.lean" "$GITHUB_WORKSPACE/out/gen_restart_history/Funs.lean" RestartHistory/
           cp "$GITHUB_WORKSPACE/out/gen_syn_check/Judge.lean" syn-check/SynCheck/Judge.lean
+          cp "$GITHUB_WORKSPACE/out/gen_ledger_domain/Types.lean" "$GITHUB_WORKSPACE/out/gen_ledger_domain/Funs.lean" \
+            ledger-domain/LedgerDomain/
           lake build 2>&1 | tee "$GITHUB_WORKSPACE/out/lake_build.log"
           if grep -n "declaration uses .sorry." "$GITHUB_WORKSPACE/out/lake_build.log"; then exit 1; fi
 
@@ -203,6 +224,14 @@ jobs:
           if not found or bad or "sorryAx" in text:
               sys.exit(f"::error::RestartHistory theorems use other axioms: {bad or text}")
           PY
+
+      - name: Axioms of the ledger domain's theorems
+        working-directory: ${{ env.LEAN_DIR }}
+        run: |
+          set -euo pipefail
+          lake env lean ledger-domain/LedgerDomain/Axioms.lean | tee "$GITHUB_WORKSPACE/out/ledger_domain_axioms.txt"
+          if grep -v "depends on axioms: \[propext, Classical.choice, Quot.sound\]$" \
+              "$GITHUB_WORKSPACE/out/ledger_domain_axioms.txt" | grep -q .; then exit 1; fi
 
       - name: Hand-written model of round_up against the Rust code
         if: ${{ !cancelled() && steps.drift.outcome != '' }}

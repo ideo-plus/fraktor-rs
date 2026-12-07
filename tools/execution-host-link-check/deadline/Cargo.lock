@@ -6,14 +6,14 @@ version = 4
 name = "deadline-host-only"
 version = "0.0.0"
 dependencies = [
- "fraktor-actor-port 0.1.0",
+ "fraktor-actor-port 0.2.0",
 ]
 
 [[package]]
 name = "deadline-host-with-deadlines"
 version = "0.0.0"
 dependencies = [
- "fraktor-actor-port 0.1.0",
+ "fraktor-actor-port 0.2.0",
  "fraktor-actor-port 0.99.0",
 ]
 
@@ -21,14 +21,14 @@ dependencies = [
 name = "deadline-kernel"
 version = "0.0.0"
 dependencies = [
- "fraktor-actor-port 0.1.0",
+ "fraktor-actor-port 0.2.0",
 ]
 
 [[package]]
 name = "deadline-old-host"
 version = "0.0.0"
 dependencies = [
- "fraktor-actor-port 0.1.0",
+ "fraktor-actor-port 0.2.0",
 ]
 
 [[package]]
@@ -39,14 +39,14 @@ dependencies = [
  "deadline-host-with-deadlines",
  "deadline-kernel",
  "deadline-old-host",
- "fraktor-actor-port 0.1.0",
+ "fraktor-actor-port 0.2.0",
  "marker-probe-a",
  "marker-probe-b",
 ]
 
 [[package]]
 name = "fraktor-actor-port"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "fraktor-actor-port"
