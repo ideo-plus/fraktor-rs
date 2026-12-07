@@ -447,7 +447,7 @@ fn the_last_hook_answering_from_receive_ends_the_system_after_the_receive_return
   let future = system.when_terminated();
   let root = system.dead_letters().path().parent();
   let system_guardian = system.resolve_actor_ref(&root.with_child("system"));
-  let holder = system.function_ref("holder", |_: &ActorRef, _: Message| {});
+  let holder = system.function_ref("holder", |_: Option<&ActorRef>, _: Message| {});
   let hook_log = log.clone();
   let hook_future = future.clone();
   let hook = system
@@ -505,7 +505,7 @@ fn the_end_is_published_once_after_the_last_hook_unwinds_from_receive() {
   assert!(matches!(std::pin::Pin::new(&mut polled).poll(&mut Context::from_waker(&waker)), Poll::Pending));
   let root = system.dead_letters().path().parent();
   let system_guardian = system.resolve_actor_ref(&root.with_child("system"));
-  let holder = system.function_ref("holder", |_: &ActorRef, _: Message| {});
+  let holder = system.function_ref("holder", |_: Option<&ActorRef>, _: Message| {});
   let hook = system
     .downgrade()
     .try_spawn_child(
@@ -560,8 +560,8 @@ fn a_termination_callback_may_stop_another_function_reference() {
   std::thread::spawn(move || {
     let mut system = ActorSystem::new("ReentryCallback", Arc::new(ChannelBoundary::new()));
     let log: Log = Log::default();
-    let first = system.function_ref("first", |_: &ActorRef, _: Message| {});
-    let second = system.function_ref("second", |_: &ActorRef, _: Message| {});
+    let first = system.function_ref("first", |_: Option<&ActorRef>, _: Message| {});
+    let second = system.function_ref("second", |_: Option<&ActorRef>, _: Message| {});
     let weak = system.downgrade();
     let callback_log = log.clone();
     let (first_seen, second_target) = (first.clone(), second.clone());
@@ -591,7 +591,7 @@ fn the_unsubscriber_debug_events_of_a_stop_from_receive_are_published_once_befor
   let stream = EventStream::new(system.downgrade(), true);
   stream.start_unsubscriber();
   let debug_log = log.clone();
-  let listener = system.function_ref("debugs", move |_: &ActorRef, message: Message| {
+  let listener = system.function_ref("debugs", move |_: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<Debug>() {
       record(&debug_log, debug.message().to_string());
     }
@@ -645,8 +645,8 @@ fn end_the_system_from_a_termination_callback() -> EndFromCallback {
     let log: Log = Log::default();
     let worker = system.actor_of(recorder("worker", &log));
     system.run_until_idle();
-    let first = system.function_ref("first", |_: &ActorRef, _: Message| {});
-    let second = system.function_ref("second", |_: &ActorRef, _: Message| {});
+    let first = system.function_ref("first", |_: Option<&ActorRef>, _: Message| {});
+    let second = system.function_ref("second", |_: Option<&ActorRef>, _: Message| {});
     let future = system.when_terminated();
     let wakes = Arc::new(WakeCount::default());
     let waker = Waker::from(wakes.clone());
@@ -785,8 +785,8 @@ fn terminate_the_system_from_a_termination_callback(order: TerminateInCallback) 
       let mut guard = shared.lock().unwrap();
       let system = guard.as_mut().expect("the shared system");
       system.actor_of(recorder("worker", &log));
-      let first = system.function_ref("first", |_: &ActorRef, _: Message| {});
-      let second = system.function_ref("second", |_: &ActorRef, _: Message| {});
+      let first = system.function_ref("first", |_: Option<&ActorRef>, _: Message| {});
+      let second = system.function_ref("second", |_: Option<&ActorRef>, _: Message| {});
       (system.downgrade(), first, second, system.when_terminated())
     };
     weak.run_until_idle();

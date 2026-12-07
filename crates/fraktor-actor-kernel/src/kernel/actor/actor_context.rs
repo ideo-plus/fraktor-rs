@@ -422,7 +422,7 @@ impl<'a> ActorContext<'a> {
   /// with [`remove_function_ref`](Self::remove_function_ref).
   pub fn add_function_ref<H>(&mut self, handler: H) -> FunctionRef
   where
-    H: Fn(&ActorRef, Message) + Send + Sync + 'static,
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
     let parent = self.self_ref();
     self.shared.add_function_ref(&parent, handler)

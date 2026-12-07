@@ -128,7 +128,7 @@ fn dead_letter_info_formats_function_ref_with_uid_and_undefined_uid_without_hash
   let mut probe = info_probe(&mut spec);
 
   // FunctionRef as sender -> stopped ordinary actor as recipient: both carry non-zero #uid.
-  let fn_sender = spec.system_mut().function_ref("fnSender", |_: &ActorRef, _: Message| {});
+  let fn_sender = spec.system_mut().function_ref("fnSender", |_: Option<&ActorRef>, _: Message| {});
   dead_actor.tell(1_i32, fn_sender.clone());
   let info: Info = probe.expect_msg_type();
   assert_eq!(info.log_source(), dead_actor.path().to_string());
@@ -139,7 +139,7 @@ fn dead_letter_info_formats_function_ref_with_uid_and_undefined_uid_without_hash
   assert_ne!(fn_sender_uid, actor_uid);
 
   // Stopped FunctionRef as recipient with deadLetters sender: recipient carries non-zero #uid, no from clause.
-  let fn_recipient = spec.system_mut().function_ref("fnRecipient", |_: &ActorRef, _: Message| {});
+  let fn_recipient = spec.system_mut().function_ref("fnRecipient", |_: Option<&ActorRef>, _: Message| {});
   spec.system_mut().stop(&fn_recipient);
   spec.system_mut().run_until_idle();
   let dead_letters = spec.system().dead_letters();
@@ -348,7 +348,7 @@ fn stream_handles_accept_subscriptions_after_termination_and_drop() {
   let mut system = ActorSystem::new("DroppedSystemStream", Arc::new(ChannelBoundary::new()));
   let weak = system.downgrade();
   let subscriber = system.actor_of(echo_actor_props());
-  let unsubscriber = system.function_ref("unsubscriber", |_: &ActorRef, _: Message| {});
+  let unsubscriber = system.function_ref("unsubscriber", |_: Option<&ActorRef>, _: Message| {});
   drop(system);
   let empty = EventStream::new(weak.clone(), false);
   let subscribed = EventStream::new(weak, false);
@@ -363,7 +363,7 @@ fn foreign_subscriber(owner: &str, publisher: &str) {
   let stream = other.system().event_stream();
   let messages = Arc::new(Mutex::new(Vec::new()));
   let received = messages.clone();
-  let collector = home.system_mut().function_ref("collector", move |_: &ActorRef, message: Message| {
+  let collector = home.system_mut().function_ref("collector", move |_: Option<&ActorRef>, message: Message| {
     received.lock().unwrap().push(*message.downcast_ref::<i32>().unwrap());
   });
   stream.subscribe(Some(collector), EventClass::of::<i32>());
@@ -388,7 +388,7 @@ fn subscribers_from_another_system_with_the_same_name_receive_publications() {
 fn subscription_changes_on_another_thread_can_overlap_dispatch() {
   let mut system = ActorSystem::new("Concurrent", Arc::new(ChannelBoundary::new()));
   let actor = system.actor_of(echo_actor_props());
-  let subscriber = system.function_ref("subscriber", |_: &ActorRef, _: Message| {});
+  let subscriber = system.function_ref("subscriber", |_: Option<&ActorRef>, _: Message| {});
   let stream = system.event_stream();
   let ready = Arc::new(Barrier::new(2));
   std::thread::scope(|scope| {
@@ -436,7 +436,7 @@ fn concurrent_subscribers_can_change_channels_on_the_same_stream() {
   let start = Barrier::new(2);
   std::thread::scope(|scope| {
     for name in ["first", "second"] {
-      let subscriber = spec.system_mut().function_ref(name, |_: &ActorRef, _: Message| {});
+      let subscriber = spec.system_mut().function_ref(name, |_: Option<&ActorRef>, _: Message| {});
       let stream = spec.system().event_stream();
       let start = &start;
       scope.spawn(move || {
@@ -454,7 +454,7 @@ fn concurrent_subscribers_can_change_channels_on_the_same_stream() {
 #[test]
 fn stopped_function_ref_and_probe_leave_the_system_stream() {
   let mut spec = FraktorSpec::new("FunctionSubscribers");
-  let function = spec.system_mut().function_ref("subscriber", |_: &ActorRef, _: Message| {});
+  let function = spec.system_mut().function_ref("subscriber", |_: Option<&ActorRef>, _: Message| {});
   let probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
   let resubscribed = [function, probe.ref_handle()].map(|subscriber| {
@@ -473,7 +473,7 @@ fn stopped_function_refs_subscribed_after_stop_or_before_drain_leave_the_system_
 
   impl Actor for ChildFunctionRefActor {
     fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
-      let fref = context.add_function_ref(|_: &ActorRef, _: Message| {});
+      let fref = context.add_function_ref(|_: Option<&ActorRef>, _: Message| {});
       let handle = fref.as_actor_ref();
       context.remove_function_ref(&fref);
       *self.0.lock().unwrap() = Some(handle);
@@ -484,7 +484,7 @@ fn stopped_function_refs_subscribed_after_stop_or_before_drain_leave_the_system_
   let stream = spec.system().event_stream();
 
   // 1. Subscribe a top-level function_ref after it has already stopped.
-  let already_stopped = spec.system_mut().function_ref("alreadyStopped", |_: &ActorRef, _: Message| {});
+  let already_stopped = spec.system_mut().function_ref("alreadyStopped", |_: Option<&ActorRef>, _: Message| {});
   spec.system_mut().stop(&already_stopped);
   spec.system_mut().run_until_idle();
   assert!(stream.subscribe(Some(already_stopped.clone()), EventClass::of::<i32>()));
@@ -512,7 +512,7 @@ fn stopped_function_refs_subscribed_after_stop_or_before_drain_leave_the_system_
   );
 
   // 3. Subscribe then stop before run_until_idle drains the Register notice.
-  let raced = spec.system_mut().function_ref("raced", |_: &ActorRef, _: Message| {});
+  let raced = spec.system_mut().function_ref("raced", |_: Option<&ActorRef>, _: Message| {});
   assert!(stream.subscribe(Some(raced.clone()), EventClass::of::<i32>()));
   spec.system_mut().stop(&raced);
   spec.system_mut().run_until_idle();
@@ -567,7 +567,7 @@ fn starting_a_debug_stream_reports_each_initial_subscriber_once() {
   let stream = EventStream::new(system.downgrade(), true);
   let logs = Arc::new(Mutex::new(Vec::new()));
   let recorded = logs.clone();
-  let collector = system.function_ref("collector", move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("collector", move |_: Option<&ActorRef>, message: Message| {
     if let Some(event) = message.downcast_ref::<Debug>() {
       if event.message().starts_with("watching ") {
         assert_eq!(event.log_source(), "eventStreamUnsubscriber");
@@ -597,7 +597,7 @@ fn recorded_debug_stream(system: &mut ActorSystem) -> (EventStream, Arc<Mutex<Ve
   stream.start_unsubscriber();
   let logs = Arc::new(Mutex::new(Vec::new()));
   let recorded = logs.clone();
-  let collector = system.function_ref("collector", move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("collector", move |_: Option<&ActorRef>, message: Message| {
     if let Some(event) = message.downcast_ref::<Debug>() {
       recorded.lock().unwrap().push(event.message().to_owned());
     }
@@ -639,9 +639,9 @@ fn watching_debug_subscriber_can_create_a_function_ref_in_the_same_system() {
   let watching = format!("watching {} ", actor.path());
   let count = Arc::new(AtomicUsize::new(0));
   let received = count.clone();
-  let collector = system.function_ref("collector", move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("collector", move |_: Option<&ActorRef>, message: Message| {
     if message.downcast_ref::<Debug>().is_some_and(|event| event.message().starts_with(&watching)) {
-      let _ = weak.function_ref("created_in_debug", |_: &ActorRef, _: Message| {});
+      let _ = weak.function_ref("created_in_debug", |_: Option<&ActorRef>, _: Message| {});
       received.fetch_add(1, Ordering::Relaxed);
     }
   });
@@ -660,7 +660,7 @@ fn debug_subscriber_panic_allows_later_system_stream_cleanup() {
   let mut system = ActorSystem::new("DebugSubscriberPanic", Arc::new(ChannelBoundary::new()));
   let debug_stream = EventStream::new(system.downgrade(), true);
   debug_stream.start_unsubscriber();
-  let collector = system.function_ref("collector", |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("collector", |_: Option<&ActorRef>, message: Message| {
     if message.downcast_ref::<Debug>().is_some_and(|event| event.message().starts_with("watching ")) {
       panic!("watching subscriber failed");
     }
@@ -716,7 +716,7 @@ fn debug_stream_reports_watching_for_each_repeated_subscription() {
 fn termination_recorder(system: &mut ActorSystem) -> (ActorRef, Arc<Mutex<Vec<ActorRef>>>) {
   let targets = Arc::new(Mutex::new(Vec::new()));
   let recorded = targets.clone();
-  let observer = system.function_ref("observer", move |_: &ActorRef, message: Message| {
+  let observer = system.function_ref("observer", move |_: Option<&ActorRef>, message: Message| {
     if let Some(termination) = message.downcast_ref::<Terminated>() {
       recorded.lock().unwrap().push(termination.target().clone());
     }
@@ -834,7 +834,7 @@ fn run_one_counts_subscription_notice_and_ordinary_delivery() {
       let delivered = Arc::new(AtomicUsize::new(0));
       let counter = delivered.clone();
       let actor = system.actor_of(Props::new(move || CountDeliveries(counter.clone())));
-      let subscriber = system.function_ref("subscriber", |_: &ActorRef, _: Message| {});
+      let subscriber = system.function_ref("subscriber", |_: Option<&ActorRef>, _: Message| {});
       system.run_until_idle();
       system.event_stream().subscribe(Some(subscriber), EventClass::of::<i32>());
       if ordinary {
@@ -888,7 +888,7 @@ fn pause_debug(
   let (entered, arrival) = channel();
   let (resume, release) = channel();
   let release = Mutex::new(Some(release));
-  let collector = system.function_ref("pausingCollector", move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("pausingCollector", move |_: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<Debug>() {
       if debug.message().starts_with(&prefix) {
         let gate = release.lock().unwrap().take();
@@ -1092,7 +1092,7 @@ fn debug_publisher_returns_while_a_second_driver_holds_the_executor() {
       let (entered, arrival) = std::sync::mpsc::channel();
       let (resume, release) = std::sync::mpsc::channel();
       let release = Mutex::new(release);
-      let reply = system.function_ref("blockingReply", move |_: &ActorRef, _: Message| {
+      let reply = system.function_ref("blockingReply", move |_: Option<&ActorRef>, _: Message| {
         entered.send(()).unwrap();
         release.lock().unwrap().recv_timeout(DEBUG_WAIT).expect("reply handler was not released");
       });
@@ -1126,7 +1126,7 @@ fn panic_on_first_watching<const N: usize>(
     let prefix = prefix.clone();
     let counts = deliveries.clone();
     let on_resume = on_resume.clone();
-    let recipient = system.function_ref(name, move |_: &ActorRef, message: Message| {
+    let recipient = system.function_ref(name, move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<Debug>().is_some_and(|event| event.message().starts_with(&prefix)) {
         let first = {
           let mut counts = counts.lock().unwrap();
@@ -1203,12 +1203,12 @@ fn terminate_closes_peer_before_dropping_held_function_ref() {
     let first = PausedWatching::start(&mut system, false);
     let deliveries = Arc::new(AtomicUsize::new(0));
     let count = deliveries.clone();
-    let peer = system.function_ref("peer", move |_: &ActorRef, _: Message| {
+    let peer = system.function_ref("peer", move |_: Option<&ActorRef>, _: Message| {
       count.fetch_add(1, Ordering::SeqCst);
     });
     let dropped = Arc::new(AtomicBool::new(false));
     let captured = SendOnDrop { peer, dropped: dropped.clone() };
-    let held = system.function_ref("held", move |_: &ActorRef, _: Message| {
+    let held = system.function_ref("held", move |_: Option<&ActorRef>, _: Message| {
       let _capture = &captured;
     });
     first.stream.subscribe(Some(held.clone()), EventClass::of::<i32>());
@@ -1234,7 +1234,7 @@ fn step_after_watching_panic(use_weak: bool, queue_echo: bool) -> (bool, usize) 
   let target = system.actor_of(echo_actor_props());
   let replies = Arc::new(AtomicUsize::new(0));
   let count = replies.clone();
-  let reply = system.function_ref("reply", move |_: &ActorRef, _: Message| {
+  let reply = system.function_ref("reply", move |_: Option<&ActorRef>, _: Message| {
     count.fetch_add(1, Ordering::SeqCst);
   });
   let attempts = panic_on_first_watching(&mut system, &stream, &target, ["one", "two"], || {});
@@ -1273,7 +1273,7 @@ fn run_one_resuming_debug_returns_while_a_second_driver_holds_the_executor() {
       let (release_reply, wait_for_return) = std::sync::mpsc::channel();
       let wait_for_reply = Mutex::new(wait_for_reply);
       let wait_for_return = Mutex::new(wait_for_return);
-      let reply = system.function_ref("blockingReply", move |_: &ActorRef, _: Message| {
+      let reply = system.function_ref("blockingReply", move |_: Option<&ActorRef>, _: Message| {
         reply_entered.send(()).unwrap();
         wait_for_return.lock().unwrap().recv_timeout(DEBUG_WAIT).expect("resuming driver did not return");
       });
@@ -1318,7 +1318,7 @@ type RecordedDebug = (String, i32, String);
 fn debug_collector(system: &mut ActorSystem, name: &str) -> (ActorRef, Arc<Mutex<Vec<RecordedDebug>>>) {
   let events = Arc::new(Mutex::new(Vec::new()));
   let recorded = events.clone();
-  let collector = system.function_ref(name, move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref(name, move |_: Option<&ActorRef>, message: Message| {
     if let Some(event) = message.downcast_ref::<Debug>() {
       recorded.lock().unwrap().push((event.log_source().to_owned(), event.log_class(), event.message().to_owned()));
     }
@@ -1329,7 +1329,7 @@ fn debug_collector(system: &mut ActorSystem, name: &str) -> (ActorRef, Arc<Mutex
 fn named_termination_recorder(system: &mut ActorSystem, name: &str) -> (ActorRef, Arc<Mutex<Vec<ActorRef>>>) {
   let targets = Arc::new(Mutex::new(Vec::new()));
   let recorded = targets.clone();
-  let observer = system.function_ref(name, move |_: &ActorRef, message: Message| {
+  let observer = system.function_ref(name, move |_: Option<&ActorRef>, message: Message| {
     if let Some(termination) = message.downcast_ref::<Terminated>() {
       recorded.lock().unwrap().push(termination.target().clone());
     }
@@ -1444,7 +1444,7 @@ fn init_unsubscriber_on_dropped_debug_stream_returns_false_and_emits_no_debug() 
   let mut dropped_system = ActorSystem::new("DroppedDebugStream", Arc::new(ChannelBoundary::new()));
   let weak = dropped_system.downgrade();
   let subscriber = dropped_system.actor_of(echo_actor_props());
-  let unsubscriber = dropped_system.function_ref("unsubscriber", |_: &ActorRef, _: Message| {});
+  let unsubscriber = dropped_system.function_ref("unsubscriber", |_: Option<&ActorRef>, _: Message| {});
   drop(dropped_system);
 
   let mut observer_system = ActorSystem::new("DroppedDebugObserver", Arc::new(ChannelBoundary::new()));

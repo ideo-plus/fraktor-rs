@@ -21,6 +21,8 @@ use alloc::vec::Vec;
 use fraktor_actor_port::execution_host;
 
 use super::{WaitDeadline, WeakActorSystem};
+use crate::kernel::sync::{LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "wait_drivers_test.rs"]
@@ -47,13 +49,16 @@ const NO_CONTEXT: usize = usize::MAX;
 /// them all alike.
 pub(crate) struct WaitDrivers {
   system: spin::Once<WeakActorSystem>,
-  contexts: spin::Mutex<Vec<usize>>,
+  contexts: LockCell<Vec<usize>>,
 }
 
 impl WaitDrivers {
   /// No context drives the system yet.
-  pub(crate) const fn new() -> Self {
-    Self { system: spin::Once::new(), contexts: spin::Mutex::new(Vec::new()) }
+  pub(crate) fn new() -> Self {
+    Self {
+      system: spin::Once::new(),
+      contexts: LockCell::new(SpinLockFactory.new_lock(), "WaitDrivers::contexts", Vec::new()),
+    }
   }
 
   /// Lets the blocking waits of the calling context drive `system`. Attaching
@@ -61,10 +66,11 @@ impl WaitDrivers {
   pub(crate) fn attach(&self, system: &WeakActorSystem) {
     self.system.call_once(|| system.clone());
     let context = current_context();
-    let mut contexts = self.contexts.lock();
-    if !contexts.contains(&context) {
-      contexts.push(context);
-    }
+    self.contexts.with(|contexts| {
+      if !contexts.contains(&context) {
+        contexts.push(context);
+      }
+    });
   }
 
   /// Drives the system until `completed` holds or `deadline` passes, when the
@@ -73,7 +79,7 @@ impl WaitDrivers {
   /// caller falls back to its own waiting.
   pub(crate) fn drive_until(&self, deadline: WaitDeadline, completed: impl FnMut() -> bool) -> bool {
     let context = current_context();
-    if !self.contexts.lock().contains(&context) {
+    if !self.contexts.with(|contexts| contexts.contains(&context)) {
       return false;
     }
     match self.system.get() {

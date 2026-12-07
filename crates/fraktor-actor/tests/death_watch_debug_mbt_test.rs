@@ -113,7 +113,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
   let seen = Arc::new(Mutex::new(Vec::new()));
   let receiver = system.function_ref("captureWatchLogs", {
     let seen = Arc::clone(&seen);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(event) = message.downcast_ref::<Debug>() {
         if event.log_source() == source
           && (event.message().starts_with("now watched by") || event.message().starts_with("no longer watched by"))
@@ -207,7 +207,7 @@ fn replay_supervision(steps: &[Step]) -> Result<(), SupervisionDifference> {
   let receiver = system.function_ref("captureParentLogs", {
     let seen = Arc::clone(&seen);
     let source = Arc::clone(&source);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(event) = message.downcast_ref::<Debug>() {
         if event.log_source() == *source.lock().unwrap() {
           seen.lock().unwrap().extend(parent_line(event.message()));

@@ -592,7 +592,7 @@ type StreamErrors = Arc<Mutex<Vec<(Option<String>, String, i32, String)>>>;
 fn subscribe_stream_errors(system: &mut ActorSystem) -> StreamErrors {
   let recorded: StreamErrors = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&recorded);
-  let listener = system.function_ref("error-stream-recorder", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("error-stream-recorder", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<Error>() {
       sink.lock().expect("error recorder lock").push((
         error.cause_name().map(String::from),

@@ -61,6 +61,9 @@ pub(crate) enum ActorRefKind {
   TestActor,
   /// A local path that resolved to no actor, as Pekko's `EmptyLocalActorRef`.
   Empty,
+  /// The stand-in for Pekko's `Actor.noSender` where no dead letters stand
+  /// in for it, which a function reference hands to its function as `None`.
+  NoSender,
   Unclassified,
 }
 
@@ -76,7 +79,7 @@ impl ActorRefKind {
       | Self::RouterHead => -5,
       #[cfg(feature = "test-support")]
       | Self::TestActor => -6,
-      | Self::TemporaryReply | Self::Empty | Self::Unclassified => 0,
+      | Self::TemporaryReply | Self::NoSender | Self::Empty | Self::Unclassified => 0,
     }
   }
 }
@@ -300,6 +303,16 @@ impl ActorRef {
   /// not a real sender or recipient, not just the listener's own.
   pub(crate) fn is_dead_letters(&self) -> bool {
     self.kind == ActorRefKind::DeadLetters
+  }
+
+  /// Returns whether this handle stands for no actor at all: dead letters
+  /// or a local path that resolved to no actor.
+  ///
+  /// Mirrors Pekko's `EmptyLocalActorRef`, which `DeadLetterActorRef`
+  /// extends: a handle without a cell, whose `specialHandle` takes a
+  /// selection below it as a dead letter.
+  pub(crate) fn is_empty_local(&self) -> bool {
+    matches!(self.kind, ActorRefKind::DeadLetters | ActorRefKind::Empty)
   }
 
   /// Returns whether this handle names no running actor: dead letters, a
@@ -551,6 +564,12 @@ impl ActorRef {
     (self.id, self.generation)
   }
 
+  /// Returns whether this handle was created before `other`: handles draw
+  /// their identifiers in the order they are created.
+  pub(crate) fn created_before(&self, other: &ActorRef) -> bool {
+    self.id < other.id
+  }
+
   /// Returns the key of this actor as a watch target: its identity and the
   /// address of the place its messages go.
   ///
@@ -646,10 +665,10 @@ impl ActorRef {
   /// (`AbstractDispatcher.scala:43-51`), so the recipient reads it as its
   /// `sender()`, and a reply to it reaches dead letters. Actors, routers,
   /// guardians, dead letters and local paths that resolved to no actor reach
-  /// their system's dead letters. A temporary replier and a handle whose
-  /// system is gone get a reference that drops whatever it is sent. So does a
-  /// function reference for now: Pekko calls its handler with a `null` sender,
-  /// which the handler's `&ActorRef` cannot carry yet (#1720).
+  /// their system's dead letters. A function reference, a temporary replier
+  /// and a handle whose system is gone get a reference that drops whatever it
+  /// is sent, which a function reference hands to its function as `None`, as
+  /// Pekko's `FunctionRef.!` hands the `null` sender on as it is.
   #[cfg(feature = "blocking-api")]
   pub(crate) fn no_sender(&self) -> ActorRef {
     let dead_letters = match &self.endpoint {
@@ -660,7 +679,18 @@ impl ActorRef {
       | Endpoint::RoutedBoundary(routed) => routed.gate.as_ref().and_then(BoundaryGate::dead_letters),
       | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
     };
-    dead_letters.unwrap_or_else(|| self.replier("no-sender", |_sender: &ActorRef, _message: Message| {}))
+    dead_letters.unwrap_or_else(|| {
+      self.replier("no-sender", |_sender: &ActorRef, _message: Message| {}).with_kind(ActorRefKind::NoSender)
+    })
+  }
+
+  /// Returns this handle as the sender a function reference hands to its
+  /// function: `None` for the stand-in of Pekko's `Actor.noSender`.
+  pub(crate) fn as_sender(&self) -> Option<&ActorRef> {
+    if self.kind == ActorRefKind::NoSender {
+      return None;
+    }
+    Some(self)
   }
 
   /// Returns whether this handle and `other` send to the same place.

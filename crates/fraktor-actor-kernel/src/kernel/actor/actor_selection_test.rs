@@ -15,10 +15,8 @@
 // This file has been modified from the Apache Pekko original.
 
 //! Unit tests for [`ActorSelection`](super::ActorSelection): equality and
-//! hashing, the original's `toString`, `toSerializationFormat`, and
-//! `forward`, after `ActorSelectionSpec` (Pekko v2.0.0). A selection from
-//! any anchor has no public entry yet (#1306), so the anchored cases build
-//! one through the crate-internal constructor.
+//! hashing, the original's `toString`, `toSerializationFormat`, `forward`,
+//! and construction from any anchor, after `ActorSelectionSpec` (Pekko v2.0.0).
 
 use alloc::format;
 use alloc::string::String;
@@ -32,13 +30,15 @@ use std::collections::hash_map::DefaultHasher;
 use super::ActorSelection;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
+use crate::kernel::actor::PoolKind;
 use crate::kernel::actor::Props;
+use crate::kernel::actor::RouterConfig;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
-use crate::kernel::sync::Weak;
 use crate::kernel::tests::ChannelBoundary;
 
 mod selection_incarnation_mbt_test;
@@ -93,21 +93,6 @@ impl Fixture {
     let c21 = system.resolve_actor_ref(&c2.path().with_child("c21"));
     Self { system, c2, c21 }
   }
-
-  /// Mirrors `ActorSelection(anchorRef, path)`, which splits `path` on `/`
-  /// and drops the empty elements.
-  fn selection(&self, anchor: &ActorRef, path: &str) -> ActorSelection {
-    let base = self.system.actor_selection(&anchor.path());
-    let elements: Vec<String> = path.split('/').filter(|element| !element.is_empty()).map(String::from).collect();
-    ActorSelection::new(
-      Arc::clone(&base.inner.boundary),
-      base.inner.gate.clone(),
-      base.inner.carrier.clone(),
-      anchor.clone(),
-      ActorPath::new(anchor.path().root().clone(), elements),
-      Weak::new(),
-    )
-  }
 }
 
 fn hash_of(selection: &ActorSelection) -> u64 {
@@ -119,12 +104,12 @@ fn hash_of(selection: &ActorSelection) -> u64 {
 #[test]
 fn compare_equally() {
   let fixture = Fixture::new();
-  let c21_hello = fixture.selection(&fixture.c21, "../*/hello");
-  let c2_hello = fixture.selection(&fixture.c2, "../*/hello");
-  let c21_hell = fixture.selection(&fixture.c21, "../*/hell");
+  let c21_hello = ActorSelection::from_path(fixture.c21.clone(), "../*/hello");
+  let c2_hello = ActorSelection::from_path(fixture.c2.clone(), "../*/hello");
+  let c21_hell = ActorSelection::from_path(fixture.c21.clone(), "../*/hell");
 
-  assert_eq!(c21_hello, fixture.selection(&fixture.c21, "../*/hello"));
-  assert_eq!(hash_of(&c21_hello), hash_of(&fixture.selection(&fixture.c21, "../*/hello")));
+  assert_eq!(c21_hello, ActorSelection::from_path(fixture.c21.clone(), "../*/hello"));
+  assert_eq!(hash_of(&c21_hello), hash_of(&ActorSelection::from_path(fixture.c21.clone(), "../*/hello")));
   assert_ne!(c2_hello, c21_hello);
   assert_ne!(hash_of(&c2_hello), hash_of(&c21_hello));
   assert_ne!(c21_hell, c21_hello);
@@ -136,7 +121,7 @@ fn print_nicely() {
   let fixture = Fixture::new();
 
   assert_eq!(
-    fixture.selection(&fixture.c21, "../*/hello").to_string(),
+    ActorSelection::from_path(fixture.c21.clone(), "../*/hello").to_string(),
     alloc::format!(
       "ActorSelection[Anchor(pekko://ActorSelectionSpec/user/c2/c21#{}), Path(/../*/hello)]",
       fixture.c21.uid()
@@ -166,13 +151,16 @@ fn have_a_stringly_serializable_path() {
     fixture.system.actor_selection(&fixture.c21.path()).to_serialization_format(),
     "pekko://ActorSelectionSpec/user/c2/c21"
   );
-  assert_eq!(fixture.selection(&fixture.c2, "/").to_serialization_format(), "pekko://ActorSelectionSpec/user/c2");
   assert_eq!(
-    fixture.selection(&fixture.c2, "../*/hello").to_serialization_format(),
+    ActorSelection::from_path(fixture.c2.clone(), "/").to_serialization_format(),
+    "pekko://ActorSelectionSpec/user/c2"
+  );
+  assert_eq!(
+    ActorSelection::from_path(fixture.c2.clone(), "../*/hello").to_serialization_format(),
     "pekko://ActorSelectionSpec/user/c2/../*/hello"
   );
   assert_eq!(
-    fixture.selection(&fixture.c2, "/../*/hello").to_serialization_format(),
+    ActorSelection::from_path(fixture.c2.clone(), "/../*/hello").to_serialization_format(),
     "pekko://ActorSelectionSpec/user/c2/../*/hello"
   );
 }
@@ -429,4 +417,208 @@ fn a_string_path_whose_fragment_is_not_a_uid_fails_the_tell() {
 
   let selection = generations.system.actor_selection_from_string("/user/target#abc");
   generations.send(&selection, &target);
+}
+
+#[test]
+fn from_path_and_from_elements_normalize_slashes_and_empty_segments() {
+  let fixture = Fixture::new();
+  let from_rel = ActorSelection::from_path(fixture.c21.clone(), "../*/hello");
+  let from_abs = ActorSelection::from_path(fixture.c21.clone(), "/../*/hello/");
+  let from_repeated = ActorSelection::from_path(fixture.c21.clone(), "//..///*///hello//");
+  let from_iter = ActorSelection::from_elements(fixture.c21.clone(), ["", "..", "", "*", "hello", ""]);
+
+  assert_eq!(from_rel, from_abs);
+  assert_eq!(from_rel, from_repeated);
+  assert_eq!(from_rel, from_iter);
+  assert_eq!(hash_of(&from_rel), hash_of(&from_abs));
+  assert_eq!(hash_of(&from_rel), hash_of(&from_iter));
+
+  let empty_a = ActorSelection::from_path(fixture.c2.clone(), "");
+  let empty_b = ActorSelection::from_path(fixture.c2.clone(), "///");
+  let empty_c = ActorSelection::from_elements(fixture.c2.clone(), ["", ""]);
+  assert_eq!(empty_a, empty_b);
+  assert_eq!(empty_a, empty_c);
+  assert_eq!(empty_a.to_serialization_format(), "pekko://ActorSelectionSpec/user/c2");
+}
+
+#[test]
+fn from_path_does_not_keep_system_tables_alive_after_drop() {
+  let (c2, selection, weak_tables) = {
+    let fixture = Fixture::new();
+    let weak = Arc::downgrade(&fixture.c2.system_tables().expect("an actor reaches its system"));
+    let selection = ActorSelection::from_path(fixture.c2.clone(), "../*/hello");
+    (fixture.c2, selection, weak)
+  };
+
+  assert!(weak_tables.upgrade().is_none(), "holding ActorRef and ActorSelection must not leak SharedTables");
+  assert!(c2.system_tables().is_none());
+  assert_eq!(selection.to_serialization_format(), "pekko://ActorSelectionSpec/user/c2/../*/hello");
+
+  let rebuilt = ActorSelection::from_path(c2.clone(), "/../*/hello");
+  assert_eq!(selection, rebuilt);
+  assert_eq!(
+    rebuilt.to_string(),
+    format!("ActorSelection[Anchor(pekko://ActorSelectionSpec/user/c2#{}), Path(/../*/hello)]", c2.uid())
+  );
+  rebuilt.tell("after-drop", c2);
+}
+
+#[test]
+fn from_path_works_from_guardian_and_upgraded_weak_ref() {
+  let mut generations = Generations::new();
+  let target = generations.system.actor_of_named(generations.recorder_props(), "target").expect("target starts");
+  generations.system.run_until_idle();
+
+  let user_guardian = generations.system.resolve_actor_ref(&target.path().parent());
+  let from_guardian = ActorSelection::from_path(user_guardian, "target");
+  generations.send(&from_guardian, &target);
+  assert_eq!(generations.received.lock().len(), 1);
+
+  let upgraded = target.downgrade().upgrade().expect("target is still alive");
+  let from_upgraded = ActorSelection::from_path(upgraded, "../target");
+  generations.send(&from_upgraded, &target);
+  assert_eq!(generations.received.lock().len(), 2);
+}
+
+#[test]
+fn from_path_with_empty_path_delivers_directly_to_isolated_anchor() {
+  let boundary = Arc::new(ChannelBoundary::new());
+  let path = ActorPath::from_string("pekko://Isolated/user/a").expect("valid path");
+  let anchor = ActorRef::new(1, 0, Arc::new(path), Arc::clone(&boundary) as Arc<dyn ShardBoundary>);
+
+  ActorSelection::from_path(anchor.clone(), "").tell("direct", anchor.clone());
+
+  let envelope = boundary.poll().expect("empty path delivers directly to anchor");
+  assert!(boundary.poll().is_none());
+  assert_eq!(envelope.recipient(), Some(&anchor));
+  assert_eq!(envelope.message().downcast_ref::<&str>(), Some(&"direct"));
+}
+
+struct SelfRecorder {
+  seen: Arc<spin::Mutex<Vec<ActorRef>>>,
+  child: Option<Props>,
+}
+
+impl Actor for SelfRecorder {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    if let Some(child) = self.child.clone() {
+      context.actor_of(child, "c").expect("the child starts");
+    }
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    self.seen.lock().push(context.self_ref());
+  }
+}
+
+/// A parent `/user/p` whose child `c` records itself, as `SelfRecorder` does.
+fn spawn_family(generations: &mut Generations, seen: &Arc<spin::Mutex<Vec<ActorRef>>>) -> (ActorRef, ActorRef) {
+  let child_seen = Arc::clone(seen);
+  let child = Props::new(move || SelfRecorder { seen: Arc::clone(&child_seen), child: None });
+  let parent_seen = Arc::clone(seen);
+  let parent = generations
+    .system
+    .actor_of_named(
+      Props::new(move || SelfRecorder { seen: Arc::clone(&parent_seen), child: Some(child.clone()) }),
+      "p",
+    )
+    .expect("the parent starts");
+  generations.system.run_until_idle();
+  let child = generations.system.resolve_actor_ref(&parent.path().with_child("c"));
+  (parent, child)
+}
+
+#[test]
+fn a_selection_from_a_stopped_anchor_reaches_its_living_parent_and_dead_letters_below_it() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let (parent, child) = spawn_family(&mut generations, &seen);
+  generations.system.stop(&child);
+  generations.system.run_until_idle();
+
+  generations.send(&ActorSelection::from_path(child.clone(), ".."), &parent);
+  assert_eq!(seen.lock().as_slice(), core::slice::from_ref(&parent));
+  assert!(generations.dead.lock().is_empty());
+
+  generations.send(&ActorSelection::from_path(child.clone(), "x"), &parent);
+  generations.send(&ActorSelection::from_path(child.clone(), "*"), &parent);
+  assert_eq!(seen.lock().len(), 1);
+  assert_eq!(*generations.dead.lock(), ["/user/p/c/x", "/user/p/c/*"]);
+}
+
+#[test]
+fn a_selection_from_a_stopped_anchor_does_not_reach_a_later_incarnation_of_its_parent() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let (first, stale) = spawn_family(&mut generations, &seen);
+  generations.system.stop(&first);
+  generations.system.run_until_idle();
+  let (second, later_child) = spawn_family(&mut generations, &seen);
+  assert_ne!(stale, later_child);
+
+  generations.send(&ActorSelection::from_path(stale.clone(), ".."), &second);
+  generations.send(&ActorSelection::from_path(stale.clone(), "../c"), &second);
+  generations.send(&ActorSelection::from_path(stale.clone(), "../*"), &second);
+
+  assert!(seen.lock().is_empty(), "a later incarnation got the message: {:?}", seen.lock());
+  assert_eq!(generations.dead.lock().len(), 3);
+}
+
+#[test]
+fn a_selection_from_a_stopped_anchor_with_an_empty_path_reaches_dead_letters() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let (parent, child) = spawn_family(&mut generations, &seen);
+  generations.system.stop(&child);
+  generations.system.run_until_idle();
+
+  generations.send(&ActorSelection::from_path(child, ""), &parent);
+
+  assert!(seen.lock().is_empty());
+  assert_eq!(*generations.dead.lock(), ["/user/p/c"]);
+}
+
+#[test]
+fn a_selection_from_a_router_head_reaches_its_routees() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let routee_seen = Arc::clone(&seen);
+  let routee = Props::new(move || SelfRecorder { seen: Arc::clone(&routee_seen), child: None });
+  let router = generations
+    .system
+    .actor_of_named(routee.with_router(RouterConfig::new(PoolKind::RoundRobin, 2)), "router")
+    .expect("the router starts");
+  generations.system.run_until_idle();
+
+  generations.send(&ActorSelection::from_path(router.clone(), "*"), &router);
+
+  assert_eq!(seen.lock().len(), 2);
+  assert!(generations.dead.lock().is_empty());
+}
+
+#[test]
+fn the_first_actor_of_a_fresh_system_keeps_the_user_guardian_as_its_parent_after_it_stopped() {
+  let mut system = ActorSystem::new("FreshParent", Arc::new(ChannelBoundary::new()));
+  let first = system.actor_of_named(Props::new(|| NoOp), "first").expect("the first actor starts");
+  system.run_until_idle();
+  system.stop(&first);
+  system.run_until_idle();
+
+  let tree = system.dead_letters().system_tables().expect("the system is alive").actor_tree();
+  let parent = tree.parent_of(&first).expect("the user guardian was created before the first actor");
+  assert_eq!(parent.path(), first.path().parent());
+}
+
+#[test]
+fn a_selection_from_a_path_that_resolved_to_no_actor_reaches_dead_letters_instead_of_walking() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let (parent, _child) = spawn_family(&mut generations, &seen);
+  let missing = generations.system.resolve_actor_ref(&parent.path().with_child("missing"));
+
+  generations.send(&ActorSelection::from_path(missing.clone(), ".."), &parent);
+  generations.send(&ActorSelection::from_path(missing, "../c"), &parent);
+
+  assert!(seen.lock().is_empty(), "an actor got a message through a missing anchor: {:?}", seen.lock());
+  assert_eq!(*generations.dead.lock(), ["/user/p/missing", "/user/p/missing"]);
 }

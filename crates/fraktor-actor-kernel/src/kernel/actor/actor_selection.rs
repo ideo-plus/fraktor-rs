@@ -17,6 +17,7 @@
 //! A path-based address whose target is resolved when the message is
 //! delivered.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -32,6 +33,7 @@ use crate::kernel::actor_ref::UidSelector;
 use crate::kernel::actor_ref::UNDEFINED_UID;
 use crate::kernel::executor::ActorTree;
 use crate::kernel::executor::BoundaryGate;
+use crate::kernel::executor::NoOpBoundary;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::glob::GlobPattern;
 use crate::kernel::message::Envelope;
@@ -193,6 +195,44 @@ impl ActorSelection {
     Self { inner: Arc::new(ActorSelectionInner { boundary, gate, carrier, anchor, path, elements, actors }) }
   }
 
+  /// Constructs a selection relative to `anchor` from a `/`-separated `path`.
+  ///
+  /// Mirrors `org.apache.pekko.actor.ActorSelection.apply(anchorRef, path)`.
+  /// Repeated, leading, and trailing `/` characters are ignored, matching
+  /// Pekko's `path.split("/+")` followed by empty-element filtering.
+  pub fn from_path(anchor: ActorRef, path: &str) -> Self {
+    Self::from_elements(anchor, path.split('/'))
+  }
+
+  /// Constructs a selection relative to `anchor` from path `elements`.
+  ///
+  /// Mirrors `org.apache.pekko.actor.ActorSelection.apply(anchorRef, elements)`.
+  /// Empty elements are discarded; elements containing `*` or `?` become
+  /// wildcard patterns, `..` steps to the parent, and all other elements select
+  /// a child by name.
+  pub fn from_elements<I, S>(anchor: ActorRef, elements: I) -> Self
+  where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+  {
+    let elements: Vec<String> = elements
+      .into_iter()
+      .map(|element| String::from(element.as_ref()))
+      .filter(|element| !element.is_empty())
+      .collect();
+    match anchor.system_tables() {
+      | Some(tables) => tables.anchored_selection(anchor, elements),
+      | None => Self::new(
+        Arc::from(Box::new(NoOpBoundary) as Box<dyn ShardBoundary>),
+        BoundaryGate::closed(),
+        anchor.clone(),
+        anchor.clone(),
+        ActorPath::new(anchor.path().root().clone(), elements),
+        Weak::new(),
+      ),
+    }
+  }
+
   /// Returns the path this selection resolves.
   pub fn path(&self) -> ActorPath {
     self.inner.path.clone()
@@ -258,6 +298,14 @@ impl ActorSelection {
     if self.inner.path.root() != self.anchor().path().root() {
       let root_path = ActorPath::from_root(self.inner.path.root().clone());
       self.post_unresolved(root_path, self.inner.elements.clone(), message, sender, false);
+      return;
+    }
+    if self.inner.elements.is_empty() {
+      self.anchor().send_message(message, sender);
+      return;
+    }
+    if self.anchor().is_empty_local() {
+      self.post_unresolved(self.anchor().path(), Vec::new(), message, sender, false);
       return;
     }
     let Some(actors) = self.inner.actors.upgrade() else {

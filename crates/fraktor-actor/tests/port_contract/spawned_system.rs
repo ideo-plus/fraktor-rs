@@ -95,7 +95,7 @@ fn shutdown_waits_for_a_hook_that_answers_from_another_task() {
     spawn_system(runtime.handle(), "TokioShutdown", ActorSystemSetup::empty(), |system| {
       let sender = system.dead_letters();
       let system_guardian = system.resolve_actor_ref(&sender.path().parent().with_child("system"));
-      let holder = system.function_ref("holder", |_: &ActorRef, _: Message| {});
+      let holder = system.function_ref("holder", |_: Option<&ActorRef>, _: Message| {});
       let hook = system
         .downgrade()
         .try_spawn_child(

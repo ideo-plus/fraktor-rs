@@ -18,7 +18,7 @@
 
 use alloc::vec::Vec;
 
-use super::{backing_queue::BackingQueue, blocking_queue::BoundedBlockingQueue};
+use super::{backing_queue::BackingQueue, blocking_queue::BoundedBlockingQueue, tagged::Tagged};
 
 /// Iterates over copies of the elements a [`BoundedBlockingQueue`] held when
 /// [`iterator`](BoundedBlockingQueue::iterator) made it, the iterator of
@@ -26,13 +26,13 @@ use super::{backing_queue::BackingQueue, blocking_queue::BoundedBlockingQueue};
 /// queue.
 pub struct BoundedBlockingQueueIterator<'a, E, B> {
   queue: &'a BoundedBlockingQueue<E, B>,
-  elements: Vec<E>,
+  elements: Vec<Tagged<E>>,
   at: usize,
   last: Option<usize>,
 }
 
-impl<'a, E, B: BackingQueue<E>> BoundedBlockingQueueIterator<'a, E, B> {
-  pub(super) const fn new(queue: &'a BoundedBlockingQueue<E, B>, elements: Vec<E>) -> Self {
+impl<'a, E, B: BackingQueue<Tagged<E>>> BoundedBlockingQueueIterator<'a, E, B> {
+  pub(super) const fn new(queue: &'a BoundedBlockingQueue<E, B>, elements: Vec<Tagged<E>>) -> Self {
     Self { queue, elements, at: 0, last: None }
   }
 
@@ -44,20 +44,17 @@ impl<'a, E, B: BackingQueue<E>> BoundedBlockingQueueIterator<'a, E, B> {
   }
 
   /// Removes from the queue the element that `next` returned last, if the
-  /// queue still holds an element equal to it, and wakes a caller waiting for
-  /// room when it removed one (`remove`). Pekko removes the element that is
-  /// the same object; Rust elements are values, so this removes the first
-  /// element equal to it.
+  /// queue still holds it, and wakes a caller waiting for room when it
+  /// removed it (`remove`). As Pekko removes that very object (`eq`), this
+  /// removes that very element, told by the serial it was tagged with
+  /// ([`Tagged`]); an equal element put in since is not it.
   ///
   /// # Panics
   ///
   /// Panics, as Pekko throws `IllegalStateException`, when `next` has not
   /// returned an element since the iterator was made or since the last
   /// `remove`.
-  pub fn remove(&mut self)
-  where
-    E: PartialEq,
-  {
+  pub fn remove(&mut self) {
     let Some(last) = self.last.take() else {
       panic!("IllegalStateException: remove() without a next() before it");
     };
@@ -69,7 +66,7 @@ impl<E: Clone, B> Iterator for BoundedBlockingQueueIterator<'_, E, B> {
   type Item = E;
 
   fn next(&mut self) -> Option<E> {
-    let element = self.elements.get(self.at)?.clone();
+    let element = self.elements.get(self.at)?.element().clone();
     self.last = Some(self.at);
     self.at += 1;
     Some(element)

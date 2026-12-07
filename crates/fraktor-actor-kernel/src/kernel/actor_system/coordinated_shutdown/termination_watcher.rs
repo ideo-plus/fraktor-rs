@@ -211,7 +211,7 @@ impl TerminationWatcher {
       return watcher;
     }
     let watched = Arc::clone(&self.watched);
-    let watcher = system.function_ref(REMOTE_WATCHER_NAME, move |_: &ActorRef, message: Message| {
+    let watcher = system.function_ref(REMOTE_WATCHER_NAME, move |_: Option<&ActorRef>, message: Message| {
       if let Some(terminated) = message.downcast_ref::<Terminated>() {
         actor_ended(&watched, terminated.target());
       }

@@ -191,6 +191,13 @@ impl ActorSelection {
   ///
   /// A zero timeout fails the ask with [`NonPositiveAskTimeoutError`] and
   /// sends nothing, as Pekko's `AskableActorSelection.internalAsk` does.
+  /// Asked through a system that has terminated, the ask fails at once with
+  /// [`ScheduleError::SchedulerShutDown`](crate::kernel::scheduler::ScheduleError::SchedulerShutDown)
+  /// and sends nothing, where Pekko's `scheduleOnce` throws
+  /// `IllegalStateException` on the stopped scheduler. This holds while the
+  /// terminated system is still held: once every handle on it has been
+  /// dropped, the ask no longer finds it, sends the question as to a live
+  /// system and expires at its deadline.
   /// A deadline beyond the range of the wait clock does not expire within the
   /// clock's range. Each caller's waiting limit still applies.
   pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {

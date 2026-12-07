@@ -570,7 +570,7 @@ pub(crate) struct ByteChunk {
 **`not_built` に入れない理由**（決定の背景）：
 
 - `docs/decisions/ledger-schema-draft.md:120–128` および `ledger/README.md:142–146` により、`cases.not_built` は (1) 原典言語のための補助そのものの検証かつ (2) 観測できる振る舞いを Rust の言語機能・標準ライブラリ・既存 API で満たせ、ケースごとの `alternative` コード例を示せる場合に限られる。
-- 機械検査でも `ledger/tools/rollup.py`（`is_valid_not_built_case`）と `ledger/tools/excluded_approvals.py` が空でない `alternative` を要求する。代替例の無い Java 直列化テストを `not_built` に入れると、規約違反になり CI／完了判定も失敗する。
+- 機械検査でも `ledger/tools/excluded_approvals.py` の `is_valid_case_record`（rollup と台帳の検査が共有する。#1611）が空でない `alternative` を要求する。代替例の無い Java 直列化テストを `not_built` に入れると、規約違反になり CI／完了判定も失敗する。
 
 **`actor-tests:PrimitivesSerializationSpec` との対応**（`PrimitivesSerializationSpec.scala:164–214` の `"ByteStringSerializer" must`。後続の issue の判断材料）：
 

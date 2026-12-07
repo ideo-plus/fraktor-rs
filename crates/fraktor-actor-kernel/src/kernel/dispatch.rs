@@ -23,6 +23,7 @@
 mod acquire_cell;
 mod blocking_bounded_queue;
 mod bounded_control_aware_queue;
+mod bounded_priority_queue;
 mod bounded_queue;
 mod cause_origin;
 mod classified_envelope;
@@ -65,6 +66,7 @@ mod unstarted_queue;
 pub(crate) use acquire_cell::AcquireCell;
 pub use blocking_bounded_queue::BlockingBoundedQueue;
 pub use bounded_control_aware_queue::BoundedControlAwareQueue;
+pub use bounded_priority_queue::BoundedPriorityQueue;
 pub use bounded_queue::BoundedQueue;
 pub(crate) use cause_origin::CauseOrigin;
 pub use classified_envelope::ClassifiedEnvelope;

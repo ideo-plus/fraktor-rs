@@ -24,7 +24,8 @@ use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, Rejected
 use portable_atomic::{AtomicBool, Ordering};
 
 use crate::kernel::scheduler::TaskExecutor;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 /// Runs the mailboxes of a dispatcher on the execution context a
 /// `BootstrapSetup` gives, as Pekko's `DefaultExecutorServiceConfigurator`
@@ -47,10 +48,18 @@ pub(crate) struct ExecutionContextExecutor {
 
 /// The tasks waiting to be handed to the context, and whether a caller is
 /// handing them over.
-#[derive(Default)]
 struct Handing {
-  tasks: spin::Mutex<VecDeque<Box<dyn FnOnce() + Send>>>,
+  tasks: LockCell<VecDeque<Box<dyn FnOnce() + Send>>>,
   active: AtomicBool,
+}
+
+impl Handing {
+  fn new() -> Self {
+    Self {
+      tasks: LockCell::new(SpinLockFactory.new_lock(), "ExecutionContextExecutor::tasks", VecDeque::new()),
+      active: AtomicBool::new(false),
+    }
+  }
 }
 
 /// Lets the next caller hand the tasks over once this one stops, also when
@@ -66,24 +75,24 @@ impl Drop for HandingOver<'_> {
 
 impl ExecutionContextExecutor {
   pub(crate) fn new(context: Arc<dyn TaskExecutor>) -> Self {
-    Self { context, handing: Arc::new(Handing::default()) }
+    Self { context, handing: Arc::new(Handing::new()) }
   }
 }
 
 impl DispatcherExecutor for ExecutionContextExecutor {
   fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
-    self.handing.tasks.lock().push_back(task);
+    self.handing.tasks.with(|tasks| tasks.push_back(task));
     while !self.handing.active.swap(true, Ordering::AcqRel) {
       let handing_over = HandingOver(&self.handing.active);
       loop {
-        let next = self.handing.tasks.lock().pop_front();
+        let next = self.handing.tasks.with(VecDeque::pop_front);
         match next {
           | Some(task) => self.context.execute(task),
           | None => break,
         }
       }
       drop(handing_over);
-      if self.handing.tasks.lock().is_empty() {
+      if self.handing.tasks.with(|tasks| tasks.is_empty()) {
         break;
       }
     }

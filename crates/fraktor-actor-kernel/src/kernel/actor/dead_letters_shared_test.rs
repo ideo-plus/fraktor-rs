@@ -115,11 +115,12 @@ fn shared_with_reports(executor: &mut Executor) -> (Arc<DeadLettersShared>, Even
   shared.set_bus(bus.downgrade());
   let delivered: Arc<Mutex<Vec<Routed>>> = Arc::new(Mutex::new(Vec::new()));
   let inbox = delivered.clone();
-  let collector = executor.function_ref("systemMessageSharedCollector", move |_: &ActorRef, message: Message| {
-    if let Some(report) = read_report(&message) {
-      inbox.lock().unwrap().push(report);
-    }
-  });
+  let collector =
+    executor.function_ref("systemMessageSharedCollector", move |_: Option<&ActorRef>, message: Message| {
+      if let Some(report) = read_report(&message) {
+        inbox.lock().unwrap().push(report);
+      }
+    });
   bus.subscribe(Some(collector), EventClass::any());
   (shared, bus, delivered)
 }
@@ -203,7 +204,7 @@ fn shared_with_dead_letter_buckets(
   let suppressed: Arc<Mutex<Vec<SuppressedDeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
   let dead_inbox = dead_letters.clone();
   let suppressed_inbox = suppressed.clone();
-  let collector = executor.function_ref("deadLetterBucketCollector", move |_: &ActorRef, message: Message| {
+  let collector = executor.function_ref("deadLetterBucketCollector", move |_: Option<&ActorRef>, message: Message| {
     if let Some(dead) = message.downcast_ref::<DeadLetter>() {
       dead_inbox.lock().unwrap().push(dead.clone());
     } else if let Some(event) = message.downcast_ref::<SuppressedDeadLetter>() {
@@ -305,11 +306,15 @@ fn identify_is_not_suppressed_and_replies_none_across_dead_letter_routes() {
 
   let replies: Arc<Mutex<Vec<(ActorRef, ActorIdentity)>>> = Arc::new(Mutex::new(Vec::new()));
   let replies_inbox = replies.clone();
-  let sender = executor.function_ref("identifyReplyCollector", move |reply_sender: &ActorRef, message: Message| {
-    if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
-      replies_inbox.lock().unwrap().push((reply_sender.clone(), identity.clone()));
-    }
-  });
+  let sender =
+    executor.function_ref("identifyReplyCollector", move |reply_sender: Option<&ActorRef>, message: Message| {
+      if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
+        replies_inbox
+          .lock()
+          .unwrap()
+          .push((reply_sender.cloned().expect("an Identify reply carries its sender"), identity.clone()));
+      }
+    });
 
   assert!(!shared.is_suppressed(&Message::new(Identify::new(1_u64))), "Identify must not be classified as suppressed");
 

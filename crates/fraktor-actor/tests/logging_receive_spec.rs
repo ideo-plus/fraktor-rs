@@ -136,7 +136,7 @@ fn an_actor_must_log_life_cycle_events_if_requested() {
   let killed = Arc::new(AtomicUsize::new(0));
   let counter = system.function_ref("countKilled", {
     let killed = Arc::clone(&killed);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<Error>().is_some_and(|event| event.cause_name() == Some("ActorKilledException")) {
         killed.fetch_add(1, Ordering::SeqCst);
       }

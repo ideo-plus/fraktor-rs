@@ -14,6 +14,7 @@ actor-tests/src/test/scala/org/apache/pekko/actor/ActorConfigurationVerification
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorMailboxSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorPathSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/actor/ActorSelectionSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorTimeoutSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/AddressSpec.scala	no-report
@@ -38,6 +39,8 @@ actor-tests/src/test/scala/org/apache/pekko/actor/TimerSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/UidClashTest.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/routing/ListenerSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/setup/ActorSystemSetupSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/dispatch/PriorityDispatcherSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/dispatch/StablePriorityDispatcherSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/LogSourceSpec.scala	no-report
@@ -60,6 +63,7 @@ actor-tests/src/test/scala/org/apache/pekko/routing/RoundRobinSpec.scala	no-repo
 actor-tests/src/test/scala/org/apache/pekko/routing/ScatterGatherFirstCompletedSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/routing/SmallestMailboxSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/AsciiStringCopySpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/ByteIteratorSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/ByteStringBuilderScala213PlusSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/util/ByteStringBuilderSpec.scala	no-report

@@ -112,7 +112,7 @@ impl World {
     let handled = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&handled);
     let target = system.actor_of(Props::new(move || RecordingActor(Arc::clone(&record))).with_dispatcher("bounded"));
-    let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+    let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
     let dead_letters = subscribe(&mut system, &sender, &target);
     system.run_until_idle();
     Self { system, target, sender, next_id: 0, handled, dead_letters }
@@ -157,7 +157,7 @@ fn subscribe(system: &mut ActorSystem, sender: &ActorRef, target: &ActorRef) -> 
   let sink = Arc::clone(&log);
   let sender = sender.clone();
   let target = target.clone();
-  let collector = system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
     let Some(letter) = message.downcast_ref::<DeadLetter>() else { return };
     let Some(sent) = letter.message().downcast_ref::<Sent>() else { return };
     assert_eq!(letter.sender(), &sender);
