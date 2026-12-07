@@ -23,7 +23,7 @@
 module terminated_system_operations {
   type Op = Init | Terminate | TellStopped | TellDeadLetters | TellSelection | AskRef | AskSelection | ResolveOne
     | RegisterOnTermination | ActorOf | ScheduleOnce
-  type Outcome = NoOutcome | Delivered | DeadLetter | Dropped | Pending | RecipientTerminated | Refused | Resolved
+  type Outcome = Idle | Delivered | DeadLetter | Dropped | Pending | RecipientTerminated | Refused | Resolved
     | NotFound | Accepted | Rejected
   type SystemState = { terminated: bool, outcome: Outcome, deadLetters: int }
 
@@ -42,7 +42,7 @@ module terminated_system_operations {
     else (Accepted, 0)
 
   action init: bool = all {
-    s' = { terminated: false, outcome: NoOutcome, deadLetters: 0 },
+    s' = { terminated: false, outcome: Idle, deadLetters: 0 },
     lastOp' = Init,
   }
 
@@ -56,7 +56,7 @@ module terminated_system_operations {
 
   action terminate: bool = all {
     not(s.terminated),
-    s' = { ...s, terminated: true, outcome: NoOutcome },
+    s' = { ...s, terminated: true, outcome: Idle },
     lastOp' = Terminate,
   }
 

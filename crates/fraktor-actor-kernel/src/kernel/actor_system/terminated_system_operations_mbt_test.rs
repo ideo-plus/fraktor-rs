@@ -78,7 +78,7 @@ impl Actor for Counting {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(tag = "tag")]
 enum Outcome {
-  NoOutcome,
+  Idle,
   Delivered,
   DeadLetter,
   Dropped,
@@ -126,7 +126,7 @@ impl Fixture {
     system.run_until_idle();
     system.stop(&stopped);
     system.run_until_idle();
-    Ok(Self { system, observer, alive, stopped, received, dead_letters, outcome: Outcome::NoOutcome })
+    Ok(Self { system, observer, alive, stopped, received, dead_letters, outcome: Outcome::Idle })
   }
 
   fn settle(&mut self) {
@@ -141,7 +141,7 @@ impl Fixture {
       if !terminated.try_await_result(POSITIVE).is_ok_and(|result| result.is_ok()) {
         return Err(IllegalStateException::new("the system did not terminate cleanly".into()).into());
       }
-      self.outcome = Outcome::NoOutcome;
+      self.outcome = Outcome::Idle;
       return Ok(());
     }
     let letters = *self.dead_letters.lock();
