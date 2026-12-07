@@ -197,6 +197,12 @@ nodes:
     - test: behavior_test_kit_must_return_if_effects_have_taken_place
       kind: deferred
       reason: "足りない fixture（withTimers は T3）が揃うまで数えない。前半は効果が記録されていないことを確かめ、原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1333-actor-context-spawn-stop-watch.md §5）。"
+    - test: stubbed_actor_context_must_start_child_setup_immediately_on_spawn
+      kind: auxiliary
+      reason: "#1361 で追加した、子の setup が spawn のときに走ることを確かめる補助試験（StubbedActorContext.scala:115-129、docs/design/issue-1361-stubbed-child-start.md）。原典のケースではない。"
+    - test: stubbed_actor_context_must_propagate_child_start_panic_on_spawn
+      kind: auxiliary
+      reason: "#1361 で追加した、子の start の panic が spawn を呼んだ親の失敗になることを確かめる補助試験（StubbedActorContext.scala:115-129、docs/design/issue-1361-stubbed-child-start.md）。原典のケースではない。"
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/BehaviorTestKitTest.java
   name: actor-testkit-typed:BehaviorTestKitTest
