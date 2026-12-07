@@ -664,7 +664,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        # The macOS row is Apple's ld64 of #999. It runs on the Intel pool of
+        # macOS 15 (same Xcode and linker as macos-15): on 2026-12-07 the
+        # arm64 pool did not give a runner within 16 minutes in 5 of 20 merge
+        # groups, and GitHub cancelled the job (#1971, as #1085 before).
+        # macos-15-intel retires with macos-15 on 2027-11-29.
+        os: [ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     # The first three runs took at most 1.0 minute; 5 minutes is a floor
     # with room for a cold cache (#221).

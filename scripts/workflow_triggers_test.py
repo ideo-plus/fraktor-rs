@@ -1075,5 +1075,16 @@ class MergeGroupSweep(unittest.TestCase):
         self.assertIn("scripts/merge_group_sweep.py", job["steps"][-1]["run"])
 
 
+class ExecutionHostLinkCheckRunners(unittest.TestCase):
+    """The macOS row of execution-host-link-check takes the Intel pool of macOS 15 (#1971)."""
+
+    def test_the_macos_row_is_macos_15_intel(self):
+        os_list = load("ci.yml")["jobs"]["execution-host-link-check"]["strategy"]["matrix"]["os"]
+        self.assertEqual(os_list, ["ubuntu-latest", "macos-15-intel"])
+
+    def test_before_the_row_took_the_arm64_pool(self):
+        self.assertNotIn("macos-15", load("ci.yml")["jobs"]["execution-host-link-check"]["strategy"]["matrix"]["os"])
+
+
 if __name__ == "__main__":
     unittest.main()
