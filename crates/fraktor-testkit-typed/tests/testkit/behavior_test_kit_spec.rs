@@ -103,7 +103,7 @@ fn parent_init() -> Behavior<Command> {
       Behaviors::same()
     },
     |context, signal| match signal {
-      | Signal::Terminated(_) => {
+      | Signal::Terminated(_) | Signal::ChildFailed(_) => {
         context.log().debug("Terminated");
         Behaviors::same()
       },

@@ -130,6 +130,12 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   ///
   /// Mirrors `BehaviorTestKitImpl.context`, which `BehaviorSpec` uses to let
   /// the current behavior interpret a message outside of [`Self::run`].
+  ///
+  /// Note that [`ActorContext::log`](fraktor_actor_typed::context::ActorContext::log)
+  /// and [`ActorContext::set_logger_name`](fraktor_actor_typed::context::ActorContext::set_logger_name)
+  /// enforce actor-thread validation (mirroring Pekko's
+  /// `StubbedActorContext.checkCurrentActorThread`) and panic when called
+  /// outside [`Self::new`]/[`Self::named`], [`Self::run`], or [`Self::signal`].
   pub fn context_mut(&mut self) -> &mut StubbedActorContext<T> {
     &mut self.context
   }
