@@ -421,3 +421,41 @@ fn dispatcher_tickets_replay_rejects_the_takes_back_while_terminating_mutant() {
     assert!(differences.first().is_some_and(|text| text.starts_with("after refuseA")), "{run}: {differences:?}");
   }
 }
+
+/// A slot whose executor refuses the tickets it kept does not hold back the
+/// kept tickets of another slot: the pass hands those over (#1564).
+#[test]
+fn a_refusing_slot_does_not_hold_back_the_tickets_of_another() {
+  let manual: Arc<ManualExecutor<Probe>> = Arc::new(ManualExecutor::new(0, None, &SpinLockFactory));
+  let shut = Arc::new(Keeper::default());
+  let other = Arc::new(Keeper::default());
+  manual.install_pool(DispatcherPool::new(
+    alloc::vec![Arc::clone(&shut) as Arc<dyn DispatcherExecutor>, Arc::clone(&other) as Arc<dyn DispatcherExecutor>],
+    None,
+    Box::new(|_slot: usize| -> Task { Box::new(|| {}) }),
+    Box::new(|| {}),
+  ));
+  // The termination keeps the refused runs in the list, so each slot keeps
+  // the ticket it is owed.
+  manual.drive_by_hand();
+  for slot in [0, 1] {
+    let mailbox = Arc::new(
+      Mailbox::for_actor(
+        Arc::new(UnboundedQueue::new(&SpinLockFactory)),
+        RunLimits::new(Throughput::new(5)),
+        &SpinLockFactory,
+        Arc::downgrade(&manual),
+        Mailbox::<Probe>::recording_refused_route(),
+      )
+      .with_pool_slot(Some(slot)),
+    );
+    assert!(mailbox.status_for_replay().set_as_scheduled());
+    manual.submit(ManualTask::Run(MailboxRun::new(mailbox)));
+  }
+  let pool = manual.pool().expect("the list has a pool");
+  assert_eq!(pool.parked_slots(), alloc::vec![0, 1], "both refused tickets are kept");
+  other.open.store(true, Ordering::Release);
+  manual.hand_parked_tickets_over();
+  assert_eq!(other.kept.lock().len(), 1, "the slot whose executor takes tickets is handed its ticket");
+  assert_eq!(pool.parked_slots(), alloc::vec![0], "the refusing slot keeps its ticket");
+}
