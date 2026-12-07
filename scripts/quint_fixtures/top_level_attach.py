@@ -7,6 +7,7 @@ FIXTURE = actor_fixture(
     runs=(
         "startsInTheGuardianTurnTest",
         "queueFailureReturnsTheHandleTest",
+        "queueIsBuiltInTheGuardianTurnTest",
         "queueFailureFailsInitializationTest",
         "poolStartsInTheGuardianTurnTest",
         "routeeRefusalReturnsTheHandleTest",
@@ -32,6 +33,11 @@ FIXTURE = actor_fixture(
             "refuse_system_queue",
             (("attachSystemUsing(fails, Fixed)", "attachSystemUsing(fails, RefuseQueue)"),),
             ("systemQueueFailureReturnsTheHandleTest",),
+        ),
+        Mutant(
+            "build_at_attach",
+            (("attachWith(fails: bool): bool = attachUsing(fails, Fixed)", "attachWith(fails: bool): bool = attachUsing(fails, BuildAtAttach)"),),
+            ("queueIsBuiltInTheGuardianTurnTest",),
         ),
     ),
 )

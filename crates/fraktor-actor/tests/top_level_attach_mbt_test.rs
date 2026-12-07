@@ -35,6 +35,7 @@ use fraktor_actor_port::sync::LockFactory;
 use serde::Deserialize;
 
 const ERROR_MAILBOX: &str = "error-mailbox";
+const COUNTED_MAILBOX: &str = "counted-mailbox";
 const ROUTEE_ERROR_MAILBOX: &str = "routee-error-mailbox";
 const ACTOR_NAME: &str = "top";
 
@@ -48,6 +49,7 @@ struct Observation {
   delivered: Vec<i64>,
   dead_letters: Vec<i64>,
   system_down: bool,
+  queue_built: i64,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +63,7 @@ struct Step {
 struct Traces {
   starts_in_the_guardian_turn_test: Vec<Step>,
   queue_failure_returns_the_handle_test: Vec<Step>,
+  queue_is_built_in_the_guardian_turn_test: Vec<Step>,
   queue_failure_fails_initialization_test: Vec<Step>,
   pool_starts_in_the_guardian_turn_test: Vec<Step>,
   routee_refusal_returns_the_handle_test: Vec<Step>,
@@ -79,11 +82,23 @@ struct Difference {
 }
 
 /// The queue factory of `SupervisorSpec.Mailbox`, whose `create` throws.
-struct ThrowingQueue;
+/// Counts the queues it is asked for and throws for each.
+struct ThrowingQueue(Arc<AtomicUsize>);
 
 impl MessageQueueFactory for ThrowingQueue {
   fn create_queue(&self, _: &dyn LockFactory) -> Arc<dyn MessageQueue> {
+    self.0.fetch_add(1, Ordering::SeqCst);
     std::panic::panic_any("deliberate test failure")
+  }
+}
+
+/// Counts the queues it builds.
+struct CountedQueue(Arc<AtomicUsize>);
+
+impl MessageQueueFactory for CountedQueue {
+  fn create_queue(&self, locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
+    self.0.fetch_add(1, Ordering::SeqCst);
+    Arc::new(UnboundedQueue::new(locks))
   }
 }
 
@@ -126,6 +141,7 @@ struct Replay {
   seen: Arc<Mutex<Seen>>,
   attached: Option<Result<ActorRef, String>>,
   sent: i64,
+  built: Arc<AtomicUsize>,
 }
 
 impl Replay {
@@ -133,7 +149,15 @@ impl Replay {
   /// that does not exist.
   fn new(refuse_routees: bool) -> Self {
     let mut settings = DispatchSettings::new();
-    settings.set_mailbox_kind(ERROR_MAILBOX, MailboxKind::Custom(Arc::new(ThrowingQueue), MailboxSemantics::Unbounded));
+    let built = Arc::new(AtomicUsize::new(0));
+    settings.set_mailbox_kind(
+      ERROR_MAILBOX,
+      MailboxKind::Custom(Arc::new(ThrowingQueue(Arc::clone(&built))), MailboxSemantics::Unbounded),
+    );
+    settings.set_mailbox_kind(
+      COUNTED_MAILBOX,
+      MailboxKind::Custom(Arc::new(CountedQueue(Arc::clone(&built))), MailboxSemantics::Unbounded),
+    );
     settings.set_mailbox_kind(
       ROUTEE_ERROR_MAILBOX,
       MailboxKind::Custom(Arc::new(ThrowsAfterTheHead(AtomicUsize::new(0))), MailboxSemantics::Unbounded),
@@ -175,7 +199,7 @@ impl Replay {
     assert!(system.event_stream().subscribe(Some(errors), EventClass::of::<Error>()));
     assert!(system.event_stream().subscribe(Some(letters), EventClass::of::<DeadLetter>()));
     system.run_until_idle();
-    Self { system, seen, attached: None, sent: 0 }
+    Self { system, seen, attached: None, sent: 0, built }
   }
 
   fn attach_below(&mut self, below: Below, props: Props) {
@@ -189,7 +213,7 @@ impl Replay {
   fn attach(&mut self, below: Below, fails: bool) {
     let recorder = Arc::clone(&self.seen);
     let props = Props::new(move || Recorder(Arc::clone(&recorder)));
-    let props = if fails { props.with_mailbox(ERROR_MAILBOX) } else { props };
+    let props = props.with_mailbox(if fails { ERROR_MAILBOX } else { COUNTED_MAILBOX });
     self.attach_below(below, props);
   }
 
@@ -224,6 +248,7 @@ impl Replay {
       delivered: seen.delivered.clone(),
       dead_letters: seen.dead_letters.clone(),
       system_down: self.system.is_terminated(),
+      queue_built: i64::try_from(self.built.load(Ordering::SeqCst)).expect("few queues are built"),
     }
   }
 }
@@ -266,6 +291,7 @@ fn top_level_attach_replays_its_runs() {
   for trace in [
     traces.starts_in_the_guardian_turn_test,
     traces.queue_failure_returns_the_handle_test,
+    traces.queue_is_built_in_the_guardian_turn_test,
     traces.queue_failure_fails_initialization_test,
     traces.pool_starts_in_the_guardian_turn_test,
     traces.routee_refusal_returns_the_handle_test,
@@ -313,4 +339,16 @@ fn top_level_attach_rejects_a_refused_system_queue_failure() {
   assert_eq!(difference.action, "attachSystemWith(true)");
   assert!(!difference.model.returned);
   assert!(difference.actual.returned);
+}
+
+// Negative control: the trace of a system that builds the queue of an
+// attached actor when the handle returns, as the port did before the
+// guardian built it in its own turn.
+#[test]
+fn top_level_attach_rejects_a_queue_built_at_attach() {
+  let traces: Traces = itf::from_str(include_str!("top_level_attach_build_at_attach_traces.json")).unwrap();
+  let difference = replay(&traces.queue_is_built_in_the_guardian_turn_test).unwrap_err();
+  assert_eq!(difference.action, "attachWith(false)");
+  assert_eq!(difference.model.queue_built, 1);
+  assert_eq!(difference.actual.queue_built, 0);
 }
