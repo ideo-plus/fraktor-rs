@@ -30,7 +30,7 @@ use fraktor_actor_kernel::kernel::{
   actor_system::ActorSystem,
   message::Message,
   routing::{AdjustPoolSize, GetRoutees, Routee, Routees},
-  supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy},
+  supervision::{Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy},
 };
 use serde::Deserialize;
 
@@ -90,7 +90,7 @@ impl Actor for Routed {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarted.fetch_add(1, Ordering::SeqCst);
   }
 }

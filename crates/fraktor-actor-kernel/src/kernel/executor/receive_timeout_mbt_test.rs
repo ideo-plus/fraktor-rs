@@ -34,6 +34,7 @@ use serde::Deserialize;
 use spin::Mutex;
 
 use super::{death_watch_executor, ActorKey, Executor, Guardian};
+use crate::kernel::supervision::FailureCause;
 use crate::kernel::{
   actor::{
     dispatch_settings::{DispatchSettings, MailboxKind, MailboxSemantics},
@@ -260,7 +261,7 @@ impl Actor for TargetActor {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.restarts.fetch_add(1, Ordering::SeqCst);
   }
 

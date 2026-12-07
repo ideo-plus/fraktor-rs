@@ -19,8 +19,10 @@ use crate::kernel::pattern::ReplyOutcome;
 /// Where a temporary reply address hands its outcome.
 pub(crate) trait ReplySink: Send + Sync {
   /// Hands over the outcome the address ended with. `notify` tells the
-  /// address's watchers, and runs once the outcome is decided and before it
-  /// reaches the asker.
+  /// address's watchers; the sink runs it once the outcome is recorded and
+  /// before it sends the outcome on, as Pekko's promise completes first and
+  /// its `onComplete` then stops the `PromiseActorRef`, which tells the
+  /// watchers (`pattern/AskSupport.scala` L654-678, L742-745).
   fn deliver(&self, outcome: ReplyOutcome, notify: &mut dyn FnMut());
 
   /// Runs one notice to a watcher when the address ends, which may call user

@@ -41,7 +41,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::supervision::{
-  CauseReadBusy, Directive, GuardianSupervisorStrategy, SupervisorStrategy,
+  CauseReadBusy, Directive, FailureCause, FailureKind, GuardianSupervisorStrategy, SupervisorStrategy,
 };
 
 fn new_system(name: &str) -> ActorSystem {
@@ -475,7 +475,7 @@ impl Actor for PostRestartFailActor {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     if self.starts.fetch_add(1, Ordering::SeqCst) == 0 {
       panic!("post_restart boom");
     }
@@ -901,4 +901,105 @@ fn r12_panic_without_text_reaches_the_decider_without_a_message() {
   let mut seen = seen.lock().unwrap().clone();
   seen.sort();
   assert_eq!(seen, vec![(String::from("custom"), None), (String::from("text"), Some(String::from("expected-str")))]);
+}
+
+// #714: `postRestart(reason)` receives the cause the restart answered, the
+// value the parent's decider saw (dungeon/FaultHandling.scala:286-292,
+// `freshActor.aroundPostRestart(cause)`). A failed `postRestart` makes the
+// next restart answer a PostRestartException whose cause is the value
+// `postRestart` raised and whose original cause is the first failure.
+#[test]
+fn r13_post_restart_receives_the_cause_the_decider_saw() {
+  // kind, message, the code of the value, the code of the wrapped cause, and
+  // the message of the original cause.
+  type Seen = (FailureKind, Option<String>, Option<u32>, Option<u32>, Option<String>);
+
+  fn code_of(cause: &FailureCause) -> Option<u32> {
+    cause.with_ref::<MyCustomError, _>(|error| error.code).expect("no other reader holds the value")
+  }
+
+  fn seen(cause: &FailureCause) -> Seen {
+    (
+      cause.kind(),
+      cause.message().map(String::from),
+      code_of(cause),
+      cause.cause().and_then(code_of),
+      cause.original_cause().and_then(|original| original.message().map(String::from)),
+    )
+  }
+
+  struct Restarting {
+    post_restarts: Arc<Mutex<Vec<Seen>>>,
+    post_restart_calls: Arc<AtomicUsize>,
+  }
+
+  impl Actor for Restarting {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      if message.downcast_ref::<&'static str>() == Some(&"fail") {
+        std::panic::panic_any(MyCustomError { code: 7, detail: "receive" });
+      }
+    }
+
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, reason: &FailureCause) {
+      self.post_restarts.lock().unwrap().push(seen(reason));
+      if self.post_restart_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+        std::panic::panic_any(MyCustomError { code: 8, detail: "post_restart" });
+      }
+    }
+  }
+
+  struct RestartingParent {
+    decided: Arc<Mutex<Vec<Seen>>>,
+    child_props: Props,
+    child: Arc<Mutex<Option<ActorRef>>>,
+  }
+
+  impl Actor for RestartingParent {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      let child = context.actor_of(self.child_props.clone(), "restarting").expect("start the child");
+      *self.child.lock().unwrap() = Some(child);
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+    fn supervisor_strategy(&self) -> SupervisorStrategy {
+      let decided = Arc::clone(&self.decided);
+      SupervisorStrategy::default_strategy().with_decider(move |_child, cause| {
+        decided.lock().unwrap().push(seen(cause));
+        Directive::Restart
+      })
+    }
+  }
+
+  let mut system = new_system("CauseR12PostRestart");
+  let decided = Arc::new(Mutex::new(Vec::new()));
+  let post_restarts = Arc::new(Mutex::new(Vec::new()));
+  let child_slot = Arc::new(Mutex::new(None));
+  let child_props = {
+    let (post_restarts, calls) = (Arc::clone(&post_restarts), Arc::new(AtomicUsize::new(0)));
+    Props::new(move || Restarting { post_restarts: Arc::clone(&post_restarts), post_restart_calls: Arc::clone(&calls) })
+  };
+  system.actor_of(Props::new({
+    let (decided, child_slot) = (Arc::clone(&decided), Arc::clone(&child_slot));
+    move || RestartingParent {
+      decided: Arc::clone(&decided),
+      child_props: child_props.clone(),
+      child: Arc::clone(&child_slot),
+    }
+  }));
+  system.run_until_idle();
+  let child = child_slot.lock().unwrap().clone().expect("the parent started its child");
+
+  child.tell("fail", system.dead_letters());
+  system.run_until_idle();
+
+  let decided = decided.lock().unwrap().clone();
+  let post_restarts = post_restarts.lock().unwrap().clone();
+  assert_eq!(post_restarts, decided, "post_restart sees each cause the decider saw, in order");
+  assert_eq!(post_restarts.len(), 2, "the failed post_restart is restarted once more: {post_restarts:?}");
+  let (first_kind, first_message, first_code, _, _) = &post_restarts[0];
+  assert_eq!((*first_kind, *first_code), (FailureKind::MessageHandling, Some(7)));
+  let (second_kind, _, second_code, wrapped_code, original_message) = &post_restarts[1];
+  assert_eq!((*second_kind, *second_code, *wrapped_code), (FailureKind::PostRestart, None, Some(8)));
+  assert_eq!(original_message, first_message);
 }

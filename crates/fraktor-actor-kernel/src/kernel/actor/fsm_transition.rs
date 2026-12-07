@@ -116,8 +116,7 @@ where
       },
     };
     self.stop_reason = Some(reason);
-    let names: Vec<String> = self.timer_state.lock().timers.iter().map(|(name, _)| name.clone()).collect();
-    self.timer_state.lock().timers.clear();
+    let names: Vec<String> = self.timer_state.with(|state| state.timers.drain(..).map(|(name, _)| name).collect());
     for name in &names {
       context.cancel_fsm_named_timer(name, self.instance_id);
       #[cfg(feature = "test-support")]

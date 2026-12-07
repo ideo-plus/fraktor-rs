@@ -30,8 +30,9 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::event::EventStream;
 use crate::kernel::message::Message;
-use crate::kernel::sync::lock;
 use crate::kernel::sync::Arc;
+use crate::kernel::sync::{LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "actor_event_bus_test.rs"]
@@ -79,7 +80,7 @@ pub struct ActorEventBus<E: Clone + Send + Sync + 'static> {
   debug: bool,
   classify: Box<dyn Fn(&E) -> ActorRef>,
   subscriptions: Subscriptions,
-  shared: Arc<spin::Mutex<SharedSubscriptions>>,
+  shared: Arc<LockCell<SharedSubscriptions>>,
   removal_pending: Arc<AtomicBool>,
 }
 
@@ -94,7 +95,8 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
   where
     F: Fn(&E) -> ActorRef + 'static,
   {
-    let shared = Arc::new(spin::Mutex::new(SharedSubscriptions::new()));
+    let shared =
+      Arc::new(LockCell::new(SpinLockFactory.new_lock(), "ActorEventBus::shared", SharedSubscriptions::new()));
     let removal_pending = Arc::new(AtomicBool::new(false));
     let callback = {
       let shared = Arc::downgrade(&shared);
@@ -108,13 +110,13 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
         let Some(event_stream) = event_stream.upgrade() else {
           return;
         };
-        if !lock(&shared).unwatch(target) {
+        if !borrow(&shared, |shared| shared.unwatch(target)) {
           return;
         }
         if debug {
           publish_detach_debug(|event| event_stream.publish(event), &name, target);
         }
-        lock(&shared).pending_removals.push(target.clone());
+        borrow(&shared, |shared| shared.pending_removals.push(target.clone()));
         removal_pending.store(true, Ordering::Release);
       }
     };
@@ -142,10 +144,10 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
     if !self.subscriptions.add(&to, &subscriber) {
       return false;
     }
-    if lock(&self.shared).watch(&subscriber) {
+    if borrow(&self.shared, |shared| shared.watch(&subscriber)) {
       if self.system.is_actor_terminated(&subscriber) {
         self.subscriptions.remove_all(&subscriber);
-        lock(&self.shared).unwatch(&subscriber);
+        borrow(&self.shared, |shared| shared.unwatch(&subscriber));
         if self.debug {
           publish_detach_debug(|event| self.event_stream.publish(event), &self.name, &subscriber);
         }
@@ -168,7 +170,8 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
     if !self.subscriptions.remove(from, subscriber) {
       return false;
     }
-    let unwatched = !self.subscriptions.holds_subscription_of(subscriber) && lock(&self.shared).unwatch(subscriber);
+    let unwatched = !self.subscriptions.holds_subscription_of(subscriber)
+      && borrow(&self.shared, |shared| shared.unwatch(subscriber));
     if unwatched && self.debug {
       let unregistered = format!("unregistered watch of {} in {}", subscriber.path(), self.name);
       self.event_stream.publish(Debug::new(self.name.clone(), DEBUG_LOG_CLASS, &unregistered));
@@ -177,6 +180,11 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
   }
 
   /// Publishes `event` to every subscriber of its classifier actor.
+  ///
+  /// Mirrors `ManagedActorClassification.publish`, which walks the
+  /// `TreeSet[ActorRef]` of the classifier: the subscribers receive the event
+  /// in the order of [`ActorRef::compare_to`], not in the order they
+  /// subscribed.
   pub fn publish(&mut self, event: &E) {
     self.apply_pending_removals();
     let classifier = (self.classify)(event);
@@ -204,16 +212,27 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
     if !self.removal_pending.load(Ordering::Acquire) {
       return;
     }
-    let pending = {
-      let mut shared = lock(&self.shared);
+    let removal_pending = &self.removal_pending;
+    let pending = borrow(&self.shared, |shared| {
       let pending = core::mem::take(&mut shared.pending_removals);
-      self.removal_pending.store(false, Ordering::Release);
+      removal_pending.store(false, Ordering::Release);
       pending
-    };
+    });
     for target in &pending {
       self.subscriptions.remove_all(target);
     }
   }
+}
+
+/// Runs `f` on the shared subscriptions, panicking when another call holds
+/// them.
+///
+/// A re-entrant or concurrent call fails with the "already borrowed" panic
+/// the double borrow of stage 1 of #234 produced, instead of waiting (design
+/// section 2.3 and decision D5 in section 9.3).
+#[track_caller]
+fn borrow<R>(shared: &LockCell<SharedSubscriptions>, f: impl FnOnce(&mut SharedSubscriptions) -> R) -> R {
+  shared.try_with(f).unwrap_or_else(|| panic!("already borrowed: re-entrant or concurrent use"))
 }
 
 /// Reports the end of the watch of a subscriber that has terminated.
@@ -230,8 +249,14 @@ fn publish_detach_debug(publish_debug: impl Fn(Debug), name: &str, target: &Acto
 }
 
 /// The classifier-to-subscriber table the bus owns without a lock.
+///
+/// Mirrors the `Map[ActorRef, immutable.TreeSet[ActorRef]]` of
+/// `ManagedActorClassification`: each classifier holds its subscribers in the
+/// order of [`ActorRef::compare_to`] (Pekko's `ActorRef.compareTo`), so
+/// `publish` delivers in that order whatever the order of the subscriptions,
+/// and two subscribers that compare equal are one subscriber.
 struct Subscriptions {
-  entries: Vec<(ActorRef, ActorRef)>,
+  entries: Vec<(ActorRef, Vec<ActorRef>)>,
 }
 
 impl Subscriptions {
@@ -243,37 +268,61 @@ impl Subscriptions {
   ///
   /// Returns whether the pair is new.
   fn add(&mut self, classifier: &ActorRef, subscriber: &ActorRef) -> bool {
-    if self.entries.iter().any(|(to, existing)| to == classifier && existing == subscriber) {
-      return false;
+    let index = match self.entries.iter().position(|(to, _)| to == classifier) {
+      | Some(index) => index,
+      | None => {
+        self.entries.push((classifier.clone(), Vec::new()));
+        self.entries.len() - 1
+      },
+    };
+    let subscribers = &mut self.entries[index].1;
+    match subscribers.binary_search_by(|existing| existing.compare_to(subscriber)) {
+      | Ok(_) => false,
+      | Err(at) => {
+        subscribers.insert(at, subscriber.clone());
+        true
+      },
     }
-    self.entries.push((classifier.clone(), subscriber.clone()));
-    true
   }
 
   /// Removes the subscription of `subscriber` to `classifier`.
   fn remove(&mut self, classifier: &ActorRef, subscriber: &ActorRef) -> bool {
-    match self.entries.iter().position(|(to, existing)| to == classifier && existing == subscriber) {
-      | Some(index) => {
-        self.entries.remove(index);
-        true
-      },
-      | None => false,
+    let Some(index) = self.entries.iter().position(|(to, _)| to == classifier) else {
+      return false;
+    };
+    let subscribers = &mut self.entries[index].1;
+    let Ok(at) = subscribers.binary_search_by(|existing| existing.compare_to(subscriber)) else {
+      return false;
+    };
+    subscribers.remove(at);
+    if subscribers.is_empty() {
+      self.entries.remove(index);
     }
+    true
   }
 
   /// Returns whether `subscriber` still holds a subscription.
   fn holds_subscription_of(&self, subscriber: &ActorRef) -> bool {
-    self.entries.iter().any(|(_, existing)| existing == subscriber)
+    self
+      .entries
+      .iter()
+      .any(|(_, subscribers)| subscribers.binary_search_by(|existing| existing.compare_to(subscriber)).is_ok())
   }
 
   /// Removes every subscription of `subscriber`.
   fn remove_all(&mut self, subscriber: &ActorRef) {
-    self.entries.retain(|(_, existing)| existing != subscriber);
+    for (_, subscribers) in &mut self.entries {
+      if let Ok(at) = subscribers.binary_search_by(|existing| existing.compare_to(subscriber)) {
+        subscribers.remove(at);
+      }
+    }
+    self.entries.retain(|(_, subscribers)| !subscribers.is_empty());
   }
 
-  /// Returns the subscribers that `classifier` holds.
+  /// Returns the subscribers that `classifier` holds, in the order of
+  /// [`ActorRef::compare_to`].
   fn subscribers_of(&self, classifier: &ActorRef) -> Vec<ActorRef> {
-    self.entries.iter().filter(|(to, _)| to == classifier).map(|(_, subscriber)| subscriber.clone()).collect()
+    self.entries.iter().find(|(to, _)| to == classifier).map(|(_, subscribers)| subscribers.clone()).unwrap_or_default()
   }
 }
 
