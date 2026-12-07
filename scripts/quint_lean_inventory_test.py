@@ -14,8 +14,8 @@ SCRIPTS = Path(__file__).resolve().parent
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from quint_lean_coverage_check import check_coverage_doc, lean_theorem_has_sorry  # noqa: E402
-from quint_lean_inventory import build_inventory  # noqa: E402
+from quint_lean_coverage_check import check_coverage_doc, lean_theorem_has_sorry, strip_lean_comments  # noqa: E402
+from quint_lean_inventory import LEAN_THM_RE, build_inventory  # noqa: E402
 
 
 class QuintLeanCoverageCheckTest(unittest.TestCase):
@@ -183,6 +183,12 @@ class QuintLeanCoverageCheckTest(unittest.TestCase):
             any("missing Lean theorem `offer_step` (tools/lean/TokenBucket/Proofs.lean:" in e and "in section 4" in e for e in errors),
             errors,
         )
+
+    def test_keeps_theorem_after_string_with_comment_marker(self) -> None:
+        src = 'def marker : String := "/-"\ntheorem after_marker : True := by\n  trivial\n'
+        cleaned = strip_lean_comments(src)
+        found = [m.group(2) for line in cleaned.splitlines() if (m := LEAN_THM_RE.match(line))]
+        self.assertEqual(found, ["after_marker"])
 
 
 if __name__ == "__main__":

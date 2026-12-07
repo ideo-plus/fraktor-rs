@@ -60,6 +60,19 @@ def strip_lean_comments(text: str) -> str:
             while i < n and text[i] != "\n":
                 out.append(" ")
                 i += 1
+        elif ch == '"':
+            out.append('"')
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    out.append(text[i : i + 2])
+                    i += 2
+                else:
+                    out.append(text[i])
+                    i += 1
+            if i < n:
+                out.append('"')
+                i += 1
         else:
             out.append(ch)
             i += 1
