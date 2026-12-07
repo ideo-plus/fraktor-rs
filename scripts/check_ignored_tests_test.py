@@ -360,6 +360,22 @@ class ClosedIssueInChangeTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("stash_spec.rs:5: #1713 は閉じている（CLOSED）", out)
 
+    def test_a_line_added_elsewhere_in_a_cfg_attr_leaves_its_old_ignore_alone(self):
+        before = STASH_SPEC_BEFORE_1770 + '\n#[test]\n#[cfg_attr(\n  miri,\n  ignore = "#1713"\n)]\nfn a() {}\n'
+        after = before.replace("  miri,\n", "  miri,\n  // slow under miri\n")
+        base = self.repo.commit(before, "cfg_attr", STASH_SPEC)
+        self.repo.commit(after, "comment in cfg_attr", STASH_SPEC)
+
+        def graphql_response(_query, _variables):
+            raise AssertionError("the ignore for #1713 was there before the change")
+
+        code, out = run(
+            ["--root", self.tmp.name, "pr", "--repo", REPO, "--number", "1", "--diff-base", base],
+            graphql=lambda _q, _v: pull_request(1, []),
+            graphql_response=graphql_response,
+        )
+        self.assertEqual(code, 0, out)
+
     def test_without_a_tree_the_change_runs_to_the_working_tree(self):
         self.repo.commit(STASH_SPEC_BEFORE_1770, "back to before", STASH_SPEC)
         base = self.repo.git("rev-parse", "HEAD")
