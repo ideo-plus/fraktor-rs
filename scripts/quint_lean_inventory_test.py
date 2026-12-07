@@ -201,6 +201,18 @@ class QuintLeanCoverageCheckTest(unittest.TestCase):
             lean_file.write_text(src, encoding="utf-8")
             self.assertFalse(lean_theorem_has_sorry(lean_file, "after_marker"))
 
+    def test_preserves_string_gap_newline_and_detects_interpolated_sorry(self) -> None:
+        gap_src = 'def label := "a\\\n  b"\ntheorem after_gap : True := by trivial\n'
+        cleaned_lines = strip_lean_comments(gap_src).splitlines()
+        self.assertEqual(len(cleaned_lines), 3)
+        self.assertIsNotNone(LEAN_THM_RE.match(cleaned_lines[2]))
+
+        interp_src = 'theorem unchecked : True := by\n  let marker := s!"{(sorry : Nat)}"\n  trivial\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            lean_file = Path(tmp) / "Interp.lean"
+            lean_file.write_text(interp_src, encoding="utf-8")
+            self.assertTrue(lean_theorem_has_sorry(lean_file, "unchecked"))
+
 
 if __name__ == "__main__":
     unittest.main()

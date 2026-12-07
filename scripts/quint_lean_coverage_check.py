@@ -34,8 +34,33 @@ P_BASELINE_RE = re.compile(r"P\s*基準値\s*[:：]\s*(\d+)")
 EMPTY_REASONS = frozenset({"", "-", "—", "なし", "（なし）"})
 
 
+def _scan_lean_string(text: str, start: int, interpolated: bool) -> tuple[str, int]:
+    """Blank a Lean string literal preserving newlines; keep `{...}` code in interpolated strings."""
+    out = ['"']
+    i, n = start + 1, len(text)
+    while i < n and text[i] != '"':
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(" \n" if text[i + 1] == "\n" else "  ")
+            i += 2
+        elif interpolated and ch == "{":
+            depth, j = 1, i + 1
+            while j < n and depth > 0:
+                depth += (text[j] == "{") - (text[j] == "}")
+                j += 1
+            out.append("{" + strip_lean_comments(text[i + 1 : j - 1]) + ("}" if depth == 0 else ""))
+            i = j
+        else:
+            out.append("\n" if ch == "\n" else " ")
+            i += 1
+    if i < n:
+        out.append('"')
+        i += 1
+    return "".join(out), i
+
+
 def strip_lean_comments(text: str) -> str:
-    """Strip Lean line (--) and nested block (/- ... -/) comments preserving newlines."""
+    """Strip Lean comments and blank string bodies while preserving newlines."""
     out: list[str] = []
     i, n, block_depth = 0, len(text), 0
     while i < n:
@@ -61,7 +86,6 @@ def strip_lean_comments(text: str) -> str:
                 out.append(" ")
                 i += 1
         elif ch == "'" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-            # Lean char literal ('"' or '\'' or '\\') — avoid primed identifiers like x'.
             if nxt == "\\" and i + 3 < n and text[i + 3] == "'":
                 out.append("'  '")
                 i += 4
@@ -72,18 +96,9 @@ def strip_lean_comments(text: str) -> str:
                 out.append(ch)
                 i += 1
         elif ch == '"':
-            out.append('"')
-            i += 1
-            while i < n and text[i] != '"':
-                if text[i] == "\\" and i + 1 < n:
-                    out.append("  ")
-                    i += 2
-                else:
-                    out.append("\n" if text[i] == "\n" else " ")
-                    i += 1
-            if i < n:
-                out.append('"')
-                i += 1
+            interp = i >= 1 and text[i - 1] == "!"
+            piece, i = _scan_lean_string(text, i, interp)
+            out.append(piece)
         else:
             out.append(ch)
             i += 1
