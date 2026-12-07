@@ -7044,8 +7044,18 @@ impl SharedTables {
   where
     H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
+    self.add_function_ref_with_name(parent, "", handler)
+  }
+
+  /// Registers a function reference below `parent` with an optional name
+  /// suffix, running `handler` for each message it receives.
+  pub(crate) fn add_function_ref_with_name<H>(&self, parent: &ActorRef, name_suffix: &str, handler: H) -> FunctionRef
+  where
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
+  {
     self.assert_running();
-    let name = self.next_function_ref_name(parent);
+    let base = self.next_function_ref_name(parent);
+    let name = if name_suffix.is_empty() { base } else { alloc::format!("{base}-{name_suffix}") };
     let path = parent.path().with_child(&name);
     let dead_letters = self.dead_letters();
     let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(
