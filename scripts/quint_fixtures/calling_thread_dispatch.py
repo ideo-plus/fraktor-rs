@@ -1,9 +1,11 @@
 """The fixture of crates/fraktor-actor/specs/calling_thread_dispatch.qnt (#259).
 
-The replay takes the six positive runs. Two runs are not replayed:
+The replay takes the six positive runs. Three runs are not replayed:
 `sendWhileAnotherThreadRunsTest` and `syncSendStoppedBySuspendTest` stop a
 run in the middle, which the replay cannot do (it runs a send to its end in
-one step); `calling_thread_drive_test` and
+one step), and `resumeAfterDeferralWaitsForADriveTest` (the temporary
+difference #1831) suspends the actor while its run is queued, which the
+replay's suspend (a failing message) cannot do without a drive; `calling_thread_drive_test` and
 `calling_thread_cross_thread_stress_test` send while another thread runs the
 actor. Each mutant switches `init` to one of
 the mistakes the design avoids, and drops the steps of the run that the

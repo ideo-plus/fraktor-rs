@@ -207,7 +207,9 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// `CallingThreadDispatcher.scala:232-246`); a send from inside the
   /// actor's own run never gets here, because that run holds the mailbox's
   /// scheduled bit. When another thread holds the permit, the run is queued
-  /// and that thread runs it (#1831).
+  /// for the next thread that drives the system, where Pekko's sender waits
+  /// for the actor and runs it itself (`CallingThreadDispatcher.scala:144-150`,
+  /// `:310-330`): a temporary difference, #1831.
   pub(crate) fn submit(&self, task: ManualTask<C>) {
     let task = match (task, self.calling_thread.get()) {
       // A direct receive (`TestActorRef.receive`) has the cell out on this

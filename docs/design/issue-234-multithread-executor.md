@@ -7034,7 +7034,7 @@ PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足�
 
 #### 残るずれ（`docs/pekko-differences.md` に書く）
 
-- 場面 1'：許可を別のスレッドが持つ間に届いた tell は、届いたスレッドで処理されず、許可を持つスレッドが後で処理する。原典は届いたスレッドで処理する（:310-336）。系に許可が 1 つしか無い所有権の決め（`docs/decisions/ownership-model-arc-overhead.md`）から来る。#1831 で追い、#259 の実装 PR で行を足す。戻す段は #1224（#234 段5c：系の permit をなくす）。台帳ではその行に当たるノードを移植済みに数えない。
+- 場面 1'：許可を別のスレッドが持つ間に届いた tell は、届いたスレッドで処理されず、積まれて次に系を駆動するスレッドが回す。原典は送ったスレッドが `ctdLock` を待って自分で処理する（:144-150・:310-330）。許可を持つのが送り手のスレッドの CallingThread の run でも、その run は自分の mailbox しか回さない。この延期で予約が残ったアクターは、suspend の後の resume でも resume したスレッドで回らず、次の drive まで残る（原典は resume したスレッドが走らせる、:152-160。仕様の `resumeAfterDeferralWaitsForADriveTest`）。CallingThread の test actor の生成の間は、系のすべての CallingThread の run を止めて生成の後に回すので、生成の途中の別の CallingThread のアクターへの送りは受信の前に戻る（原典の `dispatch` は送ったスレッドで回す、:232-246）。3点とも系に許可が 1 つしか無い所有権の決め（`docs/decisions/ownership-model-arc-overhead.md`）と #1257 から来る。#1831 で追い、#259 の実装 PR で行を足す。戻す段は #1224（#234 段5c：系の permit をなくす）。台帳ではその行に当たるノードを移植済みに数えない。観測する原典の Spec のケースは無い。
 - `CallingThreadDispatcherModelSpec` は #257 の口が入るまで移さない。台帳ではそのノードを移植済みに数えない。
 
 #### 行103・行186 を閉じる条件

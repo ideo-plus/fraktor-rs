@@ -2327,7 +2327,10 @@ impl SharedTables {
   /// `CallingThreadDispatcher.runQueue` runs on the sender's thread
   /// (`CallingThreadDispatcher.scala:258-338`). Hands `run` back when
   /// another thread holds the permit: waiting for it could wait for a thread
-  /// that waits for this one (#1257), so that thread runs it later (#1831).
+  /// that waits for this one (#1257). The run then waits for the next
+  /// thread that drives the system, where Pekko's sender waits for the actor
+  /// and runs it itself (`CallingThreadDispatcher.scala:144-150`, `:310-330`):
+  /// a temporary difference, #1831.
   fn run_on_calling_thread(gate: &Weak<GatedExecutor>, run: MailboxRun<ActorCell>) -> Option<MailboxRun<ActorCell>> {
     let Some(gate) = gate.upgrade() else {
       return Some(run);
@@ -5620,7 +5623,12 @@ impl SharedTables {
     // on this thread, as `CallingThreadDispatcher.register` runs the queue
     // after `super.register` (`CallingThreadDispatcher.scala:183-191`, #259).
     // Only a calling-thread test actor holds the runs back: another test
-    // actor's sends run as they would without the spawn.
+    // actor's sends run as they would without the spawn. The hold covers
+    // every calling-thread mailbox of the system, so a send to another one
+    // from inside the spawn returns before it is handled, where Pekko's
+    // `dispatch` runs it on the sender's thread
+    // (`CallingThreadDispatcher.scala:232-246`): a temporary difference,
+    // #1831.
     let dispatcher = Self::effective_dispatcher(props.dispatcher()).to_string();
     let (weak_gate, calling_thread) = self
       .inner

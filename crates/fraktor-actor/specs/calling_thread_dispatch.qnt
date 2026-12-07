@@ -14,17 +14,26 @@
 //   - Suspension. A send to a suspended actor only enqueues (:236-242), and
 //     `resume` runs the queue on the thread that resumes (:209-221).
 //   - Another thread. A sender that finds the actor running on another thread
-//     waits for it and then drains (:310-336); with nothing running there, it
-//     runs the actor itself.
+//     waits for it and then drains (:144-150, :310-330); with nothing running
+//     there, it runs the actor itself. A resume runs what was queued while
+//     the actor was suspended on the resuming thread, scooping up what other
+//     threads queued (:152-160).
 //
 // fraktor has one execution permit per system (Executor::lend). The sender
 // runs the actor when it can take the permit or already holds it further out
 // on its stack. When another thread holds the permit, the sender must not
 // wait for it: that thread may be waiting for the sender (a relay that joins
 // the thread it started, #1257), and the sender must not enter the system
-// either (#1257). It enqueues, submits the run, and returns; the thread that
-// holds the permit runs it later. This is the one difference from Pekko the
-// model keeps (`deferredOnlyWhenPermitTaken`).
+// either (#1257). It enqueues, submits the run, and returns; the next thread
+// that drives the system runs it (`drive`).
+//
+// TEMPORARY DIFFERENCE #1831, not Pekko's behavior. Pekko's sender waits for
+// the actor and runs it itself (:144-150, :310-330), and Pekko's resume runs
+// the queue on the resuming thread (:152-160). Here a deferred send waits for
+// the next drive (`deferredOnlyWhenPermitTaken` bounds when it happens), and
+// a resume after such a deferral finds the run already submitted and leaves
+// it for the next drive too (`resumeAfterDeferralWaitsForADriveTest`). #1831
+// rewrites both to Pekko's behavior.
 //
 // Re-entry needs no marker of its own: the run that has the actor's cell
 // holds the mailbox's scheduled bit, so a nested send cannot reserve a second
@@ -173,6 +182,11 @@ module calling_thread_dispatch {
       if (mode == AlwaysSubmit or (suspended and mode != RunWhileSuspended) or not(canRun(t)) or scheduled) all {
         // Enqueue only. A free scheduled bit is reserved and the run submitted,
         // unless the actor is suspended (a suspended mailbox is not scheduled).
+        // When another thread holds the permit (`not(canRun(t))`), this is
+        // the temporary difference #1831, not Pekko's behavior: Pekko's
+        // sender waits for the actor and runs it itself
+        // (CallingThreadDispatcher.scala:144-150, :310-330); #1831 rewrites it
+        // to that.
         scheduled' = (scheduled or not(suspended)),
         submitted' = (submitted or (not(scheduled) and not(suspended))),
         runner' = runner,
@@ -278,6 +292,10 @@ module calling_thread_dispatch {
     } else if (resumeRuns) all {
       runner' = runner, scheduled' = true, submitted' = true,
     } else all {
+      // With a run already submitted by a deferred send, the resume leaves
+      // the queue to the next drive: the temporary difference #1831, not
+      // Pekko's behavior. Pekko's resume runs it on the resuming thread
+      // (CallingThreadDispatcher.scala:152-160); #1831 rewrites it to that.
       runner' = runner, scheduled' = scheduled, submitted' = submitted,
     },
     queue' = queue, processed' = processed, pendingSend' = pendingSend,
@@ -447,6 +465,26 @@ module calling_thread_dispatch {
       .then(process("T1"))
       .then(finishRun("T1"))
       .expect(processed == List(2) and returnedUnprocessed == Set(2) and invariant)
+
+  // The temporary difference #1831, not Pekko's behavior: Pekko's resume
+  // runs the queue on the resuming thread (CallingThreadDispatcher.scala:152-160),
+  // and #1831 rewrites this run to that. Here the send deferred while T1 held
+  // the permit left a submitted run, so the resume on T2 runs nothing and the
+  // messages wait for the next drive.
+  run resumeAfterDeferralWaitsForADriveTest =
+    init
+      .then(holdPermit("T1"))
+      .then(send("T2", 2))
+      .then(suspend)
+      .then(send("T2", 4))
+      .then(releasePermit("T1"))
+      .then(resume("T2"))
+      .expect(runner == NONE and submitted and queue == List(2, 4) and processed == List() and invariant)
+      .then(drive("T2"))
+      .then(process("T2"))
+      .then(process("T2"))
+      .then(finishRun("T2"))
+      .expect(processed == List(2, 4) and invariant)
 
   run bugAlwaysSubmitTest =
     initWith(AlwaysSubmit)
