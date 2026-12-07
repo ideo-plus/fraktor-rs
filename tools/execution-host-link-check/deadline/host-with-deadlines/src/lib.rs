@@ -34,6 +34,10 @@ impl ExecutionHost for HostWithDeadlines {
   fn context_id(&self) -> Option<usize> {
     Some(WITH_DEADLINES_CONTEXT)
   }
+
+  fn random_u64(&self) -> u64 {
+    0x5eed
+  }
 }
 
 impl DeadlineTimer for HostWithDeadlines {

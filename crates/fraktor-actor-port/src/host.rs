@@ -87,6 +87,14 @@ pub trait ExecutionHost: Send + Sync {
   /// a standard output.
   fn write_standard_out(&self, _line: &str) {}
 
+  /// Draws a random number that differs from one process to the next.
+  ///
+  /// The kernel draws each actor system's uid from it when the system is
+  /// created, as Pekko's `LocalActorRefProvider.systemUid` takes
+  /// `ThreadLocalRandom.current.nextLong()`. Every host provides one: the
+  /// adaptor of the platform reads the platform's source of randomness.
+  fn random_u64(&self) -> u64;
+
   /// Reads the wall clock as milliseconds since the Unix epoch, as Java's
   /// `System.currentTimeMillis` does. A log event records it when it is made.
   /// `None` when the host has no wall clock.
@@ -208,6 +216,11 @@ pub(crate) fn execution_host_provider() -> &'static u8 {
 ///   fn context_id(&self) -> Option<usize> {
 ///     None
 ///   }
+///
+///   fn random_u64(&self) -> u64 {
+///     // A real host reads the platform's source of randomness here.
+///     0x5eed
+///   }
 /// }
 ///
 /// fraktor_actor_port::define_execution_host!(Host);
@@ -243,6 +256,10 @@ pub(crate) fn execution_host_provider() -> &'static u8 {
 /// #
 /// #   fn context_id(&self) -> Option<usize> {
 /// #     None
+/// #   }
+/// #
+/// #   fn random_u64(&self) -> u64 {
+/// #     0x5eed
 /// #   }
 /// # }
 /// #

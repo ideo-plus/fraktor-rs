@@ -31,6 +31,10 @@ impl ExecutionHost for OwnHost {
   fn context_id(&self) -> Option<usize> {
     Some(1)
   }
+
+  fn random_u64(&self) -> u64 {
+    0x5eed
+  }
 }
 
 /// The host's deadline timer: one thread per deadline. A stop and the run
