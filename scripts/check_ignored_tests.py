@@ -13,6 +13,14 @@ for the run that can judge it without stopping unrelated PRs:
 the PR closes, by a closing keyword or a link made in the PR's sidebar. A PR that fixes the bug an ignore waits for removes the ignore
 in the same PR, so the test sees the fix. The issues are the PR's closing
 issues as GitHub reads them now; a merge group takes those of every PR in it.
+An ignore the change adds must also name an open issue, by the ``closed``
+rule: another PR may close the issue between this PR's run and its merge
+(#1770 added an ignore for #1713, closed hours before, #1923). Only ignores
+the changed files did not have at the base are judged, so an issue closed by
+hand stops no unrelated PR, and GitHub is read for states only when such an
+ignore names an issue. The change is ``--diff-base``..the checked tree
+(``pr``: the tree's first parent, the base of the PR's test merge) or
+``--base``..``--head`` (``merge-group``).
 
 ``closed`` (the nightly run): no ignore names an issue or PR that is closed,
 or a number that does not exist. Issues close outside PRs too, so this rule
@@ -33,10 +41,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,19 +52,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bug_pr_mbt import group_pull_requests  # noqa: E402
 from bug_pr_mbt_github import Indeterminate, connection_nodes, fetch_queue_entries, gh_graphql, parse_queue_ref  # noqa: E402
+from ignored_tests_scan import DEFAULT_REPOSITORY, Ignore, scan_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_REPOSITORY = "ideo-plus/fraktor-rs"
-ATTRIBUTE = re.compile(r"#\[\s*(?:r#)?(ignore|cfg_attr)\b")
-STRING = r'(?:"((?:[^"\\]|\\.)*)"|r(#*)"(.*?)"\2)'
-STRING_LITERAL = re.compile(STRING, re.DOTALL)
-ATTRIBUTE_NAME = re.compile(r"\s*(?:r#)?([A-Za-z_][\w:]*)")
-ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F_]{1,8})\}|\n\s*|(.))", re.DOTALL)
-SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "\\": "\\", "'": "'", '"': '"'}
-RAW_STRING_START = re.compile(r"(?<![\w])[bc]?r(#*)\"")
-CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'")
-LOCAL_REF = re.compile(r"(?<![\w/&])#(\d+)\b")
-URL_REF = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)\b")
 STATE_QUERY_CHUNK = 50
 ATTEMPTS = 3
 
@@ -77,20 +75,6 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 
 
 @dataclass(frozen=True)
-class Ignore:
-    path: str
-    line: int
-    reason: str | None
-
-    def issues(self, repository: str = DEFAULT_REPOSITORY) -> tuple[int, ...]:
-        if not self.reason:
-            return ()
-        numbers = {int(match[1]) for match in LOCAL_REF.finditer(self.reason)}
-        numbers |= {int(match[2]) for match in URL_REF.finditer(self.reason) if match[1].lower() == repository.lower()}
-        return tuple(sorted(numbers))
-
-
-@dataclass(frozen=True)
 class Violation:
     ignore: Ignore
     message: str
@@ -104,142 +88,6 @@ class Violation:
 
 def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
-
-
-def mask(text: str, strings: bool = True) -> str:
-    """Blank out comments, and string and char literals unless `strings` is false, keeping every offset and newline."""
-    out = list(text)
-
-    def blank(start: int, end: int) -> None:
-        for index in range(start, end):
-            if out[index] != "\n":
-                out[index] = " "
-
-    index, size = 0, len(text)
-    while index < size:
-        literal = False
-        if text.startswith("//", index):
-            end = text.find("\n", index)
-            end = size if end < 0 else end
-        elif text.startswith("/*", index):
-            depth, end = 0, index
-            while end < size:
-                if text.startswith("/*", end):
-                    depth, end = depth + 1, end + 2
-                elif text.startswith("*/", end):
-                    depth, end = depth - 1, end + 2
-                    if depth == 0:
-                        break
-                else:
-                    end += 1
-        elif raw := RAW_STRING_START.match(text, index):
-            close = text.find('"' + raw[1], raw.end())
-            end = size if close < 0 else close + 1 + len(raw[1])
-            literal = True
-        elif text[index] == '"':
-            end = index + 1
-            while end < size and text[end] != '"':
-                end += 2 if text[end] == "\\" else 1
-            end = min(end + 1, size)
-            literal = True
-        elif text[index] == "'" and (char := CHAR_LITERAL.match(text, index)):
-            end = char.end()
-            literal = True
-        else:
-            index += 1
-            continue
-        if strings or not literal:
-            blank(index, end)
-        index = end
-    return "".join(out)
-
-
-def matching_paren(masked: str, start: int) -> int | None:
-    depth = 0
-    for index in range(start, len(masked)):
-        if masked[index] == "(":
-            depth += 1
-        elif masked[index] == ")":
-            depth -= 1
-            if depth == 0:
-                return index
-    return None
-
-
-def skip_space(bare: str, position: int) -> int:
-    while position < len(bare) and bare[position].isspace():
-        position += 1
-    return position
-
-
-def unescape(body: str) -> str:
-    def replace(match: re.Match) -> str:
-        if match[1]:
-            return chr(int(match[1], 16))
-        if match[2]:
-            return chr(int(match[2].replace("_", ""), 16))
-        if match[3] is None:
-            return ""
-        return SIMPLE_ESCAPES.get(match[3], match[0])
-
-    return ESCAPE.sub(replace, body)
-
-
-def reason_at(text: str, bare: str, position: int) -> str | None:
-    """The reason after `ignore` at `position`: `= "..."`, with comments around `=` skipped and escapes decoded."""
-    position = skip_space(bare, position)
-    if bare[position:position + 1] != "=":
-        return None
-    match = STRING_LITERAL.match(text, skip_space(bare, position + 1))
-    if match is None:
-        return None
-    return unescape(match[1]) if match[1] is not None else match[3]
-
-
-def items(masked: str, start: int, end: int) -> list[int]:
-    """The start offsets of the comma-separated items of `masked[start:end]`."""
-    starts, depth = [start], 0
-    for index in range(start, end):
-        if masked[index] in "([{":
-            depth += 1
-        elif masked[index] in ")]}":
-            depth -= 1
-        elif masked[index] == "," and depth == 0:
-            starts.append(index + 1)
-    return starts
-
-
-def cfg_attr_reasons(text: str, masked: str, bare: str, opening: int) -> list[str | None]:
-    """The reasons of the `ignore` attributes a `cfg_attr(predicate, attr, ...)` applies, nested ones too."""
-    closing = matching_paren(masked, opening)
-    if closing is None:
-        return []
-    reasons = []
-    for start in items(masked, opening + 1, closing)[1:]:
-        name = ATTRIBUTE_NAME.match(masked, start)
-        if name is None:
-            continue
-        if name[1] == "ignore":
-            reasons.append(reason_at(text, bare, name.end()))
-        elif name[1] == "cfg_attr":
-            inner = skip_space(masked, name.end())
-            if masked[inner:inner + 1] == "(":
-                reasons += cfg_attr_reasons(text, masked, bare, inner)
-    return reasons
-
-
-def scan_text(path: str, text: str) -> list[Ignore]:
-    masked, bare = mask(text), mask(text, strings=False)
-    found = []
-    for attribute in ATTRIBUTE.finditer(masked):
-        line = text.count("\n", 0, attribute.start()) + 1
-        if attribute[1] == "ignore":
-            found.append(Ignore(path, line, reason_at(text, bare, attribute.end())))
-            continue
-        opening = skip_space(masked, attribute.end())
-        if masked[opening:opening + 1] == "(":
-            found += [Ignore(path, line, reason) for reason in cfg_attr_reasons(text, masked, bare, opening)]
-    return found
 
 
 def candidate_paths(root: Path, tree: str | None) -> list[str]:
@@ -323,6 +171,52 @@ def merge_group_closing(root: Path, graphql, repository: str, base: str, head: s
     return issues
 
 
+def changed_paths(root: Path, base: str, head: str | None) -> list[str]:
+    """The `.rs` files the change from `base` to `head` adds or modifies.
+
+    Without `head` the change runs to the working tree the scan reads, with
+    its untracked files, so the two see the same files.
+    """
+    try:
+        paths = git(root, "diff", "--name-only", "--diff-filter=AMR", "--no-renames", base, *([head] if head else []), "--", "*.rs")
+        untracked = "" if head else git(root, "ls-files", "--others", "--exclude-standard", "--", "*.rs")
+    except subprocess.CalledProcessError as error:
+        raise Indeterminate(f"{base}..{head or '作業ツリー'} の差分を読めない: {error.stderr.strip() if error.stderr else error}") from error
+    return sorted(set(paths.splitlines()) | set(untracked.splitlines()))
+
+
+def base_ignores(root: Path, base: str, path: str) -> list[Ignore]:
+    try:
+        return scan_text(path, git(root, "show", f"{base}:{path}"))
+    except subprocess.CalledProcessError:
+        return []
+
+
+def new_ignores(ignores: list[Ignore], root: Path, base: str, head: str | None) -> list[Ignore]:
+    """The ignores of the changed files that `base` did not have.
+
+    An ignore is its reason and whether a `cfg_attr` applies it. One moved,
+    reformatted or with comments added beside it is the same ignore; one
+    with a new reason, or turned from conditional to unconditional, is new.
+    """
+    found = []
+    for path in changed_paths(root, base, head):
+        before = Counter(ignore.key() for ignore in base_ignores(root, base, path))
+        for ignore in (ignore for ignore in ignores if ignore.path == path):
+            if before[ignore.key()]:
+                before[ignore.key()] -= 1
+            else:
+                found.append(ignore)
+    return found
+
+
+def closed_in_change(ignores: list[Ignore], repository: str, graphql_response) -> list[Violation]:
+    numbers = {issue for ignore in ignores for issue in ignore.issues(repository)}
+    if not numbers:
+        return []
+    return closed_references(ignores, repository, issue_states(graphql_response, repository, numbers))
+
+
 def gh_graphql_response(query, variables):
     """Return the whole GraphQL response: a number with no issue or PR is a NOT_FOUND error beside the data."""
     command = ["gh", "api", "graphql", "-f", f"query={query}"]
@@ -383,6 +277,7 @@ def main(argv: list[str] | None = None, graphql=gh_graphql, graphql_response=gh_
     pr = commands.add_parser("pr")
     pr.add_argument("--repo", required=True)
     pr.add_argument("--number", type=int, required=True)
+    pr.add_argument("--diff-base", help="the commit the change is read from (default: the first parent of the checked tree)")
     group = commands.add_parser("merge-group")
     group.add_argument("--repo", required=True)
     group.add_argument("--base", required=True)
@@ -398,9 +293,12 @@ def main(argv: list[str] | None = None, graphql=gh_graphql, graphql_response=gh_
         if args.command == "pr":
             issues = pull_request_closing(graphql, args.repo, args.number)
             violations += cited(ignores, args.repo, issues, f"この PR（#{args.number}）が閉じる #{{issue}} を理由にしている。直したなら #[ignore] を外す")
+            base = args.diff_base or f"{args.tree or 'HEAD'}^1"
+            violations += closed_in_change(new_ignores(ignores, args.root, base, args.tree), args.repo, graphql_response)
         elif args.command == "merge-group":
             issues = merge_group_closing(args.root, graphql, args.repo, args.base, args.head, args.head_ref)
             violations += cited(ignores, args.repo, issues, "このマージグループの PR が閉じる #{issue} を理由にしている。直したなら #[ignore] を外す")
+            violations += closed_in_change(new_ignores(ignores, args.root, args.base, args.head), args.repo, graphql_response)
         elif args.command == "closed":
             numbers = {issue for ignore in ignores for issue in ignore.issues(args.repo)}
             violations += closed_references(ignores, args.repo, issue_states(graphql_response, args.repo, numbers))
