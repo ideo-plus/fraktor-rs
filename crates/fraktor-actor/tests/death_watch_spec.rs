@@ -526,26 +526,6 @@ fn be_able_to_watch_a_child_with_the_same_name_after_the_old_died() {
   spec.terminate();
 }
 
-// Stands in for the original's `testActor` as the receiver of the
-// notification. The original's test actor is an actor with a mailbox, so the
-// notification reaches the cell's death watch, which drops it because the
-// actor watches nothing. The port's test actor is a function reference, which
-// turns every notification into `Terminated` as Pekko's `FunctionRef` does;
-// once the test actor has a mailbox (#1213) the case sends to it directly.
-struct NonWatchingForwarder {
-  test_actor: ActorRef,
-}
-
-impl Actor for NonWatchingForwarder {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if let Some(terminated) = message.downcast_ref::<Terminated>() {
-      self.test_actor.forward(Message::new(WrappedTerminated(terminated.clone())), context);
-      return;
-    }
-    self.test_actor.forward(message, context);
-  }
-}
-
 fn started(spec: &mut FraktorSpec, props: Props) -> ActorRef {
   let actor = spec.system_mut().actor_of(props);
   actor.tell("hallo", spec.test_actor());
@@ -558,10 +538,8 @@ fn started(spec: &mut FraktorSpec, props: Props) -> ActorRef {
 fn only_notify_when_watching() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let subject = spec.system_mut().actor_of(Props::empty());
-  let test_actor = spec.test_actor();
-  let receiver = started(&mut spec, Props::new(move || NonWatchingForwarder { test_actor: test_actor.clone() }));
 
-  receiver.send_death_watch_notification(&subject, true, false);
+  spec.test_actor().send_death_watch_notification(&subject, true, false);
 
   // the receiver is not watching subject and will not receive a Terminated msg
   let no_message = spec.test_kit_settings().expect_no_message_default_timeout();

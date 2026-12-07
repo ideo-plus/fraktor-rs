@@ -14,26 +14,26 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Unit tests for the function reference that carries the test actor.
+//! Unit tests for the test actor that a test kit starts.
 
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 
-use super::spawn_function_ref;
-use crate::test_kit::TestActor;
+use super::spawn_test_actor;
+use crate::test_kit::TestActorQueue;
 
 #[test]
 fn a_stopped_test_actor_is_released_once_its_reference_is_dropped() {
   let mut system = ActorSystem::new("TestKitBaseTest", Arc::new(ChannelBoundary::new()));
-  let actor = Arc::new(TestActor::new());
-  let released = Arc::downgrade(&actor);
-  let reference = spawn_function_ref(&system.downgrade(), "released", actor);
+  let queue = Arc::new(TestActorQueue::new());
+  let released = Arc::downgrade(&queue);
+  let reference = spawn_test_actor(&system.downgrade(), "released", queue);
 
   system.downgrade().stop(&reference);
   system.run_until_idle();
   drop(reference);
 
-  assert!(released.upgrade().is_none(), "the termination callback keeps the stopped test actor alive");
+  assert!(released.upgrade().is_none(), "the stopped test actor keeps its queue alive");
 }

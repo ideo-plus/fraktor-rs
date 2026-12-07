@@ -256,19 +256,6 @@ impl WeakActorSystem {
     Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state_on_suspended(target, message, reply))
   }
 
-  /// Records `strategy` as the one `target` applies to the children it
-  /// supervises.
-  ///
-  /// For an actor this is what `supervisor_strategy` does at its start;
-  /// the test kit uses it for its test actor, a function reference
-  /// whose children Pekko's `TestActor` places under a stopping
-  /// strategy by delegation.
-  #[cfg(feature = "test-support")]
-  #[doc(hidden)]
-  pub fn register_supervisor_strategy(&self, target: &ActorRef, strategy: SupervisorStrategy) {
-    Executor::lend(&self.upgrade(), |executor| executor.register_parent_strategy(target.clone(), strategy));
-  }
-
   /// Resolves `path` to a handle, as
   /// [`ActorSystem::resolve_actor_ref`](crate::kernel::actor_system::ActorSystem::resolve_actor_ref)
   /// does, reached through a non-owning handle.

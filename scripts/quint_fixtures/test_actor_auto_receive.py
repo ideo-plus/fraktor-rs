@@ -1,4 +1,4 @@
-"""The fixture of crates/fraktor-testkit/specs/test_actor_auto_receive.qnt (#1192, #1257)."""
+"""The fixture of crates/fraktor-testkit/specs/test_actor_auto_receive.qnt (#1192, #1257, #1213)."""
 
 from __future__ import annotations
 
@@ -22,7 +22,17 @@ FIXTURE = Fixture(
         "killFromAnotherThreadStopsTheWatchedTargetTest",
         "messageInHandGoesToDeadLettersTest",
     ),
-    fields=("running", "watched", "deadLetters", "terminated", "identified", "unidentified", "senderFailed"),
+    fields=(
+        "running",
+        "watched",
+        "deadLetters",
+        "terminated",
+        "identified",
+        "unidentified",
+        "senderFailed",
+        "lettersBeforeTerminated",
+        "killErrors",
+    ),
     project=project,
     mutants=(
         # The behavior before #1192: Identify enters the queue of a running target and is not answered.
@@ -40,7 +50,7 @@ FIXTURE = Fixture(
         # The behavior before #1192: Kill enters the queue and the target keeps running.
         Mutant(
             "kill_is_a_message",
-            (("action sendKill = stop", "action sendKill = sendMessage"),),
+            (("action sendKill = stopLogging(1)", "action sendKill = sendMessage"),),
             runs=("killStopsTheWatchedTargetTest",),
         ),
         # The behavior before #1192: the stopped target keeps its queue from dead letters.
@@ -63,7 +73,7 @@ FIXTURE = Fixture(
                     "action sendIdentifyFromAnotherThread = failFromAnotherThread",
                 ),
                 (
-                    "action sendKillFromAnotherThread = stop",
+                    "action sendKillFromAnotherThread = stopLogging(1)",
                     "action sendKillFromAnotherThread = failFromAnotherThread\n\n"
                     "  action failFromAnotherThread = all {\n"
                     "    sent < 4,\n"
@@ -71,6 +81,7 @@ FIXTURE = Fixture(
                     "    senderFailed' = true,\n"
                     "    running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,\n"
                     "    terminated' = terminated, identified' = identified, unidentified' = unidentified,\n"
+                    "    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,\n"
                     "  }",
                 ),
             ),
@@ -82,6 +93,28 @@ FIXTURE = Fixture(
             "in_hand_is_kept",
             (("deadLetters' = deadLetters + queued + 2,", "deadLetters' = deadLetters + queued,"),),
             runs=("messageInHandGoesToDeadLettersTest",),
+        ),
+        # The behavior before #1213: the function reference that stood for the test actor told
+        # its watchers before it sent its queue to dead letters.
+        Mutant(
+            "terminated_first",
+            (
+                (
+                    "lettersBeforeTerminated' = if (watched) deadLetters + queued else 0,",
+                    "lettersBeforeTerminated' = if (watched) deadLetters else 0,",
+                ),
+            ),
+            runs=("killStopsTheWatchedTargetTest", "stopLeavesTheQueueToDeadLettersTest"),
+        ),
+        # The behavior before #1213: the function reference stopped on Kill without a failure,
+        # so nothing logged an Error.
+        Mutant(
+            "kill_is_silent",
+            (
+                ("action sendKill = stopLogging(1)", "action sendKill = stopLogging(0)"),
+                ("action sendKillFromAnotherThread = stopLogging(1)", "action sendKillFromAnotherThread = stopLogging(0)"),
+            ),
+            runs=("killStopsTheWatchedTargetTest", "killFromAnotherThreadStopsTheWatchedTargetTest"),
         ),
     ),
 )

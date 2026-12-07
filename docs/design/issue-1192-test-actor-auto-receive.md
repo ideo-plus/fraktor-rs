@@ -33,5 +33,4 @@
 
 ## 残る差
 
-- 原典の `postStop` は watcher に `Terminated` を送る前に走る（`dungeon/FaultHandling.scala:247-269` の `finishTerminate`）。fraktor の `on_termination` は、kernel が watcher に知らせたあとで呼ばれる（`executor_value.rs` の `finish_function_ref`）。そのため `Terminated` を送ってから `DeadLetter` を送る。同じ probe が watch と dead letters の購読を兼ねると、受け取る順が原典と逆になりうる。kernel の function ref に止まる前の口が無いため、testkit だけでは合わせられない。
-- 原典の `Kill` は、既定の監督が `Error` のログ（`Kill`）を event stream に出してから止める（`FaultHandling.scala:404-422`）。fraktor の test actor は `Kill` で止めるだけで、ログを出さない。
+ここに書いていた2つの差（停止で `Terminated` が dead letters より先に届くこと、`Kill` で `Error` のログが出ないこと）は、[#1213](https://github.com/ideo-plus/fraktor-rs/issues/1213) で test actor を mailbox を持つアクターにして戻した（`docs/design/issue-1213-test-actor-mailbox.md`）。上の「直し方」の function ref の形は #1213 で置き換えた。

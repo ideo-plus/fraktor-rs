@@ -25,10 +25,10 @@ use fraktor_actor_port::WakeSignal;
 /// Counts the messages that function references of a system have handled,
 /// and raises the system's wake signal for each.
 ///
-/// A test actor is a function reference: a message reaches it on the
-/// sender's thread, and the test waits for it in `await_envelope`. The count
-/// tells that wait a message has arrived apart from a signal raised for work
-/// that is already done.
+/// A function reference handles a message on the sender's thread, and a test
+/// that waits for it waits in `await_envelope`. The count tells that wait a
+/// message has arrived apart from a signal raised for work that is already
+/// done.
 pub(crate) struct ArrivalNotice {
   signal: Arc<dyn WakeSignal>,
   count: AtomicU64,
