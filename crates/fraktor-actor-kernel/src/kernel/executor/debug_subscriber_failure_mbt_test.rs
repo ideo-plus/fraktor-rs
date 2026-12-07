@@ -18,28 +18,40 @@
 //! against a system with autoreceive and lifecycle debug on and a failure
 //! catcher, via `quint-connect`.
 //!
-//! Each trace gets a system with one actor, a function reference that counts
-//! the `ActorIdentity` answers, and one that watches the actor. When the
-//! trace's `failing0` pick is true, the stream also has a `Debug` subscriber,
-//! called on the spot, that panics on each `Debug` of the actor.
+//! Each trace gets a system with one child actor under a supervisor that
+//! resumes a failure whose message names `resume_me` and restarts any other,
+//! a function reference that counts the `ActorIdentity` answers, and one
+//! that watches the child. When the trace's `failing0` pick is true, the
+//! stream also has a subscriber, called on the spot, that panics on each
+//! `Debug`, `Warning` and `Error` of the child.
 //!
-//! - `identify` and `bugIdentify`: the actor is sent an `Identify`.
-//! - `stop` and `bugStop`: the system stops the actor.
+//! - `identify` and `bugIdentify`: the child is sent an `Identify`.
+//! - `stop` and `bugStop`: the system stops the child.
+//! - `failRestart` and `bugFailRestart`: the child panics with `restart_me`.
+//! - `failResume` and `bugFailResume`: the child panics with `resume_me`.
+//! - `logDirect` and `bugLogDirectDropped`: the child logs an `Error` through
+//!   its context, as an actor's `log.error` does.
 //! - `idle`: nothing.
 //!
 //! After each step the system runs until idle, and a panic that reaches that
 //! call sets `escaped`. `identified` is the number of answers counted,
-//! `running` whether the watcher has not received the actor's `Terminated`.
+//! `restarts` the number of the child's `post_restart` calls, `running`
+//! whether the watcher has not received the child's `Terminated`.
 //!
-//! The negative control replays the spec's broken steps, where the failure
-//! escapes; the executor drops it, so the replay stops on `escaped`.
+//! The negative controls replay the spec's broken steps. Where the failure
+//! escapes, the executor drops it, so the replay stops on `escaped`; where
+//! the child's own log failure is dropped, the child is restarted, so the
+//! replay stops on `restarts`.
 
 use alloc::{
   format,
   string::{String, ToString},
 };
 use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::{
+  panic::{catch_unwind, AssertUnwindSafe},
+  sync::Mutex,
+};
 
 use quint_connect::{
   runner::{run_test, Config, RunConfig},
@@ -49,7 +61,7 @@ use serde::Deserialize;
 
 use crate::kernel::{
   actor::{
-    logging::{Debug, LogEvent, LogLevel},
+    logging::{Debug, Error, LogEvent, LogLevel, Warning},
     Actor, ActorContext, ActorIdentity, DebugSettings, Identify, Props, Terminated,
   },
   actor_ref::ActorRef,
@@ -57,6 +69,7 @@ use crate::kernel::{
   event::EventClass,
   message::Message,
   setup::ActorSystemSetup,
+  supervision::{Directive, FailureCause, SupervisorStrategy},
   sync::Arc,
   tests::{assert_all_rejected, pick_bool, rejected_as_named, run_mbt, ChannelBoundary, UnwindCatcher},
 };
@@ -72,12 +85,59 @@ struct DebugSubscriberFailureState {
   running: bool,
   escaped: bool,
   identified: i64,
+  restarts: i64,
 }
 
-struct Quiet;
+struct Child {
+  restarts: Arc<AtomicI64>,
+}
 
-impl Actor for Quiet {
+impl Actor for Child {
+  fn post_restart(&mut self, _: &mut ActorContext<'_>, _: &FailureCause) {
+    self.restarts.fetch_add(1, Ordering::SeqCst);
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    match message.downcast_ref::<&str>() {
+      | Some(&"restart_me") => panic!("restart_me"),
+      | Some(&"resume_me") => panic!("resume_me"),
+      | Some(&"log") => context.publish_error("the child logs an error"),
+      | _ => {},
+    }
+  }
+}
+
+struct Supervisor {
+  child: Arc<Mutex<Option<ActorRef>>>,
+  restarts: Arc<AtomicI64>,
+}
+
+impl Actor for Supervisor {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let restarts = Arc::clone(&self.restarts);
+    let props = Props::new(move || Child { restarts: Arc::clone(&restarts) });
+    let child = context.actor_of(props, "child").expect("the child starts");
+    *self.child.lock().expect("the slot is not poisoned") = Some(child);
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::one_for_one(1000).with_decider(|_, cause| {
+      if cause.message().is_some_and(|message| message.contains("resume_me")) {
+        Directive::Resume
+      } else {
+        Directive::Restart
+      }
+    })
+  }
+
   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+}
+
+/// Returns whether `message` is a log event of the three levels with `source`.
+fn is_log_of(message: &Message, source: &str) -> bool {
+  message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == source)
+    || message.downcast_ref::<Warning>().is_some_and(|event| event.log_source() == source)
+    || message.downcast_ref::<Error>().is_some_and(|event| event.log_source() == source)
 }
 
 struct World {
@@ -85,6 +145,7 @@ struct World {
   actor: ActorRef,
   answers: ActorRef,
   identified: Arc<AtomicI64>,
+  restarts: Arc<AtomicI64>,
   terminated: Arc<AtomicBool>,
   escaped: bool,
   failing: bool,
@@ -100,7 +161,13 @@ impl World {
       Arc::new(UnwindCatcher),
     );
     system.event_stream().set_log_level(LogLevel::Debug);
-    let actor = system.actor_of(Props::new(|| Quiet));
+    let slot = Arc::new(Mutex::new(None));
+    let restarts = Arc::new(AtomicI64::new(0));
+    let (child, counted_restarts) = (Arc::clone(&slot), Arc::clone(&restarts));
+    system
+      .actor_of(Props::new(move || Supervisor { child: Arc::clone(&child), restarts: Arc::clone(&counted_restarts) }));
+    system.run_until_idle();
+    let actor = slot.lock().expect("the slot is not poisoned").clone().expect("the supervisor started its child");
     let identified = Arc::new(AtomicI64::new(0));
     let counted = Arc::clone(&identified);
     let answers = system.function_ref("answers", move |_: &ActorRef, message: Message| {
@@ -119,14 +186,16 @@ impl World {
     system.run_until_idle();
     if failing {
       let source = actor.path().to_string();
-      let subscriber = system.function_ref("failingDebugSubscriber", move |_: &ActorRef, message: Message| {
-        if message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == source) {
-          panic!("the Debug subscriber fails");
+      let subscriber = system.function_ref("failingLogSubscriber", move |_: &ActorRef, message: Message| {
+        if is_log_of(&message, &source) {
+          panic!("the log subscriber fails");
         }
       });
-      assert!(system.event_stream().subscribe(Some(subscriber), EventClass::of::<Debug>()));
+      for channel in [EventClass::of::<Debug>(), EventClass::of::<Warning>(), EventClass::of::<Error>()] {
+        assert!(system.event_stream().subscribe(Some(subscriber.clone()), channel));
+      }
     }
-    Self { system, actor, answers, identified, terminated, escaped: false, failing }
+    Self { system, actor, answers, identified, restarts, terminated, escaped: false, failing }
   }
 
   fn drive(&mut self) {
@@ -154,6 +223,13 @@ impl DebugSubscriberFailureDriver {
     Ok(())
   }
 
+  fn tell(&mut self, message: &'static str) -> Result {
+    let world = self.world()?;
+    world.actor.tell(message, world.answers.clone());
+    world.drive();
+    Ok(())
+  }
+
   fn stop(&mut self) -> Result {
     let world = self.world()?;
     let actor = world.actor.clone();
@@ -174,6 +250,7 @@ impl State<DebugSubscriberFailureDriver> for DebugSubscriberFailureState {
       running: !world.terminated.load(Ordering::SeqCst),
       escaped: world.escaped,
       identified: world.identified.load(Ordering::SeqCst),
+      restarts: world.restarts.load(Ordering::SeqCst),
     })
   }
 }
@@ -189,6 +266,9 @@ impl Driver for DebugSubscriberFailureDriver {
     match step.action_taken.as_str() {
       | "identify" | "bugIdentify" => self.identify(),
       | "stop" | "bugStop" => self.stop(),
+      | "failRestart" | "bugFailRestart" => self.tell("restart_me"),
+      | "failResume" | "bugFailResume" => self.tell("resume_me"),
+      | "logDirect" | "bugLogDirectDropped" => self.tell("log"),
       | "idle" => Ok(()),
       | other => Err(std::io::Error::other(format!("unexpected debug subscriber failure action `{other}`")).into()),
     }
@@ -229,6 +309,30 @@ fn rust_rejects_traces_where_the_debug_subscriber_failure_escapes() {
     DebugSubscriberFailureDriver::default(),
     None,
     |model, rust| model.escaped != rust.escaped,
+    |observed| run_test(observed, config),
+  )]);
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_traces_where_the_actors_own_log_failure_is_dropped() {
+  let config = Config {
+    test_name: String::from("debug_subscriber_failure_stepBugOverCaught"),
+    gen_config: RunConfig {
+      spec: String::from(SPEC),
+      main: None,
+      init: None,
+      step: Some(String::from("stepBugOverCaught")),
+      max_samples: Some(SAMPLES),
+      max_steps: Some(STEPS),
+      seed: String::from(SEED),
+    },
+  };
+  assert_all_rejected([rejected_as_named(
+    "stepBugOverCaught",
+    DebugSubscriberFailureDriver::default(),
+    None,
+    |model, rust| model.restarts != rust.restarts,
     |observed| run_test(observed, config),
   )]);
 }
