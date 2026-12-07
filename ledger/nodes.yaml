@@ -9600,7 +9600,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典19件のうち、T1（#1394）だけを待つ8件を stash_spec.rs に移した（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）。残る11件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけが1件、unhandled と dead letters の probe（#1396）が2件を待つ（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md）。'
+    reason: '原典19件のうち、T1（#1394）の8件（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）と unhandled・dead letters の probe（#1396）の2件の計10件を stash_spec.rs に移した。残る9件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけが1件を待つ（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md、#1396 の設計は docs/design/issue-1396-unhandled-and-dead-letter-probes.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -9609,8 +9609,8 @@ nodes:
     coverage: approx
   cases:
     total: 19
-    ported: 8
-    passing: 8
+    ported: 10
+    passing: 10
     excluded: []
   rust:
     crate: fraktor-testkit-typed
