@@ -1,5 +1,7 @@
 # 設計メモ：typed `ActorSystem` 拡張 API（#1664・#1662・#1663）
 
+> **読み方**：§1〜§5 は原典だけから書いた最初の案である。実装の前に原典とリポジトリの形に照らして直した点を §6 にまとめた。§6 と §3・§4 が食い違うときは §6 に従う（実装も §6 の形である）。
+
 - **対象 Issue**:
   - [#1664](https://github.com/ideo-plus/fraktor-rs/issues/1664): typed `ActorSystem` に設定を渡す入口（`with_setup` 相当）と `settings()` を足し `ActorSystemSpec` L32 を通す
   - [#1662](https://github.com/ideo-plus/fraktor-rs/issues/1662): typed `ActorSystem` に `uptime`・`threadFactory`・`executionContext` と guardian 向け `MailboxSelector` を足し `internal/ActorSystemSpec` L147・L155・L165・L187 を通す
