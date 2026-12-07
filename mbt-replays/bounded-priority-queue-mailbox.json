@@ -15,6 +15,9 @@
     "bugSignalDroppedTest": "bug 引数で壊した遷移を示す負の対照の run。同じ欠陥は変異の fixture として bounded-priority-queue-mailbox-mutants が退ける（quint test が検査する）",
     "bugPollNoSignalTest": "bug 引数で壊した遷移を示す負の対照の run。同じ欠陥は変異の fixture として bounded-priority-queue-mailbox-mutants が退ける（quint test が検査する）",
     "bugPutNoSignalTest": "bug 引数で taker を待たせたままにする負の対照の run。taker が待つので、メールボックスの手順では再生できない（quint test が検査する）",
-    "bugNoRecheckTest": "bug 引数で壊した遷移を示す負の対照の run。同じ欠陥は変異の fixture として bounded-priority-queue-mailbox-mutants が退ける（quint test が検査する）"
+    "bugNoRecheckTest": "bug 引数で壊した遷移を示す負の対照の run。同じ欠陥は変異の fixture として bounded-priority-queue-mailbox-mutants が退ける（quint test が検査する）",
+    "bugGivesUpAtDeadlineTest": "bug 引数で壊した遷移を示す負の対照の run。再生には壊した遷移を起こす呼び出しが無く、同じ欠陥は変異の fixture として bounded-priority-queue-mailbox-mutants が退ける（quint test が検査する）",
+    "bugPanicEmptiesTest": "bug 引数で取り除きの panic で要素を落とす負の対照の run。メールボックスの手順には要素の取り除きが無いので再生できない。同じ欠陥は bounded-blocking-queue-priority-mutants が優先度つきの背後のキューで退ける（quint test が検査する）",
+    "panickingRemoveKeepsElementsTest": "要素の取り除き（remove）の run。メールボックスの手順には取り除きが無いので再生できない。同じ振る舞いは bounded-blocking-queue-priority が優先度つきの背後のキューで再生する"
   }
 }

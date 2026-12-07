@@ -21,6 +21,10 @@ use core::cmp::{Ordering, Reverse};
 
 use super::backing_queue::BackingQueue;
 
+#[cfg(test)]
+#[path = "priority_backing_queue_test.rs"]
+mod tests;
+
 /// A [`BackingQueue`] whose head is its least element, `java.util.PriorityQueue`
 /// as `BoundedPriorityMailbox` wraps it, or, when stable, Pekko's
 /// `StablePriorityQueue` as `BoundedStablePriorityMailbox` wraps it: equal

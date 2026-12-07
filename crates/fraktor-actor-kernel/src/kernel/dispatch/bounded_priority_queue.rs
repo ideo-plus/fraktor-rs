@@ -28,6 +28,10 @@ use crate::kernel::{
   message::{Envelope, Message},
 };
 
+#[cfg(test)]
+#[path = "bounded_priority_queue_test.rs"]
+mod tests;
+
 /// The message queue of Pekko's `BoundedPriorityMailbox` and
 /// `BoundedStablePriorityMailbox` (`Mailbox.scala:780-846`): a
 /// `BoundedBlockingQueue` around a priority queue, holding at most

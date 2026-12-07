@@ -26,8 +26,10 @@
 // or waits on a condition, which is where the run's state has no woken
 // waiter. The conditions count their enrolled waiters for that.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -37,7 +39,9 @@ use fraktor_actor_adaptor_std::CondvarQueueCondition;
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::bounded_blocking_queue::{BoundedBlockingQueue, Tagged};
+use fraktor_actor_kernel::kernel::bounded_blocking_queue::{
+  BackingQueue, BoundedBlockingQueue, PriorityBackingQueue, Tagged,
+};
 use fraktor_actor_kernel::kernel::dispatch::{BoundedPriorityQueue, MessagePriority, MessageQueue};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
@@ -116,7 +120,43 @@ impl QueueCondition for Shared {
   }
 }
 
-type Queue = BoundedBlockingQueue<i64, VecDeque<Tagged<i64>>>;
+// A value of a run, whose equality panics while `PANICKY` is set on the
+// calling thread (the spec's `panickingRemove`). Its order is the value's.
+#[derive(Clone, Copy, Debug, Eq, PartialOrd, Ord)]
+struct Value(i64);
+
+thread_local! {
+  static PANICKY: Cell<bool> = const { Cell::new(false) };
+}
+
+impl PartialEq for Value {
+  fn eq(&self, other: &Self) -> bool {
+    assert!(!PANICKY.with(Cell::get), "the element equality panics");
+    self.0 == other.0
+  }
+}
+
+// The backing queues the queue replays run on: the FIFO one, and the
+// priority one of the mailboxes, whose order is FIFO here because each run's
+// values rise.
+trait Backing: BackingQueue<Tagged<Value>> + Send + 'static {
+  fn empty() -> Self;
+}
+
+impl Backing for VecDeque<Tagged<Value>> {
+  fn empty() -> Self {
+    VecDeque::new()
+  }
+}
+
+impl Backing for PriorityBackingQueue<Tagged<Value>> {
+  fn empty() -> Self {
+    PriorityBackingQueue::stable()
+  }
+}
+
+type Fifo = VecDeque<Tagged<Value>>;
+type Prioritized = PriorityBackingQueue<Tagged<Value>>;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,8 +220,8 @@ impl fmt::Display for Departure {
   }
 }
 
-struct World {
-  queue: Arc<Queue>,
+struct World<B: Backing> {
+  queue: Arc<BoundedBlockingQueue<Value, B>>,
   not_empty: Arc<CountingCondition>,
   not_full: Arc<CountingCondition>,
   putters: Vec<(i64, JoinHandle<()>)>,
@@ -193,13 +233,13 @@ struct World {
   last_offer_accepted: bool,
 }
 
-impl World {
+impl<B: Backing> World<B> {
   fn new() -> Self {
     let not_empty = Arc::new(CountingCondition::default());
     let not_full = Arc::new(CountingCondition::default());
     let queue = BoundedBlockingQueue::with_conditions(
       CAPACITY,
-      Some(VecDeque::new()),
+      Some(B::empty()),
       &SpinLockFactory,
       Box::new(Shared(Arc::clone(&not_empty))),
       Box::new(Shared(Arc::clone(&not_full))),
@@ -225,20 +265,32 @@ impl World {
         let value = self.next_value;
         self.next_value += 1;
         let queue = Arc::clone(&self.queue);
-        self.putters.push((value, thread::spawn(move || queue.put(value))));
+        self.putters.push((value, thread::spawn(move || queue.put(Value(value)))));
       },
       | "takeElement" => {
         let taker = self.next_taker;
         self.next_taker += 1;
         let queue = Arc::clone(&self.queue);
-        self.takers.push((taker, thread::spawn(move || queue.take())));
+        self.takers.push((taker, thread::spawn(move || queue.take().0)));
       },
       | "offer" => {
         let value = self.next_value;
         self.next_value += 1;
-        self.last_offer_accepted = self.queue.offer(value).is_ok();
+        self.last_offer_accepted = self.queue.offer(Value(value)).is_ok();
       },
-      | "pollElement" => self.last_polled = self.queue.poll().unwrap_or(-1),
+      // `offer(e, timeout)` with no time left: it checks the size first.
+      | "lateRetry" => {
+        let value = self.next_value;
+        self.next_value += 1;
+        self.last_offer_accepted = self.queue.offer_timeout(Value(value), Duration::ZERO).is_ok();
+      },
+      | "panickingRemove" => {
+        PANICKY.with(|panicky| panicky.set(true));
+        let removed = panic::catch_unwind(AssertUnwindSafe(|| self.queue.remove(&Value(-1))));
+        PANICKY.with(|panicky| panicky.set(false));
+        assert!(removed.is_err(), "the element equality panics inside the removal");
+      },
+      | "pollElement" => self.last_polled = self.queue.poll().map_or(-1, |value| value.0),
       | "clear" => self.queue.clear(),
       | "signalNotFullFromOutside" => self.not_full.signal(),
       | "signalNotEmptyFromOutside" => self.not_empty.signal(),
@@ -279,7 +331,7 @@ impl World {
     let mut parked_takers: Vec<i64> = self.takers.iter().map(|(taker, _)| *taker).collect();
     parked_takers.sort_unstable();
     Observed {
-      queue: self.queue.to_vec(),
+      queue: self.queue.to_vec().into_iter().map(|value| value.0).collect(),
       parked_putters,
       parked_takers,
       received: self.received.clone(),
@@ -289,7 +341,7 @@ impl World {
   }
 }
 
-impl Drop for World {
+impl<B: Backing> Drop for World<B> {
   // Lets every waiting thread return, so that no thread outlives the run.
   fn drop(&mut self) {
     let deadline = Instant::now() + SETTLE;
@@ -298,7 +350,7 @@ impl Drop for World {
         self.queue.clear();
       }
       if !self.takers.is_empty() {
-        let _refused = self.queue.offer(-1);
+        let _refused = self.queue.offer(Value(-1));
       }
       self.settled();
       thread::sleep(Duration::from_millis(1));
@@ -314,7 +366,7 @@ trait Replayed {
   fn observe(&self) -> Observed;
 }
 
-impl Replayed for World {
+impl<B: Backing> Replayed for World<B> {
   fn apply(&mut self, action: &str) {
     World::apply(self, action);
   }
@@ -329,7 +381,11 @@ impl Replayed for World {
 }
 
 fn replay(rows: &[Row]) -> Result<(), Departure> {
-  replay_on(rows, World::new())
+  replay_on(rows, World::<Fifo>::new())
+}
+
+fn replay_on_priority(rows: &[Row]) -> Result<(), Departure> {
+  replay_on(rows, World::<Prioritized>::new())
 }
 
 fn replay_on(rows: &[Row], mut world: impl Replayed) -> Result<(), Departure> {
@@ -367,7 +423,7 @@ fn replay_on(rows: &[Row], mut world: impl Replayed) -> Result<(), Departure> {
 // priority: the values rise along a run, so the priority order is the order
 // of arrival, and `classify` reads a value back.
 
-const MAILBOX_RUNS: [&str; 7] = [
+const MAILBOX_RUNS: [&str; 9] = [
   "putThenTakeTest",
   "putBlocksUntilTakeTest",
   "offerRefusesWhenFullTest",
@@ -375,6 +431,8 @@ const MAILBOX_RUNS: [&str; 7] = [
   "wokenPutterChecksAgainTest",
   "clearWakesPutterTest",
   "puttersWakeInEnrolmentOrderTest",
+  "lateRetryTakesRoomTest",
+  "lateRetryGivesUpWhenFullTest",
 ];
 // Longer than any run waits, so that a sender never gives up.
 const PUSH_TIME_OUT: Duration = Duration::from_secs(30);
@@ -501,6 +559,16 @@ impl Replayed for MailboxWorld {
         self.next_value += 1;
         self.last_offer_accepted = self.queue.enqueue(self.envelopes.envelope(value)).is_ok();
       },
+      // A sender refused while the queue was full, whose push time-out is up
+      // by now, asks the queue for room once more and offers again when told
+      // to, as a mailbox does after a refused offer.
+      | "lateRetry" => {
+        let value = self.next_value;
+        self.next_value += 1;
+        let envelope = self.envelopes.envelope(value);
+        let mut spent = PUSH_TIME_OUT;
+        self.last_offer_accepted = self.queue.wait_for_room(&mut spent) && self.queue.enqueue(envelope).is_ok();
+      },
       | "pollElement" => self.last_polled = self.dequeue().unwrap_or(-1),
       | "clear" => {
         drop(self.queue.drain());
@@ -579,6 +647,9 @@ struct Runs {
   clear_wakes_putter_test: Option<Vec<Row>>,
   putters_wake_in_enrolment_order_test: Option<Vec<Row>>,
   takers_wake_in_enrolment_order_test: Option<Vec<Row>>,
+  late_retry_takes_room_test: Option<Vec<Row>>,
+  late_retry_gives_up_when_full_test: Option<Vec<Row>>,
+  panicking_remove_keeps_elements_test: Option<Vec<Row>>,
 }
 
 fn runs(json: &str) -> Vec<(&'static str, Vec<Row>)> {
@@ -594,6 +665,9 @@ fn runs(json: &str) -> Vec<(&'static str, Vec<Row>)> {
     ("clearWakesPutterTest", runs.clear_wakes_putter_test),
     ("puttersWakeInEnrolmentOrderTest", runs.putters_wake_in_enrolment_order_test),
     ("takersWakeInEnrolmentOrderTest", runs.takers_wake_in_enrolment_order_test),
+    ("lateRetryTakesRoomTest", runs.late_retry_takes_room_test),
+    ("lateRetryGivesUpWhenFullTest", runs.late_retry_gives_up_when_full_test),
+    ("panickingRemoveKeepsElementsTest", runs.panicking_remove_keeps_elements_test),
   ]
   .into_iter()
   .filter_map(|(name, rows)| rows.map(|rows| (name, rows)))
@@ -603,7 +677,7 @@ fn runs(json: &str) -> Vec<(&'static str, Vec<Row>)> {
 #[test]
 fn bounded_blocking_queue_replays_the_runs() {
   let runs = runs(include_str!("bounded_blocking_queue_traces.json"));
-  assert_eq!(runs.len(), 10, "the fixture holds every positive run");
+  assert_eq!(runs.len(), 13, "the fixture holds every positive run");
   for (run, rows) in runs {
     if let Err(departure) = replay(&rows) {
       panic!("{run}: {departure}");
@@ -667,6 +741,8 @@ fn bounded_blocking_queue_rejects_each_mutant() {
     ("poll_no_signal", include_str!("bounded_blocking_queue_poll_no_signal_traces.json")),
     ("put_no_signal", include_str!("bounded_blocking_queue_put_no_signal_traces.json")),
     ("no_recheck", include_str!("bounded_blocking_queue_no_recheck_traces.json")),
+    ("gives_up_at_deadline", include_str!("bounded_blocking_queue_gives_up_at_deadline_traces.json")),
+    ("panic_empties", include_str!("bounded_blocking_queue_panic_empties_traces.json")),
   ] {
     let runs = runs(json);
     assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
@@ -697,11 +773,45 @@ fn bounded_priority_queue_rejects_each_mutant_through_the_mailbox_protocol() {
     ("signal_dropped", include_str!("bounded_blocking_queue_signal_dropped_traces.json")),
     ("poll_no_signal", include_str!("bounded_blocking_queue_poll_no_signal_traces.json")),
     ("no_recheck", include_str!("bounded_blocking_queue_no_recheck_traces.json")),
+    ("gives_up_at_deadline", include_str!("bounded_blocking_queue_gives_up_at_deadline_traces.json")),
   ] {
     let runs = mailbox_runs(json);
     assert!(!runs.is_empty(), "{mutant}: the fixture holds runs the mailbox replays");
     for (run, rows) in runs {
       let outcome = replay_on(&rows, MailboxWorld::new());
+      assert_departs_where_the_mutant_does(mutant, run, &rows, &positive, outcome);
+    }
+  }
+}
+
+// The same runs on the priority backing queue of the mailboxes, where a
+// removal whose equality panics used to drop the elements.
+#[test]
+fn bounded_blocking_queue_replays_the_runs_on_a_priority_backing_queue() {
+  let runs = runs(include_str!("bounded_blocking_queue_traces.json"));
+  assert_eq!(runs.len(), 13, "the fixture holds every positive run");
+  for (run, rows) in runs {
+    if let Err(departure) = replay_on_priority(&rows) {
+      panic!("{run}: {departure}");
+    }
+  }
+}
+
+#[test]
+fn bounded_blocking_queue_on_a_priority_backing_queue_rejects_each_mutant() {
+  let positive = runs(include_str!("bounded_blocking_queue_traces.json"));
+  for (mutant, json) in [
+    ("signal_dropped", include_str!("bounded_blocking_queue_signal_dropped_traces.json")),
+    ("poll_no_signal", include_str!("bounded_blocking_queue_poll_no_signal_traces.json")),
+    ("put_no_signal", include_str!("bounded_blocking_queue_put_no_signal_traces.json")),
+    ("no_recheck", include_str!("bounded_blocking_queue_no_recheck_traces.json")),
+    ("gives_up_at_deadline", include_str!("bounded_blocking_queue_gives_up_at_deadline_traces.json")),
+    ("panic_empties", include_str!("bounded_blocking_queue_panic_empties_traces.json")),
+  ] {
+    let runs = runs(json);
+    assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
+    for (run, rows) in runs {
+      let outcome = replay_on_priority(&rows);
       assert_departs_where_the_mutant_does(mutant, run, &rows, &positive, outcome);
     }
   }
