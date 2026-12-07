@@ -901,8 +901,6 @@ impl ActorSystem {
   /// actor and then returns, whatever the throughput of its dispatcher is.
   /// Use `run_until_idle` to drive the system the way a dispatcher does.
   ///
-  /// Calling-thread actors run inside the step: [`WeakActorSystem::run_one`].
-  ///
   /// It keeps running ready mailboxes that only have system messages to
   /// handle until it delivers one message or nothing is ready. Returns
   /// false if this call delivered neither a normal message nor an
