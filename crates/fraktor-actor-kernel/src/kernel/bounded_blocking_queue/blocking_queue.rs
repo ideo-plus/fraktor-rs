@@ -20,7 +20,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::{hint, marker::PhantomData, time::Duration};
 
-use fraktor_actor_port::{sync::LockFactory, QueueCondition, QueueConditionFactory};
+use fraktor_actor_port::{execution_host, sync::LockFactory, QueueCondition, QueueConditionFactory};
 
 use super::{backing_queue::BackingQueue, drain_target::DrainTarget, snapshot_iterator::BoundedBlockingQueueIterator};
 use crate::kernel::sync::{LockCell, OwnerRecord};
@@ -166,6 +166,21 @@ impl<E, B: BackingQueue<E>> BoundedBlockingQueue<E, B> {
     }
   }
 
+  /// Takes the queue back after a timed wait, and charges the time that took
+  /// to `remaining`, as Java's `awaitNanos` counts the time it takes to get
+  /// the lock back. The time is read on the host's wait clock; a host without
+  /// one charges nothing.
+  fn hold_again(&self, remaining: Duration) -> (Holding<'_, E, B>, Duration) {
+    let host = execution_host();
+    let start = host.wait_time();
+    let held = self.hold();
+    let taken = match (start, host.wait_time()) {
+      | (Some(start), Some(end)) => end.saturating_sub(start),
+      | _ => Duration::ZERO,
+    };
+    (held, remaining.saturating_sub(taken))
+  }
+
   /// Adds `element`, waiting for room as long as the queue is full
   /// (`put`).
   ///
@@ -259,7 +274,7 @@ impl<E, B: BackingQueue<E>> BoundedBlockingQueue<E, B> {
       let ticket = self.not_full.enroll();
       drop(held);
       remaining = self.not_full.await_signal_for(ticket, remaining);
-      held = self.hold();
+      (held, remaining) = self.hold_again(remaining);
     }
   }
 
@@ -280,7 +295,7 @@ impl<E, B: BackingQueue<E>> BoundedBlockingQueue<E, B> {
       let ticket = self.not_empty.enroll();
       drop(held);
       remaining = self.not_empty.await_signal_for(ticket, remaining);
-      held = self.hold();
+      (held, remaining) = self.hold_again(remaining);
     }
   }
 
