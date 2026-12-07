@@ -97,6 +97,7 @@ PYTHON_TESTS = (
     )),
     PythonTest("ledger/tools/ledger_ignored_cases_test.py", yaml=True),
     PythonTest("ledger/tools/rollup_counts_test.py", yaml=True),
+    PythonTest("ledger/tools/ledger_scala_cases_test.py", yaml=True),
     PythonTest("ledger/tools/retired_lineage_test.py", yaml=True),
     PythonTest("ledger/tools/reverify_against_test.py", yaml=True),
     PythonTest("ledger/tools/relocate_nodes_test.py", yaml=True),

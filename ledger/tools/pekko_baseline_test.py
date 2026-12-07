@@ -29,7 +29,7 @@ from ledger_rust_cases import (  # noqa: E402
     build_module_map,
     case_from_comments,
     parse_rust_tests,
-    parse_scala_cases,
+    read_scala_cases,
 )
 
 CURRENT = "vTEST-2"
@@ -268,7 +268,7 @@ def test_real_baseline_file_ledger_and_active_paths() -> None:
     assert refs.returncode == 0, (refs.stdout, refs.stderr)
 
 
-def test_parse_scala_cases_keeps_cases_under_consecutive_headings() -> None:
+def test_read_scala_cases_keeps_cases_under_consecutive_headings() -> None:
     with tempfile.TemporaryDirectory() as root:
         spec = Path(root) / "ExampleSpec.scala"
         spec.write_text('''class ExampleSpec extends AnyWordSpec {
@@ -286,8 +286,8 @@ def test_parse_scala_cases_keeps_cases_under_consecutive_headings() -> None:
   }
 }
 ''', encoding="utf-8")
-        cases, accounted = parse_scala_cases(spec)
-    assert accounted
+        cases, unreadable = read_scala_cases(spec)
+    assert unreadable is None, unreadable
     expected = {(heading, name) for heading in ("First must", "Second must") for name in ("start", "finish")}
     assert cases == expected, f"expected {len(expected)} cases, got {len(cases)}: {cases}"
 
@@ -745,16 +745,14 @@ def test_scala_parser_handles_inline_braces_interpolated_duplicates_helpers_and_
             '  }\n'
             '}\n'
         ))
-        cases, accounted = parse_scala_cases(inline)
-        assert accounted and ("B must", "second") in cases, (cases, accounted)
+        cases, unreadable = read_scala_cases(inline)
+        assert unreadable is None and ("B must", "second") in cases, (cases, unreadable)
 
         interp = _write(root / "Interp.scala", 'class S {\n  "A" must {\n    s"case $x" in {}\n  }\n}\n')
-        _, accounted = parse_scala_cases(interp)
-        assert not accounted, "A6b: interpolated s\"...\" in must set accounted=False"
+        assert read_scala_cases(interp).unreadable, "A6b: interpolated s\"...\" in is unreadable"
 
         dup = _write(root / "Dup.scala", 'class S {\n  "A" must {\n    "x" in {}\n    "x" in {}\n  }\n}\n')
-        _, accounted = parse_scala_cases(dup)
-        assert not accounted, "A6d: duplicate Scala case must set accounted=False"
+        assert read_scala_cases(dup).unreadable, "A6d: a duplicate Scala case is unreadable"
 
         helper = _write(root / "Helper.scala", (
             'class S {\n'
@@ -764,8 +762,7 @@ def test_scala_parser_handles_inline_braces_interpolated_duplicates_helpers_and_
             '  }\n'
             '}\n'
         ))
-        _, accounted = parse_scala_cases(helper)
-        assert not accounted, "A6e/M4b: loop/helper in { must set accounted=False"
+        assert read_scala_cases(helper).unreadable, "A6e/M4b: a loop/helper in { is unreadable"
 
         # A6c: headingless Scala original used with outside must be rejected
         repo = root / "repo"
@@ -1141,7 +1138,7 @@ def test_check_ledger_and_check_coverage_cli_behavior() -> None:
 def main() -> int:
     tests = [
         test_outside_cases,
-        test_parse_scala_cases_keeps_cases_under_consecutive_headings,
+        test_read_scala_cases_keeps_cases_under_consecutive_headings,
         test_check_node_allows_do_not_port_and_unstarted_unported_with_null_counts,
         test_not_counted_reason_accepts_backticked_existing_doc,
         test_check_node_rejects_missing_main_file_null_ported_and_null_total_with_outside,
