@@ -161,6 +161,15 @@ module stash_buffer {
     keepCall,
   }
 
+  // A call that takes the head but hands the next message to the behavior,
+  // so one message is lost and another is both delivered and buffered.
+  action callBugDeliversNext = all {
+    buffer.length() > 1,
+    keep({ ...current, buffer: buffer.tail() }),
+    delivered' = delivered.append(buffer[1]),
+    keepCall,
+  }
+
   // A call that takes the head without handing it to the behavior
   // (StashBufferImpl.scala:178-180, 202-208).
   action callBugLosesTaken = all {
@@ -180,8 +189,14 @@ module stash_buffer {
   // Every id handed out (1 .. nextId - 1) is counted once: in the buffer,
   // delivered, cleared, or rejected as an overflow.
   val messagesConserved = buffer.length() + delivered.length() + clearedCount + overflows == nextId - 1
+  // Ids are handed out in increasing order and a call takes the head, so
+  // every delivered id is below every buffered one. With `firstInFirstOut`
+  // no id is both delivered and buffered, and the count above cannot balance
+  // a lost id with a duplicate.
+  val deliveredBeforeBuffered =
+    delivered.length() == 0 or buffer.length() == 0 or delivered[delivered.length() - 1] < buffer.head()
   val invariant = withinCapacity and firstInFirstOut and callTakesAtMostItsStartSize and clearedNeverDelivered
-    and messagesConserved
+    and messagesConserved and deliveredBeforeBuffered
 
   // StashBufferSpec "be able to stash while unstashing": the message the
   // behavior stashes again goes to the tail and stays for the next call.
@@ -244,4 +259,12 @@ module stash_buffer {
       .then(stash).then(stash)
       .then(callBugLosesTaken)
       .expect(buffer == [2] and delivered == [] and not(messagesConserved) and not(invariant))
+
+  // #1805: a call that delivers the next message instead of the head loses
+  // the head and duplicates the next one; the count still balances.
+  run bugUnstashDeliversNextTest =
+    init
+      .then(stash).then(stash)
+      .then(callBugDeliversNext)
+      .expect(buffer == [2] and delivered == [2] and messagesConserved and not(deliveredBeforeBuffered) and not(invariant))
 }

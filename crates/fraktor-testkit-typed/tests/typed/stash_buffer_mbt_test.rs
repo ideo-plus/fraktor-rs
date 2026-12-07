@@ -257,3 +257,20 @@ fn stash_buffer_rejects_a_call_that_loses_what_it_takes() {
     }
   }
 }
+
+// The broken buffer of this fixture takes the head of the buffer but hands
+// the next message to the behavior. The real buffer delivers the head, so the
+// replay must part at the call.
+#[test]
+fn stash_buffer_rejects_a_call_that_delivers_the_next() {
+  let runs = runs(include_str!("stash_buffer_delivers_the_next_traces.json"));
+  assert_eq!(runs.len(), 1, "the run with a partial unstash is replayed");
+  for (run, rows) in runs {
+    match replay(&rows).map_err(|diverged| *diverged) {
+      | Err(Diverged { step, model, buffer })
+        if step.starts_with("call(") && model.delivered == [2] && buffer.delivered == [1] => {},
+      | Ok(()) => panic!("{run}: the buffer follows the call that delivers the next message"),
+      | Err(diverged) => panic!("{run}: the replay must part where the model delivers the next message: {diverged:?}"),
+    }
+  }
+}

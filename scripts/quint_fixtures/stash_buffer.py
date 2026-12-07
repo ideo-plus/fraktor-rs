@@ -77,5 +77,16 @@ FIXTURE = Fixture(
             ),
             runs=("unstashSomeTest",),
         ),
+        # A call that delivers the next message instead of the head (#1805).
+        Mutant(
+            "delivers_the_next",
+            (
+                (
+                    "delivered: call.delivered.append(first),",
+                    "delivered: call.delivered.append(if (call.store.buffer.length() > 1) call.store.buffer[1] else first),",
+                ),
+            ),
+            runs=("unstashSomeTest",),
+        ),
     ),
 )
