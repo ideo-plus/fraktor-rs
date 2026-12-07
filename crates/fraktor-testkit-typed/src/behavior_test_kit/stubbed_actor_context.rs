@@ -72,8 +72,10 @@ pub struct StubbedActorContext<T: 'static> {
   current: Option<Behavior<T>>,
   unhandled: Vec<T>,
   effects: Arc<Mutex<VecDeque<Effect<T>>>>,
-  /// The active timers every `TimerScheduler` of this actor shares.
-  active_timers: ActiveTimers<T>,
+  /// The active timers every `TimerScheduler` of this actor shares, made
+  /// when the actor first asks for one (`ActiveTimers<T>`, which needs
+  /// `T: Sync`, behind its type).
+  active_timers: Option<Arc<dyn Any + Send + Sync>>,
   children: BTreeMap<String, StubbedChild>,
   anonymous_children: u64,
   logger: StubbedLogger,
@@ -107,7 +109,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       current: None,
       unhandled: Vec::new(),
       effects: Arc::new(Mutex::new(VecDeque::new())),
-      active_timers: ActiveTimers::default(),
+      active_timers: None,
       children: BTreeMap::new(),
       anonymous_children: 0,
       logger: StubbedLogger::new(),
@@ -358,7 +360,7 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
     StubbedActorContext {
       unhandled: self.unhandled.into_iter().map(&typed).collect(),
       effects: Arc::new(Mutex::new(effects)),
-      active_timers: ActiveTimers::default(),
+      active_timers: None,
       self_inbox,
       dead_letters,
       current: None,
@@ -471,10 +473,15 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
   where
     T: Clone + Send + Sync,
   {
+    let shared = self.active_timers.get_or_insert_with(|| Arc::new(ActiveTimers::<T>::default()));
+    let active_timers = match Arc::clone(shared).downcast::<ActiveTimers<T>>() {
+      | Ok(active_timers) => ActiveTimers::clone(&active_timers),
+      | Err(_) => panic!("the active timers of {} hold another message type", self.self_inbox.actor_ref().path()),
+    };
     TimerScheduler::new(Arc::new(StubbedTimerScheduler::new(
       self.self_inbox.actor_ref().clone(),
       Arc::clone(&self.effects),
-      Arc::clone(&self.active_timers),
+      active_timers,
     )))
   }
 
