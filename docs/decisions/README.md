@@ -13,15 +13,15 @@
 - 事実層（`docs/baseline/`）と判断層（ここ）を混ぜない。事実は台帳が正であり、
   ここに書くのは事実の上での判断だけである
 
-## 決定済みドキュメント一覧
+## ドキュメント一覧
 
-| ファイル | 内容 |
-|:---|:---|
-| [pekko-semantics-first.md](pekko-semantics-first.md) | Pekko v2.0.0 の意味論を速さ・便宜より優先する基本決定 |
-| [scala-java-to-rust-correspondence.md](scala-java-to-rust-correspondence.md) | Scala / Java から Rust への型の対応・例外・`null` の写し方の前例 |
-| [crate-structure-comparison.md](crate-structure-comparison.md) | クレート構成と Port & Adaptor 境界の比較・決定（#931 で段階 2 の crate 分割へ移行済み） |
-| [ownership-model-arc-overhead.md](ownership-model-arc-overhead.md) | 所有権モデル（単独所有＋ハンドル型）とシャード境界の方針 |
-| [fable-graph-model-proposal.md](fable-graph-model-proposal.md) | テストクラス粒度のノード・辺・ゴール・ロールアップの承認済み設計 |
-| [ledger-schema-draft.md](ledger-schema-draft.md) | リポジトリ台帳（`ledger/nodes.yaml`）のスキーマ仕様 |
-| [takt-workflow-design.md](takt-workflow-design.md) | TAKT ワークフローと facet 構成の設計 |
-| [spark-operation-rules.md](spark-operation-rules.md) | DGX Spark 運用ルール |
+| ファイル | 状態 | 内容 |
+|:---|:---|:---|
+| [pekko-semantics-first.md](pekko-semantics-first.md) | 決定済み | Pekko v2.0.0 の意味論を速さ・便宜より優先する基本決定 |
+| [scala-java-to-rust-correspondence.md](scala-java-to-rust-correspondence.md) | 決定済み | Scala / Java から Rust への型の対応・例外・`null` の写し方の前例 |
+| [crate-structure-comparison.md](crate-structure-comparison.md) | 決定済み | クレート構成と Port & Adaptor 境界の比較・決定（#931 で段階 2 の crate 分割へ移行済み） |
+| [ownership-model-arc-overhead.md](ownership-model-arc-overhead.md) | 決定済み | 所有権モデル（単独所有＋ハンドル型）とシャード境界の方針 |
+| [fable-graph-model-proposal.md](fable-graph-model-proposal.md) | 承認済み | テストクラス粒度のノード・辺・ゴール・ロールアップの承認済み設計 |
+| [takt-workflow-design.md](takt-workflow-design.md) | 決定済み | TAKT ワークフローと facet 構成の設計 |
+| [spark-operation-rules.md](spark-operation-rules.md) | 決定済み | DGX Spark 運用ルール |
+| [ledger-schema-draft.md](ledger-schema-draft.md) | 草案（`draft`） | リポジトリ台帳（`ledger/nodes.yaml`）のスキーマ叩き台（ノード粒度・ID・種別・ケース単位除外は承認済み、欄の名前と並びは未承認の叩き台） |

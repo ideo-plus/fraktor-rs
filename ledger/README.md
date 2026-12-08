@@ -21,7 +21,7 @@
 ## TAKT / 開発フローとの接続
 
 - ゴールは、台帳のノード部分集合（`goal:` 欄）として定義する
-- ゴールの完了条件は、台帳の状態遷移（対象ノードが `green` / `do_not_port` / 記録の揃った `not_built` になること）で判定する
+- ゴールの完了条件は `rollup.py` により、対象ノード（`goal:` 欄が一致するもの）が 1 件以上あり、かつ全ノードが `green`（`cases.passing == cases.ported` を含む件数・記録整合を満たすこと）・`do_not_port`・記録の揃った `not_built` のいずれかであることで判定する
 - 台帳の更新は各移植 PR の一部として行い、CI（`pekko_baseline.py`・`relocate_nodes.py`・`report_ledger_1to1.py`）で整合を検査する
 
 ## ゴール発行時の手順（タグ付け）

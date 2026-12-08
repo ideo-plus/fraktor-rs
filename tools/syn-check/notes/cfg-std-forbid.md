@@ -63,5 +63,5 @@
 
 ## 適用範囲の確定事項
 
-- **ng での適用範囲。** kernel のソース全体（`crates/<crate>/src/kernel.rs` と `kernel/**`）で `std` および `#[cfg(feature = "std")]` を禁止する。`fraktor-actor-kernel` の `no_std` 要件は確定・導入済みであり、CI の `kernel-no-std`（`thumbv7em-none-eabihf`）と合わせて強制している。
+- **ng での適用範囲。** kernel のソース全体（`crates/<crate>/src/kernel.rs` と `kernel/**`）で `std` および `#[cfg(feature = "std")]` を禁止する。`fraktor-actor-kernel` の `no_std` 要件は確定・導入済みであり、CI の `check` ジョブにおける `thumbv7em-none-eabihf` 向け `cargo check`（`cargo check (no_std, thumbv7em)`）および `kernel-no-std` ジョブ（`tools/kernel-source-tests` による `no_std` kernel 単体試験）と合わせて強制している。
 - **ファイルをまたぐ `cfg(test)` の例外**（上記「変えたもの」）により、kernel の sibling `*_test.rs`・`tests.rs` 内の `use std::...` は許容する。

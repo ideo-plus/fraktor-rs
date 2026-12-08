@@ -2,7 +2,7 @@
 
 fraktor-ng-rs の構造ルールを検査する静的チェッカーである。旧 fraktor-rs が dylint で運用していた lint のうち 10 本を、syn の上に移植した。旧 lint に無い規則として、`lock-callback`（#1266）を足した。stable の toolchain で動く。検査対象のコードはコンパイルしない。
 
-状態は運用中である。CI（`.github/workflows/ci.yml` の `syn checker`）とローカル検査（`scripts/check_pr.sh`）で全 crate に対して実行される。
+状態は運用中である。CI（`.github/workflows/ci.yml`）では、`main` 向け PR では `Light static checks` の抑制コメント禁止検査のみを走らせ、全クレートに対する `syn checker` は `merge_group`・`main` への `push`・`workflow_dispatch`・`main` 以外向け PR で実行する。ローカルの `scripts/check_pr.sh` では、Rust 非変更時は `syn-check` 段を省略し、`tools/syn-check` のみの変更時は `syn-check` 試験と全クレート検査を実行し、Rust 変更時（または `--all` 指定時）に全クレートへ `syn checker` を実行する。
 
 ## 使い方
 

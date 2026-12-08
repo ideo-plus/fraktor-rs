@@ -73,7 +73,7 @@
   - 必須チェック（`Fraktor CI Gate`・`Quint Verify Gate`・`Check unresolved comments`）が 1 つでも失敗したら、他のチェック完了を待たずにログを確認して修正に着手する。
   - 出どころ：オーナー（2026-11-26、PR #222）
 - **probe ブランチとブランチ CI**：
-  - 修正前の RED 確認のためだけの `probe/*` ブランチは作らない（オーナー指示 2026-12-05）。試験がバグを捕まえることは手元の試験または同じ PR 内の負の対照（壊した版を退ける）で示し、検証は PR の CI に任せる（詳細は [docs/design/ci-branch-run.md](../design/ci-branch-run.md)）。
+  - 修正前の RED 確認のためだけの `probe/*` ブランチは作らない（オーナー指示 2026-12-05）。状態遷移・順序・ロック・再入・並行処理に関わる修正では、同一 PR に Rust の MBT 再生と負の対照（修正前の振る舞いを表す壊した版を退ける）を入れることが必須であり（[docs/guides/testing-and-verification.md](testing-and-verification.md) §3）、状態を持たない修正は通常の回帰試験で示す（詳細は [docs/design/ci-branch-run.md](../design/ci-branch-run.md)）。
   - やむを得ず PR 前にブランチ CI（`gh workflow run ci.yml --ref <ブランチ>`）を使う場合は原則 `jobs=all` にせず、確認したい 1 ジョブだけに `-f jobs=<ジョブ名>` で絞り、同じブランチで同じ `jobs` を再実行した古い run は最新を残して取り消す（異なる `jobs` の run は取り消さない）。ただし、crate 分割等で `scripts/compare_test_runs.py` による試験一覧比較を行う場合は [docs/design/ci-branch-run.md](../design/ci-branch-run.md) に従い `jobs=all` を使う。
   - 用済みの作業ブランチは、関連 PR のマージ後に削除する。
   - 出どころ：オーナー（2026-12-05「probeなしでもCIがあるでしょ」「probe/*ブランチ 用済みは破棄してね」）、開発記録（2026-12-05）、`docs/design/ci-branch-run.md`

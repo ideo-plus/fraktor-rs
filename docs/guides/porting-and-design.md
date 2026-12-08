@@ -77,8 +77,9 @@
   - `syn-check` に抑制コメントの仕組みは無い（#1044）。`// syn-check: allow(...)` 等の抑制コメントはルール違反となるため、構造を直して対応する。
   - 出どころ：オーナー（2026-12-04・2026-12-05、#1044・#1045）
 - **Port & Adaptor と crate 構成**：
-  - actor 層は `fraktor-actor-port`（`no_std`）、`fraktor-actor-kernel-domain`（`no_std`、純粋ドメインモデル）、`fraktor-actor-kernel`（`no_std`、port と kernel-domain のみに依存）、`fraktor-actor-adaptor-std`・`fraktor-actor-adaptor-tokio`（port のみに依存）、および利用者向けバンドル `fraktor-actor` の構成を守る。adaptor は kernel を知らず駆動しない。
-  - typed 層は `fraktor-actor-typed`（`no_std`、kernel と port のみに依存）と `fraktor-testkit-typed`（`std`）、classic 試験基盤は `fraktor-testkit`（`std`）として分離する。
+  - actor 層は `fraktor-actor-port`（`no_std`）、`fraktor-actor-kernel-domain`（`no_std`、外部を含む一切の依存を持たない純粋ドメインモデル）、`fraktor-actor-kernel`（`no_std`、ワークスペース内依存は port と kernel-domain のみ）、`fraktor-actor-adaptor-std`・`fraktor-actor-adaptor-tokio`（ワークスペース内依存は port のみ）、および利用者向けバンドル `fraktor-actor` の構成を守る。adaptor は kernel を知らず駆動しない。
+  - typed 層は `fraktor-actor-typed`（`no_std`、ワークスペース内依存は kernel と port のみ）と `fraktor-testkit-typed`（`std`）、classic 試験基盤は `fraktor-testkit`（`std`）として分離する。
+  - 機械検査の `scripts/check_crate_dependencies.py` の許可リスト（`ALLOWED`）はワークスペース内部 crate（`fraktor-*` / path 依存）間の依存方向を対象とし、外部 crate は `fraktor-actor-kernel-domain` の全面禁止および `port` / `kernel` 系のロギングファサード禁止を除き対象外である。
   - 出どころ：オーナー（2026-12-04・2026-12-05、#931、`docs/design/issue-931-crate-split.md`、`docs/design/actor-typed-plan.md`）
 - **試験専用の処理・迂回コードの禁止**：
   - `kernel`・`port`・`adaptor`・`testkit` を含む製品コード全体に、`#[cfg(test)]` 等で試験時のみ有効になる実行処理や迂回コードを置かない。詳細は [.takt/workflows/rules/fraktor-coding-rules.md](../../.takt/workflows/rules/fraktor-coding-rules.md) を参照。
