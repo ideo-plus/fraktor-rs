@@ -8,8 +8,11 @@
 // The sandbox drains actor work between actions. The clock of a scatter-gather
 // is manual, with integral seconds. Replacing it changes the clock domain, not
 // elapsed time. ReplyAt advances the clock inside a routee before it sends its
-// reply. The aggregate races between routees are covered by
-// scatter_gather.qnt.
+// reply. StartRace models two competing routees in a local
+// ScatterGatherFirstCompleted pool (ScatterGatherFirstCompletedSpec.scala:62,92):
+// the first routee to reply decides the shared request once, the loser's first
+// reply completes only its own ask without dead-lettering, and a duplicate or
+// post-timeout reply to an ended routee address goes to dead letters.
 // StopFromSystem and StopFromContext stop only the reply address (#775): the
 // ask fails with ActorKilledException("Stopped"), which reaches the asker once
 // (#772), and the watcher is told once.
@@ -34,16 +37,17 @@ module temporary_reply {
   type Kind = Ask | Gather
 
   // Where the routee lives: with the pool (Local), in another system with the
-  // watcher and the asker (RemoteRoutee), or alone in another system
-  // (RemoteDeadline).
-  type Layout = Local | RemoteRoutee | RemoteDeadline
+  // watcher and the asker (RemoteRoutee), alone in another system
+  // (RemoteDeadline), or two competing routees in a local pool (MultiRoutee).
+  type Layout = Local | RemoteRoutee | RemoteDeadline | MultiRoutee
 
   type Outcome = Pending | Replied | Failed | TimedOut | NoRoutees | Stopped
 
   type Action =
-    StartAsk | Start | StartSeveral | StartNoRoutee | StartRemoteRoutee | StartRemoteDeadline
+    StartAsk | Start | StartSeveral | StartNoRoutee | StartRemoteRoutee | StartRemoteDeadline | StartRace
     | Advance({ reading: int }) | ReplaceClock({ reading: int }) | Watch | Unwatch | Reply | ReplyFailure
-    | ReplyAt({ reading: int }) | Terminate | TerminateDeadlineSystem | StopFromSystem | StopFromContext
+    | ReplyAt({ reading: int }) | ReplyFrom({ routee: int }) | StopRoutee({ routee: int })
+    | Terminate | TerminateDeadlineSystem | StopFromSystem | StopFromContext
 
   type ReplyState = {
     kind: Kind,
@@ -57,7 +61,11 @@ module temporary_reply {
     notices: int,
     systemTerminated: bool,
     deadlineSystemTerminated: bool,
-    askDeadLetters: int
+    askDeadLetters: int,
+    routee1Pending: bool,
+    routee2Pending: bool,
+    winner: int,
+    gatherDeadLetters: int
   }
 
   var s: ReplyState
@@ -66,7 +74,8 @@ module temporary_reply {
 
   pure val ask = {
     kind: Ask, layout: Local, now: 0, deadline: 0, timerKey: 0, outcome: Pending, replies: 0,
-    watching: false, notices: 0, systemTerminated: false, deadlineSystemTerminated: false, askDeadLetters: 0
+    watching: false, notices: 0, systemTerminated: false, deadlineSystemTerminated: false, askDeadLetters: 0,
+    routee1Pending: false, routee2Pending: false, winner: 0, gatherDeadLetters: 0
   }
 
   pure val gather = { ...ask, kind: Gather, now: 10, deadline: 15, timerKey: 1 }
@@ -74,6 +83,10 @@ module temporary_reply {
   pure val remoteRoutee = { ...gather, layout: RemoteRoutee }
 
   pure val remoteDeadline = { ...gather, layout: RemoteDeadline }
+
+  pure val multiRoutee = {
+    ...gather, layout: MultiRoutee, timerKey: 2, routee1Pending: true, routee2Pending: true
+  }
 
   pure val noRoutees = { ...gather, deadline: 0, timerKey: 0, outcome: NoRoutees, replies: 1 }
 
@@ -88,6 +101,7 @@ module temporary_reply {
     begin(gather, Start),
     begin(remoteRoutee, StartRemoteRoutee),
     begin(remoteDeadline, StartRemoteDeadline),
+    begin(multiRoutee, StartRace),
   }
 
   action transition(updated: ReplyState, label: Action): bool = all {
@@ -108,12 +122,58 @@ module temporary_reply {
     notices: r.notices + (if (r.watching) 1 else 0)
   }
 
-  pure def armed(r: ReplyState): bool = r.outcome == Pending and r.timerKey == 1
+  pure def armed(r: ReplyState): bool =
+    if (r.layout == MultiRoutee) r.timerKey > 0 else r.outcome == Pending and r.timerKey == 1
 
   // Stopping a pending address fails the ask with "Stopped". An address that
   // has ended stays as it is.
   pure def stop(r: ReplyState): ReplyState =
     if (r.outcome == Pending) complete(r, Stopped) else r
+
+  pure def routeePending(r: ReplyState, routee: int): bool =
+    if (routee == 1) r.routee1Pending else r.routee2Pending
+
+  pure def clearRoutee(r: ReplyState, routee: int): ReplyState = {
+    val r1 = if (routee == 1) false else r.routee1Pending
+    val r2 = if (routee == 2) false else r.routee2Pending
+    val remaining = (if (r1) 1 else 0) + (if (r2) 1 else 0)
+    {
+      ...r,
+      routee1Pending: r1,
+      routee2Pending: r2,
+      timerKey: remaining,
+      deadline: if (remaining > 0) r.deadline else 0,
+    }
+  }
+
+  pure def finishRaceReply(r: ReplyState, routee: int): ReplyState =
+    if (routeePending(r, routee)) {
+      val cleared = clearRoutee(r, routee)
+      if (r.outcome == Pending) {
+        ...cleared,
+        outcome: Replied,
+        replies: r.replies + 1,
+        winner: routee,
+      } else cleared
+    } else {
+      ...r,
+      gatherDeadLetters: r.gatherDeadLetters + 1,
+    }
+
+  pure def finishRaceStop(r: ReplyState, routee: int): ReplyState =
+    if (routeePending(r, routee)) {
+      val cleared = clearRoutee(r, routee)
+      if (r.outcome == Pending) {
+        ...cleared,
+        outcome: Stopped,
+        replies: r.replies + 1,
+      } else cleared
+    } else r
+
+  pure def expireRace(r: ReplyState): ReplyState = {
+    val cleared = { ...r, routee1Pending: false, routee2Pending: false, timerKey: 0, deadline: 0 }
+    if (r.outcome == Pending) { ...cleared, outcome: TimedOut, replies: r.replies + 1 } else cleared
+  }
 
   action replaceClock(reading: int): bool = all {
     s.kind == Gather,
@@ -126,7 +186,11 @@ module temporary_reply {
     s.kind == Gather,
     reading >= s.now,
     val moved = { ...s, now: reading }
-    val updated = if (armed(s) and reading >= s.deadline) complete(moved, TimedOut) else moved
+    val updated = if (s.layout == MultiRoutee) (
+      if (armed(s) and reading >= s.deadline) expireRace(moved) else moved
+    ) else (
+      if (armed(s) and reading >= s.deadline) complete(moved, TimedOut) else moved
+    )
     transition(updated, Advance({ reading: reading })),
   }
 
@@ -134,16 +198,21 @@ module temporary_reply {
   pure def lateReply(r: ReplyState): ReplyState =
     if (r.kind == Ask) { ...r, askDeadLetters: r.askDeadLetters + 1 } else r
 
-  action reply: bool =
-    transition(if (s.outcome == Pending) complete(s, Replied) else lateReply(s), Reply)
+  action reply: bool = all {
+    s.layout != MultiRoutee,
+    transition(if (s.outcome == Pending) complete(s, Replied) else lateReply(s), Reply),
+  }
 
   // A Status.Failure reply fails a pending address with its cause, and goes to
   // dead letters when an ask's address has already ended (AskSupport.scala L615-630).
-  action replyFailure: bool =
-    transition(if (s.outcome == Pending) complete(s, Failed) else lateReply(s), ReplyFailure)
+  action replyFailure: bool = all {
+    s.layout != MultiRoutee,
+    transition(if (s.outcome == Pending) complete(s, Failed) else lateReply(s), ReplyFailure),
+  }
 
   action replyAt(reading: int): bool = all {
     s.kind == Gather,
+    s.layout != MultiRoutee,
     not(s.deadlineSystemTerminated),
     reading >= s.now,
     val moved = { ...s, now: reading }
@@ -151,13 +220,29 @@ module temporary_reply {
     transition(if (s.outcome == Pending) complete(moved, outcome) else moved, ReplyAt({ reading: reading })),
   }
 
-  action watch: bool = {
-    val updated = if (s.outcome == Pending) { ...s, watching: true }
-                  else { ...s, notices: s.notices + 1 }
-    transition(updated, Watch)
+  action replyFrom(routee: int): bool = all {
+    s.layout == MultiRoutee,
+    routee == 1 or routee == 2,
+    transition(finishRaceReply(s, routee), ReplyFrom({ routee: routee })),
   }
 
-  action unwatch: bool = transition({ ...s, watching: false }, Unwatch)
+  action stopRoutee(routee: int): bool = all {
+    s.layout == MultiRoutee,
+    routee == 1 or routee == 2,
+    transition(finishRaceStop(s, routee), StopRoutee({ routee: routee })),
+  }
+
+  action watch: bool = all {
+    s.layout != MultiRoutee,
+    val updated = if (s.outcome == Pending) { ...s, watching: true }
+                  else { ...s, notices: s.notices + 1 }
+    transition(updated, Watch),
+  }
+
+  action unwatch: bool = all {
+    s.layout != MultiRoutee,
+    transition({ ...s, watching: false }, Unwatch),
+  }
 
   // The gathering system terminates while the routee, the watcher and the
   // asker live on in another system. The deadline lives on the routee's
@@ -176,8 +261,73 @@ module temporary_reply {
     transition({ ...updated, deadlineSystemTerminated: true }, TerminateDeadlineSystem),
   }
 
-  action stopFromSystem: bool = transition(stop(s), StopFromSystem)
-  action stopFromContext: bool = transition(stop(s), StopFromContext)
+  action stopFromSystem: bool = all {
+    s.layout != MultiRoutee,
+    transition(stop(s), StopFromSystem),
+  }
+  action stopFromContext: bool = all {
+    s.layout != MultiRoutee,
+    transition(stop(s), StopFromContext),
+  }
+
+  // Negative-control bug actions (#1894): not part of `step`, exercised only
+  // by negative-control `run` tests to confirm `invariant` rejects each defect.
+
+  // #772: a reply after the address already ended delivers a second reply.
+  action replyBugDoubleCompletes: bool = all {
+    s.layout != MultiRoutee,
+    s.outcome != Pending,
+    transition({ ...s, replies: s.replies + 1 }, Reply),
+  }
+
+  // #705/#775: completing a watched address skips the watcher's Terminated notice.
+  action stopBugSkipsWatcherNotice: bool = all {
+    s.layout != MultiRoutee,
+    s.outcome == Pending,
+    s.watching,
+    transition({ ...complete(s, Stopped), notices: s.notices }, StopFromContext),
+  }
+
+  // #2030: a late reply to an ended ask address is dropped instead of dead-lettered.
+  action askReplyBugDropsDeadLetter: bool = all {
+    s.kind == Ask,
+    s.outcome != Pending,
+    transition(s, Reply),
+  }
+
+  // Multi-routee race: a losing routee overwrites the first winner.
+  action replyFromBugOverwritesWinner(routee: int): bool = all {
+    s.layout == MultiRoutee,
+    routeePending(s, routee),
+    s.outcome == Replied,
+    val cleared = clearRoutee(s, routee)
+    transition({ ...cleared, winner: routee }, ReplyFrom({ routee: routee })),
+  }
+
+  // Multi-routee race: a losing routee delivers a second reply to the asker.
+  action replyFromBugDoubleCompletes(routee: int): bool = all {
+    s.layout == MultiRoutee,
+    routeePending(s, routee),
+    s.outcome != Pending,
+    val cleared = clearRoutee(s, routee)
+    transition({ ...cleared, replies: s.replies + 1 }, ReplyFrom({ routee: routee })),
+  }
+
+  // Multi-routee race: a loser's first reply is erroneously sent to dead letters.
+  action replyFromBugDeadLettersLoser(routee: int): bool = all {
+    s.layout == MultiRoutee,
+    routeePending(s, routee),
+    s.outcome == Replied,
+    val cleared = clearRoutee(s, routee)
+    transition({ ...cleared, gatherDeadLetters: s.gatherDeadLetters + 1 }, ReplyFrom({ routee: routee })),
+  }
+
+  // Multi-routee race: a duplicate reply to an ended routee is dropped instead of dead-lettered.
+  action replyFromBugDropsDuplicateDeadLetter(routee: int): bool = all {
+    s.layout == MultiRoutee,
+    not(routeePending(s, routee)),
+    transition(s, ReplyFrom({ routee: routee })),
+  }
 
   action step: bool = any {
     all {
@@ -192,6 +342,10 @@ module temporary_reply {
       nondet delta = Set(0, 1, 2, 5).oneOf()
       replyAt(s.now + delta)
     },
+    replyFrom(1),
+    replyFrom(2),
+    stopRoutee(1),
+    stopRoutee(2),
     reply,
     replyFailure,
     watch,
@@ -203,7 +357,19 @@ module temporary_reply {
   }
 
   val timerInvariant: bool =
-    if (s.outcome == Pending) all {
+    if (s.layout == MultiRoutee) all {
+      s.timerKey == (if (s.routee1Pending) 1 else 0) + (if (s.routee2Pending) 1 else 0),
+      if (s.timerKey > 0) s.deadline > s.now else s.deadline == 0,
+      if (s.outcome == Pending) all {
+        s.replies == 0,
+        s.notices == 0,
+        s.routee1Pending,
+        s.routee2Pending,
+      } else all {
+        s.replies == 1,
+        not(s.watching),
+      },
+    } else if (s.outcome == Pending) all {
       s.replies == 0,
       s.notices == 0,
       if (s.timerKey == 1) s.deadline > s.now else s.deadline == 0,
@@ -216,6 +382,23 @@ module temporary_reply {
       not(s.watching),
     }
 
+  val raceInvariant: bool =
+    if (s.layout == MultiRoutee) all {
+      s.kind == Gather,
+      s.outcome == Pending implies s.winner == 0,
+      s.outcome == Replied implies (s.winner == 1 or s.winner == 2),
+      s.winner == 1 implies not(s.routee1Pending),
+      s.winner == 2 implies not(s.routee2Pending),
+      (s.outcome == TimedOut or s.outcome == Stopped) implies s.winner == 0,
+      before.winner != 0 implies s.winner == before.winner,
+      before.outcome != Pending implies (s.outcome == before.outcome and s.replies == 1),
+    } else all {
+      not(s.routee1Pending),
+      not(s.routee2Pending),
+      s.winner == 0,
+      s.gatherDeadLetters == 0,
+    }
+
   val transitionInvariant: bool = match lastAction {
     | StartAsk => s == ask
     | Start => s == gather
@@ -223,6 +406,7 @@ module temporary_reply {
     | StartNoRoutee => s == noRoutees
     | StartRemoteRoutee => s == remoteRoutee
     | StartRemoteDeadline => s == remoteDeadline
+    | StartRace => s == multiRoutee
     | ReplaceClock(_) => all {
         s.timerKey == before.timerKey,
         s.outcome == before.outcome,
@@ -230,8 +414,14 @@ module temporary_reply {
         armed(before) implies s.deadline - s.now == before.deadline - before.now,
       }
     | Advance(pick) =>
-        if (armed(before) and pick.reading >= before.deadline) s.outcome == TimedOut
-        else s.outcome == before.outcome
+        if (before.layout == MultiRoutee) (
+          if (armed(before) and pick.reading >= before.deadline)
+            s.timerKey == 0 and s.outcome == (if (before.outcome == Pending) TimedOut else before.outcome)
+          else s.outcome == before.outcome and s.timerKey == before.timerKey
+        ) else (
+          if (armed(before) and pick.reading >= before.deadline) s.outcome == TimedOut
+          else s.outcome == before.outcome
+        )
     | Watch => s.watching == (before.outcome == Pending) and s.outcome == before.outcome
     | Unwatch => not(s.watching) and s.outcome == before.outcome
     | Reply => s.outcome == (if (before.outcome == Pending) Replied else before.outcome)
@@ -240,6 +430,18 @@ module temporary_reply {
         if (before.outcome == Pending)
           s.outcome == (if (pick.reading >= before.deadline) TimedOut else Replied)
         else s.outcome == before.outcome
+    | ReplyFrom(pick) => all {
+        if (routeePending(before, pick.routee) and before.outcome == Pending)
+          s.outcome == Replied and s.winner == pick.routee
+        else s.outcome == before.outcome and s.winner == before.winner,
+        not(routeePending(s, pick.routee)),
+      }
+    | StopRoutee(pick) => all {
+        if (routeePending(before, pick.routee) and before.outcome == Pending)
+          s.outcome == Stopped and s.winner == 0
+        else s.outcome == before.outcome and s.winner == before.winner,
+        not(routeePending(s, pick.routee)),
+      }
     | Terminate => s == { ...before, systemTerminated: true }
     | TerminateDeadlineSystem => all {
         s.outcome == before.outcome,
@@ -271,8 +473,24 @@ module temporary_reply {
     s.askDeadLetters == before.askDeadLetters
       + (if ((lastAction == Reply or lastAction == ReplyFailure) and before.kind == Ask and before.outcome != Pending) 1 else 0)
 
+  // In a multi-routee race, only a reply to an already-ended routee address is
+  // dead-lettered; a loser's first reply completes its own ask without a dead letter.
+  val gatherDeadLetterInvariant: bool = {
+    val lateRaceReply = match lastAction {
+      | ReplyFrom(pick) => before.layout == MultiRoutee and not(routeePending(before, pick.routee))
+      | _ => false
+    }
+    s.gatherDeadLetters == before.gatherDeadLetters + (if (lateRaceReply) 1 else 0)
+  }
+
   val invariant: bool =
-    timerInvariant and transitionInvariant and noticeInvariant and systemInvariant and askDeadLetterInvariant
+    timerInvariant
+      and raceInvariant
+      and transitionInvariant
+      and noticeInvariant
+      and systemInvariant
+      and askDeadLetterInvariant
+      and gatherDeadLetterInvariant
 
   // The ask's reply address.
 
@@ -421,7 +639,6 @@ module temporary_reply {
     .then(advance(15)).expect(s.outcome == TimedOut and s.notices == 1)
     .then(stopFromContext).expect(s.outcome == TimedOut and s.replies == 1 and s.notices == 1 and invariant)
     .then(stopFromSystem).expect(s.outcome == TimedOut and s.replies == 1 and s.notices == 1 and invariant)
-
   run gatherReplyFailureTest = begin(gather, Start)
     .then(watch).expect(s.watching and s.notices == 0)
     .then(replyFailure).expect(s.outcome == Failed and s.timerKey == 0 and s.replies == 1 and s.notices == 1 and invariant)
@@ -465,4 +682,57 @@ module temporary_reply {
   run bugStopSkipsWatcherNoticeViolatesInvariantTest = begin(ask, StartAsk)
     .then(watch)
     .then(bugStopSkipsWatcherNotice).expect(s.outcome == Stopped and s.notices == 0 and not(invariant))
+
+  // Multi-routee race: first-completed winner selection (ScatterGatherFirstCompleted).
+
+  run raceSecondRouteeWinsTest = begin(multiRoutee, StartRace)
+    .then(replyFrom(2)).expect(s.outcome == Replied and s.winner == 2 and s.replies == 1 and s.timerKey == 1 and s.gatherDeadLetters == 0 and invariant)
+    .then(replyFrom(1)).expect(s.outcome == Replied and s.winner == 2 and s.replies == 1 and s.timerKey == 0 and s.gatherDeadLetters == 0 and invariant)
+    .then(replyFrom(2)).expect(s.outcome == Replied and s.winner == 2 and s.replies == 1 and s.gatherDeadLetters == 1 and invariant)
+    .then(advance(15)).expect(s.outcome == Replied and s.winner == 2 and s.replies == 1 and invariant)
+
+  run raceFirstRouteeWinsLoserExpiresTest = begin(multiRoutee, StartRace)
+    .then(replyFrom(1)).expect(s.outcome == Replied and s.winner == 1 and s.replies == 1 and s.timerKey == 1 and invariant)
+    .then(advance(15)).expect(s.outcome == Replied and s.winner == 1 and s.replies == 1 and s.timerKey == 0 and invariant)
+    .then(replyFrom(2)).expect(s.outcome == Replied and s.winner == 1 and s.replies == 1 and s.gatherDeadLetters == 1 and invariant)
+
+  run raceBothExpireTest = begin(multiRoutee, StartRace)
+    .then(advance(15)).expect(s.outcome == TimedOut and s.winner == 0 and s.replies == 1 and s.timerKey == 0 and invariant)
+    .then(replyFrom(1)).expect(s.outcome == TimedOut and s.replies == 1 and s.gatherDeadLetters == 1 and invariant)
+    .then(replyFrom(2)).expect(s.outcome == TimedOut and s.replies == 1 and s.gatherDeadLetters == 2 and invariant)
+
+  run raceStopFirstRouteeBlocksSecondTest = begin(multiRoutee, StartRace)
+    .then(stopRoutee(1)).expect(s.outcome == Stopped and s.winner == 0 and s.replies == 1 and s.timerKey == 1 and invariant)
+    .then(replyFrom(2)).expect(s.outcome == Stopped and s.winner == 0 and s.replies == 1 and s.timerKey == 0 and s.gatherDeadLetters == 0 and invariant)
+
+  // Negative controls (#1894): each test reaches a broken state and confirms
+  // `invariant` rejects it.
+
+  run bugDoubleReplyBreaksInvariantTest = begin(gather, Start)
+    .then(reply).expect(s.outcome == Replied and s.replies == 1 and invariant)
+    .then(replyBugDoubleCompletes).expect(not(timerInvariant) and not(invariant))
+
+  run bugSkipWatcherNoticeBreaksInvariantTest = begin(gather, Start)
+    .then(watch).expect(s.watching and invariant)
+    .then(stopBugSkipsWatcherNotice).expect(not(noticeInvariant) and not(invariant))
+
+  run bugAskLateReplyDroppedBreaksInvariantTest = begin(ask, StartAsk)
+    .then(reply).expect(s.outcome == Replied and s.askDeadLetters == 0 and invariant)
+    .then(askReplyBugDropsDeadLetter).expect(not(askDeadLetterInvariant) and not(invariant))
+
+  run bugRaceSecondRouteeOverwritesWinnerTest = begin(multiRoutee, StartRace)
+    .then(replyFrom(2)).expect(s.winner == 2 and invariant)
+    .then(replyFromBugOverwritesWinner(1)).expect(not(raceInvariant) and not(invariant))
+
+  run bugRaceSecondRouteeDoubleCompletesTest = begin(multiRoutee, StartRace)
+    .then(replyFrom(2)).expect(s.winner == 2 and s.replies == 1 and invariant)
+    .then(replyFromBugDoubleCompletes(1)).expect(not(timerInvariant) and not(raceInvariant) and not(invariant))
+
+  run bugRaceLoserDeadLetteredTest = begin(multiRoutee, StartRace)
+    .then(replyFrom(2)).expect(s.winner == 2 and s.gatherDeadLetters == 0 and invariant)
+    .then(replyFromBugDeadLettersLoser(1)).expect(not(gatherDeadLetterInvariant) and not(invariant))
+
+  run bugRaceDuplicateReplyDroppedTest = begin(multiRoutee, StartRace)
+    .then(replyFrom(2)).expect(s.winner == 2 and invariant)
+    .then(replyFromBugDropsDuplicateDeadLetter(2)).expect(not(gatherDeadLetterInvariant) and not(invariant))
 }
