@@ -35,8 +35,9 @@
 // Because `stash()` saves `actorCell.currentMessage`, rewriting `currentMessage`
 // ensures the custom message is stashed as a normal user message and delivered
 // after `unstashAll()`. Without that rewrite (Akka #29101), `stash()` stashes
-// the raw `Terminated` envelope, and replaying it after `unstashAll()` drops it
-// because `terminatedQueued` no longer holds the entry.
+// the raw `Terminated` envelope, and `unstashAll()` re-registers
+// `terminatedQueuedFor(actor, None)` via `enqueueFirst`, delivering raw
+// `Terminated` instead of the registered custom message.
 module watch_with_stash {
   type Msg = CustomMsg | UserMsg | TerminatedMsg
   type Action = Init | WatchWith | StartStashing | StartStashing1 | SendUserMsg | StopTarget | UnstashAll
@@ -60,9 +61,6 @@ module watch_with_stash {
   var customExpected: bool
   var userSent: int
   var lastAction: Action
-
-  pure def dropRawTerminated(pending: List[Msg]): List[Msg] =
-    pending.select(m => m != TerminatedMsg)
 
   action init: bool = all {
     s' = { watching: false, targetAlive: true, stashing: false, stashedCount: 0, delivered: [] },
@@ -139,7 +137,7 @@ module watch_with_stash {
           ...s,
           stashing: false,
           stashedCount: 0,
-          delivered: s.delivered.concat(if (stashedTerminated == 0) nextStashed else dropRawTerminated(nextStashed)),
+          delivered: s.delivered.concat(nextStashed),
         },
         stashed' = [],
         stashedCustom' = 0,
@@ -147,7 +145,7 @@ module watch_with_stash {
         stashedTerminated' = 0,
         deliveredCustom' = deliveredCustom + stashedCustom,
         deliveredUser' = deliveredUser + stashedUser + 1,
-        deliveredTerminated' = deliveredTerminated,
+        deliveredTerminated' = deliveredTerminated + stashedTerminated,
         autoUnstash' = false,
       } else all {
         s' = { ...s, stashedCount: s.stashedCount + 1 },
@@ -203,9 +201,7 @@ module watch_with_stash {
               targetAlive: false,
               stashing: false,
               stashedCount: 0,
-              delivered: s.delivered.concat(
-                if (stashedTerminated + addedTerminated == 0) nextStashed else dropRawTerminated(nextStashed)
-              ),
+              delivered: s.delivered.concat(nextStashed),
             },
             stashed' = [],
             stashedCustom' = 0,
@@ -213,7 +209,7 @@ module watch_with_stash {
             stashedTerminated' = 0,
             deliveredCustom' = deliveredCustom + stashedCustom + addedCustom,
             deliveredUser' = deliveredUser + stashedUser,
-            deliveredTerminated' = deliveredTerminated,
+            deliveredTerminated' = deliveredTerminated + stashedTerminated + addedTerminated,
             autoUnstash' = false,
           } else all {
             s' = {
@@ -265,7 +261,7 @@ module watch_with_stash {
       ...s,
       stashing: false,
       stashedCount: 0,
-      delivered: s.delivered.concat(if (stashedTerminated == 0) stashed else dropRawTerminated(stashed)),
+      delivered: s.delivered.concat(stashed),
     },
     stashed' = [],
     stashedCustom' = 0,
@@ -273,7 +269,7 @@ module watch_with_stash {
     stashedTerminated' = 0,
     deliveredCustom' = deliveredCustom + stashedCustom,
     deliveredUser' = deliveredUser + stashedUser,
-    deliveredTerminated' = deliveredTerminated,
+    deliveredTerminated' = deliveredTerminated + stashedTerminated,
     autoUnstash' = false,
     customExpected' = customExpected,
     userSent' = userSent,
@@ -348,10 +344,9 @@ module watch_with_stash {
     .then(startStashing)
     .then(sendUserMsg)
     .then(stopTarget)
-    .then(sendUserMsg)
-    .expect(s.stashedCount == 3 and s.delivered == [] and invariant)
+    .expect(s.stashedCount == 2 and s.delivered == [] and invariant)
     .then(unstashAll)
-    .expect(s.delivered == [UserMsg, CustomMsg, UserMsg] and s.stashedCount == 0 and invariant)
+    .expect(s.delivered == [UserMsg, CustomMsg] and s.stashedCount == 0 and invariant)
 
   run stopWithoutWatchDeliversNothingTest = init
     .then(startStashing)
@@ -360,12 +355,13 @@ module watch_with_stash {
     .expect(s.delivered == [] and not(s.targetAlive) and invariant)
 
   // Negative control (Akka #29101): failing to replace `currentMessage` before
-  // `receiveMessage` stashes `Terminated` and loses the custom notice on unstashAll.
+  // `receiveMessage` stashes `Terminated`, and `unstashAll()` re-registers it
+  // with `None` so raw `Terminated` is delivered instead of `CustomMsg`.
   run bugStashesRawTerminatedOnAutoUnstashTest = init
     .then(watchWith)
     .then(startStashing1)
     .then(stopTargetBugKeepsTerminated)
-    .expect(s.delivered == [] and not(customMsgConserved) and not(invariant))
+    .expect(s.delivered == [TerminatedMsg] and not(noRawTerminatedDelivered) and not(customMsgConserved) and not(invariant))
 
   run bugStashesRawTerminatedUntilUnstashAllTest = init
     .then(watchWith)
@@ -373,5 +369,5 @@ module watch_with_stash {
     .then(stopTargetBugKeepsTerminated)
     .expect(not(noRawTerminatedInStash) and not(customMsgConserved))
     .then(unstashAll)
-    .expect(s.delivered == [] and not(customMsgConserved) and not(invariant))
+    .expect(s.delivered == [TerminatedMsg] and not(noRawTerminatedDelivered) and not(customMsgConserved) and not(invariant))
 }

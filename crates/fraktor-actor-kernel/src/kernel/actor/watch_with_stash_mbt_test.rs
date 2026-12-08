@@ -255,7 +255,8 @@ fn watch_with_termination_message_stashes_and_unstashes_mbt() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn watch_with_stash_rejects_raw_terminated_stash_mutants() {
-  let differs: fn(&WatchStashState, &WatchStashState) -> bool = |model, rust| model.delivered != rust.delivered;
+  let differs: fn(&WatchStashState, &WatchStashState) -> bool =
+    |model, rust| model.delivered == [Delivered::Terminated] && rust.delivered == [Delivered::Custom];
   let mutants: [RunMutant<'_, WatchStashState>; 1] = [RunMutant {
     name: "keeps-raw-terminated-on-stash",
     from: "action stopTarget: bool = stopTargetWith(true)",
