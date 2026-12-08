@@ -4,12 +4,20 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+SCRIPTS = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS))
 
+import select_rust_scope  # noqa: E402
 from select_rust_scope import SYN_CHECK, replay_sources, scope_for_paths  # noqa: E402
 
 GRAPH = {
@@ -113,6 +121,131 @@ class SelectRustScopeTest(unittest.TestCase):
             "fraktor-examples": ("examples", {"fraktor-actor", "fraktor-actor-kernel"}),
         }
         self.assertIsNone(scope_for_paths(["examples/examples/smoke_hello.rs"], graph))
+
+    def test_syn_check_dirs_resolves_crates_members_and_skips_non_crates_members(self) -> None:
+        graph = {
+            **GRAPH,
+            "fraktor-examples": ("examples", {"fraktor-actor", "fraktor-actor-kernel"}),
+            "fraktor-renamed": ("crates/renamed-dir", set()),
+        }
+        self.assertEqual(
+            select_rust_scope.syn_check_dirs_for_packages(
+                ["fraktor-actor-kernel", "fraktor-examples", "fraktor-renamed"],
+                graph,
+            ),
+            ["crates/fraktor-actor-kernel", "crates/renamed-dir"],
+        )
+        with self.assertRaises(ValueError):
+            select_rust_scope.syn_check_dirs_for_packages(["no-such-crate"], graph)
+
+    def test_workspace_manifest_members_resolve_to_existing_crates_dirs(self) -> None:
+        root_manifest = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        graph: dict[str, tuple[str, set[str]]] = {}
+        for member in root_manifest["workspace"]["members"]:
+            pkg = tomllib.loads((REPO_ROOT / member / "Cargo.toml").read_text(encoding="utf-8"))["package"]["name"]
+            graph[pkg] = (member, set())
+
+        self.assertEqual(graph.get("fraktor-examples"), ("examples", set()))
+        resolved = select_rust_scope.syn_check_dirs_for_packages(graph.keys(), graph)
+        for directory in resolved:
+            self.assertTrue((REPO_ROOT / directory).is_dir(), f"missing directory: {directory}")
+
+        expected_crates = sorted(
+            path.relative_to(REPO_ROOT).as_posix()
+            for path in (REPO_ROOT / "crates").iterdir()
+            if path.is_dir()
+        )
+        self.assertEqual(resolved, expected_crates)
+
+    def test_check_pr_scoped_run_with_fraktor_examples_passes_only_existing_crates_to_syn_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            scripts_dir = repo / "scripts"
+            scripts_dir.mkdir(parents=True)
+            (repo / "crates" / "fraktor-actor-kernel").mkdir(parents=True)
+            (repo / "examples").mkdir(parents=True)
+            shutil.copy(SCRIPTS / "check_pr.sh", scripts_dir / "check_pr.sh")
+
+            self._setup_check_pr_stubs(root, scripts_dir)
+            cargo_log = root / "cargo.log"
+            env = {
+                "PATH": f"{root / 'bin'}:/usr/bin:/bin",
+                "HOME": str(root),
+                "FRAKTOR_CHECK_PR_QUEUED": "1",
+                "FRAKTOR_CHECK_PR_LOG_DIR": str(root / "logs"),
+                "STUB_CARGO_LOG": str(cargo_log),
+            }
+            result = subprocess.run(
+                ["bash", str(scripts_dir / "check_pr.sh"), "--core-only"],
+                cwd=repo, env=env, capture_output=True, text=True, timeout=30, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            calls = cargo_log.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(any("clippy" in line and "-p fraktor-examples" in line for line in calls), calls)
+            syn_calls = [line for line in calls if "tools/syn-check/Cargo.toml" in line]
+            self.assertEqual(len(syn_calls), 1, syn_calls)
+            self.assertTrue(syn_calls[0].endswith("--format json crates/fraktor-actor-kernel"), syn_calls)
+
+    @staticmethod
+    def _write_exec(path: Path, text: str) -> None:
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o755)
+
+    def _setup_check_pr_stubs(self, root: Path, scripts_dir: Path) -> None:
+        for name in (
+            "local_rust_pause_guard.py", "select_check_pr_jobs.py",
+            "check_crate_dependencies_test.py", "check_crate_dependencies.py",
+            "check_execution_host_definers_test.py", "check_execution_host_definers.py",
+            "check_kernel_source_tests_manifest_test.py", "check_kernel_source_tests_manifest.py",
+        ):
+            self._write_exec(scripts_dir / name, "pass\n")
+        self._write_exec(scripts_dir / "check_fast_gates.sh", "#!/bin/sh\nexit 0\n")
+        self._write_exec(
+            scripts_dir / "mbt_test_selection.py",
+            "import subprocess, sys\n"
+            "if '--' in sys.argv:\n"
+            "    sys.exit(subprocess.run(sys.argv[sys.argv.index('--') + 1:]).returncode)\n",
+        )
+        self._write_exec(
+            scripts_dir / "select_rust_scope.py",
+            f"import sys\nsys.path.insert(0, {str(SCRIPTS)!r})\nimport select_rust_scope\n"
+            "GRAPH = {\n"
+            "    'fraktor-actor-kernel': ('crates/fraktor-actor-kernel', set()),\n"
+            "    'fraktor-examples': ('examples', {'fraktor-actor-kernel'}),\n"
+            "}\n"
+            "if '--syn-check-dirs' in sys.argv:\n"
+            "    pkgs = sys.argv[sys.argv.index('--syn-check-dirs') + 1:]\n"
+            "    for d in select_rust_scope.syn_check_dirs_for_packages(pkgs, GRAPH):\n"
+            "        print(d)\n"
+            "else:\n"
+            "    print('fraktor-actor-kernel fraktor-examples')\n",
+        )
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        os.symlink(sys.executable, bin_dir / "python3")
+        self._write_exec(
+            bin_dir / "git",
+            "#!/bin/sh\n"
+            'if [ "$1" = "rev-parse" ]; then echo deadbeef; exit 0; fi\n'
+            'if [ "$1" = "grep" ]; then exit 1; fi\n'
+            "exit 0\n",
+        )
+        self._write_exec(
+            bin_dir / "cargo",
+            "#!/bin/sh\n"
+            'printf "cargo %s\\n" "$*" >> "$STUB_CARGO_LOG"\n'
+            'case "$*" in\n'
+            '  *tools/syn-check/Cargo.toml*)\n'
+            '    for last; do :; done\n'
+            '    if [ ! -d "$last" ]; then\n'
+            '      echo "$last: No such file or directory" >&2\n'
+            '      exit 1\n'
+            '    fi\n'
+            '    ;;\n'
+            'esac\n'
+            "exit 0\n",
+        )
 
 
 if __name__ == "__main__":
