@@ -47,19 +47,18 @@
 // | injectExternalDWN    | DeathWatchSpec.scala:256-265 (sendSystemMessage(DWN))        | ActorRef::send_death_watch_notification (#1309, #1792)  |
 // | watching / watchedBy | dungeon/DeathWatch.scala:28-33 (watching, watchedBy,         | ActorCell.death_watch (DeathWatch: watching,            |
 // | / terminatedQueued   | terminatedQueued)                                            | watched_by, terminated_queued)                          |
-// | reachability         | DeathWatchSpec.scala:134-142 (notify with one Terminated     | crates/fraktor-actor/tests/death_watch_spec.rs:312-324  |
-// | (liveness, #1797)    | when an Actor is stopped)                                    | (owned by ported Spec; Apalache skips temporal checks)  |
+// | stoppedWatcherReceivesTerminated (#1922) | DeathWatchSpec.scala:134-142 (notify with one    | Executor::handle_system(DWN) -> Terminated delivery     |
+// |                      | Terminated message when an Actor is stopped)                 | (quiescent safety projection of EARS-DW-017)            |
 //
 // Scope and limitations (what this model intentionally omits):
-// - Liveness / reachability ("停止したら必ず 1 回 Terminated が届く",
-//   Pekko v2.0.0 DeathWatchSpec.scala:134-142): the current Apalache-based
-//   `quint verify` (`quint-verify.yml`) cannot check `temporal` properties
-//   non-interactively, so reachability is owned by the ported Rust Spec
-//   (`crates/fraktor-actor/tests/death_watch_spec.rs:312-324`). The safety
-//   properties (DWN emission to all watchers on `finishStop`, `unwatch`
-//   cancellation in `deliverDWN` and `receiveTerminated`, and rejection of
-//   unwatched external DWN) are enforced by `invariant` (#1789, #1790,
-//   #1791, #1792, #1797).
+// - Temporal liveness ("eventually Terminated arrives"): the current
+//   Apalache-based `quint verify` (`quint-verify.yml`) cannot check `temporal`
+//   properties non-interactively, so temporal reachability is owned by the
+//   ported Rust Spec (`crates/fraktor-actor/tests/death_watch_spec.rs:312-324`).
+//   Its quiescent safety projection (`stoppedWatcherReceivesTerminated`: an
+//   owed stop notification is never silently dropped between `deliverDWN` and
+//   `receiveTerminated`) and the other safety properties are enforced by
+//   `invariant` (#1789, #1790, #1791, #1792, #1797, #1922).
 // - Locks, worker threads, and Drop / memory-reclamation ordering.
 // - Remote AddressTerminated notifications. A watch across two actor
 //   systems of one process is modelled (#449): Pekko sends the Watch to the
@@ -75,57 +74,36 @@
 // - Non-cell FunctionRef / guardian internals (modeled only at the
 //   deadLetters / closed-mailbox boundary).
 module death_watch {
-  type Phase = Open | Stopping | Closed
+  // Compact integer phase codes (avoids Apalache Variant-in-Map overhead, #1930):
+  //   0 = Open, 1 = Stopping, 2 = Closed
+  pure val PhaseOpen = 0
+  pure val PhaseStopping = 1
+  pure val PhaseClosed = 2
 
-  type WatchPair = { watcher: str, watchee: str }
-  type DwnPayload = {
-    actor: str,
-    existenceConfirmed: bool,
-    addressTerminated: bool,
-    notifiesParent: bool,
-    uid: int,
-  }
-  type TerminatedPayload = {
-    actor: str,
-    existenceConfirmed: bool,
-    addressTerminated: bool,
-    uid: int,
-  }
+  // Split in-flight system messages into watchSys (Watch/Unwatch) and dwnSys (DWN),
+  // sharing monotonic nextSeq for exact cross-kind FIFO order and duplicate preservation (#1930).
+  // Splitting isolates DWN provenance (finishStop/routeClosed/injectExternalDWN) from
+  // Watch/Unwatch traffic so Apalache verifies noticeOnlyAfterStop without scanning Watch/Unwatch.
+  //   WatchMsg: (dst=watchee, kind: 0=Watch|1=Unwatch, actor=watcher, seq)
+  //   DwnMsg:   (dst=watcher, actor=watchee, notifiesParent, uid, seq)
+  type WatchMsg = (str, int, str, int)
+  type DwnMsg = (str, str, bool, int, int)
 
-  type Sys =
-    | Watch(WatchPair)
-    | Unwatch(WatchPair)
-    | DWN(DwnPayload)
+  // Flat normal-mailbox Terminated entry: (dst=watcher, actor=watchee, uid, seq).
+  type TermMsg = (str, str, int, int)
+  // Per-ActorRef (watcher, watchee, uid) key matching Pekko's terminatedQueued
+  // Map[ActorRef, Option[Any]] (DeathWatch.scala:32, 82-94, 118-120).
+  type TermKey = (str, str, int)
 
-  type Msg =
-    | Terminated(TerminatedPayload)
-
-  type DeadEvent =
-    | Dead(str)
-    | Suppressed(str)
-
-  type ClosedWatchOutcome =
-    | SentSystemDWN(WatchPair)
-    | DroppedWatch(WatchPair)
-    | SentNormalDirect(WatchPair)
-
-  type FaultMode =
-    | Ok
-    | NoClosedWatchAnswer
-    | ClosedWatchAsNormal
-    | KeepWatchingWhileStopping
-    | WatchersBeforeParent
-    | DoubleDWN
-    | UnwatchPublishes
-    | DWNAsDeadLetter
-    | IgnoreDWNIfNotWatching
-    | SelfWatch
-    | ForeignWatchAnsweredAsClosed
-    | PreRestartKeepsWatch
-    | IgnoreUidOnDWN
-    | DropExternalWatchersOnStop
-    | DeliverDwnWhenNotWatching
-    | ReceiveUnwatchedTerminated
+  // Compact integer dead-letter event codes (avoids Apalache Variant overhead, #1930):
+  //   0 = None, 1 = Suppressed("DWN"), 2 = Dead("Watch"), 3 = Dead("Unwatch"),
+  //   4 = Suppressed("Unwatch"), 5 = Dead("DWN")
+  pure val EvNone = 0
+  pure val EvSuppressedDwn = 1
+  pure val EvDeadWatch = 2
+  pure val EvDeadUnwatch = 3
+  pure val EvSuppressedUnwatch = 4
+  pure val EvDeadDwn = 5
 
   // Actors:
   //   "p" - parent cell of "c"
@@ -138,405 +116,468 @@ module death_watch {
   pure val Cells = Set("p", "c", "w", "x", "o")
   pure val Actors = Set("p", "c", "w", "x", "d", "o")
   pure val OtherSystem = Set("o")
+  // Scope exclusion for Apalache step (#1930): "o" (the second general Open
+  // cell, representing another actor system) is excluded from step's actor
+  // selection sets so interactions between two general Open cells ("w" and "o",
+  // such as watch("w", "o") or interleavings involving both "w" and "o") are
+  // not explored by Apalache step. Reason: including "o" in step expands
+  // max_steps=6 Full verification to ~116s (exceeding the <90s budget), whereas
+  // excluding "o" keeps PR (max_steps=5) <= 48s and Full (max_steps=6) < 90s.
+  // General-cell behavior against "p"/"c"/"x"/"d" is still verified via "w",
+  // and cross-system watch/stop/delivery on "o" is checked by
+  // crossSystemWatchWitnessTest and foreignWatchAnsweredAsClosedTest.
+  pure val StepLiveCells = Set("p", "c", "w")
+  pure val StepCells = Set("p", "c", "w", "x")
+  pure val StepActors = Set("p", "c", "w", "x", "d")
+
+  pure val KindWatch = 0
+  pure val KindUnwatch = 1
+  pure val KindDWN = 2
 
   pure def sameSystem(a: str, b: str): bool =
     OtherSystem.contains(a) == OtherSystem.contains(b)
 
-  var phase: str -> Phase
-  var watching: str -> Set[str]
-  var watchedBy: str -> Set[str]
-  var terminatedQueued: str -> Set[str]
-  var sys: str -> List[Sys]
-  var normal: str -> List[Msg]
+  var phase: str -> int
+  // Flat relation sets (watcher, watchee) / (watchee, watcher) instead of Map-of-Set (#1930).
+  var watching: Set[(str, str)]
+  var watchedBy: Set[(str, str)]
+  // Split in-flight system message sets with shared per-enqueue monotonic seq for FIFO order (#1930).
+  var watchSys: Set[WatchMsg]
+  var dwnSys: Set[DwnMsg]
+  var normalMsgs: Set[TermMsg]
+  // Authorized (watcher, watchee, uid) key mirroring Pekko's terminatedQueued
+  // (DeathWatch.scala:32, 82-94, 118-120): same-UID re-watch shares the key so
+  // the head mailbox entry delivers first, while a different UID does not match.
+  var activeTermMsgs: Set[TermKey]
+  // Linear 1-delivery permit per queued Terminated key, independent of
+  // activeTermMsgs: granted by deliverDWN when a valid watch enqueues a new
+  // active Terminated key, revoked by unwatch/stop/restart/recreateChild,
+  // and consumed per-key by receiveTerminated so re-watching before
+  // receiveTerminated preserves the new cycle and cannot refill a kept entry.
+  var termDeliveryBudget: Set[TermKey]
+  var nextSeq: int
+  // Per-actor count of queued normal Terminated messages (observed by MBT).
+  var normal: str -> int
   var childHeld: bool
   var parentDwnHandled: bool
-  // Each entry is (watcher, watchee, childWasAlreadyFreed).
+  // Observer logs for MBT replay (not scanned by invariants).
+  // Each delivered entry is (watcher, watchee, childWasAlreadyFreed).
   var delivered: List[(str, str, bool)]
-  var deadLetters: List[DeadEvent]
-  var closedWatchLog: List[ClosedWatchOutcome]
-  var watchCycles: (str, str) -> int
-  var deliveredCount: (str, str) -> int
-  var finishDwnLog: List[(str, str)]
-  var expectedFinishDwn: Set[(str, str)]
-  var faultMode: FaultMode
-  // (parent, child): the parent's preRestart stopped the child, and the
-  // parent has not watched it again since.
-  var restartUnwatched: Set[(str, str)]
-  // #1542 (UidClashTest): per-actor UID (incarnation) and the UID each watcher
-  // is currently watching / has queued a Terminated for.
-  var actorUid: str -> int
-  var watchingUid: (str, str) -> int
-  var terminatedUid: (str, str) -> int
-  var deliveredUids: List[int]
+  var deadLetters: List[int]
+  // Parent's preRestart stopped child "c", and "p" has not watched "c" again since.
+  var parentRestartUnwatched: bool
+  // #1542 (UidClashTest): incarnation UID of "c" (all other actors keep UID 1)
+  // and the UID of "c" each watcher is currently watching.
+  var childUid: int
+  var watchingChildUid: str -> int
+  // Safety-monitor state updated from actual action transitions (no list scans in Apalache, #1930).
+  var badClosedWatch: bool
+  var badDeadWatch: bool
+  var badDeadUnwatch: bool
+  var badDeadDwn: bool
+  var parentDeliveredBeforeChildFreed: bool
+  var deliveredWhileLive: bool
   var staleUidDelivered: bool
   var spuriousTerminatedQueued: bool
+  var unqueuedTerminatedDelivered: bool
+  var duplicateFinishDwn: bool
+  var expectedFinishDwn: Set[(str, str)]
+  var sentFinishDwn: Set[(str, str)]
+  // #1922 (EARS-DW-017): (watcher, watchee, uid) triples owed a Terminated after
+  // finishStop(watchee) while watcher stays Open and has not unwatched.
+  var owedTerminated: Set[(str, str, int)]
 
-  pure def emptySetMap: str -> Set[str] =
-    Actors.mapBy(_ => Set())
+  pure def zeroLiveMap: str -> int =
+    LiveInitCells.mapBy(_ => 0)
 
-  pure def emptySysMap: str -> List[Sys] =
-    Actors.mapBy(_ => List())
+  pure def initPhase: str -> int =
+    Map("p" -> PhaseOpen, "c" -> PhaseOpen, "w" -> PhaseOpen, "x" -> PhaseClosed, "d" -> PhaseClosed, "o" -> PhaseOpen)
 
-  pure def emptyNormalMap: str -> List[Msg] =
-    Actors.mapBy(_ => List())
+  pure def uidOf(cu: int, a: str): int =
+    if (a == "c") cu else 1
 
-  pure def zeroPairMap: (str, str) -> int =
-    tuples(Actors, Actors).mapBy(_ => 0)
+  pure def mkWatch(dst: str, w: str, seq: int): WatchMsg =
+    (dst, KindWatch, w, seq)
 
-  pure def initPhase: str -> Phase =
-    Map("p" -> Open, "c" -> Open, "w" -> Open, "x" -> Closed, "d" -> Closed, "o" -> Open)
+  pure def mkUnwatch(dst: str, w: str, seq: int): WatchMsg =
+    (dst, KindUnwatch, w, seq)
 
-  pure def countPair(xs: List[(str, str)], target: (str, str)): int =
-    xs.select(x => x == target).length()
+  pure def mkDwn(dst: str, a: str, np: bool, u: int, seq: int): DwnMsg =
+    (dst, a, np, u, seq)
 
-  pure def mkPair(w: str, t: str): WatchPair =
-    { watcher: w, watchee: t }
+  pure def isEarliestSys(ws: Set[WatchMsg], ds: Set[DwnMsg], dst: str, seq: int): bool =
+    ws.forall(o => o._1 != dst or seq <= o._4) and ds.forall(o => o._1 != dst or seq <= o._5)
 
-  pure def initUidMap: str -> int =
-    Actors.mapBy(_ => 1)
+  pure def hasActiveTerm(active: Set[TermKey], s: str, t: str): bool =
+    active.exists(m => m._1 == s and m._2 == t)
 
-  pure def mkDwnWithUid(a: str, ec: bool, at: bool, np: bool, u: int): Sys =
-    DWN({ actor: a, existenceConfirmed: ec, addressTerminated: at, notifiesParent: np, uid: u })
+  pure def hasStaleUidEnqueued(
+    added: Set[TermMsg],
+    watchingSet: Set[(str, str)],
+    watchingUidMap: str -> int
+  ): bool =
+    added.exists(m =>
+      watchingSet.contains((m._1, m._2)) and m._2 == "c" and watchingUidMap.get(m._1) != m._3
+    )
 
-  pure def mkDwn(a: str, ec: bool, at: bool, np: bool): Sys =
-    mkDwnWithUid(a, ec, at, np, 1)
+  pure def hasSpuriousTerminatedEnqueued(
+    added: Set[TermMsg],
+    watchingSet: Set[(str, str)],
+    phaseMap: str -> int
+  ): bool =
+    added.exists(m =>
+      not(watchingSet.contains((m._1, m._2))) or phaseMap.get(m._1) != PhaseOpen
+    )
 
-  pure def mkTerminatedWithUid(a: str, ec: bool, at: bool, u: int): Msg =
-    Terminated({ actor: a, existenceConfirmed: ec, addressTerminated: at, uid: u })
+  pure def appendDeadEvent(log: List[int], ev: int): List[int] =
+    if (ev == EvNone) log else log.append(ev)
 
-  pure def mkTerminated(a: str, ec: bool, at: bool): Msg =
-    mkTerminatedWithUid(a, ec, at, 1)
+  pure def isBadDeadWatch(ev: int): bool =
+    ev == EvDeadWatch
 
-  pure def cancelPair(cycles: (str, str) -> int, s: str, t: str, wSet: Set[str], qSet: Set[str]): (str, str) -> int = {
-    val drop = (if (wSet.contains(t)) 1 else 0) + (if (qSet.contains(t)) 1 else 0)
-    if (drop > 0) cycles.set((s, t), cycles.get((s, t)) - drop) else cycles
-  }
+  pure def isBadDeadUnwatch(ev: int): bool =
+    ev == EvDeadUnwatch or ev == EvSuppressedUnwatch
 
-  pure def cancelActor(cycles: (str, str) -> int, s: str, wSet: Set[str], qSet: Set[str]): (str, str) -> int =
-    wSet.union(qSet).fold(cycles, (acc, target) => cancelPair(acc, s, target, wSet, qSet))
+  pure def isBadDeadDwn(ev: int): bool =
+    ev == EvDeadDwn
 
-  action initWith(mode: FaultMode): bool = all {
+  val terminatedQueued: Set[(str, str)] =
+    activeTermMsgs.map(m => (m._1, m._2))
+
+  action init: bool = all {
     phase' = initPhase,
-    watching' = emptySetMap,
-    watchedBy' = emptySetMap,
-    terminatedQueued' = emptySetMap,
-    sys' = emptySysMap,
-    normal' = emptyNormalMap,
+    watching' = Set(),
+    watchedBy' = Set(),
+    watchSys' = Set(),
+    dwnSys' = Set(),
+    normalMsgs' = Set(),
+    activeTermMsgs' = Set(),
+    termDeliveryBudget' = Set(),
+    nextSeq' = 0,
+    normal' = zeroLiveMap,
     childHeld' = true,
     parentDwnHandled' = false,
     delivered' = List(),
     deadLetters' = List(),
-    closedWatchLog' = List(),
-    watchCycles' = zeroPairMap,
-    deliveredCount' = zeroPairMap,
-    finishDwnLog' = List(),
-    expectedFinishDwn' = Set(),
-    faultMode' = mode,
-    restartUnwatched' = Set(),
-    actorUid' = initUidMap,
-    watchingUid' = zeroPairMap,
-    terminatedUid' = zeroPairMap,
-    deliveredUids' = List(),
+    parentRestartUnwatched' = false,
+    childUid' = 1,
+    watchingChildUid' = zeroLiveMap,
+    badClosedWatch' = false,
+    badDeadWatch' = false,
+    badDeadUnwatch' = false,
+    badDeadDwn' = false,
+    parentDeliveredBeforeChildFreed' = false,
+    deliveredWhileLive' = false,
     staleUidDelivered' = false,
     spuriousTerminatedQueued' = false,
-  }
-
-  action init = initWith(Ok)
-
-  action failUnchanged: bool = all {
-    false,
-    phase' = phase,
-    watching' = watching,
-    watchedBy' = watchedBy,
-    terminatedQueued' = terminatedQueued,
-    sys' = sys,
-    normal' = normal,
-    childHeld' = childHeld,
-    parentDwnHandled' = parentDwnHandled,
-    delivered' = delivered,
-    deadLetters' = deadLetters,
-    closedWatchLog' = closedWatchLog,
-    watchCycles' = watchCycles,
-    deliveredCount' = deliveredCount,
-    finishDwnLog' = finishDwnLog,
-    expectedFinishDwn' = expectedFinishDwn,
-    faultMode' = faultMode,
-    restartUnwatched' = restartUnwatched,
-    actorUid' = actorUid,
-    watchingUid' = watchingUid,
-    terminatedUid' = terminatedUid,
-    deliveredUids' = deliveredUids,
-    staleUidDelivered' = staleUidDelivered,
-    spuriousTerminatedQueued' = spuriousTerminatedQueued,
+    unqueuedTerminatedDelivered' = false,
+    duplicateFinishDwn' = false,
+    expectedFinishDwn' = Set(),
+    sentFinishDwn' = Set(),
+    owedTerminated' = Set(),
   }
 
   // Action 1: ActorContext::watch / watch_with (DeathWatch.scala:36-66).
-  // Optimistically inserts t into watching[s] before sending Watch(s, t),
+  // Optimistically inserts (s, t) into watching before sending Watch(s, t),
   // to t's own cell even when t is in another actor system.
-  // ForeignWatchAnsweredAsClosed is the executor before #449: a Watch for a
-  // cell of another system went to the sender's table of references without
-  // a cell, which answered it as from a closed target.
   action watch(s: str, t: str): bool = all {
-    s.in(Cells),
+    s.in(LiveInitCells),
     t.in(Actors),
-    phase.get(s) == Open,
-    if (faultMode == SelfWatch) true else s != t,
-    not(watching.get(s).contains(t)),
-    watching' = watching.set(s, watching.get(s).union(Set(t))),
-    sys' =
-      if (faultMode == ForeignWatchAnsweredAsClosed and not(sameSystem(s, t)))
-        sys.set(s, sys.get(s).append(mkDwnWithUid(t, false, false, false, actorUid.get(t))))
-      else
-        sys.set(t, sys.get(t).append(Watch(mkPair(s, t)))),
-    watchCycles' = watchCycles.set((s, t), watchCycles.get((s, t)) + 1),
+    phase.get(s) == PhaseOpen,
+    s != t,
+    not(watching.contains((s, t))),
+    watching' = watching.union(Set((s, t))),
+    watchSys' = watchSys.union(Set(mkWatch(t, s, nextSeq))),
+    dwnSys' = dwnSys,
+    nextSeq' = nextSeq + 1,
     phase' = phase,
     watchedBy' = watchedBy,
-    terminatedQueued' = terminatedQueued,
+    normalMsgs' = normalMsgs,
+    activeTermMsgs' = activeTermMsgs,
+    termDeliveryBudget' = termDeliveryBudget,
     normal' = normal,
     childHeld' = childHeld,
     parentDwnHandled' = parentDwnHandled,
     delivered' = delivered,
     deadLetters' = deadLetters,
-    closedWatchLog' = closedWatchLog,
-    deliveredCount' = deliveredCount,
-    finishDwnLog' = finishDwnLog,
-    expectedFinishDwn' = expectedFinishDwn,
-    faultMode' = faultMode,
-    restartUnwatched' = restartUnwatched.exclude(Set((s, t))),
-    actorUid' = actorUid,
-    watchingUid' = watchingUid.set((s, t), actorUid.get(t)),
-    terminatedUid' = terminatedUid,
-    deliveredUids' = deliveredUids,
+    parentRestartUnwatched' =
+      if (s == "p" and t == "c") false else parentRestartUnwatched,
+    childUid' = childUid,
+    watchingChildUid' =
+      if (t == "c") watchingChildUid.set(s, childUid) else watchingChildUid,
+    badClosedWatch' = badClosedWatch,
+    badDeadWatch' = badDeadWatch,
+    badDeadUnwatch' = badDeadUnwatch,
+    badDeadDwn' = badDeadDwn,
+    parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    deliveredWhileLive' = deliveredWhileLive,
     staleUidDelivered' = staleUidDelivered,
     spuriousTerminatedQueued' = spuriousTerminatedQueued,
+    unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+    duplicateFinishDwn' = duplicateFinishDwn,
+    expectedFinishDwn' = expectedFinishDwn,
+    sentFinishDwn' = sentFinishDwn,
+    owedTerminated' = owedTerminated,
   }
 
   // Action 2: ActorContext::unwatch (DeathWatch.scala:68-80).
-  // Sends Unwatch only if currently watching; unconditionally removes t from
-  // terminatedQueued[s].
+  // Sends Unwatch only if currently watching; unconditionally removes (s, t)
+  // from terminatedQueued.
   action unwatch(s: str, t: str): bool = all {
-    s.in(Cells),
+    s.in(LiveInitCells),
     t.in(Actors),
-    phase.get(s) == Open,
+    phase.get(s) == PhaseOpen,
     s != t,
-    watching.get(s).contains(t) or terminatedQueued.get(s).contains(t),
-    val wasWatching = watching.get(s).contains(t)
+    watching.contains((s, t)) or hasActiveTerm(activeTermMsgs, s, t),
+    val wasWatching = watching.contains((s, t))
     all {
-      watching' = watching.set(s, watching.get(s).exclude(Set(t))),
-      terminatedQueued' = terminatedQueued.set(s, terminatedQueued.get(s).exclude(Set(t))),
-      sys' = if (wasWatching) sys.set(t, sys.get(t).append(Unwatch(mkPair(s, t)))) else sys,
+      watching' = watching.exclude(Set((s, t))),
+      activeTermMsgs' = activeTermMsgs.filter(m => m._1 != s or m._2 != t),
+      termDeliveryBudget' = termDeliveryBudget.filter(m => m._1 != s or m._2 != t),
+      watchSys' = if (wasWatching) watchSys.union(Set(mkUnwatch(t, s, nextSeq))) else watchSys,
+      dwnSys' = dwnSys,
+      nextSeq' = if (wasWatching) nextSeq + 1 else nextSeq,
       phase' = phase,
       watchedBy' = watchedBy,
+      normalMsgs' = normalMsgs,
       normal' = normal,
       childHeld' = childHeld,
       parentDwnHandled' = parentDwnHandled,
       delivered' = delivered,
       deadLetters' = deadLetters,
-      closedWatchLog' = closedWatchLog,
-      watchCycles' = cancelPair(watchCycles, s, t, watching.get(s), terminatedQueued.get(s)),
-      deliveredCount' = deliveredCount,
-      finishDwnLog' = finishDwnLog,
-      expectedFinishDwn' = expectedFinishDwn,
-      faultMode' = faultMode,
-      restartUnwatched' = restartUnwatched,
-      actorUid' = actorUid,
-      watchingUid' = watchingUid.set((s, t), 0),
-      terminatedUid' = terminatedUid,
-      deliveredUids' = deliveredUids,
+      parentRestartUnwatched' = parentRestartUnwatched,
+      childUid' = childUid,
+      watchingChildUid' = if (t == "c") watchingChildUid.set(s, 0) else watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive,
       staleUidDelivered' = staleUidDelivered,
-    spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn,
+      sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated.filter(p => p._1 != s or p._2 != t),
     }
   }
 
   // Action 3: addWatcher on an open or stopping cell (DeathWatch.scala:183-197).
   action deliverWatch(t: str): bool = all {
-    t.in(Cells),
-    phase.get(t) != Closed,
-    sys.get(t).length() > 0,
-    val msg = sys.get(t).head()
-    match msg {
-      | Watch(p) => all {
-          p.watchee == t,
-          sys' = sys.set(t, sys.get(t).tail()),
-          watchedBy' =
-            if (p.watcher != t or faultMode == SelfWatch)
-              watchedBy.set(t, watchedBy.get(t).union(Set(p.watcher)))
-            else
-              watchedBy,
-          phase' = phase,
-          watching' = watching,
-          terminatedQueued' = terminatedQueued,
-          normal' = normal,
-          childHeld' = childHeld,
-          parentDwnHandled' = parentDwnHandled,
-          delivered' = delivered,
-          deadLetters' = deadLetters,
-          closedWatchLog' = closedWatchLog,
-          watchCycles' = watchCycles,
-          deliveredCount' = deliveredCount,
-          finishDwnLog' = finishDwnLog,
-          expectedFinishDwn' = expectedFinishDwn,
-          faultMode' = faultMode,
-          restartUnwatched' = restartUnwatched,
-          actorUid' = actorUid,
-          watchingUid' = watchingUid,
-          terminatedUid' = terminatedUid,
-          deliveredUids' = deliveredUids,
-          staleUidDelivered' = staleUidDelivered,
-    spuriousTerminatedQueued' = spuriousTerminatedQueued,
-        }
-      | _ => failUnchanged
+    t.in(LiveInitCells),
+    phase.get(t) != PhaseClosed,
+    watchSys != Set(),
+    nondet msg = oneOf(watchSys)
+    all {
+      msg._1 == t,
+      msg._2 == KindWatch,
+      isEarliestSys(watchSys, dwnSys, t, msg._4),
+      watchSys' = watchSys.exclude(Set(msg)),
+      dwnSys' = dwnSys,
+      watchedBy' =
+        if (msg._3 != t) watchedBy.union(Set((t, msg._3)))
+        else watchedBy,
+      phase' = phase,
+      watching' = watching,
+      normalMsgs' = normalMsgs,
+      activeTermMsgs' = activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget,
+      nextSeq' = nextSeq,
+      normal' = normal,
+      childHeld' = childHeld,
+      parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered,
+      deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched,
+      childUid' = childUid,
+      watchingChildUid' = watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive,
+      staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn,
+      sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
     }
   }
 
   // Action 4: remWatcher on an open or stopping cell (DeathWatch.scala:199-216).
   action deliverUnwatch(t: str): bool = all {
-    t.in(Cells),
-    phase.get(t) != Closed,
-    sys.get(t).length() > 0,
-    val msg = sys.get(t).head()
-    match msg {
-      | Unwatch(p) => all {
-          p.watchee == t,
-          sys' = sys.set(t, sys.get(t).tail()),
-          watchedBy' = watchedBy.set(t, watchedBy.get(t).exclude(Set(p.watcher))),
-          phase' = phase,
-          watching' = watching,
-          terminatedQueued' = terminatedQueued,
-          normal' = normal,
-          childHeld' = childHeld,
-          parentDwnHandled' = parentDwnHandled,
-          delivered' = delivered,
-          deadLetters' = deadLetters,
-          closedWatchLog' = closedWatchLog,
-          watchCycles' = watchCycles,
-          deliveredCount' = deliveredCount,
-          finishDwnLog' = finishDwnLog,
-          expectedFinishDwn' = expectedFinishDwn,
-          faultMode' = faultMode,
-          restartUnwatched' = restartUnwatched,
-          actorUid' = actorUid,
-          watchingUid' = watchingUid,
-          terminatedUid' = terminatedUid,
-          deliveredUids' = deliveredUids,
-          staleUidDelivered' = staleUidDelivered,
-    spuriousTerminatedQueued' = spuriousTerminatedQueued,
-        }
-      | _ => failUnchanged
+    t.in(LiveInitCells),
+    phase.get(t) != PhaseClosed,
+    watchSys != Set(),
+    nondet msg = oneOf(watchSys)
+    all {
+      msg._1 == t,
+      msg._2 == KindUnwatch,
+      isEarliestSys(watchSys, dwnSys, t, msg._4),
+      watchSys' = watchSys.exclude(Set(msg)),
+      dwnSys' = dwnSys,
+      watchedBy' = watchedBy.exclude(Set((t, msg._3))),
+      phase' = phase,
+      watching' = watching,
+      normalMsgs' = normalMsgs,
+      activeTermMsgs' = activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget,
+      nextSeq' = nextSeq,
+      normal' = normal,
+      childHeld' = childHeld,
+      parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered,
+      deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched,
+      childUid' = childUid,
+      watchingChildUid' = watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive,
+      staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn,
+      sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
     }
   }
 
   // Action 5: watchedActorTerminated + handleChildTerminated
   // (DeathWatch.scala:100-124, FaultHandling.scala:274-301).
   action deliverDWN(s: str): bool = all {
-    s.in(Cells),
-    phase.get(s) != Closed,
-    sys.get(s).length() > 0,
-    val msg = sys.get(s).head()
-    match msg {
-      | DWN(d) =>
-        val uidMatches = (faultMode == IgnoreUidOnDWN) or (watchingUid.get((s, d.actor)) == d.uid)
-        val isWatching = watching.get(s).contains(d.actor) and uidMatches
-        val enqueueTerminated = (isWatching or faultMode == DeliverDwnWhenNotWatching) and phase.get(s) == Open
-        val absorbedWatch = isWatching and (phase.get(s) != Open or terminatedQueued.get(s).contains(d.actor))
-        val spuriousEnqueue = enqueueTerminated and not(watching.get(s).contains(d.actor))
-        val staleMatch = watching.get(s).contains(d.actor) and (watchingUid.get((s, d.actor)) != d.uid) and (faultMode == IgnoreUidOnDWN)
-        val isParentCleanup = s == "p" and d.actor == "c" and d.notifiesParent and d.uid == actorUid.get("c")
-        val skipParentCleanup = faultMode == IgnoreDWNIfNotWatching and not(isWatching)
-        all {
-          sys' = sys.set(s, sys.get(s).tail()),
-          watching' =
-            if (isWatching) watching.set(s, watching.get(s).exclude(Set(d.actor)))
-            else watching,
-          normal' =
-            if (enqueueTerminated)
-              normal.set(s, normal.get(s).append(mkTerminatedWithUid(d.actor, d.existenceConfirmed, d.addressTerminated, d.uid)))
-            else
-              normal,
-          terminatedQueued' =
-            if (enqueueTerminated)
-              terminatedQueued.set(s, terminatedQueued.get(s).union(Set(d.actor)))
-            else
-              terminatedQueued,
-          childHeld' =
-            if (isParentCleanup and not(skipParentCleanup)) false
-            else childHeld,
-          parentDwnHandled' =
-            if (isParentCleanup) true
-            else parentDwnHandled,
-          phase' = phase,
-          watchedBy' = watchedBy,
-          delivered' = delivered,
-          deadLetters' = deadLetters,
-          closedWatchLog' = closedWatchLog,
-          watchCycles' =
-            if (absorbedWatch) watchCycles.set((s, d.actor), watchCycles.get((s, d.actor)) - 1)
-            else watchCycles,
-          deliveredCount' = deliveredCount,
-          finishDwnLog' = finishDwnLog,
-          expectedFinishDwn' = expectedFinishDwn,
-          faultMode' = faultMode,
-          restartUnwatched' = restartUnwatched,
-          actorUid' = actorUid,
-          watchingUid' =
-            if (isWatching) watchingUid.set((s, d.actor), 0)
-            else watchingUid,
-          terminatedUid' =
-            if (enqueueTerminated) terminatedUid.set((s, d.actor), d.uid)
-            else terminatedUid,
-          deliveredUids' = deliveredUids,
-          staleUidDelivered' = (staleUidDelivered or staleMatch),
-          spuriousTerminatedQueued' = (spuriousTerminatedQueued or spuriousEnqueue),
-        }
-      | _ => failUnchanged
+    s.in(LiveInitCells),
+    phase.get(s) != PhaseClosed,
+    dwnSys != Set(),
+    nondet d = oneOf(dwnSys)
+    val dActor = d._2
+    val dNp = d._3
+    val dUid = d._4
+    val wUid = if (dActor == "c") watchingChildUid.get(s) else 1
+    val isWatching = watching.contains((s, dActor)) and (wUid == dUid)
+    val enqueueTerminated = isWatching and phase.get(s) == PhaseOpen
+    val isParentCleanup = s == "p" and dActor == "c" and dNp and dUid == childUid
+    val term = (s, dActor, dUid, nextSeq)
+    val termKey = (s, dActor, dUid)
+    val addedNormal = if (enqueueTerminated) Set(term) else Set()
+    val alreadyActiveSameUid = activeTermMsgs.contains(termKey)
+    all {
+      d._1 == s,
+      isEarliestSys(watchSys, dwnSys, s, d._5),
+      watchSys' = watchSys,
+      dwnSys' = dwnSys.exclude(Set(d)),
+      watching' =
+        if (isWatching) watching.exclude(Set((s, dActor)))
+        else watching,
+      normalMsgs' = normalMsgs.union(addedNormal),
+      activeTermMsgs' =
+        if (enqueueTerminated and not(alreadyActiveSameUid))
+          activeTermMsgs.union(Set(termKey))
+        else activeTermMsgs,
+      termDeliveryBudget' =
+        if (enqueueTerminated and not(alreadyActiveSameUid))
+          termDeliveryBudget.union(Set(termKey))
+        else termDeliveryBudget,
+      nextSeq' = if (enqueueTerminated) nextSeq + 1 else nextSeq,
+      normal' =
+        if (enqueueTerminated) normal.set(s, normal.get(s) + 1)
+        else normal,
+      childHeld' = if (isParentCleanup) false else childHeld,
+      parentDwnHandled' = if (isParentCleanup) true else parentDwnHandled,
+      phase' = phase,
+      watchedBy' = watchedBy,
+      delivered' = delivered,
+      deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched,
+      childUid' = childUid,
+      watchingChildUid' =
+        if (isWatching and dActor == "c") watchingChildUid.set(s, 0)
+        else watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive,
+      staleUidDelivered' =
+        (staleUidDelivered or hasStaleUidEnqueued(addedNormal, watching, watchingChildUid)),
+      spuriousTerminatedQueued' =
+        (spuriousTerminatedQueued or hasSpuriousTerminatedEnqueued(addedNormal, watching, phase)),
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn,
+      sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
     }
   }
 
   // Action 6: receivedTerminated in ActorCell.invoke (DeathWatch.scala:82-95).
-  // Delivers Terminated only when watchee is still in terminatedQueued[s];
-  // otherwise drops the cancelled notice.
+  // Delivers Terminated when the (watcher, watchee, uid) key is authorized in
+  // activeTermMsgs (matching Pekko's Map[ActorRef, Option[Any]] lookup); drops
+  // unqueued or different-UID notices without touching newer-UID obligations.
   action receiveTerminated(s: str): bool = all {
-    s.in(Cells),
-    phase.get(s) == Open,
-    normal.get(s).length() > 0,
-    val msg = normal.get(s).head()
-    match msg {
-      | Terminated(term) =>
-        val a = term.actor
-        val queued = terminatedQueued.get(s).contains(a) or faultMode == ReceiveUnwatchedTerminated
-        all {
-          normal' = normal.set(s, normal.get(s).tail()),
-          terminatedQueued' =
-            if (queued) terminatedQueued.set(s, terminatedQueued.get(s).exclude(Set(a)))
-            else terminatedQueued,
-          delivered' =
-            if (queued) delivered.append((s, a, not(childHeld) or term.uid < actorUid.get(a)))
-            else delivered,
-          deliveredCount' =
-            if (queued) deliveredCount.set((s, a), deliveredCount.get((s, a)) + 1)
-            else deliveredCount,
-          phase' = phase,
-          watching' = watching,
-          watchedBy' = watchedBy,
-          sys' = sys,
-          childHeld' = childHeld,
-          parentDwnHandled' = parentDwnHandled,
-          deadLetters' = deadLetters,
-          closedWatchLog' = closedWatchLog,
-          watchCycles' = watchCycles,
-          finishDwnLog' = finishDwnLog,
-          expectedFinishDwn' = expectedFinishDwn,
-          faultMode' = faultMode,
-          restartUnwatched' = restartUnwatched,
-          actorUid' = actorUid,
-          watchingUid' = watchingUid,
-          terminatedUid' = terminatedUid,
-          deliveredUids' =
-            if (queued) deliveredUids.append(term.uid)
-            else deliveredUids,
-          staleUidDelivered' = staleUidDelivered,
-    spuriousTerminatedQueued' = spuriousTerminatedQueued,
-        }
+    s.in(LiveInitCells),
+    phase.get(s) == PhaseOpen,
+    normalMsgs != Set(),
+    nondet term = oneOf(normalMsgs)
+    val a = term._2
+    val u = term._3
+    val termKey = (s, a, u)
+    val queued = activeTermMsgs.contains(termKey)
+    val hasBudget = termDeliveryBudget.contains(termKey)
+    val freed = not(childHeld) or u < uidOf(childUid, a)
+    val nextDelivered =
+      if (queued) delivered.append((s, a, freed))
+      else delivered
+    val didDeliver = nextDelivered.length() > delivered.length()
+    val deliveredLive = didDeliver and phase.get(a) != PhaseClosed and not(u < uidOf(childUid, a))
+    all {
+      term._1 == s,
+      normalMsgs.forall(o => o._1 != s or term._4 <= o._4),
+      normalMsgs' = normalMsgs.exclude(Set(term)),
+      nextSeq' = nextSeq,
+      normal' = normal.set(s, if (normal.get(s) > 0) normal.get(s) - 1 else 0),
+      activeTermMsgs' =
+        if (queued) activeTermMsgs.exclude(Set(termKey))
+        else activeTermMsgs,
+      termDeliveryBudget' =
+        if (didDeliver) termDeliveryBudget.exclude(Set(termKey))
+        else termDeliveryBudget,
+      delivered' = nextDelivered,
+      phase' = phase,
+      watching' = watching,
+      watchedBy' = watchedBy,
+      watchSys' = watchSys,
+      dwnSys' = dwnSys,
+      childHeld' = childHeld,
+      parentDwnHandled' = parentDwnHandled,
+      deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched,
+      childUid' = childUid,
+      watchingChildUid' = watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' =
+        (parentDeliveredBeforeChildFreed or (didDeliver and s == "p" and a == "c" and not(freed))),
+      deliveredWhileLive' = (deliveredWhileLive or deliveredLive),
+      staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = (unqueuedTerminatedDelivered or (didDeliver and (not(queued) or not(hasBudget)))),
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn,
+      sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = if (didDeliver) owedTerminated.exclude(Set(termKey)) else owedTerminated,
     }
   }
 
@@ -544,37 +585,39 @@ module death_watch {
   // (FaultHandling.scala:180-211, DeathWatch.scala:166-176).
   action beginStop(t: str): bool = all {
     t.in(LiveInitCells),
-    phase.get(t) == Open,
-    val targets = watching.get(t)
-    val keep = faultMode == KeepWatchingWhileStopping
+    phase.get(t) == PhaseOpen,
+    val unwatchMsgs = watching.filter(p => p._1 == t).map(p => mkUnwatch(p._2, t, nextSeq))
     all {
-      phase' = phase.set(t, Stopping),
-      watching' = if (keep) watching else watching.set(t, Set()),
-      terminatedQueued' = if (keep) terminatedQueued else terminatedQueued.set(t, Set()),
-      sys' =
-        if (keep) sys
-        else targets.fold(sys, (acc, target) => acc.set(target, acc.get(target).append(Unwatch(mkPair(t, target))))),
+      phase' = phase.set(t, PhaseStopping),
+      watching' = watching.filter(p => p._1 != t),
+      activeTermMsgs' = activeTermMsgs.filter(m => m._1 != t),
+      termDeliveryBudget' = termDeliveryBudget.filter(m => m._1 != t),
+      watchSys' = watchSys.union(unwatchMsgs),
+      dwnSys' = dwnSys,
+      nextSeq' = if (unwatchMsgs != Set()) nextSeq + 1 else nextSeq,
       watchedBy' = watchedBy,
+      normalMsgs' = normalMsgs,
       normal' = normal,
       childHeld' = childHeld,
       parentDwnHandled' = parentDwnHandled,
       delivered' = delivered,
       deadLetters' = deadLetters,
-      closedWatchLog' = closedWatchLog,
-      watchCycles' =
-        if (keep) watchCycles
-        else cancelActor(watchCycles, t, watching.get(t), terminatedQueued.get(t)),
-      deliveredCount' = deliveredCount,
-      finishDwnLog' = finishDwnLog,
-      expectedFinishDwn' = expectedFinishDwn,
-      faultMode' = faultMode,
-      restartUnwatched' = restartUnwatched,
-      actorUid' = actorUid,
-      watchingUid' = watchingUid,
-      terminatedUid' = terminatedUid,
-      deliveredUids' = deliveredUids,
+      parentRestartUnwatched' = parentRestartUnwatched,
+      childUid' = childUid,
+      watchingChildUid' = watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive,
       staleUidDelivered' = staleUidDelivered,
-    spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn,
+      sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated.filter(p => p._1 != t),
     }
   }
 
@@ -582,77 +625,63 @@ module death_watch {
   // (FaultHandling.scala:256-272, DeathWatch.scala:134-164).
   action finishStop(t: str): bool = all {
     t.in(LiveInitCells),
-    phase.get(t) == Stopping,
+    phase.get(t) == PhaseStopping,
     // Parent waits for its child to finish terminating before closing.
     (t == "p") implies not(childHeld),
-    val watchers = watchedBy.get(t)
+    val watchers = watchedBy.filter(p => p._1 == t).map(p => p._2)
     val isChild = t == "c"
-    val u = actorUid.get(t)
-    val nonParentWatchers = if (isChild) watchers.exclude(Set("p")) else watchers
-    val sysAfter =
-      if (isChild and faultMode == WatchersBeforeParent) {
-        // Fault: notify watchers (including parent as watcher) BEFORE parent DWN.
-        val sysWithWatchers = watchers.fold(sys, (acc, w) =>
-          acc.set(w, acc.get(w).append(mkDwnWithUid(t, true, false, false, u))))
-        sysWithWatchers.set("p", sysWithWatchers.get("p").append(mkDwnWithUid(t, true, false, true, u)))
-      } else if (isChild and faultMode == DoubleDWN) {
-        // Fault: notify parent as parent AND also do not skip parent in watchedBy.
-        val sysWithParent = sys.set("p", sys.get("p").append(mkDwnWithUid(t, true, false, true, u)))
-        watchers.fold(sysWithParent, (acc, w) =>
-          acc.set(w, acc.get(w).append(mkDwnWithUid(t, true, false, false, u))))
-      } else if (faultMode == DropExternalWatchersOnStop) {
-        // Fault (#1789 / #1166): omit DWN to external watchers.
-        if (isChild) sys.set("p", sys.get("p").append(mkDwnWithUid(t, true, false, true, u)))
-        else sys
-      } else if (isChild) {
-        // Correct T4: one parent DWN (notifiesParent=true), then remaining watchers.
-        val sysWithParent = sys.set("p", sys.get("p").append(mkDwnWithUid(t, true, false, true, u)))
-        nonParentWatchers.fold(sysWithParent, (acc, w) =>
-          acc.set(w, acc.get(w).append(mkDwnWithUid(t, true, false, false, u))))
-      } else {
-        watchers.fold(sys, (acc, w) =>
-          acc.set(w, acc.get(w).append(mkDwnWithUid(t, true, false, false, u))))
-      }
-    val logAfter =
-      if (isChild and (faultMode == WatchersBeforeParent or faultMode == DoubleDWN)) {
-        val withParent = finishDwnLog.append(("p", t))
-        watchers.fold(withParent, (acc, w) => acc.append((w, t)))
-      } else if (faultMode == DropExternalWatchersOnStop) {
-        if (isChild) finishDwnLog.append(("p", t))
-        else finishDwnLog
-      } else if (isChild) {
-        val withParent = finishDwnLog.append(("p", t))
-        nonParentWatchers.fold(withParent, (acc, w) => acc.append((w, t)))
-      } else {
-        watchers.fold(finishDwnLog, (acc, w) => acc.append((w, t)))
-      }
-    val requiredDwn =
+    val u = uidOf(childUid, t)
+    val requiredFinishDwn =
       if (isChild) watchers.map(w => (w, t)).union(Set(("p", t)))
       else watchers.map(w => (w, t))
+    val dwnMsgs =
+      if (isChild)
+        watchers.exclude(Set("p")).map(w => mkDwn(w, t, false, u, nextSeq)).union(Set(mkDwn("p", t, true, u, nextSeq)))
+      else
+        watchers.map(w => mkDwn(w, t, false, u, nextSeq))
+    val hasDupInBatch =
+      dwnMsgs.exists(m1 => dwnMsgs.exists(m2 => m1 != m2 and m1._1 == m2._1 and m1._2 == m2._2))
+    val hasDupAcross =
+      dwnMsgs.exists(m => sentFinishDwn.contains((m._1, m._2)))
+    val newlyOwed =
+      watching
+        .filter(p =>
+          p._2 == t
+            and phase.get(p._1) == PhaseOpen
+            and (not(isChild) or watchingChildUid.get(p._1) == childUid)
+        )
+        .map(p => (p._1, p._2, u))
     all {
-      phase' = phase.set(t, Closed),
-      watchedBy' = watchedBy.set(t, Set()),
-      sys' = sysAfter,
-      finishDwnLog' = logAfter,
-      expectedFinishDwn' = expectedFinishDwn.union(requiredDwn),
+      phase' = phase.set(t, PhaseClosed),
+      watchedBy' = watchedBy.filter(p => p._1 != t),
+      watchSys' = watchSys,
+      dwnSys' = dwnSys.union(dwnMsgs),
+      nextSeq' = if (dwnMsgs != Set()) nextSeq + 1 else nextSeq,
       watching' = watching,
-      terminatedQueued' = terminatedQueued,
+      normalMsgs' = normalMsgs,
+      activeTermMsgs' = activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget,
       normal' = normal,
       childHeld' = childHeld,
       parentDwnHandled' = parentDwnHandled,
       delivered' = delivered,
       deadLetters' = deadLetters,
-      closedWatchLog' = closedWatchLog,
-      watchCycles' = watchCycles,
-      deliveredCount' = deliveredCount,
-      faultMode' = faultMode,
-      restartUnwatched' = restartUnwatched,
-      actorUid' = actorUid,
-      watchingUid' = watchingUid,
-      terminatedUid' = terminatedUid,
-      deliveredUids' = deliveredUids,
+      parentRestartUnwatched' = parentRestartUnwatched,
+      childUid' = childUid,
+      watchingChildUid' = watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive,
       staleUidDelivered' = staleUidDelivered,
-    spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = (duplicateFinishDwn or hasDupInBatch or hasDupAcross),
+      expectedFinishDwn' = expectedFinishDwn.union(requiredFinishDwn),
+      sentFinishDwn' = sentFinishDwn.union(dwnMsgs.map(m => (m._1, m._2))),
+      owedTerminated' = owedTerminated.union(newlyOwed),
     }
   }
 
@@ -660,159 +689,115 @@ module death_watch {
   // (ActorRef.scala:643-728, Executor::route_closed_system_message).
   action routeClosed(t: str): bool = all {
     t.in(Actors),
-    phase.get(t) == Closed,
-    sys.get(t).length() > 0,
-    val msg = sys.get(t).head()
-    val sysPopped = sys.set(t, sys.get(t).tail())
-    match msg {
-      | Watch(p) =>
-        val shouldAnswer = p.watchee != "d" and p.watcher != "d"
-        val u = actorUid.get(p.watchee)
+    phase.get(t) == PhaseClosed,
+    any {
+      all {
+        watchSys != Set(),
+        nondet msg = oneOf(watchSys)
+        val shouldAnswer = msg._2 == KindWatch and t != "d" and msg._3 != "d"
+        val u = uidOf(childUid, t)
+        val addedDwn =
+          if (shouldAnswer) Set(mkDwn(msg._3, t, false, u, nextSeq))
+          else Set()
+        val emittedEv = EvNone
         all {
-          sys' =
-            if (shouldAnswer and faultMode != NoClosedWatchAnswer and faultMode != ClosedWatchAsNormal)
-              sysPopped.set(p.watcher, sysPopped.get(p.watcher).append(mkDwnWithUid(p.watchee, false, false, false, u)))
-            else
-              sysPopped,
-          normal' =
-            if (shouldAnswer and faultMode == ClosedWatchAsNormal)
-              normal.set(p.watcher, normal.get(p.watcher).append(mkTerminatedWithUid(p.watchee, false, false, u)))
-            else
-              normal,
-          closedWatchLog' =
-            if (not(shouldAnswer)) closedWatchLog
-            else if (faultMode == NoClosedWatchAnswer) closedWatchLog.append(DroppedWatch(p))
-            else if (faultMode == ClosedWatchAsNormal) closedWatchLog.append(SentNormalDirect(p))
-            else closedWatchLog.append(SentSystemDWN(p)),
-          deadLetters' = deadLetters,
-          phase' = phase,
-          watching' = watching,
-          watchedBy' = watchedBy,
-          terminatedQueued' = terminatedQueued,
-          childHeld' = childHeld,
-          parentDwnHandled' = parentDwnHandled,
-          delivered' = delivered,
-          watchCycles' = watchCycles,
-          deliveredCount' = deliveredCount,
-          finishDwnLog' = finishDwnLog,
-          expectedFinishDwn' = expectedFinishDwn,
-          faultMode' = faultMode,
-          restartUnwatched' = restartUnwatched,
-          actorUid' = actorUid,
-          watchingUid' = watchingUid,
-          terminatedUid' = terminatedUid,
-          deliveredUids' = deliveredUids,
-          staleUidDelivered' = staleUidDelivered,
-    spuriousTerminatedQueued' = spuriousTerminatedQueued,
+          msg._1 == t,
+          isEarliestSys(watchSys, dwnSys, t, msg._4),
+          watchSys' = watchSys.exclude(Set(msg)),
+          dwnSys' = dwnSys.union(addedDwn),
+          nextSeq' = if (shouldAnswer) nextSeq + 1 else nextSeq,
+          deadLetters' = appendDeadEvent(deadLetters, emittedEv),
+          badDeadWatch' = (badDeadWatch or isBadDeadWatch(emittedEv)),
+          badDeadUnwatch' = (badDeadUnwatch or isBadDeadUnwatch(emittedEv)),
+          badDeadDwn' = (badDeadDwn or isBadDeadDwn(emittedEv)),
         }
-      | Unwatch(_) => all {
-          sys' = sysPopped,
-          deadLetters' =
-            if (faultMode == UnwatchPublishes) deadLetters.append(Dead("Unwatch"))
-            else deadLetters,
-          phase' = phase,
-          watching' = watching,
-          watchedBy' = watchedBy,
-          terminatedQueued' = terminatedQueued,
-          normal' = normal,
-          childHeld' = childHeld,
-          parentDwnHandled' = parentDwnHandled,
-          delivered' = delivered,
-          closedWatchLog' = closedWatchLog,
-          watchCycles' = watchCycles,
-          deliveredCount' = deliveredCount,
-          finishDwnLog' = finishDwnLog,
-          expectedFinishDwn' = expectedFinishDwn,
-          faultMode' = faultMode,
-          restartUnwatched' = restartUnwatched,
-          actorUid' = actorUid,
-          watchingUid' = watchingUid,
-          terminatedUid' = terminatedUid,
-          deliveredUids' = deliveredUids,
-          staleUidDelivered' = staleUidDelivered,
-    spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      },
+      all {
+        dwnSys != Set(),
+        nondet d = oneOf(dwnSys)
+        val emittedEv = EvSuppressedDwn
+        all {
+          d._1 == t,
+          isEarliestSys(watchSys, dwnSys, t, d._5),
+          watchSys' = watchSys,
+          dwnSys' = dwnSys.exclude(Set(d)),
+          nextSeq' = nextSeq,
+          deadLetters' = appendDeadEvent(deadLetters, emittedEv),
+          badDeadWatch' = (badDeadWatch or isBadDeadWatch(emittedEv)),
+          badDeadUnwatch' = (badDeadUnwatch or isBadDeadUnwatch(emittedEv)),
+          badDeadDwn' = (badDeadDwn or isBadDeadDwn(emittedEv)),
         }
-      | DWN(_) => all {
-          sys' = sysPopped,
-          deadLetters' =
-            if (faultMode == DWNAsDeadLetter) deadLetters.append(Dead("DWN"))
-            else deadLetters.append(Suppressed("DWN")),
-          phase' = phase,
-          watching' = watching,
-          watchedBy' = watchedBy,
-          terminatedQueued' = terminatedQueued,
-          normal' = normal,
-          childHeld' = childHeld,
-          parentDwnHandled' = parentDwnHandled,
-          delivered' = delivered,
-          closedWatchLog' = closedWatchLog,
-          watchCycles' = watchCycles,
-          deliveredCount' = deliveredCount,
-          finishDwnLog' = finishDwnLog,
-          expectedFinishDwn' = expectedFinishDwn,
-          faultMode' = faultMode,
-          restartUnwatched' = restartUnwatched,
-          actorUid' = actorUid,
-          watchingUid' = watchingUid,
-          terminatedUid' = terminatedUid,
-          deliveredUids' = deliveredUids,
-          staleUidDelivered' = staleUidDelivered,
+      },
+    },
+    normalMsgs' = normalMsgs,
+    activeTermMsgs' = activeTermMsgs,
+    termDeliveryBudget' = termDeliveryBudget,
+    normal' = normal,
+    phase' = phase,
+    watching' = watching,
+    watchedBy' = watchedBy,
+    childHeld' = childHeld,
+    parentDwnHandled' = parentDwnHandled,
+    delivered' = delivered,
+    parentRestartUnwatched' = parentRestartUnwatched,
+    childUid' = childUid,
+    watchingChildUid' = watchingChildUid,
+    badClosedWatch' = badClosedWatch,
+    parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    deliveredWhileLive' = deliveredWhileLive,
+    staleUidDelivered' = staleUidDelivered,
     spuriousTerminatedQueued' = spuriousTerminatedQueued,
-        }
-    }
+    unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+    duplicateFinishDwn' = duplicateFinishDwn,
+    expectedFinishDwn' = expectedFinishDwn,
+    sentFinishDwn' = sentFinishDwn,
+    owedTerminated' = owedTerminated,
   }
 
   // Action 10: a restart of the parent "p" by its supervisor
   // (FaultHandling.scala:92-114 faultRecreate) runs the default preRestart
   // (Actor.scala:627-633): for each child, context.unwatch(child), then
   // context.stop(child). The child's stop is beginStop of the child.
-  // PreRestartKeepsWatch is the default pre_restart before #400: it stops the
-  // child without unwatching it, so the restarted instance gets the child's
-  // Terminated.
   action restart(t: str): bool = all {
     t == "p",
-    phase.get(t) == Open,
+    phase.get(t) == PhaseOpen,
     childHeld,
-    phase.get("c") == Open,
-    val unwatches = faultMode != PreRestartKeepsWatch
-    val wasWatching = unwatches and watching.get(t).contains("c")
-    val childTargets = watching.get("c")
-    val sysUnwatched =
-      if (wasWatching) sys.set("c", sys.get("c").append(Unwatch(mkPair(t, "c")))) else sys
-    val watchingUnwatched =
-      if (unwatches) watching.set(t, watching.get(t).exclude(Set("c"))) else watching
-    val queuedUnwatched =
-      if (unwatches) terminatedQueued.set(t, terminatedQueued.get(t).exclude(Set("c"))) else terminatedQueued
-    val cyclesAfterParent =
-      if (unwatches) cancelPair(watchCycles, t, "c", watching.get(t), terminatedQueued.get(t))
-      else watchCycles
-    val cyclesAfterChild =
-      cancelActor(cyclesAfterParent, "c", watching.get("c"), terminatedQueued.get("c"))
+    phase.get("c") == PhaseOpen,
+    val wasWatching = watching.contains((t, "c"))
+    val childUnwatches = watching.filter(p => p._1 == "c").map(p => mkUnwatch(p._2, "c", nextSeq))
+    val parentUnwatch = if (wasWatching) Set(mkUnwatch("c", t, nextSeq)) else Set()
+    val sentUnwatches = childUnwatches.union(parentUnwatch)
     all {
-      phase' = phase.set("c", Stopping),
-      watching' = watchingUnwatched.set("c", Set()),
-      terminatedQueued' = queuedUnwatched.set("c", Set()),
-      sys' = childTargets.fold(sysUnwatched, (acc, target) =>
-        acc.set(target, acc.get(target).append(Unwatch(mkPair("c", target))))),
-      restartUnwatched' = restartUnwatched.union(Set((t, "c"))),
+      phase' = phase.set("c", PhaseStopping),
+      watching' = watching.filter(p => p._1 != "c" and p != (t, "c")),
+      activeTermMsgs' = activeTermMsgs.filter(m => m._1 != "c" and (m._1 != t or m._2 != "c")),
+      termDeliveryBudget' = termDeliveryBudget.filter(m => m._1 != "c" and (m._1 != t or m._2 != "c")),
+      watchSys' = watchSys.union(sentUnwatches),
+      dwnSys' = dwnSys,
+      nextSeq' = if (sentUnwatches != Set()) nextSeq + 1 else nextSeq,
+      parentRestartUnwatched' = true,
       watchedBy' = watchedBy,
+      normalMsgs' = normalMsgs,
       normal' = normal,
       childHeld' = childHeld,
       parentDwnHandled' = parentDwnHandled,
       delivered' = delivered,
       deadLetters' = deadLetters,
-      closedWatchLog' = closedWatchLog,
-      watchCycles' = cyclesAfterChild,
-      deliveredCount' = deliveredCount,
-      finishDwnLog' = finishDwnLog,
-      expectedFinishDwn' = expectedFinishDwn,
-      faultMode' = faultMode,
-      actorUid' = actorUid,
-      watchingUid' = if (unwatches) watchingUid.set((t, "c"), 0) else watchingUid,
-      terminatedUid' = terminatedUid,
-      deliveredUids' = deliveredUids,
+      childUid' = childUid,
+      watchingChildUid' = watchingChildUid.set(t, 0),
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive,
       staleUidDelivered' = staleUidDelivered,
-    spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn,
+      sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated.filter(p => p._1 != "c" and (p._1 != "p" or p._2 != "c")),
     }
   }
 
@@ -820,206 +805,924 @@ module death_watch {
   // terminated and freed its name in "p", "p" recreates a new child with the
   // same name "c" and a new UID (incarnation 2).
   action recreateChild: bool = all {
-    phase.get("p") == Open,
-    phase.get("c") == Closed,
+    phase.get("p") == PhaseOpen,
+    phase.get("c") == PhaseClosed,
     not(childHeld),
-    actorUid.get("c") < 2,
-    // The old cell's mailbox does not carry over to the new child: the
-    // executor closes it (`queued_to_dead_letters`) before the parent learns of
-    // the end. Its system messages are routed as a closed cell's
-    // (`routeClosed`) first; its normal messages (Terminated notices it never
-    // received) are discarded below. `deadLetters` records system messages
-    // only, so the discarded ones are not counted there.
-    sys.get("c") == List(),
-    // No watcher still holds the old child's Terminated: terminatedQueued is
-    // keyed by name, so a pending one would match the new child's. Keying it
-    // by (actor, uid) to lift this is #1735.
-    Cells.forall(s => not(terminatedQueued.get(s).contains("c"))),
-    phase' = phase.set("c", Open),
-    actorUid' = actorUid.set("c", actorUid.get("c") + 1),
+    childUid < 2,
+    watchSys.forall(m => m._1 != "c"),
+    dwnSys.forall(m => m._1 != "c"),
+    activeTermMsgs.forall(m => m._2 != "c"),
+    phase' = phase.set("c", PhaseOpen),
+    childUid' = childUid + 1,
     childHeld' = true,
     parentDwnHandled' = false,
-    watchedBy' = watchedBy.set("c", Set()),
-    restartUnwatched' = restartUnwatched.exclude(Set(("p", "c"))),
-    finishDwnLog' = finishDwnLog.select(e => e._2 != "c"),
-    expectedFinishDwn' = expectedFinishDwn.filter(e => e._2 != "c"),
+    watchedBy' = watchedBy.filter(p => p._1 != "c"),
+    parentRestartUnwatched' = false,
     watching' = watching,
-    terminatedQueued' = terminatedQueued,
-    sys' = sys,
-    normal' = normal.set("c", List()),
+    watchSys' = watchSys,
+    dwnSys' = dwnSys,
+    nextSeq' = nextSeq,
+    normalMsgs' = normalMsgs.filter(m => m._1 != "c"),
+    activeTermMsgs' = activeTermMsgs.filter(m => m._1 != "c"),
+    termDeliveryBudget' = termDeliveryBudget.filter(m => m._1 != "c"),
+    normal' = normal.set("c", 0),
     delivered' = delivered,
     deadLetters' = deadLetters,
-    closedWatchLog' = closedWatchLog,
-    watchCycles' = watchCycles,
-    deliveredCount' = deliveredCount,
-    faultMode' = faultMode,
-    watchingUid' = watchingUid,
-    terminatedUid' = terminatedUid,
-    deliveredUids' = deliveredUids,
+    watchingChildUid' = watchingChildUid,
+    badClosedWatch' = badClosedWatch,
+    badDeadWatch' = badDeadWatch,
+    badDeadUnwatch' = badDeadUnwatch,
+    badDeadDwn' = badDeadDwn,
+    parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    deliveredWhileLive' = deliveredWhileLive,
     staleUidDelivered' = staleUidDelivered,
     spuriousTerminatedQueued' = spuriousTerminatedQueued,
+    unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+    duplicateFinishDwn' = duplicateFinishDwn,
+    expectedFinishDwn' = expectedFinishDwn.filter(e => e._2 != "c"),
+    sentFinishDwn' = sentFinishDwn.filter(e => e._2 != "c"),
+    owedTerminated' = owedTerminated,
   }
 
   // Action 12: Direct external DeathWatchNotification injection to an
   // unwatched live actor (DeathWatchSpec.scala:256-265, #1309, #1792).
   // Uses notifiesParent = false so it never interferes with parentDwnHandled.
   action injectExternalDWN(s: str, t: str): bool = all {
-    s.in(Cells),
+    s.in(LiveInitCells),
     t.in(Cells),
     s != t,
-    phase.get(s) == Open,
-    phase.get(t) == Closed,
-    not(watching.get(s).contains(t)),
-    sys' = sys.set(s, sys.get(s).append(mkDwnWithUid(t, true, false, false, actorUid.get(t)))),
+    phase.get(s) == PhaseOpen,
+    phase.get(t) == PhaseClosed,
+    not(watching.contains((s, t))),
+    watchSys' = watchSys,
+    dwnSys' = dwnSys.union(Set(mkDwn(s, t, false, uidOf(childUid, t), nextSeq))),
+    nextSeq' = nextSeq + 1,
     phase' = phase,
     watching' = watching,
     watchedBy' = watchedBy,
-    terminatedQueued' = terminatedQueued,
+    normalMsgs' = normalMsgs,
+    activeTermMsgs' = activeTermMsgs,
+    termDeliveryBudget' = termDeliveryBudget,
     normal' = normal,
     childHeld' = childHeld,
     parentDwnHandled' = parentDwnHandled,
     delivered' = delivered,
     deadLetters' = deadLetters,
-    closedWatchLog' = closedWatchLog,
-    watchCycles' = watchCycles,
-    deliveredCount' = deliveredCount,
-    finishDwnLog' = finishDwnLog,
-    expectedFinishDwn' = expectedFinishDwn,
-    faultMode' = faultMode,
-    restartUnwatched' = restartUnwatched,
-    actorUid' = actorUid,
-    watchingUid' = watchingUid,
-    terminatedUid' = terminatedUid,
-    deliveredUids' = deliveredUids,
+    parentRestartUnwatched' = parentRestartUnwatched,
+    childUid' = childUid,
+    watchingChildUid' = watchingChildUid,
+    badClosedWatch' = badClosedWatch,
+    badDeadWatch' = badDeadWatch,
+    badDeadUnwatch' = badDeadUnwatch,
+    badDeadDwn' = badDeadDwn,
+    parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    deliveredWhileLive' = deliveredWhileLive,
     staleUidDelivered' = staleUidDelivered,
     spuriousTerminatedQueued' = spuriousTerminatedQueued,
+    unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+    duplicateFinishDwn' = duplicateFinishDwn,
+    expectedFinishDwn' = expectedFinishDwn,
+    sentFinishDwn' = sentFinishDwn,
+    owedTerminated' = owedTerminated,
   }
+
+  // --- Negative-control fault actions (excluded from step for Apalache, #1930) ---
+
+  action watchSelfFault(s: str, t: str): bool = all {
+    s.in(LiveInitCells),
+    t.in(Actors),
+    phase.get(s) == PhaseOpen,
+    not(watching.contains((s, t))),
+    watching' = watching.union(Set((s, t))),
+    watchSys' = watchSys.union(Set(mkWatch(t, s, nextSeq))),
+    dwnSys' = dwnSys,
+    nextSeq' = nextSeq + 1,
+    phase' = phase, watchedBy' = watchedBy,
+    normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
+    termDeliveryBudget' = termDeliveryBudget,
+    normal' = normal, childHeld' = childHeld,
+    parentDwnHandled' = parentDwnHandled, delivered' = delivered,
+    deadLetters' = deadLetters,
+    parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+    watchingChildUid' = watchingChildUid,
+    badClosedWatch' = badClosedWatch,
+    badDeadWatch' = badDeadWatch,
+    badDeadUnwatch' = badDeadUnwatch,
+    badDeadDwn' = badDeadDwn,
+    parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
+    unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+    duplicateFinishDwn' = duplicateFinishDwn,
+    expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+    owedTerminated' = owedTerminated,
+  }
+
+  action watchForeignClosedFault(s: str, t: str): bool = all {
+    s.in(LiveInitCells),
+    t.in(Actors),
+    phase.get(s) == PhaseOpen,
+    s != t,
+    not(sameSystem(s, t)),
+    not(watching.contains((s, t))),
+    watching' = watching.union(Set((s, t))),
+    watchSys' = watchSys,
+    dwnSys' = dwnSys.union(Set(mkDwn(s, t, false, uidOf(childUid, t), nextSeq))),
+    nextSeq' = nextSeq + 1,
+    phase' = phase, watchedBy' = watchedBy,
+    normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
+    termDeliveryBudget' = termDeliveryBudget,
+    normal' = normal, childHeld' = childHeld,
+    parentDwnHandled' = parentDwnHandled, delivered' = delivered,
+    deadLetters' = deadLetters,
+    parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+    watchingChildUid' = watchingChildUid,
+    badClosedWatch' = badClosedWatch,
+    badDeadWatch' = badDeadWatch,
+    badDeadUnwatch' = badDeadUnwatch,
+    badDeadDwn' = badDeadDwn,
+    parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
+    unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+    duplicateFinishDwn' = duplicateFinishDwn,
+    expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+    owedTerminated' = owedTerminated,
+  }
+
+  action beginStopKeepWatchingFault(t: str): bool = all {
+    t.in(LiveInitCells),
+    phase.get(t) == PhaseOpen,
+    phase' = phase.set(t, PhaseStopping),
+    watching' = watching, watchedBy' = watchedBy,
+    watchSys' = watchSys, dwnSys' = dwnSys, nextSeq' = nextSeq, normalMsgs' = normalMsgs,
+    activeTermMsgs' = activeTermMsgs, termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+    childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+    delivered' = delivered, deadLetters' = deadLetters,
+    parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+    watchingChildUid' = watchingChildUid,
+    badClosedWatch' = badClosedWatch,
+    badDeadWatch' = badDeadWatch,
+    badDeadUnwatch' = badDeadUnwatch,
+    badDeadDwn' = badDeadDwn,
+    parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+    spuriousTerminatedQueued' = spuriousTerminatedQueued,
+    unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+    duplicateFinishDwn' = duplicateFinishDwn,
+    expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+    owedTerminated' = owedTerminated,
+  }
+
+  action finishStopWatchersBeforeParentFault(t: str): bool = all {
+    t == "c",
+    phase.get(t) == PhaseStopping,
+    val watchers = watchedBy.filter(p => p._1 == t).map(p => p._2)
+    val u = uidOf(childUid, t)
+    val requiredFinishDwn = watchers.map(w => (w, t)).union(Set(("p", t)))
+    // Sends watcher DWN (notifiesParent=false, seq=nextSeq) BEFORE parent DWN (notifiesParent=true, seq=nextSeq+1).
+    val dwnMsgs =
+      watchers.map(w => mkDwn(w, t, false, u, nextSeq))
+        .union(Set(mkDwn("p", t, true, u, nextSeq + 1)))
+    val nextDwnSys = dwnSys.union(dwnMsgs)
+    val emittedDwn = nextDwnSys.exclude(dwnSys).filter(m => m._2 == t)
+    val hasDupInBatch =
+      emittedDwn.exists(m1 => emittedDwn.exists(m2 => m1 != m2 and m1._1 == m2._1 and m1._2 == m2._2))
+    val hasDupAcross =
+      emittedDwn.exists(m => sentFinishDwn.contains((m._1, m._2)))
+    all {
+      phase' = phase.set(t, PhaseClosed),
+      watchedBy' = watchedBy.filter(p => p._1 != t),
+      watchSys' = watchSys,
+      dwnSys' = nextDwnSys,
+      nextSeq' = nextSeq + 2,
+      watching' = watching,
+      normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered, deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+      watchingChildUid' = watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = (duplicateFinishDwn or hasDupInBatch or hasDupAcross),
+      expectedFinishDwn' = expectedFinishDwn.union(requiredFinishDwn),
+      sentFinishDwn' = sentFinishDwn.union(emittedDwn.map(m => (m._1, m._2))),
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  action finishStopDoubleDwnFault(t: str): bool = all {
+    t == "c",
+    phase.get(t) == PhaseStopping,
+    val watchers = watchedBy.filter(p => p._1 == t).map(p => p._2)
+    val u = uidOf(childUid, t)
+    val requiredFinishDwn = watchers.map(w => (w, t)).union(Set(("p", t)))
+    val dwnMsgs =
+      Set(mkDwn("p", t, true, u, nextSeq))
+        .union(watchers.map(w => mkDwn(w, t, false, u, nextSeq + 1)))
+    val nextDwnSys = dwnSys.union(dwnMsgs)
+    val emittedDwn = nextDwnSys.exclude(dwnSys).filter(m => m._2 == t)
+    val hasDupInBatch =
+      emittedDwn.exists(m1 => emittedDwn.exists(m2 => m1 != m2 and m1._1 == m2._1 and m1._2 == m2._2))
+    val hasDupAcross =
+      emittedDwn.exists(m => sentFinishDwn.contains((m._1, m._2)))
+    all {
+      phase' = phase.set(t, PhaseClosed),
+      watchedBy' = watchedBy.filter(p => p._1 != t),
+      watchSys' = watchSys,
+      dwnSys' = nextDwnSys,
+      nextSeq' = nextSeq + 2,
+      watching' = watching,
+      normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered, deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+      watchingChildUid' = watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = (duplicateFinishDwn or hasDupInBatch or hasDupAcross),
+      expectedFinishDwn' = expectedFinishDwn.union(requiredFinishDwn),
+      sentFinishDwn' = sentFinishDwn.union(emittedDwn.map(m => (m._1, m._2))),
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  action finishStopDropExternalWatchersFault(t: str): bool = all {
+    t.in(LiveInitCells),
+    phase.get(t) == PhaseStopping,
+    val watchers = watchedBy.filter(p => p._1 == t).map(p => p._2)
+    val isChild = t == "c"
+    val u = uidOf(childUid, t)
+    val requiredFinishDwn =
+      if (isChild) watchers.map(w => (w, t)).union(Set(("p", t)))
+      else watchers.map(w => (w, t))
+    val dwnMsgs = if (isChild) Set(mkDwn("p", t, true, u, nextSeq)) else Set()
+    val nextDwnSys = dwnSys.union(dwnMsgs)
+    val emittedDwn = nextDwnSys.exclude(dwnSys).filter(m => m._2 == t)
+    val hasDupInBatch =
+      emittedDwn.exists(m1 => emittedDwn.exists(m2 => m1 != m2 and m1._1 == m2._1 and m1._2 == m2._2))
+    val hasDupAcross =
+      emittedDwn.exists(m => sentFinishDwn.contains((m._1, m._2)))
+    all {
+      phase' = phase.set(t, PhaseClosed),
+      watchedBy' = watchedBy.filter(p => p._1 != t),
+      watchSys' = watchSys,
+      dwnSys' = nextDwnSys,
+      nextSeq' = if (dwnMsgs.size() > 0) nextSeq + 1 else nextSeq,
+      watching' = watching,
+      normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered, deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+      watchingChildUid' = watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = (duplicateFinishDwn or hasDupInBatch or hasDupAcross),
+      expectedFinishDwn' = expectedFinishDwn.union(requiredFinishDwn),
+      sentFinishDwn' = sentFinishDwn.union(emittedDwn.map(m => (m._1, m._2))),
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  action routeClosedNoAnswerFault(t: str): bool = all {
+    t.in(Actors),
+    phase.get(t) == PhaseClosed,
+    watchSys != Set(),
+    nondet msg = oneOf(watchSys)
+    val shouldAnswer = t != "d" and msg._3 != "d"
+    all {
+      msg._1 == t,
+      msg._2 == KindWatch,
+      isEarliestSys(watchSys, dwnSys, t, msg._4),
+      watchSys' = watchSys.exclude(Set(msg)),
+      dwnSys' = dwnSys,
+      nextSeq' = nextSeq,
+      badClosedWatch' = (badClosedWatch or shouldAnswer),
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      phase' = phase, watching' = watching, watchedBy' = watchedBy,
+      normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered, deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+      watchingChildUid' = watchingChildUid,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  action routeClosedAsNormalFault(t: str): bool = all {
+    t.in(Actors),
+    phase.get(t) == PhaseClosed,
+    watchSys != Set(),
+    nondet msg = oneOf(watchSys)
+    val shouldAnswer = t != "d" and msg._3 != "d"
+    val u = uidOf(childUid, t)
+    all {
+      msg._1 == t,
+      msg._2 == KindWatch,
+      isEarliestSys(watchSys, dwnSys, t, msg._4),
+      watchSys' = watchSys.exclude(Set(msg)),
+      dwnSys' = dwnSys,
+      nextSeq' = nextSeq + 1,
+      normalMsgs' = normalMsgs.union(Set((msg._3, t, u, nextSeq))),
+      activeTermMsgs' = activeTermMsgs, termDeliveryBudget' = termDeliveryBudget,
+      normal' = normal.set(msg._3, normal.get(msg._3) + 1),
+      badClosedWatch' = (badClosedWatch or shouldAnswer),
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      phase' = phase, watching' = watching, watchedBy' = watchedBy,
+      childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered, deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+      watchingChildUid' = watchingChildUid,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  action routeClosedUnwatchPublishesFault(t: str): bool = all {
+    t.in(Actors),
+    phase.get(t) == PhaseClosed,
+    watchSys != Set(),
+    nondet msg = oneOf(watchSys)
+    val emittedEv = EvDeadUnwatch
+    all {
+      msg._1 == t,
+      msg._2 == KindUnwatch,
+      isEarliestSys(watchSys, dwnSys, t, msg._4),
+      watchSys' = watchSys.exclude(Set(msg)),
+      dwnSys' = dwnSys,
+      nextSeq' = nextSeq,
+      deadLetters' = appendDeadEvent(deadLetters, emittedEv),
+      badDeadWatch' = (badDeadWatch or isBadDeadWatch(emittedEv)),
+      badDeadUnwatch' = (badDeadUnwatch or isBadDeadUnwatch(emittedEv)),
+      badDeadDwn' = (badDeadDwn or isBadDeadDwn(emittedEv)),
+      phase' = phase, watching' = watching, watchedBy' = watchedBy,
+      normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered, parentRestartUnwatched' = parentRestartUnwatched,
+      childUid' = childUid, watchingChildUid' = watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  action routeClosedDwnAsDeadLetterFault(t: str): bool = all {
+    t.in(Actors),
+    phase.get(t) == PhaseClosed,
+    dwnSys != Set(),
+    nondet d = oneOf(dwnSys)
+    val emittedEv = EvDeadDwn
+    all {
+      d._1 == t,
+      isEarliestSys(watchSys, dwnSys, t, d._5),
+      watchSys' = watchSys,
+      dwnSys' = dwnSys.exclude(Set(d)),
+      nextSeq' = nextSeq,
+      deadLetters' = appendDeadEvent(deadLetters, emittedEv),
+      badDeadWatch' = (badDeadWatch or isBadDeadWatch(emittedEv)),
+      badDeadUnwatch' = (badDeadUnwatch or isBadDeadUnwatch(emittedEv)),
+      badDeadDwn' = (badDeadDwn or isBadDeadDwn(emittedEv)),
+      phase' = phase, watching' = watching, watchedBy' = watchedBy,
+      normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered, parentRestartUnwatched' = parentRestartUnwatched,
+      childUid' = childUid, watchingChildUid' = watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  action deliverDwnIgnoreIfNotWatchingFault(s: str): bool = all {
+    s.in(LiveInitCells),
+    phase.get(s) != PhaseClosed,
+    dwnSys != Set(),
+    nondet d = oneOf(dwnSys)
+    val dActor = d._2
+    val dNp = d._3
+    val dUid = d._4
+    val wUid = if (dActor == "c") watchingChildUid.get(s) else 1
+    val isWatching = watching.contains((s, dActor)) and (wUid == dUid)
+    val isParentCleanup = s == "p" and dActor == "c" and dNp and dUid == childUid
+    all {
+      d._1 == s,
+      isEarliestSys(watchSys, dwnSys, s, d._5),
+      watchSys' = watchSys,
+      dwnSys' = dwnSys.exclude(Set(d)),
+      nextSeq' = nextSeq,
+      parentDwnHandled' = if (isParentCleanup) true else parentDwnHandled,
+      childHeld' = if (isParentCleanup and isWatching) false else childHeld,
+      phase' = phase, watching' = watching, watchedBy' = watchedBy,
+      normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      delivered' = delivered, deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+      watchingChildUid' = watchingChildUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  action deliverDwnIgnoreUidFault(s: str): bool = all {
+    s.in(LiveInitCells),
+    phase.get(s) != PhaseClosed,
+    dwnSys != Set(),
+    nondet d = oneOf(dwnSys)
+    val dActor = d._2
+    val dUid = d._4
+    val isWatching = watching.contains((s, dActor))
+    val enqueueTerminated = isWatching and phase.get(s) == PhaseOpen
+    val term = (s, dActor, dUid, nextSeq)
+    val termKey = (s, dActor, dUid)
+    val addedNormal = if (enqueueTerminated) Set(term) else Set()
+    all {
+      d._1 == s,
+      isEarliestSys(watchSys, dwnSys, s, d._5),
+      watchSys' = watchSys,
+      dwnSys' = dwnSys.exclude(Set(d)),
+      nextSeq' = if (enqueueTerminated) nextSeq + 1 else nextSeq,
+      watching' = if (isWatching) watching.exclude(Set((s, dActor))) else watching,
+      normalMsgs' = normalMsgs.union(addedNormal),
+      activeTermMsgs' =
+        if (enqueueTerminated) activeTermMsgs.union(Set(termKey))
+        else activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget,
+      normal' = if (enqueueTerminated) normal.set(s, normal.get(s) + 1) else normal,
+      watchingChildUid' = if (isWatching and dActor == "c") watchingChildUid.set(s, 0) else watchingChildUid,
+      staleUidDelivered' =
+        (staleUidDelivered or hasStaleUidEnqueued(addedNormal, watching, watchingChildUid)),
+      spuriousTerminatedQueued' =
+        (spuriousTerminatedQueued or hasSpuriousTerminatedEnqueued(addedNormal, watching, phase)),
+      phase' = phase, watchedBy' = watchedBy, childHeld' = childHeld,
+      parentDwnHandled' = parentDwnHandled, delivered' = delivered,
+      deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  action deliverDwnWhenNotWatchingFault(s: str): bool = all {
+    s.in(LiveInitCells),
+    phase.get(s) == PhaseOpen,
+    dwnSys != Set(),
+    nondet d = oneOf(dwnSys)
+    val dActor = d._2
+    val dUid = d._4
+    val term = (s, dActor, dUid, nextSeq)
+    val termKey = (s, dActor, dUid)
+    val addedNormal = Set(term)
+    all {
+      d._1 == s,
+      isEarliestSys(watchSys, dwnSys, s, d._5),
+      watchSys' = watchSys,
+      dwnSys' = dwnSys.exclude(Set(d)),
+      nextSeq' = nextSeq + 1,
+      normalMsgs' = normalMsgs.union(addedNormal),
+      activeTermMsgs' = activeTermMsgs.union(Set(termKey)),
+      termDeliveryBudget' = termDeliveryBudget,
+      normal' = normal.set(s, normal.get(s) + 1),
+      spuriousTerminatedQueued' =
+        (spuriousTerminatedQueued or hasSpuriousTerminatedEnqueued(addedNormal, watching, phase)),
+      staleUidDelivered' =
+        (staleUidDelivered or hasStaleUidEnqueued(addedNormal, watching, watchingChildUid)),
+      phase' = phase, watching' = watching, watchedBy' = watchedBy,
+      childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered, deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+      watchingChildUid' = watchingChildUid, badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  // #1922 (EARS-DW-017): deliverDWN drops Terminated instead of enqueueing it.
+  action deliverDwnDropTerminatedFault(s: str): bool = all {
+    s.in(LiveInitCells),
+    phase.get(s) != PhaseClosed,
+    dwnSys != Set(),
+    nondet d = oneOf(dwnSys)
+    val dActor = d._2
+    val dUid = d._4
+    val wUid = if (dActor == "c") watchingChildUid.get(s) else 1
+    val isWatching = watching.contains((s, dActor)) and (wUid == dUid)
+    all {
+      d._1 == s,
+      isEarliestSys(watchSys, dwnSys, s, d._5),
+      watchSys' = watchSys,
+      dwnSys' = dwnSys.exclude(Set(d)),
+      nextSeq' = nextSeq,
+      watching' = if (isWatching) watching.exclude(Set((s, dActor))) else watching,
+      watchingChildUid' = if (isWatching and dActor == "c") watchingChildUid.set(s, 0) else watchingChildUid,
+      phase' = phase, watchedBy' = watchedBy,
+      normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget, normal' = normal, childHeld' = childHeld,
+      parentDwnHandled' = parentDwnHandled, delivered' = delivered,
+      deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  action receiveTerminatedUnwatchedFault(s: str): bool = {
+    val matching = normalMsgs.filter(m => m._1 == s)
+    all {
+      s.in(LiveInitCells),
+      phase.get(s) == PhaseOpen,
+      matching.size() > 0,
+      nondet term = oneOf(matching)
+      val a = term._2
+      val u = term._3
+      val termKey = (s, a, u)
+      val inQueued = activeTermMsgs.contains(termKey)
+      val hasBudget = termDeliveryBudget.contains(termKey)
+      val freed = not(childHeld) or u < uidOf(childUid, a)
+      val nextDelivered = delivered.append((s, a, freed))
+      val didDeliver = nextDelivered.length() > delivered.length()
+      all {
+        matching.forall(o => term._4 <= o._4),
+        normalMsgs' = normalMsgs.exclude(Set(term)),
+        activeTermMsgs' = activeTermMsgs.exclude(Set(termKey)),
+        termDeliveryBudget' = termDeliveryBudget.exclude(Set(termKey)),
+        nextSeq' = nextSeq,
+        normal' = normal.set(s, if (normal.get(s) > 0) normal.get(s) - 1 else 0),
+        delivered' = nextDelivered,
+        unqueuedTerminatedDelivered' = (unqueuedTerminatedDelivered or (didDeliver and (not(inQueued) or not(hasBudget)))),
+        owedTerminated' = if (didDeliver) owedTerminated.exclude(Set(termKey)) else owedTerminated,
+        phase' = phase, watching' = watching, watchedBy' = watchedBy,
+        watchSys' = watchSys, dwnSys' = dwnSys,
+        childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+        deadLetters' = deadLetters,
+        parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+        watchingChildUid' = watchingChildUid,
+        badClosedWatch' = badClosedWatch,
+        badDeadWatch' = badDeadWatch,
+        badDeadUnwatch' = badDeadUnwatch,
+        badDeadDwn' = badDeadDwn,
+        parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+        deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+        spuriousTerminatedQueued' = spuriousTerminatedQueued,
+        duplicateFinishDwn' = duplicateFinishDwn,
+        expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      }
+    }
+  }
+
+  action restartKeepWatchFault(t: str): bool = all {
+    t == "p",
+    phase.get(t) == PhaseOpen,
+    childHeld,
+    phase.get("c") == PhaseOpen,
+    val childUnwatches = watching.filter(p => p._1 == "c").map(p => mkUnwatch(p._2, "c", nextSeq))
+    all {
+      phase' = phase.set("c", PhaseStopping),
+      watching' = watching.filter(p => p._1 != "c"),
+      watchSys' = watchSys.union(childUnwatches),
+      dwnSys' = dwnSys,
+      nextSeq' = if (childUnwatches.size() > 0) nextSeq + 1 else nextSeq,
+      parentRestartUnwatched' = true,
+      watchedBy' = watchedBy, normalMsgs' = normalMsgs,
+      activeTermMsgs' = activeTermMsgs.filter(m => m._1 != "c"),
+      termDeliveryBudget' = termDeliveryBudget.filter(m => m._1 != "c"), normal' = normal,
+      childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered, deadLetters' = deadLetters,
+      childUid' = childUid, watchingChildUid' = watchingChildUid,
+ badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated.filter(p => p._1 != "c"),
+    }
+  }
+
+  // #1922 (EARS-DW-017): deliverDWN updates activeTermMsgs
+  // without enqueueing the actual Terminated entry into normalMsgs.
+  action deliverDwnOmitNormalMsgFault(s: str): bool = all {
+    s.in(LiveInitCells),
+    phase.get(s) != PhaseClosed,
+    dwnSys != Set(),
+    nondet d = oneOf(dwnSys)
+    val dActor = d._2
+    val dUid = d._4
+    val wUid = if (dActor == "c") watchingChildUid.get(s) else 1
+    val isWatching = watching.contains((s, dActor)) and (wUid == dUid)
+    val enqueueTerminated = isWatching and phase.get(s) == PhaseOpen
+    val termKey = (s, dActor, dUid)
+    all {
+      d._1 == s,
+      isEarliestSys(watchSys, dwnSys, s, d._5),
+      watchSys' = watchSys,
+      dwnSys' = dwnSys.exclude(Set(d)),
+      nextSeq' = if (enqueueTerminated) nextSeq + 1 else nextSeq,
+      watching' = if (isWatching) watching.exclude(Set((s, dActor))) else watching,
+      activeTermMsgs' =
+        if (enqueueTerminated) activeTermMsgs.union(Set(termKey))
+        else activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget,
+      normalMsgs' = normalMsgs,
+      normal' = normal,
+      watchingChildUid' = if (isWatching and dActor == "c") watchingChildUid.set(s, 0) else watchingChildUid,
+      phase' = phase, watchedBy' = watchedBy, childHeld' = childHeld,
+      parentDwnHandled' = parentDwnHandled, delivered' = delivered,
+      deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+      badClosedWatch' = badClosedWatch,
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  // #1930: receiveTerminated delivers a queued Terminated while erroneously
+  // leaving terminatedQueued/activeTermMsgs/normalMsgs intact, allowing a second
+  // delivery of the same entry even after a re-watch (caught by termDeliveryBudget).
+  action receiveTerminatedKeepQueuedFault(s: str): bool = {
+    val matching = normalMsgs.filter(m => m._1 == s)
+    all {
+      s.in(LiveInitCells),
+      phase.get(s) == PhaseOpen,
+      matching.size() > 0,
+      nondet term = oneOf(matching)
+      val a = term._2
+      val u = term._3
+      val termKey = (s, a, u)
+      val queued = activeTermMsgs.contains(termKey)
+      val hasBudget = termDeliveryBudget.contains(termKey)
+      val freed = not(childHeld) or u < uidOf(childUid, a)
+      val nextDelivered =
+        if (queued) delivered.append((s, a, freed))
+        else delivered
+      val didDeliver = nextDelivered.length() > delivered.length()
+      all {
+        matching.forall(o => term._4 <= o._4),
+        normalMsgs' = normalMsgs,
+        activeTermMsgs' = activeTermMsgs,
+        termDeliveryBudget' = if (didDeliver) termDeliveryBudget.exclude(Set(termKey)) else termDeliveryBudget,
+        nextSeq' = nextSeq,
+        normal' = normal,
+        delivered' = nextDelivered,
+        unqueuedTerminatedDelivered' = (unqueuedTerminatedDelivered or (didDeliver and (not(queued) or not(hasBudget)))),
+        owedTerminated' = owedTerminated,
+        phase' = phase, watching' = watching, watchedBy' = watchedBy,
+        watchSys' = watchSys, dwnSys' = dwnSys,
+        childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+        deadLetters' = deadLetters,
+        parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+        watchingChildUid' = watchingChildUid,
+        badClosedWatch' = badClosedWatch,
+        badDeadWatch' = badDeadWatch,
+        badDeadUnwatch' = badDeadUnwatch,
+        badDeadDwn' = badDeadDwn,
+        parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+        deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+        spuriousTerminatedQueued' = spuriousTerminatedQueued,
+        duplicateFinishDwn' = duplicateFinishDwn,
+        expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      }
+    }
+  }
+
+  // #1922 (EARS-DW-017): receiveTerminated consumes normalMsgs, activeTermMsgs,
+  // and termDeliveryBudget while omitting the append to delivered; owedTerminated
+  // stays unresolved because didDeliver is derived from nextDelivered.
+  action receiveTerminatedOmitDeliverFault(s: str): bool = {
+    val matching = normalMsgs.filter(m => m._1 == s)
+    all {
+      s.in(LiveInitCells),
+      phase.get(s) == PhaseOpen,
+      matching.size() > 0,
+      nondet term = oneOf(matching)
+      val a = term._2
+      val u = term._3
+      val termKey = (s, a, u)
+      val queued = activeTermMsgs.contains(termKey)
+      val nextDelivered = delivered
+      val didDeliver = nextDelivered.length() > delivered.length()
+      all {
+        matching.forall(o => term._4 <= o._4),
+        normalMsgs' = normalMsgs.exclude(Set(term)),
+        activeTermMsgs' =
+          if (queued) activeTermMsgs.exclude(Set(termKey))
+          else activeTermMsgs,
+        termDeliveryBudget' =
+          if (queued) termDeliveryBudget.exclude(Set(termKey))
+          else termDeliveryBudget,
+        nextSeq' = nextSeq,
+        normal' = normal.set(s, if (normal.get(s) > 0) normal.get(s) - 1 else 0),
+        delivered' = nextDelivered,
+        owedTerminated' = if (didDeliver) owedTerminated.exclude(Set(termKey)) else owedTerminated,
+        phase' = phase, watching' = watching, watchedBy' = watchedBy,
+        watchSys' = watchSys, dwnSys' = dwnSys,
+        childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+        deadLetters' = deadLetters,
+        parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+        watchingChildUid' = watchingChildUid,
+        badClosedWatch' = badClosedWatch,
+        badDeadWatch' = badDeadWatch,
+        badDeadUnwatch' = badDeadUnwatch,
+        badDeadDwn' = badDeadDwn,
+        parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+        deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+        spuriousTerminatedQueued' = spuriousTerminatedQueued,
+        unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+        duplicateFinishDwn' = duplicateFinishDwn,
+        expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      }
+    }
+  }
+
   action step = any {
-    nondet s = oneOf(Cells)
-    nondet t = oneOf(Actors)
+    nondet s = oneOf(StepLiveCells)
+    nondet t = oneOf(StepActors)
     watch(s, t),
-    nondet s = oneOf(Cells)
-    nondet t = oneOf(Actors)
+    nondet s = oneOf(StepLiveCells)
+    nondet t = oneOf(StepActors)
     unwatch(s, t),
-    nondet t = oneOf(Cells)
+    nondet t = oneOf(StepLiveCells)
     deliverWatch(t),
-    nondet t = oneOf(Cells)
+    nondet t = oneOf(StepLiveCells)
     deliverUnwatch(t),
-    nondet s = oneOf(Cells)
+    nondet s = oneOf(StepLiveCells)
     deliverDWN(s),
-    nondet s = oneOf(Cells)
+    nondet s = oneOf(StepLiveCells)
     receiveTerminated(s),
-    nondet t = oneOf(LiveInitCells)
+    nondet t = oneOf(StepLiveCells)
     beginStop(t),
-    nondet t = oneOf(LiveInitCells)
+    nondet t = oneOf(StepLiveCells)
     finishStop(t),
-    nondet t = oneOf(Actors)
+    nondet t = oneOf(StepActors)
     routeClosed(t),
     restart("p"),
     recreateChild,
-    nondet s = oneOf(Cells)
-    nondet t = oneOf(Cells)
+    nondet s = oneOf(StepLiveCells)
+    nondet t = oneOf(StepCells)
     injectExternalDWN(s, t),
   }
 
-  // --- 12 Invariants ---
+  // --- 13 Invariants ---
 
   // 1. No actor ever includes itself in watching or watchedBy.
-  val noSelfWatch = Actors.forall(a =>
-    not(watching.get(a).contains(a)) and not(watchedBy.get(a).contains(a))
-  )
+  val noSelfWatch = and {
+    watching.forall(p => p._1 != p._2),
+    watchedBy.forall(p => p._1 != p._2),
+  }
 
   // 2. Watch to a closed mailbox (watchee != d && watcher != d) answers with
   //    system DWN(watchee, false, false), never drops, never bypasses to normal
   //    queue, and never becomes a DeadLetter.
   val closedWatchAnswered = and {
-    closedWatchLog.indices().forall(i =>
-      match closedWatchLog[i] {
-        | SentSystemDWN(_) => true
-        | DroppedWatch(_) => false
-        | SentNormalDirect(_) => false
-      }
-    ),
-    deadLetters.indices().forall(i => deadLetters[i] != Dead("Watch")),
+    not(badClosedWatch),
+    not(badDeadWatch),
   }
 
   // 3. Unwatch to a closed mailbox produces neither DeadLetter nor SuppressedDeadLetter.
-  val closedUnwatchSilent = deadLetters.indices().forall(i =>
-    deadLetters[i] != Dead("Unwatch") and deadLetters[i] != Suppressed("Unwatch")
-  )
+  val closedUnwatchSilent = not(badDeadUnwatch)
 
   // 4. DWN to a closed watcher produces only SuppressedDeadLetter, never DeadLetter.
-  val dwnSuppressed = deadLetters.indices().forall(i =>
-    deadLetters[i] != Dead("DWN")
-  )
+  val dwnSuppressed = not(badDeadDwn)
 
   // 5. Terminated is only queued or delivered for pairs with an active
-  //    (non-cancelled) watch cycle, and delivered + watching + queued count
-  //    never exceeds effective watch cycles (unwatch/stop/restart cancel
-  //    pending cycles; #1790, #1791, #1792).
+  //    (non-cancelled) watch cycle (unwatch/stop/restart cancel pending
+  //    cycles; #1790, #1791, #1792, #1916).
   val noTerminatedWithoutWatch = and {
     not(spuriousTerminatedQueued),
-    Actors.forall(s => terminatedQueued.get(s).forall(t =>
-      watchCycles.get((s, t)) > 0
-    )),
-    delivered.indices().forall(i =>
-      val entry = delivered[i]
-      watchCycles.get((entry._1, entry._2)) > 0
-    ),
-    Actors.forall(s => Actors.forall(t => {
-      val inWatching = if (watching.get(s).contains(t)) 1 else 0
-      val inQueued = if (terminatedQueued.get(s).contains(t)) 1 else 0
-      deliveredCount.get((s, t)) + inWatching + inQueued <= watchCycles.get((s, t))
-    })),
+    not(unqueuedTerminatedDelivered),
   }
 
   // 6. At most one termination notice per watch cycle and at most one
   //    finishStop DWN per (recipient, stoppedActor).
   val noDuplicateNotice = and {
-    Actors.forall(s => Actors.forall(t =>
-      deliveredCount.get((s, t)) <= watchCycles.get((s, t))
-    )),
-    finishDwnLog.indices().forall(i =>
-      countPair(finishDwnLog, finishDwnLog[i]) == 1
-    ),
+    not(unqueuedTerminatedDelivered),
+    not(duplicateFinishDwn),
   }
 
   // 7. When parent "p" receives Terminated for child "c", childHeld is already
   //    false (handleChildTerminated finished); and once "p" handles "c"'s
   //    parent DWN, childHeld must be false even if "p" was not watching "c".
   val parentBeforeWatchers = and {
-    delivered.indices().forall(i =>
-      val entry = delivered[i]
-      (entry._1 == "p" and entry._2 == "c") implies entry._3
-    ),
+    not(parentDeliveredBeforeChildFreed),
     parentDwnHandled implies not(childHeld),
   }
 
   // 8. A stopping or closed actor keeps neither watching nor terminatedQueued entries.
-  val stoppingWatcherUnwatches = Cells.forall(s =>
-    (phase.get(s) != Open) implies (
-      watching.get(s) == Set() and terminatedQueued.get(s) == Set()
-    )
-  )
+  val stoppingWatcherUnwatches = and {
+    watching.forall(p => phase.get(p._1) == PhaseOpen),
+    activeTermMsgs.forall(m => phase.get(m._1) == PhaseOpen),
+  }
 
   // 9. A Terminated is queued or delivered only for an actor that has
   //    stopped (or an older incarnation whose UID is strictly less than the
   //    current incarnation): a watch of a live cell of another system is not
   //    answered as from a closed target.
   val noticeOnlyAfterStop = and {
-    Cells.forall(s => terminatedQueued.get(s).forall(a =>
-      phase.get(a) == Closed or terminatedUid.get((s, a)) < actorUid.get(a)
-    )),
-    delivered.indices().forall(i =>
-      phase.get(delivered[i]._2) == Closed or deliveredUids[i] < actorUid.get(delivered[i]._2)
+    activeTermMsgs.forall(m =>
+      phase.get(m._2) == PhaseClosed or (m._2 == "c" and m._3 < childUid)
     ),
+    not(deliveredWhileLive),
   }
 
   // 10. After its preRestart, a parent neither watches the children it
   //     stopped nor has their Terminated queued, until it watches them again.
-  val preRestartUnwatches = restartUnwatched.forall(pair =>
-    not(watching.get(pair._1).contains(pair._2)) and not(terminatedQueued.get(pair._1).contains(pair._2))
-  )
+  val preRestartUnwatches =
+    parentRestartUnwatched implies (
+      not(watching.contains(("p", "c"))) and not(hasActiveTerm(activeTermMsgs, "p", "c"))
+    )
 
   // 11. #1542 (UidClashTest): a stale DWN carrying an older UID never matches
   //     a watch registered for a newer incarnation of the same path name.
@@ -1029,7 +1732,23 @@ module death_watch {
   //     "p" for child "c") receives a finishStop DWN (DeathWatchSpec.scala:153-166,
   //     DeathWatch.scala:134-164, #1789 / #1166).
   val allWatchersNotifiedOnStop =
-    expectedFinishDwn.forall(pair => countPair(finishDwnLog, pair) == 1)
+    expectedFinishDwn.forall(pair => sentFinishDwn.contains(pair))
+
+  // 13. #1922 (EARS-DW-017, DeathWatchSpec.scala:134-142, DeathWatch.scala:100-120):
+  //     If t stopped while w was watching t and w stayed Open without unwatching,
+  //     then until w receives Terminated(t), the notification remains in flight
+  //     (either awaiting deliverDWN via watching or awaiting receiveTerminated
+  //     with both terminatedQueued and its matching entry in normalMsgs) and is
+  //     never silently dropped.
+  val stoppedWatcherReceivesTerminated =
+    owedTerminated.forall(p =>
+      (watching.contains((p._1, p._2)) and (
+        watchSys.exists(m => m._1 == p._2 and m._2 == KindWatch and m._3 == p._1)
+        or dwnSys.exists(d => d._1 == p._1 and d._2 == p._2 and d._4 == p._3)
+      ))
+        or (activeTermMsgs.contains(p) and normalMsgs.exists(m => m._1 == p._1 and m._2 == p._2 and m._3 == p._3))
+    )
+
   val invariant = and {
     noSelfWatch,
     closedWatchAnswered,
@@ -1043,6 +1762,7 @@ module death_watch {
     preRestartUnwatches,
     noStaleUidTerminated,
     allWatchersNotifiedOnStop,
+    stoppedWatcherReceivesTerminated,
   }
 
   // --- Condition (b): Positive Witnesses ---
@@ -1052,16 +1772,15 @@ module death_watch {
   run closedWatchWitnessTest =
     init
       .then(watch("w", "x"))
-      .expect(invariant and watching.get("w").contains("x"))
+      .expect(invariant and watching.contains(("w", "x")))
       .then(routeClosed("x"))
-      .expect(invariant and closedWatchLog == List(SentSystemDWN(mkPair("w", "x"))))
+      .expect(invariant and watchSys == Set() and dwnSys == Set(mkDwn("w", "x", false, 1, 1)))
       .then(deliverDWN("w"))
-      .expect(invariant and not(watching.get("w").contains("x")) and terminatedQueued.get("w").contains("x"))
+      .expect(invariant and not(watching.contains(("w", "x"))) and terminatedQueued.contains(("w", "x")))
       .then(receiveTerminated("w"))
       .expect(and {
         invariant,
         delivered == List(("w", "x", false)),
-        deliveredCount.get(("w", "x")) == 1,
         deadLetters == List(),
       })
 
@@ -1075,9 +1794,9 @@ module death_watch {
       .then(deliverWatch("c"))
       .then(beginStop("c"))
       .then(finishStop("c"))
-      .expect(invariant and countPair(finishDwnLog, ("p", "c")) == 1 and countPair(finishDwnLog, ("w", "c")) == 1)
+      .expect(invariant and watchSys == Set() and dwnSys.map(m => (m._1, m._2, m._3, m._4)) == Set(("p", "c", true, 1), ("w", "c", false, 1)))
       .then(deliverDWN("p"))
-      .expect(invariant and not(childHeld) and terminatedQueued.get("p").contains("c"))
+      .expect(invariant and not(childHeld) and terminatedQueued.contains(("p", "c")))
       .then(receiveTerminated("p"))
       .then(deliverDWN("w"))
       .then(receiveTerminated("w"))
@@ -1098,7 +1817,7 @@ module death_watch {
         invariant,
         parentDwnHandled,
         not(childHeld),
-        normal.get("p") == List(),
+        normal.get("p") == 0,
       })
 
   // Witness 5: "w" watches "o", a cell of another actor system, and gets
@@ -1107,7 +1826,7 @@ module death_watch {
     init
       .then(watch("w", "o"))
       .then(deliverWatch("o"))
-      .expect(invariant and watchedBy.get("o") == Set("w") and delivered == List())
+      .expect(invariant and watchedBy == Set(("o", "w")) and delivered == List())
       .then(beginStop("o"))
       .then(finishStop("o"))
       .then(deliverDWN("w"))
@@ -1115,7 +1834,7 @@ module death_watch {
       .expect(and {
         invariant,
         delivered == List(("w", "o", false)),
-        watching.get("w") == Set(),
+        watching == Set(),
         deadLetters == List(),
       })
 
@@ -1127,171 +1846,171 @@ module death_watch {
       .then(watch("p", "c"))
       .then(deliverWatch("c"))
       .then(restart("p"))
-      .expect(invariant and not(watching.get("p").contains("c")) and sys.get("c") == List(Unwatch(mkPair("p", "c"))))
+      .expect(invariant and not(watching.contains(("p", "c"))) and watchSys == Set(mkUnwatch("c", "p", 1)) and dwnSys == Set())
       .then(deliverUnwatch("c"))
       .then(finishStop("c"))
       .then(deliverDWN("p"))
       .expect(and {
         invariant,
         not(childHeld),
-        phase.get("c") == Closed,
-        normal.get("p") == List(),
+        phase.get("c") == PhaseClosed,
+        normal.get("p") == 0,
         delivered == List(),
       })
 
-  // Witness 4: Exercises all actions in Ok mode, including:
-  // - watch/unwatch/deliverWatch/deliverUnwatch on a live actor
-  // - unwatch cancelling a queued Terminated before receiveTerminated
-  // - watch on deadLetters ("d") producing no DWN and no dead letters
-  // - DWN arriving at a closed watcher suppressed as Suppressed("DWN")
+  // Witness 4: Exercises all actions in Ok mode.
   run allActionsWitnessTest =
     init
-      // Live watch + unwatch + deliverWatch + deliverUnwatch
       .then(watch("w", "c"))
       .then(deliverWatch("c"))
       .then(unwatch("w", "c"))
       .then(deliverUnwatch("c"))
-      .expect(invariant and watchedBy.get("c") == Set())
-      // Watching deadLetters ("d") is silent and yields no DWN
+      .expect(invariant and watchedBy == Set())
       .then(watch("w", "d"))
       .then(routeClosed("d"))
-      .expect(invariant and sys.get("w") == List() and deadLetters == List())
+      .expect(invariant and watchSys == Set() and dwnSys == Set() and deadLetters == List())
       .then(unwatch("w", "d"))
       .then(routeClosed("d"))
       .expect(invariant and deadLetters == List())
-      // Unwatch cancels an already-queued Terminated
       .then(watch("w", "x"))
       .then(routeClosed("x"))
       .then(deliverDWN("w"))
       .then(unwatch("w", "x"))
       .then(receiveTerminated("w"))
       .expect(invariant and delivered == List())
-      // Stop "c" while "p" watches it, and "w" stops with a DWN in flight
       .then(watch("p", "c"))
       .then(deliverWatch("c"))
       .then(watch("w", "c"))
       .then(deliverWatch("c"))
       .then(beginStop("c"))
       .then(finishStop("c"))
-      // "w" begins and finishes stopping before draining DWN("c")
       .then(beginStop("w"))
       .then(finishStop("w"))
       .then(routeClosed("w"))
-      .expect(invariant and deadLetters == List(Suppressed("DWN")))
-      // "p" drains DWN("c"), frees child, receives Terminated("c"), then stops
+      .expect(invariant and deadLetters == List(EvSuppressedDwn))
       .then(deliverDWN("p"))
       .then(receiveTerminated("p"))
       .then(beginStop("p"))
       .then(finishStop("p"))
       .expect(and {
         invariant,
-        phase.get("p") == Closed,
-        phase.get("c") == Closed,
-        phase.get("w") == Closed,
+        phase.get("p") == PhaseClosed,
+        phase.get("c") == PhaseClosed,
+        phase.get("w") == PhaseClosed,
         delivered == List(("p", "c", true)),
-        deadLetters == List(Suppressed("DWN")),
+        deadLetters == List(EvSuppressedDwn),
       })
 
-  // --- Condition (a): 11 Negative-Control Fault Modes ---
+  // --- Condition (a): Negative-Control Fault Modes ---
 
   // 1. NoClosedWatchAnswer: closed mailbox drops Watch without sending DWN.
   run noClosedWatchAnswerTest =
-    initWith(NoClosedWatchAnswer)
+    init
       .then(watch("w", "x"))
-      .then(routeClosed("x"))
+      .then(routeClosedNoAnswerFault("x"))
       .expect(not(closedWatchAnswered) and not(invariant))
 
   // 2. ClosedWatchAsNormal: closed mailbox pushes Terminated directly to normal queue.
   run closedWatchAsNormalTest =
-    initWith(ClosedWatchAsNormal)
+    init
       .then(watch("w", "x"))
-      .then(routeClosed("x"))
+      .then(routeClosedAsNormalFault("x"))
       .expect(not(closedWatchAnswered) and not(invariant))
 
   // 3. KeepWatchingWhileStopping: beginStop fails to clear watching/terminatedQueued.
   run keepWatchingWhileStoppingTest =
-    initWith(KeepWatchingWhileStopping)
+    init
       .then(watch("w", "c"))
-      .then(beginStop("w"))
+      .then(beginStopKeepWatchingFault("w"))
       .expect(not(stoppingWatcherUnwatches) and not(invariant))
 
-  // 4. WatchersBeforeParent: parent receives watcher Terminated while childHeld is true.
+  // 4. WatchersBeforeParent: parent receives watcher Terminated while childHeld is true
+  //    even though the parent cleanup DWN (notifiesParent=true) is also queued behind it.
   run watchersBeforeParentTest =
-    initWith(WatchersBeforeParent)
+    init
       .then(watch("p", "c"))
       .then(deliverWatch("c"))
       .then(beginStop("c"))
-      .then(finishStop("c"))
+      .then(finishStopWatchersBeforeParentFault("c"))
+      .expect(and {
+        dwnSys.exists(m => m._1 == "p" and not(m._3)),
+        dwnSys.exists(m => m._1 == "p" and m._3),
+      })
       .then(deliverDWN("p"))
       .then(receiveTerminated("p"))
-      .expect(not(parentBeforeWatchers) and not(invariant))
+      .expect(and {
+        not(parentBeforeWatchers),
+        not(invariant),
+        childHeld,
+        delivered == List(("p", "c", false)),
+      })
 
   // 5. DoubleDWN: finishStop sends DWN to parent twice (as parent and as watcher).
   run doubleDwnTest =
-    initWith(DoubleDWN)
+    init
       .then(watch("p", "c"))
       .then(deliverWatch("c"))
       .then(beginStop("c"))
-      .then(finishStop("c"))
+      .then(finishStopDoubleDwnFault("c"))
       .expect(not(noDuplicateNotice) and not(invariant))
 
   // 6. UnwatchPublishes: closed mailbox publishes DeadLetter for Unwatch.
   run unwatchPublishesTest =
-    initWith(UnwatchPublishes)
+    init
       .then(watch("w", "x"))
+      .then(routeClosed("x"))
       .then(unwatch("w", "x"))
-      .then(routeClosed("x"))
-      .then(routeClosed("x"))
+      .then(routeClosedUnwatchPublishesFault("x"))
       .expect(not(closedUnwatchSilent) and not(invariant))
 
   // 7. DWNAsDeadLetter: closed watcher publishes DWN as DeadLetter instead of SuppressedDeadLetter.
   run dwnAsDeadLetterTest =
-    initWith(DWNAsDeadLetter)
+    init
       .then(watch("w", "c"))
       .then(deliverWatch("c"))
       .then(beginStop("c"))
       .then(finishStop("c"))
       .then(beginStop("w"))
       .then(finishStop("w"))
-      .then(routeClosed("w"))
+      .then(routeClosedDwnAsDeadLetterFault("w"))
       .expect(not(dwnSuppressed) and not(invariant))
 
   // 8. IgnoreDWNIfNotWatching: parent skips handleChildTerminated when not watching child.
   run ignoreDwnIfNotWatchingTest =
-    initWith(IgnoreDWNIfNotWatching)
+    init
       .then(beginStop("c"))
       .then(finishStop("c"))
-      .then(deliverDWN("p"))
+      .then(deliverDwnIgnoreIfNotWatchingFault("p"))
       .expect(not(parentBeforeWatchers) and not(invariant))
 
   // 9. SelfWatch: actor registers itself in watching/watchedBy.
   run selfWatchTest =
-    initWith(SelfWatch)
-      .then(watch("w", "w"))
+    init
+      .then(watchSelfFault("w", "w"))
       .expect(not(noSelfWatch) and not(invariant))
 
   // 10. ForeignWatchAnsweredAsClosed: before #449, a Watch for a cell of
   //     another system is answered as from a closed target, and "w" gets the
   //     Terminated of "o" while "o" is alive.
   run foreignWatchAnsweredAsClosedTest =
-    initWith(ForeignWatchAnsweredAsClosed)
-      .then(watch("w", "o"))
+    init
+      .then(watchForeignClosedFault("w", "o"))
       .then(deliverDWN("w"))
       .then(receiveTerminated("w"))
       .expect(and {
         not(noticeOnlyAfterStop),
         not(invariant),
-        phase.get("o") == Open,
+        phase.get("o") == PhaseOpen,
         delivered == List(("w", "o", false)),
       })
 
   // 11. PreRestartKeepsWatch: before #400, preRestart stops "c" while "p"
   //     still watches it, and the restarted "p" gets the Terminated of "c".
   run preRestartKeepsWatchTest =
-    initWith(PreRestartKeepsWatch)
+    init
       .then(watch("p", "c"))
       .then(deliverWatch("c"))
-      .then(restart("p"))
+      .then(restartKeepWatchFault("p"))
       .expect(not(preRestartUnwatches) and not(invariant))
       .then(finishStop("c"))
       .then(deliverDWN("p"))
@@ -1300,13 +2019,8 @@ module death_watch {
         not(childHeld),
         delivered == List(("p", "c", true)),
       })
-  // Witness 7 (#1542, UidClashTest.scala:67-80): "p" watches child "c" (UID 1)
-  // and "w" also watches "c" (UID 1). "p" restarts (preRestart unwatches and
-  // stops old "c"), old "c" finishes stopping, "p" handles parent DWN and
-  // recreates "c" with the same name and UID 2, and both "p" and "w" watch the
-  // new "c" (UID 2). When the stale DWN(UID 1) arrives at "w", it does NOT
-  // match the watch on UID 2, so neither "p" nor "w" receives a spurious
-  // Terminated for the live child.
+
+  // Witness 7 (#1542, UidClashTest.scala:67-80).
   run uidClashPreRestartWitnessTest =
     init
       .then(watch("p", "c"))
@@ -1327,21 +2041,16 @@ module death_watch {
       .then(deliverDWN("w"))
       .expect(and {
         invariant,
-        actorUid.get("c") == 2,
-        phase.get("c") == Open,
-        watchingUid.get(("p", "c")) == 2,
-        watchingUid.get(("w", "c")) == 2,
-        normal.get("p") == List(),
-        normal.get("w") == List(),
+        childUid == 2,
+        phase.get("c") == PhaseOpen,
+        watchingChildUid.get("p") == 2,
+        watchingChildUid.get("w") == 2,
+        normal.get("p") == 0,
+        normal.get("w") == 0,
         delivered == List(),
       })
 
-  // #1542 (UidClashTest.scala:104 "not arrive after restart"), in the order an
-  // executor that runs every pending message before the next input takes:
-  // "p" watches "c", restarts (preRestart unwatches and stops "c"), the old
-  // child's DWN reaches "p" while it watches nothing, and "p" creates "c"
-  // again under the same name and watches the new incarnation. No Terminated
-  // reaches "p", and "p" watches the new "c".
+  // #1542 (UidClashTest.scala:104 "not arrive after restart").
   run uidClashRecreatedChildIsWatchedAfreshTest =
     init
       .then(watch("p", "c"))
@@ -1355,21 +2064,18 @@ module death_watch {
       .then(deliverWatch("c"))
       .expect(and {
         invariant,
-        actorUid.get("c") == 2,
-        phase.get("c") == Open,
-        watching.get("p") == Set("c"),
-        watchingUid.get(("p", "c")) == 2,
+        childUid == 2,
+        phase.get("c") == PhaseOpen,
+        watching == Set(("p", "c")),
+        watchingChildUid.get("p") == 2,
         childHeld,
-        normal.get("p") == List(),
+        normal.get("p") == 0,
         delivered == List(),
       })
 
-  // 12. IgnoreUidOnDWN (#1542, UidClashTest): matching DWN by path name alone
-  //     without comparing UID causes the stale DWN(UID 1) to match the watch
-  //     registered for the recreated child (UID 2) and deliver Terminated for
-  //     the live child.
+  // 12. IgnoreUidOnDWN (#1542, UidClashTest).
   run ignoreUidOnDwnTest =
-    initWith(IgnoreUidOnDWN)
+    init
       .then(watch("p", "c"))
       .then(deliverWatch("c"))
       .then(watch("w", "c"))
@@ -1383,13 +2089,13 @@ module death_watch {
       .then(deliverUnwatch("c"))
       .then(watch("w", "c"))
       .then(deliverWatch("c"))
-      .then(deliverDWN("w"))
+      .then(deliverDwnIgnoreUidFault("w"))
       .expect(and {
         not(noStaleUidTerminated),
         not(invariant),
         staleUidDelivered,
-        phase.get("c") == Open,
-        terminatedQueued.get("w").contains("c"),
+        phase.get("c") == PhaseOpen,
+        terminatedQueued.contains(("w", "c")),
       })
 
   // Witness 8: Direct external DWN to a non-watching actor is ignored
@@ -1401,7 +2107,7 @@ module death_watch {
       .expect(and {
         invariant,
         delivered == List(),
-        normal.get("w") == List(),
+        normal.get("w") == 0,
         deadLetters == List(),
       })
 
@@ -1424,7 +2130,6 @@ module death_watch {
         invariant,
         not(childHeld),
         delivered == List(("w", "c", true)),
-        deliveredCount.get(("w", "c")) == 1,
         deadLetters == List(),
       })
 
@@ -1444,19 +2149,16 @@ module death_watch {
         invariant,
         not(childHeld),
         delivered == List(("w", "c", true)),
-        deliveredCount.get(("w", "c")) == 1,
         deadLetters == List(),
       })
 
   // 13. DropExternalWatchersOnStop: finishStop omits external watchers (#1789 / #1166).
-  //     Extends to deliverDWN("w").fail() so the trace proves the DWN for "w"
-  //     was omitted (sys["w"] is empty), not merely unprocessed.
   run dropExternalWatchersOnStopTest =
-    initWith(DropExternalWatchersOnStop)
+    init
       .then(watch("w", "c"))
       .then(deliverWatch("c"))
       .then(beginStop("c"))
-      .then(finishStop("c"))
+      .then(finishStopDropExternalWatchersFault("c"))
       .expect(not(allWatchersNotifiedOnStop) and not(invariant))
       .then(deliverDWN("p"))
       .expect(and {
@@ -1471,13 +2173,13 @@ module death_watch {
   // 14. DeliverDwnWhenNotWatching after unwatch: delayed DWN after unwatch
   //     erroneously enqueues Terminated (#1790).
   run deliverDwnAfterUnwatchTest =
-    initWith(DeliverDwnWhenNotWatching)
+    init
       .then(watch("w", "c"))
       .then(deliverWatch("c"))
       .then(unwatch("w", "c"))
       .then(beginStop("c"))
       .then(finishStop("c"))
-      .then(deliverDWN("w"))
+      .then(deliverDwnWhenNotWatchingFault("w"))
       .expect(not(noTerminatedWithoutWatch) and not(invariant))
       .then(receiveTerminated("w"))
       .expect(and {
@@ -1489,12 +2191,12 @@ module death_watch {
   // 15. ReceiveUnwatchedTerminated: receiveTerminated ignores terminatedQueued
   //     cancellation after unwatch (#1791 / #1118).
   run receiveUnwatchedTerminatedTest =
-    initWith(ReceiveUnwatchedTerminated)
+    init
       .then(watch("w", "x"))
       .then(routeClosed("x"))
       .then(deliverDWN("w"))
       .then(unwatch("w", "x"))
-      .then(receiveTerminated("w"))
+      .then(receiveTerminatedUnwatchedFault("w"))
       .expect(and {
         not(noTerminatedWithoutWatch),
         not(invariant),
@@ -1504,9 +2206,9 @@ module death_watch {
   // 16. DeliverDwnWhenNotWatching on external DWN: direct DWN to a non-watching
   //     actor erroneously enqueues Terminated (#1792 / #1309).
   run externalDwnWhenNotWatchingTest =
-    initWith(DeliverDwnWhenNotWatching)
+    init
       .then(injectExternalDWN("w", "x"))
-      .then(deliverDWN("w"))
+      .then(deliverDwnWhenNotWatchingFault("w"))
       .expect(not(noTerminatedWithoutWatch) and not(invariant))
       .then(receiveTerminated("w"))
       .expect(and {
@@ -1516,12 +2218,9 @@ module death_watch {
       })
 
   // 17. ReceiveUnwatchedTerminated after two watch/deliverDWN cycles before
-  //     unwatch: the second deliverDWN collapses into the existing
-  //     terminatedQueued entry (DeathWatch.scala:118-120), so unwatch cancels
-  //     all pending cycles and receiveTerminated violates
-  //     noTerminatedWithoutWatch.
+  //     unwatch (DeathWatch.scala:118-120).
   run receiveUnwatchedAfterDoubleWatchTest =
-    initWith(ReceiveUnwatchedTerminated)
+    init
       .then(watch("w", "x"))
       .then(routeClosed("x"))
       .then(deliverDWN("w"))
@@ -1529,7 +2228,7 @@ module death_watch {
       .then(routeClosed("x"))
       .then(deliverDWN("w"))
       .then(unwatch("w", "x"))
-      .then(receiveTerminated("w"))
+      .then(receiveTerminatedUnwatchedFault("w"))
       .expect(and {
         not(noTerminatedWithoutWatch),
         not(invariant),
@@ -1537,9 +2236,7 @@ module death_watch {
       })
 
   // Witness 11: Direct external DWN while a prior Terminated is already in
-  // terminatedQueued is ignored in Ok mode (DeathWatch.scala:100-119):
-  // normal["w"] keeps only 1 Terminated("x"), spuriousTerminatedQueued stays
-  // false, and receiveTerminated delivers exactly once (#1916).
+  // terminatedQueued is ignored in Ok mode (#1916).
   run externalDwnIgnoredWhileTerminatedQueuedTest =
     init
       .then(watch("w", "x"))
@@ -1550,33 +2247,354 @@ module death_watch {
       .expect(and {
         invariant,
         not(spuriousTerminatedQueued),
-        normal.get("w").length() == 1,
-        terminatedQueued.get("w").contains("x"),
+        normal.get("w") == 1,
+        terminatedQueued.contains(("w", "x")),
       })
       .then(receiveTerminated("w"))
       .expect(and {
         invariant,
         not(spuriousTerminatedQueued),
-        normal.get("w") == List(),
+        normal.get("w") == 0,
         delivered == List(("w", "x", false)),
-        deliveredCount.get(("w", "x")) == 1,
         deadLetters == List(),
       })
 
   // 18. DeliverDwnWhenNotWatching while a prior Terminated is already in
-  //     terminatedQueued: a second external DWN while not watching must not
-  //     silently enqueue another Terminated into normal (DeathWatch.scala:104-114).
+  //     terminatedQueued (#1916).
   run deliverExternalDwnWhileTerminatedQueuedTest =
-    initWith(DeliverDwnWhenNotWatching)
+    init
       .then(watch("w", "x"))
       .then(routeClosed("x"))
       .then(deliverDWN("w"))
       .then(injectExternalDWN("w", "x"))
-      .then(deliverDWN("w"))
+      .then(deliverDwnWhenNotWatchingFault("w"))
       .expect(and {
         not(noTerminatedWithoutWatch),
         not(invariant),
         spuriousTerminatedQueued,
-        normal.get("w").length() == 2,
+        normal.get("w") == 2,
+      })
+
+  // 19. DropTerminatedOnDeliverDwn (#1922, EARS-DW-017, DeathWatchSpec.scala:134-142):
+  //     deliverDWN drops the Terminated instead of enqueueing it to normal["w"],
+  //     leaving owedTerminated("w", "c") with neither watching nor terminatedQueued.
+  run dropTerminatedOnDeliverDwnTest =
+    init
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(deliverDwnDropTerminatedFault("w"))
+      .expect(and {
+        not(stoppedWatcherReceivesTerminated),
+        not(invariant),
+        not(childHeld),
+        normal.get("w") == 0,
+        delivered == List(),
+      })
+
+  // Witness 12: Watch -> Unwatch -> Watch queued before delivery preserves
+  // distinctness and FIFO order, leaving "w" registered in watchedBy("c").
+  run watchUnwatchWatchBeforeDeliveryWitnessTest =
+    init
+      .then(watch("w", "c"))
+      .then(unwatch("w", "c"))
+      .then(watch("w", "c"))
+      .expect(invariant and watchSys.size() == 3)
+      .then(deliverWatch("c"))
+      .then(deliverUnwatch("c"))
+      .then(deliverWatch("c"))
+      .expect(invariant and watchedBy.contains(("c", "w")))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        delivered == List(("w", "c", true)),
+        deadLetters == List(),
+      })
+
+  // Witness 13: Normal mailbox delivers queued Terminated messages in FIFO order.
+  run normalMailboxFifoWitnessTest =
+    init
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        delivered == List(("w", "x", true), ("w", "c", true)),
+      })
+
+  // 20. DropTerminatedOnInFlightWatch (#1922, EARS-DW-017):
+  //     "c" finishes stopping before deliverWatch("c") runs; routeClosed("c")
+  //     answers the in-flight Watch with DWN, and dropping Terminated there
+  //     still violates stoppedWatcherReceivesTerminated.
+  run dropTerminatedOnInFlightWatchTest =
+    init
+      .then(watch("w", "c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(routeClosed("c"))
+      .then(deliverDwnDropTerminatedFault("w"))
+      .expect(and {
+        not(stoppedWatcherReceivesTerminated),
+        not(invariant),
+        not(childHeld),
+        normal.get("w") == 0,
+        delivered == List(),
+      })
+
+  // Witness 14 / 21: Stopping watcher registered in watchedBy("c") must still
+  // receive a finishStop DWN; omitting it fails allWatchersNotifiedOnStop.
+  run stoppingWatcherNotifiedOnStopWitnessTest =
+    init
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("w"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .expect(and {
+        invariant,
+        allWatchersNotifiedOnStop,
+        expectedFinishDwn.contains(("w", "c")),
+        sentFinishDwn.contains(("w", "c")),
+      })
+
+  run stoppingWatcherDroppedOnStopTest =
+    init
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("w"))
+      .then(beginStop("c"))
+      .then(finishStopDropExternalWatchersFault("c"))
+      .expect(and {
+        not(allWatchersNotifiedOnStop),
+        not(invariant),
+        expectedFinishDwn.contains(("w", "c")),
+        not(sentFinishDwn.contains(("w", "c"))),
+      })
+
+  // 22. OmitNormalMsgOnDeliverDwn (#1922, EARS-DW-017):
+  //     deliverDWN marks terminatedQueued/activeTermMsgs without inserting the
+  //     actual Terminated entry into normalMsgs; stoppedWatcherReceivesTerminated fails.
+  run omitNormalMsgOnDeliverDwnTest =
+    init
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(deliverDwnOmitNormalMsgFault("w"))
+      .expect(and {
+        not(stoppedWatcherReceivesTerminated),
+        not(invariant),
+        terminatedQueued.contains(("w", "c")),
+        normalMsgs == Set(),
+      })
+
+  // Witness 15: A cancelled older-generation Terminated at the head of normalMsgs
+  // is dropped without consuming a recreated child's valid Terminated or owedTerminated,
+  // and a subsequent separate watch cycle still delivers legitimately.
+  run cancelledHeadPreservesNewerObligationWitnessTest =
+    init
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(deliverDWN("w"))
+      .then(unwatch("w", "c"))
+      .then(recreateChild)
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        delivered == List(),
+        owedTerminated.contains(("w", "c", 2)),
+        terminatedQueued.contains(("w", "c")),
+      })
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        delivered == List(("w", "c", true)),
+        not(owedTerminated.contains(("w", "c", 2))),
+      })
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        delivered == List(("w", "c", true), ("w", "x", true), ("w", "x", true)),
+      })
+
+  // 23. DoubleDeliverSameCycle (#1930): delivering twice within one watch cycle
+  //     fails noTerminatedWithoutWatch and noDuplicateNotice even if terminatedQueued
+  //     was erroneously kept intact.
+  run doubleDeliverSameCycleTest =
+    init
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminatedKeepQueuedFault("w"))
+      .expect(invariant and delivered == List(("w", "x", false)))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        not(noTerminatedWithoutWatch),
+        not(noDuplicateNotice),
+        not(invariant),
+        unqueuedTerminatedDelivered,
+      })
+
+  // 24. DoubleDeliverAfterRewatch (#1930): re-watching after receiveTerminatedKeepQueuedFault
+  //     must not refill the delivery permit for the already-delivered entry.
+  run doubleDeliverAfterRewatchTest =
+    init
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminatedKeepQueuedFault("w"))
+      .expect(invariant and delivered == List(("w", "x", false)))
+      .then(watch("w", "x"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        not(noTerminatedWithoutWatch),
+        not(noDuplicateNotice),
+        not(invariant),
+        unqueuedTerminatedDelivered,
+      })
+
+  // Witness 16: Overlapping same-UID DWNs without unwatch keep the head
+  // delivery permit so Terminated(x) -> Terminated(c) -> Terminated(x) delivers
+  // x then c (dropping the duplicate tail x), matching Pekko/Rust.
+  run duplicateUidKeepsHeadPermissionWitnessTest =
+    init
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(deliverDWN("w"))
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .then(receiveTerminated("w"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        delivered == List(("w", "x", true), ("w", "c", true)),
+        normalMsgs == Set(),
+        activeTermMsgs == Set(),
+      })
+
+  // Witness 17: Re-watching "x" while its prior Terminated is still queued does
+  // not lose the second watch cycle's permit when the prior Terminated is received.
+  run rewatchBeforeReceiveTerminatedWitnessTest =
+    init
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(watch("w", "x"))
+      .then(receiveTerminated("w"))
+      .expect(invariant and delivered == List(("w", "x", false)) and watching.contains(("w", "x")))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        delivered == List(("w", "x", false), ("w", "x", false)),
+        normalMsgs == Set(),
+        activeTermMsgs == Set(),
+      })
+
+  // 25. DropWatchAnswerAfterStop (#1922, EARS-DW-017): when "c" stops while
+  //     Watch(c, w) is still in watchSys, dropping Watch without sending DWN
+  //     must directly violate stoppedWatcherReceivesTerminated.
+  run dropWatchAnswerAfterStopTest =
+    init
+      .then(watch("w", "c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(routeClosedNoAnswerFault("c"))
+      .expect(and {
+        not(stoppedWatcherReceivesTerminated),
+        not(closedWatchAnswered),
+        not(invariant),
+      })
+
+  // Witness 18: After unwatch("w", "x") cancels a queued Terminated(x), queuing
+  // Terminated(c) and then re-watching the same "x" (same UID) restores key
+  // ("w", "x", 1) in activeTermMsgs so Pekko/Rust deliver the head x before c
+  // (x -> c) and drop the tail x (DeathWatch.scala:76, 82-94, 118-120).
+  run rewatchAfterUnwatchOrderWitnessTest =
+    init
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(unwatch("w", "x"))
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(deliverDWN("w"))
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .then(receiveTerminated("w"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        delivered == List(("w", "x", true), ("w", "c", true)),
+        normalMsgs == Set(),
+        activeTermMsgs == Set(),
+        termDeliveryBudget == Set(),
+      })
+
+  // 26. OmitDeliverOnReceiveTerminated (#1922, EARS-DW-017): consuming a queued
+  //     Terminated from normalMsgs/activeTermMsgs without recording delivery in
+  //     delivered leaves owedTerminated unresolved and fails stoppedWatcherReceivesTerminated.
+  run omitDeliverOnReceiveTerminatedTest =
+    init
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminatedOmitDeliverFault("w"))
+      .expect(and {
+        not(stoppedWatcherReceivesTerminated),
+        not(invariant),
+        delivered == List(),
+        owedTerminated.contains(("w", "c", 1)),
+        normalMsgs == Set(),
+        activeTermMsgs == Set(),
       })
 }
