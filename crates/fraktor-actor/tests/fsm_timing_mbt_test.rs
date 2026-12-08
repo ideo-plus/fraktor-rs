@@ -279,9 +279,7 @@ fn caller_failure(action: impl FnOnce()) -> &'static str {
 }
 
 fn transition(cell: &Cell, message: &Message) -> Option<FsmState<u8, ()>> {
-  if message.is::<Crash>() {
-    panic!("the replay restarts the machine");
-  }
+  assert!(!message.is::<Crash>(), "the replay restarts the machine");
   if message.is::<StopFromState>() {
     return Some(FsmState::stop());
   }

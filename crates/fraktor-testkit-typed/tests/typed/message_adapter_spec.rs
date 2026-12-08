@@ -260,9 +260,7 @@ fn message_adapters_must_stop_when_exception_from_adapter() {
     let count = Arc::new(AtomicUsize::new(0));
     let reply_to = context.message_adapter(move |pong: Pong| {
       let n = count.fetch_add(1, Ordering::SeqCst) + 1;
-      if n == 3 {
-        panic!("boom");
-      }
+      assert!(n != 3, "boom");
       Wrapped { count: n, response: pong }
     });
     for _ in 1..=4 {
@@ -323,9 +321,7 @@ fn message_adapters_must_not_catch_exception_thrown_after_adapter_when_processin
     Behaviors::receive_with_signal(
       move |_context, _wrapped| {
         msg_probe.tell(Observed::Count(count));
-        if count == 3 {
-          panic!("boom");
-        }
+        assert!(count != 3, "boom");
         behv(count + 1, msg_probe.clone())
       },
       move |_context, signal| {

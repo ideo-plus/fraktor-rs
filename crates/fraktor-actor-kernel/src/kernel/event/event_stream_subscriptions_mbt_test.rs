@@ -44,6 +44,7 @@ const SEED: &str = "0x888";
 const LATE_HIERARCHY: &str = "lateHierarchyTest";
 const LOWER_LOGGER_RESTART: &str = "lowerLoggerRestartTest";
 const PUBLISH_FROM_NO_SENDER: &str = "publishFromNoSenderTest";
+const START_LOGGERS_ASK: &str = "startLoggersAskFromATemporaryReplyTest";
 
 struct Parent;
 struct Child;
@@ -143,6 +144,13 @@ enum Sender {
   Subscriber,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(tag = "tag")]
+enum Asker {
+  TemporaryReply,
+  LoggerItself,
+}
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag", content = "value")]
 enum LoggerLevel {
@@ -156,6 +164,7 @@ struct Observation {
   log_level: LoggerLevel,
   delivered: Vec<Recipient>,
   senders: BTreeSet<Sender>,
+  asked_from: BTreeSet<Asker>,
 }
 
 type Mutant = RunMutant<'static, Observation>;
@@ -165,8 +174,10 @@ struct World {
   stream: EventStream,
   recipients: [ActorRef; 3],
   inbox: mpsc::Receiver<(Recipient, Option<ActorRef>)>,
+  asks: mpsc::Receiver<Option<ActorRef>>,
   delivered: Vec<Recipient>,
   senders: BTreeSet<Sender>,
+  asked_from: BTreeSet<Asker>,
 }
 
 impl World {
@@ -174,15 +185,28 @@ impl World {
     let mut system = ActorSystem::new("EventStreamSubscriptionsMbt", Arc::new(ChannelBoundary::new()));
     let stream = EventStream::new(system.downgrade(), false);
     let (sender, inbox) = mpsc::channel();
+    let (ask, asks) = mpsc::channel();
     let recipients = [Recipient::First, Recipient::Second, Recipient::Logger].map(|who| {
       let sender = sender.clone();
+      let ask = ask.clone();
       system.function_ref(&format!("{who:?}"), move |from: Option<&ActorRef>, message: Message| {
-        if !message.is::<InitializeLogger>() {
+        if message.is::<InitializeLogger>() {
+          ask.send(from.cloned()).expect("the replay is still recording asks");
+        } else {
           sender.send((who, from.cloned())).expect("the replay is still recording deliveries");
         }
       })
     });
-    Self { system, stream, recipients, inbox, delivered: Vec::new(), senders: BTreeSet::new() }
+    Self {
+      system,
+      stream,
+      recipients,
+      inbox,
+      asks,
+      delivered: Vec::new(),
+      senders: BTreeSet::new(),
+      asked_from: BTreeSet::new(),
+    }
   }
 
   fn step(&mut self, step: &Step) -> Result {
@@ -217,6 +241,15 @@ impl World {
       });
     }
     self.delivered.sort_unstable();
+    self.asked_from.clear();
+    let logger = &self.recipients[Recipient::Logger as usize];
+    for from in self.asks.try_iter().collect::<Vec<_>>() {
+      self.asked_from.insert(match from {
+        | Some(from) if &from == logger => Asker::LoggerItself,
+        | Some(from) if from.path().elements().first().map(String::as_str) == Some("temp") => Asker::TemporaryReply,
+        | other => return Err(std::io::Error::other(format!("the logger was asked from {other:?}")).into()),
+      });
+    }
     Ok(())
   }
 }
@@ -247,7 +280,12 @@ impl State<SubscriptionDriver> for Observation {
       | Some(level) => LoggerLevel::At { level: Level::try_from(level)? },
       | None => LoggerLevel::Unset,
     };
-    Ok(Self { log_level, delivered: world.delivered.clone(), senders: world.senders.clone() })
+    Ok(Self {
+      log_level,
+      delivered: world.delivered.clone(),
+      senders: world.senders.clone(),
+      asked_from: world.asked_from.clone(),
+    })
   }
 }
 
@@ -291,6 +329,12 @@ fn publish_reaches_subscribers_from_no_sender() {
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
+fn start_default_loggers_asks_from_a_temporary_reply() {
+  replay(START_LOGGERS_ASK);
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
 fn event_stream_subscriptions_reject_each_mutant() {
   assert_rejects_run_mutants(
     SPEC,
@@ -322,6 +366,17 @@ fn event_stream_subscriptions_reject_each_mutant() {
         at: "Publish",
         differs: |model, rust| {
           model.senders == BTreeSet::from([Sender::Subscriber]) && rust.senders == BTreeSet::from([Sender::NoSender])
+        },
+      },
+      Mutant {
+        name: "start-loggers-from-the-logger",
+        from: "startLoggersFrom(level, TemporaryReply, StartLoggers({ level: level }))",
+        to: "startLoggersFrom(level, LoggerItself, StartLoggers({ level: level }))",
+        run: START_LOGGERS_ASK,
+        at: "StartLoggers",
+        differs: |model, rust| {
+          model.asked_from == BTreeSet::from([Asker::LoggerItself])
+            && rust.asked_from == BTreeSet::from([Asker::TemporaryReply])
         },
       },
     ],

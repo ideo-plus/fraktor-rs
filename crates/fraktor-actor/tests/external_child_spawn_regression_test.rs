@@ -88,9 +88,7 @@ impl Actor for RecordingActor {
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
     if let Some(text) = message.downcast_ref::<&'static str>() {
-      if self.fail_on_boom && *text == "boom" {
-        panic!("boom");
-      }
+      assert!(!self.fail_on_boom || *text != "boom", "boom");
       self.log.push(format!("{}:msg:{text}", self.name));
     }
   }

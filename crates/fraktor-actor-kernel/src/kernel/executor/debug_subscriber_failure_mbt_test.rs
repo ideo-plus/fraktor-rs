@@ -187,9 +187,7 @@ impl World {
     if failing {
       let source = actor.path().to_string();
       let subscriber = system.function_ref("failingLogSubscriber", move |_: Option<&ActorRef>, message: Message| {
-        if is_log_of(&message, &source) {
-          panic!("the log subscriber fails");
-        }
+        assert!(!is_log_of(&message, &source), "the log subscriber fails");
       });
       for channel in [EventClass::of::<Debug>(), EventClass::of::<Warning>(), EventClass::of::<Error>()] {
         assert!(system.event_stream().subscribe(Some(subscriber.clone()), channel));

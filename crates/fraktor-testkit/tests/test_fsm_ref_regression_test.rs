@@ -32,8 +32,6 @@
 //! `system.terminate()`, and an actor's `receive` or another thread can call
 //! them while the system runs an actor (#361).
 
-#![deny(clippy::manual_assert)]
-
 use core::time::Duration;
 
 use std::panic::catch_unwind;

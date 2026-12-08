@@ -1201,6 +1201,11 @@ struct ExecutorState {
   sync_frame_seq: u64,
   #[cfg(feature = "test-support")]
   sync_frames: Vec<SyncFrameEntry>,
+  /// Identifiers drawn ahead for the next actor created at a path, as a
+  /// creation on another thread draws its identifier before it reserves
+  /// the path (#1952).
+  #[cfg(feature = "test-support")]
+  ids_drawn_ahead: Vec<(ActorPath, u64)>,
 }
 
 #[derive(Clone, Copy)]
@@ -1630,6 +1635,8 @@ impl Executor {
       sync_frame_seq: 0,
       #[cfg(feature = "test-support")]
       sync_frames: Vec::new(),
+      #[cfg(feature = "test-support")]
+      ids_drawn_ahead: Vec::new(),
     };
     let tree = Arc::new(ActorTree::new(&SpinLockFactory));
     tree.insert_guardian(None, None, root_guardian.clone());
@@ -2329,15 +2336,15 @@ impl SharedTables {
   /// letters handle once, when the actor is spawned, and a routing passes
   /// the handle by reference, so routing one envelope clones no handle of
   /// the executor's and walks no way back.
+  ///
+  /// The route stays open after the system has terminated, as Pekko's dead
+  /// letter mailbox does: a stopped cell keeps it (`AbstractDispatcher.scala:282`)
+  /// and its `enqueue` tells `deadLetters`, which publishes whatever the
+  /// system's state (`Mailboxes.scala:54-55`, `ActorRef.scala:705-714`, #2017).
   fn dead_letter_route(&self) -> Arc<dyn Fn(Envelope) + Send + Sync> {
     let shared = self.dead_letters_shared.clone();
     let dead_letters = self.dead_letters.as_ref().clone();
-    let routes_closed = self.routes_closed.clone();
     Arc::new(move |envelope: Envelope| {
-      // Once the system has terminated, a refused envelope is discarded.
-      if routes_closed.load(Ordering::SeqCst) {
-        return;
-      }
       let (recipient, message, sender) = envelope.into_parts();
       #[cfg(feature = "test-support")]
       if message.is::<ActorControl>() {
@@ -2347,6 +2354,26 @@ impl SharedTables {
         shared.route_undeliverable(message, sender, recipient, &dead_letters);
       }
     })
+  }
+
+  /// Routes an envelope that the gate of this terminated system turned away
+  /// through the dead letter rules, as a reference of a terminated Pekko
+  /// system sends what it is told to dead letters: a selection resolves to
+  /// an empty reference, and anything else is a dead letter addressed to its
+  /// recipient (#2017). The notices the event stream posts to its
+  /// unsubscriber are the system's own bookkeeping and end with it.
+  pub(crate) fn route_after_termination(&self, envelope: Envelope) {
+    let (recipient, message, sender) = envelope.into_parts();
+    if message.downcast_ref::<crate::kernel::event::UnsubscriberNotice>().is_some() {
+      return;
+    }
+    if let Some(selection) = message.downcast_ref::<ActorSelectionMessage>() {
+      self.deliver_selection(selection.clone());
+      return;
+    }
+    if let Some(recipient) = recipient {
+      self.route_undeliverable(message, sender, recipient);
+    }
   }
 
   /// Routes `message` to dead letters through the shared rules, with the
@@ -2429,7 +2456,8 @@ impl SharedTables {
         | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
       };
     let guardian = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox))
-      .with_kind(ActorRefKind::Child);
+      .with_kind(ActorRefKind::Child)
+      .with_parent(&self.root_guardian);
     self.user_guardian.call_once(|| guardian.clone());
     let root_strategy = SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Stop);
     self
@@ -2518,7 +2546,8 @@ impl SharedTables {
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
       .with_system_route(self.non_cell_system_route())
-      .with_owner_tables(self.self_shared());
+      .with_owner_tables(self.self_shared())
+      .with_parent(&self.system_guardian);
     self.inner.with(|s| s.function_refs.push(reference.clone()));
     self.tree.insert_function_ref(&self.system_guardian.path(), name.to_string(), reference.clone());
     reference
@@ -2532,6 +2561,23 @@ impl SharedTables {
 
   pub(crate) fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
     self.inner.with(|state| state.catcher.clone())
+  }
+
+  /// Returns the identifier of an actor about to be created at `path`: the
+  /// one drawn ahead for it, or a fresh one.
+  #[cfg(feature = "test-support")]
+  fn spawn_actor_id(inner: &LockCell<ExecutorState>, path: &ActorPath) -> u64 {
+    let drawn = inner.with(|s| {
+      let index = s.ids_drawn_ahead.iter().position(|(at, _)| at == path)?;
+      Some(s.ids_drawn_ahead.remove(index).1)
+    });
+    drawn.unwrap_or_else(next_actor_id)
+  }
+
+  /// Returns the identifier of an actor about to be created at a path.
+  #[cfg(not(feature = "test-support"))]
+  fn spawn_actor_id(_inner: &LockCell<ExecutorState>, _path: &ActorPath) -> u64 {
+    next_actor_id()
   }
 
   /// Removes the failure catcher, so the panics of this system's actors
@@ -2644,9 +2690,7 @@ impl SharedTables {
 
   /// Panics when a finite receive timeout cannot be timed.
   pub(crate) fn require_receive_timeout_clock(&self) {
-    if self.now_opt().is_none() {
-      panic!("a finite receive timeout needs a monotonic clock, but this system has none");
-    }
+    assert!(self.now_opt().is_some(), "a finite receive timeout needs a monotonic clock, but this system has none");
   }
 
   /// Registers a payload type whose messages do not influence the receive
@@ -3541,7 +3585,11 @@ impl SharedTables {
     });
     let rejected = Box::new(move || {
       if let Some(gate) = gate.upgrade() {
-        Executor::lend(&gate, |executor| executor.publish_rejected_registration());
+        Executor::lend(&gate, |executor| {
+          if let Some(pool) = executor.manual.pool() {
+            pool.publish_once(|| executor.publish_rejected_registration());
+          }
+        });
       }
     });
     Some((DispatcherPool::new(executors, default_slot, ticket, rejected), slots, pinned))
@@ -4704,7 +4752,8 @@ impl SharedTables {
         move || RouterHeadActor { routed: Some(Arc::clone(&routed)), mode: RouterHeadMode::Group }
       });
       let head_props = Self::head_failing_with_queue(head_props, &mailbox);
-      let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
+      let head_ref =
+        ActorRef::for_routed(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&routed));
       let head_ref = self.install_actor(
         head_ref,
         Arc::clone(&mailbox),
@@ -4773,7 +4822,8 @@ impl SharedTables {
       }
     });
     let head_props = Self::head_failing_with_queue(head_props, &mailbox);
-    let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
+    let head_ref =
+      ActorRef::for_routed(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&routed));
     let head_key = head_ref.key();
     // The head's entry takes these numbers when it is registered, so a
     // routee it adds later goes on after the first ones, including those an
@@ -4884,7 +4934,8 @@ impl SharedTables {
   fn start_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) {
     let mut initial_routees = Vec::with_capacity(pool.routees.len());
     for PreparedRoutee { path, props, mailbox: (capacities, mailbox) } in pool.routees {
-      let routee_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
+      let routee_ref =
+        ActorRef::for_mailbox(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&mailbox));
       let result = self.install_actor(
         routee_ref,
         mailbox,
@@ -4943,7 +4994,8 @@ impl SharedTables {
       },
     };
     let props = if kind == ActorRefKind::RouterHead { Self::head_failing_with_queue(props, &mailbox) } else { props };
-    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
+    let self_ref =
+      ActorRef::for_mailbox(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&mailbox));
     let installed = self.install_actor(
       self_ref,
       Arc::clone(&mailbox),
@@ -5012,7 +5064,8 @@ impl SharedTables {
         | Ok(built) => built,
         | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
       };
-    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
+    let self_ref =
+      ActorRef::for_mailbox(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&mailbox));
     self.install_actor(self_ref, mailbox, path, props, parent, strategy, origin, kind, require_unique_name, capacities)
   }
 
@@ -5242,7 +5295,10 @@ impl SharedTables {
     require_unique_name: bool,
     capacities: (CapacityLimit, CapacityLimit),
   ) -> Result<ActorRef, ActorCreationError> {
-    let self_ref = self_ref.with_kind(kind);
+    // A top-level actor is created without a parent handle; the user
+    // guardian is the parent that creates it.
+    let creator = parent.as_ref().unwrap_or_else(|| self.user_guardian());
+    let self_ref = self_ref.with_kind(kind).with_parent(creator);
     let label = path.name().to_string();
     let parent_path = match parent.as_ref() {
       | Some(parent_ref) => parent_ref.path(),
@@ -5650,11 +5706,7 @@ impl SharedTables {
       // (`TestActorRef.scala:37-41` refuses only a `RepointableActorRef`).
       let provided_guardian = self.has_provided_user_guardian() && &parent == self.user_guardian();
       if let Some(created) = self.mailbox_of(&parent).and_then(|mailbox| mailbox.cell_is_created()) {
-        if !created && !self.is_running(&parent) && !provided_guardian {
-          panic!(
-            "cannot attach a TestActor to an unstarted top-level actor, ensure that it is started by sending a message and observing the reply"
-          );
-        }
+        assert!(created || self.is_running(&parent) || provided_guardian, "cannot attach a TestActor to an unstarted top-level actor, ensure that it is started by sending a message and observing the reply");
       }
       let strategy = match existing_strategy {
         | Some(strategy) => strategy,
@@ -5712,9 +5764,7 @@ impl SharedTables {
   /// system to this call.
   #[cfg(feature = "test-support")]
   fn receive_directly_in_run(&self, target: &ActorRef, message: Message, sender: ActorRef) -> RunOutcome {
-    if self.is_actor_terminated(target) {
-      panic!("underlying actor is terminated");
-    }
+    assert!(!self.is_actor_terminated(target), "underlying actor is terminated");
     let mailbox = self.mailbox_of(target);
     let Some(AcquireCell::Acquired(cell)) = mailbox.as_ref().map(|mailbox| mailbox.acquire_cell_for_run()) else {
       panic!("cannot receive directly while the actor cell is outside its mailbox");
@@ -7032,9 +7082,13 @@ impl SharedTables {
   /// Sends the replies that `cell` deferred when it stopped.
   fn flush_deferred_replies(cell: &mut ActorCell) {
     let ready = cell.take_deferred_replies();
+    // The reply mirrors `future pipeTo replyTo` inside the actor, whose
+    // sender is the actor's implicit `self` (`actor/Actor.scala` L518,
+    // `pattern/PipeToSupport.scala` L31): the recipient sees the stopped
+    // actor as `sender()`.
+    let sender = cell.self_ref();
     for DeferredReply { reply_to, message } in ready {
-      let sender = reply_to.clone();
-      reply_to.send_message(message, sender);
+      reply_to.send_message(message, sender.clone());
     }
   }
 
@@ -7066,7 +7120,8 @@ impl SharedTables {
       .with_uid(next_actor_uid())
       .with_owner_executor(self.id)
       .with_system_route(self.non_cell_system_route())
-      .with_owner_tables(self.self_shared());
+      .with_owner_tables(self.self_shared())
+      .with_parent(parent);
     self.inner.with(|s| {
       s.function_refs.push(reference.clone());
       s.function_parents.push((reference.clone(), parent.clone()));
@@ -8581,6 +8636,7 @@ impl SharedTables {
   /// left and a hook still to answer, the system guardian stays
   /// terminating.
   fn drive_end_stage(&self, stage: EndStage) -> bool {
+    self.manual.drive_by_hand();
     match stage {
       | EndStage::UserBranch => self.drive_branch(&self.user_guardian().clone()),
       | EndStage::SystemBranch(_) => self.drive_branch(&self.system_guardian.clone()),
@@ -8635,9 +8691,16 @@ impl SharedTables {
       self.stop(actor);
     }
     self.stop_function_refs_of(guardian);
+    // The dead letters reference lives under the root guardian but is not
+    // stopped with it: Pekko's `deadLetters` is the provider's, and goes on
+    // publishing after the system has terminated (#2017).
     let (references, waiting): (Vec<ActorRef>, Vec<ActorRef>) = self.inner.with(|s| {
-      let references =
-        s.function_refs.iter().filter(|reference| reference.path().parent() == guardian.path()).cloned().collect();
+      let references = s
+        .function_refs
+        .iter()
+        .filter(|reference| reference.path().parent() == guardian.path() && *reference != self.dead_letters.as_ref())
+        .cloned()
+        .collect();
       let waiting = s
         .waiting_function_refs
         .iter()
@@ -8829,7 +8892,7 @@ impl SharedTables {
         .push(lane.recipients.with(|recipients| core::mem::replace(recipients, alloc::vec::Vec::new().into_iter())));
     }
     self.scheduler.close();
-    for reference in &fn_refs {
+    for reference in fn_refs.iter().filter(|reference| *reference != self.dead_letters.as_ref()) {
       if let Some(boundary) = reference.boundary() {
         boundary.close();
       }
@@ -9957,9 +10020,7 @@ impl SharedTables {
   fn fail_unsuspended_restart(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
     let message =
       alloc::format!("assertion failed: mailbox must be suspended during restart, status={}", mailbox.current_status());
-    if self.inner.with(|s| s.catcher.is_none()) {
-      panic!("{message}");
-    }
+    assert!(!self.inner.with(|s| s.catcher.is_none()), "{message}");
     let failure = Failure {
       child: cell.self_ref(),
       kind: FailureKind::NonException,

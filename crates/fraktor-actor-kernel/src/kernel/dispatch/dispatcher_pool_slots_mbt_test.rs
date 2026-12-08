@@ -54,9 +54,9 @@ fn observe(pool: &DispatcherPool, slot: Option<usize>) -> (bool, i64) {
   let Some(slot) = slot else {
     return (false, 0);
   };
-  let slots = pool.slots.lock();
-  let kept = slots.parked.get(&slot).copied().unwrap_or(0);
-  (slots.executors.contains_key(&slot), i64::try_from(kept).expect("a small count"))
+  let (has_executor, kept) =
+    pool.slots.with(|slots| (slots.executors.contains_key(&slot), slots.parked.get(&slot).copied().unwrap_or(0)));
+  (has_executor, i64::try_from(kept).expect("a small count"))
 }
 
 /// Does each action of `states` on a pool, and returns the first state the

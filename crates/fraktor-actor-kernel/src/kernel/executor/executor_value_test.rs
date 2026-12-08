@@ -50,6 +50,17 @@ mod unnamed_child_names_test;
 mod unsubscriber_delivery_order_mbt_test;
 mod user_guardian_watch_test;
 
+#[cfg(feature = "test-support")]
+impl Executor {
+  /// Draws the identifier of the next actor created at `path` now, so that
+  /// actors created before it carry larger identifiers, as when another
+  /// thread draws it and reserves the path later (#1952).
+  pub(crate) fn draw_actor_id_ahead(&self, path: ActorPath) {
+    let id = next_actor_id();
+    self.inner.with(|s| s.ids_drawn_ahead.push((path, id)));
+  }
+}
+
 impl crate::kernel::executor::CellLocalState {
   pub(crate) fn unlimited() -> Self {
     Self::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
@@ -1963,9 +1974,7 @@ mod uid_clash_restart {
 
   impl Actor for RestartedParent {
     fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-      if message.downcast_ref::<&'static str>() == Some(&"fail") {
-        panic!("restart on demand");
-      }
+      assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "restart on demand");
       if message.downcast_ref::<Terminated>().is_some() {
         self.observations.lock().expect("observations are not poisoned").grandchild_terminated_notice = Some(true);
       }
@@ -2213,9 +2222,7 @@ struct FailingRestartStasher;
 
 impl Actor for FailingRestartStasher {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message == "crash" {
-      panic!("crash (expected)");
-    }
+    assert!(message != "crash", "crash (expected)");
     context.stash();
   }
 
@@ -3237,9 +3244,7 @@ mod stage4a {
 
     fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
       if let Some(text) = message.downcast_ref::<&'static str>() {
-        if Some(*text) == self.fail_on {
-          panic!("{} fails on {text}", self.label);
-        }
+        assert!(Some(*text) != self.fail_on, "{} fails on {text}", self.label);
         self.record(text);
       }
     }
@@ -3579,9 +3584,7 @@ mod stage4a {
           context.actor_of(Props::empty(), "grandchild").expect("top-level actor starts a grandchild");
         }
         fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-          if message.downcast_ref::<&str>() == Some(&"boom") {
-            panic!("top-level fails on boom");
-          }
+          assert!(message.downcast_ref::<&str>() != Some(&"boom"), "top-level fails on boom");
         }
       }
       TopLevelWithGrandchild
@@ -4634,9 +4637,7 @@ mod stage4a {
 
   impl Actor for InlineResumeLeaf {
     fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-      if message == "fail" {
-        panic!("inline child receive failed");
-      }
+      assert!(message != "fail", "inline child receive failed");
       self.record("answered");
     }
 
@@ -4652,9 +4653,7 @@ mod stage4a {
 
     fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.record("post_restart");
-      if self.instance == 2 {
-        panic!("inline child post_restart failed");
-      }
+      assert!(self.instance != 2, "inline child post_restart failed");
     }
 
     fn post_stop(&mut self) {
@@ -4742,9 +4741,7 @@ mod stage4a {
     let child = system.downgrade().spawn_child(
       &parent,
       Props::new(move || {
-        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-          panic!("child construction failed before creating an instance");
-        }
+        assert!(attempts.fetch_add(1, Ordering::SeqCst) != 0, "child construction failed before creating an instance");
         Node::new("retried", &recorded)
       }),
       Some("child"),
@@ -4921,9 +4918,7 @@ mod stage4a {
       if message == "first failure" {
         std::panic::panic_any(String::from("initial receive failure"));
       }
-      if message == "later failure" {
-        panic!("ordinary failure after successful retry");
-      }
+      assert!(message != "later failure", "ordinary failure after successful retry");
       context.sender().tell(self.number, context.self_ref());
     }
 
@@ -5246,9 +5241,7 @@ mod stage4a {
 
   impl Actor for FatalPostRestartParent {
     fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-      if message == "boom" {
-        panic!("initial failure");
-      }
+      assert!(message != "boom", "initial failure");
     }
 
     fn pre_restart(
@@ -5261,9 +5254,7 @@ mod stage4a {
     }
 
     fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
-      if self.number == 2 {
-        panic!("fatal post_restart failure");
-      }
+      assert!(self.number != 2, "fatal post_restart failure");
     }
   }
 
@@ -5477,15 +5468,11 @@ mod stage4a {
     }
     impl Actor for FatalOnceParent {
       fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-        if message.downcast_ref::<&str>() == Some(&"boom") {
-          panic!("initial parent failure");
-        }
+        assert!(message.downcast_ref::<&str>() != Some(&"boom"), "initial parent failure");
       }
 
       fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
-        if self.number == 2 {
-          panic!("post_restart failure marks fatal");
-        }
+        assert!(self.number != 2, "post_restart failure marks fatal");
       }
 
       fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -5690,9 +5677,7 @@ mod stage4a {
       let Some(text) = message.downcast_ref::<&'static str>() else {
         return;
       };
-      if Some(*text) == self.fail_on {
-        panic!("{} fails on {text}", self.label);
-      }
+      assert!(Some(*text) != self.fail_on, "{} fails on {text}", self.label);
       match *text {
         | "stop-target" => {
           let target = self.target.lock().unwrap().clone().expect("the target is spawned");
@@ -5875,7 +5860,8 @@ mod stage4a {
 
   // R4. The reply is fraktor's rule (`stop_and_reply`): it reaches the
   // `reply_to`, here dead letters, once `x` has stopped and its watcher has
-  // been told. Its dead letter names `reply_to` as both sender and recipient.
+  // been told. Its dead letter names the stopped actor `x` as sender and
+  // `reply_to` as recipient (#1927).
   #[test]
   fn a_restart_does_not_wait_for_a_child_that_stopped_itself_with_a_reply() {
     let mut family = family("Mark347R4", None, SupervisorStrategy::default_strategy(), false);
@@ -5910,7 +5896,7 @@ mod stage4a {
     assert!(position(&log, "x:post_stop") < position(&log, "watcher:terminated"), "{log:?}");
     assert!(position(&log, "watcher:terminated") < position(&log, "dead:bye"), "{log:?}");
     let reply_to = family.system.dead_letters();
-    assert_eq!(*ends.lock().unwrap(), [(reply_to.clone(), reply_to)], "the sender and the recipient of the reply");
+    assert_eq!(*ends.lock().unwrap(), [(family.x.clone(), reply_to)], "the sender and the recipient of the reply");
   }
 
   // R5: a `PoisonPill` stops `x` from its own queue, which marks nothing
@@ -6310,9 +6296,7 @@ mod stage4a {
     }
 
     fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-      if message.downcast_ref::<&'static str>() == Some(&"boom-x") {
-        panic!("x fails on boom-x");
-      }
+      assert!(message.downcast_ref::<&'static str>() != Some(&"boom-x"), "x fails on boom-x");
     }
 
     fn post_stop(&mut self) {
@@ -7637,9 +7621,10 @@ fn check_stop_releases_register_sender(same_stream: bool) {
     stop_with_debug_in_flight(same_stream);
     let _ = finished.send(());
   });
-  if result.recv_timeout(std::time::Duration::from_secs(5)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-    panic!("stop_all waited for the Debug publication to return");
-  }
+  assert!(
+    result.recv_timeout(std::time::Duration::from_secs(5)) != Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+    "stop_all waited for the Debug publication to return"
+  );
   if let Err(cause) = driver.join() {
     std::panic::resume_unwind(cause);
   }
@@ -9407,9 +9392,7 @@ mod stage4c2_tests {
   impl Drop for PanickingDropActor {
     fn drop(&mut self) {
       self.0.lock().unwrap().push("cell dropped");
-      if !std::thread::panicking() {
-        panic!("the cell's drop failed");
-      }
+      assert!(std::thread::panicking(), "the cell's drop failed");
     }
   }
 

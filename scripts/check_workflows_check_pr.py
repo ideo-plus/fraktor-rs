@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Match the cargo commands of ci.yml's check job against scripts/check_pr.sh (#1956).
+"""Match ci.yml's jobs against scripts/check_pr.sh (#1956, #1960).
 
 A PR to main runs only light checks; the check job's cargo commands run in
 merge_group (#1778). A combination that scripts/check_pr.sh never builds is
@@ -20,11 +20,26 @@ Every step of the check job that runs a script is in STEPS, as one
 check_pr.sh runs too or as one only CI runs, with the reason. A step added to
 the job without an entry fails, and so does an entry left after its step is
 gone.
+
+Every job of ci.yml, each row of a fixed `os` matrix on its own, is in JOBS,
+which says where it runs before merge_group (#1960): in check_pr.sh, or only
+in merge_group or on a manual run, with the reason. A job added to ci.yml
+without an entry fails, and so does an entry left after its job is gone. The
+cargo commands of the other jobs check_pr.sh runs are matched as the check
+job's are, and each script such a job runs with python3 has to be in
+check_pr.sh.
+
+`python3 scripts/check_workflows_check_pr.py --merge-group-only '<command>'`
+exits 0 when the command is in MERGE_GROUP_ONLY; check_pr.sh emits a
+`::warning::` when a machine runs such a command, so its entry can be removed
+once a machine can run it without failing unrelated PRs.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -33,13 +48,55 @@ import tempfile
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import select_check_pr_jobs  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 CHECK_PR = ROOT / "scripts" / "check_pr.sh"
 CHECK_JOB = "check"
-# Commands of the check job check_pr.sh does not run, with the reason. A human approves each entry.
-MERGE_GROUP_ONLY: dict[str, str] = {}
+# Commands of the jobs check_pr.sh runs that it does not run itself, with the reason. A human approves each entry.
+MERGE_GROUP_ONLY: dict[str, str] = {
+    "cargo test --manifest-path scripts/issue-263/irq-model/Cargo.toml --target armv5te-unknown-linux-gnueabi": (
+        "Spark の image に qemu-user と armv5te のリンカが無い（j5ik2o/heavy-queue#15、中将の承認 2026-12-08）。"
+        "host の試験は 64 bit の atomic がある target で組むので、armv5te だけが組む critical-section の版の"
+        "カウンタ（割り込みが区間の中で起きても次の値を区間の後で返すこと）は host では確かめられない。"
+        "image に道具が入ると check_pr.sh が流し、この行が残っていると ::warning:: を出す"
+    ),
+}
 LOCAL = "local"
 CI_ONLY = "ci-only"
+MERGE_GROUP = "merge-group"
+DISPATCH = "dispatch"
+# Where each job of ci.yml runs before merge_group (#1960). LOCAL: check_pr.sh
+# runs it (its cargo commands are matched); MERGE_GROUP: only merge_group runs
+# it, with the reason; DISPATCH: only a manual run that names it; CI_ONLY: it
+# checks nothing. A row of a fixed `os` matrix is `job (os)`. A human approves
+# each entry that is not LOCAL.
+JOBS = {
+    "check": (LOCAL, "check_pr.sh。step ごとの対応は STEPS"),
+    "quint-parts": (CI_ONLY, "quint の part を選ぶだけで、何も検査しない"),
+    "quint": (MERGE_GROUP, (
+        "specs・fixtures・mbt の3つ。自前のランナーで重い（中央値 8.9・8.0・6.2 分）。Spark の quint verify の入口が"
+        "入ってから別に決める。PR の段の Quint Verify は .qnt と登録を変えたときの不変条件だけを見る。fixture の台本"
+        "（scripts/quint_fixtures/* など）と MBT の再生の試験（#[ignore] つき）を変えた PR は、PR を出す前にどこでも流れない"
+        "（予定：#2009）"
+    )),
+    "no-std-reentry": (LOCAL, "check_pr.sh の [rust 5/7] no-std reentry verify (#689)"),
+    "kernel-no-std": (LOCAL, "check_pr.sh の [jobs] kernel-no-std"),
+    "id-allocator": (LOCAL, "check_pr.sh の [jobs] id-allocator。armv5te の行は MERGE_GROUP_ONLY"),
+    "execution-host-link-check (ubuntu-latest)": (LOCAL, "check_pr.sh の [jobs] execution-host-link-check（Spark は linux の ARM64）"),
+    "execution-host-link-check (macos-15-intel)": (MERGE_GROUP, (
+        "Apple の ld64 の行。Spark では流せない。差分が理由で落ちた例がまだ無い"
+    )),
+    "embedded-link-check": (LOCAL, "check_pr.sh の [jobs] embedded-link-check"),
+    "fsm-timer-scan-coverage": (LOCAL, "check_pr.sh の [jobs] fsm-timer-scan-coverage"),
+    "condition-one-coverage": (LOCAL, "check_pr.sh の [jobs] condition-one-coverage"),
+    "windows": (MERGE_GROUP, "Spark では流せない（Windows）。PR の段に戻す変更を CI の担当が別に出す"),
+    "cargo-mutants": (DISPATCH, "workflow_dispatch の jobs=cargo-mutants だけ。merge group でも流れない"),
+    "bug-pr-mbt": (DISPATCH, "workflow_dispatch の jobs=bug-pr-mbt だけ。PR の段の判定は bug-pr-mbt.yml"),
+    "ignored-tests": (DISPATCH, "workflow_dispatch の jobs=ignored-tests だけ。毎晩の分は ignored-tests.yml"),
+}
 # Each step of the check job that has a `run`, by the name YAML reads (a ` #` starts a comment).
 STEPS = {
     "Record the job's start": (CI_ONLY, "records the start for `Run time against the limit`; it checks nothing"),
@@ -71,19 +128,22 @@ STEPS = {
     "syn checker at the base": (LOCAL, "[rust 6/7] syn checker at the base"),
     "syn checker": (LOCAL, "[rust 7/7] syn checker"),
     "PR public API additions": (CI_ONLY, "a report for PRs to a base other than main; it fails nothing"),
-    "MBT replays are selected": (CI_ONLY, "reads the lists of selected tests that mbt_test_selection.py leaves around the job's cargo test; check_pr.sh runs cargo test without it, and fast gates check the registrations (mbt_registry.py check)"),
+    "MBT replays are selected": (LOCAL, "MBT replays are selected (check), after check_pr.sh's cargo test wrapped in mbt_test_selection.py; a scoped run checks the replays of its packages (#1960)"),
     "Report candidate MBT replay selection": (CI_ONLY, "a report with continue-on-error; it fails nothing"),
     "Run time against the limit": (CI_ONLY, "a warning about the job's own run time; it fails nothing"),
 }
 # Commands check_pr.sh runs in a form that covers the check job's one.
 EQUIVALENT = {"cargo fmt --check": "cargo fmt --all -- --check"}
 IGNORED_FLAGS = {"--locked", "--quiet"}
-# Scripts check_pr.sh calls that the stand-in replaces; each succeeds and records nothing.
+# Scripts check_pr.sh calls that the stand-in replaces; each succeeds, and a python one records its path.
 STUBBED_SCRIPTS = (
-    "local_rust_pause_guard.py", "select_rust_scope.py", "select_fast_gates.py", "check_fast_gates.sh",
-    "check_crate_dependencies_test.py", "check_crate_dependencies.py", "syn_check_at_base.sh",
-    "check_execution_host_definers_test.py", "check_execution_host_definers.py",
-    "check_kernel_source_tests_manifest_test.py", "check_kernel_source_tests_manifest.py",
+    "scripts/local_rust_pause_guard.py", "scripts/select_fast_gates.py", "scripts/check_fast_gates.sh",
+    "scripts/check_crate_dependencies_test.py", "scripts/check_crate_dependencies.py", "scripts/syn_check_at_base.sh",
+    "scripts/check_execution_host_definers_test.py", "scripts/check_execution_host_definers.py",
+    "scripts/check_kernel_source_tests_manifest_test.py", "scripts/check_kernel_source_tests_manifest.py",
+    "scripts/condition_one_coverage.py", "scripts/fsm_timer_scan_coverage.py",
+    "tools/execution-host-link-check/check_test.py", "tools/execution-host-link-check/check.py",
+    "tools/embedded-link-check/check_test.py", "tools/embedded-link-check/check.py",
 )
 # git grep finds no suppression comment; every other call answers a commit.
 GIT = '#!/bin/sh\n[ "$1" = grep ] && exit 1\necho 0000000000000000000000000000000000000000\n'
@@ -98,6 +158,27 @@ if [ "$1" = tree ]; then
 fi
 """
 SCOPE = "#!/usr/bin/env python3\nimport os\nprint(os.environ.get('CHECK_PR_SCOPE', ''))\n"
+JOB_SELECTION = (
+    "#!/usr/bin/env python3\nimport os, sys\n"
+    "print(os.environ['CHECK_PR_ALL_JOBS'] if sys.argv[-1] == 'all' else os.environ.get('CHECK_PR_JOBS', ''))\n"
+)
+# `run ... -- <command>` runs the command; `check` passes.
+MBT_SELECTION = (
+    "#!/usr/bin/env python3\nimport os, subprocess, sys\n"
+    "open(os.environ['CHECK_PR_SCRIPT_LOG'], 'a').write(os.path.relpath(sys.argv[0]) + '\\n')\n"
+    "if '--' in sys.argv:\n    sys.exit(subprocess.run(sys.argv[sys.argv.index('--') + 1:]).returncode)\n"
+)
+RECORD = (
+    "#!/usr/bin/env python3\nimport os, sys\n"
+    "open(os.environ['CHECK_PR_SCRIPT_LOG'], 'a').write(os.path.relpath(sys.argv[0]) + '\\n')\n"
+)
+# `--merge-group-only` answers "not listed", so the run goes on as on a machine whose entry is gone.
+NOT_LISTED = "#!/usr/bin/env python3\nimport sys\nsys.exit(1)\n"
+# The machine has the armv5te linker and qemu-user, so check_pr.sh takes the same path on every
+# machine the lint runs on; rustc prints no 64-bit atomics for armv5te.
+TOOLS = ("qemu-arm", "arm-linux-gnueabi-gcc", "rustc", "rustup")
+# The coverage stage pipes cargo into jq and needs an executable back.
+JQ = "#!/bin/sh\ncat > /dev/null\necho /bin/sh\n"
 
 Command = tuple[str, tuple[str, ...]]
 
@@ -149,9 +230,26 @@ def assigned_rustflags(before: list[str]) -> str | None:
     return rustflags
 
 
-def run_steps(workflow: dict) -> list[dict]:
-    job = ((workflow.get("jobs") or {}).get(CHECK_JOB)) or {}
+def run_steps(workflow: dict, job_id: str = CHECK_JOB) -> list[dict]:
+    job = ((workflow.get("jobs") or {}).get(job_id)) or {}
     return [step for step in job.get("steps") or [] if isinstance(step.get("run"), str)]
+
+
+def job_rows(workflow: dict) -> dict[str, str]:
+    """Each job of the workflow by its row in JOBS (`job (os)` for a fixed `os` matrix), mapped to its job id."""
+    rows = {}
+    for job_id, job in (workflow.get("jobs") or {}).items():
+        oses = (((job or {}).get("strategy") or {}).get("matrix") or {}).get("os")
+        if isinstance(oses, list):
+            rows.update({f"{job_id} ({os_name})": job_id for os_name in oses})
+        else:
+            rows[job_id] = job_id
+    return rows
+
+
+def local_jobs(workflow: dict) -> list[str]:
+    """The ids of the jobs check_pr.sh runs, a job with a matrix counting when one of its rows does."""
+    return list(dict.fromkeys(job_id for row, job_id in job_rows(workflow).items() if JOBS.get(row, ("",))[0] == LOCAL))
 
 
 def env_rustflags(scopes: Iterable[dict]) -> str:
@@ -164,12 +262,41 @@ def env_rustflags(scopes: Iterable[dict]) -> str:
     return rustflags
 
 
-def ci_commands(workflow: dict) -> list[Command]:
-    job = ((workflow.get("jobs") or {}).get(CHECK_JOB)) or {}
+def ci_commands(workflow: dict, job_id: str = CHECK_JOB) -> list[Command]:
+    job = ((workflow.get("jobs") or {}).get(job_id)) or {}
     return [
         (env_rustflags((workflow, job, step)) if rustflags is None else rustflags, command)
-        for step in run_steps(workflow)
+        for step in run_steps(workflow, job_id)
         for rustflags, command in cargo_commands(step["run"])
+    ]
+
+
+def job_messages(workflow: dict) -> list[str]:
+    rows = job_rows(workflow)
+    unlisted = [
+        f"ci.yml の job `{row}` が scripts/check_workflows_check_pr.py の JOBS に無い。PR を出す前にどこで流れるかを書く"
+        "（check_pr.sh に足すか、merge group だけ・手動だけの理由を書いて人の承認を取る）"
+        for row in rows if row not in JOBS
+    ]
+    stale = [f"JOBS の `{row}` に当たる job が ci.yml に無い。消すか名前を合わせる" for row in JOBS if row not in rows]
+    return unlisted + stale
+
+
+PYTHON_SCRIPT = re.compile(r"python3\s+((?:scripts|tools)/\S+\.py)")
+# Scripts of those jobs check_pr.sh does not run, with the reason.
+REPORT_ONLY = {
+    "scripts/report_qnt_gaps.py": "the step `Report candidate MBT replay selection` reports with continue-on-error and fails nothing",
+}
+
+
+def script_messages(workflow: dict, ran: list[str]) -> list[str]:
+    """Each python3 script a job other than check runs, when check_pr.sh runs the job, has to run in check_pr.sh --all."""
+    return [
+        f"job `{job_id}` の `{script}` を scripts/check_pr.sh が流さない。JOBS では check_pr.sh で流すことになっている"
+        for job_id in local_jobs(workflow) if job_id != CHECK_JOB
+        for step in run_steps(workflow, job_id)
+        for script in dict.fromkeys(PYTHON_SCRIPT.findall(step["run"]))
+        if script not in REPORT_ONLY and script not in ran
     ]
 
 
@@ -187,27 +314,47 @@ def step_messages(workflow: dict) -> list[str]:
     return unlisted + stale
 
 
-def check_pr_calls(check_pr: Path, *args: str, scope: str = "") -> list[Command]:
+def check_pr_calls(check_pr: Path, *args: str, scope: str = "", jobs: str = "") -> list[Command]:
     """Run check_pr.sh with a stand-in cargo and return the cargo calls it makes."""
+    return check_pr_run(check_pr, *args, scope=scope, jobs=jobs)[0]
+
+
+def check_pr_run(check_pr: Path, *args: str, scope: str = "", jobs: str = "") -> tuple[list[Command], list[str]]:
+    """Run check_pr.sh with a stand-in cargo; return the cargo calls and the stubbed python scripts it runs."""
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        scripts = root / "repo" / "scripts"
+        repo = root / "repo"
+        scripts = repo / "scripts"
         scripts.mkdir(parents=True)
         shutil.copy(check_pr, scripts / "check_pr.sh")
-        for name in STUBBED_SCRIPTS:
-            write(scripts / name, SCOPE if name == "select_rust_scope.py" else "")
+        stubs = {
+            **{name: RECORD if name.endswith(".py") else "" for name in STUBBED_SCRIPTS},
+            "scripts/select_rust_scope.py": SCOPE,
+            "scripts/select_check_pr_jobs.py": JOB_SELECTION, "scripts/mbt_test_selection.py": MBT_SELECTION,
+            "scripts/check_workflows_check_pr.py": NOT_LISTED,
+        }
+        for name, text in stubs.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            write(repo / name, text)
         for crate in scope.split() or ["fraktor-actor"]:
             (root / "repo" / "crates" / crate).mkdir(parents=True, exist_ok=True)
         bin_dir = root / "bin"
         bin_dir.mkdir()
         write(bin_dir / "cargo", CARGO)
         write(bin_dir / "git", GIT)
+        write(bin_dir / "jq", JQ)
+        for tool in TOOLS:
+            write(bin_dir / tool, "#!/bin/sh\n")
         os.symlink(sys.executable, bin_dir / "python3")
         log = root / "cargo.log"
         log.touch()
+        script_log = root / "scripts.log"
+        script_log.touch()
         env = {
             "PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": temporary, "FRAKTOR_CHECK_PR_QUEUED": "1",
             "FRAKTOR_CHECK_PR_LOG_DIR": str(root / "logs"), "CHECK_PR_CARGO_LOG": str(log), "CHECK_PR_SCOPE": scope,
+            "CHECK_PR_ALL_JOBS": " ".join(select_check_pr_jobs.JOBS),
+            "CHECK_PR_JOBS": jobs, "CHECK_PR_SCRIPT_LOG": str(script_log),
         }
         result = subprocess.run(
             ["bash", str(scripts / "check_pr.sh"), *args], cwd=root / "repo", env=env,
@@ -219,7 +366,7 @@ def check_pr_calls(check_pr: Path, *args: str, scope: str = "") -> list[Command]
         for line in log.read_text(encoding="utf-8").splitlines():
             rustflags, _, argv = line.partition("\t")
             calls.append((rustflags, normalize(["cargo", *argv.split()])))
-        return calls
+        return calls, script_log.read_text(encoding="utf-8").splitlines()
 
 
 def write(path: Path, text: str) -> None:
@@ -231,29 +378,46 @@ def matches(expected: tuple[str, ...], call: tuple[str, ...]) -> bool:
     return len(expected) == len(call) and all("$" in want or want == got for want, got in zip(expected, call))
 
 
-def missing_commands(workflow: dict, calls: list[Command]) -> list[Command]:
+def missing_commands(workflow: dict, calls: list[Command]) -> list[tuple[str, str, tuple[str, ...]]]:
+    """The (job, RUSTFLAGS, command) of each cargo command of a job check_pr.sh runs that it does not run."""
     missing = []
-    for rustflags, command in ci_commands(workflow):
+    for job_id, (rustflags, command) in ((j, c) for j in local_jobs(workflow) for c in ci_commands(workflow, j)):
         text = " ".join(command)
         if text in MERGE_GROUP_ONLY:
             continue
         wanted = tuple(EQUIVALENT[text].split()) if text in EQUIVALENT else command
         if not any(flags == rustflags and matches(wanted, call) for flags, call in calls):
-            missing.append((rustflags, command))
+            missing.append((job_id, rustflags, command))
     return missing
 
 
 def check_pr_violations(path: str, workflow: dict, make: Callable[[str, str], object],
                         check_pr: Path | None = None) -> list:
-    """Violations (built by `make(rule, message)`) for each check-job command check_pr.sh --all does not run."""
-    if Path(path).name != "ci.yml" or CHECK_JOB not in (workflow.get("jobs") or {}):
+    """Violations (built by `make(rule, message)`) for each job without a row and each command check_pr.sh --all does not run."""
+    if Path(path).name != "ci.yml":
         return []
-    calls = check_pr_calls(check_pr or CHECK_PR, "--all")
-    return [make("check-pr", message) for message in step_messages(workflow)] + [
+    if CHECK_JOB not in (workflow.get("jobs") or {}):
+        # The steps, commands and scripts are matched against the check job; the table of jobs still holds.
+        return [make("check-pr", message) for message in job_messages(workflow)]
+    calls, ran = check_pr_run(check_pr or CHECK_PR, "--all")
+    messages = job_messages(workflow) + step_messages(workflow) + script_messages(workflow, ran)
+    return [make("check-pr", message) for message in messages] + [
         make("check-pr", (
-            f"job `{CHECK_JOB}` の `{'RUSTFLAGS=' + repr(flags) + ' ' if flags else ''}{' '.join(command)}` を "
+            f"job `{job_id}` の `{'RUSTFLAGS=' + repr(flags) + ' ' if flags else ''}{' '.join(command)}` を "
             "scripts/check_pr.sh が --all で流さない。merge group で初めて落ちる。check_pr.sh に同じコマンドを足す"
             "（merge group だけで流すなら、理由を付けて scripts/check_workflows_check_pr.py の MERGE_GROUP_ONLY に載せ、人の承認を取る）"
         ))
-        for flags, command in missing_commands(workflow, calls)
+        for job_id, flags, command in missing_commands(workflow, calls)
     ]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="python3 scripts/check_workflows_check_pr.py", allow_abbrev=False)
+    parser.add_argument("--merge-group-only", required=True, metavar="COMMAND",
+                        help="exit 0 when the command is in MERGE_GROUP_ONLY, 1 otherwise")
+    command = " ".join(normalize(shlex.split(parser.parse_args().merge_group_only)))
+    return 0 if command in MERGE_GROUP_ONLY else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

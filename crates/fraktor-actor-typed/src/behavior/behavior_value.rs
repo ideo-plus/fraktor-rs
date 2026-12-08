@@ -128,9 +128,7 @@ impl<T: 'static> Behavior<T> {
   /// Panics for `same` and `unhandled`, which only make sense relative to a
   /// current behavior.
   pub fn validate_as_initial(self) -> Self {
-    if matches!(self.kind, Kind::Same | Kind::Unhandled) {
-      panic!("cannot use {self:?} as initial behavior");
-    }
+    assert!(!matches!(self.kind, Kind::Same | Kind::Unhandled), "cannot use {self:?} as initial behavior");
     self
   }
 
@@ -201,9 +199,7 @@ impl<T: 'static> Behavior<T> {
   pub fn interpret_signal(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Behavior<T> {
     let result = self.interpret(ctx, Input::Signal(signal));
     if let Some(terminated) = signal.terminated() {
-      if result.is_unhandled() {
-        panic!("death pact with {:?} was triggered", terminated.actor_ref());
-      }
+      assert!(!result.is_unhandled(), "death pact with {:?} was triggered", terminated.actor_ref());
     }
     result
   }

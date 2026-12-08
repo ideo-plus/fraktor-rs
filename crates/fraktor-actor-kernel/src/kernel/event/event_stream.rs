@@ -42,13 +42,15 @@ use crate::kernel::actor::logging::StandardOutLogger;
 use crate::kernel::actor::logging::Warning;
 use crate::kernel::actor::LoggingSettings;
 use crate::kernel::actor::Terminated;
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef};
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::event::event_stream_bus::EventStreamBusWeak;
 use crate::kernel::event::reentrant_guard::ReentrantGuard;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStreamBus;
 use crate::kernel::executor::BoundaryGate;
+use crate::kernel::executor::FunctionBoundary;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
@@ -399,7 +401,9 @@ impl EventStream {
   /// level.
   ///
   /// Mirrors `LoggingBus.startDefaultLoggers`: each logger receives
-  /// `InitializeLogger` and its subscription is set to exactly the channels of
+  /// `InitializeLogger` from a temporary reply address, as `addLogger` asks
+  /// it with `actor ? InitializeLogger(this)`, so the logger's answer goes
+  /// there rather than back to the logger, and its subscription is set to exactly the channels of
   /// the accepted levels, and `level` is remembered so a later
   /// [`EventStream::set_log_level`] can change the set. The accepted channels
   /// are subscribed and the channels `level` does not accept are unsubscribed,
@@ -422,7 +426,7 @@ impl EventStream {
     let loggers: Vec<ActorRef> = loggers.iter().filter(|logger| **logger != stdout).cloned().collect();
     let loggers = loggers.as_slice();
     for logger in loggers {
-      logger.tell(InitializeLogger::new(self.bus.clone()), logger.clone());
+      logger.tell(InitializeLogger::new(self.bus.clone()), Self::asker_of(logger));
     }
     self.system.run_until_idle();
     for candidate in LOG_LEVELS {
@@ -449,6 +453,15 @@ impl EventStream {
     if !keeps_stdout {
       self.unsubscribe_all(Some(stdout));
     }
+  }
+
+  /// Returns the temporary reply address below `/temp` that asks `logger`
+  /// to initialize, as the `PromiseActorRef` of Pekko's ask does, and takes
+  /// its answer.
+  fn asker_of(logger: &ActorRef) -> ActorRef {
+    let name = format!("${}", next_actor_id());
+    let path = ActorPath::from_root(logger.path().root().clone()).with_child("temp").with_child(&name);
+    next_actor_ref(path, Arc::new(FunctionBoundary::new(Arc::new(|_: &ActorRef, _: Message| {}))))
   }
 
   /// Subscribes the standard out logger to the levels `level` accepts and
