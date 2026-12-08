@@ -6764,6 +6764,10 @@ nodes:
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/typed/actor_context_ask_spec.rs
+    tests_not_counted:
+    - test: actor_context_ask_must_reach_live_target_in_another_actor_system_and_fail_after_stop
+      kind: auxiliary
+      reason: "#2010 で追加した、別の系の生きている宛先への ask と停止後の即失敗を確かめる回帰試験（AskPattern.scala:147-151）。原典のケースではない。"
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/ActorContextAskTest.java
   name: actor-typed-tests:ActorContextAskTest
@@ -7120,7 +7124,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典12件のうち7件（L74, L92, L103, L126, L141, L172, L180）を actor_system_spec.rs へ移植し、7件すべて通る。L172（null のメッセージ）は Rust では None の送信を ActorSystem::try_tell が InvalidMessageException で拒む形で移した（#1663）。残る5件は未移植のまま総数に含める：L137 は原典で pending、L147（uptime）・L155（threadFactory）・L165（executionContext）・L187（user guardian 向け MailboxSelector）は #1662 で追う。'
+    reason: '原典12件のうち11件（L74, L92, L103, L126, L141, L147, L155, L165, L172, L180, L187）を actor_system_spec.rs へ移植し、11件すべて通る。L172（null のメッセージ）は Rust では None の送信を ActorSystem::try_tell が InvalidMessageException で拒む形で移した（#1663）。L147（uptime）・L155（threadFactory）・L165（executionContext）・L187（user guardian 向け MailboxSelector）は #1662 で移した。L187 は原典がメッセージキューのクラス名を見るところを、容量5の bounded mailbox が6通目を dead letters に回す振る舞いで確かめる。残る L137 は原典で pending のため未移植のまま総数に含める。'
   needs:
     testkit: ['test-probe', 'expect-message', 'receive-message', 'test-inbox', 'log-capturing']
     premise_flags: ['thread-sleep', 'eventually']
@@ -7129,8 +7133,8 @@ nodes:
     coverage: approx
   cases:
     total: 12
-    ported: 7
-    passing: 7
+    ported: 11
+    passing: 11
     excluded: []
   rust:
     crate: fraktor-testkit-typed
@@ -8821,6 +8825,13 @@ nodes:
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/typed/message_adapter_spec.rs
+    tests_not_counted:
+    - test: message_adapters_must_stop_spawned_adapter_via_context_stop
+      kind: auxiliary
+      reason: "#2010 で追加した、spawn_message_adapter を context.stop で止めて dead letters へ流れることを確かめる回帰試験（ActorContextAdapter.scala:85-99）。原典のケースではない。"
+    - test: message_adapters_must_stop_shared_adapter_via_context_stop
+      kind: auxiliary
+      reason: "#2010 で追加した、共有 message_adapter を context.stop で止めて dead letters へ流れることを確かめる回帰試験（ActorContextAdapter.scala:85-99）。原典のケースではない。"
   goal: null
   verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/MonitorSpec.scala
@@ -35557,10 +35568,10 @@ nodes:
     module: testkit
     class: TestActorRefSpec
     test_cases_approx: 23
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典23件のうち #287 で20件を移植し、20件すべて成功した。残るケース3・5・6は、返信・再起動・ask の完了を送信直後に確かめるため、#234 の段7b（#259）の CallingThreadDispatcher を待つ。設計（docs/design/issue-182-test-actor-ref.md §7.2・§8）に従い、3件は総数に含めたまま未移植とし、待ちを加えて条件を弱めずに移植できるまで red を維持する。'
+    reason: '原典23件のうち #287 で20件を移植し、残るケース3・5・6（返信・再起動・ask の完了を送信直後に確かめる）を #259 の CallingThread の配送で移した。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'test-probe', 'event-filter', 'test-actor-ref', 'calling-thread-dispatcher']
     premise_flags: []
@@ -35569,8 +35580,8 @@ nodes:
     coverage: approx
   cases:
     total: 23
-    ported: 20
-    passing: 20
+    ported: 23
+    passing: 23
     excluded: []
   rust:
     crate: fraktor-testkit
@@ -35580,6 +35591,7 @@ nodes:
       kind: auxiliary
       reason: "#487 で追加した、Props::with_context のコンストラクタが TestActorRef::in_context で自身の子を pre_start より前に作れることを確認する補助試験。原典ケース1の nested はガーディアン配下なので、原典20件のどれにも対応しない。"
   goal: null
+  verified_against: v2.0.0
 - id: testkit/src/test/scala/org/apache/pekko/testkit/TestActorsSpec.scala
   name: testkit:TestActorsSpec
   kind: test
@@ -35641,10 +35653,10 @@ nodes:
     module: testkit
     class: TestFSMRefSpec
     test_cases_approx: 6
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: "原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread の dispatcher ID を選択したうえで通常の tell を運転まで待つため settle を挟む（実行基盤 #259）"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'within', 'await-cond', 'test-fsm-ref']
     premise_flags: []
@@ -35653,17 +35665,14 @@ nodes:
     coverage: approx
   cases:
     total: 6
-    ported: 5
-    passing: 5
+    ported: 6
+    passing: 6
     excluded: []
   rust:
     crate: fraktor-testkit
     test_file: crates/fraktor-testkit/tests/test_fsm_ref_spec.rs
-    tests_not_counted:
-    - test: allows_access_to_state_data
-      kind: deferred
-      reason: "原典 :38-40 の tell 直後の読みは、CallingThreadDispatcher の実行基盤（#259）が入るまで settle を挟む。"
   goal: G0issue181
+  verified_against: v2.0.0
 - id: testkit/src/test/java/org/apache/pekko/testkit/javadsl/TestKitApiTest.java
   name: testkit:TestKitApiTest
   kind: test

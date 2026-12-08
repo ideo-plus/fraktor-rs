@@ -27,6 +27,7 @@ use fraktor_actor_typed::{
 use fraktor_testkit_typed::{
   actor_test_kit::ActorTestKit,
   behavior_test_kit::{BehaviorTestKit, CapturedLogEvent},
+  logging_test_kit::LoggingTestKit,
 };
 
 #[test]
@@ -125,22 +126,25 @@ fn rejects_log_and_set_logger_name_outside_actor_thread() {
 }
 
 #[test]
-fn actor_context_adapter_log_is_noop_in_running_system() {
-  let kit = ActorTestKit::new("BehaviorTestKitLogTest");
+fn actor_context_adapter_log_publishes_in_running_system() {
+  let mut kit = ActorTestKit::new("BehaviorTestKitLogTest");
   let probe = kit.create_test_probe::<&'static str>();
   let reply_to = probe.actor_ref().clone();
 
   let actor = kit.spawn(Behaviors::receive(move |context, message: &'static str| {
     context.set_logger_name("kernel.typed.actor");
-    assert!(!context.log().is_enabled(LogLevel::Error));
+    assert!(context.log().is_enabled(LogLevel::Error));
     assert!(!context.log().is_enabled(LogLevel::Debug));
     context.log().info(message);
     reply_to.tell(message);
     Behaviors::same()
   }));
 
-  actor.tell("ok");
-  probe.expect_message("ok");
+  LoggingTestKit::info("ok").with_logger_name("kernel.typed.actor").expect(kit.system(), || {
+    actor.tell("ok");
+    probe.expect_message("ok");
+  });
+  kit.shutdown_test_kit();
 }
 
 // A child of the stubbed context starts on its own actor thread, so its

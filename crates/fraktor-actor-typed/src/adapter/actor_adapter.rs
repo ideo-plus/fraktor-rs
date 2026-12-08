@@ -16,23 +16,29 @@
 
 //! The kernel actor that runs a typed behavior.
 
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
 use core::{
   any::{Any, TypeId},
   convert::Infallible,
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::{Actor, ActorContext as ClassicActorContext, Props, Terminated as ClassicTerminated},
+  actor::{
+    dispatch_settings::DispatchSettings, Actor, ActorContext as ClassicActorContext, Props,
+    Terminated as ClassicTerminated,
+  },
   message::Message,
   supervision::SupervisorStrategy,
 };
 
 use crate::{
   actor_ref::ActorRef,
-  adapter::{ActorContextAdapter, AdaptMessage, AdaptWithRegisteredMessageAdapter, CarriedMessage, ClassicRef},
+  adapter::{
+    ActorContextAdapter, AdaptMessage, AdaptWithRegisteredMessageAdapter, CarriedMessage, ClassicRef, KernelActorLogger,
+  },
   behavior::{Behavior, Behaviors, Signal, Terminated},
   context::ErasedMessageAdapter,
+  props::{MailboxSelector, Props as TypedProps},
 };
 
 /// A kernel actor that lets a typed behavior handle its messages and
@@ -54,6 +60,7 @@ pub(crate) struct ActorAdapter<T: 'static> {
   on_failure: Option<Behavior<T>>,
   message_adapters: Vec<(TypeId, ErasedMessageAdapter<T>)>,
   message_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
+  logger: Option<KernelActorLogger>,
 }
 
 impl<T: Send + 'static> ActorAdapter<T> {
@@ -64,17 +71,37 @@ impl<T: Send + 'static> ActorAdapter<T> {
       on_failure: None,
       message_adapters: Vec::new(),
       message_adapter_ref: None,
+      logger: None,
     })
+  }
+
+  /// Returns the kernel recipe of an actor that runs `behavior` as `props`
+  /// choose.
+  ///
+  /// Mirrors `PropsAdapter.apply` (`PropsAdapter.scala:34-47`): a bounded
+  /// selector becomes the kernel mailbox id `bounded-capacity:<N>`, and a
+  /// selector from configuration names its id.
+  pub(crate) fn props_with(behavior: Behavior<T>, props: &TypedProps) -> Props {
+    let classic = Self::props(behavior);
+    match props.mailbox() {
+      | None => classic,
+      | Some(MailboxSelector::Bounded(capacity)) => {
+        classic.with_mailbox(&format!("{}{capacity}", DispatchSettings::BOUNDED_CAPACITY_PREFIX))
+      },
+      | Some(MailboxSelector::FromConfig(path)) => classic.with_mailbox(path),
+    }
   }
 
   fn handle_message(&mut self, classic: &mut ClassicActorContext<'_>, message: T) {
     let current = self.behavior.clone();
+    let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
     let mut context = ActorContextAdapter::new(
       classic,
       &current,
       &mut self.on_failure,
       &mut self.message_adapters,
       &mut self.message_adapter_ref,
+      logger,
     );
     let next = current.interpret_message(&mut context, message);
     if next.is_unhandled() {
@@ -97,12 +124,14 @@ impl<T: Send + 'static> ActorAdapter<T> {
 
   fn handle_signal(&mut self, classic: &mut ClassicActorContext<'_>, signal: &Signal) {
     let current = self.behavior.clone();
+    let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
     let mut context = ActorContextAdapter::new(
       classic,
       &current,
       &mut self.on_failure,
       &mut self.message_adapters,
       &mut self.message_adapter_ref,
+      logger,
     );
     let next = current.interpret_signal(&mut context, signal);
     if next.is_unhandled() {
@@ -119,12 +148,14 @@ impl<T: Send + 'static> ActorAdapter<T> {
       classic.stop(&classic.self_ref());
       return;
     }
+    let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
     let mut context = ActorContextAdapter::new(
       classic,
       current,
       &mut self.on_failure,
       &mut self.message_adapters,
       &mut self.message_adapter_ref,
+      logger,
     );
     self.behavior = next.canonicalize(current, &mut context);
   }
@@ -149,12 +180,14 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
   fn pre_start(&mut self, classic: &mut ClassicActorContext<'_>) {
     if self.behavior.is_alive() {
       let initial = self.behavior.clone();
+      let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
       let mut context = ActorContextAdapter::new(
         classic,
         &initial,
         &mut self.on_failure,
         &mut self.message_adapters,
         &mut self.message_adapter_ref,
+        logger,
       );
       self.behavior = initial.clone().start(&mut context).validate_as_initial();
     }
@@ -202,12 +235,14 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
   ) {
     self.install_behavior_on_failure();
     let current = self.behavior.clone();
+    let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
     let mut context = ActorContextAdapter::new(
       classic,
       &current,
       &mut self.on_failure,
       &mut self.message_adapters,
       &mut self.message_adapter_ref,
+      logger,
     );
     current.interpret_signal(&mut context, &Signal::PreRestart);
     self.behavior = Behaviors::stopped();
@@ -217,12 +252,14 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     self.install_behavior_on_failure();
     if !self.behavior.is_deferred() {
       let current = self.behavior.clone();
+      let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
       let mut context = ActorContextAdapter::new(
         classic,
         &current,
         &mut self.on_failure,
         &mut self.message_adapters,
         &mut self.message_adapter_ref,
+        logger,
       );
       current.interpret_signal(&mut context, &Signal::PostStop);
     }

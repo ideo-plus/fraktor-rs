@@ -183,6 +183,15 @@ path = "tests/testkit/logging_test_kit_test.rs"
 name = "logging_test_kit_mbt_test"
 path = "tests/testkit/logging_test_kit_mbt_test.rs"
 
+# Regression and MBT tests for real-system typed context.log() (#2037).
+[[test]]
+name = "actor_context_log_real_system_test"
+path = "tests/typed/actor_context_log_real_system_test.rs"
+
+[[test]]
+name = "actor_context_log_real_system_mbt_test"
+path = "tests/typed/actor_context_log_real_system_mbt_test.rs"
+
 [dev-dependencies]
 fraktor-actor-port = { path = "../fraktor-actor-port" }
 serde = { version = "1.0", features = ["derive"] }

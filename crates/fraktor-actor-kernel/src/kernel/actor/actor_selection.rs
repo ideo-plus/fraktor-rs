@@ -313,6 +313,10 @@ impl ActorSelection {
       self.post_unresolved(self.anchor().path(), Vec::new(), message, sender, false);
       return;
     }
+    if !self.anchor().has_cell() && !self.anchor().is_scatter_gather() {
+      Self::hand_over(self.anchor(), &self.inner.elements, message, sender, false);
+      return;
+    }
     let Some(actors) = self.inner.actors.upgrade() else {
       let root_path = ActorPath::from_root(self.inner.path.root().clone());
       self.post_unresolved(root_path, self.inner.elements.clone(), message, sender, false);
@@ -337,6 +341,10 @@ impl ActorSelection {
 
     let mut current = anchor.clone();
     for (index, element) in elements.iter().enumerate() {
+      if !current.has_cell() && !current.is_empty_local() {
+        Self::hand_over(&current, &elements[index..], message, sender, wildcard_fan_out);
+        return;
+      }
       let is_last = index + 1 == elements.len();
       match element {
         | SelectionPathElement::Parent => {
@@ -431,6 +439,31 @@ impl ActorSelection {
         self.post_unresolved(container, elements.to_vec(), message, sender, false);
       },
     }
+  }
+
+  /// Sends the selection of the `remaining` elements to `target`, which has
+  /// no cell to walk from.
+  ///
+  /// Mirrors the `case _` of `ActorSelection.deliverSelection`
+  /// (`ActorSelection.scala:264-267`): a reference without a cell gets
+  /// `sel.copy(elements = iter.toVector)` and handles it as any message, so
+  /// an ask reply address completes with it and a function reference hands
+  /// it to its function.
+  fn hand_over(
+    target: &ActorRef,
+    remaining: &[SelectionPathElement],
+    message: Message,
+    sender: ActorRef,
+    wildcard_fan_out: bool,
+  ) {
+    let selection = ActorSelectionMessage {
+      anchor_path: target.path(),
+      elements: remaining.to_vec(),
+      message,
+      sender: sender.clone(),
+      wildcard_fan_out,
+    };
+    target.send_message(Message::new(selection), sender);
   }
 
   fn post_unresolved(

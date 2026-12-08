@@ -142,7 +142,7 @@ impl SelectionAskDriver {
   fn poll_resolve(&mut self) {
     let future = self.identify.as_ref().expect("resolve started");
     let error = future.try_await_result(Duration::ZERO).expect_err("zero caller wait must return ActorNotFound");
-    assert_eq!(error.path(), &self.target.path());
+    assert_eq!(error.not_found().expect("an ActorNotFound").path(), &self.target.path());
     assert!(!future.is_completed(), "zero caller wait must leave Identify pending");
     self.resolution = ResolveResult::WaitLimitWithIdentifyQueued;
   }

@@ -30,7 +30,7 @@ use std::time::Instant;
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, ActorIdentity, ActorNotFound, Identify, PoisonPill, Props, ResolveOneFuture, Terminated,
+  Actor, ActorContext, ActorIdentity, Identify, PoisonPill, Props, ResolveOneError, ResolveOneFuture, Terminated,
 };
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
@@ -200,12 +200,12 @@ fn r5_resolve_one_returns_actor_not_found_immediately_for_missing_and_stopped() 
   let missing_path = root_of(spec.system()).with_child("user").with_child("missing");
   let missing_selection = spec.system().actor_selection(&missing_path);
   let started = Instant::now();
-  let err: ActorNotFound = missing_selection
+  let err = missing_selection
     .resolve_one(Timeout::new(Duration::from_secs(2)))
     .try_await_result(Duration::from_secs(2))
     .expect_err("missing path must fail with ActorNotFound");
   assert!(started.elapsed() < Duration::from_millis(500), "should fail immediately, took {:?}", started.elapsed());
-  assert_eq!(err.path(), &missing_path);
+  assert_eq!(err.not_found().expect("an ActorNotFound").path(), &missing_path);
   assert!(err.to_string().contains(&missing_path.to_string()), "display `{err}` should contain path `{missing_path}`");
 
   // Stopped actor
@@ -224,7 +224,7 @@ fn r5_resolve_one_returns_actor_not_found_immediately_for_missing_and_stopped() 
     .try_await_result(Duration::from_secs(2))
     .expect_err("stopped actor must fail with ActorNotFound");
   assert!(started.elapsed() < Duration::from_millis(500), "should fail immediately, took {:?}", started.elapsed());
-  assert_eq!(stopped_err.path(), &dead.path());
+  assert_eq!(stopped_err.not_found().expect("an ActorNotFound").path(), &dead.path());
 }
 
 #[test]
@@ -273,7 +273,7 @@ fn r7_resolve_one_wildcard_zero_matches_before_and_after_fanout() {
     .try_await_result(Duration::from_secs(2))
     .expect_err("unmatched wildcard before fan-out must fail with ActorNotFound");
   assert!(started.elapsed() < Duration::from_millis(500), "should fail immediately, took {:?}", started.elapsed());
-  assert_eq!(err.path(), &no_match);
+  assert_eq!(err.not_found().expect("an ActorNotFound").path(), &no_match);
 
   // After fan-out: wildcard_fan_out == true suppresses emptyRef, so timeout yields ActorNotFound
   let after_fanout = parent.path().with_child("*").with_child("missing");
@@ -285,7 +285,7 @@ fn r7_resolve_one_wildcard_zero_matches_before_and_after_fanout() {
     .try_await_result(Duration::from_millis(250))
     .expect_err("unmatched path after wildcard fan-out must fail with ActorNotFound");
   assert!(started.elapsed() >= timeout, "elapsed {:?} should be at least {:?}", started.elapsed(), timeout);
-  assert_eq!(err.path(), &after_fanout);
+  assert_eq!(err.not_found().expect("an ActorNotFound").path(), &after_fanout);
 }
 
 #[test]
@@ -299,7 +299,7 @@ fn r8_resolve_one_zero_timeout_returns_actor_not_found() {
     .resolve_one(Timeout::new(Duration::ZERO))
     .try_await_result(Duration::from_millis(100))
     .expect_err("zero timeout must fail with ActorNotFound");
-  assert_eq!(err.path(), &echo.path());
+  assert_eq!(err.not_found().expect("an ActorNotFound").path(), &echo.path());
 }
 
 // Pekko's `AskableActorSelection.internalAsk` builds a `PromiseActorRef`,
@@ -309,7 +309,8 @@ fn r8_resolve_one_zero_timeout_returns_actor_not_found() {
 // `LightArrayRevolverScheduler.scala` L180-186, L225-238). The port returns
 // that exception as `ScheduleError::SchedulerShutDown`, as its scheduler does,
 // so the ask fails with it at once and sends nothing (#1646). `resolveOne` asks
-// the same way, and the port folds the failed ask into `ActorNotFound`.
+// the same way and throws the same exception (`actor/ActorSelection.scala`
+// L75-83); the port returns it as `ResolveOneError::Refused` (#1799).
 #[test]
 fn r9_selection_ask_and_resolve_one_after_system_termination_fail_at_once_as_the_scheduler_has_shut_down() {
   let mut system = new_system("SelectionAfterTermSpec");
@@ -333,8 +334,11 @@ fn r9_selection_ask_and_resolve_one_after_system_termination_fail_at_once_as_the
 
   let resolve = selection.resolve_one(Timeout::new(Duration::from_secs(60)));
   assert!(resolve.is_completed(), "the resolve fails before it returns");
-  let resolve_err = resolve.try_await_result(Duration::ZERO).expect_err("resolve_one after termination must fail");
-  assert_eq!(resolve_err.path(), &echo.path());
+  assert_eq!(
+    resolve.try_await_result(Duration::ZERO),
+    Err(ResolveOneError::Refused(ScheduleError::SchedulerShutDown("cannot enqueue after timer shutdown".into()))),
+    "resolveOne on a terminated system fails as its scheduler has shut down, not as ActorNotFound (#1799)"
+  );
 }
 
 // Pekko's `AskableActorRef.internalAsk` looks at the recipient first: an
@@ -406,7 +410,7 @@ fn resolve_one_completes_identify_queued_before_clock_replacement() {
 
   system.set_clock(Arc::new(FixedClock(Duration::from_secs(120))));
   let error = pending.try_await_result(Duration::ZERO).expect_err("Identify is still queued");
-  assert_eq!(error.path(), &path);
+  assert_eq!(error.not_found().expect("an ActorNotFound").path(), &path);
   assert!(!pending.is_completed());
 
   system.run_until_idle();

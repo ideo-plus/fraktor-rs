@@ -511,8 +511,8 @@ fn pinned_dispatcher_without_factory_reports_manual_throughput() {
   assert_eq!(dispatcher.throughput(), Throughput::new(5));
 }
 
-/// `Manual` and `CallingThread` dispatchers stay manually driven even when the
-/// default dispatcher has a thread pool executor.
+/// `Manual` and `CallingThread` dispatchers do not inherit the default pool
+/// fallback even when the default dispatcher has a thread pool executor.
 #[test]
 fn manual_and_calling_thread_dispatchers_do_not_inherit_pool_fallback() {
   let dispatchers = Dispatchers::new(vec![
@@ -526,15 +526,41 @@ fn manual_and_calling_thread_dispatchers_do_not_inherit_pool_fallback() {
   let mut system = ActorSystem::with_setup("ManualExcluded", Arc::new(ChannelBoundary::new()), setup);
   assert_eq!(system.lookup_dispatcher("manual-disp").expect("manual").throughput(), Throughput::new(5));
   assert_eq!(system.lookup_dispatcher("calling-disp").expect("calling").throughput(), Throughput::new(5));
-  for id in ["manual-disp", "calling-disp"] {
-    let (names, named) = mpsc::channel();
-    let actor = system.actor_of(thread_name_echo(&names).with_dispatcher(id));
-    actor.tell("ping", system.dead_letters());
-    assert!(named.recv_timeout(Duration::from_millis(50)).is_err(), "{id} must not run on a background pool");
+
+  let (names, named) = mpsc::channel();
+  let manual_actor = system.actor_of(thread_name_echo(&names).with_dispatcher("manual-disp"));
+  manual_actor.tell("ping", system.dead_letters());
+  assert!(named.recv_timeout(Duration::from_millis(50)).is_err(), "manual-disp must not run on a background pool");
+  let deadline = std::time::Instant::now() + WAIT;
+  let manual_thread = loop {
     system.run_until_idle();
-    let thread_name = named.recv_timeout(WAIT).expect("ran when driven manually");
-    assert!(!thread_name.starts_with(&format!("ManualExcluded-{id}-")), "ran on pool {thread_name:?}");
-  }
+    match named.try_recv() {
+      | Ok(name) => break name,
+      | Err(mpsc::TryRecvError::Empty) => {
+        assert!(std::time::Instant::now() < deadline, "manual-disp ran when driven manually");
+        std::thread::sleep(Duration::from_millis(5));
+      },
+      | Err(mpsc::TryRecvError::Disconnected) => panic!("manual-disp sender disconnected"),
+    }
+  };
+  assert!(!manual_thread.starts_with("ManualExcluded-manual-disp-"), "ran on pool {manual_thread:?}");
+
+  let (names, named) = mpsc::channel();
+  let calling_actor = system.actor_of(thread_name_echo(&names).with_dispatcher("calling-disp"));
+  calling_actor.tell("ping", system.dead_letters());
+  let deadline = std::time::Instant::now() + WAIT;
+  let calling_thread = loop {
+    system.run_until_idle();
+    match named.try_recv() {
+      | Ok(name) => break name,
+      | Err(mpsc::TryRecvError::Empty) => {
+        assert!(std::time::Instant::now() < deadline, "calling-disp ran without a dedicated pool");
+        std::thread::sleep(Duration::from_millis(5));
+      },
+      | Err(mpsc::TryRecvError::Disconnected) => panic!("calling-disp sender disconnected"),
+    }
+  };
+  assert!(!calling_thread.starts_with("ManualExcluded-calling-disp-"), "ran on pool {calling_thread:?}");
 }
 
 /// An alias pointing to a deployment `pool-dispatcher` resolves in both

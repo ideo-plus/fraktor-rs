@@ -130,9 +130,12 @@ impl LoggingEvent {
   /// `DummyClassForStringSources`); the MDC carries the source under
   /// `pekkoSource`, then the event's own entries.
   pub fn from_log_event(event: &dyn LogEvent) -> Self {
-    let logger_name = match event.actor_log_class() {
-      | Some(class) => class.type_name().to_owned(),
-      | None => event.log_source().to_owned(),
+    let logger_name = match event.logger_name() {
+      | Some(name) => name.to_owned(),
+      | None => match event.actor_log_class() {
+        | Some(class) => class.type_name().to_owned(),
+        | None => event.log_source().to_owned(),
+      },
     };
     let mut mdc = BTreeMap::new();
     mdc.insert(SOURCE_KEY.to_owned(), event.log_source().to_owned());

@@ -18,15 +18,11 @@
 //   testkit/src/test/scala/org/apache/pekko/testkit/TestActorRefSpec.scala
 // Original test names are kept as comments next to the ported cases.
 //
-// Design: docs/design/issue-182-test-actor-ref.md. Twenty of the original's
-// twenty-three cases are ported here. Three cases are not in this file and
-// are moved after stage 7b (#259), the CallingThreadDispatcher, without a
-// weakened version:
-// - "support reply via sender()" (case 3)
-// - "restart when Kill:ed" (case 5)
-// - "support futures" (case 6)
-// Each of them checks that a message is handled before the next line runs,
-// on the sender's thread; that needs the CallingThreadDispatcher.
+// Design: docs/design/issue-182-test-actor-ref.md. All twenty-three of the
+// original's cases are ported here. Cases 3 ("support reply via sender()"),
+// 5 ("restart when Kill:ed") and 6 ("support futures") check that a message
+// is handled before the next line runs, on the sender's thread; they came
+// with the calling-thread dispatcher's delivery (#259).
 //
 // Differences from the original, recorded in the design:
 // - The original shares `counter`, `thread`, and `otherthread` between cases
@@ -58,16 +54,20 @@
 use core::any::Any;
 use core::time::Duration;
 
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting, Terminated,
+  Actor, ActorContext, ActorKilledException, Kill, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting, Terminated,
 };
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind};
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::supervision::{
+  Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy,
+};
 use fraktor_testkit::default_timeout::DefaultTimeout;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -175,6 +175,88 @@ impl Actor for ReplyActor {
       },
       | _ => {},
     }
+  }
+}
+
+/// Original: `SenderActor(replyActor)`, which asks `replyActor` and counts
+/// the replies down on the shared `counter`.
+struct SenderActor {
+  cell: TCell,
+  reply_actor: ActorRef,
+  counter: Arc<AtomicI32>,
+}
+
+impl Actor for SenderActor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.cell.record_thread();
+    let reply_actor = self.reply_actor.clone();
+    match string_of(&message) {
+      | Some("complex") => context.tell(&reply_actor, "complexRequest"),
+      | Some("complex2") => context.tell(&reply_actor, "complexRequest2"),
+      | Some("simple") => context.tell(&reply_actor, "simpleRequest"),
+      | Some("complexReply" | "simpleReply") => {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+      },
+      | _ => {},
+    }
+  }
+}
+
+/// Original: the child of "restart when Kill:ed", which counts its
+/// `preRestart` and `postRestart` down on the shared `counter`.
+struct KilledChild {
+  cell: TCell,
+  counter: Arc<AtomicI32>,
+}
+
+impl Actor for KilledChild {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    self.cell.record_thread();
+  }
+
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
+    self.counter.fetch_sub(1, Ordering::SeqCst);
+  }
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+    self.counter.fetch_sub(1, Ordering::SeqCst);
+  }
+}
+
+/// Original: the `boss` of "restart when Kill:ed", which builds its child as a
+/// `TestActorRef` named `child` under itself (the port in `pre_start`), sends
+/// it `Kill` on `"sendKill"`, and restarts a child that `Kill` failed.
+struct Boss {
+  cell: TCell,
+  counter: Arc<AtomicI32>,
+  child: Option<TestActorRef>,
+}
+
+impl Actor for Boss {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let (cell, counter) = (self.cell.child(), Arc::clone(&self.counter));
+    let props = Props::new(move || KilledChild { cell: cell.child(), counter: Arc::clone(&counter) });
+    let me = context.self_ref();
+    self.child = Some(TestActorRef::in_context(context, props, Some(&me), Some("child")).expect("the child starts"));
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.cell.record_thread();
+    if string_of(&message) == Some("sendKill") {
+      if let Some(child) = &self.child {
+        child.tell(Kill, context.self_ref());
+      }
+    }
+  }
+
+  /// Original: `OneForOneStrategy(maxNrOfRetries = 5, withinTimeRange =
+  /// 1.second)(List(classOf[ActorKilledException]))`, which restarts on
+  /// `ActorKilledException` and escalates every other failure.
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::one_for_one_with_window(RestartLimit::new(5), RestartWindow::Within(Duration::from_secs(1)))
+      .with_decider(
+        |_, cause| if cause.is::<ActorKilledException>() { Directive::Restart } else { Directive::Escalate },
+      )
   }
 }
 
@@ -494,6 +576,84 @@ fn stops_when_sent_a_poison_pill() {
   assert_eq!(terminated.target(), &target, "the Terminated must name the actor the poison pill stopped");
   assert!(a.is_terminated(), "the actor must be terminated after the poison pill");
   assert_thread(&cell.other_thread, test_thread);
+  spec.terminate();
+}
+
+// Original: "A TestActorRef should be an ActorRef, hence it must support
+// reply via sender()"
+#[test]
+fn supports_reply_via_sender() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let test_thread = std::thread::current().id();
+  let cell = TCell::new(test_thread);
+  let counter = Arc::new(AtomicI32::new(4));
+  let (server_cell, worker_cell) = (cell.child(), cell.child());
+  let server_ref = TestActorRef::from_props(
+    spec.system_mut(),
+    Props::new(move || ReplyActor { cell: server_cell.child(), worker_cell: worker_cell.child(), reply_to: None }),
+  );
+  let (client_cell, reply_actor, client_counter) = (cell.child(), server_ref.actor_ref(), Arc::clone(&counter));
+  let client_ref = TestActorRef::from_props(
+    spec.system_mut(),
+    Props::new(move || SenderActor {
+      cell: client_cell.child(),
+      reply_actor: reply_actor.clone(),
+      counter: Arc::clone(&client_counter),
+    }),
+  );
+  let no_sender = spec.system().dead_letters();
+
+  for message in ["complex", "simple", "simple", "simple"] {
+    client_ref.tell(message, no_sender.clone());
+  }
+  assert_eq!(counter.load(Ordering::SeqCst), 0);
+
+  counter.store(4, Ordering::SeqCst);
+  for message in ["complex2", "simple", "simple", "simple"] {
+    client_ref.tell(message, no_sender.clone());
+  }
+  assert_eq!(counter.load(Ordering::SeqCst), 0);
+
+  assert_thread(&cell.other_thread, test_thread);
+  spec.terminate();
+}
+
+// Original: "A TestActorRef should be an ActorRef, hence it must restart when
+// Kill:ed"
+#[test]
+fn restarts_when_killed() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let test_thread = std::thread::current().id();
+  let cell = TCell::new(test_thread);
+  let counter = Arc::new(AtomicI32::new(2));
+  let filter = EventFilter::typed("ActorKilledException");
+  let (boss_cell, boss_counter) = (cell.child(), Arc::clone(&counter));
+  let boss = TestActorRef::from_props(
+    spec.system_mut(),
+    Props::new(move || Boss { cell: boss_cell.child(), counter: Arc::clone(&boss_counter), child: None }),
+  );
+  let no_sender = spec.system().dead_letters();
+  filter.intercept_any(spec.system_mut(), || {
+    boss.tell("sendKill", no_sender);
+    assert_eq!(counter.load(Ordering::SeqCst), 0, "the child restarts before the send returns");
+  });
+  assert_thread(&cell.other_thread, test_thread);
+  spec.terminate();
+}
+
+// Original: "A TestActorRef should be an ActorRef, hence it must support
+// futures"
+#[test]
+fn supports_futures() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let cell = TCell::new(std::thread::current().id());
+  let worker_cell = cell.child();
+  let a = TestActorRef::from_props(spec.system_mut(), Props::new(move || WorkerActor::new(worker_cell.child())));
+  let f = a.actor_ref().ask("work");
+  // Original: "CallingThreadDispatcher means that there is no delay".
+  assert!(f.is_completed(), "the ask completes before the send returns");
+  let reply = f.await_result(default_timeout(&spec));
+  assert!(reply == "workDone", "the worker answers workDone, got {reply:?}");
   spec.terminate();
 }
 

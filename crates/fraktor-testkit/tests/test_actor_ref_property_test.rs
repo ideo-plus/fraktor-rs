@@ -34,6 +34,15 @@
 //   receive, the queued messages are echoed in the order they were sent, and
 //   the actor handled exactly one more message than it was queued.
 
+// The replay runs the actor on a dispatcher the recipe names, the hand-driven
+// default one, whose mailbox runs when the test drives the system: Pekko keeps
+// a dispatcher a `TestActorRef` or `TestFSMRef` recipe names
+// (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
+// calling-thread dispatcher, handles a message on the sender's thread (#259);
+// the same invariants of that default are not yet modelled or replayed here,
+// and #1972 rewrites them.
+//
+
 use core::any::Any;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -98,6 +107,15 @@ impl SplitMix64 {
 
 // ---------------------------------------------------------------------------
 // Helpers
+
+/// Names the hand-driven default dispatcher, so the actor keeps the delivery
+/// the I3, I12 and P5 properties were written for: a `tell` waits until the
+/// test drives the system. The default of `TestActorRef`, the calling-thread
+/// dispatcher, runs it on the sender's thread (#259); those properties of the
+/// default are not yet written (see the module comment).
+fn hand_driven(props: Props) -> Props {
+  props.with_dispatcher(DEFAULT_DISPATCHER_ID)
+}
 
 fn user_guardian_path() -> ActorPath {
   ActorPath::from_string(&format!("pekko://{SPEC_SYSTEM_NAME}")).expect("the root path parses").with_child("user")
@@ -676,7 +694,8 @@ fn p5_a_read_after_the_stop_ends_at_once() {
     let sink = dead.clone();
     let subscriber = spec.system_mut().actor_of(Props::new(move || DeadLetterSink { dead: sink.clone() }));
     spec.system().event_stream().subscribe(Some(subscriber), EventClass::of::<DeadLetter>());
-    let reference = TestActorRef::from_props(spec.system_mut(), Props::new(|| P5Actor { restarted: false }));
+    let reference =
+      TestActorRef::from_props(spec.system_mut(), hand_driven(Props::new(|| P5Actor { restarted: false })));
     let target = reference.actor_ref();
     match stop {
       | P5Stop::PoisonPill => reference.tell(PoisonPill, sender.clone()),
@@ -937,6 +956,7 @@ impl ReadDeadlines {
       assert!(failing_attempt != Some(attempt), "expected");
       TimeoutCounter { clock: clock.clone(), starts: starts.clone(), deliveries: deliveries.clone(), initial }
     })
+    .with_dispatcher(DEFAULT_DISPATCHER_ID)
   }
 
   fn restarting_parent(&mut self) -> ActorRef {
@@ -1232,7 +1252,7 @@ impl HeldDecision {
       instance: Instance { generation: generations.fetch_add(1, Ordering::Relaxed) + 1, failures: 0 },
       raised: child_raised.clone(),
     });
-    let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &parent);
+    let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), hand_driven(props), &parent);
     assert_eq!(child.underlying_snapshot::<Instance>(), Instance { generation: 1, failures: 0 });
     spec.system_mut().run_until_idle();
     child.tell(Fail, spec.system().dead_letters());
@@ -1434,7 +1454,7 @@ impl WaitingForGrandchild {
       pre_restarts: child_pre_restarts.clone(),
       grandchild_stopped: child_grandchild_stopped.clone(),
     });
-    let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &parent);
+    let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), hand_driven(props), &parent);
     spec.system_mut().run_until_idle();
     Self { spec, decisions, pre_restarts, grandchild_stopped, step_boundary, child }
   }
@@ -1477,7 +1497,7 @@ fn i12_read_of_a_child_suspended_by_its_failed_parent_returns_the_instance() {
     instance: Instance { generation: 7, failures: 0 },
     raised: child_raised.clone(),
   });
-  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &parent);
+  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), hand_driven(props), &parent);
   spec.system_mut().run_until_idle();
   parent.tell(Fail, spec.system().dead_letters());
   assert!(spec.system_mut().run_one(), "the parent handles its failing message");
@@ -1566,7 +1586,7 @@ fn i12_read_of_a_grandchild_suspended_through_its_parent_returns_the_instance() 
     instance: Instance { generation: 9, failures: 0 },
     raised: child_raised.clone(),
   });
-  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &middle);
+  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), hand_driven(props), &middle);
   spec.system_mut().run_until_idle();
   failing.tell(Fail, spec.system().dead_letters());
   assert!(spec.system_mut().run_one(), "the failing actor handles its failing message");
@@ -1630,7 +1650,7 @@ fn i12_read_after_a_failed_post_restart_returns_the_fresh_instance() {
     },
     post_restarts: child_post_restarts.clone(),
   });
-  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &parent);
+  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), hand_driven(props), &parent);
   spec.system_mut().run_until_idle();
   let sender = spec.system().dead_letters();
   child.tell(Fail, sender.clone());

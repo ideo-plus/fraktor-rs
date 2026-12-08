@@ -30,10 +30,12 @@ use std::time::Instant;
 
 use fraktor_actor_kernel::kernel::actor::Props;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor_system::WeakActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 
+use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use crate::test_kit::expected_messages::ClassOf;
 use crate::test_kit::set_auto_pilot::SetAutoPilot;
 use crate::test_kit::set_ignore::SetIgnore;
@@ -97,11 +99,13 @@ impl TestKitBase {
   /// # Panics
   ///
   /// Panics when the system refuses the actor or it does not start in time.
-  pub(crate) fn new(system: WeakActorSystem, settings: TestKitSettings, name: Option<&str>) -> Self {
+  pub(crate) fn new(system: &ActorSystem, settings: TestKitSettings, name: Option<&str>) -> Self {
+    let calling_thread = system.lookup_dispatcher(CALLING_THREAD_DISPATCHER_ID).is_ok();
+    let system = system.downgrade();
     let queue = Arc::new(TestActorQueue::new());
     let label =
       format!("{}-{}", name.unwrap_or(DEFAULT_TEST_ACTOR_NAME), TEST_ACTOR_ID.fetch_add(1, Ordering::Relaxed));
-    let test_actor = spawn_test_actor(&system, &label, Arc::clone(&queue));
+    let test_actor = spawn_test_actor(&system, &label, Arc::clone(&queue), calling_thread);
     let base = Self {
       system,
       test_actor,
@@ -651,8 +655,19 @@ impl TestKitBase {
 }
 
 /// Starts the test actor named `name` below `/system`, queueing into `queue`.
-fn spawn_test_actor(system: &WeakActorSystem, name: &str, queue: Arc<TestActorQueue>) -> ActorRef {
-  system
-    .system_actor_of(TestActor::props(queue), name)
-    .unwrap_or_else(|error| panic!("the test actor {name} could not start: {error:?}"))
+///
+/// The actor runs on the calling-thread dispatcher when the system knows it,
+/// as Pekko's `testActor` does (`TestKit.scala:188-198`), so a message sent
+/// to it is queued before `tell` returns. A system built without the
+/// testkit's dispatchers has no such dispatcher; there the actor runs on the
+/// default one, and a wait delivers what the system holds.
+fn spawn_test_actor(
+  system: &WeakActorSystem,
+  name: &str,
+  queue: Arc<TestActorQueue>,
+  calling_thread: bool,
+) -> ActorRef {
+  let props = TestActor::props(queue);
+  let props = if calling_thread { props.with_dispatcher(CALLING_THREAD_DISPATCHER_ID) } else { props };
+  system.system_actor_of(props, name).unwrap_or_else(|error| panic!("the test actor {name} could not start: {error:?}"))
 }
