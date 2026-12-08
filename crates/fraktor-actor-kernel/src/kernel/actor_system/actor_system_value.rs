@@ -110,7 +110,7 @@ pub struct ActorSystem {
   when_terminated: TerminationFuture,
   pub(super) boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
-  scheduler: Arc<LightArrayRevolverScheduler>,
+  pub(super) scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
   event_stream: EventStream,
   setup: ActorSystemSetup,
@@ -315,7 +315,7 @@ impl ActorSystem {
     // as Pekko's `systemActorOf` for the listener does not (#256).
     // A logging filter factory that started the unsubscriber leaves the
     // listener's watch behind a debug publication, which this drain sends.
-    system.drain_executor();
+    system.drain_executor(|executor| executor.run_until_idle());
     system
   }
 
@@ -769,17 +769,17 @@ impl ActorSystem {
   /// delivers (#938).
   pub fn run_until_idle(&mut self) {
     self.scheduler.fire_due_tasks();
-    self.drain_executor();
+    self.drain_executor(|executor| executor.run_until_idle());
   }
 
-  /// Runs the executor until idle, publishing each unsubscriber debug
-  /// event a drain leaves waiting.
-  fn drain_executor(&self) {
+  /// Runs the executor with `run` until idle, publishing each unsubscriber
+  /// debug event a drain leaves waiting.
+  pub(super) fn drain_executor(&self, run: fn(&Executor)) {
     // A drain can leave an unsubscriber debug event waiting: publish
     // it with no borrow of the executor held, then resume the drain,
     // so the notices that follow are delivered after it, in order.
     let drain = |executor: &Executor| {
-      executor.run_until_idle();
+      run(executor);
       executor.take_unsubscriber_debug()
     };
     let mut pending = Executor::lend(&self.executor, drain);
@@ -848,19 +848,17 @@ impl ActorSystem {
     self.when_terminated.clone()
   }
 
-  /// Stops the system and returns its end.
+  /// Starts the end of the system and returns its end.
   ///
   /// Mirrors `ActorSystem.terminate` (`ActorSystem.scala:680`, `:1120-1135`),
-  /// which starts the shutdown and answers its own `whenTerminated` future.
-  /// When `run-by-actor-system-terminate` is on, the call runs the system's
+  /// which only starts the shutdown: the end goes on as the system is driven,
+  /// where Pekko's dispatcher threads do that work. When
+  /// `run-by-actor-system-terminate` is on, the call runs the system's
   /// [`CoordinatedShutdown`](crate::kernel::actor_system::coordinated_shutdown::CoordinatedShutdown)
   /// with [`ActorSystemTerminateReason`], whose last phase terminates the
-  /// system; the system ends once the tasks of the earlier phases have ended
-  /// or timed out. Otherwise, or when the shutdown's phases leave out
-  /// `actor-system-terminate`, the call terminates the system directly.
-  /// Calling it again is a no-op that answers the same handle, as in Pekko.
-  /// The returned value is not `#[must_use]`, so an existing call that only
-  /// states the intent keeps compiling.
+  /// system. Otherwise, or when the shutdown's phases leave out
+  /// `actor-system-terminate`, the call starts the end directly. Calling it
+  /// again answers the same handle, as in Pekko.
   pub fn terminate(&mut self) -> TerminationFuture {
     if !self.is_terminated() {
       let run_by_terminate = self
@@ -876,12 +874,12 @@ impl ActorSystem {
     self.when_terminated.clone()
   }
 
-  /// Terminates the system without running its coordinated shutdown.
+  /// Starts the end of the system without running its coordinated shutdown.
   ///
   /// Mirrors `ActorSystemImpl.finalTerminate` (`ActorSystem.scala:1143-1148`).
   fn final_terminate(&self) {
     if !self.is_terminated() {
-      Executor::lend(&self.executor, |executor| executor.terminate_system());
+      Executor::lend(&self.executor, |executor| executor.begin_termination());
     }
   }
 
@@ -939,6 +937,7 @@ impl Drop for ActorSystem {
       || {
         self.terminate();
         self.final_terminate();
+        self.drain_executor(|executor| executor.run_end_until_idle());
       },
       || {
         let _settled = Executor::try_lend(&executor, |_| ());

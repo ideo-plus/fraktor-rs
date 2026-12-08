@@ -106,6 +106,7 @@ struct Traces {
   system_failure_test: Vec<Step>,
   root_failure_test: Vec<Step>,
   terminate_from_receive_test: Vec<Step>,
+  terminate_starts_only_test: Vec<Step>,
   deferred_reply_sender_test: Vec<Step>,
 }
 
@@ -126,6 +127,7 @@ impl Traces {
       ("systemFailureTest", self.system_failure_test),
       ("rootFailureTest", self.root_failure_test),
       ("terminateFromReceiveTest", self.terminate_from_receive_test),
+      ("terminateStartsOnlyTest", self.terminate_starts_only_test),
       ("deferredReplySenderTest", self.deferred_reply_sender_test),
     ]
     .into_iter()
@@ -564,8 +566,13 @@ impl World {
         system.run_until_idle();
       }),
       | "request(System)" => {
+        self.with(|system| system.terminate_and_run());
+      },
+      // `terminate()` only starts the end; the drive after it runs the end.
+      | "terminateStarts" => {
         self.with(|system| system.terminate());
       },
+      | "driveEnd" => self.with(ActorSystem::run_until_idle),
       | "request(SystemFailure)" | "request(RootFailure)" => self.with(|system| {
         let root = system.dead_letters().path().parent();
         let guardian = if action == "request(RootFailure)" { root } else { root.with_child("system") };
@@ -651,6 +658,8 @@ fn callback_name(action: &str) -> String {
 
 fn is_input(action: &str) -> bool {
   action == "drive"
+    || action == "terminateStarts"
+    || action == "driveEnd"
     || action == "requestDeferredReply"
     || action.starts_with("request(")
     || action.starts_with("registerHook(")
@@ -701,7 +710,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Difference>> {
 #[test]
 fn system_termination_runs_replay_on_the_system() {
   let runs = Traces::load(include_str!("system_termination_traces.json")).runs();
-  assert_eq!(runs.len(), 11, "every replayed run is in the fixture");
+  assert_eq!(runs.len(), 12, "every replayed run is in the fixture");
   let differences: Vec<_> = runs
     .into_iter()
     .filter_map(|(run, steps)| replay(run, &steps).err().map(|difference| format!("{run}, {difference}")))
@@ -747,7 +756,7 @@ fn assert_log_counts_of(run: &str, difference: &Difference, event: &str, counts:
 fn system_termination_replay_rejects_the_no_handler_mutant() {
   let mutant = Traces::load(include_str!("system_termination_no_handler_traces.json"));
   let runs = mutant.runs();
-  assert_eq!(runs.len(), 11);
+  assert_eq!(runs.len(), 12);
   for (run, steps) in runs {
     let difference = replay(run, &steps).expect_err("the system rejects the mutant's run");
     assert_log_counts(run, &difference, &["handler"], 0);
@@ -892,6 +901,21 @@ fn system_termination_replay_rejects_the_terminate_at_once_in_the_receive_mutant
       let post_stop = |log: &[String]| log.iter().position(|entry| entry == "postStop");
       assert!(post_stop(&difference.model.log) < returns(&difference.model.log), "{run}, {difference}");
       assert!(returns(&difference.system.log) < post_stop(&difference.system.log), "{run}, {difference}");
+    },
+  );
+}
+
+// Negative control (item 2226, S4): a copy where `terminate()` ends the system
+// inside the call. The system only starts the end, so when the caller has
+// called `terminate()` and not driven the system yet, nothing has ended.
+#[test]
+fn system_termination_replay_rejects_the_terminate_ends_in_the_call_mutant() {
+  assert_rejects_with(
+    include_str!("system_termination_terminate_ends_in_the_call_traces.json"),
+    &[("terminateStartsOnlyTest", "completeWhenTerminated", &["log", "stopped_hooks", "terminated", "outcome"])],
+    |run, difference| {
+      assert!(difference.model.log.iter().any(|entry| entry == "whenTerminated"), "{run}, {difference}");
+      assert!(difference.system.log.is_empty(), "{run}, {difference}");
     },
   );
 }

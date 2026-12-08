@@ -58,7 +58,7 @@ import ci_quint_parts  # noqa: E402
 import quint_net_report  # noqa: E402
 from ci_quint_parts import SPEC_PARTS, choose, specs_output  # noqa: E402
 from gha_expr import evaluate  # noqa: E402
-from merge_group_sweep import GitHub, Run, runs_to_cancel, sweep  # noqa: E402
+from merge_group_sweep import GitHub, PollConfig, Run, runs_to_cancel, sweep  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -1232,8 +1232,18 @@ class MergeGroupGateTakesASelfHostedRunner(unittest.TestCase):
         self.assertEqual(evaluate(pre_2081_gate, ci_context("merge_group")), SELF_HOSTED_LABELS)
 
 
-def queue_run(run_id: int, branch: str, created_at: str, event: str = "merge_group", status: str = "in_progress") -> Run:
-    return Run(run_id, "Main PR CI", event, status, branch, f"sha{run_id}", created_at)
+def queue_run(
+    run_id: int,
+    branch: str,
+    created_at: str,
+    event: str = "merge_group",
+    status: str = "in_progress",
+    name: str = "Main PR CI",
+    conclusion: str | None = None,
+) -> Run:
+    if conclusion is None:
+        return Run(run_id, name, event, status, branch, f"sha{run_id}", created_at)
+    return Run(run_id, name, event, status, branch, f"sha{run_id}", created_at, conclusion)
 
 
 GONE = "gh-readonly-queue/main/pr-1-aaa"
@@ -1242,17 +1252,54 @@ OWN = queue_run(9, "gh-readonly-queue/main/pr-3-ccc", "2026-12-07T08:00:00Z")
 
 
 class FakeGitHub(GitHub):
-    def __init__(self, runs, live, recheck=None, merged=(), fail_refs=False):
+    def __init__(
+        self,
+        runs,
+        live,
+        recheck=None,
+        merged=(),
+        fail_refs=False,
+        *,
+        run_states=None,
+        live_sequence=None,
+        cancel_errors=None,
+        force_cancel_errors=None,
+    ):
         super().__init__("o/r")
         self.runs, self.live, self.recheck, self.merged_shas, self.fail_refs = runs, live, recheck, merged, fail_refs
+        self.run_states = {run_id: list(states) for run_id, states in (run_states or {}).items()}
+        self.live_sequence = list(live_sequence) if live_sequence is not None else None
+        self.cancel_errors = dict(cancel_errors or {})
+        self.force_cancel_errors = dict(force_cancel_errors or {})
         self.cancelled = []
+        self.force_cancelled = []
+        self.events = []
+        self._runs_by_id = {run.id: run for run in runs}
 
     def run(self, run_id):
-        return OWN
+        if str(run_id) == str(OWN.id):
+            return OWN
+        numeric_id = int(run_id)
+        self.events.append(("run", numeric_id))
+        if numeric_id in self.run_states and self.run_states[numeric_id]:
+            state = self.run_states[numeric_id].pop(0) if len(self.run_states[numeric_id]) > 1 else self.run_states[numeric_id][0]
+            if isinstance(state, Exception):
+                raise state
+            return state
+        base = self._runs_by_id[numeric_id]
+        if numeric_id in self.cancelled or numeric_id in self.force_cancelled:
+            return queue_run(base.id, base.head_branch, base.created_at, base.event, "completed", base.name, "cancelled")
+        return base
 
     def queue_branches(self, prefix="gh-readonly-queue/"):
+        self.events.append(("queue_branches", prefix))
         if self.fail_refs:
             raise subprocess.CalledProcessError(1, "gh")
+        if prefix == "gh-readonly-queue/" and self.live_sequence is not None:
+            current = self.live_sequence.pop(0) if len(self.live_sequence) > 1 else self.live_sequence[0]
+            if isinstance(current, Exception):
+                raise current
+            return {branch for branch in current if branch.startswith(prefix)}
         live = self.recheck if self.recheck is not None and prefix != "gh-readonly-queue/" else self.live
         return {branch for branch in live if branch.startswith(prefix)}
 
@@ -1263,7 +1310,16 @@ class FakeGitHub(GitHub):
         return sha in self.merged_shas
 
     def cancel(self, run_id):
+        self.events.append(("cancel", run_id))
+        if run_id in self.cancel_errors:
+            raise self.cancel_errors[run_id]
         self.cancelled.append(run_id)
+
+    def force_cancel(self, run_id):
+        self.events.append(("force_cancel", run_id))
+        if run_id in self.force_cancel_errors:
+            raise self.force_cancel_errors[run_id]
+        self.force_cancelled.append(run_id)
 
 
 class MergeGroupSweep(unittest.TestCase):
@@ -1314,8 +1370,111 @@ class MergeGroupSweep(unittest.TestCase):
         github = FakeGitHub([merged, dropped], self.live, recheck=set(), merged={merged.head_sha})
         lines = sweep(github, "9", "main")
         self.assertEqual(github.cancelled, [1, 2])
+        self.assertEqual(github.force_cancelled, [])
         self.assertIn(f"| 1 | Main PR CI | `{GONE}` | マージ済みのグループ | 止めた |", lines)
         self.assertIn("| 2 | Main PR CI | `gh-readonly-queue/main/pr-5-eee` | 消えたグループ | 止めた |", lines)
+
+    def test_stuck_queued_run_calls_force_cancel_and_never_reports_stopped_when_still_queued(self):
+        stuck = queue_run(1, GONE, "2026-12-07T07:50:00Z", status="queued", name="Review Thread Resolution")
+
+        def pre_1911_sweep_result(gh: FakeGitHub, run: Run) -> str:
+            gh.cancel(run.id)
+            return "止めた"
+
+        pre_fix_gh = FakeGitHub([stuck], self.live, recheck=set(), run_states={1: [stuck]})
+        self.assertEqual(pre_1911_sweep_result(pre_fix_gh, stuck), "止めた")
+        self.assertEqual(pre_fix_gh.force_cancelled, [])
+
+        github = FakeGitHub([stuck], self.live, recheck=set(), run_states={1: [stuck]})
+        lines = sweep(github, "9", "main", PollConfig(attempts=2, interval=0))
+        self.assertEqual(github.cancelled, [1])
+        self.assertEqual(github.force_cancelled, [1])
+        cancel_idx = github.events.index(("cancel", 1))
+        force_idx = github.events.index(("force_cancel", 1))
+        self.assertIn(("queue_branches", "gh-readonly-queue/"), github.events[cancel_idx + 1:force_idx])
+        self.assertIn(f"| 1 | Review Thread Resolution | `{GONE}` | 消えたグループ | 止まらなかった（status=queued） |", lines)
+        self.assertNotIn("止めた", lines[-1])
+
+    def test_normal_cancel_polls_before_escalating_to_force_cancel(self):
+        slow = queue_run(1, GONE, "2026-12-07T07:50:00Z", status="in_progress")
+        done = queue_run(1, GONE, "2026-12-07T07:50:00Z", status="completed", conclusion="cancelled")
+        sleeps = []
+        github = FakeGitHub([slow], self.live, recheck=set(), run_states={1: [slow, done]})
+        lines = sweep(github, "9", "main", PollConfig(attempts=3, interval=1.0, sleep=sleeps.append))
+        self.assertEqual(github.cancelled, [1])
+        self.assertEqual(github.force_cancelled, [])
+        self.assertEqual(sleeps, [1.0])
+        self.assertIn(f"| 1 | Main PR CI | `{GONE}` | 消えたグループ | 止めた |", lines)
+
+    def test_force_cancel_that_completes_records_final_state(self):
+        stuck = queue_run(1, GONE, "2026-12-07T07:50:00Z", status="queued", name="Review Thread Resolution")
+        done = queue_run(
+            1, GONE, "2026-12-07T07:50:00Z", status="completed", name="Review Thread Resolution", conclusion="cancelled"
+        )
+        github = FakeGitHub([stuck], self.live, recheck=set(), run_states={1: [stuck, stuck, done]})
+        lines = sweep(github, "9", "main", PollConfig(attempts=2, interval=0))
+        self.assertEqual(github.cancelled, [1])
+        self.assertEqual(github.force_cancelled, [1])
+        cancel_idx = github.events.index(("cancel", 1))
+        force_idx = github.events.index(("force_cancel", 1))
+        self.assertIn(("queue_branches", "gh-readonly-queue/"), github.events[cancel_idx + 1:force_idx])
+        self.assertIn(f"| 1 | Review Thread Resolution | `{GONE}` | 消えたグループ | 止めた（force-cancel） |", lines)
+
+    def test_reappearing_ref_before_force_cancel_skips_force_cancel(self):
+        stuck = queue_run(1, GONE, "2026-12-07T07:50:00Z", status="queued", name="Review Thread Resolution")
+        github = FakeGitHub(
+            [stuck],
+            self.live,
+            recheck=set(),
+            run_states={1: [stuck]},
+            live_sequence=[self.live, self.live | {GONE}],
+        )
+        lines = sweep(github, "9", "main", PollConfig(attempts=1, interval=0))
+        self.assertEqual(github.cancelled, [1])
+        self.assertEqual(github.force_cancelled, [])
+        self.assertIn("止めない", lines[-1])
+        self.assertNotIn("止めた", lines[-1])
+
+    def test_own_missing_before_force_cancel_skips_force_cancel_and_stops_sweep(self):
+        first = queue_run(1, GONE, "2026-12-07T07:50:00Z", status="queued", name="Review Thread Resolution")
+        second = queue_run(2, "gh-readonly-queue/main/pr-5-eee", "2026-12-07T07:51:00Z", status="in_progress")
+        github = FakeGitHub(
+            [first, second],
+            self.live,
+            recheck=set(),
+            run_states={1: [first]},
+            live_sequence=[self.live, {LIVE}],
+        )
+        lines = sweep(github, "9", "main", PollConfig(attempts=1, interval=0))
+        self.assertEqual(github.cancelled, [1])
+        self.assertEqual(github.force_cancelled, [])
+        self.assertIn("止めない", lines[-1])
+        self.assertNotIn("止めた", lines[-1])
+
+    def test_ref_read_error_before_force_cancel_skips_force_cancel_and_stops_sweep(self):
+        first = queue_run(1, GONE, "2026-12-07T07:50:00Z", status="queued", name="Review Thread Resolution")
+        second = queue_run(2, "gh-readonly-queue/main/pr-5-eee", "2026-12-07T07:51:00Z", status="in_progress")
+        github = FakeGitHub(
+            [first, second],
+            self.live,
+            recheck=set(),
+            run_states={1: [first]},
+            live_sequence=[self.live, subprocess.CalledProcessError(1, "gh")],
+        )
+        lines = sweep(github, "9", "main", PollConfig(attempts=1, interval=0))
+        self.assertEqual(github.cancelled, [1])
+        self.assertEqual(github.force_cancelled, [])
+        self.assertIn("止めない", lines[-1])
+        self.assertNotIn("止めた", lines[-1])
+
+    def test_http_409_on_normal_cancel_is_recorded_without_force_cancel(self):
+        ghost = queue_run(1, GONE, "2026-12-07T07:50:00Z", status="queued")
+        err = subprocess.CalledProcessError(1, "gh", stderr="gh: Cannot cancel a workflow run that has not been queued yet (HTTP 409)")
+        github = FakeGitHub([ghost], self.live, recheck=set(), cancel_errors={1: err})
+        lines = sweep(github, "9", "main", PollConfig(attempts=1, interval=0))
+        self.assertEqual(github.cancelled, [])
+        self.assertEqual(github.force_cancelled, [])
+        self.assertIn("止められなかった（gh: Cannot cancel a workflow run that has not been queued yet (HTTP 409)）", lines[-1])
 
     def test_the_workflow_runs_only_on_merge_groups_and_may_cancel_runs(self):
         workflow = load("merge-group-sweep.yml")

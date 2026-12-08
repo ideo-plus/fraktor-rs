@@ -380,7 +380,7 @@ fn drive_with_hook_wait(system: &mut ActorSystem, worker: &ActorRef) -> bool {
     Props::new(move || WaitingHook { guardian: guardian.clone(), received: Arc::clone(&hook_received) }),
   );
   system.run_until_idle();
-  let future = system.terminate();
+  let future = system.terminate_and_run();
   assert_eq!(received.load(Ordering::SeqCst), 1);
   assert!(!future.is_completed());
 
@@ -400,7 +400,7 @@ fn drive_during_shutdown(
       system.actor_of(worker_props(boundary));
       system.run_until_idle();
       worker.tell("fatal", system.dead_letters());
-      returned_fatal(|| system.terminate())
+      returned_fatal(|| system.terminate_and_run())
     },
     | ShutdownDrive::Reserved => {
       let sender = system.dead_letters();
@@ -452,7 +452,7 @@ fn fatal_delivery_contexts_reject_the_legacy_quint_traces() {
     let observed = drive_context(&mut system, &boundary, trace.context).system_state(&boundary, &future);
     assert_ne!(observed, trace.legacy[1], "{:?}, exit on = {}", trace.context, trace.exit_on);
     assert_eq!(observed, trace.fixed[1], "{:?}, exit on = {}", trace.context, trace.exit_on);
-    system.terminate();
+    system.terminate_and_run();
     assert_eq!(boundary.counts.callbacks.load(Ordering::SeqCst), 1);
   }
 }
