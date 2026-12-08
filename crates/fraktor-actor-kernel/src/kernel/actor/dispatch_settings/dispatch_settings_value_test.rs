@@ -351,3 +351,34 @@ fn custom_mailbox_stash_falls_back_in_three_steps_without_inheriting_default_mai
     Ok((CapacityLimit::Unlimited, limited(40)))
   );
 }
+
+// `Mailboxes.lookupConfigurator` (`Mailboxes.scala:221-225`) reads a
+// `bounded-capacity:<N>` id before any configuration.
+#[test]
+fn a_bounded_capacity_id_is_a_bounded_mailbox_of_that_capacity() {
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox("bounded-capacity:5", MailboxDefinition::new(Some(limited(9)), None));
+  let definition = settings.resolve_mailbox("bounded-capacity:5").expect("the id resolves");
+  assert_eq!(definition, Some(MailboxDefinition::new(Some(limited(5)), None)));
+  assert!(matches!(settings.mailbox_kind("bounded-capacity:5"), Some(MailboxKind::Bounded)));
+  assert_eq!(settings.resolve_capacities(None, Some("bounded-capacity:5")).map(|(mailbox, _)| mailbox), Ok(limited(5)));
+}
+
+#[test]
+fn a_bounded_capacity_id_without_a_positive_count_names_no_mailbox() {
+  let settings = DispatchSettings::new();
+  for id in ["bounded-capacity:", "bounded-capacity:0", "bounded-capacity:-1", "bounded-capacity:abc"] {
+    assert_eq!(settings.resolve_mailbox(id), Ok(None), "{id}");
+    assert!(settings.mailbox_kind(id).is_none(), "{id}");
+  }
+}
+
+// actor-typed's `reference.conf` defines `pekko.actor.typed.default-mailbox`
+// as a `SingleConsumerOnlyUnboundedMailbox`.
+#[test]
+fn the_typed_default_mailbox_is_a_builtin_unbounded_mailbox() {
+  let settings = DispatchSettings::new();
+  let id = "pekko.actor.typed.default-mailbox";
+  assert_eq!(settings.resolve_mailbox(id), Ok(Some(MailboxDefinition::default())));
+  assert!(matches!(settings.mailbox_kind(id), Some(MailboxKind::Unbounded)));
+}

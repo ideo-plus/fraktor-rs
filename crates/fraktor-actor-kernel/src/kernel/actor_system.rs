@@ -21,6 +21,7 @@ mod actor_name_arg_seal;
 #[cfg(feature = "blocking-api")]
 mod actor_system_blocking;
 mod actor_system_dispatchers;
+mod actor_system_extensions;
 #[cfg(feature = "test-support")]
 mod actor_system_fsm_timers;
 mod actor_system_guardians;
@@ -31,10 +32,12 @@ mod configuration;
 pub mod coordinated_shutdown;
 mod fatal_error_settings;
 mod invalid_actor_system_name_exception;
+mod platform;
 mod rejected_execution_exception;
 mod settings;
 #[cfg(feature = "blocking-api")]
 mod signal_waker;
+mod system_platform;
 mod system_uid;
 mod terminate_and_run;
 mod termination_failure;
@@ -56,6 +59,7 @@ pub use rejected_execution_exception::RejectedExecutionException;
 pub use settings::Settings;
 #[cfg(feature = "blocking-api")]
 pub(crate) use signal_waker::SignalWaker;
+pub(crate) use system_platform::SystemPlatform;
 pub(crate) use system_uid::SystemUid;
 pub use termination_failure::TerminationFailure;
 pub use termination_future::TerminationFuture;

@@ -65,7 +65,13 @@ impl MailboxStatus {
 
   /// Returns whether the scheduled bit is set (Pekko's `isScheduled`).
   pub(crate) fn is_scheduled(&self) -> bool {
-    self.load() & SCHEDULED != 0
+    Self::is_scheduled_in(self.load())
+  }
+
+  /// Returns whether the status word `status` has the scheduled bit set
+  /// (Pekko's `Mailbox.isScheduled`, `(currentStatus & Scheduled) != 0`).
+  pub(crate) const fn is_scheduled_in(status: u32) -> bool {
+    status & SCHEDULED != 0
   }
 
   /// Returns whether the "has system messages" flag is up.

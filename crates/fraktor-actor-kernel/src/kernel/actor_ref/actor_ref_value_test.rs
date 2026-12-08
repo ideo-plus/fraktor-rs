@@ -149,7 +149,6 @@ impl ActorRef {
       | Endpoint::RoutedBoundary(routed) => Arc::strong_count(routed),
       | Endpoint::DeadLetters(dead_letters) => Arc::strong_count(dead_letters),
       | Endpoint::Routed(routed) => Arc::strong_count(routed),
-      | Endpoint::ScatterGather(routees) => Arc::strong_count(routees),
     }
   }
 }

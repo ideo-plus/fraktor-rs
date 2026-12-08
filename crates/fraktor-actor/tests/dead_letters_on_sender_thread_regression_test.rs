@@ -17,9 +17,10 @@
 // Regression tests for issue #286: two shapes the sender-thread routing
 // must keep.
 //
-// - A system that has terminated discards a refused envelope. A subscriber
-//   of another system that was subscribed to the terminated system's event
-//   stream receives nothing further.
+// - A system that has terminated still routes a refused envelope to its
+//   dead letters, as Pekko's does (#2017): a subscriber of another system
+//   that was subscribed to the terminated system's event stream receives
+//   one more `DeadLetter` for each later send.
 // - An immediate DeathWatch notice for a watcher that has already stopped
 //   is routed as the notice itself: a `Terminated` is a suppressed type in
 //   the port's dead letter rules, so it surfaces as a
@@ -87,7 +88,7 @@ fn stopped_actor(system: &mut ActorSystem) -> ActorRef {
 }
 
 #[test]
-fn a_tell_after_the_system_terminated_publishes_nothing() {
+fn a_tell_after_the_system_terminated_publishes_a_dead_letter() {
   let mut system_a = ActorSystem::new("RefusedRouteAfterTerminateA", Arc::new(ChannelBoundary::new()));
   let mut system_b = ActorSystem::new("RefusedRouteAfterTerminateB", Arc::new(ChannelBoundary::new()));
   let target = stopped_actor(&mut system_a);
@@ -105,14 +106,18 @@ fn a_tell_after_the_system_terminated_publishes_nothing() {
   system_a.terminate_and_run();
   // Stopping the system may clean up what its mailboxes still held, and the
   // listener is a real actor now, so the record up to here is the baseline.
-  // What the contract forbids is a publication caused by a later send.
   let after_terminate = log.lock().unwrap().len();
 
+  // Pekko's stopped cell keeps the dead letter mailbox, whose `enqueue`
+  // tells `deadLetters`, which publishes whatever the system's state
+  // (`AbstractDispatcher.scala:282`, `Mailboxes.scala:54-55`,
+  // `ActorRef.scala:705-714`): the later send publishes one dead letter,
+  // on the sender's thread (#2017).
   target.tell("after-terminate", sender);
   assert_eq!(
-    log.lock().unwrap().len(),
-    after_terminate,
-    "a terminated system discards the refused envelope, as its closed executor queue did"
+    log.lock().unwrap()[after_terminate..],
+    [Seen::Text("after-terminate")],
+    "a terminated system routes the refused envelope to its dead letters, as Pekko's does"
   );
 }
 

@@ -24,6 +24,7 @@ use crate::kernel::actor::logging::event_origin::EventOrigin;
 use crate::kernel::actor::logging::log_event::LogEvent;
 use crate::kernel::actor::logging::log_level::LogLevel;
 use crate::kernel::actor::logging::ActorLogClass;
+use crate::kernel::actor::logging::LogMarker;
 use crate::kernel::actor::logging::Mdc;
 
 /// A debug event.
@@ -38,7 +39,9 @@ pub struct Debug {
   log_source: String,
   log_class: i32,
   actor_log_class: Option<ActorLogClass>,
+  logger_name: Option<String>,
   message: String,
+  marker: Option<LogMarker>,
   mdc: Mdc,
 }
 
@@ -52,16 +55,37 @@ impl Debug {
       log_source,
       log_class,
       actor_log_class: None,
+      logger_name: None,
       message: message.to_string(),
+      marker: None,
       mdc: empty_mdc(),
     }
   }
 
+  /// Returns this event carrying `marker`.
+  #[must_use]
+  pub fn with_marker(mut self, marker: LogMarker) -> Self {
+    self.marker = Some(marker);
+    self
+  }
+
+  /// Returns the marker this event carries, if any.
+  pub const fn marker(&self) -> Option<&LogMarker> {
+    self.marker.as_ref()
+  }
+
   /// Attaches the publisher's diagnostic context and source actor type.
   #[must_use]
-  pub(crate) fn with_diagnostics(mut self, mdc: Mdc, actor_log_class: Option<ActorLogClass>) -> Self {
+  pub fn with_diagnostics(mut self, mdc: Mdc, actor_log_class: Option<ActorLogClass>) -> Self {
     self.mdc = mdc;
     self.actor_log_class = actor_log_class;
+    self
+  }
+
+  /// Attaches an explicit logger name to this event.
+  #[must_use]
+  pub fn with_logger_name(mut self, logger_name: String) -> Self {
+    self.logger_name = Some(logger_name);
     self
   }
 }
@@ -83,6 +107,10 @@ impl LogEvent for Debug {
     self.actor_log_class
   }
 
+  fn logger_name(&self) -> Option<&str> {
+    self.logger_name.as_deref()
+  }
+
   fn message(&self) -> &str {
     &self.message
   }
@@ -101,5 +129,9 @@ impl LogEvent for Debug {
 
   fn cause_name(&self) -> Option<&str> {
     None
+  }
+
+  fn marker(&self) -> Option<&LogMarker> {
+    Debug::marker(self)
   }
 }

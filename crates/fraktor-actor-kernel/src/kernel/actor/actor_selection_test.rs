@@ -41,6 +41,9 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
+// The traces ask, which only the blocking waits' build offers.
+#[cfg(feature = "blocking-api")]
+mod selection_cellless_anchor_mbt_test;
 #[cfg(feature = "test-support")]
 mod selection_incarnation_mbt_test;
 mod temp_container_mbt_test;
@@ -623,6 +626,61 @@ fn a_selection_from_a_path_that_resolved_to_no_actor_reaches_dead_letters_instea
 
   assert!(seen.lock().is_empty(), "an actor got a message through a missing anchor: {:?}", seen.lock());
   assert_eq!(*generations.dead.lock(), ["/user/p/missing", "/user/p/missing"]);
+}
+#[cfg(feature = "blocking-api")]
+#[test]
+fn a_selection_from_an_ask_reply_address_completes_the_ask_with_the_selection_of_the_remaining_path() {
+  let mut generations = Generations::new();
+  let askee = generations.system.actor_of_named(generations.recorder_props(), "askee").expect("the askee starts");
+  generations.system.run_until_idle();
+  let answer = askee.ask("question");
+  generations.system.run_until_idle();
+  let reply_address = generations.received.lock().pop().expect("the askee saw the reply address");
+
+  generations.send(&ActorSelection::from_path(reply_address.clone(), "x/y"), &askee);
+
+  let reply = answer.try_await_result(core::time::Duration::ZERO).expect("the selection completed the ask");
+  let selection = reply.downcast_ref::<super::ActorSelectionMessage>().expect("the ask completed with the selection");
+  assert_eq!(selection.unresolved_path(), reply_address.path().with_child("x").with_child("y"));
+  assert_eq!(selection.message().downcast_ref::<&str>(), Some(&"ping"));
+  assert_eq!(selection.sender(), &askee);
+  assert!(generations.dead.lock().is_empty(), "a dead letter: {:?}", generations.dead.lock());
+}
+
+#[test]
+fn a_function_reference_on_the_path_gets_the_selection_of_the_remaining_path() {
+  let mut generations = Generations::new();
+  let seen = Arc::new(spin::Mutex::new(Vec::new()));
+  let (parent, _child) = spawn_family(&mut generations, &seen);
+  let got = Arc::new(spin::Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&got);
+  let function = crate::kernel::executor::Executor::lend(generations.system.executor_for_test(), |executor| {
+    executor.add_function_ref(&parent, move |_, message: Message| {
+      if let Some(selection) = message.downcast_ref::<super::ActorSelectionMessage>() {
+        recorded.lock().push(selection.unresolved_path());
+      }
+    })
+  })
+  .as_actor_ref();
+
+  generations.send(&ActorSelection::from_path(function.clone(), "x"), &parent);
+  generations.send(&ActorSelection::from_path(function.clone(), ".."), &parent);
+  generations.send(&ActorSelection::from_path(parent.clone(), &format!("{}/y", function.path().name())), &parent);
+
+  let below = |name: &str| function.path().with_child(name);
+  assert_eq!(*got.lock(), [below("x"), below(".."), below("y")]);
+  assert!(seen.lock().is_empty(), "an actor got the message: {:?}", seen.lock());
+  assert!(generations.dead.lock().is_empty(), "a dead letter: {:?}", generations.dead.lock());
+}
+
+#[test]
+fn a_selection_from_dead_letters_with_a_non_empty_path_is_one_dead_letter_to_dead_letters() {
+  let mut generations = Generations::new();
+  let dead_letters = generations.system.dead_letters();
+
+  generations.send(&ActorSelection::from_path(dead_letters.clone(), "x"), &dead_letters);
+
+  assert_eq!(*generations.dead.lock(), ["/deadLetters"]);
 }
 
 #[test]

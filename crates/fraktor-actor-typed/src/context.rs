@@ -21,11 +21,15 @@ mod ask_request;
 mod child_behavior;
 mod erased_actor_context;
 mod erased_context_view;
+mod schedule_once_payload;
 mod sent_ask;
+mod typed_schedule_once_payload;
 
 pub use actor_context::{ActorContext, ErasedMessageAdapter};
 pub use ask_request::{AskRequest, ErasedAskRequestSender, ErasedAskResponseMapper};
 pub use child_behavior::ChildBehavior;
 pub use erased_actor_context::ErasedActorContext;
 pub(crate) use erased_context_view::ErasedContextView;
+pub use schedule_once_payload::ScheduleOncePayload;
 pub use sent_ask::SentAsk;
+pub(crate) use typed_schedule_once_payload::TypedScheduleOncePayload;

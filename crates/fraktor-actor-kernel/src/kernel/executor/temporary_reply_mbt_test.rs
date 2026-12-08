@@ -28,10 +28,12 @@ use serde::Deserialize;
 use spin::Mutex;
 
 use crate::kernel::actor::{
-  Actor, ActorContext, ActorKilledException, IllegalStateException, PoolKind, Props, RouterConfig, Status, Terminated,
+  Actor, ActorContext, ActorKilledException, DeadLetter, IllegalStateException, PoolKind, Props, RouterConfig, Status,
+  Terminated,
 };
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::event::EventClass;
 use crate::kernel::executor::{ScatterGatherTimeoutKey, SharedTables};
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{AskError, AskFuture};
@@ -108,6 +110,7 @@ enum Layout {
 enum Outcome {
   Pending,
   Replied,
+  Failed,
   TimedOut,
   NoRoutees,
   Stopped,
@@ -127,6 +130,7 @@ struct ReplyState {
   notices: usize,
   system_terminated: bool,
   deadline_system_terminated: bool,
+  ask_dead_letters: usize,
 }
 
 fn shared_of(system: &ActorSystem) -> Result<Arc<SharedTables>> {
@@ -139,6 +143,10 @@ fn shared_of(system: &ActorSystem) -> Result<Arc<SharedTables>> {
 
 fn is_stopped(cause: &(dyn core::error::Error + Send + Sync + 'static)) -> bool {
   cause.downcast_ref::<ActorKilledException>().is_some_and(|stopped| stopped.message() == "Stopped")
+}
+
+fn is_reply_failure(cause: &(dyn core::error::Error + Send + Sync + 'static)) -> bool {
+  cause.downcast_ref::<IllegalStateException>().is_some_and(|failure| failure.to_string() == "reply failure")
 }
 
 fn probe_props(asked: &Arc<Mutex<Option<(ActorRef, ActorRef)>>>, notices: &Arc<Mutex<Vec<Terminated>>>) -> Props {
@@ -162,12 +170,30 @@ struct AskFixture {
   future: AskFuture,
   replies: Arc<Mutex<Vec<Message>>>,
   notices: Arc<Mutex<Vec<Terminated>>>,
+  /// The dead letters whose message is a reply to the address.
+  dead_replies: Arc<Mutex<usize>>,
 }
 
 impl AskFixture {
   fn start() -> Result<Self> {
     let mut system = ActorSystem::new("TemporaryReplyAskMBT", Arc::new(ChannelBoundary::new()));
     let shared = shared_of(&system)?;
+    let dead_replies = Arc::new(Mutex::new(0_usize));
+    let dead_recorder = system.function_ref("deadReplies", {
+      let dead_replies = dead_replies.clone();
+      move |_, message: Message| {
+        let is_dead_reply = message.downcast_ref::<DeadLetter>().is_some_and(|letter| {
+          letter.message().downcast_ref::<&str>() == Some(&"reply")
+            || cause_of(letter.message()).is_some_and(is_reply_failure)
+        });
+        if is_dead_reply {
+          *dead_replies.lock() += 1;
+        }
+      }
+    });
+    if !system.event_stream().subscribe(Some(dead_recorder), EventClass::of::<DeadLetter>()) {
+      return Err(IllegalStateException::new("the dead letter recorder did not subscribe".into()).into());
+    }
     let asked = Arc::new(Mutex::new(None));
     let notices = Arc::new(Mutex::new(Vec::new()));
     let responder = system.actor_of(probe_props(&asked, &notices));
@@ -181,7 +207,7 @@ impl AskFixture {
       .take()
       .map(|(_, replier)| replier)
       .ok_or_else(|| IllegalStateException::new("ask was not delivered".into()))?;
-    Ok(Self { system, shared, responder, replier, future, replies, notices })
+    Ok(Self { system, shared, responder, replier, future, replies, notices, dead_replies })
   }
 
   fn command(&self, command: ReplyCommand) {
@@ -191,6 +217,9 @@ impl AskFixture {
   fn step(&mut self, action: &str) -> Result {
     match action {
       | "Reply" => self.replier.tell("reply", self.responder.clone()),
+      | "ReplyFailure" => {
+        self.replier.tell(Status::failure(IllegalStateException::new("reply failure".into())), self.responder.clone());
+      },
       | "Watch" => self.command(ReplyCommand::Watch(self.replier.clone())),
       | "Unwatch" => self.command(ReplyCommand::Unwatch(self.replier.clone())),
       | "StopFromSystem" => self.system.stop(&self.replier),
@@ -208,12 +237,14 @@ impl AskFixture {
     let outcome = match self.future.try_await_result(Duration::ZERO) {
       | Err(AskError::WaitTimedOut) => Outcome::Pending,
       | Ok(message) if message.downcast_ref::<&str>() == Some(&"reply") => Outcome::Replied,
+      | Err(AskError::Failed(cause)) if is_reply_failure(cause.as_ref()) => Outcome::Failed,
       | Err(AskError::Failed(cause)) if is_stopped(cause.as_ref()) => Outcome::Stopped,
       | other => return Err(IllegalStateException::new(format!("unexpected ask result {other:?}")).into()),
     };
     let replies = self.replies.lock();
     let expected_payload = |message: &Message| match outcome {
       | Outcome::Replied => message.downcast_ref::<&str>() == Some(&"reply"),
+      | Outcome::Failed => cause_of(message).is_some_and(is_reply_failure),
       | Outcome::Stopped => message.downcast_ref::<Status>().and_then(Status::cause).is_some_and(is_stopped),
       | _ => false,
     };
@@ -233,6 +264,7 @@ impl AskFixture {
       notices,
       system_terminated: false,
       deadline_system_terminated: false,
+      ask_dead_letters: *self.dead_replies.lock(),
     })
   }
 }
@@ -397,6 +429,10 @@ impl GatherFixture {
         let (routee, replier) = self.ask()?;
         replier.tell("reply", routee.clone());
       },
+      | "ReplyFailure" => {
+        let (routee, replier) = self.ask()?;
+        replier.tell(Status::failure(IllegalStateException::new("reply failure".into())), routee.clone());
+      },
       | "ReplyAt" => {
         let now = Duration::from_secs(pick_i64(step, "reading")?.try_into()?);
         let (routee, replier) = self.ask()?;
@@ -431,6 +467,7 @@ impl GatherFixture {
     Ok(match replies {
       | [] => Outcome::Pending,
       | [message] if message.downcast_ref::<&str>() == Some(&"reply") => Outcome::Replied,
+      | [message] if cause_of(message).is_some_and(is_reply_failure) => Outcome::Failed,
       | [message] if cause_of(message).is_some_and(|cause| cause.is::<AskTimeoutException>()) => Outcome::TimedOut,
       | [message]
         if cause_of(message).is_some_and(|cause| {
@@ -477,6 +514,7 @@ impl GatherFixture {
       notices,
       system_terminated,
       deadline_system_terminated,
+      ask_dead_letters: 0,
     })
   }
 }
@@ -571,7 +609,15 @@ fn replay(tests: &[&str]) {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn stopping_an_ask_reply_address_mbt() {
-  replay(&["askStopFromSystemTest", "askStopFromContextTest", "askStopAfterReplyTest", "askUnwatchBeforeStopTest"]);
+  replay(&[
+    "askStopFromSystemTest",
+    "askStopFromContextTest",
+    "askStopAfterReplyTest",
+    "askReplyAfterReplyTest",
+    "askUnwatchBeforeStopTest",
+    "askReplyFailureTest",
+    "askReplyFailureAfterReplyTest",
+  ]);
 }
 
 #[test]
@@ -589,7 +635,13 @@ fn no_routee_mbt() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn reply_death_watch_mbt() {
-  replay(&["watchReplyTest", "watchTimeoutTest", "unwatchBeforeTimeoutTest", "unwatchBeforeReplyTest"]);
+  replay(&[
+    "watchReplyTest",
+    "watchTimeoutTest",
+    "unwatchBeforeTimeoutTest",
+    "unwatchBeforeReplyTest",
+    "gatherReplyFailureTest",
+  ]);
 }
 
 #[test]
@@ -620,7 +672,7 @@ fn temporary_reply_rejects_each_mutant() {
   assert_rejects_run_mutants(SPEC, SEED, &mutants(), ReplyDriver::default);
 }
 
-fn mutants() -> [Mutant; 14] {
+fn mutants() -> [Mutant; 17] {
   [
     // Watching an address that has ended gives no notice.
     Mutant {
@@ -698,8 +750,9 @@ fn mutants() -> [Mutant; 14] {
     // One entry alone, the reply, ends the address without telling its watcher.
     Mutant {
       name: "reply-skips-watcher-notice",
-      from: "transition(if (s.outcome == Pending) complete(s, Replied) else s, Reply)",
-      to: "transition(if (s.outcome == Pending) { ...complete(s, Replied), notices: s.notices } else s, Reply)",
+      from: "transition(if (s.outcome == Pending) complete(s, Replied) else lateReply(s), Reply)",
+      to:
+        "transition(if (s.outcome == Pending) { ...complete(s, Replied), notices: s.notices } else lateReply(s), Reply)",
       run: "watchReplyTest",
       at: "Reply",
       differs: |model, rust| model.notices != rust.notices,
@@ -742,6 +795,16 @@ fn mutants() -> [Mutant; 14] {
       at: "ReplaceClock",
       differs: |model, rust| model.deadline != rust.deadline,
     },
+    // A reply to the address of an ask that has ended is dropped, not sent to
+    // dead letters (#2030).
+    Mutant {
+      name: "ask-late-reply-dropped",
+      from: "else lateReply(s), Reply)",
+      to: "else s, Reply)",
+      run: "askReplyAfterReplyTest",
+      at: "Reply",
+      differs: |model, rust| model.ask_dead_letters != rust.ask_dead_letters,
+    },
     // Unwatch keeps the watch.
     Mutant {
       name: "unwatch-keeps-watching",
@@ -750,6 +813,25 @@ fn mutants() -> [Mutant; 14] {
       run: "unwatchBeforeReplyTest",
       at: "Unwatch",
       differs: |model, rust| model.watching != rust.watching,
+    },
+    // A Status.Failure reply is recorded as a normal reply (#1907).
+    Mutant {
+      name: "failure-reply-as-replied",
+      from: "if (s.outcome == Pending) complete(s, Failed) else lateReply(s), ReplyFailure",
+      to: "if (s.outcome == Pending) complete(s, Replied) else lateReply(s), ReplyFailure",
+      run: "askReplyFailureTest",
+      at: "ReplyFailure",
+      differs: |model, rust| model.outcome != rust.outcome,
+    },
+    // A Status.Failure to the address of an ask that has ended is dropped, not
+    // sent to dead letters (#1907, #2030).
+    Mutant {
+      name: "ask-late-failure-dropped",
+      from: "if (s.outcome == Pending) complete(s, Failed) else lateReply(s), ReplyFailure",
+      to: "if (s.outcome == Pending) complete(s, Failed) else s, ReplyFailure",
+      run: "askReplyFailureAfterReplyTest",
+      at: "ReplyFailure",
+      differs: |model, rust| model.ask_dead_letters != rust.ask_dead_letters,
     },
   ]
 }

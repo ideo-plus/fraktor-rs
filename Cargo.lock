@@ -269,6 +269,7 @@ name = "fraktor-actor-typed"
 version = "0.0.0"
 dependencies = [
  "fraktor-actor-kernel",
+ "fraktor-actor-port",
  "spin",
 ]
 

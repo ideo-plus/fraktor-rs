@@ -18,10 +18,7 @@
 
 use alloc::string::String;
 
-use crate::kernel::{
-  actor::{deploy::DefaultResizer, RouterConfig},
-  supervision::SupervisorStrategy,
-};
+use crate::kernel::{actor::RouterConfig, routing::Resizer, supervision::SupervisorStrategy, sync::Arc};
 
 /// Marks a recipe as a router whose kind, routees, and size come from
 /// the deployment section of the path it is created at.
@@ -39,7 +36,7 @@ pub struct FromConfig {
   /// router replaces it with the default dispatcher, as the original's
   /// section routers do not read one.
   pub router_dispatcher: Option<String>,
-  resizer: Option<DefaultResizer>,
+  resizer: Option<Arc<dyn Resizer>>,
   supervisor_strategy: Option<SupervisorStrategy>,
 }
 
@@ -48,8 +45,8 @@ impl FromConfig {
   ///
   /// Mirrors `FromConfig.withResizer`.
   #[must_use]
-  pub fn with_resizer(mut self, resizer: DefaultResizer) -> Self {
-    self.resizer = Some(resizer);
+  pub fn with_resizer(mut self, resizer: impl Resizer) -> Self {
+    self.resizer = Some(<dyn Resizer>::shared(resizer));
     self
   }
 
@@ -63,7 +60,12 @@ impl FromConfig {
   }
 
   /// Returns the resizer, when one is set.
-  pub fn resizer(&self) -> Option<&DefaultResizer> {
+  pub fn resizer(&self) -> Option<&dyn Resizer> {
+    self.resizer.as_deref()
+  }
+
+  /// Returns the resizer as a router configuration shares it.
+  pub(crate) fn shared_resizer(&self) -> Option<&Arc<dyn Resizer>> {
     self.resizer.as_ref()
   }
 
@@ -84,7 +86,7 @@ impl PartialEq for FromConfig {
     let strategy =
       |config: &Self| config.supervisor_strategy.clone().unwrap_or_else(RouterConfig::default_pool_strategy);
     self.router_dispatcher == other.router_dispatcher
-      && self.resizer == other.resizer
+      && <dyn Resizer>::options_equal_as_pekko(self.resizer(), other.resizer())
       && strategy(self).equals_as_pekko(&strategy(other))
   }
 }

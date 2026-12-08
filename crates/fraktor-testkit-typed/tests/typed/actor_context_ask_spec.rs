@@ -255,3 +255,72 @@ fn actor_context_ask_must_receive_replies_in_same_order_as_sent() {
   let received: Vec<usize> = (0..N).map(|_| probe.receive_message().n).collect();
   assert_eq!(received, (1..=N).collect::<Vec<_>>());
 }
+
+#[test]
+fn actor_context_ask_must_reach_live_target_in_another_actor_system_and_fail_after_stop() {
+  #[derive(Clone, Debug)]
+  enum RemoteMsg {
+    Ping(ActorRef<String>),
+    Sync(ActorRef<()>),
+    Stop,
+  }
+
+  #[derive(Clone, Debug)]
+  enum CallerCmd {
+    Ask,
+    Sync(ActorRef<()>),
+    Got(Result<String, String>),
+  }
+
+  let remote_kit = ActorTestKit::new("ActorContextAskRemoteTarget");
+  let remote_target = remote_kit.spawn(Behaviors::receive_message(|msg: RemoteMsg| match msg {
+    | RemoteMsg::Ping(reply_to) => {
+      reply_to.tell("remote-ok".to_owned());
+      Behaviors::same()
+    },
+    | RemoteMsg::Sync(reply_to) => {
+      reply_to.tell(());
+      Behaviors::same()
+    },
+    | RemoteMsg::Stop => Behaviors::stopped(),
+  }));
+
+  let local_kit = ActorTestKit::new("ActorContextAskLocalCaller");
+  let result_probe = local_kit.create_test_probe::<Result<String, String>>();
+  let local_sync = local_kit.create_test_probe::<()>();
+  let remote_sync = remote_kit.create_test_probe::<()>();
+  let reply_probe = result_probe.actor_ref().clone();
+  let target = remote_target.clone();
+
+  let caller = local_kit.spawn(Behaviors::receive(move |context: &mut dyn ActorContext<CallerCmd>, cmd| match cmd {
+    | CallerCmd::Ask => {
+      context.ask(&target, Duration::from_secs(3), RemoteMsg::Ping, |res: Result<String, TimeoutException>| {
+        CallerCmd::Got(res.map_err(|ex| ex.message().to_owned()))
+      });
+      Behaviors::same()
+    },
+    | CallerCmd::Sync(reply_to) => {
+      reply_to.tell(());
+      Behaviors::same()
+    },
+    | CallerCmd::Got(outcome) => {
+      reply_probe.tell(outcome);
+      Behaviors::same()
+    },
+  }));
+
+  caller.tell(CallerCmd::Ask);
+  caller.tell(CallerCmd::Sync(local_sync.actor_ref().clone()));
+  local_sync.expect_message(());
+  remote_target.tell(RemoteMsg::Sync(remote_sync.actor_ref().clone()));
+  remote_sync.expect_message(());
+  assert_eq!(result_probe.receive_message(), Ok("remote-ok".to_owned()));
+
+  let stop_probe = remote_kit.create_test_probe::<()>();
+  remote_target.tell(RemoteMsg::Stop);
+  stop_probe.expect_terminated(&remote_target);
+
+  caller.tell(CallerCmd::Ask);
+  let err = result_probe.receive_message().expect_err("ask to stopped remote actor must fail immediately");
+  assert!(err.contains("had already been terminated"), "unexpected failure message: {err}");
+}

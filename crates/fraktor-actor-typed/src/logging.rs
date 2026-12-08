@@ -18,8 +18,6 @@
 
 mod actor_logger;
 mod log_level;
-mod noop_actor_logger;
 
 pub use actor_logger::ActorLogger;
 pub use log_level::LogLevel;
-pub(crate) use noop_actor_logger::NoopActorLogger;

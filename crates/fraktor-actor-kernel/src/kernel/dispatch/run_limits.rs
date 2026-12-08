@@ -33,12 +33,25 @@ use fraktor_actor_port::Clock;
 pub struct RunLimits {
   throughput: Throughput,
   deadline: Option<(ThroughputDeadline, Arc<dyn Clock>)>,
+  calling_thread: bool,
 }
 
 impl RunLimits {
   /// Limits a run to `throughput` messages, without a deadline.
   pub fn new(throughput: Throughput) -> Self {
-    Self { throughput, deadline: None }
+    Self { throughput, deadline: None, calling_thread: false }
+  }
+
+  /// The limits of the calling-thread dispatcher: a run handles what is
+  /// queued until it is empty (throughput `0`, `CallingThreadDispatcher.scala:174`,
+  /// and `process`, `:279-306`), on the thread that reserved it (#259).
+  pub(crate) fn calling_thread() -> Self {
+    Self { throughput: Throughput::new(u32::MAX), deadline: None, calling_thread: true }
+  }
+
+  /// Returns whether a run goes on the thread that reserves it.
+  pub(crate) fn runs_on_calling_thread(&self) -> bool {
+    self.calling_thread
   }
 
   /// Adds a deadline, measured on `clock` from the start of the run.

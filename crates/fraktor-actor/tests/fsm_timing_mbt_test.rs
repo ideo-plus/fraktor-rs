@@ -75,6 +75,15 @@
 // it (M31, M32, #369), which the test sees in the sender the machine reads
 // and in what the requester receives.
 
+// The replay runs the actor on a dispatcher the recipe names, the hand-driven
+// default one, whose mailbox runs when the test drives the system: Pekko keeps
+// a dispatcher a `TestActorRef` or `TestFSMRef` recipe names
+// (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
+// calling-thread dispatcher, handles a message on the sender's thread (#259);
+// the same invariants of that default are not yet modelled or replayed here,
+// and #1972 rewrites them.
+//
+
 use core::time::Duration;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -89,7 +98,7 @@ use fraktor_actor_kernel::kernel::actor::{
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_actor_port::supervision::RunOutcome;
@@ -388,14 +397,20 @@ impl World {
     let machine_clock = clock.clone();
     let senders = Senders::default();
     let machine_senders = Arc::clone(&senders);
-    let fsm = TestFsmRef::new(&mut system, move || {
-      machine(
-        Arc::clone(&for_machine),
-        machine_clock.clone(),
-        Arc::clone(&machine_cancel),
-        Arc::clone(&machine_senders),
-      )
-    });
+    // The replay drives every delivery by hand, so the machine names the
+    // hand-driven default dispatcher (see the module comment, #259).
+    let fsm = TestFsmRef::with_dispatcher(
+      &mut system,
+      move || {
+        machine(
+          Arc::clone(&for_machine),
+          machine_clock.clone(),
+          Arc::clone(&machine_cancel),
+          Arc::clone(&machine_senders),
+        )
+      },
+      DEFAULT_DISPATCHER_ID,
+    );
     let requester_received = Arc::new(AtomicU64::new(0));
     let counted = Arc::clone(&requester_received);
     let requester = system.function_ref("requester", move |_: Option<&ActorRef>, message: Message| {

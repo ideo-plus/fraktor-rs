@@ -3023,7 +3023,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典22件のうち14件を移植した。actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）は #1268 で移した。lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）と、スレッド名の4件（fork-join・thread-pool・default・pinned）は、#256 で ActorSystem::lookup_dispatcher と dispatcher の実行器（プールの系）を入れて移した。未移植：スレッド名の balancing は #258 待ち。use pool-dispatcher router of deployment config は #1217、use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
+    reason: "原典22件のうち16件を移植した。actorOf の ConfigurationException で見る missing の2件（complain about missing config・complain about missing aliased dispatchers）と、deployment の節の dispatcher の2件（use dispatcher in deployment config・trumps code）と、get the correct types of dispatchers（原典の getClass の比較を、生成したアクターに系が解決した DispatcherKind の比較に置き換え、元帥の整理）は #1268 で移した。lookup で見る5件（use defined properties・use specific id・have only one default dispatcher・provide lookup of dispatchers by id・provide lookup of aliased dispatchers）と、スレッド名の4件（fork-join・thread-pool・default・pinned）は、#256 で ActorSystem::lookup_dispatcher と dispatcher の実行器（プールの系）を入れて移した。スレッド名の balancing（#1753）と use pool-dispatcher router of deployment config（#1754）は、既定 executor 継承と deployment pool-dispatcher 解決を入れて移した。未移植：use balancing-pool router with special routees mailbox of deployment config は #258 待ち。Dispatchers.getConfig の4件と throw ConfigurationException if type does not exist の5件は、オーナーの承認で除外した（cases.excluded）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg']
     premise_flags: []
@@ -3032,8 +3032,8 @@ nodes:
     coverage: approx
   cases:
     total: 22
-    ported: 14
-    passing: 14
+    ported: 16
+    passing: 16
     excluded:
     - name: "get config for dispatcher"
       reason: "原典は Dispatchers.getConfig で Typesafe Config の木から節を引く。fraktor には Config の木が無く、dispatcher は DispatchSettings と Dispatchers の型で定義する。区分は対象が Rust に無い。承認：オーナー（2026-12-06、元帥経由で中将から伝達、msg_1990142c5662）。この記録はその転記"
@@ -3074,6 +3074,9 @@ nodes:
     - test: a_lookup_of_a_missing_dispatcher_is_refused
       kind: auxiliary
       reason: "#256 の負の対照。無い dispatcher と先の無い別名の lookup は断られ、別の dispatcher は既定の dispatcher と等しくならないことを示す（lookup の5件が引いた dispatcher を比べていることの裏付け）。"
+    - test: deployment_without_pool_dispatcher_does_not_configure_pool_dispatcher
+      kind: auxiliary
+      reason: "#1754 の負の対照。pool_dispatcher_given が false の deployment 節では pool-dispatcher が構成されず、true の固定パス・ワイルドカードパスだけ構成されることを示す。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/DnsClientSpec.scala
   name: actor-tests:DnsClientSpec
@@ -5272,7 +5275,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典13件のうち、Resizer.fromConfig の2件（load DefaultResizer from config when resizer is enabled・return None if neither resizer is enabled which is default）を移植した（#1267）。原典は節の Config から Resizer.fromConfig で読むが、移植は Deployer が round-robin-pool の節から作る DeployedRouter::Pool の resizer で見る。未移植：DefaultResizer の評価の3件（capacity・rampUp・backoff）、Pool の大きさを変える6件（be possible to define programmatically・be possible to define in configuration・grow as needed under pressure・backoff・clamp AdjustPoolSize growth to upperBound・clamp AdjustPoolSize shrink to lowerBound）、optimal-size-exploring-resizer の2件（load MetricsBasedResizer・throws exception when both）は、resizer の振る舞いが無く #1357 待ち（Pool に resizer を持たせる #1217 のあと）"
+    reason: "原典13件のうち12件を移植した。Resizer.fromConfig の2件（load DefaultResizer from config when resizer is enabled・return None if neither resizer is enabled which is default）は #1267。DefaultResizer の評価の3件（capacity・rampUp・backoff）、Pool の大きさを変える6件、throws exception when both resizer and optimal-size-exploring-resizer is enabled は #1357。原典は節の Config から Resizer.fromConfig で読むが、移植は Deployer が round-robin-pool の節から作る DeployedRouter::Pool の resizer で見て、両方 enabled の節は Deployer が DeployError::ResizerInitialization で拒む。原典は routee を Thread.sleep で忙しくし時間で待つが、移植は手で回す系で、送ったメッセージが次の run_until_idle まで待つ間を忙しいとみなし、head が routee より先に Resize を扱う。TestLatch は受けた数で見る。load MetricsBasedResizer from config when optimal-size-exploring-resizer is enabled は DefaultOptimalSizeExploringResizer が無く #[ignore] で残す（#1693）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'expect-msg', 'event-filter', 'test-latch', 'within', 'await-cond']
     premise_flags: ['thread-sleep']
@@ -5281,12 +5284,34 @@ nodes:
     coverage: approx
   cases:
     total: 13
-    ported: 2
-    passing: 2
+    ported: 12
+    passing: 12
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/resizer_spec.rs
+    tests_not_counted:
+    - test: a_top_level_pool_whose_initial_resize_is_refused_does_not_start
+      kind: auxiliary
+      reason: "#1357 で追加した、初期の resize の routee が節の dispatcher で断られたトップレベルの Pool が、プロセスを止めずに生成の失敗になることを確かめる補助試験（RoutedActorCell.start・ActorRefProvider.scala:745-762）。"
+    - test: a_child_pool_whose_initial_resize_is_refused_is_a_configuration_error
+      kind: auxiliary
+      reason: "#1357 で追加した、初期の resize の routee が節の dispatcher で断られた子の Pool が、context.actor_of の ConfigurationException になることを確かめる補助試験（RoutedActorCell.start・ActorRefProvider.scala:745-762）。"
+    - test: a_pool_whose_resizer_throws_in_the_initial_resize_is_refused
+      kind: auxiliary
+      reason: "#1357 で追加した、初期の resize で isTimeForResize か resize が投げる利用者の resizer を持つ Pool が、ConfigurationException で生成を断られることを確かめる補助試験（ResizablePoolCell.preSuperStart・ActorRefProvider.scala:745-762）。"
+    - test: a_message_sent_to_a_child_pool_in_its_initial_resize_reaches_a_routee
+      kind: auxiliary
+      reason: "#1357 で追加した、context.actor_of で作る Pool の初期の resize の間にその Pool へ送った通常のメッセージが、捨てられずに resize の後の routee に届くことを確かめる補助試験（RepointableActorRef.point の UnstartedCell の待ち行列）。"
+    - test: a_child_pool_whose_resizer_throws_while_draining_a_held_message_is_refused
+      kind: auxiliary
+      reason: "#1357 で追加した、初期の resize 中に保留したメッセージの配送で resizer の is_time_for_resize が投げた場合も、保留と routee と head を後始末して ConfigurationException で生成を断ることを確かめる補助試験（ActorRefProvider.scala:745-762）。"
+    - test: an_attached_pool_does_not_call_is_time_for_resize_before_start
+      kind: auxiliary
+      reason: "#1357 で追加した、Attach 経路で生成した Pool が起動（Supervise による開始）前には is_time_for_resize(0) を呼ばないことを確かめる補助試験（RepointableActorRef.scala:95-133）。"
+    - test: a_deferred_pool_retried_under_restart_reinitializes_its_routees
+      kind: auxiliary
+      reason: "#1357 で追加した、遅延生成 Pool の初期 resize が失敗して親の Restart 監督戦略で再試行されたときに、Pool の初期化と初期 resize もやり直されて routee が揃うことを確かめる補助試験。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/ResolvConfParserSpec.scala
   name: actor-tests:ResolvConfParserSpec
@@ -5432,7 +5457,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典12件のうち、deployment の節のルーターに関わる4件（use configured nr-of-instances when FromConfig・use configured nr-of-instances when router is specified・throw suitable exception when not configured・allow external configuration）を移植した（#1168）。evict terminated routees・start in-line for context.actorOf()・send message to connection の3件を移植した（#1267）。default to all-for-one-always-escalate strategy を移植した（#1355）。原典の restarter が testActor へ送る例外は、文面を probe の受信列へ記録する。原典の EventFilter はログを読まない。原典の testActor は probe のアクターで受ける。context.actorOf(props) は名前を取る ActorContext::actor_of に名前を与える。NoRouter.props(routeeProps) は router の無い Props そのもの。未移植：set supplied supervisorStrategy・set supplied supervisorStrategy for FromConfig は #1217 待ち。not terminate when resizer is used・use specified resizer when resizer not configured は #1217 と #1357 待ち"
+    reason: "原典12件のうち、deployment の節のルーターに関わる4件（use configured nr-of-instances when FromConfig・use configured nr-of-instances when router is specified・throw suitable exception when not configured・allow external configuration）を移植した（#1168）。evict terminated routees・start in-line for context.actorOf()・send message to connection の3件を移植した（#1267）。default to all-for-one-always-escalate strategy を移植した（#1355）。原典の restarter が testActor へ送る例外は、文面を probe の受信列へ記録する。原典の EventFilter はログを読まない。原典の testActor は probe のアクターで受ける。context.actorOf(props) は名前を取る ActorContext::actor_of に名前を与える。NoRouter.props(routeeProps) は router の無い Props そのもの。未移植：set supplied supervisorStrategy・set supplied supervisorStrategy for FromConfig は #1217 待ち。not terminate when resizer is used・use specified resizer when resizer not configured を移植した（#1357）。原典の匿名の Resizer は試験の中の Resizer の実装で、TestLatch は resize の回数で見る。expectNoMessage(2.seconds) は run_until_idle の後に probe が Terminated を受けていないことで見る"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'expect-terminated', 'event-filter', 'test-latch', 'await-cond', 'receive-while']
     premise_flags: []
@@ -5441,8 +5466,8 @@ nodes:
     coverage: approx
   cases:
     total: 12
-    ported: 8
-    passing: 8
+    ported: 10
+    passing: 10
     excluded: []
   rust:
     crate: fraktor-actor
@@ -6761,6 +6786,10 @@ nodes:
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/typed/actor_context_ask_spec.rs
+    tests_not_counted:
+    - test: actor_context_ask_must_reach_live_target_in_another_actor_system_and_fail_after_stop
+      kind: auxiliary
+      reason: "#2010 で追加した、別の系の生きている宛先への ask と停止後の即失敗を確かめる回帰試験（AskPattern.scala:147-151）。原典のケースではない。"
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/ActorContextAskTest.java
   name: actor-typed-tests:ActorContextAskTest
@@ -6922,6 +6951,15 @@ nodes:
     - test: an_actor_context_must_create_a_named_adapter
       kind: deferred
       reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
+    - test: an_actor_context_with_timers_delivers_single_timer_in_real_system
+      kind: auxiliary
+      reason: "#1967 で追加した、Behaviors.withTimers の1回きりのタイマーが届くことを実際の系で確かめる補助試験（ActorContextImpl.scala:109-126・208、TimerSchedulerImpl.scala）。原典のケースではない。"
+    - test: an_actor_context_schedule_once_delivers_message_in_real_system
+      kind: auxiliary
+      reason: "#1967 で追加した、scheduleOnce の予約が届くことを実際の系で確かめる補助試験（ActorContextImpl.scala:109-126・208、TimerSchedulerImpl.scala）。原典のケースではない。"
+    - test: an_actor_context_schedule_once_cancelled_sends_nothing_in_real_system
+      kind: auxiliary
+      reason: "#1967 で追加した、取り消した scheduleOnce が何も送らないことを実際の系で確かめる補助試験（ActorContextImpl.scala:109-126・208、TimerSchedulerImpl.scala）。原典のケースではない。"
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/ActorLoggingSpec.scala
   name: actor-typed-tests:ActorLoggingSpec
@@ -7117,7 +7155,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典12件のうち7件（L74, L92, L103, L126, L141, L172, L180）を actor_system_spec.rs へ移植し、7件すべて通る。L172（null のメッセージ）は Rust では None の送信を ActorSystem::try_tell が InvalidMessageException で拒む形で移した（#1663）。残る5件は未移植のまま総数に含める：L137 は原典で pending、L147（uptime）・L155（threadFactory）・L165（executionContext）・L187（user guardian 向け MailboxSelector）は #1662 で追う。'
+    reason: '原典12件のうち11件（L74, L92, L103, L126, L141, L147, L155, L165, L172, L180, L187）を actor_system_spec.rs へ移植し、11件すべて通る。L172（null のメッセージ）は Rust では None の送信を ActorSystem::try_tell が InvalidMessageException で拒む形で移した（#1663）。L147（uptime）・L155（threadFactory）・L165（executionContext）・L187（user guardian 向け MailboxSelector）は #1662 で移した。L187 は原典がメッセージキューのクラス名を見るところを、容量5の bounded mailbox が6通目を dead letters に回す振る舞いで確かめる。残る L137 は原典で pending のため未移植のまま総数に含める。'
   needs:
     testkit: ['test-probe', 'expect-message', 'receive-message', 'test-inbox', 'log-capturing']
     premise_flags: ['thread-sleep', 'eventually']
@@ -7126,8 +7164,8 @@ nodes:
     coverage: approx
   cases:
     total: 12
-    ported: 7
-    passing: 7
+    ported: 11
+    passing: 11
     excluded: []
   rust:
     crate: fraktor-testkit-typed
@@ -8818,6 +8856,13 @@ nodes:
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/typed/message_adapter_spec.rs
+    tests_not_counted:
+    - test: message_adapters_must_stop_spawned_adapter_via_context_stop
+      kind: auxiliary
+      reason: "#2010 で追加した、spawn_message_adapter を context.stop で止めて dead letters へ流れることを確かめる回帰試験（ActorContextAdapter.scala:85-99）。原典のケースではない。"
+    - test: message_adapters_must_stop_shared_adapter_via_context_stop
+      kind: auxiliary
+      reason: "#2010 で追加した、共有 message_adapter を context.stop で止めて dead letters へ流れることを確かめる回帰試験（ActorContextAdapter.scala:85-99）。原典のケースではない。"
   goal: null
   verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/MonitorSpec.scala
@@ -9684,7 +9729,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典19件のうち、T1（#1394）の8件（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）と unhandled・dead letters の probe（#1396）の2件の計10件を stash_spec.rs に移した。残る9件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけを待っていた1件（signal PostStop to the latest unstashed behavior on failure）は #1395 で書いたが、ActorTestKit に失敗の Error の文面を入れる setup を渡す口が無い（#1796）ので ignore を付けて数えない（PostStop は #1713 で届き、文面は #1714 の FailureDescriptions の登録が要る）（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md、#1396 の設計は docs/design/issue-1396-unhandled-and-dead-letter-probes.md）。'
+    reason: '原典19件のうち、T1（#1394）の8件（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）と unhandled・dead letters の probe（#1396）の2件の計10件を stash_spec.rs に移した。LoggingTestKit だけを待っていた signal PostStop to the latest unstashed behavior on failure は #1395 で書き、#1796 で ActorTestKit の系が TestException を FailureDescriptions に載せるようにしたので ignore を外して数える（PostStop は #1713 で届き、文面は #1714 の FailureDescriptions）。11件。残る8件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md、#1396 の設計は docs/design/issue-1396-unhandled-and-dead-letter-probes.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -9693,8 +9738,8 @@ nodes:
     coverage: approx
   cases:
     total: 19
-    ported: 10
-    passing: 10
+    ported: 11
+    passing: 11
     excluded: []
   rust:
     crate: fraktor-testkit-typed
@@ -9813,10 +9858,11 @@ nodes:
     module: actor-typed-tests
     class: TimerSpec
     test_cases_approx: 5
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典13件のうち9件を timer_spec.rs に移して実際の系で成功した（#1967）。再起動に関わる4件（discard timers from old incarnation after restart の alt 1・alt 2、discard TimerMsg on restart、discard TimerMsg when exception from withTimers block）は typed の Behaviors.supervise を待つ（#1397）。not leak timers when PostStop is used は、実際の系の typed context.log() が何も出さない（#2037）ので、ログの代わりに probe への知らせで停止を待つ。'
+
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'fish-for-message', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: ['thread-sleep']
@@ -9824,13 +9870,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 13
+    ported: 9
+    passing: 9
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/timer_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TransformMessagesSpec.scala
   name: actor-typed-tests:TransformMessagesSpec
@@ -35554,10 +35600,10 @@ nodes:
     module: testkit
     class: TestActorRefSpec
     test_cases_approx: 23
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典23件のうち #287 で20件を移植し、20件すべて成功した。残るケース3・5・6は、返信・再起動・ask の完了を送信直後に確かめるため、#234 の段7b（#259）の CallingThreadDispatcher を待つ。設計（docs/design/issue-182-test-actor-ref.md §7.2・§8）に従い、3件は総数に含めたまま未移植とし、待ちを加えて条件を弱めずに移植できるまで red を維持する。'
+    reason: '原典23件のうち #287 で20件を移植し、残るケース3・5・6（返信・再起動・ask の完了を送信直後に確かめる）を #259 の CallingThread の配送で移した。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'test-probe', 'event-filter', 'test-actor-ref', 'calling-thread-dispatcher']
     premise_flags: []
@@ -35566,8 +35612,8 @@ nodes:
     coverage: approx
   cases:
     total: 23
-    ported: 20
-    passing: 20
+    ported: 23
+    passing: 23
     excluded: []
   rust:
     crate: fraktor-testkit
@@ -35577,6 +35623,7 @@ nodes:
       kind: auxiliary
       reason: "#487 で追加した、Props::with_context のコンストラクタが TestActorRef::in_context で自身の子を pre_start より前に作れることを確認する補助試験。原典ケース1の nested はガーディアン配下なので、原典20件のどれにも対応しない。"
   goal: null
+  verified_against: v2.0.0
 - id: testkit/src/test/scala/org/apache/pekko/testkit/TestActorsSpec.scala
   name: testkit:TestActorsSpec
   kind: test
@@ -35638,10 +35685,10 @@ nodes:
     module: testkit
     class: TestFSMRefSpec
     test_cases_approx: 6
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: "原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread の dispatcher ID を選択したうえで通常の tell を運転まで待つため settle を挟む（実行基盤 #259）"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'within', 'await-cond', 'test-fsm-ref']
     premise_flags: []
@@ -35650,17 +35697,14 @@ nodes:
     coverage: approx
   cases:
     total: 6
-    ported: 5
-    passing: 5
+    ported: 6
+    passing: 6
     excluded: []
   rust:
     crate: fraktor-testkit
     test_file: crates/fraktor-testkit/tests/test_fsm_ref_spec.rs
-    tests_not_counted:
-    - test: allows_access_to_state_data
-      kind: deferred
-      reason: "原典 :38-40 の tell 直後の読みは、CallingThreadDispatcher の実行基盤（#259）が入るまで settle を挟む。"
   goal: G0issue181
+  verified_against: v2.0.0
 - id: testkit/src/test/java/org/apache/pekko/testkit/javadsl/TestKitApiTest.java
   name: testkit:TestKitApiTest
   kind: test

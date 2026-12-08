@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Match ci.yml's jobs against scripts/check_pr.sh (#1956, #1960).
+"""Match ci.yml's jobs against scripts/check_pr.sh (#1956, #1960, #2043).
 
-A PR to main runs only light checks; the check job's cargo commands run in
-merge_group (#1778). A combination that scripts/check_pr.sh never builds is
-first seen there, and its failure takes the PR out of the queue. #1920 failed
-on `cargo clippy -p fraktor-actor-kernel --all-targets`: check_pr.sh built the
-kernel only together with the bundle, whose feature unification turns on
-`blocking-api`.
+Since #2043 a PR to main runs the full workspace check and secondary matrix
+(heavy Linux jobs on self-hosted `fraktor-pr`, OS-specific jobs on GitHub
+runners), while merge_group runs only the core jobs (`check`, `quint-parts`,
+`quint`, `Fraktor CI Gate`) on self-hosted `fraktor` runners. Keeping
+check_pr.sh aligned with ci.yml still catches failures before the push.
 
 check_pr.sh runs under a stand-in cargo that records each call and the
 RUSTFLAGS it got. Every cargo command of the check job, with the RUSTFLAGS of
@@ -77,22 +76,20 @@ JOBS = {
     "check": (LOCAL, "check_pr.sh。step ごとの対応は STEPS"),
     "quint-parts": (CI_ONLY, "quint の part を選ぶだけで、何も検査しない"),
     "quint": (MERGE_GROUP, (
-        "specs・fixtures・mbt の3つ。自前のランナーで重い（中央値 8.9・8.0・6.2 分）。Spark の quint verify の入口が"
-        "入ってから別に決める。PR の段の Quint Verify は .qnt と登録を変えたときの不変条件だけを見る。fixture の台本"
-        "（scripts/quint_fixtures/* など）と MBT の再生の試験（#[ignore] つき）を変えた PR は、PR を出す前にどこでも流れない"
-        "（予定：#2009）"
+        "specs・fixtures・mbt の3つ。PR の段で自前 fraktor-pr、merge_group で自前 fraktor が流す（#2043）。"
+        "手元の check_pr.sh には未組み込み（予定：#2009）"
     )),
     "no-std-reentry": (LOCAL, "check_pr.sh の [rust 5/7] no-std reentry verify (#689)"),
     "kernel-no-std": (LOCAL, "check_pr.sh の [jobs] kernel-no-std"),
-    "id-allocator": (LOCAL, "check_pr.sh の [jobs] id-allocator。armv5te の行は MERGE_GROUP_ONLY"),
+    "id-allocator": (LOCAL, "check_pr.sh の [jobs] id-allocator。armv5te の行は PR の段の ubuntu-latest で流す"),
     "execution-host-link-check (ubuntu-latest)": (LOCAL, "check_pr.sh の [jobs] execution-host-link-check（Spark は linux の ARM64）"),
     "execution-host-link-check (macos-15-intel)": (MERGE_GROUP, (
-        "Apple の ld64 の行。Spark では流せない。差分が理由で落ちた例がまだ無い"
+        "Apple の ld64 の行。Spark では流せないため PR の段と push: main の macos-15-intel で流す（#2043）"
     )),
     "embedded-link-check": (LOCAL, "check_pr.sh の [jobs] embedded-link-check"),
     "fsm-timer-scan-coverage": (LOCAL, "check_pr.sh の [jobs] fsm-timer-scan-coverage"),
     "condition-one-coverage": (LOCAL, "check_pr.sh の [jobs] condition-one-coverage"),
-    "windows": (MERGE_GROUP, "Spark では流せない（Windows）。PR の段に戻す変更を CI の担当が別に出す"),
+    "windows": (MERGE_GROUP, "Spark では流せない（Windows）ため PR の段と push: main の windows-latest で流す（#2043）"),
     "cargo-mutants": (DISPATCH, "workflow_dispatch の jobs=cargo-mutants だけ。merge group でも流れない"),
     "bug-pr-mbt": (DISPATCH, "workflow_dispatch の jobs=bug-pr-mbt だけ。PR の段の判定は bug-pr-mbt.yml"),
     "ignored-tests": (DISPATCH, "workflow_dispatch の jobs=ignored-tests だけ。毎晩の分は ignored-tests.yml"),
@@ -104,7 +101,6 @@ STEPS = {
     "Verify merge group parents": (CI_ONLY, "the group's base and head exist only in a merge_group run"),
     "Ignored tests name no issue this PR closes (#1557)": (CI_ONLY, "reads the issues the PR or the group closes from GitHub; the PR's run checks it too"),
     "Report Quint and MBT gaps": (CI_ONLY, "the report fails nothing; its test report_qnt_gaps_test.py fetches commits of main's history and runs here in the PR's run too"),
-    "Light static checks (PR to main)": (LOCAL, "fast gates and the crate dependency, host definer, kernel manifest and suppression checks"),
     "npm ci": (LOCAL, "check_fast_gates.sh requires node_modules/"),
     "Pekko source": (LOCAL, "check_fast_gates.sh fetches pekko/ when it is missing"),
     "Fast gates (python, ledger, license, hygiene)": (LOCAL, "check_fast_gates.sh"),
@@ -357,7 +353,7 @@ def check_pr_run(check_pr: Path, *args: str, scope: str = "", jobs: str = "") ->
             "CHECK_PR_JOBS": jobs, "CHECK_PR_SCRIPT_LOG": str(script_log),
         }
         result = subprocess.run(
-            ["bash", str(scripts / "check_pr.sh"), *args], cwd=root / "repo", env=env,
+            ["bash", str(scripts / "check_pr.sh"), "--core-only", *args], cwd=root / "repo", env=env,
             capture_output=True, text=True, timeout=60, check=False,
         )
         if result.returncode != 0:

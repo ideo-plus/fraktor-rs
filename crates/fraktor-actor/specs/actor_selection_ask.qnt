@@ -1,9 +1,12 @@
-// One live local selection. Replies are delivered explicitly by the test.
-// The actor clock jumps past the timeout measured from its old reading.
-// No ask deadline elapses on the host's monotonic clock during either trace.
+// Local selection ask and resolveOne (#569, #1892).
+// Live targets hold replies until delivered explicitly; missing targets fail
+// resolveOne with ActorNotFound (Pekko ActorSelectionSpec.scala:331).
+// Replacing the actor clock past the timeout does not expire a timed ask on the
+// host monotonic clock; only host deadline elapse reaches DeadlineExpired
+// (Pekko AskSpec.scala:153,169).
 module actor_selection_ask {
   type AskResult = NoAsk | AwaitingReply | WaitLimit | DeadlineExpired | Reply(str)
-  type ResolveResult = NoResolve | IdentifyQueued | WaitLimitWithIdentifyQueued | IdentifiedTarget
+  type ResolveResult = NoResolve | IdentifyQueued | WaitLimitWithIdentifyQueued | IdentifiedTarget | ActorNotFound
   type Observation = {
     timed: AskResult,
     untimed: AskResult,
@@ -11,37 +14,55 @@ module actor_selection_ask {
     resolution: ResolveResult,
   }
   type Command = Init({ seconds: int })
-    | AskTimed({ seconds: int }) | AskUntimed | ReplaceClock({ seconds: int })
-    | ReplyTimed({ message: str }) | ReplyUntimed({ message: str }) | PollTimed
-    | Resolve({ seconds: int }) | PollResolve | DeliverIdentify
+    | AskTimed({ seconds: int }) | AskTimedShort({ millis: int }) | AskUntimed | ReplaceClock({ seconds: int })
+    | ReplyTimed({ message: str }) | ReplyUntimed({ message: str }) | PollTimed | ExpireTimed
+    | Resolve({ seconds: int }) | ResolveMissing({ seconds: int }) | PollResolve
+    | DeliverIdentify | DeliverMissingIdentify
 
   pure val InitialClock = 10
   pure val ReplacementClock = 120
   pure val AskTimeout = 60
+  pure val ShortTimeoutMillis = 40
   pure val TimedReply = "timed reply"
   pure val UntimedReply = "untimed reply"
 
   var observed: Observation
   var command: Command
   var actorClock: int
+  var targetPresent: bool
+  var deadlineElapsed: bool
 
   action init = all {
     actorClock' = InitialClock,
     command' = Init({ seconds: InitialClock }),
     observed' = { timed: NoAsk, untimed: NoAsk, distinctSenders: false, resolution: NoResolve },
+    targetPresent' = true,
+    deadlineElapsed' = false,
   }
 
   action record(operation: Command, observation: Observation): bool = all {
     command' = operation,
     observed' = observation,
     actorClock' = actorClock,
+    targetPresent' = targetPresent,
+    deadlineElapsed' = deadlineElapsed,
   }
 
   action askTimed = all {
     actorClock == InitialClock,
     observed.resolution == NoResolve,
     observed.timed == NoAsk,
+    not(deadlineElapsed),
     record(AskTimed({ seconds: AskTimeout }),
+      { ...observed, timed: AwaitingReply, distinctSenders: observed.untimed != NoAsk }),
+  }
+
+  action askTimedShort = all {
+    actorClock == InitialClock,
+    observed.resolution == NoResolve,
+    observed.timed == NoAsk,
+    not(deadlineElapsed),
+    record(AskTimedShort({ millis: ShortTimeoutMillis }),
       { ...observed, timed: AwaitingReply, distinctSenders: observed.untimed != NoAsk }),
   }
 
@@ -55,7 +76,21 @@ module actor_selection_ask {
   action resolve = all {
     actorClock == InitialClock,
     observed.timed == NoAsk and observed.untimed == NoAsk and observed.resolution == NoResolve,
-    record(Resolve({ seconds: AskTimeout }), { ...observed, resolution: IdentifyQueued }),
+    command' = Resolve({ seconds: AskTimeout }),
+    observed' = { ...observed, resolution: IdentifyQueued },
+    actorClock' = actorClock,
+    targetPresent' = true,
+    deadlineElapsed' = deadlineElapsed,
+  }
+
+  action resolveMissing = all {
+    actorClock == InitialClock,
+    observed.timed == NoAsk and observed.untimed == NoAsk and observed.resolution == NoResolve,
+    command' = ResolveMissing({ seconds: AskTimeout }),
+    observed' = { ...observed, resolution: IdentifyQueued },
+    actorClock' = actorClock,
+    targetPresent' = false,
+    deadlineElapsed' = deadlineElapsed,
   }
 
   action replaceClock = all {
@@ -64,6 +99,8 @@ module actor_selection_ask {
     actorClock' = ReplacementClock,
     command' = ReplaceClock({ seconds: ReplacementClock }),
     observed' = observed,
+    targetPresent' = targetPresent,
+    deadlineElapsed' = deadlineElapsed,
   }
 
   action replyUntimed = all {
@@ -84,6 +121,16 @@ module actor_selection_ask {
     record(ReplyTimed({ message: TimedReply }), { ...observed, timed: Reply(TimedReply) }),
   }
 
+  action expireTimed = all {
+    observed.timed == AwaitingReply or observed.timed == WaitLimit,
+    not(deadlineElapsed),
+    command' = ExpireTimed,
+    observed' = { ...observed, timed: DeadlineExpired },
+    actorClock' = actorClock,
+    targetPresent' = targetPresent,
+    deadlineElapsed' = true,
+  }
+
   action pollResolve = all {
     actorClock == ReplacementClock,
     observed.resolution == IdentifyQueued,
@@ -92,31 +139,77 @@ module actor_selection_ask {
 
   action deliverIdentify = all {
     actorClock == ReplacementClock,
+    targetPresent,
     observed.resolution == IdentifyQueued or observed.resolution == WaitLimitWithIdentifyQueued,
     record(DeliverIdentify, { ...observed, resolution: IdentifiedTarget }),
   }
 
-  // After the clock is replaced, an ask or a resolution that no longer waits stays as it is.
+  action deliverMissingIdentify = all {
+    not(targetPresent),
+    observed.resolution == IdentifyQueued or observed.resolution == WaitLimitWithIdentifyQueued,
+    record(DeliverMissingIdentify, { ...observed, resolution: ActorNotFound }),
+  }
+
+  // After the clock is replaced (or a terminal outcome is reached), stay idle.
   action idle = all {
-    actorClock == ReplacementClock,
     observed.untimed != AwaitingReply,
     observed.timed != AwaitingReply and observed.timed != WaitLimit,
     observed.resolution != IdentifyQueued and observed.resolution != WaitLimitWithIdentifyQueued,
+    actorClock == ReplacementClock or observed.timed == DeadlineExpired or observed.resolution == ActorNotFound,
     observed' = observed,
     command' = command,
     actorClock' = actorClock,
+    targetPresent' = targetPresent,
+    deadlineElapsed' = deadlineElapsed,
   }
 
   action step = any {
-    askTimed, askUntimed, resolve, replaceClock, replyUntimed, pollTimed, replyTimed, pollResolve, deliverIdentify,
+    askTimed, askTimedShort, askUntimed, resolve, resolveMissing, replaceClock,
+    replyUntimed, pollTimed, replyTimed, expireTimed, pollResolve, deliverIdentify, deliverMissingIdentify,
     idle,
+  }
+
+  // Negative-control defect actions (not in step): each models a broken
+  // transition that must violate invariant (#1892).
+  action pollTimedBugExpiresOnClockReplacement = all {
+    actorClock == ReplacementClock,
+    observed.timed == AwaitingReply,
+    record(PollTimed, { ...observed, timed: DeadlineExpired }),
+  }
+
+  action askUntimedBugReusesSender = all {
+    actorClock == InitialClock,
+    observed.resolution == NoResolve,
+    observed.untimed == NoAsk,
+    record(AskUntimed, { ...observed, untimed: AwaitingReply, distinctSenders: false }),
+  }
+
+  action replyTimedBugAfterDeadlineExpired = all {
+    observed.timed == DeadlineExpired,
+    record(ReplyTimed({ message: TimedReply }), { ...observed, timed: Reply(TimedReply) }),
+  }
+
+  action deliverMissingBugIdentifiesTarget = all {
+    not(targetPresent),
+    observed.resolution == IdentifyQueued or observed.resolution == WaitLimitWithIdentifyQueued,
+    record(DeliverIdentify, { ...observed, resolution: IdentifiedTarget }),
+  }
+
+  action deliverLiveBugReturnsNotFound = all {
+    targetPresent,
+    observed.resolution == IdentifyQueued or observed.resolution == WaitLimitWithIdentifyQueued,
+    record(DeliverMissingIdentify, { ...observed, resolution: ActorNotFound }),
   }
 
   val invariant = all {
     ReplacementClock > InitialClock + AskTimeout,
     observed.distinctSenders == (observed.timed != NoAsk and observed.untimed != NoAsk),
-    observed.timed.in(Set(NoAsk, AwaitingReply, WaitLimit, Reply(TimedReply))),
+    observed.timed.in(Set(NoAsk, AwaitingReply, WaitLimit, DeadlineExpired, Reply(TimedReply))),
+    (observed.timed == DeadlineExpired) == deadlineElapsed,
     observed.untimed.in(Set(NoAsk, AwaitingReply, Reply(UntimedReply))),
+    observed.resolution.in(Set(NoResolve, IdentifyQueued, WaitLimitWithIdentifyQueued, IdentifiedTarget, ActorNotFound)),
+    (observed.resolution == IdentifiedTarget) implies targetPresent,
+    (observed.resolution == ActorNotFound) implies not(targetPresent),
     (observed.resolution != NoResolve) implies (observed.timed == NoAsk and observed.untimed == NoAsk),
   }
 
@@ -137,4 +230,46 @@ module actor_selection_ask {
     .expect(observed.resolution == WaitLimitWithIdentifyQueued)
     .then(deliverIdentify)
     .expect(invariant and observed.resolution == IdentifiedTarget)
+
+  run timedAskDeadlineExpiredTest = init
+    .then(askTimedShort)
+    .then(expireTimed)
+    .expect(invariant and observed.timed == DeadlineExpired)
+
+  run resolveMissingActorNotFoundTest = init
+    .then(resolveMissing)
+    .then(replaceClock)
+    .then(pollResolve)
+    .expect(observed.resolution == WaitLimitWithIdentifyQueued)
+    .then(deliverMissingIdentify)
+    .expect(invariant and observed.resolution == ActorNotFound)
+
+  // Negative-control tests: each defect action must break invariant.
+  run clockReplacementBugExpiresTimedAskTest = init
+    .then(askTimed)
+    .then(replaceClock)
+    .then(pollTimedBugExpiresOnClockReplacement)
+    .expect(not(invariant))
+
+  run sharedSenderBugBreaksInvariantTest = init
+    .then(askTimed)
+    .then(askUntimedBugReusesSender)
+    .expect(not(invariant))
+
+  run lateReplyAfterExpiryBugBreaksInvariantTest = init
+    .then(askTimedShort)
+    .then(expireTimed)
+    .then(replyTimedBugAfterDeadlineExpired)
+    .expect(not(invariant))
+
+  run missingTargetBugIdentifiesTargetTest = init
+    .then(resolveMissing)
+    .then(deliverMissingBugIdentifiesTarget)
+    .expect(not(invariant))
+
+  run liveTargetBugReturnsNotFoundTest = init
+    .then(resolve)
+    .then(replaceClock)
+    .then(deliverLiveBugReturnsNotFound)
+    .expect(not(invariant))
 }

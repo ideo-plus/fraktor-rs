@@ -18,7 +18,15 @@ module executor_timer_deadline {
     sent: int,
     lastSentAt: int,
   })
-  type State = { now: int, tick: int, phase: Phase, pair: Pair, repeat: Repeat, switchedTickFired: bool }
+  type State = {
+    now: int,
+    tick: int,
+    phase: Phase,
+    pair: Pair,
+    repeat: Repeat,
+    switchedTickFired: bool,
+    switchedTickExpected: bool,
+  }
   var s: State
 
   pure def phaseAt(phase: Phase, at: int): int =
@@ -40,7 +48,15 @@ module executor_timer_deadline {
     after + maxInt(deadline - before, 0)
 
   action initWithTick(tick: int): bool =
-    s' = { now: 0, tick: tick, phase: Unstarted, pair: NoPair, repeat: Off, switchedTickFired: false }
+    s' = {
+      now: 0,
+      tick: tick,
+      phase: Unstarted,
+      pair: NoPair,
+      repeat: Off,
+      switchedTickFired: false,
+      switchedTickExpected: false,
+    }
 
   action init = initWithTick(DefaultTick)
 
@@ -126,19 +142,79 @@ module executor_timer_deadline {
 
   action replaceClock(at: int): bool = s' = withClock(s, at)
 
+  pure def schedulerFiredAt(pair: Pair, reading: int): bool =
+    match pair {
+      | NoPair => false
+      | Reserved(p) => match p.schedulerAt {
+        | Refused => false
+        | Accepted(deadline) => deadline <= reading
+      }
+    }
+
   // The tick samples the old clock before the switch, then uses the new reading
   // to check the pending task's rebased deadline.
   action switchClockDuringTick(at: int): bool = {
     val moved = withClock(s, at)
     val tickReading = at
-    val fired = match moved.pair {
-      | NoPair => false
-      | Reserved(pair) => match pair.schedulerAt {
-        | Refused => false
-        | Accepted(deadline) => deadline <= tickReading
+    val fired = schedulerFiredAt(moved.pair, tickReading)
+    val expected = schedulerFiredAt(moved.pair, at)
+    s' = {
+      ...moved,
+      phase: Started(phaseAt(moved.phase, at)),
+      switchedTickFired: fired,
+      switchedTickExpected: expected,
+    }
+  }
+
+  // Negative-control bug actions (#1905).
+  action reservePairBugOwnPhase(delay: int): bool = {
+    val origin = phaseAt(s.phase, s.now)
+    val schedulerAt = wheelDeadline(origin, s.now, delay, s.tick)
+    val receiveAt = wheelDeadline(s.now, s.now, delay, s.tick)
+    val scheduler = if (fitsOnWheel(delay, s.tick)) Accepted(schedulerAt) else Refused
+    val receiveRes = if (fitsOnWheel(delay, s.tick)) Accepted(receiveAt) else Refused
+    s' = { ...s, phase: Started(origin), pair: Reserved({ delay: delay, schedulerAt: scheduler, receiveAt: receiveRes }) }
+  }
+
+  action pollBugSameReading = match s.repeat {
+    | Off => all { false, s' = s }
+    | Armed(timer) => {
+      val nextExp = timer.nextExpected + timer.period
+      val deadline = s.now + maxInt(nextExp - s.now, 0)
+      all {
+        due,
+        s' = { ...s, repeat: Armed({ ...timer,
+          nextExpected: nextExp, deadline: deadline, sent: timer.sent + 1, lastSentAt: s.now,
+        }) },
       }
     }
-    s' = { ...moved, switchedTickFired: fired }
+  }
+
+  action pollBugDriftingOccurrence = match s.repeat {
+    | Off => all { false, s' = s }
+    | Armed(timer) => {
+      val drifted = s.now + timer.period
+      val deadline = s.now + maxInt(drifted - s.now, 1)
+      all {
+        due,
+        s' = { ...s, repeat: Armed({ ...timer,
+          nextExpected: drifted, deadline: deadline, sent: timer.sent + 1, lastSentAt: s.now,
+        }) },
+      }
+    }
+  }
+
+  action switchClockDuringTickBugStaleReading(at: int): bool = {
+    val moved = withClock(s, at)
+    val staleReading = s.now
+    val fired = schedulerFiredAt(moved.pair, staleReading)
+    val expected = schedulerFiredAt(moved.pair, at)
+    s' = {
+      ...moved,
+      phase: Started(phaseAt(moved.phase, at)),
+      switchedTickFired: fired,
+      switchedTickExpected: expected,
+    }
   }
 
   action step = any {
@@ -147,6 +223,7 @@ module executor_timer_deadline {
     { nondet period = Set(1, 3, 9).oneOf(); armShort(period) },
     { nondet by = Set(1, 3, 10, 35).oneOf(); advance(by) },
     { nondet at = Set(0, 1, 100).oneOf(); replaceClock(at) },
+    { nondet at = Set(0, 1, 100).oneOf(); switchClockDuringTick(at) },
     poll,
     cancel,
   }
@@ -166,7 +243,13 @@ module executor_timer_deadline {
     | Armed(timer) => timer.nextExpected == timer.firstExpected + timer.sent * timer.period
   }
 
-  val invariant = sameDelayOnSameWheel and shortTimerNeedsALaterReading and shortTimerKeepsNominalOccurrences
+  val switchedTickMatchesRebasedDeadline = s.switchedTickFired == s.switchedTickExpected
+
+  val invariant =
+    sameDelayOnSameWheel
+    and shortTimerNeedsALaterReading
+    and shortTimerKeepsNominalOccurrences
+    and switchedTickMatchesRebasedDeadline
 
   run sharedPhaseTest = init
     .then(startWheel).then(advance(3)).then(reservePair(10))
@@ -199,4 +282,20 @@ module executor_timer_deadline {
   run rejectsAboveConfiguredLimitTest = initWithTick(20)
     .then(reservePair((MaxTicks + 1) * 20))
     .expect(s.pair == Reserved({ delay: (MaxTicks + 1) * 20, schedulerAt: Refused, receiveAt: Refused }))
+
+  run bugReceiveOwnPhaseTest = init
+    .then(startWheel).then(advance(3)).then(reservePairBugOwnPhase(10))
+    .expect(not(sameDelayOnSameWheel) and not(invariant))
+
+  run bugShortTimerSameReadingTest = init
+    .then(armShort(3)).then(advance(10)).then(pollBugSameReading)
+    .expect(not(shortTimerNeedsALaterReading) and not(invariant))
+
+  run bugShortTimerDriftingOccurrenceTest = init
+    .then(armShort(3)).then(advance(10)).then(pollBugDriftingOccurrence)
+    .expect(not(shortTimerKeepsNominalOccurrences) and not(invariant))
+
+  run bugClockSwitchStaleReadingTest = init
+    .then(reservePair(10)).then(advance(9)).then(switchClockDuringTickBugStaleReading(0))
+    .expect(s.switchedTickFired and not(switchedTickMatchesRebasedDeadline) and not(invariant))
 }

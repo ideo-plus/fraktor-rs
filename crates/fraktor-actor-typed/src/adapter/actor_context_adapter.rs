@@ -27,7 +27,7 @@ use fraktor_actor_kernel::kernel::{
   actor::{ActorContext as ClassicActorContext, DeadLetter},
   actor_ref::ActorRef as ClassicActorRef,
   routing::TimeoutException,
-  scheduler::Cancellable,
+  scheduler::{Cancellable, FnSchedulerTask},
   supervision::SupervisorStrategy,
 };
 use spin::Mutex;
@@ -35,12 +35,12 @@ use spin::Mutex;
 use crate::{
   actor_ref::ActorRef,
   adapter::{
-    AdaptMessage, AdaptWithRegisteredMessageAdapter, AskSlot, AskTimeoutTask, CarriedMessage, ClassicRef,
-    ErasedClassicRef,
+    ActorAdapterState, ActorTimers, ActorTimersHandle, AdaptMessage, AdaptWithRegisteredMessageAdapter, AskSlot,
+    AskTimeoutTask, CarriedMessage, ClassicRef, ErasedClassicRef, KernelActorLogger,
   },
   behavior::Behavior,
-  context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter},
-  logging::{ActorLogger, NoopActorLogger},
+  context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
+  logging::ActorLogger,
   timer::TimerScheduler,
 };
 
@@ -58,21 +58,22 @@ pub(crate) struct ActorContextAdapter<'a, 'k, T: 'static> {
   classic: &'a mut ClassicActorContext<'k>,
   current: &'a Behavior<T>,
   on_failure: &'a mut Option<Behavior<T>>,
-  message_adapters: &'a mut Vec<(TypeId, ErasedMessageAdapter<T>)>,
-  message_adapter_ref: &'a mut Option<ActorRef<Box<dyn Any + Send>>>,
+  state: &'a mut ActorAdapterState<T>,
+  logger: &'a mut KernelActorLogger,
 }
 
 impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
   /// Wraps `classic` for an actor that runs `current`, keeps the behavior of a
-  /// failed unstash in `on_failure`, and owns the registered message adapters.
+  /// failed unstash in `on_failure`, owns the registered message adapters, and
+  /// borrows the actor's logger.
   pub(crate) fn new(
     classic: &'a mut ClassicActorContext<'k>,
     current: &'a Behavior<T>,
     on_failure: &'a mut Option<Behavior<T>>,
-    message_adapters: &'a mut Vec<(TypeId, ErasedMessageAdapter<T>)>,
-    message_adapter_ref: &'a mut Option<ActorRef<Box<dyn Any + Send>>>,
+    state: &'a mut ActorAdapterState<T>,
+    logger: &'a mut KernelActorLogger,
   ) -> Self {
-    Self { classic, current, on_failure, message_adapters, message_adapter_ref }
+    Self { classic, current, on_failure, state, logger }
   }
 
   /// Returns the typed reference to the actor the kernel names `target`.
@@ -141,6 +142,9 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     let own = self.self_ref();
     if child.path().parent() == *own.path() {
       let classic = Self::to_classic(child);
+      if self.classic.try_remove_function_ref(&classic) {
+        return;
+      }
       if self.classic.child(child.path().name()).as_ref() == Some(&classic) {
         self.classic.stop(&classic);
       }
@@ -174,10 +178,12 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   }
 
   fn log(&self) -> &dyn ActorLogger {
-    NoopActorLogger::instance()
+    self.logger
   }
 
-  fn set_logger_name(&mut self, _name: &str) {}
+  fn set_logger_name(&mut self, name: &str) {
+    self.logger.set_logger_name(name);
+  }
 
   fn keep_behavior_on_failure(&mut self, behavior: &Behavior<T>) -> bool {
     if self.on_failure.is_some() {
@@ -195,16 +201,43 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   where
     T: Clone + Send + Sync,
   {
-    panic!("ActorContextAdapter::timer_scheduler is not implemented on the actor system yet (#1967)")
+    // Pekko's `ActorContextImpl.timer` makes one `TimerSchedulerImpl` for the
+    // actor the first time it is asked for, and every `withTimers` shares it.
+    let timers = match &self.state.timers {
+      | Some(timers) => Arc::clone(timers),
+      | None => {
+        let timers: Arc<dyn ActorTimersHandle<T>> = Arc::new(ActorTimers::new(
+          self.classic.self_ref(),
+          self.classic.dead_letters(),
+          self.classic.scheduler(),
+          self.classic.default_task_executor(),
+        ));
+        self.state.timers = Some(Arc::clone(&timers));
+        timers
+      },
+    };
+    TimerScheduler::new(timers.as_scheduler())
   }
 
   fn schedule_once_erased(
     &mut self,
-    _delay: Duration,
+    delay: Duration,
     _target: &ActorRef<Infallible>,
-    _message: Arc<dyn Any + Send + Sync>,
+    payload: Box<dyn ScheduleOncePayload>,
   ) -> Arc<dyn Cancellable> {
-    panic!("ActorContextAdapter::schedule_once is not implemented on the actor system yet (#1967)")
+    // Pekko's `ActorContextAdapter.scheduleOnce` reserves one send through the
+    // system's scheduler; a cancelled reservation drops the message unsent.
+    let payload = Mutex::new(Some(payload));
+    let task = Arc::new(FnSchedulerTask::new(move || {
+      if let Some(payload) = payload.lock().take() {
+        payload.deliver();
+      }
+    }));
+    let scheduler = self.classic.scheduler();
+    match scheduler.schedule_once(delay, task, self.classic.default_task_executor()) {
+      | Ok(cancellable) => cancellable,
+      | Err(error) => panic!("schedule_once could not be scheduled: {error}"),
+    }
   }
 
   fn spawn_message_adapter_erased(
@@ -232,9 +265,9 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     _message_type_name: &'static str,
     adapt: ErasedMessageAdapter<T>,
   ) -> ActorRef<Box<dyn Any + Send>> {
-    self.message_adapters.retain(|(ty, _)| *ty != message_type);
-    self.message_adapters.insert(0, (message_type, adapt));
-    if let Some(existing) = self.message_adapter_ref.as_ref() {
+    self.state.message_adapters.retain(|(ty, _)| *ty != message_type);
+    self.state.message_adapters.insert(0, (message_type, adapt));
+    if let Some(existing) = self.state.message_adapter_ref.as_ref() {
       return existing.clone();
     }
     let self_classic = self.classic.self_ref();
@@ -248,7 +281,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
       }
     });
     let created = ActorRef::new(Arc::new(ErasedClassicRef::new(func_ref.as_actor_ref(), no_sender, tell_erased)));
-    *self.message_adapter_ref = Some(created.clone());
+    self.state.message_adapter_ref = Some(created.clone());
     created
   }
 
@@ -256,7 +289,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     let self_classic = self.classic.self_ref();
     let no_sender = self.classic.dead_letters();
     let target = request.target().clone();
-    let target_terminated = target.classic_ref().is_some_and(|c| c == no_sender || self.classic.is_terminated(&c));
+    let target_terminated = target.classic_ref().is_some_and(|c| c.is_terminated());
     if target_terminated {
       let msg = format!("Recipient[{target:?}] had already been terminated.");
       let mapper = request.into_map_response();

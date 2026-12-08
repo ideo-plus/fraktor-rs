@@ -17,8 +17,8 @@
 ### 適用範囲
 
 - 旧 lint は既定レベルが `Allow` で、パスの判定を持たなかった。適用範囲は lint レベルで決まり、
-  旧 fraktor-rs では core クレートのルートの `#![deny(cfg_std_forbid)]` で有効にしていた
-  （`docs/decisions/fraktor-rs-dev-rules-survey.md`）。旧 UI テストも、各ケースの先頭の `#![deny]` で有効にしている
+  旧 fraktor-rs では core クレートのルートの `#![deny(cfg_std_forbid)]` で有効にしていた。
+  旧 UI テストも、各ケースの先頭の `#![deny]` で有効にしている
 - `Layout::Legacy`：1 ファイルからは決まらないので、次のどちらかが成り立つファイルを適用範囲とする近似にした
   - そのファイル自身の内側属性に `#![deny(cfg_std_forbid)]`、`#![warn(...)]`、`#![forbid(...)]` がある
   - そのファイルを含む最も近い `src` ディレクトリの `lib.rs` か `main.rs` の内側属性に、同じものがある
@@ -61,15 +61,7 @@
   その本体の `use std::...` は違反になる（旧 lint と同じ）
 - インラインモジュールの中の `#[cfg(test)] mod x;` が宣言するファイル（`mod a { #[cfg(test)] mod tests; }` の先）と、上の sibling test hook 以外の `#[path]` で指すファイルは、ファイルをまたぐ例外の対象にならない
 
-## 要判断
+## 適用範囲の確定事項
 
-- **ng での適用範囲（暫定形）。** kernel のソース全体で std を禁止した。ng では no_std の要否が未決定であり
-  （`docs/design-settings-draft.md` 3.4）、この形はそれを先取りしている。ほかに取りうる形は次のとおり
-  - kernel では、時刻、スレッド、IO に触れる std のモジュール（`std::time`、`std::thread`、`std::io`、`std::net`、`std::fs`、`std::process` など）だけを禁止する。
-    port & adapter 段階1の目的（テストの決定性、実行基盤の差し替え）には、これで足りる。`std::sync::Arc` や `std::collections` は許すことになる
-  - no_std を宣言したクレート（ルートに `#![no_std]` か `#![cfg_attr(not(test), no_std)]`）だけに適用する。no_std を要求するクレートが決まるまで、どこにも効かない
-  - 旧 lint と同じく、クレートのルートの `#![deny(cfg_std_forbid)]` のような明示で有効にする
-- **ng の kernel のパス（暫定形）。** `crates/<crate>/src/kernel.rs` と `kernel/**` を kernel とした。モジュール名や配置が変われば述語も変わる
-- **ファイルをまたぐ cfg(test) の例外**（上記「変えたもの」）を残すかどうか。外すと、kernel の `tests.rs` の `use std::...` がすべて違反になる
-- **`#[cfg(feature = "std")]` の禁止を ng で残すかどうか。** ng に `std` フィーチャを置くかは決まっていない。
-  置かないなら、この判定は常に空振りする。置くなら、kernel の中で std を cfg で切り替えることを禁止する意味になる
+- **ng での適用範囲。** kernel のソース全体（`crates/<crate>/src/kernel.rs` と `kernel/**`）で `std` および `#[cfg(feature = "std")]` を禁止する。`fraktor-actor-kernel` の `no_std` 要件は確定・導入済みであり、CI の `check` ジョブにおける `thumbv7em-none-eabihf` 向け `cargo check`（`cargo check (no_std, thumbv7em)`）および `kernel-no-std` ジョブ（`tools/kernel-source-tests` による `no_std` kernel 単体試験）と合わせて強制している。
+- **ファイルをまたぐ `cfg(test)` の例外**（上記「変えたもの」）により、kernel の sibling `*_test.rs`・`tests.rs` 内の `use std::...` は許容する。

@@ -14,6 +14,14 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+//! The replay runs the actor on a dispatcher the recipe names, the hand-driven
+//! default one, whose mailbox runs when the test drives the system: Pekko keeps
+//! a dispatcher a `TestActorRef` or `TestFSMRef` recipe names
+//! (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
+//! calling-thread dispatcher, handles a message on the sender's thread (#259);
+//! the same invariants of that default are not yet modelled or replayed here,
+//! and #1972 rewrites them.
+//!
 //! Replays the traces of `specs/test_actor_ref_held.qnt` against a real
 //! `TestActorRef`.
 //!
@@ -48,6 +56,7 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{Directive, SupervisorStrategy};
@@ -234,6 +243,9 @@ impl World {
       target.publish();
       target
     });
+    // The replay drives every delivery by hand, so `c` names the hand-driven
+    // default dispatcher (see the module comment, #259).
+    let props = props.with_dispatcher(DEFAULT_DISPATCHER_ID);
     let c = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &b);
     spec.system_mut().run_until_idle();
     Self { spec, shared, step_boundary, c, pending: None, last_read: ReadView::none() }

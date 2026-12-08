@@ -17,39 +17,168 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$repo_root"
 
 run_all=false
+core_only=false
 for arg in "$@"; do
   case "$arg" in
     --all) run_all=true ;;
+    --core-only) core_only=true ;;
     *) echo "usage: bash scripts/check_pr.sh [--all]" >&2; exit 2 ;;
   esac
 done
 
+pass_args=()
+if $run_all; then
+  pass_args=(--all)
+fi
+
+if [ -n "${FRAKTOR_CHECK_PR_QUEUED:-}" ] && ! $core_only; then
+  echo "error: FRAKTOR_CHECK_PR_QUEUED=1 cannot bypass the host entrypoint (Phase 2 Quint Verify / Phase 3 Lean Verify, #2062). Run: bash scripts/check_pr.sh" >&2
+  exit 2
+fi
+
+if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ] && $core_only; then
+  echo "error: --core-only is internal to Phase 1 of scripts/check_pr.sh (#2062). Run: bash scripts/check_pr.sh" >&2
+  exit 2
+fi
+
+run_formal_phases() {
+  local selector="$repo_root/scripts/select_formal_targets.py"
+  if [ ! -f "$selector" ]; then
+    echo "error: '$selector' is missing; cannot run Phase 2/3 formal gates (#2062)." >&2
+    exit 2
+  fi
+
+  local quint_lines
+  quint_lines="$(python3 "$selector" --kind quint "${pass_args[@]+"${pass_args[@]}"}" | python3 -c '
+import json, sys
+for t in json.load(sys.stdin).get("targets", []):
+    steps = t.get("full_max_steps") or t.get("max_steps", 5)
+    print("|".join([
+        str(t.get("spec", "")),
+        str(t.get("main", "")),
+        str(t.get("invariant", "")),
+        str(steps),
+    ]))
+')"
+  if [ -n "$quint_lines" ]; then
+    if ! command -v heavy-queue-quint-verify >/dev/null 2>&1; then
+      echo "error: 'heavy-queue-quint-verify' is required for Phase 2 (Quint Verify) when Quint specs change (#2062). Install it from j5ik2o/heavy-queue and rerun: bash scripts/check_pr.sh" >&2
+      exit 2
+    fi
+    echo "==> [formal 1/2] Quint Verify (Phase 2, host entrypoint)"
+    local spec main inv max_steps
+    while IFS='|' read -r spec main inv max_steps; do
+      [ -n "$spec" ] || continue
+      echo "  -> quint verify: $spec (main=$main, invariant=$inv, max_steps=$max_steps)"
+      local qargs=()
+      [ -n "$main" ] && qargs+=(--main "$main")
+      [ -n "$inv" ] && qargs+=(--invariant "$inv")
+      [ -n "$max_steps" ] && qargs+=(--max-steps "$max_steps")
+      heavy-queue-quint-verify --repo "$repo_root" -- "${qargs[@]}" "$spec"
+    done <<< "$quint_lines"
+  fi
+
+  local lean_lines
+  lean_lines="$(python3 "$selector" --kind lean "${pass_args[@]+"${pass_args[@]}"}" | python3 -c '
+import json, sys
+for t in json.load(sys.stdin).get("targets", []):
+    print("|".join([
+        str(t.get("name", "")),
+        str(t.get("lake_target", "")),
+        str(t.get("axioms_file") or ""),
+        "1" if t.get("rust_changed") else "0",
+    ]))
+')"
+  if [ -n "$lean_lines" ]; then
+    local lean_build="$repo_root/tools/lean/scripts/build.sh"
+    if [ ! -x "$lean_build" ] || ! command -v lake >/dev/null 2>&1; then
+      echo "error: 'tools/lean/scripts/build.sh' and 'lake' are required for Phase 3 (Lean Verify) when Lean targets change (#2062)." >&2
+      exit 2
+    fi
+    if [ ! -d "$repo_root/tools/lean/.aeneas/backends/lean" ]; then
+      echo "error: 'tools/lean/.aeneas/backends/lean' is missing; unpack the Aeneas release into tools/lean/.aeneas (see docs/guides/lean-aeneas.md) and rerun: bash scripts/check_pr.sh" >&2
+      exit 2
+    fi
+    echo "==> [formal 2/2] Lean Verify (Phase 3, host entrypoint)"
+    local lake_targets=()
+    local axiom_files=()
+    local regen_targets=()
+    local name target ax rust_changed
+    while IFS='|' read -r name target ax rust_changed; do
+      [ -n "$target" ] && lake_targets+=("$target")
+      [ -n "$ax" ] && axiom_files+=("$ax")
+      [ "$rust_changed" = "1" ] && [ -n "$name" ] && regen_targets+=("$name")
+    done <<< "$lean_lines"
+    if [ "${#regen_targets[@]}" -gt 0 ]; then
+      python3 "$repo_root/scripts/lean_regenerate_check.py" --root "$repo_root" "${regen_targets[@]}"
+    fi
+    local lean_log
+    lean_log="$(mktemp)"
+    if ! bash "$lean_build" lake build "${lake_targets[@]}" 2>&1 | tee "$lean_log"; then
+      rm -f "$lean_log"
+      exit 1
+    fi
+    if grep -n "declaration uses .sorry." "$lean_log"; then
+      echo "error: Lean proof uses sorry (#2062)." >&2
+      rm -f "$lean_log"
+      exit 1
+    fi
+    rm -f "$lean_log"
+    for ax in "${axiom_files[@]+"${axiom_files[@]}"}"; do
+      local ax_out
+      ax_out="$(mktemp)"
+      if ! bash "$lean_build" lake env lean "$ax" 2>&1 | tee "$ax_out"; then
+        rm -f "$ax_out"
+        exit 1
+      fi
+      if ! python3 - "$ax_out" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+allowed = {"propext", "Classical.choice", "Quot.sound"}
+found = re.findall(r"'([^']+)' depends on axioms: \[([^\]]*)\]", text)
+bad = [(n, a.strip()) for n, ax in found for a in ax.split(",") if a.strip() and a.strip() not in allowed]
+if not found or "sorryAx" in text or bad:
+    sys.stderr.write(f"error: Lean axioms check failed: {bad or ('empty axioms output' if not found else 'sorryAx')}\n")
+    sys.exit(1)
+PY
+      then
+        rm -f "$ax_out"
+        exit 1
+      fi
+      rm -f "$ax_out"
+    done
+  fi
+}
+
 if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
   python3 scripts/local_rust_pause_guard.py
 
-  # A machine with heavy-queue-remote-check (j5ik2o/heavy-queue, remote-check/)
-  # runs this script for HEAD in a throwaway container on a Spark host. When it
-  # cannot, it comes back here with FRAKTOR_CHECK_PR_LOCAL=1 (#1626).
+  # Phase 1: run core fast/Rust gates in a Spark container (heavy-queue-remote-check)
+  # or in the Mac queue, passing --core-only so Phase 2/3 run on the host outside
+  # the plain ticket (#1626, #2062).
   if [ -z "${FRAKTOR_CHECK_PR_LOCAL:-}" ] && command -v heavy-queue-remote-check >/dev/null 2>&1; then
-    exec heavy-queue-remote-check --repo "$repo_root" "$@"
+    heavy-queue-remote-check --repo "$repo_root" --core-only "${pass_args[@]+"${pass_args[@]}"}"
+  else
+    if ! command -v cargo >/dev/null 2>&1; then
+      echo "error: 'cargo' is required for Rust gates. Install Rust (rustup) and rerun: bash scripts/check_pr.sh" >&2
+      exit 2
+    fi
+
+    if ! rustup target list --installed | grep -qx 'thumbv7em-none-eabihf'; then
+      echo "error: Rust target 'thumbv7em-none-eabihf' is not installed. Run 'rustup target add thumbv7em-none-eabihf' and rerun: bash scripts/check_pr.sh" >&2
+      exit 2
+    fi
+
+    if ! command -v heavy-queue >/dev/null 2>&1; then
+      echo "error: heavy-queue is not on PATH. Install it from j5ik2o/heavy-queue (bash scripts/install.sh there) and rerun: bash scripts/check_pr.sh" >&2
+      exit 2
+    fi
+
+    heavy-queue run -- env FRAKTOR_CHECK_PR_QUEUED=1 bash "$repo_root/scripts/check_pr.sh" --core-only "${pass_args[@]+"${pass_args[@]}"}"
   fi
 
-  if ! command -v cargo >/dev/null 2>&1; then
-    echo "error: 'cargo' is required for Rust gates. Install Rust (rustup) and rerun: bash scripts/check_pr.sh" >&2
-    exit 2
-  fi
-
-  if ! rustup target list --installed | grep -qx 'thumbv7em-none-eabihf'; then
-    echo "error: Rust target 'thumbv7em-none-eabihf' is not installed. Run 'rustup target add thumbv7em-none-eabihf' and rerun: bash scripts/check_pr.sh" >&2
-    exit 2
-  fi
-
-  export FRAKTOR_CHECK_PR_QUEUED=1
-  if command -v heavy-queue >/dev/null 2>&1; then
-    exec heavy-queue run -- bash "$repo_root/scripts/check_pr.sh" "$@"
-  fi
-  echo "error: heavy-queue is not on PATH. Install it from j5ik2o/heavy-queue (bash scripts/install.sh there) and rerun: bash scripts/check_pr.sh" >&2
-  exit 2
+  run_formal_phases
+  exit 0
 fi
 
 python3 scripts/local_rust_pause_guard.py

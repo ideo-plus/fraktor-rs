@@ -27,6 +27,7 @@ use std::{cell::RefCell, io, rc::Rc, sync::Arc};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::ResolveOneFuture;
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::pattern::{AskError, AskFuture};
@@ -61,6 +62,7 @@ enum ResolveResult {
   IdentifyQueued,
   WaitLimitWithIdentifyQueued,
   IdentifiedTarget,
+  ActorNotFound,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -96,6 +98,17 @@ impl PendingAsk {
     probe.send(&self.sender, message);
     self.poll()
   }
+
+  fn expire(&mut self) -> Result {
+    self.observed = match self.future.try_await_result(Duration::from_secs(1)) {
+      | Err(AskError::AskTimedOut(_)) => {
+        assert!(self.future.is_completed(), "an expired ask must be completed");
+        AskResult::DeadlineExpired
+      },
+      | other => return Err(io::Error::other(format!("expected AskTimedOut on expire, got {other:?}")).into()),
+    };
+    Ok(())
+  }
 }
 
 struct SelectionAskDriver {
@@ -105,6 +118,7 @@ struct SelectionAskDriver {
   timed: Option<PendingAsk>,
   untimed: Option<PendingAsk>,
   identify: Option<ResolveOneFuture>,
+  resolve_path: Option<ActorPath>,
   resolution: ResolveResult,
 }
 
@@ -113,14 +127,23 @@ impl SelectionAskDriver {
     let mut system = ActorSystem::new("SelectionAskModel", Arc::new(ChannelBoundary::new()));
     let probe = TestProbe::new(&mut system);
     let target = system.actor_of_named(echo_actor_props(), "identify-target").expect("spawn identify target");
-    Self { system, probe, target, timed: None, untimed: None, identify: None, resolution: ResolveResult::NoResolve }
+    Self {
+      system,
+      probe,
+      target,
+      timed: None,
+      untimed: None,
+      identify: None,
+      resolve_path: None,
+      resolution: ResolveResult::NoResolve,
+    }
   }
 
   fn set_clock(&self, seconds: u64) {
     self.system.set_clock(Arc::new(FixedClock(Duration::from_secs(seconds))));
   }
 
-  fn start_ask(&mut self, question: &'static str, timeout: Option<Timeout>) -> PendingAsk {
+  fn start_ask(&mut self, question: &'static str, timeout: Option<Timeout>, expect_pending: bool) -> PendingAsk {
     let selection = self.system.actor_selection(&self.probe.ref_handle().path());
     let future = match timeout {
       | Some(timeout) => selection.ask_with_timeout(question, timeout),
@@ -128,21 +151,35 @@ impl SelectionAskDriver {
     };
     self.probe.expect_msg(&question);
     let sender = self.probe.last_message().sender().clone();
-    assert!(!future.is_completed(), "the target is holding its reply");
+    if expect_pending {
+      assert!(!future.is_completed(), "the target is holding its reply");
+    }
     PendingAsk { future, sender, observed: AskResult::AwaitingReply }
   }
 
   fn start_resolve(&mut self, timeout: Timeout) {
-    let future = self.system.actor_selection(&self.target.path()).resolve_one(timeout);
+    let path = self.target.path();
+    let future = self.system.actor_selection(&path).resolve_one(timeout);
     assert!(!future.is_completed(), "Identify must start queued");
     self.identify = Some(future);
+    self.resolve_path = Some(path);
+    self.resolution = ResolveResult::IdentifyQueued;
+  }
+
+  fn start_resolve_missing(&mut self, timeout: Timeout) {
+    let path = self.target.path().parent().with_child("missing-target");
+    let future = self.system.actor_selection(&path).resolve_one(timeout);
+    assert!(!future.is_completed(), "Identify for missing target must start queued");
+    self.identify = Some(future);
+    self.resolve_path = Some(path);
     self.resolution = ResolveResult::IdentifyQueued;
   }
 
   fn poll_resolve(&mut self) {
     let future = self.identify.as_ref().expect("resolve started");
+    let expected_path = self.resolve_path.as_ref().expect("resolve path recorded");
     let error = future.try_await_result(Duration::ZERO).expect_err("zero caller wait must return ActorNotFound");
-    assert_eq!(error.path(), &self.target.path());
+    assert_eq!(error.not_found().expect("an ActorNotFound").path(), expected_path);
     assert!(!future.is_completed(), "zero caller wait must leave Identify pending");
     self.resolution = ResolveResult::WaitLimitWithIdentifyQueued;
   }
@@ -152,6 +189,16 @@ impl SelectionAskDriver {
     let future = self.identify.as_ref().expect("resolve started");
     assert_eq!(future.try_await_result(Duration::ZERO), Ok(self.target.clone()));
     self.resolution = ResolveResult::IdentifiedTarget;
+  }
+
+  fn deliver_missing_identify(&mut self) {
+    self.system.run_until_idle();
+    let future = self.identify.as_ref().expect("resolve started");
+    let expected_path = self.resolve_path.as_ref().expect("resolve path recorded");
+    assert!(future.is_completed(), "missing target Identify must complete after run_until_idle");
+    let error = future.try_await_result(Duration::ZERO).expect_err("missing target must fail with ActorNotFound");
+    assert_eq!(error.not_found().expect("an ActorNotFound").path(), expected_path);
+    self.resolution = ResolveResult::ActorNotFound;
   }
 }
 
@@ -164,6 +211,10 @@ fn trace_timeout(step: &Step) -> Result<Timeout> {
   Ok(Timeout::new(Duration::from_secs(argument(step, "seconds")?)))
 }
 
+fn trace_timeout_millis(step: &Step) -> Result<Timeout> {
+  Ok(Timeout::new(Duration::from_millis(argument(step, "millis")?)))
+}
+
 impl Driver for SelectionAskDriver {
   type State = Observation;
 
@@ -174,8 +225,9 @@ impl Driver for SelectionAskDriver {
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
       | "Init" | "ReplaceClock" => self.set_clock(argument(step, "seconds")?),
-      | "AskTimed" => self.timed = Some(self.start_ask("timed", Some(trace_timeout(step)?))),
-      | "AskUntimed" => self.untimed = Some(self.start_ask("untimed", None)),
+      | "AskTimed" => self.timed = Some(self.start_ask("timed", Some(trace_timeout(step)?), true)),
+      | "AskTimedShort" => self.timed = Some(self.start_ask("timed", Some(trace_timeout_millis(step)?), false)),
+      | "AskUntimed" => self.untimed = Some(self.start_ask("untimed", None, true)),
       | "ReplyTimed" => {
         self.timed.as_mut().expect("timed ask started").reply(&self.probe, argument(step, "message")?)?
       },
@@ -183,9 +235,12 @@ impl Driver for SelectionAskDriver {
         self.untimed.as_mut().expect("untimed ask started").reply(&self.probe, argument(step, "message")?)?;
       },
       | "PollTimed" => self.timed.as_mut().expect("timed ask started").poll()?,
+      | "ExpireTimed" => self.timed.as_mut().expect("timed ask started").expire()?,
       | "Resolve" => self.start_resolve(trace_timeout(step)?),
+      | "ResolveMissing" => self.start_resolve_missing(trace_timeout(step)?),
       | "PollResolve" => self.poll_resolve(),
       | "DeliverIdentify" => self.deliver_identify(),
+      | "DeliverMissingIdentify" => self.deliver_missing_identify(),
       | other => return Err(io::Error::other(format!("unknown trace command {other}")).into()),
     }
     Ok(())
@@ -224,6 +279,28 @@ fn replies_across_clock_replacement() -> impl Driver {
 )]
 #[ignore = "requires the repository's pinned quint on PATH"]
 fn identify_after_zero_wait() -> impl Driver {
+  SelectionAskDriver::new()
+}
+
+#[quint_test(
+  spec = "specs/actor_selection_ask.qnt",
+  test = "timedAskDeadlineExpiredTest",
+  seed = "0x569",
+  max_samples = 1
+)]
+#[ignore = "requires the repository's pinned quint on PATH"]
+fn timed_ask_deadline_expired() -> impl Driver {
+  SelectionAskDriver::new()
+}
+
+#[quint_test(
+  spec = "specs/actor_selection_ask.qnt",
+  test = "resolveMissingActorNotFoundTest",
+  seed = "0x569",
+  max_samples = 1
+)]
+#[ignore = "requires the repository's pinned quint on PATH"]
+fn resolve_missing_actor_not_found() -> impl Driver {
   SelectionAskDriver::new()
 }
 

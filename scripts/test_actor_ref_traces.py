@@ -51,7 +51,6 @@ HANDLE = Fixture(
         "restartReadSeesNewInstanceTest",
         "stopWithProbeInFlightTest",
         "restartFailureStopsTest",
-        "directReceiveStopsOnCallingThreadTest",
         "startFailureStopsTest",
         "directReceiveKeepsTheQueueTest",
         "directReceiveStopWaitsForTheMailboxTest",
@@ -61,16 +60,15 @@ HANDLE = Fixture(
         "bugSequenceRewindTest",
         "bugProbeOvertakesTest",
         "bugNotifyBeforeHandleTest",
-        "bugDirectSkipsSystemRunTest",
     ),
-    fields=("ctd", "timeout", "phase", "generation", "instState", "mailbox", "processedSeq", "lastSeq",
+    fields=("timeout", "phase", "generation", "instState", "mailbox", "processedSeq", "lastSeq",
             "snapState", "snapGen", "terminated", "notified", "probeLeak", "timeouts", "userSent", "userDone"),
     mutants=(
-        # Elsewhere than on the calling-thread dispatcher, the stop that
+        # On the hand-driven dispatcher, the stop that
         # `receive` queued is lost; the system's next run (a tick, which the
         # model now allows) stops the actor, and the model keeps it running.
         Mutant("direct_stop_lost",
-               (("stopPending' = (selfStop and not(settlesNow)),", "stopPending' = false,"),
+               (("stopPending' = selfStop,", "stopPending' = false,"),
                 ('      .then(processStop)\n      .expect(terminated and phase == "stopped" and invariant)',
                  '      .then(tick)\n      .expect(terminated and phase == "stopped" and invariant)')),
                ("directReceiveStopWaitsForTheMailboxTest",)),
