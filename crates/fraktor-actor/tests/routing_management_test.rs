@@ -243,7 +243,7 @@ fn group_router_ignores_adjust_pool_size_as_unhandled() {
 
 #[test]
 fn group_router_rejects_balancing_head_dispatcher() {
-  let dispatchers = Dispatchers::new(vec![DispatcherConfig { id: "bal-disp".into(), kind: DispatcherKind::Balancing }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new("bal-disp", DispatcherKind::Balancing)]);
   let setup = ActorSystemSetup::empty().with_setup(dispatchers);
   let mut system = ActorSystem::with_setup("GroupBalancingReject", Arc::new(ChannelBoundary::new()), setup);
 
@@ -456,7 +456,7 @@ fn group_router_resolves_relative_and_full_uri_paths() {
 #[test]
 fn group_router_rejects_undefined_head_dispatcher() {
   let dispatchers =
-    Dispatchers::new(vec![DispatcherConfig { id: "pinned-dispatcher".to_string(), kind: DispatcherKind::Pinned }]);
+    Dispatchers::new(vec![DispatcherConfig::new("pinned-dispatcher".to_string(), DispatcherKind::Pinned)]);
   let setup = ActorSystemSetup::empty().with_setup(dispatchers);
   let mut system = ActorSystem::with_setup("GroupUndefinedDispatcher", Arc::new(ChannelBoundary::new()), setup);
 

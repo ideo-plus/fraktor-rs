@@ -70,10 +70,10 @@ const SPEC_SYSTEM_NAME: &str = "TestFSMRefRegression";
 /// The setup a test system needs so `TestFsmRef` can start its machine on
 /// the calling-thread dispatcher `TestFSMRef` uses.
 fn calling_thread_setup() -> ActorSystemSetup {
-  ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig {
-    id: CALLING_THREAD_DISPATCHER_ID.to_string(),
-    kind: DispatcherKind::CallingThread,
-  }]))
+  ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig::new(
+    CALLING_THREAD_DISPATCHER_ID.to_string(),
+    DispatcherKind::CallingThread,
+  )]))
 }
 
 /// How long a case waits for the machine to process what it was sent.
@@ -1549,10 +1549,10 @@ fn supervised_fsm_inherits_nested_parents_custom_decider_and_all_for_one() {
 #[test]
 fn fsm_under_user_guardian_uses_guardian_supervisor_strategy() {
   let setup = ActorSystemSetup::empty()
-    .and(Dispatchers::new(vec![DispatcherConfig {
-      id: CALLING_THREAD_DISPATCHER_ID.to_string(),
-      kind: DispatcherKind::CallingThread,
-    }]))
+    .and(Dispatchers::new(vec![DispatcherConfig::new(
+      CALLING_THREAD_DISPATCHER_ID.to_string(),
+      DispatcherKind::CallingThread,
+    )]))
     .and(GuardianSupervisorStrategy::new(SupervisorStrategy::stopping_strategy));
   let mut system = ActorSystem::with_setup_and_failure_catcher(
     SPEC_SYSTEM_NAME,
@@ -1606,7 +1606,7 @@ fn fsm_uses_calling_thread_dispatcher_and_honors_override() {
 
   let mut overridden_spec = FraktorSpec::with_dispatchers(
     SPEC_SYSTEM_NAME,
-    vec![DispatcherConfig { id: CALLING_THREAD_DISPATCHER_ID.to_string(), kind: DispatcherKind::Pinned }],
+    vec![DispatcherConfig::new(CALLING_THREAD_DISPATCHER_ID.to_string(), DispatcherKind::Pinned)],
   );
   let overridden_fsm = TestFsmRef::new(overridden_spec.system_mut(), self_stopping_transition_fsm);
   assert_eq!(caller_panic(|| overridden_fsm.set_state(Some(2), None, None)), TERMINATED);

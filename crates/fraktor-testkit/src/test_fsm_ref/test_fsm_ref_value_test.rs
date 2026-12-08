@@ -44,10 +44,10 @@ const OVER_LIMIT_MESSAGE: &str =
   "Task scheduled with [21474836] seconds delay, which is too far in future, maximum delay is [21474835] seconds";
 
 fn system_with_calling_thread(name: &str) -> ActorSystem {
-  let setup = ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig {
-    id: CALLING_THREAD_DISPATCHER_ID.to_string(),
-    kind: DispatcherKind::CallingThread,
-  }]));
+  let setup = ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig::new(
+    CALLING_THREAD_DISPATCHER_ID.to_string(),
+    DispatcherKind::CallingThread,
+  )]));
   ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup)
 }
 
@@ -230,10 +230,10 @@ fn a_machine_on_a_pooled_dispatcher_starts_before_the_reference_is_handed_out() 
   use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Throughput, DEFAULT_DISPATCHER_ID};
 
   let pool = Arc::new(ThreadPoolExecutorFactory::new(core::num::NonZeroUsize::new(2).unwrap()));
-  let dispatchers = Dispatchers::new(vec![DispatcherConfig {
-    id: CALLING_THREAD_DISPATCHER_ID.to_string(),
-    kind: DispatcherKind::CallingThread,
-  }])
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new(
+    CALLING_THREAD_DISPATCHER_ID.to_string(),
+    DispatcherKind::CallingThread,
+  )])
   .with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5));
   let setup = ActorSystemSetup::empty()
     .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
@@ -252,10 +252,10 @@ fn system_with_pooled_default_dispatcher(name: &str) -> ActorSystem {
   let pool = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).expect("two threads")));
   let setup =
     ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory))).with_setup(
-      Dispatchers::new(vec![DispatcherConfig {
-        id: CALLING_THREAD_DISPATCHER_ID.to_string(),
-        kind: DispatcherKind::CallingThread,
-      }])
+      Dispatchers::new(vec![DispatcherConfig::new(
+        CALLING_THREAD_DISPATCHER_ID.to_string(),
+        DispatcherKind::CallingThread,
+      )])
       .with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5)),
     );
   ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup)

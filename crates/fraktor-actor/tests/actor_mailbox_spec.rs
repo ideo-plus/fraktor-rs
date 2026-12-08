@@ -339,7 +339,7 @@ fn balancing_dispatcher_selects_a_queue_with_multiple_consumer_semantics() {
   let dispatchers = Dispatchers::new(
     ["balancing", "balancing-bounded", "balancing-custom"]
       .into_iter()
-      .map(|id| DispatcherConfig { id: id.into(), kind: DispatcherKind::Balancing })
+      .map(|id| DispatcherConfig::new(id, DispatcherKind::Balancing))
       .collect(),
   );
   let mut system = system(settings, dispatchers);
@@ -518,7 +518,7 @@ impl SelectionInput {
   fn observe(&self) -> SelectionObservation {
     let (dispatcher, dispatchers) = if self.balancing {
       let id = "balancing";
-      (id, Dispatchers::new(vec![DispatcherConfig { id: id.into(), kind: DispatcherKind::Balancing }]))
+      (id, Dispatchers::new(vec![DispatcherConfig::new(id, DispatcherKind::Balancing)]))
     } else {
       (DEFAULT_DISPATCHER_ID, Dispatchers::default())
     };
@@ -730,7 +730,7 @@ fn spec_dispatchers() -> Dispatchers {
   Dispatchers::new(
     ["balancing-dispatcher", "balancing-bounded-dispatcher", "requiring-balancing-bounded-dispatcher"]
       .into_iter()
-      .map(|id| DispatcherConfig { id: id.into(), kind: DispatcherKind::Balancing })
+      .map(|id| DispatcherConfig::new(id, DispatcherKind::Balancing))
       .collect(),
   )
 }

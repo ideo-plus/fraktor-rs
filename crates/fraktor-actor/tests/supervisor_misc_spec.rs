@@ -367,8 +367,8 @@ impl SupervisorMiscSpecCase {
       fraktor_spec: FraktorSpec::with_dispatchers(
         SPEC_SYSTEM_NAME,
         vec![
-          DispatcherConfig { id: PINNED_DISPATCHER.to_string(), kind: DispatcherKind::Pinned },
-          DispatcherConfig { id: TEST_DISPATCHER.to_string(), kind: DispatcherKind::Default },
+          DispatcherConfig::new(PINNED_DISPATCHER.to_string(), DispatcherKind::Pinned),
+          DispatcherConfig::new(TEST_DISPATCHER.to_string(), DispatcherKind::Default),
         ],
       ),
     }

@@ -196,10 +196,10 @@ struct World {
 
 impl World {
   fn new() -> Self {
-    let setup = ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig {
-      id: CALLING_THREAD_DISPATCHER_ID.to_string(),
-      kind: DispatcherKind::CallingThread,
-    }]));
+    let setup = ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig::new(
+      CALLING_THREAD_DISPATCHER_ID.to_string(),
+      DispatcherKind::CallingThread,
+    )]));
     let mut system = ActorSystem::with_setup_and_failure_catcher(
       CLOCK_SYSTEM_NAME,
       Arc::new(ChannelBoundary::new()),

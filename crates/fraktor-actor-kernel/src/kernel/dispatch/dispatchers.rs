@@ -24,6 +24,7 @@ use fraktor_actor_port::DispatcherExecutorFactory;
 use crate::kernel::actor::setup::Setup;
 use crate::kernel::dispatch::DispatcherConfig;
 use crate::kernel::dispatch::DispatcherExecutorRegistration;
+use crate::kernel::dispatch::DispatcherExecutorSettings;
 use crate::kernel::dispatch::DispatcherKind;
 use crate::kernel::dispatch::Throughput;
 use crate::kernel::sync::Arc;
@@ -107,7 +108,7 @@ impl Dispatchers {
         | Some(_) => {},
         | None => {
           let kind = if registration.pinned { DispatcherKind::Pinned } else { DispatcherKind::ForkJoin };
-          self.configs.push(DispatcherConfig { id: registration.id.clone(), kind });
+          self.configs.push(DispatcherConfig::new(registration.id.clone(), kind));
         },
       }
     }
@@ -140,6 +141,13 @@ impl Dispatchers {
       return Some(DispatcherKind::Default);
     }
     self.configs.iter().find(|config| config.id == id).map(|config| config.kind)
+  }
+
+  /// Returns the executor parameters and throughput configured on `id`, when
+  /// present in this table.
+  #[must_use]
+  pub fn executor_settings_of(&self, id: &str) -> Option<DispatcherExecutorSettings> {
+    self.configs.iter().find(|config| config.id == id).map(|config| config.executor)
   }
 
   /// Returns the id of the default dispatcher.

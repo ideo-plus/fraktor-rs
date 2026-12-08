@@ -231,8 +231,7 @@ impl World {
   fn new(start: u8) -> Self {
     // A `TestFsmRef` runs its machine on the calling-thread dispatcher, which
     // a `FraktorSpec` system defines; this system defines it the same way.
-    let calling_thread =
-      DispatcherConfig { id: CALLING_THREAD_DISPATCHER_ID.to_string(), kind: DispatcherKind::CallingThread };
+    let calling_thread = DispatcherConfig::new(CALLING_THREAD_DISPATCHER_ID.to_string(), DispatcherKind::CallingThread);
     let setup =
       ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK)).and(Dispatchers::new(vec![calling_thread]));
     let mut system = ActorSystem::with_setup_and_failure_catcher(

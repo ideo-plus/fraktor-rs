@@ -34,7 +34,7 @@ const SPEC_SYSTEM_NAME: &str = "FsmRefCreationRegression";
 
 fn system_with_broken_alias() -> ActorSystem {
   let dispatchers =
-    Dispatchers::new(vec![DispatcherConfig { id: "aliased-dispatcher".to_string(), kind: DispatcherKind::Default }]);
+    Dispatchers::new(vec![DispatcherConfig::new("aliased-dispatcher".to_string(), DispatcherKind::Default)]);
   let mut settings = DispatchSettings::new();
   settings.alias_dispatcher("aliased-dispatcher", "missing-target");
   let setup = ActorSystemSetup::empty().with_setup(dispatchers).with_setup(settings);

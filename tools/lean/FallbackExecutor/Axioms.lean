@@ -1,0 +1,9 @@
+import HeavyQueueGuard
+import FallbackExecutor
+#print axioms FallbackExecutor.Proofs.executor_decide_refines
+#print axioms FallbackExecutor.Proofs.throughput_decide_refines
+#print axioms FallbackExecutor.Proofs.existing_pool_always_wins
+#print axioms FallbackExecutor.Proofs.own_executor_precedes_default
+#print axioms FallbackExecutor.Proofs.own_throughput_precedes_default
+#print axioms FallbackExecutor.Proofs.unset_params_fall_back_to_default
+#print axioms FallbackExecutor.Proofs.non_inheriting_never_gets_pool

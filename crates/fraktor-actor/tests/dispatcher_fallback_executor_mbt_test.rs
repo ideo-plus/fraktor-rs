@@ -30,10 +30,13 @@ use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection, N
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::dispatch::{
-  DispatcherConfig, DispatcherKind, DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID,
+  DispatcherConfig, DispatcherExecutorSettings, DispatcherKind, DispatcherPrerequisites, Dispatchers, Throughput,
+  DEFAULT_DISPATCHER_ID,
 };
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory};
+use fraktor_actor_port::{
+  DispatcherExecutor, DispatcherExecutorConfig, DispatcherExecutorFactory, ForkJoinExecutorConfig,
+};
 use serde::Deserialize;
 
 const SYSTEM_NAME: &str = "FallbackMbt";
@@ -48,6 +51,10 @@ struct State {
   action: String,
   balancing_slot: i64,
   pool_disp_slot: i64,
+  balancing_parallelism: i64,
+  balancing_throughput: i64,
+  pool_disp_parallelism: i64,
+  pool_disp_throughput: i64,
   next_slot: i64,
   last_lookup_ok: bool,
   last_pool_slot: i64,
@@ -60,19 +67,28 @@ struct Traces {
   pool_dispatcher_resolves_and_inherits_test: Vec<State>,
 }
 
+type CreatedPools = Arc<Mutex<Vec<(String, i64)>>>;
+
 struct TrackingFactory {
+  default_threads: NonZeroUsize,
   inner: ThreadPoolExecutorFactory,
-  created: Arc<Mutex<Vec<String>>>,
+  created: CreatedPools,
 }
 
 impl DispatcherExecutorFactory for TrackingFactory {
   fn create(&self, name: &str) -> Box<dyn DispatcherExecutor> {
-    self.created.lock().unwrap().push(name.to_string());
+    self.created.lock().unwrap().push((name.to_string(), i64::try_from(self.default_threads.get()).expect("small")));
     self.inner.create(name)
   }
 
+  fn create_with_config(&self, name: &str, config: &DispatcherExecutorConfig) -> Box<dyn DispatcherExecutor> {
+    let threads = ThreadPoolExecutorFactory::threads_for_config(config).get();
+    self.created.lock().unwrap().push((name.to_string(), i64::try_from(threads).expect("small")));
+    self.inner.create_with_config(name, config)
+  }
+
   fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
-    self.created.lock().unwrap().push(name.to_string());
+    self.created.lock().unwrap().push((name.to_string(), 1));
     self.inner.create_pinned(name)
   }
 }
@@ -88,22 +104,30 @@ impl Actor for ThreadNameEcho {
   }
 }
 
-fn make_system() -> (ActorSystem, Arc<Mutex<Vec<String>>>) {
+fn make_system() -> (ActorSystem, CreatedPools) {
   let created = Arc::new(Mutex::new(Vec::new()));
+  let default_threads = NonZeroUsize::new(1).expect("one thread");
   let factory = Arc::new(TrackingFactory {
-    inner: ThreadPoolExecutorFactory::new(NonZeroUsize::new(1).expect("one thread")),
+    default_threads,
+    inner: ThreadPoolExecutorFactory::new(default_threads),
     created: Arc::clone(&created),
   });
-  let dispatchers =
-    Dispatchers::new(vec![DispatcherConfig { id: BALANCING_DISPATCHER.into(), kind: DispatcherKind::Balancing }])
-      .with_executor(DEFAULT_DISPATCHER_ID, factory, Throughput::new(5));
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new(BALANCING_DISPATCHER, DispatcherKind::Balancing)])
+    .with_executor(DEFAULT_DISPATCHER_ID, factory, Throughput::new(5));
+  let pool_settings = DispatcherExecutorSettings::new()
+    .with_executor(DispatcherExecutorConfig::fork_join(
+      ForkJoinExecutorConfig::new()
+        .with_parallelism_min(NonZeroUsize::new(3).expect("three"))
+        .with_parallelism_max(NonZeroUsize::new(3).expect("three")),
+    ))
+    .with_throughput(Throughput::new(11));
   let deployer = Deployer::from_sections([
     (
       "/pool1".to_string(),
       DeploymentSection {
         router: RouterSelection::RandomPool,
         nr_of_instances: NumberOfInstances::Value(2),
-        pool_dispatcher_given: true,
+        pool_dispatcher: Some(pool_settings),
         ..DeploymentSection::default()
       },
     ),
@@ -118,9 +142,14 @@ fn make_system() -> (ActorSystem, Arc<Mutex<Vec<String>>>) {
   (system, created)
 }
 
-fn slot_of(created: &[String], dispatcher_id: &str) -> i64 {
+fn slot_of(created: &[(String, i64)], dispatcher_id: &str) -> i64 {
   let target = format!("{SYSTEM_NAME}-{dispatcher_id}");
-  created.iter().position(|name| name == &target).map_or(0, |index| i64::try_from(index + 1).expect("small index"))
+  created.iter().position(|(name, _)| name == &target).map_or(0, |index| i64::try_from(index + 1).expect("small index"))
+}
+
+fn parallelism_of(created: &[(String, i64)], dispatcher_id: &str) -> i64 {
+  let target = format!("{SYSTEM_NAME}-{dispatcher_id}");
+  created.iter().find_map(|(name, threads)| (name == &target).then_some(*threads)).unwrap_or(0)
 }
 
 fn spawn_and_check_thread(system: &mut ActorSystem, dispatcher_id: &str) -> bool {
@@ -166,15 +195,34 @@ fn difference(states: &[State]) -> Option<String> {
       | other => panic!("the replay has no action {other}"),
     }
     let guard = created.lock().unwrap();
+    let balancing_slot = slot_of(&guard, BALANCING_DISPATCHER);
+    let pool_disp_slot = slot_of(&guard, POOL_DISPATCHER);
+    let balancing_parallelism = parallelism_of(&guard, BALANCING_DISPATCHER);
+    let pool_disp_parallelism = parallelism_of(&guard, POOL_DISPATCHER);
+    let next_slot = i64::try_from(guard.len() + 1).expect("small count");
+    drop(guard);
+    let balancing_throughput = if balancing_slot > 0 {
+      i64::from(system.lookup_dispatcher(BALANCING_DISPATCHER).expect("balancing").throughput().messages())
+    } else {
+      0
+    };
+    let pool_disp_throughput = if pool_disp_slot > 0 {
+      i64::from(system.lookup_dispatcher(POOL_DISPATCHER).expect("pool-dispatcher").throughput().messages())
+    } else {
+      0
+    };
     let seen = State {
       action: state.action.clone(),
-      balancing_slot: slot_of(&guard, BALANCING_DISPATCHER),
-      pool_disp_slot: slot_of(&guard, POOL_DISPATCHER),
-      next_slot: i64::try_from(guard.len() + 1).expect("small count"),
+      balancing_slot,
+      pool_disp_slot,
+      balancing_parallelism,
+      balancing_throughput,
+      pool_disp_parallelism,
+      pool_disp_throughput,
+      next_slot,
       last_lookup_ok,
       last_pool_slot,
     };
-    drop(guard);
     if &seen != state {
       return Some(format!("after {}: the trace has {state:?}, the system {seen:?}", state.action));
     }
@@ -207,6 +255,13 @@ fn dispatcher_fallback_executor_rejects_no_fallback_for_balancing() {
 #[test]
 fn dispatcher_fallback_executor_rejects_pool_dispatcher_not_configured() {
   let traces = decode(include_str!("dispatcher_fallback_executor_pool_dispatcher_not_configured_traces.json"));
+  let diff = difference(&traces.pool_dispatcher_resolves_and_inherits_test);
+  assert!(diff.as_deref().is_some_and(|text| text.starts_with("after spawnPoolDispatcher")), "{diff:?}");
+}
+
+#[test]
+fn dispatcher_fallback_executor_rejects_pool_dispatcher_ignores_own_params() {
+  let traces = decode(include_str!("dispatcher_fallback_executor_pool_dispatcher_ignores_own_params_traces.json"));
   let diff = difference(&traces.pool_dispatcher_resolves_and_inherits_test);
   assert!(diff.as_deref().is_some_and(|text| text.starts_with("after spawnPoolDispatcher")), "{diff:?}");
 }

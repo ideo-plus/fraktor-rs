@@ -41,6 +41,32 @@ inductive event.logger_init_verdict.LoggerInitVerdict where
 | FailUnexpected : event.logger_init_verdict.LoggerInitVerdict
 | FailAsk : event.logger_init_verdict.LoggerInitVerdict
 
+/-- [fraktor_actor_kernel_domain::executor::fallback_executor_choice::FallbackExecutorChoice]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_executor_choice.rs', lines 22:0-37:1
+    Visibility: public -/
+@[discriminant isize]
+inductive executor.fallback_executor_choice.FallbackExecutorChoice where
+| ExistingPool : executor.fallback_executor_choice.FallbackExecutorChoice
+| Pinned : executor.fallback_executor_choice.FallbackExecutorChoice
+| OwnConfigOnPoolFactory :
+  executor.fallback_executor_choice.FallbackExecutorChoice
+| OwnConfigOnDefaultFactory :
+  executor.fallback_executor_choice.FallbackExecutorChoice
+| DefaultFactory : executor.fallback_executor_choice.FallbackExecutorChoice
+| Manual : executor.fallback_executor_choice.FallbackExecutorChoice
+
+/-- [fraktor_actor_kernel_domain::executor::fallback_throughput_choice::FallbackThroughputChoice]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_throughput_choice.rs', lines 22:0-33:1
+    Visibility: public -/
+@[discriminant isize]
+inductive executor.fallback_throughput_choice.FallbackThroughputChoice where
+| ExistingPool : executor.fallback_throughput_choice.FallbackThroughputChoice
+| PinnedMax : executor.fallback_throughput_choice.FallbackThroughputChoice
+| OwnThroughput : executor.fallback_throughput_choice.FallbackThroughputChoice
+| DefaultThroughput :
+  executor.fallback_throughput_choice.FallbackThroughputChoice
+| ManualDefault : executor.fallback_throughput_choice.FallbackThroughputChoice
+
 /-- [fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision]
     Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 21:0-34:1
     Visibility: public -/

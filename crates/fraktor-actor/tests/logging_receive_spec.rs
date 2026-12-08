@@ -53,10 +53,10 @@ impl Actor for TestLogActor {
 
 fn lifecycle_system() -> ActorSystem {
   let settings = DebugSettings::defaults().with_lifecycle(true);
-  let dispatchers = Dispatchers::new(vec![DispatcherConfig {
-    id: CALLING_THREAD_DISPATCHER_ID.to_owned(),
-    kind: DispatcherKind::CallingThread,
-  }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new(
+    CALLING_THREAD_DISPATCHER_ID.to_owned(),
+    DispatcherKind::CallingThread,
+  )]);
   let setup = ActorSystemSetup::empty().and(settings).and(dispatchers);
   ActorSystem::with_setup("lifecycle", Arc::new(ChannelBoundary::new()), setup)
 }
@@ -212,10 +212,10 @@ fn an_actor_must_log_death_watch_events_if_requested() {
 /// Starts a system on the calling thread with `settings` and the event
 /// stream's log level at debug (`pekko.loglevel = DEBUG`).
 fn debug_system(name: &str, settings: DebugSettings) -> ActorSystem {
-  let dispatchers = Dispatchers::new(vec![DispatcherConfig {
-    id: CALLING_THREAD_DISPATCHER_ID.to_owned(),
-    kind: DispatcherKind::CallingThread,
-  }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new(
+    CALLING_THREAD_DISPATCHER_ID.to_owned(),
+    DispatcherKind::CallingThread,
+  )]);
   let setup = ActorSystemSetup::empty().and(settings).and(dispatchers);
   let system = ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup);
   system.event_stream().set_log_level(LogLevel::Debug);

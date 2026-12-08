@@ -120,8 +120,7 @@ fn system() -> ActorSystem {
     &routers(),
   )
   .expect("the deployments are valid");
-  let dispatchers =
-    Dispatchers::new(vec![DispatcherConfig { id: POOL_DISPATCHER.to_string(), kind: DispatcherKind::Default }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new(POOL_DISPATCHER.to_string(), DispatcherKind::Default)]);
   let setup = ActorSystemSetup::empty().with_setup(deployer).with_setup(dispatchers);
   ActorSystem::with_setup_and_failure_catcher(
     "ConfiguredLocalRoutingSpec",

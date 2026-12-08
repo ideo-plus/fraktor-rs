@@ -3089,6 +3089,12 @@ nodes:
     - test: deployment_without_pool_dispatcher_does_not_configure_pool_dispatcher
       kind: auxiliary
       reason: "#1754 の負の対照。pool_dispatcher_given が false の deployment 節では pool-dispatcher が構成されず、true の固定パス・ワイルドカードパスだけ構成されることを示す。"
+    - test: pool_dispatcher_uses_its_own_parallelism_and_throughput
+      kind: auxiliary
+      reason: "#2025 の回帰試験。deployment の pool-dispatcher に書いた並列度・throughput で集まりが作られることを示す。"
+    - test: config_only_dispatchers_apply_own_executor_params_and_fallback_when_unset
+      kind: auxiliary
+      reason: "#2025 の回帰試験。Dispatchers::new・DispatchSettings で定義した dispatcher が独自実行器パラメータを使い、未設定時は既定へフォールバックすることを示す。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/DnsClientSpec.scala
   name: actor-tests:DnsClientSpec

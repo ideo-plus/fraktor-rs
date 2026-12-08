@@ -99,10 +99,10 @@ fn a_run_that_unwinds_out_of_its_queue_does_not_run_again_inside_the_unwind() {
     FAILING_MAILBOX,
     MailboxKind::Custom(Arc::new(FailsOnceFactory { failures: Arc::clone(&failures) }), MailboxSemantics::Unbounded),
   );
-  let dispatchers = Dispatchers::new(vec![DispatcherConfig {
-    id: CALLING_THREAD_DISPATCHER_ID.to_string(),
-    kind: DispatcherKind::CallingThread,
-  }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new(
+    CALLING_THREAD_DISPATCHER_ID.to_string(),
+    DispatcherKind::CallingThread,
+  )]);
   let mut spec = FraktorSpec::with_setup(
     "CallingThreadUnwindTest",
     ActorSystemSetup::empty().with_setup(settings).with_setup(dispatchers).with_setup(FatalErrorSettings::new(false)),

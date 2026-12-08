@@ -42,10 +42,13 @@ use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, ActorIdentity, ConfigurationException, FromConfig, Identify, Props,
 };
 use fraktor_actor_kernel::kernel::dispatch::{
-  ControlMessage, DispatcherConfig, DispatcherKind, DispatcherPrerequisites, Dispatchers, Throughput,
-  DEFAULT_DISPATCHER_ID,
+  ControlMessage, DispatcherConfig, DispatcherExecutorSettings, DispatcherKind, DispatcherPrerequisites, Dispatchers,
+  Throughput, DEFAULT_DISPATCHER_ID,
 };
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_port::{
+  DispatcherExecutor, DispatcherExecutorConfig, DispatcherExecutorFactory, ForkJoinExecutorConfig,
+};
 
 const MY_DISPATCHER: &str = "myapp.mydispatcher";
 const THREAD_POOL_DISPATCHER: &str = "myapp.thread-pool-dispatcher";
@@ -100,7 +103,7 @@ fn dispatchers() -> Dispatchers {
     (PINNED_DISPATCHER, DispatcherKind::Pinned),
     (BALANCING_DISPATCHER, DispatcherKind::Balancing),
   ];
-  Dispatchers::new(configs.into_iter().map(|(id, kind)| DispatcherConfig { id: id.into(), kind }).collect())
+  Dispatchers::new(configs.into_iter().map(|(id, kind)| DispatcherConfig::new(id, kind)).collect())
 }
 
 fn deployer() -> Deployer {
@@ -113,6 +116,13 @@ fn deployer() -> Deployer {
         router: RouterSelection::RandomPool,
         nr_of_instances: NumberOfInstances::Value(3),
         pool_dispatcher_given: true,
+        pool_dispatcher: Some(
+          DispatcherExecutorSettings::new().with_executor(DispatcherExecutorConfig::fork_join(
+            ForkJoinExecutorConfig::new()
+              .with_parallelism_min(NonZeroUsize::new(3).expect("three threads"))
+              .with_parallelism_max(NonZeroUsize::new(3).expect("three threads")),
+          )),
+        ),
         ..DeploymentSection::default()
       },
     ),
@@ -196,7 +206,7 @@ fn complain_about_missing_config() {
 fn get_the_correct_types_of_dispatchers() {
   let types_and_kinds = [("PinnedDispatcher", DispatcherKind::Pinned), ("Dispatcher", DispatcherKind::ForkJoin)];
   let all_dispatchers =
-    Dispatchers::new(types_and_kinds.iter().map(|&(id, kind)| DispatcherConfig { id: id.into(), kind }).collect());
+    Dispatchers::new(types_and_kinds.iter().map(|&(id, kind)| DispatcherConfig::new(id, kind)).collect());
   let setup = ActorSystemSetup::empty().with_setup(all_dispatchers);
   let mut system = ActorSystem::with_setup("DispatchersSpec", Arc::new(ChannelBoundary::new()), setup);
   let parent = system.actor_of(Props::empty());
@@ -423,4 +433,150 @@ fn deployment_without_pool_dispatcher_does_not_configure_pool_dispatcher() {
   assert!(system.lookup_dispatcher("pekko.actor.deployment./echo1.pool-dispatcher").is_err());
   assert!(system.lookup_dispatcher("pekko.actor.deployment./pool1.pool-dispatcher").is_ok());
   assert!(system.lookup_dispatcher("pekko.actor.deployment./wild/a.pool-dispatcher").is_ok());
+}
+
+type RecordedPools = Arc<Mutex<Vec<(String, usize)>>>;
+
+/// Wraps [`ThreadPoolExecutorFactory`] to record the resolved thread count of
+/// each created pool while running actors on real worker threads (#2025).
+struct ObservingFactory {
+  default_threads: NonZeroUsize,
+  inner: ThreadPoolExecutorFactory,
+  created: RecordedPools,
+}
+
+impl ObservingFactory {
+  fn new(default_threads: NonZeroUsize) -> (Arc<Self>, RecordedPools) {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let factory = Arc::new(Self {
+      default_threads,
+      inner: ThreadPoolExecutorFactory::new(default_threads),
+      created: Arc::clone(&created),
+    });
+    (factory, created)
+  }
+}
+
+impl DispatcherExecutorFactory for ObservingFactory {
+  fn create(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+    self.created.lock().unwrap().push((name.to_string(), self.default_threads.get()));
+    self.inner.create(name)
+  }
+
+  fn create_with_config(&self, name: &str, config: &DispatcherExecutorConfig) -> Box<dyn DispatcherExecutor> {
+    let threads = ThreadPoolExecutorFactory::threads_for_config(config).get();
+    self.created.lock().unwrap().push((name.to_string(), threads));
+    self.inner.create_with_config(name, config)
+  }
+
+  fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+    self.created.lock().unwrap().push((name.to_string(), 1));
+    self.inner.create_pinned(name)
+  }
+}
+
+fn echo_thread_name(system: &mut ActorSystem, dispatcher: &str) -> String {
+  let (names, named) = mpsc::channel();
+  let names = Arc::new(Mutex::new(names));
+  let actor =
+    system.actor_of(Props::new(move || ThreadNameEcho { names: Arc::clone(&names) }).with_dispatcher(dispatcher));
+  actor.tell("ping", system.dead_letters());
+  named.recv_timeout(Duration::from_secs(10)).expect("echo answered")
+}
+
+// #2025: a deployment `pool-dispatcher` section builds its pool with its own
+// parallelism and throughput instead of copying the default dispatcher's.
+#[test]
+fn pool_dispatcher_uses_its_own_parallelism_and_throughput() {
+  let (factory, created) = ObservingFactory::new(NonZeroUsize::new(1).expect("one thread"));
+  let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, factory, Throughput::new(5));
+  let pool_settings = DispatcherExecutorSettings::new()
+    .with_executor(DispatcherExecutorConfig::fork_join(
+      ForkJoinExecutorConfig::new()
+        .with_parallelism_min(NonZeroUsize::new(3).expect("three"))
+        .with_parallelism_max(NonZeroUsize::new(3).expect("three")),
+    ))
+    .with_throughput(Throughput::new(11));
+  let deployer = Deployer::from_sections([(
+    "/pool1".to_string(),
+    DeploymentSection {
+      router: RouterSelection::RandomPool,
+      nr_of_instances: NumberOfInstances::Value(3),
+      pool_dispatcher: Some(pool_settings),
+      ..DeploymentSection::default()
+    },
+  )])
+  .expect("deployment is valid");
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(dispatchers)
+    .with_setup(deployer);
+  let mut system = ActorSystem::with_setup("PoolParams", Arc::new(ChannelBoundary::new()), setup);
+  let pool_disp = "pekko.actor.deployment./pool1.pool-dispatcher";
+  assert_eq!(system.lookup_dispatcher(pool_disp).expect("pool-dispatcher").throughput(), Throughput::new(11));
+  let thread_name = echo_thread_name(&mut system, pool_disp);
+  assert!(thread_name.starts_with("PoolParams-pekko.actor.deployment./pool1.pool-dispatcher-"), "{thread_name:?}");
+  let recorded = created.lock().unwrap();
+  assert!(
+    recorded
+      .iter()
+      .any(|(name, threads)| name == "PoolParams-pekko.actor.deployment./pool1.pool-dispatcher" && *threads == 3),
+    "expected 3 threads for pool-dispatcher, got {recorded:?}"
+  );
+}
+
+// #2025: config-only dispatchers defined in `Dispatchers::new` or
+// `DispatchSettings` apply their own executor parallelism and throughput, while
+// dispatchers without overrides still inherit the default dispatcher's values.
+#[test]
+fn config_only_dispatchers_apply_own_executor_params_and_fallback_when_unset() {
+  let (factory, created) = ObservingFactory::new(NonZeroUsize::new(1).expect("one thread"));
+  let from_new = "myapp.from-new";
+  let from_settings = "myapp.from-settings";
+  let inherited = "myapp.inherited";
+  let dispatchers = Dispatchers::new(vec![
+    DispatcherConfig::new(from_new, DispatcherKind::ForkJoin)
+      .with_executor(DispatcherExecutorConfig::fixed_pool(NonZeroUsize::new(3).expect("three")))
+      .with_throughput(Throughput::new(13)),
+    DispatcherConfig::new(inherited, DispatcherKind::ForkJoin),
+  ])
+  .with_executor(DEFAULT_DISPATCHER_ID, factory, Throughput::new(5));
+  let mut settings = DispatchSettings::new();
+  settings.set_dispatcher_executor_settings(
+    from_settings,
+    DispatcherExecutorSettings::new()
+      .with_executor(DispatcherExecutorConfig::fork_join(
+        ForkJoinExecutorConfig::new()
+          .with_parallelism_min(NonZeroUsize::new(2).expect("two"))
+          .with_parallelism_max(NonZeroUsize::new(2).expect("two")),
+      ))
+      .with_throughput(Throughput::new(19)),
+  );
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(settings)
+    .with_setup(dispatchers);
+  let mut system = ActorSystem::with_setup("ConfigParams", Arc::new(ChannelBoundary::new()), setup);
+
+  assert_eq!(system.lookup_dispatcher(from_new).expect("from_new").throughput(), Throughput::new(13));
+  assert_eq!(system.lookup_dispatcher(from_settings).expect("from_settings").throughput(), Throughput::new(19));
+  assert_eq!(system.lookup_dispatcher(inherited).expect("inherited").throughput(), Throughput::new(5));
+
+  assert!(echo_thread_name(&mut system, from_new).starts_with("ConfigParams-myapp.from-new-"));
+  assert!(echo_thread_name(&mut system, from_settings).starts_with("ConfigParams-myapp.from-settings-"));
+  assert_eq!(echo_thread_name(&mut system, inherited), "ConfigParams-myapp.inherited-1");
+
+  let recorded = created.lock().unwrap();
+  assert!(
+    recorded.iter().any(|(name, threads)| name == "ConfigParams-myapp.from-new" && *threads == 3),
+    "{recorded:?}"
+  );
+  assert!(
+    recorded.iter().any(|(name, threads)| name == "ConfigParams-myapp.from-settings" && *threads == 2),
+    "{recorded:?}"
+  );
+  assert!(
+    recorded.iter().any(|(name, threads)| name == "ConfigParams-myapp.inherited" && *threads == 1),
+    "{recorded:?}"
+  );
 }

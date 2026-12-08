@@ -30,8 +30,8 @@ use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, D
 
 fn system() -> ActorSystem {
   let dispatchers = Dispatchers::new(vec![
-    DispatcherConfig { id: "balancing-dispatcher".to_string(), kind: DispatcherKind::Balancing },
-    DispatcherConfig { id: "pinned-dispatcher".to_string(), kind: DispatcherKind::Pinned },
+    DispatcherConfig::new("balancing-dispatcher".to_string(), DispatcherKind::Balancing),
+    DispatcherConfig::new("pinned-dispatcher".to_string(), DispatcherKind::Pinned),
   ]);
   let setup = ActorSystemSetup::empty().with_setup(dispatchers);
   ActorSystem::with_setup("ActorConfigurationVerificationTable", Arc::new(ChannelBoundary::new()), setup)

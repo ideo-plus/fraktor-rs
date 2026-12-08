@@ -2902,10 +2902,8 @@ fn named_top_level_creation_applies_router_verification_and_head() {
   use crate::kernel::actor::{PoolKind, RouterConfig};
   use crate::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 
-  let dispatchers = Dispatchers::new(alloc::vec![DispatcherConfig {
-    id: "balancing-dispatcher".to_string(),
-    kind: DispatcherKind::Balancing,
-  }]);
+  let dispatchers =
+    Dispatchers::new(alloc::vec![DispatcherConfig::new("balancing-dispatcher".to_string(), DispatcherKind::Balancing)]);
   let setup = ActorSystemSetup::empty().with_setup(dispatchers);
   let mut system = ActorSystem::with_setup("PekkoCustomSpec", Arc::new(ChannelBoundary::new()), setup);
 

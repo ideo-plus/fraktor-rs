@@ -36,6 +36,7 @@ use crate::kernel::actor::setup::Setup;
 use crate::kernel::actor::InvalidActorNameException;
 use crate::kernel::actor::PoolKind;
 use crate::kernel::collections::wildcard_index::WildcardIndex;
+use crate::kernel::dispatch::DispatcherExecutorSettings;
 
 #[cfg(test)]
 #[path = "deployer_value_test.rs"]
@@ -174,21 +175,29 @@ impl Deployer {
   }
 
   /// Returns whether `dispatcher_id` names a deployment `pool-dispatcher`
-  /// (`pekko.actor.deployment.<path>.pool-dispatcher`) whose section sets
-  /// `pool_dispatcher_given` (#1754).
+  /// (`pekko.actor.deployment.<path>.pool-dispatcher`) whose section enables
+  /// `pool-dispatcher` (#1754, #2025).
   ///
   /// Mirrors `Dispatchers.hasDispatcher` finding a `pool-dispatcher` section
   /// under `pekko.actor.deployment` in the configuration tree.
   pub(crate) fn has_pool_dispatcher(&self, dispatcher_id: &str) -> bool {
-    let Some(path) =
-      dispatcher_id.strip_prefix("pekko.actor.deployment.").and_then(|rest| rest.strip_suffix(".pool-dispatcher"))
-    else {
+    let Some(path) = Self::pool_dispatcher_path(dispatcher_id) else {
       return false;
     };
-    if !path.starts_with('/') || path.len() <= 1 {
-      return false;
-    }
-    self.lookup_path(path).is_some_and(|deploy| deploy.section.pool_dispatcher_given)
+    self.lookup_path(path).is_some_and(|deploy| deploy.section.has_pool_dispatcher())
+  }
+
+  /// Returns the executor parameters and throughput of the deployment
+  /// `pool-dispatcher` named by `dispatcher_id`, when configured (#2025).
+  pub(crate) fn pool_dispatcher_settings(&self, dispatcher_id: &str) -> Option<DispatcherExecutorSettings> {
+    let path = Self::pool_dispatcher_path(dispatcher_id)?;
+    self.lookup_path(path).and_then(|deploy| deploy.section.pool_dispatcher)
+  }
+
+  fn pool_dispatcher_path(dispatcher_id: &str) -> Option<&str> {
+    let path =
+      dispatcher_id.strip_prefix("pekko.actor.deployment.").and_then(|rest| rest.strip_suffix(".pool-dispatcher"))?;
+    (path.starts_with('/') && path.len() > 1).then_some(path)
   }
 
   /// Returns a copy of the deployment found for `path`, looked up with
@@ -309,23 +318,20 @@ fn interpret(
   let pool = |kind: PoolKind, resizer: Option<DefaultResizer>, use_pool_dispatcher: bool| {
     Ok(DeployedRouter::Pool { kind, nr_of_instances: read_count(section)?, resizer, use_pool_dispatcher })
   };
+  let use_pool_dispatcher = section.has_pool_dispatcher();
   match &section.router {
     | RouterSelection::FromCode => Ok(DeployedRouter::NoRouter),
-    | RouterSelection::RoundRobinPool => {
-      pool(PoolKind::RoundRobin, read_resizer(section)?, section.pool_dispatcher_given)
-    },
-    | RouterSelection::RandomPool => pool(PoolKind::Random, read_resizer(section)?, section.pool_dispatcher_given),
+    | RouterSelection::RoundRobinPool => pool(PoolKind::RoundRobin, read_resizer(section)?, use_pool_dispatcher),
+    | RouterSelection::RandomPool => pool(PoolKind::Random, read_resizer(section)?, use_pool_dispatcher),
     | RouterSelection::BalancingPool => pool(PoolKind::Balancing, None, false),
     | RouterSelection::SmallestMailboxPool => {
-      pool(PoolKind::SmallestMailbox, read_resizer(section)?, section.pool_dispatcher_given)
+      pool(PoolKind::SmallestMailbox, read_resizer(section)?, use_pool_dispatcher)
     },
-    | RouterSelection::BroadcastPool => {
-      pool(PoolKind::Broadcast, read_resizer(section)?, section.pool_dispatcher_given)
-    },
+    | RouterSelection::BroadcastPool => pool(PoolKind::Broadcast, read_resizer(section)?, use_pool_dispatcher),
     | RouterSelection::ScatterGatherPool => pool(
       PoolKind::ScatterGatherFirstCompleted { within: whole_millis(section.within) },
       read_resizer(section)?,
-      section.pool_dispatcher_given,
+      use_pool_dispatcher,
     ),
     | RouterSelection::TailChoppingPool => pool(
       PoolKind::TailChopping {
@@ -333,13 +339,11 @@ fn interpret(
         interval: whole_millis(section.tail_chopping_interval),
       },
       read_resizer(section)?,
-      section.pool_dispatcher_given,
+      use_pool_dispatcher,
     ),
-    | RouterSelection::ConsistentHashingPool => pool(
-      PoolKind::ConsistentHashing { virtual_nodes_factor: 0 },
-      read_resizer(section)?,
-      section.pool_dispatcher_given,
-    ),
+    | RouterSelection::ConsistentHashingPool => {
+      pool(PoolKind::ConsistentHashing { virtual_nodes_factor: 0 }, read_resizer(section)?, use_pool_dispatcher)
+    },
     | RouterSelection::RoundRobinGroup => Ok(group(GroupKind::RoundRobin, section)),
     | RouterSelection::RandomGroup => Ok(group(GroupKind::Random, section)),
     | RouterSelection::BroadcastGroup => Ok(group(GroupKind::Broadcast, section)),

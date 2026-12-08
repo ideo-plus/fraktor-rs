@@ -14,8 +14,13 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Pure judgments for acquiring an actor system's execution permit.
+//! Pure judgments for acquiring an actor system's execution permit and
+//! resolving fallback dispatcher executors.
 
+mod fallback_executor_choice;
+mod fallback_throughput_choice;
 mod permit_acquire_decision;
 
+pub use fallback_executor_choice::FallbackExecutorChoice;
+pub use fallback_throughput_choice::FallbackThroughputChoice;
 pub use permit_acquire_decision::PermitAcquireDecision;

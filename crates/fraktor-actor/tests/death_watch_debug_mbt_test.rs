@@ -105,10 +105,10 @@ impl Actor for Watchee {
 
 fn lifecycle_system(debug: bool) -> ActorSystem {
   let settings = DebugSettings::defaults().with_lifecycle(debug);
-  let dispatchers = Dispatchers::new(vec![DispatcherConfig {
-    id: CALLING_THREAD_DISPATCHER_ID.to_owned(),
-    kind: DispatcherKind::CallingThread,
-  }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new(
+    CALLING_THREAD_DISPATCHER_ID.to_owned(),
+    DispatcherKind::CallingThread,
+  )]);
   let setup = ActorSystemSetup::empty().and(settings).and(dispatchers);
   ActorSystem::with_setup("deathWatchDebug", Arc::new(ChannelBoundary::new()), setup)
 }

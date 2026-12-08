@@ -35,6 +35,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «PermitAcquire» {}
 
+@[default_target] lean_lib «FallbackExecutor» {}
+
 @[default_target] lean_lib «StartWait» {}
 
 @[default_target] lean_lib «TimerIntercept» {}

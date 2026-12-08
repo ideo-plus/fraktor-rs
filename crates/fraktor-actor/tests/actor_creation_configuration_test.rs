@@ -361,8 +361,7 @@ fn cross_table_dispatcher_alias_to_default_is_accepted_at_all_entries() {
 
 #[test]
 fn cross_table_multihop_dispatcher_alias_to_registered_dispatcher_is_accepted() {
-  let dispatchers =
-    Dispatchers::new(vec![DispatcherConfig { id: "custom-pinned".to_string(), kind: DispatcherKind::Pinned }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new("custom-pinned".to_string(), DispatcherKind::Pinned)]);
   let mut settings = DispatchSettings::new();
   settings.alias_dispatcher("a1", "a2").alias_dispatcher("a2", "custom-pinned");
   let setup = ActorSystemSetup::empty().with_setup(dispatchers).with_setup(settings);
@@ -378,8 +377,7 @@ fn cross_table_multihop_dispatcher_alias_to_registered_dispatcher_is_accepted() 
 
 #[test]
 fn cross_table_broken_dispatcher_aliases_are_rejected_without_side_effects() {
-  let dispatchers =
-    Dispatchers::new(vec![DispatcherConfig { id: "custom-pinned".to_string(), kind: DispatcherKind::Pinned }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new("custom-pinned".to_string(), DispatcherKind::Pinned)]);
   let mut settings = DispatchSettings::new();
   settings
     .alias_dispatcher("broken-target", "neither-table")
@@ -408,7 +406,7 @@ fn cross_table_broken_dispatcher_aliases_are_rejected_without_side_effects() {
 
 #[test]
 fn cross_table_alias_to_balancing_dispatcher_is_rejected_for_router_head() {
-  let dispatchers = Dispatchers::new(vec![DispatcherConfig { id: "bal".to_string(), kind: DispatcherKind::Balancing }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new("bal".to_string(), DispatcherKind::Balancing)]);
   let mut settings = DispatchSettings::new();
   settings.alias_dispatcher("bal-alias", "bal");
   let setup = ActorSystemSetup::empty().with_setup(dispatchers).with_setup(settings);
@@ -874,8 +872,8 @@ fn weak_child_entries_apply_the_guardian_strategy_and_use_the_explicit_strategy_
 
 fn router_dispatcher_configs() -> Vec<DispatcherConfig> {
   vec![
-    DispatcherConfig { id: "balancing-dispatcher".to_string(), kind: DispatcherKind::Balancing },
-    DispatcherConfig { id: "pinned-dispatcher".to_string(), kind: DispatcherKind::Pinned },
+    DispatcherConfig::new("balancing-dispatcher".to_string(), DispatcherKind::Balancing),
+    DispatcherConfig::new("pinned-dispatcher".to_string(), DispatcherKind::Pinned),
   ]
 }
 

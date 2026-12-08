@@ -24,6 +24,7 @@ use core::time::Duration;
 use super::number_of_instances::NumberOfInstances;
 use super::resizer_section::ResizerSection;
 use super::router_selection::RouterSelection;
+use crate::kernel::dispatch::DispatcherExecutorSettings;
 
 /// One section of `pekko.actor.deployment`, as a typed value.
 ///
@@ -61,6 +62,10 @@ pub struct DeploymentSection {
   /// Whether the section names a `pool-dispatcher`; the original's
   /// `config.hasPath("pool-dispatcher")`.
   pub pool_dispatcher_given: bool,
+  /// Optional executor parameters and throughput of the section's
+  /// `pool-dispatcher` block. Setting this to `Some(...)` also enables the
+  /// deployment's `pool-dispatcher` without requiring `pool_dispatcher_given`.
+  pub pool_dispatcher: Option<DispatcherExecutorSettings>,
   /// The `routees.paths` the group kinds read; empty by default.
   pub routees_paths: Vec<String>,
   /// The `tail-chopping-router.interval` of the section; the default
@@ -71,6 +76,16 @@ pub struct DeploymentSection {
   /// [`CustomRouterRegistry`](super::CustomRouterRegistry) reads them,
   /// as the original's router reads the section's `Config` (`foo = bar`).
   pub settings: BTreeMap<String, String>,
+}
+
+impl DeploymentSection {
+  /// Returns whether this section configures a `pool-dispatcher`, either via
+  /// `pool_dispatcher_given` or by setting `pool_dispatcher` executor
+  /// parameters.
+  #[must_use]
+  pub const fn has_pool_dispatcher(&self) -> bool {
+    self.pool_dispatcher_given || self.pool_dispatcher.is_some()
+  }
 }
 
 impl Default for DeploymentSection {
@@ -86,6 +101,7 @@ impl Default for DeploymentSection {
       resizer: None,
       optimal_size_exploring_resizer_enabled: false,
       pool_dispatcher_given: false,
+      pool_dispatcher: None,
       routees_paths: Vec::new(),
       tail_chopping_interval: Duration::from_millis(10),
       settings: BTreeMap::new(),

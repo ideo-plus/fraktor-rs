@@ -67,10 +67,10 @@ fn machine_with_default_timeout(over: Duration) -> Fsm<u8, ()> {
 
 fn verify_tick(tick: Duration, exact: Duration, over: Duration, expected_msg: &str) {
   let setup = ActorSystemSetup::empty()
-    .and(Dispatchers::new(vec![DispatcherConfig {
-      id: CALLING_THREAD_DISPATCHER_ID.to_string(),
-      kind: DispatcherKind::CallingThread,
-    }]))
+    .and(Dispatchers::new(vec![DispatcherConfig::new(
+      CALLING_THREAD_DISPATCHER_ID.to_string(),
+      DispatcherKind::CallingThread,
+    )]))
     .with_setup(SchedulerSettings::new(tick));
   let mut system = ActorSystem::with_setup("TestFsmRefSchedulerSettings", Arc::new(ChannelBoundary::new()), setup);
   let fsm = TestFsmRef::new(&mut system, move || machine_with_default_timeout(over));

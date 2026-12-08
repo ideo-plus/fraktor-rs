@@ -25,7 +25,7 @@ use super::{
   CapacityLimit, DispatchResolutionError, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics,
 };
 use crate::kernel::actor::setup::Setup;
-use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
+use crate::kernel::dispatch::{DispatcherExecutorSettings, DEFAULT_DISPATCHER_ID};
 
 #[cfg(test)]
 #[path = "dispatch_settings_value_test.rs"]
@@ -76,6 +76,7 @@ pub struct DispatchSettings {
   dispatchers: BTreeMap<String, MailboxDefinition>,
   mailboxes: BTreeMap<String, MailboxDefinition>,
   dispatcher_aliases: BTreeMap<String, String>,
+  dispatcher_executor_settings: BTreeMap<String, DispatcherExecutorSettings>,
   dispatcher_mailbox_kinds: BTreeMap<String, MailboxKind>,
   dispatcher_mailbox_requirements: BTreeMap<String, MailboxRequirement>,
   mailbox_kinds: BTreeMap<String, MailboxKind>,
@@ -125,6 +126,7 @@ impl DispatchSettings {
   /// the later registration wins.
   pub fn alias_dispatcher(&mut self, alias: &str, target: &str) -> &mut Self {
     self.dispatchers.remove(alias);
+    self.dispatcher_executor_settings.remove(alias);
     self.dispatcher_mailbox_kinds.remove(alias);
     self.dispatcher_mailbox_requirements.remove(alias);
     self.dispatcher_aliases.insert(String::from(alias), String::from(target));
@@ -151,6 +153,19 @@ impl DispatchSettings {
     self.dispatcher_aliases.remove(name);
     self.dispatchers.entry(String::from(name)).or_default();
     self.dispatcher_mailbox_kinds.insert(String::from(name), kind);
+    self
+  }
+
+  /// Sets the executor parameters and throughput for dispatcher `name`
+  /// (mirrors a dispatcher section's `executor` and `throughput` keys).
+  ///
+  /// Drops any alias of the same name, ensures `name` is registered in the
+  /// dispatcher table (preserving any existing [`MailboxDefinition`]), and
+  /// records `settings` for lazy executor creation.
+  pub fn set_dispatcher_executor_settings(&mut self, name: &str, settings: DispatcherExecutorSettings) -> &mut Self {
+    self.dispatcher_aliases.remove(name);
+    self.dispatchers.entry(String::from(name)).or_default();
+    self.dispatcher_executor_settings.insert(String::from(name), settings);
     self
   }
 
@@ -213,6 +228,10 @@ impl DispatchSettings {
     let capacity = name.split(':').nth(1)?.parse::<i32>().ok()?;
     let capacity = usize::try_from(capacity).ok().filter(|capacity| *capacity > 0)?;
     Some(CapacityLimit::from_count(capacity))
+  }
+
+  pub(crate) fn dispatcher_executor_settings(&self, name: &str) -> Option<DispatcherExecutorSettings> {
+    self.dispatcher_executor_settings.get(name).copied()
   }
 
   pub(crate) fn dispatcher_mailbox_kind(&self, name: &str) -> Option<&MailboxKind> {

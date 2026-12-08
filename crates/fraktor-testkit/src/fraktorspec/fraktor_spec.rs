@@ -130,8 +130,7 @@ impl FraktorSpec {
     // with the testkit on the classpath. The caller's definitions go
     // first, so one of them wins over the testkit's for the same id.
     let mut definitions = configs;
-    definitions
-      .push(DispatcherConfig { id: CALLING_THREAD_DISPATCHER_ID.to_string(), kind: DispatcherKind::CallingThread });
+    definitions.push(DispatcherConfig::new(CALLING_THREAD_DISPATCHER_ID.to_string(), DispatcherKind::CallingThread));
     let setup = setup.and(Dispatchers::new(definitions));
     let mut system = ActorSystem::with_setup_and_failure_catcher(
       system_name,

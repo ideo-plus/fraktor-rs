@@ -140,6 +140,235 @@ def event.logger_init_verdict.LoggerInitVerdict.should_warn
   | event.logger_init_verdict.LoggerInitVerdict.FailUnexpected => ok false
   | event.logger_init_verdict.LoggerInitVerdict.FailAsk => ok false
 
+/-- [fraktor_actor_kernel_domain::executor::fallback_executor_choice::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::fallback_executor_choice::FallbackExecutorChoice}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_executor_choice.rs', lines 21:9-21:14
+    Visibility: public -/
+def
+  executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreCloneClone.clone
+  (self : executor.fallback_executor_choice.FallbackExecutorChoice) :
+  Result executor.fallback_executor_choice.FallbackExecutorChoice
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fallback_executor_choice::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::fallback_executor_choice::FallbackExecutorChoice}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_executor_choice.rs', lines 21:9-21:14 -/
+@[reducible]
+def
+  executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreCloneClone
+  : core.clone.Clone executor.fallback_executor_choice.FallbackExecutorChoice
+  := {
+  clone :=
+    executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fallback_executor_choice::{impl core::marker::Copy for fraktor_actor_kernel_domain::executor::fallback_executor_choice::FallbackExecutorChoice}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_executor_choice.rs', lines 21:16-21:20 -/
+@[reducible]
+def
+  executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreMarkerCopy
+  : core.marker.Copy executor.fallback_executor_choice.FallbackExecutorChoice
+  := {
+  cloneInst :=
+    executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::executor::fallback_executor_choice::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::fallback_executor_choice::FallbackExecutorChoice> for fraktor_actor_kernel_domain::executor::fallback_executor_choice::FallbackExecutorChoice}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_executor_choice.rs', lines 21:22-21:31
+    Visibility: public -/
+def
+  executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreCmpPartialEqFallbackExecutorChoice.eq
+  (self : executor.fallback_executor_choice.FallbackExecutorChoice)
+  (other : executor.fallback_executor_choice.FallbackExecutorChoice) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fallback_executor_choice::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::fallback_executor_choice::FallbackExecutorChoice> for fraktor_actor_kernel_domain::executor::fallback_executor_choice::FallbackExecutorChoice}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_executor_choice.rs', lines 21:22-21:31 -/
+@[reducible]
+impl_def
+  executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreCmpPartialEqFallbackExecutorChoice
+  : core.cmp.PartialEq executor.fallback_executor_choice.FallbackExecutorChoice
+  executor.fallback_executor_choice.FallbackExecutorChoice := {
+  eq :=
+    executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreCmpPartialEqFallbackExecutorChoice.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreCmpPartialEqFallbackExecutorChoice
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fallback_executor_choice::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::executor::fallback_executor_choice::FallbackExecutorChoice}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_executor_choice.rs', lines 21:22-21:31 -/
+@[reducible]
+def
+  executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  executor.fallback_executor_choice.FallbackExecutorChoice := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fallback_executor_choice::{impl core::cmp::Eq for fraktor_actor_kernel_domain::executor::fallback_executor_choice::FallbackExecutorChoice}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_executor_choice.rs', lines 21:33-21:35 -/
+@[reducible]
+impl_def
+  executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreCmpEq :
+  core.cmp.Eq executor.fallback_executor_choice.FallbackExecutorChoice := {
+  partialEqInst :=
+    executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreCmpPartialEqFallbackExecutorChoice
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    executor.fallback_executor_choice.FallbackExecutorChoice.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::executor::fallback_executor_choice::{fraktor_actor_kernel_domain::executor::fallback_executor_choice::FallbackExecutorChoice}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_executor_choice.rs', lines 50:2-75:3
+    Visibility: public -/
+def executor.fallback_executor_choice.FallbackExecutorChoice.decide
+  (has_existing_pool : Bool) (has_pinned : Bool) (inherits_default : Bool)
+  (has_default_fallback : Bool) (has_own_executor : Bool)
+  (has_pool_factory : Bool) :
+  Result executor.fallback_executor_choice.FallbackExecutorChoice
+  := do
+  if has_existing_pool
+  then ok executor.fallback_executor_choice.FallbackExecutorChoice.ExistingPool
+  else
+    if has_pinned
+    then ok executor.fallback_executor_choice.FallbackExecutorChoice.Pinned
+    else
+      if inherits_default
+      then
+        if has_default_fallback
+        then
+          if has_own_executor
+          then
+            if has_pool_factory
+            then
+              ok
+                executor.fallback_executor_choice.FallbackExecutorChoice.OwnConfigOnPoolFactory
+            else
+              ok
+                executor.fallback_executor_choice.FallbackExecutorChoice.OwnConfigOnDefaultFactory
+          else
+            ok
+              executor.fallback_executor_choice.FallbackExecutorChoice.DefaultFactory
+        else ok executor.fallback_executor_choice.FallbackExecutorChoice.Manual
+      else ok executor.fallback_executor_choice.FallbackExecutorChoice.Manual
+
+/-- [fraktor_actor_kernel_domain::executor::fallback_throughput_choice::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::fallback_throughput_choice::FallbackThroughputChoice}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_throughput_choice.rs', lines 21:9-21:14
+    Visibility: public -/
+def
+  executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreCloneClone.clone
+  (self : executor.fallback_throughput_choice.FallbackThroughputChoice) :
+  Result executor.fallback_throughput_choice.FallbackThroughputChoice
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fallback_throughput_choice::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::fallback_throughput_choice::FallbackThroughputChoice}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_throughput_choice.rs', lines 21:9-21:14 -/
+@[reducible]
+def
+  executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreCloneClone
+  : core.clone.Clone
+  executor.fallback_throughput_choice.FallbackThroughputChoice := {
+  clone :=
+    executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fallback_throughput_choice::{impl core::marker::Copy for fraktor_actor_kernel_domain::executor::fallback_throughput_choice::FallbackThroughputChoice}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_throughput_choice.rs', lines 21:16-21:20 -/
+@[reducible]
+def
+  executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreMarkerCopy
+  : core.marker.Copy
+  executor.fallback_throughput_choice.FallbackThroughputChoice := {
+  cloneInst :=
+    executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::executor::fallback_throughput_choice::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::fallback_throughput_choice::FallbackThroughputChoice> for fraktor_actor_kernel_domain::executor::fallback_throughput_choice::FallbackThroughputChoice}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_throughput_choice.rs', lines 21:22-21:31
+    Visibility: public -/
+def
+  executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreCmpPartialEqFallbackThroughputChoice.eq
+  (self : executor.fallback_throughput_choice.FallbackThroughputChoice)
+  (other : executor.fallback_throughput_choice.FallbackThroughputChoice) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fallback_throughput_choice::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::fallback_throughput_choice::FallbackThroughputChoice> for fraktor_actor_kernel_domain::executor::fallback_throughput_choice::FallbackThroughputChoice}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_throughput_choice.rs', lines 21:22-21:31 -/
+@[reducible]
+impl_def
+  executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreCmpPartialEqFallbackThroughputChoice
+  : core.cmp.PartialEq
+  executor.fallback_throughput_choice.FallbackThroughputChoice
+  executor.fallback_throughput_choice.FallbackThroughputChoice := {
+  eq :=
+    executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreCmpPartialEqFallbackThroughputChoice.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreCmpPartialEqFallbackThroughputChoice
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fallback_throughput_choice::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::executor::fallback_throughput_choice::FallbackThroughputChoice}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_throughput_choice.rs', lines 21:22-21:31 -/
+@[reducible]
+def
+  executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  executor.fallback_throughput_choice.FallbackThroughputChoice := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fallback_throughput_choice::{impl core::cmp::Eq for fraktor_actor_kernel_domain::executor::fallback_throughput_choice::FallbackThroughputChoice}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_throughput_choice.rs', lines 21:33-21:35 -/
+@[reducible]
+impl_def
+  executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreCmpEq
+  : core.cmp.Eq executor.fallback_throughput_choice.FallbackThroughputChoice
+  := {
+  partialEqInst :=
+    executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreCmpPartialEqFallbackThroughputChoice
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    executor.fallback_throughput_choice.FallbackThroughputChoice.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::executor::fallback_throughput_choice::{fraktor_actor_kernel_domain::executor::fallback_throughput_choice::FallbackThroughputChoice}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fallback_throughput_choice.rs', lines 44:2-66:3
+    Visibility: public -/
+def executor.fallback_throughput_choice.FallbackThroughputChoice.decide
+  (has_existing_pool : Bool) (has_pinned : Bool) (inherits_default : Bool)
+  (has_default_fallback : Bool) (has_own_throughput : Bool) :
+  Result executor.fallback_throughput_choice.FallbackThroughputChoice
+  := do
+  if has_existing_pool
+  then
+    ok
+      executor.fallback_throughput_choice.FallbackThroughputChoice.ExistingPool
+  else
+    if has_pinned
+    then
+      ok executor.fallback_throughput_choice.FallbackThroughputChoice.PinnedMax
+    else
+      if inherits_default
+      then
+        if has_own_throughput
+        then
+          ok
+            executor.fallback_throughput_choice.FallbackThroughputChoice.OwnThroughput
+        else
+          if has_default_fallback
+          then
+            ok
+              executor.fallback_throughput_choice.FallbackThroughputChoice.DefaultThroughput
+          else
+            ok
+              executor.fallback_throughput_choice.FallbackThroughputChoice.ManualDefault
+      else
+        ok
+          executor.fallback_throughput_choice.FallbackThroughputChoice.ManualDefault
+
 /-- [fraktor_actor_kernel_domain::executor::permit_acquire_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 20:9-20:14
     Visibility: public -/

@@ -19,6 +19,7 @@
 use alloc::boxed::Box;
 
 use crate::dispatcher_executor::DispatcherExecutor;
+use crate::dispatcher_executor_config::DispatcherExecutorConfig;
 
 /// Makes the executor a dispatcher runs its mailboxes on.
 ///
@@ -31,6 +32,15 @@ use crate::dispatcher_executor::DispatcherExecutor;
 pub trait DispatcherExecutorFactory: Send + Sync {
   /// Returns a new executor whose threads are named after `name`.
   fn create(&self, name: &str) -> Box<dyn DispatcherExecutor>;
+
+  /// Returns a new executor whose threads are named after `name` and sized
+  /// according to `config`.
+  ///
+  /// Factories that do not interpret executor parameters fall back to
+  /// [`create`](Self::create).
+  fn create_with_config(&self, name: &str, _config: &DispatcherExecutorConfig) -> Box<dyn DispatcherExecutor> {
+    self.create(name)
+  }
 
   /// Returns a new executor of one thread named after `name`, for one actor
   /// of a pinned dispatcher.

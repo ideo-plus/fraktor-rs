@@ -716,7 +716,7 @@ fn allows_override_of_dispatcher() {
   let cell = TCell::new(test_thread);
   let mut spec = FraktorSpec::with_dispatchers(
     SPEC_SYSTEM_NAME,
-    vec![DispatcherConfig { id: DISP1_NAME.to_string(), kind: DispatcherKind::Default }],
+    vec![DispatcherConfig::new(DISP1_NAME.to_string(), DispatcherKind::Default)],
   );
   let worker_cell = cell.child();
   let props = Props::new(move || WorkerActor::new(worker_cell.clone())).with_dispatcher(DISP1_NAME);

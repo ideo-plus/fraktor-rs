@@ -101,11 +101,11 @@ use crate::kernel::{
     UnsupportedOperationException, WatchNotice,
   },
   dispatch::{
-    ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
-    DispatcherPool, Dispatchers, ExecutionContextExecutor, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun,
-    ManualExecutor, ManualTask, MessageDispatcher, MessageQueue, Next, ReadyTask, ReservationTracker, RestartCause,
-    RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput, Ticket, UnboundedQueue, UserTurn,
-    DEFAULT_DISPATCHER_ID,
+    ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue,
+    DispatcherExecutorSettings, DispatcherKind, DispatcherPool, Dispatchers, ExecutionContextExecutor, Failure,
+    LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageDispatcher, MessageQueue, Next,
+    ReadyTask, ReservationTracker, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
+    Ticket, UnboundedQueue, UserTurn, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -120,10 +120,13 @@ use crate::kernel::{
   },
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
+use fraktor_actor_kernel_domain::executor::{FallbackExecutorChoice, FallbackThroughputChoice};
 use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
-use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
+use fraktor_actor_port::{
+  Clock, DeadLetterTrampoline, DispatcherExecutor, DispatcherExecutorConfig, DispatcherExecutorFactory, PanicPayload,
+};
 
 #[cfg(test)]
 #[path = "executor_value_test.rs"]
@@ -3735,22 +3738,8 @@ impl SharedTables {
     self.inner.with(|s| match Self::resolve_dispatcher_id_in(s, id) {
       | DispatcherLookup::Configured(terminal) => {
         let kind = s.dispatchers.kind_of(terminal);
-        let throughput = s
-          .pool_slots
-          .get(terminal)
-          .map(|(_, throughput)| *throughput)
-          .or_else(|| {
-            (s.pinned_factories.contains_key(terminal)
-              || (s.default_executor_factory.as_ref().is_some_and(|(_, _, pinned)| pinned.is_some())
-                && kind == Some(DispatcherKind::Pinned)))
-            .then(|| Throughput::new(u32::MAX))
-          })
-          .or_else(|| {
-            Self::inherits_default_executor(kind)
-              .then(|| s.default_executor_factory.as_ref().map(|(_, throughput, _)| *throughput))
-              .flatten()
-          })
-          .unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
+        let own_settings = Self::configured_executor_settings_in(s, terminal);
+        let throughput = Self::resolve_throughput_in(s, terminal, kind, own_settings);
         Ok(MessageDispatcher::new(terminal.to_string(), throughput))
       },
       | DispatcherLookup::Undefined => Err(alloc::format!("Dispatcher [{id}] not configured")),
@@ -3886,6 +3875,52 @@ impl SharedTables {
   /// dispatchers never fall back to a shared pool.
   fn inherits_default_executor(kind: Option<DispatcherKind>) -> bool {
     !matches!(kind, Some(DispatcherKind::Manual | DispatcherKind::CallingThread | DispatcherKind::Pinned))
+  }
+
+  /// Layers the executor parameters and throughput configured for `terminal`
+  /// across `Dispatchers`, `DispatchSettings`, and deployment `pool-dispatcher`
+  /// sections (`Dispatchers.config`: `appConfig.withFallback(defaultDispatcherConfig)`, #2025).
+  fn configured_executor_settings_in(state: &ExecutorState, terminal: &str) -> DispatcherExecutorSettings {
+    let from_dispatchers = state.dispatchers.executor_settings_of(terminal).unwrap_or_default();
+    let from_settings = state.dispatch_settings.dispatcher_executor_settings(terminal).unwrap_or_default();
+    let from_pool_dispatcher = state.deployer.pool_dispatcher_settings(terminal).unwrap_or_default();
+    from_dispatchers.with_fallback(from_settings).with_fallback(from_pool_dispatcher)
+  }
+
+  /// Resolves the effective throughput of a configured dispatcher `terminal`
+  /// using [`FallbackThroughputChoice`] so `lookup_dispatcher` and
+  /// `build_placed_mailbox` always agree (#2025).
+  fn resolve_throughput_in(
+    state: &ExecutorState,
+    terminal: &str,
+    kind: Option<DispatcherKind>,
+    own_settings: DispatcherExecutorSettings,
+  ) -> Throughput {
+    let has_existing_pool = state.pool_slots.contains_key(terminal);
+    let has_pinned = state.pinned_factories.contains_key(terminal)
+      || (state.default_executor_factory.as_ref().is_some_and(|(_, _, pinned)| pinned.is_some())
+        && kind == Some(DispatcherKind::Pinned));
+    let choice = FallbackThroughputChoice::decide(
+      has_existing_pool,
+      has_pinned,
+      Self::inherits_default_executor(kind),
+      state.default_executor_factory.is_some(),
+      own_settings.throughput.is_some(),
+    );
+    match choice {
+      | FallbackThroughputChoice::ExistingPool => {
+        state.pool_slots.get(terminal).map_or(Throughput::new(MANUAL_THROUGHPUT), |(_, throughput)| *throughput)
+      },
+      | FallbackThroughputChoice::PinnedMax => Throughput::new(u32::MAX),
+      | FallbackThroughputChoice::OwnThroughput => {
+        own_settings.throughput.unwrap_or(Throughput::new(MANUAL_THROUGHPUT))
+      },
+      | FallbackThroughputChoice::DefaultThroughput => state
+        .default_executor_factory
+        .as_ref()
+        .map_or(Throughput::new(MANUAL_THROUGHPUT), |(_, throughput, _)| *throughput),
+      | FallbackThroughputChoice::ManualDefault => Throughput::new(MANUAL_THROUGHPUT),
+    }
   }
 
   /// Returns whether `id` is configured either in `Dispatchers` or as a
@@ -5439,8 +5474,11 @@ impl SharedTables {
     capacities: (CapacityLimit, CapacityLimit),
   ) -> Result<ActorRef, ActorCreationError> {
     self.assert_running();
+    let default_place = self.default_place();
+    let default_limits =
+      RunLimits::new(default_place.map_or(Throughput::new(MANUAL_THROUGHPUT), |(_, throughput, _)| throughput));
     let (capacities, mailbox) =
-      match self.build_mailbox_for(capacities, MailboxKind::Unbounded, false, false, self.default_place(), false) {
+      match self.build_mailbox_for(capacities, MailboxKind::Unbounded, false, false, default_place, default_limits) {
         | Ok(built) => built,
         | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
       };
@@ -5470,40 +5508,54 @@ impl SharedTables {
     deferred: bool,
     attached: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
-    let (capacities, kind, pool, pinned, fallback, calling_thread) = self.inner.with(|s| {
+    let (capacities, kind, pool, pinned, fallback, manual_throughput, calling_thread) = self.inner.with(|s| {
       let (kind, capacities) =
         Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
-      let (pool, pinned, fallback, calling_thread) = match Self::lookup_dispatcher_in(s, dispatcher) {
+      let (pool, pinned, fallback, manual_throughput, calling_thread) = match Self::lookup_dispatcher_in(s, dispatcher)
+      {
         | DispatcherLookup::Configured(terminal) => {
           let kind = s.dispatchers.kind_of(terminal);
+          let own_settings = Self::configured_executor_settings_in(s, terminal);
+          let throughput = Self::resolve_throughput_in(s, terminal, kind, own_settings);
           let pool = s.pool_slots.get(terminal).copied();
-          let pinned = s
-            .pinned_factories
-            .get(terminal)
-            .cloned()
-            .or_else(|| {
-              (pool.is_none() && kind == Some(DispatcherKind::Pinned))
-                .then(|| {
-                  s.default_executor_factory
-                    .as_ref()
-                    .and_then(|(_, _, pinned_factory)| pinned_factory.as_ref().map(Arc::clone))
-                })
-                .flatten()
-            })
-            .map(|factory| (terminal.to_string(), factory));
-          let fallback = if pool.is_none() && pinned.is_none() && Self::inherits_default_executor(kind) {
-            s.default_executor_factory
-              .as_ref()
-              .map(|(factory, throughput, _)| (terminal.to_string(), Arc::clone(factory), *throughput))
-          } else {
-            None
+          let pinned_factory = s.pinned_factories.get(terminal).cloned().or_else(|| {
+            (pool.is_none() && kind == Some(DispatcherKind::Pinned))
+              .then(|| {
+                s.default_executor_factory
+                  .as_ref()
+                  .and_then(|(_, _, pinned_factory)| pinned_factory.as_ref().map(Arc::clone))
+              })
+              .flatten()
+          });
+          let choice = FallbackExecutorChoice::decide(
+            pool.is_some(),
+            pinned_factory.is_some(),
+            Self::inherits_default_executor(kind),
+            s.default_executor_factory.is_some(),
+            own_settings.executor.is_some(),
+            s.default_executor_factory.as_ref().is_some_and(|(_, _, pool_factory)| pool_factory.is_some()),
+          );
+          let pinned = (choice == FallbackExecutorChoice::Pinned)
+            .then(|| pinned_factory.map(|factory| (terminal.to_string(), factory)))
+            .flatten();
+          let fallback = match (choice, s.default_executor_factory.as_ref()) {
+            | (FallbackExecutorChoice::OwnConfigOnPoolFactory, Some((_, _, Some(pool_factory)))) => {
+              Some((terminal.to_string(), Arc::clone(pool_factory), own_settings.executor, throughput))
+            },
+            | (FallbackExecutorChoice::OwnConfigOnDefaultFactory, Some((default_factory, _, _))) => {
+              Some((terminal.to_string(), Arc::clone(default_factory), own_settings.executor, throughput))
+            },
+            | (FallbackExecutorChoice::DefaultFactory, Some((default_factory, _, _))) => {
+              Some((terminal.to_string(), Arc::clone(default_factory), None, throughput))
+            },
+            | _ => None,
           };
           let calling_thread = kind == Some(DispatcherKind::CallingThread);
-          (pool, pinned, fallback, calling_thread)
+          (pool, pinned, fallback, throughput, calling_thread)
         },
-        | _ => (None, None, None, false),
+        | _ => (None, None, None, Throughput::new(MANUAL_THROUGHPUT), false),
       };
-      (capacities, kind.into_owned(), pool, pinned, fallback, calling_thread)
+      (capacities, kind.into_owned(), pool, pinned, fallback, manual_throughput, calling_thread)
     });
     if let Some((id, factory)) = pinned {
       let system = self.root.root().address().system().to_string();
@@ -5511,7 +5563,8 @@ impl SharedTables {
       let pool = self.manual.pool().expect("a system with a pinned dispatcher has pools");
       let slot = pool.add(executor);
       let place = Some((slot, Throughput::new(u32::MAX), true));
-      let built = self.build_mailbox_for(capacities, kind, deferred, attached, place, false);
+      let built =
+        self.build_mailbox_for(capacities, kind, deferred, attached, place, RunLimits::new(Throughput::new(u32::MAX)));
       if built.is_err() {
         pool.remove(slot);
       }
@@ -5519,22 +5572,35 @@ impl SharedTables {
     }
     let place = match (pool, fallback) {
       | (Some((slot, throughput)), _) => Some((slot, throughput, false)),
-      | (None, Some((id, factory, throughput))) => Some(self.ensure_fallback_pool(id, factory, throughput)),
+      | (None, Some((id, factory, executor_config, throughput))) => {
+        Some(self.ensure_fallback_pool(id, factory, executor_config, throughput))
+      },
       | (None, None) => None,
     };
-    self.build_mailbox_for(capacities, kind, deferred, attached, place, calling_thread)
+    let limits = if calling_thread {
+      RunLimits::calling_thread()
+    } else {
+      RunLimits::new(place.map_or(manual_throughput, |(_, throughput, _)| throughput))
+    };
+    self.build_mailbox_for(capacities, kind, deferred, attached, place, limits)
   }
 
   /// Lazily creates and caches a shared executor for a configured dispatcher
-  /// `id` that inherited the system's default executor factory (#1753, #1754).
+  /// `id`, applying its own `executor_config` when set or inheriting the
+  /// system's default executor factory (#1753, #1754, #2025).
   fn ensure_fallback_pool(
     &self,
     id: String,
     factory: Arc<dyn DispatcherExecutorFactory>,
+    executor_config: Option<DispatcherExecutorConfig>,
     throughput: Throughput,
   ) -> PoolPlace {
     let system = self.root.root().address().system().to_string();
-    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create(&alloc::format!("{system}-{id}")));
+    let thread_name = alloc::format!("{system}-{id}");
+    let executor: Arc<dyn DispatcherExecutor> = match executor_config {
+      | Some(config) => Arc::from(factory.create_with_config(&thread_name, &config)),
+      | None => Arc::from(factory.create(&thread_name)),
+    };
     let pool = self.manual.pool().expect("a system with a default executor has pools");
     let slot = pool.add(executor);
     let (chosen, duplicate) = self.inner.with(|s| {
@@ -5562,7 +5628,7 @@ impl SharedTables {
     deferred: bool,
     attached: bool,
     pool: Option<PoolPlace>,
-    calling_thread: bool,
+    limits: RunLimits,
   ) -> Result<BuiltMailbox, PanicPayload> {
     let bounded_capacity = match capacities.0 {
       | CapacityLimit::Limited(bound) => bound.get(),
@@ -5594,11 +5660,6 @@ impl SharedTables {
       (Arc::clone(&unstarted) as Arc<dyn MessageQueue>, Some(unstarted))
     } else {
       (crate::kernel::execution_host::catch_unwind(build)?, None)
-    };
-    let limits = if calling_thread {
-      RunLimits::calling_thread()
-    } else {
-      RunLimits::new(pool.map_or(Throughput::new(MANUAL_THROUGHPUT), |(_, throughput, _)| throughput))
     };
     let mailbox =
       Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route());

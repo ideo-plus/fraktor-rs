@@ -37,7 +37,7 @@ use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
+use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorConfig, DispatcherExecutorFactory, RejectedExecution};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -422,8 +422,7 @@ fn default_aliased_to(target: &str) -> DispatchSettings {
 /// name no dispatcher, which run on that dispatcher (#1630).
 #[test]
 fn the_bootstrap_context_runs_the_dispatcher_the_default_one_leads_to() {
-  let dispatchers =
-    Dispatchers::new(vec![DispatcherConfig { id: "manual-target".into(), kind: DispatcherKind::ForkJoin }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new("manual-target", DispatcherKind::ForkJoin)]);
   let setup = ActorSystemSetup::empty()
     .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
     .with_setup(default_aliased_to("manual-target"))
@@ -519,10 +518,9 @@ fn the_bootstrap_context_takes_the_default_dispatcher_over_its_registered_execut
 /// and factory rather than an overridden registration on `DEFAULT_DISPATCHER_ID`.
 #[test]
 fn fallback_follows_the_resolved_default_dispatcher_alias() {
-  let dispatchers =
-    Dispatchers::new(vec![DispatcherConfig { id: "balancing".into(), kind: DispatcherKind::Balancing }])
-      .with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5))
-      .with_executor("worker", two_threads(), Throughput::new(11));
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new("balancing", DispatcherKind::Balancing)])
+    .with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5))
+    .with_executor("worker", two_threads(), Throughput::new(11));
   let setup = ActorSystemSetup::empty()
     .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
     .with_setup(default_aliased_to("worker"))
@@ -536,7 +534,7 @@ fn fallback_follows_the_resolved_default_dispatcher_alias() {
 /// so `lookup_dispatcher` reports `MANUAL_THROUGHPUT` (5), not `u32::MAX`.
 #[test]
 fn pinned_dispatcher_without_factory_reports_manual_throughput() {
-  let dispatchers = Dispatchers::new(vec![DispatcherConfig { id: "my-pinned".into(), kind: DispatcherKind::Pinned }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new("my-pinned", DispatcherKind::Pinned)]);
   let setup = ActorSystemSetup::empty().with_setup(dispatchers);
   let system = ActorSystem::with_setup("PinnedManualLookup", Arc::new(ChannelBoundary::new()), setup);
   let dispatcher = system.lookup_dispatcher("my-pinned").expect("pinned is configured");
@@ -548,8 +546,8 @@ fn pinned_dispatcher_without_factory_reports_manual_throughput() {
 #[test]
 fn manual_and_calling_thread_dispatchers_do_not_inherit_pool_fallback() {
   let dispatchers = Dispatchers::new(vec![
-    DispatcherConfig { id: "manual-disp".into(), kind: DispatcherKind::Manual },
-    DispatcherConfig { id: "calling-disp".into(), kind: DispatcherKind::CallingThread },
+    DispatcherConfig::new("manual-disp", DispatcherKind::Manual),
+    DispatcherConfig::new("calling-disp", DispatcherKind::CallingThread),
   ])
   .with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(9));
   let setup = ActorSystemSetup::empty()
@@ -851,7 +849,7 @@ fn telling_an_inline_default_dispatcher_from_another_system_does_not_panic_while
 /// config-only `Pinned` dispatcher inherits that factory instead.
 #[test]
 fn pinned_dispatcher_does_not_inherit_bootstrap_execution_context() {
-  let dispatchers = Dispatchers::new(vec![DispatcherConfig { id: "my-pinned".into(), kind: DispatcherKind::Pinned }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new("my-pinned", DispatcherKind::Pinned)]);
   let setup = ActorSystemSetup::empty()
     .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
     .with_setup(dispatchers)
@@ -878,4 +876,67 @@ fn pinned_dispatcher_does_not_inherit_bootstrap_execution_context() {
     }
   };
   assert_ne!(thread_name, "bootstrap-context");
+}
+
+/// Partial overrides layer over the default dispatcher: a throughput-only
+/// override keeps the default executor factory, and an executor-only override
+/// keeps the default throughput (#2025).
+#[test]
+fn partial_executor_and_throughput_overrides_fall_back_to_default() {
+  type RecordedCalls = Arc<Mutex<Vec<(String, Option<DispatcherExecutorConfig>)>>>;
+
+  struct RecordingFactory {
+    inner: ThreadPoolExecutorFactory,
+    calls: RecordedCalls,
+  }
+
+  impl DispatcherExecutorFactory for RecordingFactory {
+    fn create(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+      self.calls.lock().unwrap().push((name.to_string(), None));
+      self.inner.create(name)
+    }
+
+    fn create_with_config(&self, name: &str, config: &DispatcherExecutorConfig) -> Box<dyn DispatcherExecutor> {
+      self.calls.lock().unwrap().push((name.to_string(), Some(*config)));
+      self.inner.create_with_config(name, config)
+    }
+
+    fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+      self.inner.create_pinned(name)
+    }
+  }
+
+  let calls = Arc::new(Mutex::new(Vec::new()));
+  let factory = Arc::new(RecordingFactory {
+    inner: ThreadPoolExecutorFactory::new(NonZeroUsize::new(1).unwrap()),
+    calls: Arc::clone(&calls),
+  });
+  let fixed_two = DispatcherExecutorConfig::fixed_pool(NonZeroUsize::new(2).unwrap());
+  let dispatchers = Dispatchers::new(vec![
+    DispatcherConfig::new("throughput-only", DispatcherKind::ForkJoin).with_throughput(Throughput::new(23)),
+    DispatcherConfig::new("executor-only", DispatcherKind::ForkJoin).with_executor(fixed_two),
+  ])
+  .with_executor(DEFAULT_DISPATCHER_ID, factory, Throughput::new(7));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(dispatchers);
+  let mut system = ActorSystem::with_setup("PartialFallback", Arc::new(ChannelBoundary::new()), setup);
+
+  assert_eq!(system.lookup_dispatcher("throughput-only").expect("throughput-only").throughput(), Throughput::new(23));
+  assert_eq!(system.lookup_dispatcher("executor-only").expect("executor-only").throughput(), Throughput::new(7));
+
+  let (names, named) = mpsc::channel();
+  let a1 = system.actor_of(thread_name_echo(&names).with_dispatcher("throughput-only"));
+  a1.tell("ping", system.dead_letters());
+  let t1 = named.recv_timeout(WAIT).expect("throughput-only ran");
+  assert!(t1.starts_with("PartialFallback-throughput-only-"), "ran on {t1:?}");
+
+  let a2 = system.actor_of(thread_name_echo(&names).with_dispatcher("executor-only"));
+  a2.tell("ping", system.dead_letters());
+  let t2 = named.recv_timeout(WAIT).expect("executor-only ran");
+  assert!(t2.starts_with("PartialFallback-executor-only-"), "ran on {t2:?}");
+
+  let recorded = calls.lock().unwrap();
+  assert!(recorded.iter().any(|(name, cfg)| name == "PartialFallback-throughput-only" && cfg.is_none()));
+  assert!(recorded.iter().any(|(name, cfg)| name == "PartialFallback-executor-only" && *cfg == Some(fixed_two)));
 }

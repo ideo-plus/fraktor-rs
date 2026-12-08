@@ -552,7 +552,7 @@ fn p4_the_dispatcher_kind_follows_the_recipe() {
   for case in 0..40u64 {
     let mut spec = FraktorSpec::with_dispatchers(
       SPEC_SYSTEM_NAME,
-      vec![DispatcherConfig { id: "pinned".to_string(), kind: DispatcherKind::Pinned }],
+      vec![DispatcherConfig::new("pinned".to_string(), DispatcherKind::Pinned)],
     );
     let (dispatcher, expected) = rng.pick(&recipes);
     let mut props = Props::new(|| Idle);
@@ -584,7 +584,7 @@ fn p4_an_undefined_dispatcher_is_refused() {
 fn p4_the_caller_definition_overrides_the_calling_thread_dispatcher_with_the_same_id() {
   let mut spec = FraktorSpec::with_dispatchers(
     SPEC_SYSTEM_NAME,
-    vec![DispatcherConfig { id: CALLING_THREAD_DISPATCHER_ID.to_string(), kind: DispatcherKind::Pinned }],
+    vec![DispatcherConfig::new(CALLING_THREAD_DISPATCHER_ID.to_string(), DispatcherKind::Pinned)],
   );
   for (name, props) in
     [("implicit", Props::new(|| Idle)), ("explicit", Props::new(|| Idle).with_dispatcher(CALLING_THREAD_DISPATCHER_ID))]

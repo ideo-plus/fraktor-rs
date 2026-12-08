@@ -40,10 +40,10 @@ impl Actor for Quiet {
 fn a_test_actor_on_an_alias_of_the_calling_thread_dispatcher_starts_with_its_handle() {
   let mut settings = DispatchSettings::new();
   settings.alias_dispatcher(ALIAS, CALLING_THREAD_DISPATCHER_ID);
-  let dispatchers = Dispatchers::new(vec![DispatcherConfig {
-    id: CALLING_THREAD_DISPATCHER_ID.to_string(),
-    kind: DispatcherKind::CallingThread,
-  }]);
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig::new(
+    CALLING_THREAD_DISPATCHER_ID.to_string(),
+    DispatcherKind::CallingThread,
+  )]);
   let mut spec = FraktorSpec::with_setup(
     "CallingThreadAliasSpawnTest",
     ActorSystemSetup::empty().with_setup(settings).with_setup(dispatchers),
