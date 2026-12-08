@@ -16,7 +16,7 @@
 
 //! A message taken out of its envelope, which goes back when this is dropped.
 
-use crate::adapter::CarriedMessage;
+use crate::internal::adapter::CarriedMessage;
 
 /// A message lent out of a [`CarriedMessage`] to be compared without the
 /// envelope's lock.

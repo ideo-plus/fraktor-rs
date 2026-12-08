@@ -20,22 +20,22 @@ set_option maxRecDepth 2048
 
 namespace fraktor_actor_typed
 
-/-- [fraktor_actor_typed::adapter::timer_generation::TimerGeneration]
-    Source: 'crates/fraktor-actor-typed/src/adapter/timer_generation.rs', lines 26:0-28:1 -/
-structure adapter.timer_generation.TimerGeneration where
+/-- [fraktor_actor_typed::internal::timer::timer_generation::TimerGeneration]
+    Source: 'crates/fraktor-actor-typed/src/internal/timer/timer_generation.rs', lines 26:0-28:1 -/
+structure internal.timer.timer_generation.TimerGeneration where
   next : Std.U64
 
-/-- [fraktor_actor_typed::adapter::timer_generation::{fraktor_actor_typed::adapter::timer_generation::TimerGeneration}::initial]:
-    Source: 'crates/fraktor-actor-typed/src/adapter/timer_generation.rs', lines 32:2-34:3 -/
-def adapter.timer_generation.TimerGeneration.initial
-  : Result adapter.timer_generation.TimerGeneration := do
+/-- [fraktor_actor_typed::internal::timer::timer_generation::{fraktor_actor_typed::internal::timer::timer_generation::TimerGeneration}::initial]:
+    Source: 'crates/fraktor-actor-typed/src/internal/timer/timer_generation.rs', lines 32:2-34:3 -/
+def internal.timer.timer_generation.TimerGeneration.initial
+  : Result internal.timer.timer_generation.TimerGeneration := do
   ok { next := 1#u64 }
 
-/-- [fraktor_actor_typed::adapter::timer_generation::{fraktor_actor_typed::adapter::timer_generation::TimerGeneration}::allocate]:
-    Source: 'crates/fraktor-actor-typed/src/adapter/timer_generation.rs', lines 39:2-48:3 -/
-def adapter.timer_generation.TimerGeneration.allocate
-  (self : adapter.timer_generation.TimerGeneration) :
-  Result (Option (Std.U64 × adapter.timer_generation.TimerGeneration))
+/-- [fraktor_actor_typed::internal::timer::timer_generation::{fraktor_actor_typed::internal::timer::timer_generation::TimerGeneration}::allocate]:
+    Source: 'crates/fraktor-actor-typed/src/internal/timer/timer_generation.rs', lines 39:2-48:3 -/
+def internal.timer.timer_generation.TimerGeneration.allocate
+  (self : internal.timer.timer_generation.TimerGeneration) :
+  Result (Option (Std.U64 × internal.timer.timer_generation.TimerGeneration))
   := do
   if self.next = 0#u64
   then ok none
@@ -45,37 +45,40 @@ def adapter.timer_generation.TimerGeneration.allocate
     | none => ok none
     | some next => ok (some (self.next, { next }))
 
-/-- [fraktor_actor_typed::adapter::timer_intercept_decision::TimerInterceptDecision]
-    Source: 'crates/fraktor-actor-typed/src/adapter/timer_intercept_decision.rs', lines 25:0-32:1 -/
+/-- [fraktor_actor_typed::internal::timer::timer_intercept_decision::TimerInterceptDecision]
+    Source: 'crates/fraktor-actor-typed/src/internal/timer/timer_intercept_decision.rs', lines 25:0-32:1 -/
 @[discriminant isize]
-inductive adapter.timer_intercept_decision.TimerInterceptDecision where
-| DeliverAndRemove : adapter.timer_intercept_decision.TimerInterceptDecision
-| DeliverAndKeep : adapter.timer_intercept_decision.TimerInterceptDecision
-| Drop : adapter.timer_intercept_decision.TimerInterceptDecision
+inductive internal.timer.timer_intercept_decision.TimerInterceptDecision where
+| DeliverAndRemove :
+  internal.timer.timer_intercept_decision.TimerInterceptDecision
+| DeliverAndKeep :
+  internal.timer.timer_intercept_decision.TimerInterceptDecision
+| Drop : internal.timer.timer_intercept_decision.TimerInterceptDecision
 
-/-- [fraktor_actor_typed::adapter::timer_intercept_decision::{fraktor_actor_typed::adapter::timer_intercept_decision::TimerInterceptDecision}::decide]:
-    Source: 'crates/fraktor-actor-typed/src/adapter/timer_intercept_decision.rs', lines 40:2-61:3 -/
-def adapter.timer_intercept_decision.TimerInterceptDecision.decide
+/-- [fraktor_actor_typed::internal::timer::timer_intercept_decision::{fraktor_actor_typed::internal::timer::timer_intercept_decision::TimerInterceptDecision}::decide]:
+    Source: 'crates/fraktor-actor-typed/src/internal/timer/timer_intercept_decision.rs', lines 40:2-61:3 -/
+def internal.timer.timer_intercept_decision.TimerInterceptDecision.decide
   (expected_owner : Std.Usize) (msg_owner : Std.Usize)
   (active_generation : Std.U64) (msg_generation : Std.U64) («repeat» : Bool)
   :
-  Result adapter.timer_intercept_decision.TimerInterceptDecision
+  Result internal.timer.timer_intercept_decision.TimerInterceptDecision
   := do
   if msg_owner != expected_owner
-  then ok adapter.timer_intercept_decision.TimerInterceptDecision.Drop
+  then ok internal.timer.timer_intercept_decision.TimerInterceptDecision.Drop
   else
     if active_generation = 0#u64
-    then ok adapter.timer_intercept_decision.TimerInterceptDecision.Drop
+    then ok internal.timer.timer_intercept_decision.TimerInterceptDecision.Drop
     else
       if active_generation != msg_generation
-      then ok adapter.timer_intercept_decision.TimerInterceptDecision.Drop
+      then
+        ok internal.timer.timer_intercept_decision.TimerInterceptDecision.Drop
       else
         if «repeat»
         then
           ok
-            adapter.timer_intercept_decision.TimerInterceptDecision.DeliverAndKeep
+            internal.timer.timer_intercept_decision.TimerInterceptDecision.DeliverAndKeep
         else
           ok
-            adapter.timer_intercept_decision.TimerInterceptDecision.DeliverAndRemove
+            internal.timer.timer_intercept_decision.TimerInterceptDecision.DeliverAndRemove
 
 end fraktor_actor_typed

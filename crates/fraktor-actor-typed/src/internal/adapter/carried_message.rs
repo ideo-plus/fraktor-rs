@@ -18,7 +18,7 @@
 
 use spin::Mutex;
 
-use crate::adapter::LentMessage;
+use crate::internal::adapter::LentMessage;
 
 #[cfg(test)]
 #[path = "carried_message_test.rs"]
