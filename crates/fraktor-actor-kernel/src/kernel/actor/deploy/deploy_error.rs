@@ -65,6 +65,19 @@ pub enum DeployError {
     /// The original's reason.
     reason: String,
   },
+  /// The section enables both `resizer` and
+  /// `optimal-size-exploring-resizer`.
+  ///
+  /// Mirrors the `ResizerInitializationException` of
+  /// `Resizer.fromConfig`.
+  ResizerInitialization {
+    /// The original's message.
+    reason: String,
+  },
+  /// The section enables `optimal-size-exploring-resizer`, which the
+  /// port does not build yet (#1693); the original builds a
+  /// `DefaultOptimalSizeExploringResizer`.
+  UnsupportedOptimalSizeExploringResizer,
 }
 
 impl fmt::Display for DeployError {
@@ -78,7 +91,10 @@ impl fmt::Display for DeployError {
       | Self::UnsupportedRouter { selection, key } => {
         write!(formatter, "cannot instantiate router [{selection}], defined in [{key}]")
       },
-      | Self::InvalidResizer { reason } => write!(formatter, "{reason}"),
+      | Self::InvalidResizer { reason } | Self::ResizerInitialization { reason } => write!(formatter, "{reason}"),
+      | Self::UnsupportedOptimalSizeExploringResizer => {
+        write!(formatter, "optimal-size-exploring-resizer is not supported yet")
+      },
     }
   }
 }
