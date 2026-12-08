@@ -434,5 +434,199 @@ class CheckPrJobsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
 
+class LeanVerifyRunnerSelectionTest(unittest.TestCase):
+    """Verify lean-verify.yml routes fork PRs to ubuntu-24.04 and trusted runs to fraktor-lean (#2109)."""
+
+    @staticmethod
+    def eval_lean_verify_runs_on(
+        runs_on_expr: str,
+        *,
+        event_name: str,
+        repository: str,
+        pr_head_repo: str | None = None,
+    ) -> list[str] | str:
+        import json
+        import re
+
+        match = re.fullmatch(
+            r"\$\{\{\s*\(github\.event_name != 'pull_request' \|\| "
+            r"github\.event\.pull_request\.head\.repo\.full_name == github\.repository\)\s*"
+            r"&&\s*fromJSON\('([^']+)'\)\s*\|\|\s*'([^']+)'\s*\}\}",
+            runs_on_expr.strip(),
+        )
+        assert match is not None, f"unexpected runs-on expression: {runs_on_expr!r}"
+        trusted_runner = json.loads(match.group(1))
+        fallback_runner = match.group(2)
+        is_trusted = event_name != "pull_request" or pr_head_repo == repository
+        return trusted_runner if is_trusted else fallback_runner
+
+    def test_lean_verify_routes_trusted_events_and_fork_prs(self):
+        import yaml
+
+        wf_path = check_workflows.WORKFLOWS / "lean-verify.yml"
+        workflow = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        runs_on = workflow["jobs"]["verify"]["runs-on"]
+        expected_self_hosted = ["self-hosted", "linux", "ARM64", "fraktor-lean"]
+
+        self.assertEqual(
+            self.eval_lean_verify_runs_on(
+                runs_on,
+                event_name="pull_request",
+                repository="ideo-plus/fraktor-rs",
+                pr_head_repo="ideo-plus/fraktor-rs",
+            ),
+            expected_self_hosted,
+        )
+        self.assertEqual(
+            self.eval_lean_verify_runs_on(
+                runs_on,
+                event_name="pull_request",
+                repository="ideo-plus/fraktor-rs",
+                pr_head_repo="external-contributor/fraktor-rs",
+            ),
+            "ubuntu-24.04",
+        )
+        self.assertEqual(
+            self.eval_lean_verify_runs_on(
+                runs_on,
+                event_name="workflow_dispatch",
+                repository="ideo-plus/fraktor-rs",
+            ),
+            expected_self_hosted,
+        )
+        self.assertEqual(
+            self.eval_lean_verify_runs_on(
+                runs_on,
+                event_name="schedule",
+                repository="ideo-plus/fraktor-rs",
+            ),
+            expected_self_hosted,
+        )
+
+    @staticmethod
+    def load_lean_verify_workflow() -> dict:
+        wf_path = check_workflows.WORKFLOWS / "lean-verify.yml"
+        return yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def find_step(workflow: dict, name: str) -> dict:
+        for step in workflow["jobs"]["verify"]["steps"]:
+            if step.get("name") == name:
+                return step
+        raise AssertionError(f"step not found: {name}")
+
+    def run_prebaked_probe(self, script: str, wf_env: dict, extra_env: dict[str, str]) -> str:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            lean_dir = root / "tools" / "lean"
+            lean_dir.mkdir(parents=True)
+            (lean_dir / "lean-toolchain").write_text("leanprover/lean4:v4.36.0\n", encoding="utf-8")
+            prebaked = root / "prebaked-aeneas"
+            prebaked.mkdir()
+            for tool in ("charon", "aeneas"):
+                binary = prebaked / tool
+                binary.write_text("#!/bin/sh\necho stub\n", encoding="utf-8")
+                binary.chmod(0o755)
+            packages = root / "prebaked-packages"
+            packages.mkdir()
+            github_output = root / "github_output.txt"
+            github_output.touch()
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": temporary,
+                "GITHUB_OUTPUT": str(github_output),
+                "LEAN_DIR": wf_env["LEAN_DIR"],
+                "AENEAS_RELEASE_TAG": wf_env["AENEAS_RELEASE_TAG"],
+                "AENEAS_PREBAKED_DIR": str(prebaked),
+                "LEAN_TOOLCHAIN_PREBAKED": "leanprover/lean4:v4.36.0",
+                "LEAN_PACKAGES_PREBAKED_DIR": str(packages),
+                **extra_env,
+            }
+            result = subprocess.run(
+                ["bash", "-c", script], cwd=root, env=env, capture_output=True, text=True, timeout=30, check=False
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return github_output.read_text(encoding="utf-8").strip()
+
+    def test_prebaked_aeneas_tag_check_rejects_stale_or_missing_image_tag(self):
+        workflow = self.load_lean_verify_workflow()
+        wf_env = workflow["env"]
+        self.assertNotIn("AENEAS_TAG", wf_env)
+        self.assertIn("AENEAS_RELEASE_TAG", wf_env)
+        script = self.find_step(workflow, "Detect prebaked Layer 1 (Aeneas + Lean + Mathlib)")["run"]
+        pinned = wf_env["AENEAS_RELEASE_TAG"]
+
+        self.assertEqual(self.run_prebaked_probe(script, wf_env, {"AENEAS_TAG": pinned}), "hit=true")
+        self.assertEqual(
+            self.run_prebaked_probe(script, wf_env, {"AENEAS_TAG": "nightly-2025.01.01-0000000"}), "hit=false"
+        )
+        self.assertEqual(
+            self.run_prebaked_probe(
+                script, wf_env, {"AENEAS_TAG": pinned, "AENEAS_TAG_PREBAKED": "nightly-2025.01.01-0000000"}
+            ),
+            "hit=false",
+        )
+        self.assertEqual(self.run_prebaked_probe(script, wf_env, {}), "hit=false")
+
+    def run_aeneas_download(self, script: str, wf_env: dict, arch: str) -> tuple[int, str, str]:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "tools" / "lean").mkdir(parents=True)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            curl_log = root / "curl.log"
+            sha_log = root / "sha.log"
+            stubs = {
+                "uname": f"#!/bin/sh\necho {arch}\n",
+                "curl": f'#!/bin/sh\necho "$@" >> "{curl_log}"\nwhile [ $# -gt 0 ]; do\n  if [ "$1" = "-o" ]; then touch "$2"; shift 2; else shift; fi\ndone\n',
+                "sha256sum": f'#!/bin/sh\ncat >> "{sha_log}"\n',
+                "tar": "#!/bin/sh\nexit 0\n",
+            }
+            for name, body in stubs.items():
+                path = bin_dir / name
+                path.write_text(body, encoding="utf-8")
+                path.chmod(0o755)
+            env = {
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
+                "HOME": temporary,
+                "GITHUB_WORKSPACE": temporary,
+                **{k: str(v) for k, v in wf_env.items()},
+            }
+            result = subprocess.run(
+                ["bash", "-c", script], cwd=root, env=env, capture_output=True, text=True, timeout=30, check=False
+            )
+            curl_out = curl_log.read_text(encoding="utf-8") if curl_log.exists() else ""
+            sha_out = sha_log.read_text(encoding="utf-8") if sha_log.exists() else ""
+            return result.returncode, curl_out, sha_out
+
+    def test_aeneas_fallback_selects_arch_specific_binaries_and_cache_key(self):
+        workflow = self.load_lean_verify_workflow()
+        wf_env = workflow["env"]
+        cache_key = self.find_step(workflow, "Cache the Aeneas release")["with"]["key"]
+        self.assertIn("${{ runner.arch }}", cache_key)
+        self.assertIn("AENEAS_SHA256_ARM64", cache_key)
+        self.assertIn("AENEAS_LEAN_BUILD_SHA256_ARM64", cache_key)
+
+        script = self.find_step(workflow, "Download and check the Aeneas release")["run"]
+
+        arm_rc, arm_curl, arm_sha = self.run_aeneas_download(script, wf_env, "aarch64")
+        self.assertEqual(arm_rc, 0, arm_curl)
+        self.assertIn("aeneas-linux-aarch64.tar.gz", arm_curl)
+        self.assertIn("lean-build-aeneas-aarch64-unknown-linux-gnu.tar.gz", arm_curl)
+        self.assertNotIn("x86_64", arm_curl)
+        self.assertIn(wf_env["AENEAS_SHA256_ARM64"], arm_sha)
+        self.assertIn(wf_env["AENEAS_LEAN_BUILD_SHA256_ARM64"], arm_sha)
+
+        x86_rc, x86_curl, x86_sha = self.run_aeneas_download(script, wf_env, "x86_64")
+        self.assertEqual(x86_rc, 0, x86_curl)
+        self.assertIn("aeneas-linux-x86_64.tar.gz", x86_curl)
+        self.assertIn("lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz", x86_curl)
+        self.assertIn(wf_env["AENEAS_SHA256"], x86_sha)
+        self.assertIn(wf_env["AENEAS_LEAN_BUILD_SHA256"], x86_sha)
+
+        bad_rc, _, _ = self.run_aeneas_download(script, wf_env, "riscv64")
+        self.assertNotEqual(bad_rc, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
