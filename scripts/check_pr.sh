@@ -254,16 +254,11 @@ selected_jobs="$(python3 scripts/select_check_pr_jobs.py --scope "$scope")"
 stage "fast gates"
 if [ "$scope" = all ]; then
   bash scripts/check_fast_gates.sh --all
-elif [ -z "$scope" ] || [ "$scope" = syn-check ]; then
-  # aislop runs cargo clippy on the whole workspace, which neither a change
-  # without Rust nor one to tools/syn-check alone needs.
-  if [[ " $(python3 scripts/select_fast_gates.py) " == *" aislop "* ]]; then
-    reason="no Rust input changed"
-    [ "$scope" = syn-check ] && reason="only tools/syn-check changed"
-    skip "check:aislop" "$reason, and aislop runs cargo clippy on the whole workspace"
-  fi
-  FAST_GATES_SKIPPED_REPORT="$skipped_report" bash scripts/check_fast_gates.sh --skip-aislop
 else
+  # aislop also finds Python, JavaScript, and tools/syn-check/*.rs problems, so
+  # non-Rust and syn-check scopes still run it when select_fast_gates.py selects
+  # it for the changed paths (#1847). Why cargo clippy cannot be decoupled here
+  # and the future alternatives are recorded in docs/design/issue-1847-check-pr-aislop.md.
   FAST_GATES_SKIPPED_REPORT="$skipped_report" bash scripts/check_fast_gates.sh
 fi
 
