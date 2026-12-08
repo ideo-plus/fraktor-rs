@@ -80,11 +80,11 @@ scenarios:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:100-120
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:327-351
   SCN-DW-007:
-    quint_runs: [parentT4WitnessTest, externalWatcherNotifiedOnStopTest, normalMailboxFifoWitnessTest, stoppingWatcherNotifiedOnStopWitnessTest]
+    quint_runs: [parentT4WitnessTest, externalWatcherNotifiedOnStopTest, normalMailboxFifoWitnessTest, stoppingWatcherNotifiedOnStopWitnessTest, duplicateUidKeepsHeadPermissionWitnessTest]
     quint_invariants: [parentBeforeWatchers, noDuplicateNotice, noticeOnlyAfterStop, allWatchersNotifiedOnStop, stoppedWatcherReceivesTerminated]
     quint_actions: [watch, deliverWatch, beginStop, finishStop, deliverDWN, receiveTerminated]
     mbt_replays: [mbt-replays/death-watch.json]
-    mbt_excluded_reason: normalMailboxFifoWitnessTest と stoppingWatcherNotifiedOnStopWitnessTest は配送や通常処理の間に入力を挟むため quint test が見る
+    mbt_excluded_reason: normalMailboxFifoWitnessTest・stoppingWatcherNotifiedOnStopWitnessTest・duplicateUidKeepsHeadPermissionWitnessTest は配送や通常処理の間に入力を挟むため quint test が見る
     rust_tests:
       - crates/fraktor-actor/tests/death_watch_spec.rs::notify_with_one_terminated_message_when_an_actor_is_stopped
       - crates/fraktor-actor/tests/death_watch_spec.rs::notify_with_all_monitors_with_one_terminated_message_when_an_actor_is_stopped
@@ -103,10 +103,11 @@ scenarios:
       - actor/src/main/scala/org/apache/pekko/actor/Actor.scala:627-633
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:92-114
   SCN-DW-009:
-    quint_runs: [closedWatchWitnessTest]
+    quint_runs: [closedWatchWitnessTest, rewatchBeforeReceiveTerminatedWitnessTest]
     quint_invariants: [closedWatchAnswered, noDuplicateNotice]
     quint_actions: [watch, routeClosed, deliverDWN, receiveTerminated]
     mbt_replays: [mbt-replays/death-watch.json]
+    mbt_excluded_reason: rewatchBeforeReceiveTerminatedWitnessTest は先行通知の受信前に再 watch を挟むため quint test が見る
     rust_tests:
       - crates/fraktor-actor/tests/death_watch_spec.rs::notify_with_one_terminated_message_when_an_actor_is_already_dead
     pekko_sources:
@@ -234,6 +235,14 @@ negative_control_runs:
     ears_ids: [EARS-DW-015, EARS-DW-016]
     breaks: [noTerminatedWithoutWatch, noDuplicateNotice]
     mbt_excluded_reason: 壊れたモード（同一監視サイクルの二重配送）。quint test が破れを見る
+  doubleDeliverAfterRewatchTest:
+    ears_ids: [EARS-DW-015, EARS-DW-016]
+    breaks: [noTerminatedWithoutWatch, noDuplicateNotice]
+    mbt_excluded_reason: 壊れたモード（配送済みエントリーの再 watch 後二重配送）。quint test が破れを見る
+  dropWatchAnswerAfterStopTest:
+    ears_ids: [EARS-DW-010, EARS-DW-017]
+    breaks: [closedWatchAnswered, stoppedWatcherReceivesTerminated]
+    mbt_excluded_reason: 壊れたモード（停止済みアクターへの Watch 応答欠落による義務破綻）。quint test が破れを見る
 
 # 原典のケース。台帳のノードの id とケースの名前で名指しする（台帳を2つに割らない）。
 source_cases:
