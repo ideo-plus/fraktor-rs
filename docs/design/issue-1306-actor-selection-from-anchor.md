@@ -36,9 +36,9 @@
 
 `resolve_actor_ref` が何もいないパスに返す空の参照と dead letters は、原典の `EmptyLocalActorRef`（`DeadLetterActorRef` もその子）に当たる。セルを持たないので walk せず、`specialHandle` が選択を DeadLetter にする（Identify なら `ActorIdentity(None)` を返す）。空でないパスの選択は、anchor のパスを受け手にした未解決として dead letters に送る（`ActorRef::is_empty_local`）。
 
-### 2.5 残る差
+### 2.5 セルを持たない参照
 
-- 表を持たない参照（ask の返信アドレス、ScatterGather の参照）を anchor にした、空でないパスの選択は落とす。原典は `ActorSelectionMessage` をその参照に渡す（`deliverSelection` の `case _`）。#1919 で直す。
+セルを持たない参照（ask の返信アドレス、function reference）を anchor にした、または途中でそれに当たった空でないパスの選択は、原典の `deliverSelection` の `case _` どおり、残りの要素を付けた `ActorSelectionMessage` をその参照に渡す（#1919。`ActorRef::has_cell` で分ける）。仕様は `crates/fraktor-actor/specs/selection_cellless_anchor.qnt`、再生は `selection_cellless_anchor_mbt_test.rs`。ScatterGather の参照は原典では参照でなく routee（`ScatterGatherFirstCompletedRoutees`）なので、この受け渡しに入れない。
 
 ## 3. 試験と仕様
 

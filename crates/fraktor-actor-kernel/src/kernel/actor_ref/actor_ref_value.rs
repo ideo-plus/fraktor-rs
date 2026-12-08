@@ -365,6 +365,32 @@ impl ActorRef {
     matches!(self.kind, ActorRefKind::DeadLetters | ActorRefKind::Empty)
   }
 
+  /// Returns whether this handle stands for an actor with a cell.
+  ///
+  /// Mirrors Pekko's `ActorRefWithCell`, whose `LocalActorRef` and
+  /// `RepointableActorRef` cover an actor, a router and a guardian: the
+  /// handle posts to the actor's mailbox, to a router head, or, as a
+  /// guardian, to the system's boundary behind its gate. A function
+  /// reference, an ask reply address, a scatter-gather reply address, dead
+  /// letters, an empty reference and a handle a caller made with a boundary
+  /// of its own have no cell, as Pekko's `MinimalActorRef`s have none.
+  pub(crate) fn has_cell(&self) -> bool {
+    match &self.endpoint {
+      | Endpoint::Mailbox(_) | Endpoint::Routed(_) => true,
+      | Endpoint::RoutedBoundary(routed) => routed.gate.is_some(),
+      | Endpoint::Boundary(_) | Endpoint::GatedBoundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
+        false
+      },
+    }
+  }
+
+  /// Returns whether this handle stands for the routees of a scatter-gather
+  /// router, which Pekko's `ScatterGatherFirstCompletedRoutees` keeps as a
+  /// routee rather than a reference.
+  pub(crate) fn is_scatter_gather(&self) -> bool {
+    matches!(self.endpoint, Endpoint::ScatterGather(_))
+  }
+
   /// Returns whether this handle names no running actor: dead letters, a
   /// local path that resolved to no actor, an actor that has stopped, or a
   /// function reference that has stopped.
