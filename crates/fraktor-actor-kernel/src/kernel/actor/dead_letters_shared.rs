@@ -40,6 +40,7 @@ use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::event::EventStreamBusWeak;
 use crate::kernel::message::Message;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_kernel_domain::mailbox::{ClosedSystemMessageKind, ClosedSystemRoute};
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::DeadLetterTrampoline;
 
@@ -275,15 +276,22 @@ impl DeadLettersShared {
     recipient: ActorRef,
     dead_letters: &ActorRef,
   ) {
-    match message {
-      | SystemMessage::Terminate | SystemMessage::DeathWatchNotification { .. } => {
+    let kind = match &message {
+      | SystemMessage::Terminate => ClosedSystemMessageKind::Terminate,
+      | SystemMessage::DeathWatchNotification { .. } => ClosedSystemMessageKind::DeathWatchNotification,
+      | _ => ClosedSystemMessageKind::Other,
+    };
+    match ClosedSystemRoute::decide(kind, false) {
+      | ClosedSystemRoute::PublishSuppressedDeadLetter | ClosedSystemRoute::PublishTerminatedAsSuppressed => {
         self.publish(SuppressedDeadLetter::from_message(
           Message::with_display(message),
           recipient,
           dead_letters.clone(),
         ));
       },
-      | _ => {
+      | ClosedSystemRoute::PublishDeadLetter
+      | ClosedSystemRoute::ReplyDeathWatchNotification { .. }
+      | ClosedSystemRoute::Drop => {
         let dead = DeadLetter::from_message(Message::with_display(message), recipient.clone(), recipient);
         self.publish_dead_letter(dead, dead_letters);
       },

@@ -16,18 +16,12 @@
 
 //! The status word of a mailbox.
 
+use fraktor_actor_kernel_domain::mailbox::MailboxStatusWord;
 use portable_atomic::{AtomicU32, Ordering};
 
 #[cfg(test)]
 #[path = "mailbox_status_test.rs"]
 mod tests;
-
-const CLOSED: u32 = 1;
-const SCHEDULED: u32 = 2;
-const HAS_SYSTEM_MESSAGES: u32 = 4;
-const SUSPEND_UNIT: u32 = 8;
-// What a run must not see to take a normal message: closed or suspended.
-const SHOULD_NOT_PROCESS: u32 = !(SCHEDULED | HAS_SYSTEM_MESSAGES);
 
 /// The status of a mailbox in one atomic word.
 ///
@@ -59,8 +53,13 @@ impl MailboxStatus {
     self.load()
   }
 
+  /// Returns the status word as a pure domain value.
+  pub(crate) fn word(&self) -> MailboxStatusWord {
+    MailboxStatusWord::from_raw(self.load())
+  }
+
   pub(crate) fn is_closed(&self) -> bool {
-    self.load() & CLOSED != 0
+    self.word().is_closed()
   }
 
   /// Returns whether the scheduled bit is set (Pekko's `isScheduled`).
@@ -71,29 +70,29 @@ impl MailboxStatus {
   /// Returns whether the status word `status` has the scheduled bit set
   /// (Pekko's `Mailbox.isScheduled`, `(currentStatus & Scheduled) != 0`).
   pub(crate) const fn is_scheduled_in(status: u32) -> bool {
-    status & SCHEDULED != 0
+    MailboxStatusWord::from_raw(status).is_scheduled()
   }
 
   /// Returns whether the "has system messages" flag is up.
   pub(crate) fn has_system_messages(&self) -> bool {
-    self.load() & HAS_SYSTEM_MESSAGES != 0
+    self.word().has_system_messages()
   }
 
   /// Returns whether the suspend count is above zero (Pekko's
   /// `isSuspended`).
   pub(crate) fn is_suspended(&self) -> bool {
-    self.load() >= SUSPEND_UNIT
+    self.word().is_suspended()
   }
 
   /// Returns the number of suspends that still wait for an answer.
   pub(crate) fn suspend_count(&self) -> usize {
-    self.load() as usize / SUSPEND_UNIT as usize
+    self.word().suspend_count() as usize
   }
 
   /// Returns whether a run may take a normal message: open and not suspended
   /// (Pekko's `shouldProcessMessage`).
   pub(crate) fn should_process_message(&self) -> bool {
-    self.load() & SHOULD_NOT_PROCESS == 0
+    self.word().should_process_message()
   }
 
   /// Returns whether a run would have work, given what the queues hold
@@ -106,13 +105,14 @@ impl MailboxStatus {
     has_messages: impl FnOnce() -> bool,
     has_system_messages: impl FnOnce() -> bool,
   ) -> bool {
-    let status = self.load();
-    if status & CLOSED != 0 {
-      false
-    } else if status >= SUSPEND_UNIT {
-      has_system_messages()
+    let status = self.word();
+    if status.is_closed() {
+      status.can_be_scheduled(false, false)
+    } else if status.is_suspended() {
+      status.can_be_scheduled(false, has_system_messages())
     } else {
-      has_messages() || has_system_messages()
+      let normal = has_messages();
+      status.can_be_scheduled(normal, !normal && has_system_messages())
     }
   }
 
@@ -120,25 +120,26 @@ impl MailboxStatus {
   /// call turned it on in an open mailbox. Only that caller submits the
   /// mailbox to the pool.
   pub(crate) fn set_as_scheduled(&self) -> bool {
-    self.0.fetch_or(SCHEDULED, Ordering::AcqRel) & (CLOSED | SCHEDULED) == 0
+    let prev = self.0.fetch_or(MailboxStatusWord::SCHEDULED, Ordering::AcqRel);
+    MailboxStatusWord::from_raw(prev).set_as_scheduled().1
   }
 
   /// Clears the scheduled bit at the end of a run (Pekko's `setAsIdle`).
   pub(crate) fn set_as_idle(&self) {
-    self.0.fetch_and(!SCHEDULED, Ordering::AcqRel);
+    self.0.fetch_and(!MailboxStatusWord::SCHEDULED, Ordering::AcqRel);
   }
 
   /// Raises the "has system messages" flag. A sender of a system message
   /// raises it after the enqueue, inside the gate's lock.
   pub(crate) fn raise_system_flag(&self) {
-    self.0.fetch_or(HAS_SYSTEM_MESSAGES, Ordering::AcqRel);
+    self.0.fetch_or(MailboxStatusWord::HAS_SYSTEM_MESSAGES, Ordering::AcqRel);
   }
 
   /// Lowers the flag. A run lowers it before
   /// it empties the system queue; the other order would leave a message that
   /// arrives in between in the queue with the flag down.
   pub(crate) fn clear_system_flag(&self) {
-    self.0.fetch_and(!HAS_SYSTEM_MESSAGES, Ordering::AcqRel);
+    self.0.fetch_and(!MailboxStatusWord::HAS_SYSTEM_MESSAGES, Ordering::AcqRel);
   }
 
   /// Adds one to the suspend count and returns whether the mailbox was not
@@ -146,12 +147,13 @@ impl MailboxStatus {
   pub(crate) fn suspend(&self) -> bool {
     let mut status = self.load();
     loop {
-      if status & CLOSED != 0 {
+      let word = MailboxStatusWord::from_raw(status);
+      if word.is_closed() {
         return false;
       }
-      let next = status.checked_add(SUSPEND_UNIT).expect("the suspend count of a mailbox overflowed");
-      match self.0.compare_exchange_weak(status, next, Ordering::AcqRel, Ordering::Acquire) {
-        | Ok(_) => return status < SUSPEND_UNIT,
+      let (next, transitioned) = word.try_suspend().expect("the suspend count of a mailbox overflowed");
+      match self.0.compare_exchange_weak(status, next.raw(), Ordering::AcqRel, Ordering::Acquire) {
+        | Ok(_) => return transitioned,
         | Err(actual) => status = actual,
       }
     }
@@ -163,12 +165,13 @@ impl MailboxStatus {
   pub(crate) fn resume(&self) -> bool {
     let mut status = self.load();
     loop {
-      if status & CLOSED != 0 {
+      let word = MailboxStatusWord::from_raw(status);
+      if word.is_closed() {
         return false;
       }
-      let next = if status < SUSPEND_UNIT { status } else { status - SUSPEND_UNIT };
-      match self.0.compare_exchange_weak(status, next, Ordering::AcqRel, Ordering::Acquire) {
-        | Ok(_) => return next < SUSPEND_UNIT,
+      let (next, unsuspended) = word.resume();
+      match self.0.compare_exchange_weak(status, next.raw(), Ordering::AcqRel, Ordering::Acquire) {
+        | Ok(_) => return unsuspended,
         | Err(actual) => status = actual,
       }
     }
@@ -176,6 +179,7 @@ impl MailboxStatus {
 
   /// Sets the closed bit and returns whether this call closed the mailbox.
   pub(crate) fn become_closed(&self) -> bool {
-    self.0.fetch_or(CLOSED, Ordering::AcqRel) & CLOSED == 0
+    let prev = self.0.fetch_or(MailboxStatusWord::CLOSED, Ordering::AcqRel);
+    MailboxStatusWord::from_raw(prev).become_closed().1
   }
 }

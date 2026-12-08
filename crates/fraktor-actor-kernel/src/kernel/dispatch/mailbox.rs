@@ -21,11 +21,7 @@ use core::{mem, time::Duration};
 
 use portable_atomic::{AtomicBool, Ordering};
 
-use crate::kernel::dispatch::AcquireCell;
-use crate::kernel::dispatch::ClassifiedEnvelope;
-use crate::kernel::dispatch::CloseDrain;
-use crate::kernel::dispatch::SystemBatch;
-use crate::kernel::dispatch::UnstartedQueue;
+use crate::kernel::dispatch::{AcquireCell, ClassifiedEnvelope, CloseDrain, SystemBatch, UnstartedQueue};
 #[cfg(feature = "test-support")]
 use crate::kernel::{actor::test_support::ActorHandle, dispatch::DispatcherKind, supervision::SupervisorStrategy};
 use crate::kernel::{
@@ -38,6 +34,7 @@ use crate::kernel::{
   message::{Envelope, Message},
   sync::{Arc, LockCell, Weak},
 };
+use fraktor_actor_kernel_domain::mailbox::NormalOfferRoute;
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::PanicPayload;
 
@@ -462,7 +459,7 @@ impl<C: MailboxCell> Mailbox<C> {
     let status = &self.status;
     let queue = &self.queue;
     self.gate.with(|gate| {
-      if status.is_closed() {
+      if matches!(NormalOfferRoute::decide(status.word(), true), NormalOfferRoute::DeadLetterClosed { .. }) {
         Offer::Closed(envelope.into_envelope())
       } else if self.offers_again(pointed_before) {
         Offer::Repointed(envelope.into_envelope())

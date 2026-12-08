@@ -31,6 +31,7 @@ use alloc::{
 };
 use core::time::Duration;
 
+use fraktor_actor_kernel_domain::mailbox::{ClosedSystemMessageKind, ClosedSystemRoute};
 #[cfg(target_has_atomic = "64")]
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1618,11 +1619,14 @@ struct FsmScheduledTimer {
 /// already been dropped.
 fn fallback_closed_system_message(message: SystemMessage) {
   if let SystemMessage::Watch { watchee, watcher } = message {
-    if !watchee.is_dead_letters() && !watcher.is_dead_letters() {
+    let involves_dead_letters = watchee.is_dead_letters() || watcher.is_dead_letters();
+    if let ClosedSystemRoute::ReplyDeathWatchNotification { existence_confirmed, address_terminated } =
+      ClosedSystemRoute::decide(ClosedSystemMessageKind::Watch, involves_dead_letters)
+    {
       drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
         actor: watchee,
-        existence_confirmed: false,
-        address_terminated: false,
+        existence_confirmed,
+        address_terminated,
       }));
     }
   }
@@ -1968,30 +1972,37 @@ impl SharedTables {
     if let SystemMessage::Supervise { child } = &message {
       self.abort_unstarted_child(child.key());
     }
-    match message {
+    let (kind, involves_dead_letters) = match &message {
       | SystemMessage::Watch { watchee, watcher } => {
-        if watchee != *self.dead_letters && watcher != *self.dead_letters {
+        (ClosedSystemMessageKind::Watch, watchee == self.dead_letters.as_ref() || watcher == self.dead_letters.as_ref())
+      },
+      | SystemMessage::Unwatch { .. } => (ClosedSystemMessageKind::Unwatch, false),
+      | SystemMessage::DeathWatchNotification { .. } => (ClosedSystemMessageKind::DeathWatchNotification, false),
+      | SystemMessage::Terminate => (ClosedSystemMessageKind::Terminate, false),
+      | _ => (ClosedSystemMessageKind::Other, false),
+    };
+    match ClosedSystemRoute::decide(kind, involves_dead_letters) {
+      | ClosedSystemRoute::ReplyDeathWatchNotification { existence_confirmed, address_terminated } => {
+        if let SystemMessage::Watch { watchee, watcher } = message {
           self.send_system_message(
             &watcher,
-            SystemMessage::DeathWatchNotification {
-              actor: watchee,
-              existence_confirmed: false,
-              address_terminated: false,
-            },
+            SystemMessage::DeathWatchNotification { actor: watchee, existence_confirmed, address_terminated },
           );
         }
       },
-      | SystemMessage::Unwatch { .. } => {},
-      | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
-        // A notice for a watcher that has already stopped is published as
-        // the `Terminated` itself, which the dead letter rules suppress: the
-        // internal system message never surfaces as a dead letter's payload.
-        let notice = Terminated::new(actor, existence_confirmed, address_terminated);
-        self.route_undeliverable(Message::new(notice), recipient.clone(), recipient);
+      | ClosedSystemRoute::Drop => {},
+      | ClosedSystemRoute::PublishTerminatedAsSuppressed => {
+        if let SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } = message {
+          // A notice for a watcher that has already stopped is published as
+          // the `Terminated` itself, which the dead letter rules suppress: the
+          // internal system message never surfaces as a dead letter's payload.
+          let notice = Terminated::new(actor, existence_confirmed, address_terminated);
+          self.route_undeliverable(Message::new(notice), recipient.clone(), recipient);
+        }
       },
-      | other => {
+      | ClosedSystemRoute::PublishSuppressedDeadLetter | ClosedSystemRoute::PublishDeadLetter => {
         let dead_letters = self.dead_letters.as_ref().clone();
-        self.dead_letters_shared.route_system_undeliverable(other, recipient, &dead_letters);
+        self.dead_letters_shared.route_system_undeliverable(message, recipient, &dead_letters);
       },
     }
   }

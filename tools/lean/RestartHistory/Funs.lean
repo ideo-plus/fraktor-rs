@@ -138,6 +138,422 @@ def event.logger_init_verdict.LoggerInitVerdict.should_warn
   | event.logger_init_verdict.LoggerInitVerdict.FailUnexpected => ok false
   | event.logger_init_verdict.LoggerInitVerdict.FailAsk => ok false
 
+/-- [fraktor_actor_kernel_domain::mailbox::closed_system_message_kind::{impl core::clone::Clone for fraktor_actor_kernel_domain::mailbox::closed_system_message_kind::ClosedSystemMessageKind}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/closed_system_message_kind.rs', lines 23:9-23:14
+    Visibility: public -/
+def
+  mailbox.closed_system_message_kind.ClosedSystemMessageKind.Insts.CoreCloneClone.clone
+  (self : mailbox.closed_system_message_kind.ClosedSystemMessageKind) :
+  Result mailbox.closed_system_message_kind.ClosedSystemMessageKind
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::mailbox::closed_system_message_kind::{impl core::clone::Clone for fraktor_actor_kernel_domain::mailbox::closed_system_message_kind::ClosedSystemMessageKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/closed_system_message_kind.rs', lines 23:9-23:14 -/
+@[reducible]
+def
+  mailbox.closed_system_message_kind.ClosedSystemMessageKind.Insts.CoreCloneClone
+  : core.clone.Clone mailbox.closed_system_message_kind.ClosedSystemMessageKind
+  := {
+  clone :=
+    mailbox.closed_system_message_kind.ClosedSystemMessageKind.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::mailbox::closed_system_message_kind::{impl core::marker::Copy for fraktor_actor_kernel_domain::mailbox::closed_system_message_kind::ClosedSystemMessageKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/closed_system_message_kind.rs', lines 23:16-23:20 -/
+@[reducible]
+def
+  mailbox.closed_system_message_kind.ClosedSystemMessageKind.Insts.CoreMarkerCopy
+  : core.marker.Copy mailbox.closed_system_message_kind.ClosedSystemMessageKind
+  := {
+  cloneInst :=
+    mailbox.closed_system_message_kind.ClosedSystemMessageKind.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::mailbox::closed_system_route::{impl core::clone::Clone for fraktor_actor_kernel_domain::mailbox::closed_system_route::ClosedSystemRoute}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/closed_system_route.rs', lines 30:9-30:14
+    Visibility: public -/
+def mailbox.closed_system_route.ClosedSystemRoute.Insts.CoreCloneClone.clone
+  (self : mailbox.closed_system_route.ClosedSystemRoute) :
+  Result mailbox.closed_system_route.ClosedSystemRoute
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::mailbox::closed_system_route::{impl core::clone::Clone for fraktor_actor_kernel_domain::mailbox::closed_system_route::ClosedSystemRoute}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/closed_system_route.rs', lines 30:9-30:14 -/
+@[reducible]
+def mailbox.closed_system_route.ClosedSystemRoute.Insts.CoreCloneClone :
+  core.clone.Clone mailbox.closed_system_route.ClosedSystemRoute := {
+  clone :=
+    mailbox.closed_system_route.ClosedSystemRoute.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::mailbox::closed_system_route::{impl core::marker::Copy for fraktor_actor_kernel_domain::mailbox::closed_system_route::ClosedSystemRoute}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/closed_system_route.rs', lines 30:16-30:20 -/
+@[reducible]
+def mailbox.closed_system_route.ClosedSystemRoute.Insts.CoreMarkerCopy :
+  core.marker.Copy mailbox.closed_system_route.ClosedSystemRoute := {
+  cloneInst :=
+    mailbox.closed_system_route.ClosedSystemRoute.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::mailbox::closed_system_route::{fraktor_actor_kernel_domain::mailbox::closed_system_route::ClosedSystemRoute}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/closed_system_route.rs', lines 60:2-74:3
+    Visibility: public -/
+def mailbox.closed_system_route.ClosedSystemRoute.decide
+  (kind : mailbox.closed_system_message_kind.ClosedSystemMessageKind)
+  (involves_dead_letters : Bool) :
+  Result mailbox.closed_system_route.ClosedSystemRoute
+  := do
+  match kind with
+  | mailbox.closed_system_message_kind.ClosedSystemMessageKind.Watch =>
+    if involves_dead_letters
+    then ok mailbox.closed_system_route.ClosedSystemRoute.Drop
+    else
+      ok
+        (mailbox.closed_system_route.ClosedSystemRoute.ReplyDeathWatchNotification
+        false false)
+  | mailbox.closed_system_message_kind.ClosedSystemMessageKind.Unwatch =>
+    ok mailbox.closed_system_route.ClosedSystemRoute.Drop
+  |
+    mailbox.closed_system_message_kind.ClosedSystemMessageKind.DeathWatchNotification
+    =>
+    ok
+      mailbox.closed_system_route.ClosedSystemRoute.PublishTerminatedAsSuppressed
+  | mailbox.closed_system_message_kind.ClosedSystemMessageKind.Terminate =>
+    ok
+      mailbox.closed_system_route.ClosedSystemRoute.PublishSuppressedDeadLetter
+  | mailbox.closed_system_message_kind.ClosedSystemMessageKind.Other =>
+    ok mailbox.closed_system_route.ClosedSystemRoute.PublishDeadLetter
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{impl core::clone::Clone for fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 29:9-29:14
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.Insts.CoreCloneClone.clone
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) :
+  Result mailbox.mailbox_status_word.MailboxStatusWord
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{impl core::clone::Clone for fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 29:9-29:14 -/
+@[reducible]
+def mailbox.mailbox_status_word.MailboxStatusWord.Insts.CoreCloneClone :
+  core.clone.Clone mailbox.mailbox_status_word.MailboxStatusWord := {
+  clone :=
+    mailbox.mailbox_status_word.MailboxStatusWord.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{impl core::marker::Copy for fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 29:16-29:20 -/
+@[reducible]
+def mailbox.mailbox_status_word.MailboxStatusWord.Insts.CoreMarkerCopy :
+  core.marker.Copy mailbox.mailbox_status_word.MailboxStatusWord := {
+  cloneInst :=
+    mailbox.mailbox_status_word.MailboxStatusWord.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::CLOSED]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 34:2-34:28
+    Visibility: public -/
+@[global_simps, irreducible]
+def mailbox.mailbox_status_word.MailboxStatusWord.CLOSED : Std.U32 := 1#u32
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::HAS_SYSTEM_MESSAGES]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 36:2-36:41
+    Visibility: public -/
+@[global_simps, irreducible]
+def mailbox.mailbox_status_word.MailboxStatusWord.HAS_SYSTEM_MESSAGES
+  : Std.U32 :=
+  4#u32
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::SCHEDULED]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 38:2-38:31
+    Visibility: public -/
+@[global_simps, irreducible]
+def mailbox.mailbox_status_word.MailboxStatusWord.SCHEDULED : Std.U32 := 2#u32
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::SHOULD_NOT_PROCESS]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 40:2-40:85
+    Visibility: public -/
+@[global_simps, irreducible]
+def mailbox.mailbox_status_word.MailboxStatusWord.SHOULD_NOT_PROCESS
+  : Std.U32 :=
+  let i :=
+    mailbox.mailbox_status_word.MailboxStatusWord.SCHEDULED |||
+      mailbox.mailbox_status_word.MailboxStatusWord.HAS_SYSTEM_MESSAGES
+  ~~~ i
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::SUSPEND_UNIT]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 42:2-42:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def mailbox.mailbox_status_word.MailboxStatusWord.SUSPEND_UNIT : Std.U32 :=
+  8#u32
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 45:2-47:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.new
+  : Result mailbox.mailbox_status_word.MailboxStatusWord := do
+  ok 0#u32
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::from_raw]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 50:2-52:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.from_raw
+  (raw : Std.U32) : Result mailbox.mailbox_status_word.MailboxStatusWord := do
+  ok raw
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::raw]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 55:2-57:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.raw
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) : Result Std.U32 := do
+  ok self
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::is_closed]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 60:2-62:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.is_closed
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) : Result Bool := do
+  let i ←
+    lift (self &&& mailbox.mailbox_status_word.MailboxStatusWord.CLOSED)
+  ok (i != 0#u32)
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::is_scheduled]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 65:2-67:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.is_scheduled
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) : Result Bool := do
+  let i ←
+    lift (self &&& mailbox.mailbox_status_word.MailboxStatusWord.SCHEDULED)
+  ok (i != 0#u32)
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::has_system_messages]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 70:2-72:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.has_system_messages
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) : Result Bool := do
+  let i ←
+    lift (self &&&
+      mailbox.mailbox_status_word.MailboxStatusWord.HAS_SYSTEM_MESSAGES)
+  ok (i != 0#u32)
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::is_suspended]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 75:2-77:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.is_suspended
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) : Result Bool := do
+  ok (self >= mailbox.mailbox_status_word.MailboxStatusWord.SUSPEND_UNIT)
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::suspend_count]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 80:2-82:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.suspend_count
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) : Result Std.U32 := do
+  self / mailbox.mailbox_status_word.MailboxStatusWord.SUSPEND_UNIT
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::should_process_message]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 86:2-88:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.should_process_message
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) : Result Bool := do
+  let i ←
+    lift (self &&&
+      mailbox.mailbox_status_word.MailboxStatusWord.SHOULD_NOT_PROCESS)
+  ok (i = 0#u32)
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::can_be_scheduled]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 94:2-102:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.can_be_scheduled
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) (has_messages : Bool)
+  (has_system_messages : Bool) :
+  Result Bool
+  := do
+  let b ← mailbox.mailbox_status_word.MailboxStatusWord.is_closed self
+  if b
+  then ok false
+  else
+    let b1 ← mailbox.mailbox_status_word.MailboxStatusWord.is_suspended self
+    if b1
+    then ok has_system_messages
+    else if has_messages
+         then ok true
+         else ok has_system_messages
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::set_as_scheduled]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 106:2-110:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.set_as_scheduled
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) :
+  Result (mailbox.mailbox_status_word.MailboxStatusWord × Bool)
+  := do
+  let i ←
+    lift (self ||| mailbox.mailbox_status_word.MailboxStatusWord.SCHEDULED)
+  let i1 ←
+    lift (mailbox.mailbox_status_word.MailboxStatusWord.CLOSED |||
+      mailbox.mailbox_status_word.MailboxStatusWord.SCHEDULED)
+  let i2 ← lift (self &&& i1)
+  ok (i, i2 = 0#u32)
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::set_as_idle]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 113:2-115:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.set_as_idle
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) :
+  Result mailbox.mailbox_status_word.MailboxStatusWord
+  := do
+  let i ← lift (~~~ mailbox.mailbox_status_word.MailboxStatusWord.SCHEDULED)
+  let i1 ← lift (self &&& i)
+  ok i1
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::raise_system_flag]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 118:2-120:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.raise_system_flag
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) :
+  Result mailbox.mailbox_status_word.MailboxStatusWord
+  := do
+  let i ←
+    lift (self |||
+      mailbox.mailbox_status_word.MailboxStatusWord.HAS_SYSTEM_MESSAGES)
+  ok i
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::clear_system_flag]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 123:2-125:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.clear_system_flag
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) :
+  Result mailbox.mailbox_status_word.MailboxStatusWord
+  := do
+  let i ←
+    lift (~~~
+      mailbox.mailbox_status_word.MailboxStatusWord.HAS_SYSTEM_MESSAGES)
+  let i1 ← lift (self &&& i)
+  ok i1
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::try_suspend]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 131:2-139:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.try_suspend
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) :
+  Result (Option (mailbox.mailbox_status_word.MailboxStatusWord × Bool))
+  := do
+  let b ← mailbox.mailbox_status_word.MailboxStatusWord.is_closed self
+  if b
+  then ok (some (self, false))
+  else
+    let o ←
+      lift (U32.checked_add self
+        mailbox.mailbox_status_word.MailboxStatusWord.SUSPEND_UNIT)
+    match o with
+    | none => ok none
+    | some next =>
+      ok (some (next, self <
+        mailbox.mailbox_status_word.MailboxStatusWord.SUSPEND_UNIT))
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::resume]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 145:2-151:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.resume
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) :
+  Result (mailbox.mailbox_status_word.MailboxStatusWord × Bool)
+  := do
+  let b ← mailbox.mailbox_status_word.MailboxStatusWord.is_closed self
+  if b
+  then ok (self, false)
+  else
+    let next ←
+      if self < mailbox.mailbox_status_word.MailboxStatusWord.SUSPEND_UNIT
+      then ok self
+      else self - mailbox.mailbox_status_word.MailboxStatusWord.SUSPEND_UNIT
+    ok (next, next <
+      mailbox.mailbox_status_word.MailboxStatusWord.SUSPEND_UNIT)
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::become_closed]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 155:2-159:3
+    Visibility: public -/
+def mailbox.mailbox_status_word.MailboxStatusWord.become_closed
+  (self : mailbox.mailbox_status_word.MailboxStatusWord) :
+  Result (mailbox.mailbox_status_word.MailboxStatusWord × Bool)
+  := do
+  let i ←
+    lift (self ||| mailbox.mailbox_status_word.MailboxStatusWord.CLOSED)
+  let i1 ←
+    lift (self &&& mailbox.mailbox_status_word.MailboxStatusWord.CLOSED)
+  ok (i, i1 = 0#u32)
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{impl core::default::Default for fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}::default]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 163:2-165:3
+    Visibility: public -/
+def
+  mailbox.mailbox_status_word.MailboxStatusWord.Insts.CoreDefaultDefault.default
+  : Result mailbox.mailbox_status_word.MailboxStatusWord := do
+  mailbox.mailbox_status_word.MailboxStatusWord.new
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::{impl core::default::Default for fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 162:0-166:1 -/
+@[reducible]
+def mailbox.mailbox_status_word.MailboxStatusWord.Insts.CoreDefaultDefault :
+  core.default.Default mailbox.mailbox_status_word.MailboxStatusWord := {
+  default :=
+    mailbox.mailbox_status_word.MailboxStatusWord.Insts.CoreDefaultDefault.default
+}
+
+/-- [fraktor_actor_kernel_domain::mailbox::normal_offer_route::{impl core::clone::Clone for fraktor_actor_kernel_domain::mailbox::normal_offer_route::NormalOfferRoute}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/normal_offer_route.rs', lines 32:9-32:14
+    Visibility: public -/
+def mailbox.normal_offer_route.NormalOfferRoute.Insts.CoreCloneClone.clone
+  (self : mailbox.normal_offer_route.NormalOfferRoute) :
+  Result mailbox.normal_offer_route.NormalOfferRoute
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::mailbox::normal_offer_route::{impl core::clone::Clone for fraktor_actor_kernel_domain::mailbox::normal_offer_route::NormalOfferRoute}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/normal_offer_route.rs', lines 32:9-32:14 -/
+@[reducible]
+def mailbox.normal_offer_route.NormalOfferRoute.Insts.CoreCloneClone :
+  core.clone.Clone mailbox.normal_offer_route.NormalOfferRoute := {
+  clone :=
+    mailbox.normal_offer_route.NormalOfferRoute.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::mailbox::normal_offer_route::{impl core::marker::Copy for fraktor_actor_kernel_domain::mailbox::normal_offer_route::NormalOfferRoute}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/normal_offer_route.rs', lines 32:16-32:20 -/
+@[reducible]
+def mailbox.normal_offer_route.NormalOfferRoute.Insts.CoreMarkerCopy :
+  core.marker.Copy mailbox.normal_offer_route.NormalOfferRoute := {
+  cloneInst := mailbox.normal_offer_route.NormalOfferRoute.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::mailbox::normal_offer_route::{fraktor_actor_kernel_domain::mailbox::normal_offer_route::NormalOfferRoute}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/normal_offer_route.rs', lines 53:2-61:3
+    Visibility: public -/
+def mailbox.normal_offer_route.NormalOfferRoute.decide
+  (status : mailbox.mailbox_status_word.MailboxStatusWord) (has_room : Bool) :
+  Result mailbox.normal_offer_route.NormalOfferRoute
+  := do
+  let b ← mailbox.mailbox_status_word.MailboxStatusWord.is_closed status
+  if b
+  then ok (mailbox.normal_offer_route.NormalOfferRoute.DeadLetterClosed true)
+  else
+    if has_room
+    then ok mailbox.normal_offer_route.NormalOfferRoute.Accept
+    else
+      ok (mailbox.normal_offer_route.NormalOfferRoute.DeadLetterOverflow true)
+
+/-- [fraktor_actor_kernel_domain::mailbox::normal_offer_route::{fraktor_actor_kernel_domain::mailbox::normal_offer_route::NormalOfferRoute}::decide_bounded]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/normal_offer_route.rs', lines 65:2-67:3
+    Visibility: public -/
+def mailbox.normal_offer_route.NormalOfferRoute.decide_bounded
+  (status : mailbox.mailbox_status_word.MailboxStatusWord) (queued : Std.U32)
+  (capacity : Std.U32) :
+  Result mailbox.normal_offer_route.NormalOfferRoute
+  := do
+  mailbox.normal_offer_route.NormalOfferRoute.decide status (queued < capacity)
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 36:9-36:14
     Visibility: public -/

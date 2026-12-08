@@ -1,0 +1,31 @@
+import HeavyQueueGuard
+import MailboxRouting
+
+#print axioms MailboxRouting.Proofs.is_closed_spec
+#print axioms MailboxRouting.Proofs.new_is_open
+#print axioms MailboxRouting.Proofs.become_closed_spec
+#print axioms MailboxRouting.Proofs.closed_set_as_scheduled_never_wins
+#print axioms MailboxRouting.Proofs.set_as_idle_preserves_closed
+#print axioms MailboxRouting.Proofs.raise_system_flag_preserves_closed
+#print axioms MailboxRouting.Proofs.clear_system_flag_preserves_closed
+#print axioms MailboxRouting.Proofs.closed_cannot_be_scheduled
+#print axioms MailboxRouting.Proofs.closed_should_not_process
+#print axioms MailboxRouting.Proofs.closed_try_suspend_noop
+#print axioms MailboxRouting.Proofs.closed_resume_noop
+#print axioms MailboxRouting.Proofs.closed_system_route_refines
+#print axioms MailboxRouting.Proofs.watch_closed_replies_unconfirmed
+#print axioms MailboxRouting.Proofs.stop_closed_publishes_suppressed
+#print axioms MailboxRouting.Proofs.closed_init_invariant
+#print axioms MailboxRouting.Proofs.stop_child_preserves_invariant
+#print axioms MailboxRouting.Proofs.watch_closed_preserves_invariant
+#print axioms MailboxRouting.Proofs.stop_closed_preserves_invariant
+#print axioms MailboxRouting.Proofs.normal_offer_route_refines
+#print axioms MailboxRouting.Proofs.normal_offer_route_bounded_refines
+#print axioms MailboxRouting.Proofs.tell_accepted_route
+#print axioms MailboxRouting.Proofs.tell_overflow_route
+#print axioms MailboxRouting.Proofs.tell_stopped_route
+#print axioms MailboxRouting.Proofs.rejected_offer_always_on_sender
+#print axioms MailboxRouting.Proofs.dead_letter_init_invariant
+#print axioms MailboxRouting.Proofs.tell_accepted_preserves_invariant
+#print axioms MailboxRouting.Proofs.tell_overflow_preserves_invariant
+#print axioms MailboxRouting.Proofs.tell_stopped_preserves_invariant

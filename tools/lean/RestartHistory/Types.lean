@@ -41,6 +41,47 @@ inductive event.logger_init_verdict.LoggerInitVerdict where
 | FailUnexpected : event.logger_init_verdict.LoggerInitVerdict
 | FailAsk : event.logger_init_verdict.LoggerInitVerdict
 
+/-- [fraktor_actor_kernel_domain::mailbox::closed_system_message_kind::ClosedSystemMessageKind]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/closed_system_message_kind.rs', lines 24:0-37:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mailbox.closed_system_message_kind.ClosedSystemMessageKind where
+| Watch : mailbox.closed_system_message_kind.ClosedSystemMessageKind
+| Unwatch : mailbox.closed_system_message_kind.ClosedSystemMessageKind
+| DeathWatchNotification :
+  mailbox.closed_system_message_kind.ClosedSystemMessageKind
+| Terminate : mailbox.closed_system_message_kind.ClosedSystemMessageKind
+| Other : mailbox.closed_system_message_kind.ClosedSystemMessageKind
+
+/-- [fraktor_actor_kernel_domain::mailbox::closed_system_route::ClosedSystemRoute]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/closed_system_route.rs', lines 31:0-52:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mailbox.closed_system_route.ClosedSystemRoute where
+| ReplyDeathWatchNotification :
+  Bool →
+  Bool →
+  mailbox.closed_system_route.ClosedSystemRoute
+| Drop : mailbox.closed_system_route.ClosedSystemRoute
+| PublishTerminatedAsSuppressed : mailbox.closed_system_route.ClosedSystemRoute
+| PublishSuppressedDeadLetter : mailbox.closed_system_route.ClosedSystemRoute
+| PublishDeadLetter : mailbox.closed_system_route.ClosedSystemRoute
+
+/-- [fraktor_actor_kernel_domain::mailbox::mailbox_status_word::MailboxStatusWord]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/mailbox_status_word.rs', lines 30:0-30:34
+    Visibility: public -/
+@[reducible]
+def mailbox.mailbox_status_word.MailboxStatusWord := Std.U32
+
+/-- [fraktor_actor_kernel_domain::mailbox::normal_offer_route::NormalOfferRoute]
+    Source: 'crates/fraktor-actor-kernel-domain/src/mailbox/normal_offer_route.rs', lines 33:0-48:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mailbox.normal_offer_route.NormalOfferRoute where
+| Accept : mailbox.normal_offer_route.NormalOfferRoute
+| DeadLetterOverflow : Bool → mailbox.normal_offer_route.NormalOfferRoute
+| DeadLetterClosed : Bool → mailbox.normal_offer_route.NormalOfferRoute
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory]
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 37:0-40:1
     Visibility: public -/

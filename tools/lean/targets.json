@@ -150,6 +150,31 @@
       }
     },
     {
+      "name": "MailboxRouting",
+      "lake_target": "MailboxRouting",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/lib.rs",
+        "crates/fraktor-actor-kernel-domain/src/mailbox.rs",
+        "crates/fraktor-actor-kernel-domain/src/mailbox/*"
+      ],
+      "lean_paths": [
+        "tools/lean/MailboxRouting.lean",
+        "tools/lean/MailboxRouting/*"
+      ],
+      "axioms_file": "MailboxRouting/Axioms.lean",
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::mailbox::mailbox_status_word::MailboxStatusWord::new,crate::mailbox::mailbox_status_word::MailboxStatusWord::from_raw,crate::mailbox::mailbox_status_word::MailboxStatusWord::raw,crate::mailbox::mailbox_status_word::MailboxStatusWord::is_closed,crate::mailbox::mailbox_status_word::MailboxStatusWord::is_scheduled,crate::mailbox::mailbox_status_word::MailboxStatusWord::has_system_messages,crate::mailbox::mailbox_status_word::MailboxStatusWord::is_suspended,crate::mailbox::mailbox_status_word::MailboxStatusWord::suspend_count,crate::mailbox::mailbox_status_word::MailboxStatusWord::should_process_message,crate::mailbox::mailbox_status_word::MailboxStatusWord::can_be_scheduled,crate::mailbox::mailbox_status_word::MailboxStatusWord::set_as_scheduled,crate::mailbox::mailbox_status_word::MailboxStatusWord::set_as_idle,crate::mailbox::mailbox_status_word::MailboxStatusWord::raise_system_flag,crate::mailbox::mailbox_status_word::MailboxStatusWord::clear_system_flag,crate::mailbox::mailbox_status_word::MailboxStatusWord::try_suspend,crate::mailbox::mailbox_status_word::MailboxStatusWord::resume,crate::mailbox::mailbox_status_word::MailboxStatusWord::become_closed,crate::mailbox::closed_system_route::ClosedSystemRoute::decide,crate::mailbox::normal_offer_route::NormalOfferRoute::decide,crate::mailbox::normal_offer_route::NormalOfferRoute::decide_bounded",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "MailboxRouting.llbc",
+        "aeneas_flags": ["-loops-to-rec"],
+        "generated_files": [
+          {"generated": "MailboxRouting.lean", "committed": "tools/lean/MailboxRouting/Generated.lean"}
+        ]
+      }
+    },
+    {
       "name": "SynCheck",
       "lake_target": "SynCheck",
       "rust_paths": [
