@@ -90,7 +90,8 @@ module failure_cause {
   // across preRestart and postStop (Ticket669Spec.scala:25-77).
   action childThrows = all {
     w.cAlive, not(w.cNeedsRecovery), w.reports == [], w.cCommands == [], w.pCommands == [], w.nextValue <= 3,
-    w' = { ...raise(w, C, thrown(w.nextValue)), nextValue: w.nextValue + 1, cFailingSender: w.nextValue },
+    w' = { ...raise(w, C, thrown(w.nextValue)), nextValue: w.nextValue + 1,
+      cFailingSender: w.nextValue, cNeedsRecovery: w.cFailedFatally },
   }
 
   // p's decider answers for c's failure.
@@ -537,4 +538,17 @@ module failure_cause {
       .then(decideAtP(AResume)).then(restartChild(true))
       .then(childThrows).then(decideAtP(AResume)).then(resumeChildCallsPreRestartBug)
       .expect(not(resumeCallsNoHooks) and not(invariant))
+
+  run directResumeInPlaceAfterFatalRecoveryIsDetectedTest =
+    init.then(childThrows).then(decideAtP(ARestart)).then(restartChild(false))
+      .then(decideAtP(AResume)).then(restartChild(true))
+      .then(childThrows).then(decideAtP(AResume)).then(resumeFatalChildInPlaceBug)
+      .expect(not(fatalChildNeverSettlesAlive) and not(invariant))
+
+  run grandparentResumeInPlaceAfterFatalRecoveryIsDetectedTest =
+    init.then(childThrows).then(decideAtP(ARestart)).then(restartChild(false))
+      .then(decideAtP(AResume)).then(restartChild(true))
+      .then(childThrows).then(decideAtP(AEscalate)).then(decideAtG(AResume))
+      .then(resumeParent).then(resumeFatalChildInPlaceBug)
+      .expect(not(fatalChildNeverSettlesAlive) and not(invariant))
 }
