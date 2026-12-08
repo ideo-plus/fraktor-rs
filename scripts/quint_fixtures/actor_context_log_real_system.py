@@ -31,7 +31,7 @@ FIXTURE = Fixture(
         "setLoggerNamePersistsAcrossMessagesAndPostStopTest",
         "traceNotPublishedTest",
     ),
-    fields=("streamLevel", "customLogger", "published", "alive"),
+    fields=("streamLevel", "hasCustomLogger", "customLogger", "published", "alive"),
     project=project,
     mutants=(
         # The #2037 bug itself: real-system context.log() is a NoopActorLogger.
@@ -52,7 +52,7 @@ FIXTURE = Fixture(
         Mutant(
             "ignores_set_logger_name",
             (
-                ("customLogger' = name,", "customLogger' = customLogger,"),
+                ("hasCustomLogger' = true,\n    customLogger' = name,", "hasCustomLogger' = hasCustomLogger,\n    customLogger' = customLogger,"),
             ),
             runs=("setLoggerNamePersistsAcrossMessagesAndPostStopTest",),
         ),

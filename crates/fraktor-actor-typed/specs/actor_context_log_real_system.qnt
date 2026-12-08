@@ -9,8 +9,11 @@
 // In fraktor's real system, `KernelActorLogger` consults the system's
 // `EventStream::logging_filter()` (defaulting to `Info = 3`) before publishing
 // `Error (1)`, `Warn (2)`, `Info (3)`, or `Debug (4)` events. `Trace (5)` is
-// not enabled on the 4-level kernel stream (#1719). A custom logger name set
-// via `set_logger_name` persists across subsequent messages and `PostStop`.
+// not enabled on the 4-level kernel stream (#1719). Only `Error` and `Warn`
+// carry a failure cause (`Info` and `Debug` drop `hasCause`). A custom logger
+// name set via `set_logger_name` (including an explicit empty string `""`,
+// distinct from the unset state `hasCustomLogger = false`) persists across
+// subsequent messages and `PostStop`.
 //
 // Scope & check size: one actor, bounded by `max_steps` in
 // `quint-verify/actor_context_log_real_system.json`.
@@ -23,24 +26,29 @@ module actor_context_log_real_system {
   pure val Trace = 5
 
   pure val DefaultLogger = "default"
-  pure val CustomLoggers = Set("custom.a", "custom.b")
+  pure val CustomLoggers = Set("custom.a", "custom.b", "")
   pure val Markers = Set("", "M")
 
   type Entry = { level: int, logger: str, marker: str, hasCause: bool }
 
   var streamLevel: int
+  var hasCustomLogger: bool
   var customLogger: str
   var published: List[Entry]
   var alive: bool
 
-  pure def effectiveLogger(custom: str): str =
-    if (custom == "") DefaultLogger else custom
+  pure def effectiveLogger(hasCustom: bool, custom: str): str =
+    if (hasCustom) custom else DefaultLogger
 
   pure def levelEnabled(lvl: int, currentStreamLevel: int): bool =
     lvl >= Error and lvl <= Debug and lvl <= currentStreamLevel
 
+  pure def keepsCause(lvl: int): bool =
+    lvl == Error or lvl == Warn
+
   action init = all {
     streamLevel' = Info,
+    hasCustomLogger' = false,
     customLogger' = "",
     published' = [],
     alive' = true,
@@ -50,6 +58,7 @@ module actor_context_log_real_system {
     lvl >= Off,
     lvl <= Debug,
     streamLevel' = lvl,
+    hasCustomLogger' = hasCustomLogger,
     customLogger' = customLogger,
     published' = published,
     alive' = alive,
@@ -57,6 +66,7 @@ module actor_context_log_real_system {
 
   action setLoggerName(name: str): bool = all {
     alive,
+    hasCustomLogger' = true,
     customLogger' = name,
     streamLevel' = streamLevel,
     published' = published,
@@ -70,13 +80,14 @@ module actor_context_log_real_system {
     val allowed = levelEnabled(lvl, streamLevel)
     val entry = {
       level: lvl,
-      logger: effectiveLogger(customLogger),
+      logger: effectiveLogger(hasCustomLogger, customLogger),
       marker: marker,
-      hasCause: hasCause,
+      hasCause: if (keepsCause(lvl)) hasCause else false,
     }
     all {
       published' = if (allowed) published.append(entry) else published,
       streamLevel' = streamLevel,
+      hasCustomLogger' = hasCustomLogger,
       customLogger' = customLogger,
       alive' = alive,
     },
@@ -88,7 +99,7 @@ module actor_context_log_real_system {
     val allowed = levelEnabled(Info, streamLevel)
     val entry = {
       level: Info,
-      logger: effectiveLogger(customLogger),
+      logger: effectiveLogger(hasCustomLogger, customLogger),
       marker: "",
       hasCause: false,
     }
@@ -96,6 +107,7 @@ module actor_context_log_real_system {
       alive' = false,
       published' = if (allowed) published.append(entry) else published,
       streamLevel' = streamLevel,
+      hasCustomLogger' = hasCustomLogger,
       customLogger' = customLogger,
     },
   }
@@ -112,38 +124,49 @@ module actor_context_log_real_system {
     stopAndLog,
   }
 
-  // Every published event has a valid kernel level (Error..Debug, never Off or Trace)
-  // and a non-empty logger name.
+  // Every published event has a valid kernel level (Error..Debug, never Off or
+  // Trace), never carries a cause on Info/Debug, and uses `DefaultLogger` while
+  // no custom logger name has been set.
   val invariant = all {
     streamLevel >= Off and streamLevel <= Debug,
+    not(hasCustomLogger) implies customLogger == "",
+    not(hasCustomLogger) implies published.indices().forall(i => published[i].logger == DefaultLogger),
     published.indices().forall(i =>
       published[i].level >= Error
         and published[i].level <= Debug
-        and published[i].logger != ""
+        and (keepsCause(published[i].level) or not(published[i].hasCause))
     ),
   }
 
   run defaultInfoAndFilterTest =
     init
-      .then(logEvent(Info, "", false))
+      .then(logEvent(Info, "", true))
       .then(setStreamLevel(Warn))
       .then(logEvent(Info, "", false))
       .then(logEvent(Warn, "", true))
       .then(setStreamLevel(Debug))
-      .then(logEvent(Debug, "M", false))
-      .expect(published.length() == 3)
+      .then(logEvent(Debug, "M", true))
+      .expect(
+        published.length() == 3
+          and not(published[0].hasCause)
+          and published[1].hasCause
+          and not(published[2].hasCause)
+      )
 
   run setLoggerNamePersistsAcrossMessagesAndPostStopTest =
     init
       .then(logEvent(Info, "", false))
       .then(setLoggerName("custom.a"))
       .then(logEvent(Info, "", false))
+      .then(setLoggerName(""))
+      .then(logEvent(Info, "", false))
       .then(stopAndLog)
       .expect(
-        published.length() == 3
+        published.length() == 4
           and published[0].logger == DefaultLogger
           and published[1].logger == "custom.a"
-          and published[2].logger == "custom.a"
+          and published[2].logger == ""
+          and published[3].logger == ""
       )
 
   run traceNotPublishedTest =

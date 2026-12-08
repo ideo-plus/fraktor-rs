@@ -16,7 +16,7 @@
 
 //! The cause of a failure.
 
-use alloc::sync::Arc;
+use alloc::{string::String, sync::Arc};
 use core::{any::Any, fmt};
 
 /// The value a failure was raised with.
@@ -54,6 +54,15 @@ impl FailureCause {
   pub(crate) fn type_id(&self) -> core::any::TypeId {
     let value: &(dyn Any + Send + Sync) = self.value.as_ref();
     value.type_id()
+  }
+
+  /// Extracts a human-readable message when the failure value is a string.
+  pub(crate) fn message(&self) -> Option<String> {
+    self
+      .value
+      .downcast_ref::<String>()
+      .cloned()
+      .or_else(|| self.value.downcast_ref::<&'static str>().map(|text| String::from(*text)))
   }
 }
 

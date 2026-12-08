@@ -24,16 +24,21 @@ use std::{
   sync::{Arc, Mutex},
 };
 
+use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
-  actor::logging::{Debug, Error, Info, LogEvent, LogLevel as KernelLogLevel, Warning},
+  actor::logging::{
+    ActorLogClass, Debug, Error, Info, LogEvent, LogLevel as KernelLogLevel, LoggingFilter, LoggingFilterSetup, Warning,
+  },
   actor_ref::ActorRef as ClassicActorRef,
   event::EventClass,
   message::Message,
+  setup::ActorSystemSetup,
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behaviors, FailureCause, Signal},
   logging::LogLevel as TypedLogLevel,
+  system::ActorSystem,
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, TestException};
 
@@ -297,4 +302,114 @@ fn typed_child_actor_context_log_reaches_logging_test_kit() {
   });
 
   kit.shutdown_test_kit();
+}
+
+type MdcTriple = (Option<String>, Option<String>, Option<String>);
+type CauseEntry = (KernelLogLevel, Option<String>);
+
+#[test]
+fn typed_context_log_populates_mdc_pekko_source_and_string_cause_messages() {
+  let mut kit = ActorTestKit::new("TypedContextLogMdcAndCauseText");
+  let captured_mdc: Arc<Mutex<Vec<MdcTriple>>> = Arc::new(Mutex::new(Vec::new()));
+  let captured_causes: Arc<Mutex<Vec<CauseEntry>>> = Arc::new(Mutex::new(Vec::new()));
+  let mdc_out = Arc::clone(&captured_mdc);
+  let cause_out = Arc::clone(&captured_causes);
+
+  let weak = kit.system().classic().downgrade();
+  let subscriber = weak.function_ref("mdc-cause-sub", move |_: Option<&ClassicActorRef>, message: Message| {
+    if let Some(info) = message.downcast_ref::<Info>() {
+      let mdc = info.mdc();
+      mdc_out.lock().unwrap().push((
+        mdc.get("pekkoSource").and_then(|v| v.downcast_ref::<String>().cloned()),
+        mdc.get("sourceActorSystem").and_then(|v| v.downcast_ref::<String>().cloned()),
+        mdc.get("pekkoAddress").and_then(|v| v.downcast_ref::<String>().cloned()),
+      ));
+    } else if let Some(err) = message.downcast_ref::<Error>() {
+      cause_out.lock().unwrap().push((err.level(), err.cause_message().map(str::to_owned)));
+    } else if let Some(warn) = message.downcast_ref::<Warning>() {
+      cause_out.lock().unwrap().push((warn.level(), warn.cause_message().map(str::to_owned)));
+    }
+  });
+  let event_stream = kit.system().classic().event_stream();
+  for class in [EventClass::of::<Info>(), EventClass::of::<Error>(), EventClass::of::<Warning>()] {
+    event_stream.subscribe(Some(subscriber.clone()), class);
+  }
+
+  let actor = kit.spawn_named(
+    Behaviors::receive(|ctx, reply_to: ActorRef<String>| {
+      ctx.log().info("mdc-direct");
+      ctx.log().error_with_cause("err-str", FailureCause::new("err-failure-text"));
+      ctx.log().warn_with_cause("warn-str", FailureCause::new(String::from("warn-failure-text")));
+      reply_to.tell("done".to_owned());
+      Behaviors::same()
+    }),
+    "mdc-actor",
+  );
+  let actor_path = actor.path().to_string();
+  let probe = kit.create_test_probe::<String>();
+  actor.tell(probe.actor_ref().clone());
+  assert_eq!(probe.expect_message("done".to_owned()), "done");
+
+  let mdcs = captured_mdc.lock().unwrap().clone();
+  let causes = captured_causes.lock().unwrap().clone();
+  event_stream.unsubscribe_all(Some(subscriber));
+  kit.shutdown_test_kit();
+
+  assert!(
+    mdcs.iter().any(|(src, sys, addr)| {
+      src.as_deref() == Some(actor_path.as_str())
+        && sys.as_deref() == Some("TypedContextLogMdcAndCauseText")
+        && addr.as_deref() == Some("pekko://TypedContextLogMdcAndCauseText")
+    }),
+    "expected pekkoSource/sourceActorSystem/pekkoAddress in event.mdc(), got {mdcs:?}"
+  );
+  assert!(
+    causes.contains(&(KernelLogLevel::Error, Some("err-failure-text".to_owned()))),
+    "expected Error cause_message, got {causes:?}"
+  );
+  assert!(
+    causes.contains(&(KernelLogLevel::Warning, Some("warn-failure-text".to_owned()))),
+    "expected Warning cause_message, got {causes:?}"
+  );
+}
+
+struct RequireActorLogClassFilter;
+
+impl LoggingFilter for RequireActorLogClassFilter {
+  fn is_error_enabled(&self, log_class: Option<ActorLogClass>, _log_source: &str) -> bool {
+    log_class.is_some()
+  }
+
+  fn is_warning_enabled(&self, log_class: Option<ActorLogClass>, _log_source: &str) -> bool {
+    log_class.is_some()
+  }
+
+  fn is_info_enabled(&self, log_class: Option<ActorLogClass>, _log_source: &str) -> bool {
+    log_class.is_some()
+  }
+
+  fn is_debug_enabled(&self, log_class: Option<ActorLogClass>, _log_source: &str) -> bool {
+    log_class.is_some()
+  }
+}
+
+#[test]
+fn typed_context_log_passes_actor_log_class_to_logging_filter() {
+  let setup =
+    ActorSystemSetup::empty().with_setup(LoggingFilterSetup::new(|_stream| Arc::new(RequireActorLogClassFilter)));
+  let mut system = ActorSystem::with_setup(
+    Behaviors::receive(|ctx, text: String| {
+      ctx.log().info(&text);
+      Behaviors::same()
+    }),
+    "TypedContextActorLogClassFilter",
+    Arc::new(ChannelBoundary::new()),
+    setup,
+  );
+
+  LoggingTestKit::info("class-checked").expect(&system, || {
+    system.tell("class-checked".to_owned());
+  });
+
+  let _terminated = system.terminate();
 }

@@ -23,7 +23,7 @@ use alloc::{
 
 use fraktor_actor_kernel::kernel::{
   actor::{
-    logging::{Debug, Error, Info, LogMarker, Mdc, MdcValue, Warning},
+    logging::{ActorLogClass, Debug, Error, Info, LogMarker, Mdc, MdcValue, Warning},
     ActorContext as ClassicActorContext,
   },
   event::EventStream,
@@ -35,6 +35,7 @@ use crate::{
 };
 
 const TYPED_ACTOR_LOG_CLASS: i32 = 3;
+const PEKKO_SOURCE_KEY: &str = "pekkoSource";
 const SOURCE_ACTOR_SYSTEM_KEY: &str = "sourceActorSystem";
 const PEKKO_ADDRESS_KEY: &str = "pekkoAddress";
 
@@ -42,10 +43,12 @@ const PEKKO_ADDRESS_KEY: &str = "pekkoAddress";
 ///
 /// Publishes `Error`, `Warning`, `Info`, and `Debug` events to the system's
 /// event stream after consulting its `LoggingFilter`, carrying the actor path
-/// as `log_source`, `sourceActorSystem` and `pekkoAddress` in MDC, and any
-/// custom logger name set via `ActorContext::set_logger_name`.
+/// as `log_source` and `pekkoSource`, `sourceActorSystem` and `pekkoAddress` in
+/// MDC, the actor's [`ActorLogClass`], and any custom logger name set via
+/// `ActorContext::set_logger_name`.
 pub(crate) struct KernelActorLogger {
   event_stream: Option<EventStream>,
+  actor_log_class: Option<ActorLogClass>,
   log_source: String,
   system_name: String,
   address: String,
@@ -60,6 +63,7 @@ impl KernelActorLogger {
     let address = path.root().address();
     Self {
       event_stream: classic.event_stream(),
+      actor_log_class: classic.actor_log_class(),
       log_source: path.to_string(),
       system_name: address.system().to_owned(),
       address: address.to_string(),
@@ -74,6 +78,7 @@ impl KernelActorLogger {
 
   fn base_mdc(&self) -> Mdc {
     let mut mdc = Mdc::new();
+    mdc.insert(PEKKO_SOURCE_KEY.to_owned(), MdcValue::from(self.log_source.clone()));
     mdc.insert(SOURCE_ACTOR_SYSTEM_KEY.to_owned(), MdcValue::from(self.system_name.clone()));
     mdc.insert(PEKKO_ADDRESS_KEY.to_owned(), MdcValue::from(self.address.clone()));
     mdc
@@ -90,7 +95,7 @@ impl KernelActorLogger {
       ),
       | None => Error::new(self.log_source.clone(), TYPED_ACTOR_LOG_CLASS, message),
     }
-    .with_diagnostics(self.base_mdc(), None);
+    .with_diagnostics(self.base_mdc(), self.actor_log_class);
     if let Some(marker) = marker {
       event = event.with_marker(marker);
     }
@@ -111,13 +116,14 @@ impl KernelActorLogger {
       | Some(cause) => Warning::with_cause_info(
         cause.type_name(),
         cause.type_id(),
+        cause.message(),
         self.log_source.clone(),
         TYPED_ACTOR_LOG_CLASS,
         message,
       ),
       | None => Warning::new(self.log_source.clone(), TYPED_ACTOR_LOG_CLASS, message),
     }
-    .with_diagnostics(self.base_mdc(), None);
+    .with_diagnostics(self.base_mdc(), self.actor_log_class);
     if let Some(marker) = marker {
       event = event.with_marker(marker);
     }
@@ -128,8 +134,8 @@ impl KernelActorLogger {
   }
 
   fn publish_info(&self, stream: &EventStream, message: &str, marker: Option<LogMarker>) {
-    let mut event =
-      Info::new(self.log_source.clone(), TYPED_ACTOR_LOG_CLASS, message).with_diagnostics(self.base_mdc(), None);
+    let mut event = Info::new(self.log_source.clone(), TYPED_ACTOR_LOG_CLASS, message)
+      .with_diagnostics(self.base_mdc(), self.actor_log_class);
     if let Some(marker) = marker {
       event = event.with_marker(marker);
     }
@@ -140,8 +146,8 @@ impl KernelActorLogger {
   }
 
   fn publish_debug(&self, stream: &EventStream, message: &str, marker: Option<LogMarker>) {
-    let mut event =
-      Debug::new(self.log_source.clone(), TYPED_ACTOR_LOG_CLASS, message).with_diagnostics(self.base_mdc(), None);
+    let mut event = Debug::new(self.log_source.clone(), TYPED_ACTOR_LOG_CLASS, message)
+      .with_diagnostics(self.base_mdc(), self.actor_log_class);
     if let Some(marker) = marker {
       event = event.with_marker(marker);
     }
@@ -154,14 +160,14 @@ impl KernelActorLogger {
   fn is_enabled_with_marker(&self, stream: &EventStream, level: LogLevel, marker: Option<&LogMarker>) -> bool {
     let filter = stream.logging_filter();
     match (level, marker) {
-      | (LogLevel::Error, Some(m)) => filter.is_error_enabled_with_marker(None, &self.log_source, m),
-      | (LogLevel::Error, None) => filter.is_error_enabled(None, &self.log_source),
-      | (LogLevel::Warn, Some(m)) => filter.is_warning_enabled_with_marker(None, &self.log_source, m),
-      | (LogLevel::Warn, None) => filter.is_warning_enabled(None, &self.log_source),
-      | (LogLevel::Info, Some(m)) => filter.is_info_enabled_with_marker(None, &self.log_source, m),
-      | (LogLevel::Info, None) => filter.is_info_enabled(None, &self.log_source),
-      | (LogLevel::Debug, Some(m)) => filter.is_debug_enabled_with_marker(None, &self.log_source, m),
-      | (LogLevel::Debug, None) => filter.is_debug_enabled(None, &self.log_source),
+      | (LogLevel::Error, Some(m)) => filter.is_error_enabled_with_marker(self.actor_log_class, &self.log_source, m),
+      | (LogLevel::Error, None) => filter.is_error_enabled(self.actor_log_class, &self.log_source),
+      | (LogLevel::Warn, Some(m)) => filter.is_warning_enabled_with_marker(self.actor_log_class, &self.log_source, m),
+      | (LogLevel::Warn, None) => filter.is_warning_enabled(self.actor_log_class, &self.log_source),
+      | (LogLevel::Info, Some(m)) => filter.is_info_enabled_with_marker(self.actor_log_class, &self.log_source, m),
+      | (LogLevel::Info, None) => filter.is_info_enabled(self.actor_log_class, &self.log_source),
+      | (LogLevel::Debug, Some(m)) => filter.is_debug_enabled_with_marker(self.actor_log_class, &self.log_source, m),
+      | (LogLevel::Debug, None) => filter.is_debug_enabled(self.actor_log_class, &self.log_source),
       | (LogLevel::Trace, _) => false,
     }
   }

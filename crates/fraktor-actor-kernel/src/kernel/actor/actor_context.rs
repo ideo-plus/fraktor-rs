@@ -238,7 +238,7 @@ impl<'a> ActorContext<'a> {
   }
 
   /// Returns the class of the running actor, as Pekko's `clazz(actor)`.
-  pub(crate) fn actor_log_class(&self) -> Option<ActorLogClass> {
+  pub fn actor_log_class(&self) -> Option<ActorLogClass> {
     self.shared.actor_log_class(self.self_ref)
   }
 

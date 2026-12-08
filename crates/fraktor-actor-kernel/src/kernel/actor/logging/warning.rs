@@ -39,6 +39,7 @@ use crate::kernel::actor::logging::Mdc;
 pub struct Warning {
   origin: EventOrigin,
   cause: Option<String>,
+  cause_message: Option<String>,
   cause_type_id: Option<TypeId>,
   log_source: String,
   log_class: i32,
@@ -57,6 +58,7 @@ impl Warning {
     Self {
       origin: EventOrigin::now(),
       cause: None,
+      cause_message: None,
       cause_type_id: None,
       log_source,
       log_class,
@@ -82,6 +84,7 @@ impl Warning {
     Self {
       origin: EventOrigin::now(),
       cause: Some(format!("{:?}", cause)),
+      cause_message: None,
       cause_type_id: Some(TypeId::of::<C>()),
       log_source,
       log_class,
@@ -94,10 +97,11 @@ impl Warning {
   }
 
   /// Creates a warning event whose cause is named `cause_name` with type
-  /// `cause_type_id`.
+  /// `cause_type_id` and optional `cause_message`.
   pub fn with_cause_info(
     cause_name: &str,
     cause_type_id: TypeId,
+    cause_message: Option<String>,
     log_source: String,
     log_class: i32,
     message: &str,
@@ -105,6 +109,7 @@ impl Warning {
     Self {
       origin: EventOrigin::now(),
       cause: Some(cause_name.to_string()),
+      cause_message,
       cause_type_id: Some(cause_type_id),
       log_source,
       log_class,
@@ -183,6 +188,10 @@ impl LogEvent for Warning {
 
   fn cause_name(&self) -> Option<&str> {
     self.cause.as_deref()
+  }
+
+  fn cause_message(&self) -> Option<&str> {
+    self.cause_message.as_deref()
   }
 
   fn cause_type_id(&self) -> Option<TypeId> {

@@ -124,7 +124,9 @@ impl TracingLogger {
     if let Some(cause) = cause(event) {
       fields.push(("cause", cause));
     }
-    let target = event.actor_log_class().map_or(event.log_source(), |class| class.type_name());
+    let target = event
+      .logger_name()
+      .unwrap_or_else(|| event.actor_log_class().map_or(event.log_source(), |class| class.type_name()));
     emit(level, target, fields, &attributes);
   }
 }

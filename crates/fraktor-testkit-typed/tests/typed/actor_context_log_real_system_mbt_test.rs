@@ -256,7 +256,7 @@ fn actor_context_log_real_system_replays_the_runs() {
 fn actor_context_log_real_system_rejects_noop_logger() {
   let json = include_str!("actor_context_log_real_system_noop_logger_traces.json");
   let divergence = replay(json).expect_err("noop_logger mutant must diverge from real implementation");
-  assert_eq!(divergence.2, "logEvent(Info, \"\", false)");
+  assert_eq!(divergence.2, "logEvent(Info, \"\", true)");
 }
 
 #[test]

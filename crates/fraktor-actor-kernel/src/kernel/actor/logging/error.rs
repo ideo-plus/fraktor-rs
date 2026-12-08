@@ -173,10 +173,15 @@ impl Error {
     log_class: i32,
     message: &str,
   ) -> Self {
+    let cause_message = cause
+      .as_ref()
+      .downcast_ref::<String>()
+      .cloned()
+      .or_else(|| cause.as_ref().downcast_ref::<&'static str>().map(|text| (*text).to_string()));
     Self {
       origin: EventOrigin::now(),
       cause: Some(cause_name.to_string()),
-      cause_message: None,
+      cause_message,
       cause_value: Some(ErrorCause::Shared(cause)),
       log_source,
       log_class,
