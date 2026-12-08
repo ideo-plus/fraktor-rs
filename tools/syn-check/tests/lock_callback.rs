@@ -299,3 +299,32 @@ fn values_dropped_or_closures_called_under_the_lock_are_reported() {
   assert!(found[5].1.contains("クロージャ `count`（引数に渡した先で呼ばれる）"), "{}", found[5].1);
   assert!(found[8].1.contains("クロージャ `count` を呼んでいます"), "{}", found[8].1);
 }
+
+/// Resolves structs and type aliases from the declaring module via module paths,
+/// `self`, `super`, and `use` (#2014). Line 19 reports `sinks::Shared`, line 34
+/// reports `Shared` imported via `use super::sinks::Shared` (not overwritten by
+/// `counts::Shared = u32`), and line 48 reports `with_sink::Holder`'s `dyn` field,
+/// while line 62 (`with_count::Holder`'s `u32` field) is not reported. Declaration
+/// order does not change the result.
+#[test]
+fn structs_and_aliases_resolve_by_module_path() {
+  assert_eq!(lines("struct_and_alias_identity.rs"), vec![19, 34, 48]);
+  assert_eq!(lines("struct_and_alias_identity_reversed.rs"), vec![36, 52, 63]);
+}
+
+/// Edge cases for module-scoped struct and alias identity (#2014):
+/// - Line 34 reports `fn_holder::Boxed<T: Fn()>` without reporting `plain_holder::Boxed<T>` (48).
+/// - Line 71 reports qualified `impl with_sink::Holder` without reporting `impl with_count::Holder` (77).
+/// - Line 87 resolves `sinks::Wrapped` inside `sinks::Slot<sinks::Wrapped>` to `sinks::Inner`, not root `u32`.
+/// - Line 102 resolves renamed imports and group `self` in `use super::sinks::{self, Wrapped as SinkAlias}`.
+/// - Lines 118 and 141 report `clone` on `vec_alias::Items<T>`, not on `arc_alias::Items<T>` (135, 146).
+/// - Leading `::` (`::external::Shared`, 158) and block-local `use` shadowing (166) are not reported.
+/// - Line 181 reports block-local `type LocalShared = Arc<dyn EventSink>` without colliding with
+///   another block's `u32` alias (198) or a block-local `type Shared = u32` shadowing outer `Shared` (215).
+/// - Associated type `T::Item` (240) on type parameter `T` does not expand `mod T { type Item = Arc<dyn EventSink>; }`.
+/// - Line 256 reports `clone` when impl type parameter `Items` shares a name with field alias `data_shadow::Items`.
+/// - Lines 283 and 305 resolve `a::Shared` regardless of import order when a value-namespace `a` shares the name.
+#[test]
+fn struct_and_alias_identity_edge_cases() {
+  assert_eq!(lines("struct_and_alias_identity_edges.rs"), vec![34, 71, 87, 102, 118, 141, 181, 256, 283, 305]);
+}
