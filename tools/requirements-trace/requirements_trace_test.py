@@ -6,6 +6,7 @@
 """
 import copy
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import requirements_trace as rt  # noqa: E402
+import trace_ledger  # noqa: E402
 import trace_snapshot  # noqa: E402
 from trace_model import Tree, parse_feature  # noqa: E402
 from trace_rules import review_hash  # noqa: E402
@@ -190,6 +192,43 @@ class FindingsTests(unittest.TestCase):
 
     def test_dropping_a_source_case_binding_fails(self):
         self.fx.links["source_cases"].pop(1)
+        self.fx.save()
+        self.assertFails("source-case")
+
+    def _duplicate_the_first_case(self) -> list[dict]:
+        """原典に「never goes negative」と同じ名前のケースをもう1つ（20 行）置いたスナップショットにする。"""
+        path = self.fx.root / "specs/requirements/mini/pekko-snapshot.json"
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+        cases = snapshot["files"][SPEC_PATH]["cases"]
+        cases.append({"line": 20, "name": "never goes negative"})
+        path.write_text(json.dumps(snapshot), encoding="utf-8")
+        self.fx.ledger["nodes"][0]["cases"]["total"] = len(cases)
+        return cases
+
+    def test_a_line_tells_apart_cases_with_the_same_name(self):
+        first = self._duplicate_the_first_case()[0]
+        self.fx.links["source_cases"][0]["line"] = first["line"]
+        self.fx.links["source_cases"].append(
+            {"node": SPEC_PATH, "case": "never goes negative", "line": 20, "gaps": ["GAP-MN-001"]})
+        self.fx.save()
+        self.assertEqual([f.render() for f in rt.findings(Tree(self.fx.root))], [])
+        ctx = next(c for c in rt.contexts(Tree(self.fx.root)) if c.domain.name == "mini")
+        counts = trace_ledger.case_counts(ctx)
+        self.assertEqual((counts.total, counts.bound, counts.holes), (4, 1, 2))
+
+    def test_a_line_bound_case_leaves_its_namesake_unbound(self):
+        first = self._duplicate_the_first_case()[0]
+        self.fx.links["source_cases"][0]["line"] = first["line"]
+        self.fx.save()
+        self.assertFails("source-case")
+
+    def test_an_empty_line_binds_by_name(self):
+        self.fx.links["source_cases"][0]["line"] = None
+        self.fx.save()
+        self.assertEqual([f.render() for f in rt.findings(Tree(self.fx.root))], [])
+
+    def test_a_line_off_the_source_fails(self):
+        self.fx.links["source_cases"][0]["line"] = 999
         self.fx.save()
         self.assertFails("source-case")
 
@@ -791,6 +830,24 @@ class BetaSpec extends BaseSpec("Beta") {}
         ])
         interp = 'class S {\n  s"interp ${x}" in {}\n}\n'
         self.assertEqual([c["name"] for c in trace_snapshot.spec_cases(interp)], ["interp ${x}"])
+
+
+    def test_typed_invariant_and_single_action_step_are_parsed(self):
+        from trace_quint import quint_symbols
+        qnt = """module m {
+  var x: int
+  action create(mode: int): bool = all { x' = x + mode }
+  action step = create(1)
+  val nonNeg: bool = x >= 0
+  val bounded: bool = x <= 10
+  val invariant: bool = nonNeg and bounded
+  run okTest = step
+}
+"""
+        sym = quint_symbols(qnt, "invariant", "step")
+        self.assertEqual(sym.missing_roots, [])
+        self.assertEqual(sym.invariants, {"nonNeg", "bounded"})
+        self.assertEqual(sym.actions, {"create"})
 
 
 if __name__ == "__main__":

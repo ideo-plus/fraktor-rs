@@ -63,7 +63,8 @@ def cases(ctx: Context) -> list[str]:
         aside = aside or (entry.get("excluded") or {}).get("reason") or "—"
         gaps = [f"{g}（{(ctx.gaps.get(g) or {}).get('issue')}）" for g in entry.get("gaps") or []]
         node = str(entry.get("node")).rsplit("/", 1)[-1]
-        rows.append(f"| `{node}` | {entry.get('case')} | {_cell(entry.get('scenarios') or [])} | "
+        case = entry.get("case") if entry.get("line") is None else f"{entry.get('case')}（{entry.get('line')} 行）"
+        rows.append(f"| `{node}` | {case} | {_cell(entry.get('scenarios') or [])} | "
                     f"{', '.join(gaps) or '—'} | {aside} |")
     return rows
 

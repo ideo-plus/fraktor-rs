@@ -208,7 +208,11 @@ def _extract_step_actions(text: str, step_action: str, action_names: set[str],
             return _action_heads(inner_any, action_names)
     delegated = re.search(rf"\baction\s+{re.escape(step_action)}(?:\s*:\s*bool)?\s*=\s*(\w+)\s*\(", text)
     if delegated:
-        return _extract_step_actions(text, delegated.group(1), action_names, seen)
+        target = delegated.group(1)
+        nested = _extract_step_actions(text, target, action_names, seen)
+        if nested is None and target in action_names:
+            return {target}
+        return nested
     return None
 
 
