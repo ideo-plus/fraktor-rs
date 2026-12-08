@@ -2,7 +2,7 @@
 
 fraktor-ng-rs の構造ルールを検査する静的チェッカーである。旧 fraktor-rs が dylint で運用していた lint のうち 10 本を、syn の上に移植した。旧 lint に無い規則として、`lock-callback`（#1266）を足した。stable の toolchain で動く。検査対象のコードはコンパイルしない。
 
-状態は proposal である（2026-11-11、ブランチ `proposal/syn-checker`）。「要判断」の節に挙げた点は暫定形で実装してあり、人間の判断を待っている。
+状態は運用中である。CI（`.github/workflows/ci.yml` の `syn checker`）とローカル検査（`scripts/check_pr.sh`）で全 crate に対して実行される。
 
 ## 使い方
 
@@ -91,7 +91,7 @@ JSON の出力は次の形である。
 | std 実装のコード | `crates/<crate>/src/adaptor.rs` と `src/adaptor/**` | `modules/<name>-adaptor-std/src/**` |
 | kernel（core）からの import | `crate::kernel::...`、`fraktor_<name>::kernel::...` | `fraktor_*_core*::...` |
 
-`legacy` は、旧 UI テストと旧コーパスを判定するために残している。`ng` の述語はすべて暫定形である。
+`legacy` は、旧 UI テストと旧コーパスを判定するために残している。`ng` の述語は現行の `crates/` 構成で運用中である。
 
 ## 検証の結果
 
@@ -188,39 +188,39 @@ syn は構文だけを見る。次のものは見えない。
 
 ルールごとの限界は、各移植メモの「既知の限界」にある。
 
-## 要判断
+## 既知の設計メモ・残課題
 
-暫定形で実装し、人間の判断を待っている点である。
+以下は実装上の前提および残っている論点である。
 
 ### 全体
 
 1. **CLI の形。** 位置引数でパスを取り、JSON を標準出力に出し、違反があれば 1 で終わる。パースできないファイルも 1 にした。検証できないファイルを合格にしないためである。
 2. **抑制の形。** 抑制の手段は無い（#1044 で消した）。`syn-check:` のコメントは違反になる。ディレクトリ単位やクレート単位の除外設定も入れていない。
-3. **旧 `#[allow]` 属性を読まないこと。** 旧コードを新チェッカーに通すと、属性で許可されていた箇所が違反になる（旧コーパスで 12 件）。fraktor-rs は旧コードを持ち込まないので、影響は無い見込みである。
+3. **旧 `#[allow]` 属性を読まないこと。** 旧コードを新チェッカーに通すと、属性で許可されていた箇所が違反になる（旧コーパスで 12 件）。fraktor-rs は旧コードを持ち込まないので、影響は無い。
 4. **cfg で外れるコードも検査すること。** テスト、ベンチ、無効なフィーチャの下のコードも検査する。旧 CI より範囲が広い。ルールごとの扱いは次のとおりである。
    - type-per-file と ambiguous-suffix は、旧実装がテスト側のパスを除外しているので、そのまま除外する。
    - cfg-std-forbid は、旧実装が `cfg(test)` を例外にしているので、`#[cfg(test)]` で宣言されたファイルも例外にした。
    - module-wiring は、`cfg(test)` だけの子モジュールを末端判定で数えない。
    - use-placement は、テスト、ベンチ、example のファイルを対象外にした（`tests/`、`benches/`、`examples/` の下と、`tests.rs`、`*_test.rs`、`*_tests.rs`）。旧実装に除外は無いが、旧 CI がそのファイルを検査していなかったので、実効の挙動に合わせた（2026-11-11 の決定）。対象のファイルにある `#[cfg(test)]` のコードと、`tests/ui/` の下は対象のままである。
    - rustdoc と module-wiring の宣言の判定は、旧実装に除外が無いので、テストコードにも適用する。
-5. **ng の配置。** kernel を `src/kernel.rs` と `src/kernel/**`、adaptor を `src/adaptor.rs` と `src/adaptor/**` と仮定した。G0a でワークスペースの骨格ができた時点で、実際の配置と合わせる必要がある。
-6. **verify_green の起動方法。** `cargo run --release --locked` にした。対象は `cargo metadata` で引いたクレートのディレクトリである。ビルド済みのバイナリを置く形もありうる。
+5. **ng の配置。** kernel（`crates/*/src/kernel.rs`・`src/kernel/**`）および adaptor（`crates/*/src/adaptor.rs`・`src/adaptor/**`）の規約に基づき、現行ワークスペース（`crates/`）に対して適用する。
+6. **verify_green の起動方法。** `cargo run --release --locked` で起動し、対象は `cargo metadata` で引いたクレートのディレクトリである。
 
-### ルール別
+### ルール別メモ
 
-詳細は各移植メモの「要判断」にある。
+詳細は各移植メモ（`notes/<ルール>.md`）を参照。
 
-| ルール | 要判断 |
+| ルール | 補足・既知の近似 |
 |---|---|
-| `mod-file` | `tests/common/mod.rs` のようなテスト補助を違反にするか |
-| `module-examples` | ng で `crates/<crate>/examples/` を禁止するか。旧 `showcases/` に当たる置き場所が ng に無い |
-| `tests-location` | sibling `*_test.rs` の規約を ng でも使うか。テキスト走査の癖（コメントや文字列の中も拾う）を残すか |
-| `use-placement` | なし。テストコードの扱いは 2026-11-11 に決定済み |
-| `ambiguous-suffix` | 大文字で始まる名前だけのパターンをパスとみなす近似。引数位置の `impl Trait` を検査するか |
-| `rustdoc` | テキスト走査の癖（文字列の中の行頭 `///` も拾う）を残すか |
-| `module-wiring` | クレートのルートを判定する近似。`#[cfg_attr(..., path = "...")]` を `#[path]` とみなすこと |
-| `port-adaptor-boundary` | ng での「kernel からの import」の読み替え。ほかのクレートの kernel への依存をこのルールで扱うか |
-| `cfg-std-forbid` | ng での適用範囲。no_std が未決定なので、暫定では kernel 全体で std を禁止した。`std` フィーチャを ng に置くかどうかも未決定である |
+| `mod-file` | `tests/common/mod.rs` を含め `mod.rs` は禁止 |
+| `module-examples` | `crates/<crate>/examples/` を禁止 |
+| `tests-location` | sibling `*_test.rs` 規約を適用。本番ファイル内の `#[test]` / `mod tests` を禁止 |
+| `use-placement` | テストコード除外（2026-11-11 決定済み） |
+| `ambiguous-suffix` | 大文字で始まる名前だけのパターンをパスとみなす近似 |
+| `rustdoc` | テキスト走査の近似（doc コメント内の日本語と `ignore` フェンスを検査） |
+| `module-wiring` | クレートのルートを判定する近似。`#[cfg_attr(..., path = "...")]` を `#[path]` とみなす |
+| `port-adaptor-boundary` | adaptor 公開 struct による kernel 具象 API 保持を禁止 |
+| `cfg-std-forbid` | kernel 全体で `std` および `#[cfg(feature = "std")]` を禁止（`no_std` 強制済み） |
 
 ## 開発
 

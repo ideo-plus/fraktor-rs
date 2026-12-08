@@ -13,15 +13,15 @@
 - 事実層（`docs/baseline/`）と判断層（ここ）を混ぜない。事実は台帳が正であり、
   ここに書くのは事実の上での判断だけである
 
-## 現在の設計課題（Fable 表紙メモの依頼範囲から転記）
+## 決定済みドキュメント一覧
 
-`docs/baseline/pekko-v1.7.1/cover-memo.md` の依頼範囲5項目が、そのまま設計課題である。
-
-1. ノード粒度（モジュール／テストクラス／テストクラス群）
-2. 辺の種類の定義（実装依存／テスト基盤依存／意味的依存と、スケジューリングへの効かせ方）
-3. ゴールの切り方（TAKT manager へ渡すゴールの分割ポリシー。コンフリクト回避と
-   provider 配分を含む）
-4. 最初の縦切り（TestKit 基盤＋最初のテスト群をどのモジュールで切るか）
-5. 状態のロールアップ（未移植 / red / green / 移植しない → モジュール合格率と全体進捗）
-
-各課題は、決まり次第ここに1件ずつファイルを作る。
+| ファイル | 内容 |
+|:---|:---|
+| [pekko-semantics-first.md](pekko-semantics-first.md) | Pekko v2.0.0 の意味論を速さ・便宜より優先する基本決定 |
+| [scala-java-to-rust-correspondence.md](scala-java-to-rust-correspondence.md) | Scala / Java から Rust への型の対応・例外・`null` の写し方の前例 |
+| [crate-structure-comparison.md](crate-structure-comparison.md) | クレート構成と Port & Adaptor 境界の比較・決定（#931 で段階 2 の crate 分割へ移行済み） |
+| [ownership-model-arc-overhead.md](ownership-model-arc-overhead.md) | 所有権モデル（単独所有＋ハンドル型）とシャード境界の方針 |
+| [fable-graph-model-proposal.md](fable-graph-model-proposal.md) | テストクラス粒度のノード・辺・ゴール・ロールアップの承認済み設計 |
+| [ledger-schema-draft.md](ledger-schema-draft.md) | リポジトリ台帳（`ledger/nodes.yaml`）のスキーマ仕様 |
+| [takt-workflow-design.md](takt-workflow-design.md) | TAKT ワークフローと facet 構成の設計 |
+| [spark-operation-rules.md](spark-operation-rules.md) | DGX Spark 運用ルール |

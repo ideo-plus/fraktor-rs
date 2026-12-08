@@ -77,8 +77,9 @@
   - `syn-check` に抑制コメントの仕組みは無い（#1044）。`// syn-check: allow(...)` 等の抑制コメントはルール違反となるため、構造を直して対応する。
   - 出どころ：オーナー（2026-12-04・2026-12-05、#1044・#1045）
 - **Port & Adaptor と crate 構成**：
-  - `fraktor-actor-port`（`no_std`）、`fraktor-actor-kernel`（`no_std`、port のみに依存）、`fraktor-actor-adaptor-std`・`fraktor-actor-adaptor-tokio`（port のみに依存）、および利用者向けバンドル `fraktor-actor` の構成を守る。adaptor は kernel を知らず駆動しない。
-  - 出どころ：オーナー（2026-12-04・2026-12-05、#931、`docs/design/issue-931-crate-split.md`）
+  - actor 層は `fraktor-actor-port`（`no_std`）、`fraktor-actor-kernel-domain`（`no_std`、純粋ドメインモデル）、`fraktor-actor-kernel`（`no_std`、port と kernel-domain のみに依存）、`fraktor-actor-adaptor-std`・`fraktor-actor-adaptor-tokio`（port のみに依存）、および利用者向けバンドル `fraktor-actor` の構成を守る。adaptor は kernel を知らず駆動しない。
+  - typed 層は `fraktor-actor-typed`（`no_std`、kernel と port のみに依存）と `fraktor-testkit-typed`（`std`）、classic 試験基盤は `fraktor-testkit`（`std`）として分離する。
+  - 出どころ：オーナー（2026-12-04・2026-12-05、#931、`docs/design/issue-931-crate-split.md`、`docs/design/actor-typed-plan.md`）
 - **試験専用の処理・迂回コードの禁止**：
   - `kernel`・`port`・`adaptor`・`testkit` を含む製品コード全体に、`#[cfg(test)]` 等で試験時のみ有効になる実行処理や迂回コードを置かない。詳細は [.takt/workflows/rules/fraktor-coding-rules.md](../../.takt/workflows/rules/fraktor-coding-rules.md) を参照。
   - 出どころ：オーナー（2026-12-04、#958）

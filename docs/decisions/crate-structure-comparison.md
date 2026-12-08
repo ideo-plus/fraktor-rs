@@ -1,7 +1,7 @@
 # クレート構成の比較（案A 写像型／案B 層型／案C 写像ベースのハイブリッド）
 
 状態: **決定済み（2026-11-11、ユーザー承認）：案C（写像ベースのハイブリッド）＋
-port & adapter 段階1**。設計設定ドラフト 3.3 と 3.4 の残件。
+port & adapter**。なお `fraktor-actor` については 2026-12-04 の #931 S10 で段階 2（crate 分割：`fraktor-actor-port`・`fraktor-actor-kernel`・`fraktor-actor-adaptor-std`・`fraktor-actor-adaptor-tokio`・`fraktor-actor`、のちに `fraktor-actor-kernel-domain` 追加）へ移行済みである（設計正本：`docs/design/issue-931-crate-split.md`）。
 数値は baseline 台帳（Pekko v1.7.1）から再計算した。
 
 ## 前提になる事実
@@ -146,17 +146,6 @@ port & adapter が ng で効く具体的な理由は、no_std そのものより
 port & adapter については、横の切り方とは独立に、依存方向の規律として全クレートに
 かける。no_std のためのクレート分割は、要求が確定したクレートだけに限定する。
 
-## 追記（2026-11-26）：fraktor-actor の kernel について no_std の要求が確定
+## 追記（2026-12-04）：#931 により `fraktor-actor` を段階 2（crate 分割）へ移行
 
-決めた人：元帥（2026-11-26、元帥の項目 420）。根拠は、オーナーの言葉「我々の実装は Port&Adaptor なので、アダプター側に
-tokio-rs や embassy が来ることがある」である。上の「推奨の修正」は「no_std の要否自体は未決定のままでよい。要求が
-確定したクレートから進める」としている。この言葉で、fraktor-actor の kernel について no_std の要求が確定した、と読む。
-
-- 対象は fraktor-actor の kernel だけである。ほかのクレート（fraktor-testkit など）は未決定のままとする
-- クレートは割らない。lib.rs の `cfg_attr(not(feature = "std"), no_std)` と、`std` の機能の後ろに adaptor を置くことだけで
-  分ける。段階 1（クレートの中で kernel と adaptor に分ける）の中に収まり、段階 2（クレートの分割）には進まない
-- 守り方：CI で、kernel を std なしの target で `cargo check` する。段 0 で thumbv7em-none-eabihf を足し、CAS の無い
-  thumbv6m-none-eabi は段 0b（[Issue #243](https://github.com/ideo-plus/fraktor-rs/issues/243)。公開 API の変更を含む）のあとに足す（元帥、2026-11-26）。
-  段階 1 の弱み（強制がコンパイラではなく checker に頼る）は、no_std については、この CI でコンパイラの強制に替わる
-- 実施は、[Issue #234](https://github.com/ideo-plus/fraktor-rs/issues/234) の設計（`docs/design/issue-234-multithread-executor.md`）
-  の段 0 で行う
+2026-11-26 の `no_std` 要求確定後、#931（`docs/design/issue-931-crate-split.md`）により `fraktor-actor` は段階 2 の crate 分割へ移行し、現行 `Cargo.toml` の構成（`fraktor-actor-port`・`fraktor-actor-kernel-domain`・`fraktor-actor-kernel`・`fraktor-actor-adaptor-std`・`fraktor-actor-adaptor-tokio`・`fraktor-actor`、加えて `fraktor-actor-typed`・`fraktor-testkit`・`fraktor-testkit-typed`）が確定している。CI では `thumbv7em-none-eabihf` 向けの `no_std` ビルド検査（`kernel-no-std`）と依存方向検査を実行している。

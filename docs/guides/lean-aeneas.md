@@ -10,7 +10,7 @@
   2. 同 workflow の Charon・Aeneas 抽出対象と生成先に新しい対象を追加し、再生成した Lean ファイルを `lake build` 前に証明側へコピーする（または証明が直接参照する場所へ生成する）
   3. `tools/lean/lakefile.lean` の `@[default_target]` が取り込むライブラリへ新しい証明モジュールを登録する
   - 出どころ：オーナー決定（2026-12-07、項目2276）、`.github/workflows/lean-verify.yml`、`tools/lean/lakefile.lean`
-- **対象にするもの**：判定のドメインモデル（値オブジェクト・規則を Rust の純粋な型と関数にしたもの）。`tools/` や `scripts/` の判定ロジックもドメインモデルを導入して証明対象にしてよい。
+- **対象にするもの**：判定のドメインモデル（値オブジェクト・規則を Rust の純粋な型と関数にしたもの。actor kernel の判定は `crates/fraktor-actor-kernel-domain` へ切り出す）。`tools/` や `scripts/` の判定ロジックもドメインモデルを導入して証明対象にしてよい（`tools/syn-check/judge`・`tools/ledger-domain` など）。
 - **Aeneas で扱える Rust**：Aeneas は `&mut` を後ろ向きの関数（backward function）として値の受け渡しに翻訳するため、可変状態（`&mut self`）と入れ子でないループを持つ safe Rust を扱える。
 - **対象外とするもの**：内部可変性（`Cell`・`RefCell`・ロック）、`unsafe`、シグネチャの入れ子借用、並行処理・actor の寿命。並行と actor の寿命は Quint と MBT が受け持つ。
   - 出どころ：オーナー（2026-12-05、2026-12-06「純粋関数でなくてもLeanにできますよ」、2026-12-07「内部可変性は証明から外してよい」「tools,scriptsのプログラムにドメインモデルを導入してそれを定理証明にかけてしまえば」）
@@ -63,11 +63,6 @@
 
 ## 6. ローカル実行時の計算資源保護
 
-- `lake build`・Charon・Aeneas は必ず `heavy-queue run -- <コマンド>` の中で実行する（列の外で並列に流さない。リポジトリに Lean 用のラッパースクリプトが入った後は、そのスクリプトの呼び方に従う）。
-  - 出どころ：オーナー・元帥（2026-12-07、`heavy-queue` 外の `lake build` 多数並走による高負荷の再発防止）
-- **単体ファイル検査の例外**：ビルドを伴わない証明ファイル 1 本の検査（`lake env lean <ファイル>`）は、次の 4 条件をすべて満たす場合のみ `heavy-queue` の外で実行してよい。
-  1. 1 担当あたり同時に 1 本まで
-  2. 新しいビルドを起こさない（依存ビルドが始まったら止めて `heavy-queue` に戻す）
-  3. 初回に時間と最大メモリを計測して記録し（macOS は `/usr/bin/time -l`、Linux の GNU `time` は `/usr/bin/time -v` の `Maximum resident set size`）、2 分超またはメモリ 4 GB 超なら例外を使わない
-  4. 実行前に 5 分の load average が 35 未満であることを確認する
-  - 出どころ：元帥裁定（2026-12-07）
+- Lean（`lake build`・`lake env lean`・Charon・Aeneas）は必ず `tools/lean/scripts/build.sh` を通して `heavy-queue run --kind lean --` の札の中で実行する（Mac 全体で Lean は同時 1 本。ほかの種類の札・通常の札とは並んで走る）。
+- **単体ファイル検査（`lake env lean`）も含め、列の外での直接実行は例外なく禁止されている**（#1697・#1938）。`lean` の札（または独占の札 `--exclusive`）の外で直接 `lake build` や `lake env lean` を呼ぶと、`tools/lean/lakefile.lean` と `tools/lean/HeavyQueueGuard.lean` の番人が即座にエラーで止める。
+  - 出どころ：元帥裁定（2026-12-07、#1697・#1938、`AGENTS.md`）
