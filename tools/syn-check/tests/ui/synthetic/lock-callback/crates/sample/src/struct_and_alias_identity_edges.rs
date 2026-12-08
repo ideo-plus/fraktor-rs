@@ -240,3 +240,69 @@ impl<T: HasItem<Item = u32>> AssocHolder<T> {
     *self.slot.lock().unwrap() = Some(next);
   }
 }
+
+mod data_shadow {
+  use std::sync::Mutex;
+
+  pub type Items<T> = Vec<T>;
+
+  pub struct Queue<U> {
+    pub items: Mutex<Items<U>>,
+  }
+}
+
+impl<Items: Clone> data_shadow::Queue<Items> {
+  pub fn snapshot(&self) -> Vec<Items> {
+    self.items.lock().unwrap().clone()
+  }
+}
+
+mod ns_a {
+  use std::sync::Arc;
+
+  pub type Shared = Arc<dyn super::EventSink>;
+}
+
+mod ns_order_type_first {
+  use std::sync::Mutex;
+
+  mod c {
+    pub fn a() {}
+  }
+
+  use super::ns_a as a;
+  use self::c::a;
+
+  pub struct Holder {
+    slot: Mutex<Option<a::Shared>>,
+  }
+
+  impl Holder {
+    pub fn set(&self, next: a::Shared) {
+      a();
+      *self.slot.lock().unwrap() = Some(next);
+    }
+  }
+}
+
+mod ns_order_value_first {
+  use std::sync::Mutex;
+
+  mod c {
+    pub fn a() {}
+  }
+
+  use self::c::a;
+  use super::ns_a as a;
+
+  pub struct Holder {
+    slot: Mutex<Option<a::Shared>>,
+  }
+
+  impl Holder {
+    pub fn set(&self, next: a::Shared) {
+      a();
+      *self.slot.lock().unwrap() = Some(next);
+    }
+  }
+}

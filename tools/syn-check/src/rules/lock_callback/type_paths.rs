@@ -18,8 +18,10 @@ pub(super) struct TypePaths {
   structs: BTreeSet<String>,
   aliases: BTreeSet<String>,
   modules: BTreeSet<String>,
-  /// Per module, the names a `use` brings in and the paths they stand for.
-  uses:    BTreeMap<String, BTreeMap<String, Vec<String>>>,
+  /// Per module, the names a `use` brings in and the candidate paths they
+  /// stand for. Value- and type-namespace imports may share a name in the same
+  /// module.
+  uses:    BTreeMap<String, BTreeMap<String, Vec<Vec<String>>>>,
 }
 
 /// How many `use` and `self`/`super` steps a resolution follows. A cycle of
@@ -54,7 +56,10 @@ impl TypePaths {
     collect_use(&item.tree, &mut Vec::new(), &mut found);
     let names = self.uses.entry(module.join("::")).or_default();
     for (name, path) in found {
-      names.insert(name, path);
+      let candidates = names.entry(name).or_default();
+      if !candidates.contains(&path) {
+        candidates.push(path);
+      }
     }
   }
 
@@ -122,10 +127,15 @@ impl TypePaths {
       let (next, after) = rest.split_first()?;
       return self.resolve_in(inner, next, after, targets, steps);
     }
-    let imported = self.uses.get(&module.join("::"))?.get(first)?;
-    let mut path = imported.clone();
-    path.extend(rest.iter().cloned());
-    self.resolve_segments(module, &path, targets, steps + 1)
+    let candidates = self.uses.get(&module.join("::"))?.get(first)?;
+    for imported in candidates {
+      let mut path = imported.clone();
+      path.extend(rest.iter().cloned());
+      if let Some(resolved) = self.resolve_segments(module.clone(), &path, targets, steps + 1) {
+        return Some(resolved);
+      }
+    }
+    None
   }
 }
 

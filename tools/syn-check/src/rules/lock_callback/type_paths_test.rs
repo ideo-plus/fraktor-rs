@@ -71,3 +71,23 @@ fn leaves_external_crate_glob_shadowed_and_cyclic_paths_unresolved() {
   assert_eq!(paths.resolve_alias(&scope(&["a"], &[]), &path("Loop")), None);
   assert_eq!(paths.resolve_alias(&scope(&["b"], &[]), &path("Shared")), None);
 }
+
+#[test]
+fn resolves_type_import_regardless_of_same_name_value_import_order() {
+  let mut paths = TypePaths::default();
+  paths.add_module(&["a".to_string()]);
+  paths.add_module(&["type_first".to_string()]);
+  paths.add_module(&["type_first".to_string(), "c".to_string()]);
+  paths.add_module(&["value_first".to_string()]);
+  paths.add_module(&["value_first".to_string(), "c".to_string()]);
+  paths.add_alias(&["a".to_string()], "Shared");
+
+  paths.add_use(&["type_first".to_string()], &item_use("use super::a;"));
+  paths.add_use(&["type_first".to_string()], &item_use("use self::c::a;"));
+
+  paths.add_use(&["value_first".to_string()], &item_use("use self::c::a;"));
+  paths.add_use(&["value_first".to_string()], &item_use("use super::a;"));
+
+  assert_eq!(paths.resolve_alias(&scope(&["type_first"], &[]), &path("a::Shared")).as_deref(), Some("a::Shared"));
+  assert_eq!(paths.resolve_alias(&scope(&["value_first"], &[]), &path("a::Shared")).as_deref(), Some("a::Shared"));
+}

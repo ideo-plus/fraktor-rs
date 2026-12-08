@@ -320,7 +320,9 @@ fn structs_and_aliases_resolve_by_module_path() {
 /// - 181：ブロック内 `type LocalShared = Arc<dyn EventSink>` を検出し、別ブロックの同名 `u32` 別名（198）や
 ///   外側 `Shared` を隠蔽する局所 `type Shared = u32`（215）は報告しない。
 /// - 型パラメータ `T` の関連型 `T::Item`（240）は同名 `mod T { type Item = Arc<dyn EventSink>; }` へ展開せず報告しない。
+/// - 256：`impl<Items: Clone> data_shadow::Queue<Items>` の impl 型パラメータ `Items` が欄型 `Items<U>`（`data_shadow::Items`）を遮蔽しない。
+/// - 283・305：同モジュールにモジュール import と同名の値名前空間 import が共存しても、順序によらず `a::Shared` を解決する。
 #[test]
 fn struct_and_alias_identity_edge_cases() {
-  assert_eq!(lines("struct_and_alias_identity_edges.rs"), vec![34, 71, 87, 102, 118, 141, 181]);
+  assert_eq!(lines("struct_and_alias_identity_edges.rs"), vec![34, 71, 87, 102, 118, 141, 181, 256, 283, 305]);
 }

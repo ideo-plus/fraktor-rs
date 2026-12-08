@@ -99,9 +99,13 @@ impl<'a> FnContext<'a> {
       if decl.name != field.name || owner.is_some_and(|owner| owner != decl.owner) {
         continue;
       }
-      let mut by_param = self.by_param.clone();
-      for (param, bounds) in self.struct_generics(&decl.owner) {
-        by_param.entry(param).or_default().extend(bounds);
+      let mut by_param = self.struct_generics(&decl.owner);
+      if self.self_struct() != Some(decl.owner.as_str()) {
+        for (param, bounds) in &mut by_param {
+          if let Some(in_scope) = self.by_param.get(param) {
+            bounds.extend(in_scope.iter().cloned());
+          }
+        }
       }
       let field_scope = self.struct_scope(&decl.owner);
       let holds = carried_traits(&decl.ty, field_scope, &by_param, self.facts, 0).contains(trait_name);
