@@ -107,9 +107,7 @@ struct Target {
 
 impl Actor for Target {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message == "fail" {
-      panic!("the target fails on purpose");
-    }
+    assert!(message != "fail", "the target fails on purpose");
     if let Some(&number) = message.downcast_ref::<i64>() {
       if number < ECHO && number % 2 == 1 {
         context.self_ref().tell(number + ECHO, context.self_ref());

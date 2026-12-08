@@ -51,9 +51,10 @@ impl MessageQueue for FailsOnce {
   }
 
   fn dequeue(&self) -> Option<Envelope> {
-    if self.failures.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() {
-      panic!("the queue fails on purpose");
-    }
+    assert!(
+      self.failures.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_err(),
+      "the queue fails on purpose"
+    );
     self.queue.dequeue()
   }
 
