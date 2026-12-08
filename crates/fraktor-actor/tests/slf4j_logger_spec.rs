@@ -131,7 +131,7 @@ fn start(system_name: &str) -> (FraktorSpec, EventStream, &'static TracingCaptur
   let mut spec = FraktorSpec::new(system_name);
   let logger = spec.system_mut().actor_of(Props::new(TracingLogger::new));
   let stream = spec.system().event_stream();
-  stream.start_default_loggers(&[logger], LogLevel::Info);
+  stream.start_default_loggers(&[logger], LogLevel::Info).expect("the loggers start");
   (spec, stream, capture)
 }
 

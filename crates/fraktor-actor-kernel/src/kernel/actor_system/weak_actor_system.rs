@@ -586,33 +586,60 @@ impl WeakActorSystem {
     // outlive the strong system handle.
     let executor = self.upgrade();
     executor.executor().drain_internal_tasks();
+    Self::drive_one(&executor, true).unwrap_or(false)
+  }
+
+  /// Like [`Self::run_one`], except it returns `None` without waiting when
+  /// another thread currently holds the system's execution permit, and does
+  /// not fire due scheduler tasks on the caller's thread (a task could block
+  /// waiting for the permit held by a pool worker).
+  #[cfg(feature = "test-support")]
+  pub fn try_run_one(&self) -> Option<bool> {
+    let executor = self.upgrade();
+    Self::drive_one(&executor, false)
+  }
+
+  pub(super) fn drive_one(executor: &Arc<GatedExecutor>, wait_for_permit: bool) -> Option<bool> {
+    // A publication this call leaves is sent before the call goes
+    // on. A publication that only resumes an earlier notice does not
+    // count as this call's delivery, so the call then tries the work
+    // that is already ready, without polling the boundary again. The
+    // continuation borrows without waiting: when another driver
+    // holds the executor - the publication has left its completion
+    // to that driver - the call returns what it delivered and stops.
     let mut delivered = false;
     let mut first = true;
     loop {
       let step = if first {
-        Some(Executor::lend(&executor, |executor| {
+        let run = |executor: &Executor| {
           let step_delivered = executor.run_one();
           (step_delivered, executor.take_unsubscriber_debug())
-        }))
+        };
+        if wait_for_permit {
+          Some(Executor::lend(executor, run))
+        } else {
+          Executor::try_lend(executor, run)
+        }
       } else {
-        Executor::try_lend(&executor, |executor| {
+        Executor::try_lend(executor, |executor| {
           let step_delivered = executor.run_one_without_poll();
           (step_delivered, executor.take_unsubscriber_debug())
         })
       };
+      let was_first = first;
       first = false;
       let Some((step_delivered, publication)) = step else {
-        return delivered;
+        return (!was_first).then_some(delivered);
       };
       delivered = delivered || step_delivered;
       match publication {
         | Some(publication) => {
-          publication.publish(Some(&executor));
+          publication.publish(Some(executor));
           if delivered {
-            return true;
+            return Some(true);
           }
         },
-        | None => return delivered,
+        | None => return Some(delivered),
       }
     }
   }

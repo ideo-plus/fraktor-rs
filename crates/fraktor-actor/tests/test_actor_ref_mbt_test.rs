@@ -14,14 +14,6 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The replay runs the actor on a dispatcher the recipe names, the hand-driven
-//! default one, whose mailbox runs when the test drives the system: Pekko keeps
-//! a dispatcher a `TestActorRef` or `TestFSMRef` recipe names
-//! (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
-//! calling-thread dispatcher, handles a message on the sender's thread (#259);
-//! the same invariants of that default are not yet modelled or replayed here,
-//! and #1972 rewrites them.
-//!
 //! Replays runs of `specs/test_actor_ref.qnt` with two drivers.
 //!
 //! The first replays the runs that read a `TestActorRef` from its callers and
@@ -81,7 +73,7 @@ use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_port::supervision::RunOutcome;
 use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
-use fraktor_testkit::test_actor_ref::TestActorRef;
+use fraktor_testkit::test_actor_ref::{TestActorRef, CALLING_THREAD_DISPATCHER_ID};
 use serde::Deserialize;
 
 const SPEC_SYSTEM_NAME: &str = "TestActorRefMbt";
@@ -266,15 +258,25 @@ struct Driver {
 
 impl Driver {
   fn new(init: &str) -> Self {
-    let period = match init {
-      | "initWith(Period)" => Some(Duration::from_secs(PERIOD_TICKS * SECONDS_PER_TICK)),
-      | "initWith(0)" => None,
+    let (on_ctd, period) = match init {
+      | "initWith(true, Period)" => (true, Some(Duration::from_secs(PERIOD_TICKS * SECONDS_PER_TICK))),
+      | "initWith(true, 0)" => (true, None),
+      | "initWith(false, Period)" => (false, Some(Duration::from_secs(PERIOD_TICKS * SECONDS_PER_TICK))),
+      | "initWith(false, 0)" => (false, None),
       | other => panic!("unexpected first action `{other}`"),
     };
-    let spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+    let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
     let clock = Arc::new(SecondsClock::default());
     spec.system().set_clock(clock.clone());
-    Self { spec, clock, period, timeouts: Arc::default(), target: None, reading: false, answer: "none".to_string() }
+    let timeouts = Arc::default();
+    let target = if on_ctd {
+      let t = Arc::clone(&timeouts);
+      let props = Props::new(move || Target { period, timeouts: Arc::clone(&t) });
+      Some(Arc::new(TestActorRef::from_props(spec.system_mut(), props)))
+    } else {
+      None
+    };
+    Self { spec, clock, period, timeouts, target, reading: false, answer: "none".to_string() }
   }
 
   fn target(&self) -> &Arc<TestActorRef> {
@@ -312,10 +314,7 @@ impl Driver {
     match action {
       | "start" => {
         let (period, timeouts) = (self.period, Arc::clone(&self.timeouts));
-        // The replay drives every delivery by hand, so the actor names the
-        // hand-driven default dispatcher (see the module comment, #259).
-        let props =
-          Props::new(move || Target { period, timeouts: Arc::clone(&timeouts) }).with_dispatcher(DEFAULT_DISPATCHER_ID);
+        let props = Props::new(move || Target { period, timeouts: Arc::clone(&timeouts) });
         self.target = Some(Arc::new(TestActorRef::from_props(self.spec.system_mut(), props)));
       },
       | "tick" => {
@@ -385,7 +384,7 @@ fn the_replay_rejects_an_end_check_that_borrows_the_system() {
       .expect("decode the end check mutant");
   let divergence = replay(&traces.end_check_from_every_caller_test).expect_err("the mutant is rejected");
   assert!(
-    divergence.index == 3
+    divergence.index == 2
       && divergence.action == "checkFrom(\"inside\")"
       && divergence.model.answer == "refused"
       && divergence.seen.answer == "live",
@@ -403,7 +402,7 @@ fn the_replay_rejects_a_read_that_moves_the_receive_timeout() {
       .expect("decode the receive timeout mutant");
   let divergence = replay(&traces.started_read_keeps_the_deadline_test).expect_err("the mutant is rejected");
   assert!(
-    divergence.index == 6
+    divergence.index == 4
       && divergence.action == "tick"
       && divergence.model.timeouts == 0
       && divergence.seen.timeouts == 1,
@@ -425,6 +424,7 @@ struct Item {
 #[serde(rename_all = "camelCase")]
 struct HandleState {
   action: String,
+  ctd: bool,
   timeout: i64,
   phase: String,
   generation: i64,
@@ -453,6 +453,9 @@ struct HandleTraces {
   start_failure_stops_test: Vec<HandleState>,
   direct_receive_keeps_the_queue_test: Vec<HandleState>,
   direct_receive_stop_waits_for_the_mailbox_test: Vec<HandleState>,
+  direct_receive_stops_on_calling_thread_test: Vec<HandleState>,
+  calling_thread_read_sees_sync_messages_test: Vec<HandleState>,
+  bug_direct_skips_system_run_test: Vec<HandleState>,
   bug_probe_to_dead_letters_test: Vec<HandleState>,
   bug_stop_without_mark_test: Vec<HandleState>,
   bug_read_without_probe_test: Vec<HandleState>,
@@ -655,6 +658,7 @@ enum Queued {
 
 struct HandleDriver {
   spec: FraktorSpec,
+  ctd: bool,
   clock: Arc<SecondsClock>,
   shared: Arc<Shared>,
   handle: ActorHandle,
@@ -712,13 +716,14 @@ impl HandleDriver {
       factory_shared.inst_state.store(0, Ordering::SeqCst);
       Counted { generation, count: 0, shared: Arc::clone(&factory_shared) }
     });
-    props = props.with_dispatcher(DEFAULT_DISPATCHER_ID);
+    let dispatcher = if state.ctd { CALLING_THREAD_DISPATCHER_ID } else { DEFAULT_DISPATCHER_ID };
+    props = props.with_dispatcher(dispatcher);
     let target = system
       .downgrade()
       .try_spawn_test_actor(Some(&parent), props, None, handle.clone())
       .expect("the actor is created");
     system.watch(&watcher, &target);
-    Self { spec, clock, shared, handle, target, seen, dead_probes, queue: Vec::new(), last_seq: 0 }
+    Self { spec, ctd: state.ctd, clock, shared, handle, target, seen, dead_probes, queue: Vec::new(), last_seq: 0 }
   }
 
   fn gone(&self) -> bool {
@@ -825,12 +830,16 @@ impl HandleDriver {
       },
       | "sendUser" => {
         self.tell(Work);
-        self.queue.push(Queued::User);
+        if !self.ctd {
+          self.queue.push(Queued::User);
+        }
       },
       | "startRead" | "bugReadWithoutProbe" => {
         if !self.gone() {
           self.last_seq = self.handle.send_read_probe(&self.target);
-          self.queue.push(Queued::Probe(self.last_seq));
+          if !self.ctd {
+            self.queue.push(Queued::Probe(self.last_seq));
+          }
         }
       },
       | "deliverHead" | "bugProbeOvertakes" => self.deliver_one(),
@@ -840,7 +849,7 @@ impl HandleDriver {
         self.shared.fail_restart.store(action == "restartFails", Ordering::SeqCst);
         self.run_until_idle();
       },
-      | "directReceive(true)" | "directReceive(false)" => {
+      | "directReceive(true)" | "directReceive(false)" | "bugDirectSkipsSystemRun(true)" => {
         let stop = action.ends_with("(true)");
         let message = if stop { Message::new(SelfStop) } else { Message::new(Poke) };
         let sender = self.spec.system().dead_letters();
@@ -946,6 +955,8 @@ fn the_handle_follows_every_step_of_the_model() {
     ("startFailureStopsTest", traces.start_failure_stops_test),
     ("directReceiveKeepsTheQueueTest", traces.direct_receive_keeps_the_queue_test),
     ("directReceiveStopWaitsForTheMailboxTest", traces.direct_receive_stop_waits_for_the_mailbox_test),
+    ("directReceiveStopsOnCallingThreadTest", traces.direct_receive_stops_on_calling_thread_test),
+    ("callingThreadReadSeesSyncMessagesTest", traces.calling_thread_read_sees_sync_messages_test),
   ];
   let failures: Vec<String> = runs
     .iter()
@@ -1061,6 +1072,24 @@ fn the_replay_rejects_a_direct_stop_that_is_lost() {
   assert!(
     d.index == 3
       && d.action == "tick"
+      && d.model.phase == "running"
+      && !d.model.terminated
+      && d.seen.phase == "stopped"
+      && d.seen.terminated,
+    "{d:?}\n{}",
+    d.table
+  );
+}
+
+// Negative control (#1972): on CallingThread, leaving a self-stop queued by
+// `directReceive(true)` unsettled disagrees with the real system, which stops
+// the actor synchronously before `receive_directly` returns.
+#[test]
+fn the_replay_rejects_unsettled_direct_stop_on_calling_thread() {
+  let d = rejected(&handle_traces().bug_direct_skips_system_run_test);
+  assert!(
+    d.index == 1
+      && d.action == "bugDirectSkipsSystemRun(true)"
       && d.model.phase == "running"
       && !d.model.terminated
       && d.seen.phase == "stopped"

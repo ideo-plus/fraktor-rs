@@ -131,6 +131,7 @@ enum Cmd {
   Call(i64),
   CallCallingThread(i64),
   PublicationSecondLend(i64),
+  DeadlineWaitProbe(i64),
   Leave,
   UnwindAll,
   Sleep,
@@ -142,6 +143,7 @@ enum Cmd {
 enum Ack {
   Entered { reused: bool },
   PublicationLend { lent: bool },
+  DeadlineWaitProbe { outcome: i64 },
   Refused,
   Deferred,
   Left,
@@ -237,6 +239,15 @@ impl Worker<'_> {
             | Some(Exit::Leave) => self.ack(Ack::Left),
             | Some(Exit::Stop) => return Exit::Stop,
           }
+        },
+        | Cmd::DeadlineWaitProbe(system) => {
+          let reused = holds_permit(gate(self.gates, system));
+          let outcome = match Executor::try_lend(gate(self.gates, system), |_| ()) {
+            | Some(()) if reused => REUSED,
+            | Some(()) => TAKEN,
+            | None => REFUSED,
+          };
+          self.ack(Ack::DeadlineWaitProbe { outcome });
         },
         | Cmd::Call(system) => {
           let reused = holds_permit(gate(self.gates, system));
@@ -537,6 +548,7 @@ impl PermitDriver {
       | Ack::Entered { reused: true } | Ack::PublicationLend { lent: true } => Ok(REUSED),
       | Ack::Refused | Ack::PublicationLend { lent: false } => Ok(REFUSED),
       | Ack::Deferred => Ok(DEFERRED),
+      | Ack::DeadlineWaitProbe { outcome } => Ok(outcome),
       | Ack::Left | Ack::Unwound => Ok(RETURNED),
       | Ack::Slept { .. } => Ok(SLEPT),
       | Ack::Held { .. } => Err(std::io::Error::other("a query answered a step").into()),
@@ -705,6 +717,12 @@ impl Driver for PermitDriver {
         let ack = self.worker(thread)?.request(Cmd::PublicationSecondLend(system), "publicationSecondLend")?;
         self.replayed(Self::outcome(ack)?)?;
       },
+      | "deadlineWaitProbeWith" => {
+        let thread = pick_i64(step, "t")?;
+        let system = pick_i64(step, "s")?;
+        let ack = self.worker(thread)?.request(Cmd::DeadlineWaitProbe(system), "deadlineWaitProbeWith")?;
+        self.replayed(Self::outcome(ack)?)?;
+      },
       | "leave" => {
         self.pause.set(true);
         let thread = pick_i64(step, "t")?;
@@ -822,6 +840,48 @@ fn publication_second_lend_rejects_missing_reuse() {
         && model.held == rust.held
     },
     |observed| run_test(observed, publication_replay(step)),
+  )]);
+}
+
+fn deadline_wait_replay(step: &str) -> Config<RunConfig> {
+  Config {
+    test_name: step.to_string(),
+    gen_config: RunConfig {
+      spec: SPEC.to_string(),
+      main: None,
+      init: Some("initPooledOne".to_string()),
+      step: Some(step.to_string()),
+      max_samples: Some(1),
+      max_steps: Some(3),
+      seed: SEED.to_string(),
+    },
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn deadline_wait_try_lend_matches_quint() {
+  if let Err(error) = run_test(PermitDriver::default(), deadline_wait_replay("stepDeadlineWait")) {
+    panic!("stepDeadlineWait: {error:#}");
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn deadline_wait_rejects_blocking_lend() {
+  let step = "stepDeadlineWaitBlocking";
+  assert_all_rejected([rejected_as_named(
+    step,
+    PermitDriver::default(),
+    Some("deadlineWaitProbeWith"),
+    |model, rust: &PermitState| {
+      model.last == WAITING
+        && rust.last == REFUSED
+        && model.depth == rust.depth
+        && model.owner == rust.owner
+        && model.held == rust.held
+    },
+    |observed| run_test(observed, deadline_wait_replay(step)),
   )]);
 }
 
