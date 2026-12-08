@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::logging::LogEvent;
 use fraktor_actor_kernel::kernel::actor::logging::Warning;
 use fraktor_actor_kernel::kernel::actor::SchedulerSettings;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
@@ -122,4 +123,130 @@ fn the_standard_out_logger_returns_while_the_system_shuts_down() {
   }
   let stdout = stdout_of("the_standard_out_logger_returns_while_the_system_shuts_down", "1");
   assert!(stdout.contains(AFTER_TERMINATION), "got stdout: {stdout:?}");
+}
+
+// #2026: start_default_loggers must publish Debug("logger <name> started")
+// (Logging.scala:240) and Debug("Default Loggers started") (Logging.scala:177)
+// with logSource "EventStream(<system>)".
+#[test]
+fn start_default_loggers_must_publish_logger_started_and_default_loggers_started_debug() {
+  struct DebugRecorder {
+    seen: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+  }
+
+  impl fraktor_actor_kernel::kernel::actor::Actor for DebugRecorder {
+    fn receive(
+      &mut self,
+      _context: &mut fraktor_actor_kernel::kernel::actor::ActorContext<'_>,
+      message: fraktor_actor_kernel::kernel::message::Message,
+    ) {
+      if let Some(debug) = message.downcast_ref::<fraktor_actor_kernel::kernel::actor::logging::Debug>() {
+        self.seen.lock().unwrap().push((debug.log_source().to_string(), debug.message().to_string()));
+      }
+    }
+  }
+
+  struct InitLogger;
+  impl fraktor_actor_kernel::kernel::actor::Actor for InitLogger {
+    fn receive(
+      &mut self,
+      context: &mut fraktor_actor_kernel::kernel::actor::ActorContext<'_>,
+      message: fraktor_actor_kernel::kernel::message::Message,
+    ) {
+      if message.is::<fraktor_actor_kernel::kernel::actor::logging::InitializeLogger>() {
+        context.sender().tell(fraktor_actor_kernel::kernel::actor::logging::LoggerInitialized, context.self_ref());
+      }
+    }
+  }
+
+  let mut system = ActorSystem::new("LoggerStartDebug", Arc::new(ChannelBoundary::new()));
+  let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let slot = Arc::clone(&seen);
+  let recorder = system
+    .actor_of_named(
+      fraktor_actor_kernel::kernel::actor::Props::new(move || DebugRecorder { seen: Arc::clone(&slot) }),
+      "debug-recorder",
+    )
+    .unwrap();
+  system.event_stream().subscribe(
+    Some(recorder),
+    fraktor_actor_kernel::kernel::event::EventClass::of::<fraktor_actor_kernel::kernel::actor::logging::Debug>(),
+  );
+
+  let logger = system
+    .actor_of_named(fraktor_actor_kernel::kernel::actor::Props::new(|| InitLogger), "log1-DefaultLogger")
+    .unwrap();
+  system
+    .event_stream()
+    .start_default_loggers(&[logger], fraktor_actor_kernel::kernel::actor::logging::LogLevel::Debug)
+    .expect("the logger starts");
+  system.run_until_idle();
+
+  let expected_source = format!("EventStream({})", system.dead_letters().path().root().address());
+  let records = seen.lock().unwrap().clone();
+  assert_eq!(
+    records,
+    vec![
+      (expected_source.clone(), String::from("logger log1-DefaultLogger started")),
+      (expected_source, String::from("Default Loggers started")),
+    ],
+    "expected start_default_loggers to publish logger started and Default Loggers started Debug events",
+  );
+}
+
+// #2026: start_default_loggers writes "error while starting up loggers" and
+// the failure details to stderr when a logger fails to start (Logging.scala:183-184).
+#[test]
+fn start_default_loggers_must_write_error_to_stderr_when_a_logger_fails_to_start() {
+  struct WrongLogger;
+  impl fraktor_actor_kernel::kernel::actor::Actor for WrongLogger {
+    fn receive(
+      &mut self,
+      context: &mut fraktor_actor_kernel::kernel::actor::ActorContext<'_>,
+      message: fraktor_actor_kernel::kernel::message::Message,
+    ) {
+      if message.is::<fraktor_actor_kernel::kernel::actor::logging::InitializeLogger>() {
+        context.sender().tell("not-initialized", context.self_ref());
+      }
+    }
+  }
+
+  if std::env::var_os(CHILD_ENV).is_some() {
+    let mut system = ActorSystem::new("LoggerStartStderr", Arc::new(ChannelBoundary::new()));
+    let logger = system
+      .actor_of_named(fraktor_actor_kernel::kernel::actor::Props::new(|| WrongLogger), "log1-WrongLogger")
+      .unwrap();
+    let result = system
+      .event_stream()
+      .start_default_loggers(&[logger], fraktor_actor_kernel::kernel::actor::logging::LogLevel::Info);
+    assert!(result.is_err(), "expected start_default_loggers to fail");
+    drop(system.terminate());
+    return;
+  }
+
+  let output = Command::new(std::env::current_exe().expect("test executable"))
+    .arg("--exact")
+    .arg("start_default_loggers_must_write_error_to_stderr_when_a_logger_fails_to_start")
+    .arg("--nocapture")
+    .env(CHILD_ENV, "1")
+    .output()
+    .expect("spawn child test process");
+
+  assert!(
+    output.status.success(),
+    "child process failed: status={:?}, stderr={}",
+    output.status,
+    String::from_utf8_lossy(&output.stderr),
+  );
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(
+    stderr.contains("error while starting up loggers\n"),
+    "expected stderr header from start_default_loggers, got stderr: {stderr:?}",
+  );
+  let expected_detail = "org.apache.pekko.event.Logging$LoggerInitializationException: Logger log1-WrongLogger did \
+                         not respond with LoggerInitialized, sent instead not-initialized";
+  assert!(
+    stderr.contains(expected_detail),
+    "expected stderr failure detail from start_default_loggers, got stderr: {stderr:?}",
+  );
 }

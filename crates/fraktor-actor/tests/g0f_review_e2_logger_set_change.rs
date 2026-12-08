@@ -53,7 +53,7 @@ impl ForwardingLogger {
 impl Actor for ForwardingLogger {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if message.is::<InitializeLogger>() {
-      context.tell(&context.self_ref(), fraktor_actor_kernel::kernel::actor::logging::LoggerInitialized);
+      context.tell(&context.sender(), fraktor_actor_kernel::kernel::actor::logging::LoggerInitialized);
       return;
     }
     if message.is::<Debug>() {
@@ -78,7 +78,7 @@ fn g0f_review_e2_logger_set_change_reapplies_the_subscription() {
   let logger = spec.system_mut().actor_of(Props::new(move || ForwardingLogger::new(destination.clone())));
 
   // Start a logger at the level that was already saved.
-  bus.start_default_loggers(&[logger], LogLevel::Debug);
+  bus.start_default_loggers(&[logger], LogLevel::Debug).expect("the loggers start");
 
   // A later level change must not need to re-add the subscription the start
   // should already have applied; publish a `Debug` and expect the logger to

@@ -41,6 +41,8 @@ struct Observed {
   handlers: Vec<u32>,
   #[serde(rename = "postStop")]
   post_stop: u32,
+  #[serde(rename = "preRestart")]
+  pre_restart: u32,
 }
 
 #[derive(Deserialize)]
@@ -64,7 +66,7 @@ struct Script {
   cursor: Arc<AtomicUsize>,
   handlers: Arc<Mutex<Vec<u32>>>,
   stash: StashBuffer<u32>,
-  post_stop: ActorRef<u32>,
+  signal: ActorRef<(bool, u32)>,
 }
 
 impl Script {
@@ -89,12 +91,14 @@ impl Script {
 
   fn behavior(&self, id: u32) -> Behavior<u32> {
     let script = self.clone();
-    let post_stop = self.post_stop.clone();
+    let signal_probe = self.signal.clone();
     Behaviors::receive_with_signal(
       move |context, _: u32| script.handle(id, context),
       move |_, signal| {
-        if *signal == Signal::PostStop {
-          post_stop.tell(id);
+        match signal {
+          | Signal::PostStop => signal_probe.tell((false, id)),
+          | Signal::PreRestart => signal_probe.tell((true, id)),
+          | _ => {},
         }
         Behaviors::same()
       },
@@ -130,7 +134,7 @@ impl Script {
           self.advance();
           return Behaviors::same();
         },
-        | "crash" => {
+        | "crash" | "crashRestart" => {
           self.advance();
           panic!("the run fails here");
         },
@@ -150,9 +154,13 @@ fn runs(json: &str) -> Vec<(String, Vec<Row>)> {
 
 fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
   assert_eq!(rows.first().map(|row| row.action.as_str()), Some("init"), "the run starts with init");
-  assert_eq!(rows.last().map(|row| row.action.as_str()), Some("crash"), "the run ends with the failure");
+  let restart = match rows.last().map(|row| row.action.as_str()) {
+    | Some("crash") => false,
+    | Some("crashRestart") => true,
+    | other => panic!("the run must end with crash or crashRestart, got {other:?}"),
+  };
   let kit = ActorTestKit::new("StashUnstashFailureMbt");
-  let probe = kit.create_test_probe::<u32>();
+  let probe = kit.create_test_probe::<(bool, u32)>();
   let stash = StashBuffer::new(rows.len());
   let messages = rows.iter().filter(|row| row.action == "handle").count();
   for message in 0..messages {
@@ -163,21 +171,27 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
     cursor: Arc::new(AtomicUsize::new(1)),
     handlers: Arc::new(Mutex::new(Vec::new())),
     stash,
-    post_stop: probe.actor_ref().clone(),
+    signal: probe.actor_ref().clone(),
   };
-  let actor = kit.spawn(script.behavior(1));
+  let actor = if restart {
+    kit.system().system_actor_of(script.behavior(1), "restarting").expect("the system takes the restarting actor")
+  } else {
+    kit.spawn(script.behavior(1))
+  };
   actor.tell(u32::MAX);
   actor.tell(u32::MAX);
-  let post_stop = probe.receive_message();
+  let (is_pre_restart, signaled_id) = probe.receive_message();
+  let (post_stop, pre_restart) = if is_pre_restart { (0, signaled_id) } else { (signaled_id, 0) };
   let handlers = script.handlers.lock().expect("handlers").clone();
   let mut handled = 0;
   let mut crashed = false;
   for row in script.rows.iter() {
     handled += usize::from(row.action == "handle");
-    crashed |= row.action == "crash";
+    crashed |= matches!(row.action.as_str(), "crash" | "crashRestart");
     let actor = Observed {
       handlers: handlers[..handled.min(handlers.len())].to_vec(),
       post_stop: if crashed { post_stop } else { 0 },
+      pre_restart: if crashed { pre_restart } else { 0 },
     };
     if actor != row.state {
       return Err(Box::new(Diverged { step: row.action.clone(), model: row.state.clone(), actor }));
@@ -189,7 +203,7 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
 #[test]
 fn stash_unstash_failure_replays_the_selected_runs() {
   let runs = runs(include_str!("stash_unstash_failure_traces.json"));
-  assert_eq!(runs.len(), 4, "every run of the fixture is replayed");
+  assert_eq!(runs.len(), 7, "every run of the fixture is replayed");
   for (run, rows) in runs {
     if let Err(diverged) = replay(rows) {
       panic!("{run}: {diverged:?}");
@@ -197,17 +211,15 @@ fn stash_unstash_failure_replays_the_selected_runs() {
   }
 }
 
-// Replays the only run of a broken model's fixture, which must part from the
+// Replays a named run of a broken model's fixture, which must part from the
 // actor at its failure, and hands both sides of that step to `parted`.
-fn rejects(json: &str, run: &str, parted: impl Fn(&Observed, &Observed) -> bool) {
+fn rejects(json: &str, run: &str, failure_step: &str, parted: impl Fn(&Observed, &Observed) -> bool) {
   let runs = runs(json);
-  assert_eq!(runs.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), [run], "the broken run is replayed");
-  for (run, rows) in runs {
-    match replay(rows).map_err(|diverged| *diverged) {
-      | Err(Diverged { step, model, actor }) if step == "crash" && parted(&model, &actor) => {},
-      | Ok(()) => panic!("{run}: the actor follows the broken model"),
-      | Err(diverged) => panic!("{run}: the replay must part at the failure: {diverged:?}"),
-    }
+  let (_, rows) = runs.into_iter().find(|(name, _)| name == run).expect("the broken run is present in the fixture");
+  match replay(rows).map_err(|diverged| *diverged) {
+    | Err(Diverged { step, model, actor }) if step == failure_step && parted(&model, &actor) => {},
+    | Ok(()) => panic!("{run}: the actor follows the broken model"),
+    | Err(diverged) => panic!("{run}: the replay must part at {failure_step}: {diverged:?}"),
   }
 }
 
@@ -218,7 +230,20 @@ fn stash_unstash_failure_rejects_post_stop_to_the_behavior_the_delivery_began_wi
   rejects(
     include_str!("stash_unstash_failure_ignores_the_kept_behavior_traces.json"),
     "failWhileUnstashingTest",
-    |model, actor| model.post_stop == 1 && actor.post_stop == 4,
+    "crash",
+    |model, actor| model.post_stop == 1 && actor.post_stop == 4 && actor.pre_restart == 0,
+  );
+}
+
+// Under restart supervision, the actor sends PreRestart to the behavior that
+// failed while unstashing, not the behavior the delivery began with (#1906).
+#[test]
+fn stash_unstash_failure_rejects_pre_restart_to_the_behavior_the_delivery_began_with() {
+  rejects(
+    include_str!("stash_unstash_failure_ignores_the_kept_behavior_traces.json"),
+    "failWhileUnstashingRestartTest",
+    "crashRestart",
+    |model, actor| model.pre_restart == 1 && actor.pre_restart == 4 && actor.post_stop == 0,
   );
 }
 
@@ -230,6 +255,19 @@ fn stash_unstash_failure_rejects_post_stop_to_the_innermost_behavior() {
   rejects(
     include_str!("stash_unstash_failure_keeps_the_innermost_traces.json"),
     "failInNestedUnstashTest",
-    |model, actor| model.post_stop == 3 && actor.post_stop == 2,
+    "crash",
+    |model, actor| model.post_stop == 3 && actor.post_stop == 2 && actor.pre_restart == 0,
+  );
+}
+
+// Under restart supervision, a failure in a nested unstash sends PreRestart to
+// the outermost behavior, not the innermost one (#1906).
+#[test]
+fn stash_unstash_failure_rejects_pre_restart_to_the_innermost_behavior() {
+  rejects(
+    include_str!("stash_unstash_failure_keeps_the_innermost_traces.json"),
+    "failInNestedUnstashRestartTest",
+    "crashRestart",
+    |model, actor| model.pre_restart == 3 && actor.pre_restart == 2 && actor.post_stop == 0,
   );
 }

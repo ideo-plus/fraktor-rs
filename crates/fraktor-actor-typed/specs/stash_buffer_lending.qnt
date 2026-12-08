@@ -111,6 +111,38 @@ module stash_buffer_lending {
     failures' = failures,
   }
 
+  // Negative-control bug actions (#1885).
+  action takeHeadBugRemovesLentHead = all {
+    entries.length() > 0,
+    entries[0].lent,
+    entries' = entries.slice(1, entries.length()),
+    delivered' = delivered,
+    failures' = failures + 1,
+    loans' = loans,
+    cleared' = cleared,
+    nextId' = nextId,
+  }
+
+  action lendBugWithoutMarking(position: int): bool = all {
+    position < entries.length(),
+    not(anyLentUpTo(entries, position)),
+    entries' = entries,
+    loans' = loans.append(entries[position].id),
+    failures' = failures,
+    keepRest,
+  }
+
+  action takeHeadBugDeliversLentHead = all {
+    entries.length() > 0,
+    entries[0].lent,
+    entries' = entries.slice(1, entries.length()),
+    delivered' = delivered.append(entries[0].id),
+    failures' = failures,
+    loans' = loans,
+    cleared' = cleared,
+    nextId' = nextId,
+  }
+
   action step = any {
     stash,
     nondet position = 0.to(Capacity - 1).oneOf()
@@ -185,4 +217,27 @@ module stash_buffer_lending {
       .then(stash)
       .then(giveBack)
       .expect(ids(entries) == [2, 3] and delivered == [1] and failures == 0)
+
+  // Negative control: removing a lent head before refusing loses the message.
+  run bugTakeHeadRemovesLentHeadTest =
+    init
+      .then(stash).then(stash)
+      .then(lend(0))
+      .then(takeHeadBugRemovesLentHead)
+      .expect(not(noMessageLost) and not(invariant))
+
+  // Negative control: lending without marking breaks lentWhileLoaned.
+  run bugLendWithoutMarkingTest =
+    init
+      .then(stash)
+      .then(lendBugWithoutMarking(0))
+      .expect(not(lentWhileLoaned) and not(invariant))
+
+  // Negative control: delivering a lent head while loaned breaks takenNeverLent.
+  run bugTakeHeadDeliversLentHeadTest =
+    init
+      .then(stash).then(stash)
+      .then(lend(0))
+      .then(takeHeadBugDeliversLentHead)
+      .expect(not(takenNeverLent) and not(invariant))
 }

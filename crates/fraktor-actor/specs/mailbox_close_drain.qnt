@@ -2,11 +2,13 @@
 // The overflow and normal input are fixed by the reproduction. Only system
 // message placement and the stop/close boundary vary. IDs model distinct
 // sends, independent of payload kind, event classification and addresses.
-// A caught hook failure is abstracted to a flag. Open unwind restores the
-// uninvoked tail; closed unwind and throwing subscribers are out of scope.
+// A caught hook failure and a caught throwing subscriber are abstracted to
+// flags. Open unwind restores the uninvoked tail ahead of new arrivals;
+// closed unwind drops the remaining cleanup items and acquired tail without
+// restoring them to the closed queue.
 module mailbox_close_drain {
   type Mode = Batched | OneAtATime
-  type Phase = Open | InStopHook | WaitingForChild | BeforeSeal | Cleanup | Tail | Done
+  type Phase = Open | InStopHook | WaitingForChild | BeforeSeal | Cleanup | Tail | Done | Unwound
   type Placement = Initial | DuringHook | AfterSeal
   type Message = {
     id: str,
@@ -17,6 +19,7 @@ module mailbox_close_drain {
     phase: Phase,
     waitsForChild: bool,
     hookFailed: bool,
+    subscriberFailed: bool,
     closedSendPhase: Phase,
     queue: List[Message],
     batch: List[Message],
@@ -24,6 +27,7 @@ module mailbox_close_drain {
     pendingNormal: List[str],
     handled: List[Message],
     routed: List[Message],
+    discarded: List[Message],
     observed: List[str],
     sent: Set[Message],
   }
@@ -48,9 +52,10 @@ module mailbox_close_drain {
 
   action start(mode: Mode, waitsForChild: bool, input: List[Message]): bool =
     s' = {
-      mode: mode, phase: Open, waitsForChild: waitsForChild, hookFailed: false, closedSendPhase: Open,
+      mode: mode, phase: Open, waitsForChild: waitsForChild, hookFailed: false,
+      subscriberFailed: false, closedSendPhase: Open,
       queue: input, batch: List(), sealedQueue: List(),
-      pendingNormal: normal, handled: List(), routed: List(), observed: List(),
+      pendingNormal: normal, handled: List(), routed: List(), discarded: List(), observed: List(),
       sent: input.foldl(Set(), (acc, message) => acc.union(Set(message))),
     }
 
@@ -150,10 +155,34 @@ module mailbox_close_drain {
     s' = { ...s, phase: Tail },
   }
 
+  // A fatal unwind after the mailbox has sealed drops remaining cleanup items
+  // and the acquired tail without restoring them to the closed queue or
+  // entering the tail-routing loop (Mailbox.scala:303-346, mailbox.rs:855-878).
+  action unwindAfterSeal = all {
+    s.phase == Cleanup,
+    s' = {
+      ...s,
+      phase: Unwound,
+      batch: List(),
+      sealedQueue: List(),
+      pendingNormal: List(),
+      discarded: s.discarded.concat(s.sealedQueue).concat(s.batch),
+    },
+  }
+
   action routeTail = all {
     s.phase == Tail,
     s.batch.length() > 0,
     s' = route({ ...s, batch: s.batch.tail() }, s.batch.head()),
+  }
+
+  // A NonFatal exception from a dead-letter subscriber during tail routing is
+  // caught; the loop keeps draining the remaining tail in FIFO order
+  // (Mailbox.scala:326-341).
+  action routeTailWithThrowingSubscriber = all {
+    s.phase == Tail,
+    s.batch.length() > 0,
+    s' = route({ ...s, batch: s.batch.tail(), subscriberFailed: true }, s.batch.head()),
   }
 
   action finishRun = all {
@@ -164,7 +193,7 @@ module mailbox_close_drain {
 
   // This sends through the closed mailbox, independently of cleanup and the run.
   action sendAfterSeal = all {
-    s.phase.in(Set(Cleanup, Tail, Done)),
+    s.phase.in(Set(Cleanup, Tail, Done, Unwound)),
     not(s.sent.contains(closed)),
     s' = route({ ...s, sent: s.sent.union(Set(closed)), closedSendPhase: s.phase }, closed),
   }
@@ -172,13 +201,42 @@ module mailbox_close_drain {
   action step = any {
     drain, handle, childFinishes, sendDuringFailingInvocation, restoreOnOpenUnwind,
     sendBeforeSeal, finishHook(false), finishHook(true),
-    seal, cleanSystem, cleanNormal, finishCleanup, routeTail, finishRun, sendAfterSeal,
+    seal, cleanSystem, cleanNormal, finishCleanup, unwindAfterSeal,
+    routeTail, routeTailWithThrowingSubscriber, finishRun, sendAfterSeal,
+  }
+
+  // Broken transitions for negative-control tests (#1877). Not connected to `step`.
+  action closedUnwindBugRestoresQueue = all {
+    s.phase == Cleanup,
+    s.batch.length() > 0,
+    s' = {
+      ...s,
+      phase: Unwound,
+      queue: s.batch.concat(s.queue),
+      batch: List(),
+      sealedQueue: List(),
+      pendingNormal: List(),
+      discarded: s.discarded.concat(s.sealedQueue),
+    },
+  }
+
+  action routeTailBugAbortsOnSubscriberError = all {
+    s.phase == Tail,
+    s.batch.length() > 1,
+    s' = route({ ...s, phase: Done, batch: s.batch.tail(), subscriberFailed: true }, s.batch.head()),
+  }
+
+  action routeTailBugDropsTailOnSubscriberError = all {
+    s.phase == Tail,
+    s.batch.length() > 1,
+    s' = route({ ...s, phase: Done, batch: List(), subscriberFailed: true }, s.batch.head()),
   }
 
   pure def count(messages: List[Message], message: Message): int =
     messages.select(candidate => candidate == message).length()
 
-  val locations = s.queue.concat(s.batch).concat(s.sealedQueue).concat(s.handled).concat(s.routed)
+  val locations =
+    s.queue.concat(s.batch).concat(s.sealedQueue).concat(s.handled).concat(s.routed).concat(s.discarded)
   val systemMessagesExactlyOnce =
     s.sent.forall(message => count(locations, message) == 1)
       and locations.foldl(Set(), (acc, message) => acc.union(Set(message))) == s.sent
@@ -208,7 +266,7 @@ module mailbox_close_drain {
   }
 
   val noInvocationAfterSeal =
-    s.phase.in(Set(Cleanup, Tail, Done)) implies {
+    s.phase.in(Set(Cleanup, Tail, Done, Unwound)) implies {
       count(s.handled, stop) == 1 and
       s.handled == (
         if (s.waitsForChild) List(stop, batch1, childDone)
@@ -216,6 +274,16 @@ module mailbox_close_drain {
         else List(stop)
       )
     }
+
+  val closedUnwindDiscipline = and {
+    (s.phase != Unwound) implies (s.discarded == List()),
+    (s.phase == Unwound) implies and {
+      s.queue == List(),
+      s.batch == List(),
+      s.sealedQueue == List(),
+      s.pendingNormal == List(),
+    },
+  }
 
   val doneHasPublishedEverything =
     (s.phase == Done) implies and {
@@ -226,11 +294,13 @@ module mailbox_close_drain {
 
   val invariant = and {
     systemMessagesExactlyOnce, placementOrder, fifoWithinEachPlacement,
-    noInvocationAfterSeal, doneHasPublishedEverything,
+    noInvocationAfterSeal, closedUnwindDiscipline, doneHasPublishedEverything,
   }
 
   val mixedFinished = s.phase == Done and s.sent.contains(queued2) and count(s.routed, batchStop) == 1
   val failedHookFinished = mixedFinished and s.hookFailed
+  val subscriberFailedFinished = s.phase == Done and s.subscriberFailed and count(s.routed, batchStop) == 1
+  val closedUnwound = s.phase == Unwound and s.discarded.length() > 0
   val closedSendDuringCleanup = s.closedSendPhase == Cleanup and count(s.routed, closed) == 1
   val closedSendDuringTail = s.closedSendPhase == Tail and count(s.routed, closed) == 1
   val closedSendAfterRun = s.closedSendPhase == Done and count(s.routed, closed) == 1
@@ -275,7 +345,7 @@ module mailbox_close_drain {
   run currentOrderTest =
     current.then(drain).then(handle).then(finishHook(false)).then(seal).then(cleanSystem)
       .then(cleanNormal).then(cleanNormal).then(cleanNormal).then(finishCleanup).then(finishRun)
-      .expect(systemMessagesExactlyOnce and not(placementOrder) and
+      .expect(systemMessagesExactlyOnce and not(placementOrder) and not(invariant) and
         s.observed == List("b", "a", "batch1", "c", "late1", "late2"))
 
   run openUnwindTest =
@@ -286,4 +356,39 @@ module mailbox_close_drain {
       .then(routeTail).then(routeTail).then(routeTail).then(finishRun)
       .expect(invariant and restoredBeforeNewArrival and
         s.observed == List("b", "a", "c", "late1", "late2", "batch1", "batch2", "batchStop"))
+
+  run closedUnwindTest =
+    init.then(drain).then(handle).then(sendBeforeSeal).then(finishHook(false)).then(seal)
+      .then(cleanSystem).then(unwindAfterSeal)
+      .expect(invariant and closedUnwound and
+        s.queue == List() and s.batch == List() and
+        s.discarded == List(batch1, batch2, batchStop) and
+        s.observed == List("b", "a", "queued1"))
+      .then(sendAfterSeal)
+      .expect(invariant and closedUnwound and
+        s.observed == List("b", "a", "queued1", "closed"))
+
+  run throwingSubscriberContinuesTailTest =
+    init.then(drain).then(handle).then(finishHook(false)).then(seal)
+      .then(cleanNormal).then(cleanNormal).then(cleanNormal).then(finishCleanup)
+      .then(routeTailWithThrowingSubscriber).then(routeTail).then(routeTail).then(finishRun)
+      .expect(invariant and subscriberFailedFinished and
+        s.observed == List("b", "a", "c", "late1", "late2", "batch1", "batch2", "batchStop"))
+
+  run closedUnwindRestoresQueueBugTest =
+    init.then(drain).then(handle).then(finishHook(false)).then(seal)
+      .then(closedUnwindBugRestoresQueue)
+      .expect(not(closedUnwindDiscipline) and not(invariant))
+
+  run throwingSubscriberAbortsTailBugTest =
+    init.then(drain).then(handle).then(finishHook(false)).then(seal)
+      .then(cleanNormal).then(cleanNormal).then(cleanNormal).then(finishCleanup)
+      .then(routeTailBugAbortsOnSubscriberError)
+      .expect(not(doneHasPublishedEverything) and not(invariant))
+
+  run throwingSubscriberDropsTailBugTest =
+    init.then(drain).then(handle).then(finishHook(false)).then(seal)
+      .then(cleanNormal).then(cleanNormal).then(cleanNormal).then(finishCleanup)
+      .then(routeTailBugDropsTailOnSubscriberError)
+      .expect(not(systemMessagesExactlyOnce) and not(doneHasPublishedEverything) and not(invariant))
 }

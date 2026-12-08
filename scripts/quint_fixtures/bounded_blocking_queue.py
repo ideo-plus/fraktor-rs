@@ -25,6 +25,17 @@ RUNS = (
     "lateRetryTakesRoomTest",
     "lateRetryGivesUpWhenFullTest",
     "panickingRemoveKeepsElementsTest",
+    "offerTimeoutAcceptsAndWakesTakerTest",
+    "offerTimeoutExpiresWhenFullTest",
+    "offerTimeoutExpiresBehindPutTest",
+    "offerTimeoutWakesOnRoomTest",
+    "pollTimeoutTakesAndWakesPutterTest",
+    "pollTimeoutExpiresWhenEmptyTest",
+    "pollTimeoutExpiresBehindTakeTest",
+    "pollTimeoutWakesOnPutTest",
+    "removeWakesPutterAndHandlesMissingTest",
+    "peekPreservesQueueTest",
+    "drainToMovesFifoAndWakesPutterTest",
 )
 
 
@@ -47,7 +58,7 @@ def taken(defect: str) -> tuple[str, str]:
 FIXTURE = actor_fixture("bounded_blocking_queue",
     runs=RUNS,
     fields=("queue", "parkedPutters", "wokenPutters", "parkedTakers", "wokenTakers", "received",
-            "lastPolled", "lastOfferAccepted"),
+            "lastPolled", "lastOfferAccepted", "lastRemoved", "lastPeeked", "lastDrained"),
     project=project,
     mutants=(
         # take does not signal notFull: the parked putter sleeps on.
@@ -65,5 +76,19 @@ FIXTURE = actor_fixture("bounded_blocking_queue",
         Mutant("gives_up_at_deadline", (taken("gives_up_at_deadline"),), ("lateRetryTakesRoomTest",)),
         # A removal whose equality panics drops the elements.
         Mutant("panic_empties", (taken("panic_empties"),), ("panickingRemoveKeepsElementsTest",)),
+        # Timed offer inserts without signalling notEmpty.
+        Mutant("offer_timeout_no_signal", (taken("offer_timeout_no_signal"),), ("offerTimeoutAcceptsAndWakesTakerTest",),
+               skips=(("offerTimeoutAcceptsAndWakesTakerTest", ("wakeTaker",)),)),
+        # Timed poll takes without signalling notFull.
+        Mutant("poll_timeout_no_signal", (taken("poll_timeout_no_signal"),), ("pollTimeoutTakesAndWakesPutterTest",),
+               skips=(("pollTimeoutTakesAndWakesPutterTest", ("wakePutter",)),)),
+        # remove(e) removes without signalling notFull.
+        Mutant("remove_no_signal", (taken("remove_no_signal"),), ("removeWakesPutterAndHandlesMissingTest",),
+               skips=(("removeWakesPutterAndHandlesMissingTest", ("wakePutter",)),)),
+        # peek() removes the head element from the queue.
+        Mutant("peek_removes", (taken("peek_removes"),), ("peekPreservesQueueTest",)),
+        # drainTo removes elements without signalling notFull.
+        Mutant("drain_no_signal", (taken("drain_no_signal"),), ("drainToMovesFifoAndWakesPutterTest",),
+               skips=(("drainToMovesFifoAndWakesPutterTest", ("wakePutter",)),)),
     ),
 )

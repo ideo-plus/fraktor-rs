@@ -21,6 +21,26 @@ set_option maxRecDepth 2048
 
 namespace fraktor_actor_kernel_domain
 
+/-- [fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 22:0-31:1
+    Visibility: public -/
+@[discriminant isize]
+inductive event.logger_init_reply.LoggerInitReply where
+| LoggerInitialized : event.logger_init_reply.LoggerInitReply
+| Unexpected : event.logger_init_reply.LoggerInitReply
+| TimedOut : event.logger_init_reply.LoggerInitReply
+| AskFailed : event.logger_init_reply.LoggerInitReply
+
+/-- [fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 24:0-33:1
+    Visibility: public -/
+@[discriminant isize]
+inductive event.logger_init_verdict.LoggerInitVerdict where
+| Start : event.logger_init_verdict.LoggerInitVerdict
+| FailWithWarning : event.logger_init_verdict.LoggerInitVerdict
+| FailUnexpected : event.logger_init_verdict.LoggerInitVerdict
+| FailAsk : event.logger_init_verdict.LoggerInitVerdict
+
 /-- [fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision]
     Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 21:0-34:1
     Visibility: public -/

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // selection_incarnation: which incarnation a selection delivers to when the
-// actor at a path is stopped and created again (Issues #1434, #1503 and
-// #1306, Pekko v2.0.0 actor/ActorSelection.scala:180-262 and
-// actor/dungeon/Children.scala:230-243).
+// actor at a path is stopped and created again (Issues #1434, #1503, #1306
+// and #1883, Pekko v2.0.0 actor/ActorSelection.scala:180-262,
+// actor/dungeon/Children.scala:230-243 and ActorSelectionSpec.scala:150-435).
 //
 // One path `/user/anchor` holds at most one incarnation at a time; each
-// incarnation `k` creates a child `child` as it starts. Pekko's
-// `deliverSelection` walks from the anchor's own cell, so a selection made
-// by incarnation `k` (`context.actorSelection("child")`) reaches the child
+// incarnation `k` creates two children, `child` and `child2`, as it starts.
+// Pekko's `deliverSelection` walks from the anchor's own cell, so a selection
+// made by incarnation `k` (`context.actorSelection("child")`) reaches the child
 // of `k` only while `k` lives; once `k` stopped, its cell has no children and
 // the message goes to dead letters, even after a later incarnation took the
 // path. `getSingleChild` splits a `#uid` off the element, so a string path
@@ -19,17 +19,32 @@
 // handle, also one a caller kept after its incarnation stopped. Built from
 // the handle of incarnation `k`, `"child"` walks from the cell of `k` as
 // `context.actorSelection` does, `""` sends to `k` itself, and `".."` from
-// the child of `k` goes to the parent that created it (`getParent`). Each
-// reaches incarnation `k` only while `k` lives and dead letters after.
-// Anchored at `/user/anchor/missing`, a path that resolved to no actor (an
-// `EmptyLocalActorRef`), `".."` does not walk: the empty reference takes it
-// as a dead letter (`ActorRef.scala` `EmptyLocalActorRef.specialHandle`).
+// the child of `k` goes to the parent that created it (`getParent`). Relative
+// parent paths (`"../child2"`, `"../*"`) step up to `k` and then down to its
+// children only while `k` lives. Anchored at `/user/anchor/missing`, a path
+// that resolved to no actor (an `EmptyLocalActorRef`), `".."` does not walk:
+// the empty reference takes it as a dead letter (`ActorRef.scala`
+// `EmptyLocalActorRef.specialHandle`).
 //
-// `delivered` is where the last send went: 0 for dead letters, `k` for the
-// anchor or the child of incarnation `k`, -1 when the last action sent
-// nothing. `named` is the incarnation the last send addressed by the uid a
-// string path carried or by the handle of `k` it was anchored at, 0 when the
-// last action was not such a send.
+// Wildcards and `Identify` (#1883, `ActorSelectionSpec.scala:179-189, 230-275,
+// 299-317, 388-433`): `"*"` matches both `child` and `child2` (2 replies),
+// `"child?"` matches only `child2` (1 reply), and neither matches children of
+// a later incarnation when anchored at a stopped handle. Sending `Identify` to
+// a non-existing path (`/user/anchor/missing`, `/deadLetters`, a stopped
+// anchor, or a single-match wildcard `"child?/missing"` where `wildcardFanOut`
+// stays false) replies `ActorIdentity(None)` without publishing a `DeadLetter`.
+// After a multi-child wildcard fan-out (`"*/missing"` on a live anchor, where
+// `matching.size > 1` sets `wildcardFanOut = true`), unresolved branches are
+// silently dropped with neither `ActorIdentity(None)` nor `DeadLetter`.
+//
+// `delivered` is where the last send went: 0 for dead letters, `ActorIdentity(None)`,
+// or a wildcard fan-out drop; `k` for the anchor or children of incarnation `k`;
+// -1 when the last action sent nothing. `deliveredCount` is how many actors
+// received the last send (or answered `ActorIdentity(Some(_))`), -1 when nothing
+// was sent. `identityNoneCount` and `deadLetterCount` count `ActorIdentity(None)`
+// replies and `DeadLetter` publications from the last step. `named` is the
+// incarnation the last send addressed by the uid a string path carried or by
+// the handle of `k` it was anchored at, 0 when the last action was not such a send.
 //
 // A creation draws its identifier before it takes the path (#1952). When
 // incarnation `k + 1` draws it on another thread before incarnation `k`
@@ -53,6 +68,9 @@ module selection_incarnation {
   var held: int
   var created: int
   var delivered: int
+  var deliveredCount: int
+  var identityNoneCount: int
+  var deadLetterCount: int
   var named: int
   var lastAction: str
   var drewEarly: Set[int]
@@ -62,12 +80,15 @@ module selection_incarnation {
     held' = 0,
     created' = 0,
     delivered' = -1,
+    deliveredCount' = -1,
+    identityNoneCount' = 0,
+    deadLetterCount' = 0,
     named' = 0,
     lastAction' = "init",
     drewEarly' = Set(),
   }
 
-  // A new incarnation takes the free path and creates its child.
+  // A new incarnation takes the free path and creates its children (`child` and `child2`).
   action spawn = all {
     live == 0,
     created < MAX_INCARNATIONS,
@@ -75,13 +96,16 @@ module selection_incarnation {
     created' = created + 1,
     held' = held,
     delivered' = -1,
+    deliveredCount' = -1,
+    identityNoneCount' = 0,
+    deadLetterCount' = 0,
     named' = 0,
     lastAction' = "spawn",
     drewEarly' = drewEarly,
   }
 
   // A new incarnation takes the free path, and the next one draws its
-  // identifier on another thread before this one creates its child.
+  // identifier on another thread before this one creates its children.
   action spawnDrawingNext = all {
     live == 0,
     created < MAX_INCARNATIONS,
@@ -89,18 +113,24 @@ module selection_incarnation {
     created' = created + 1,
     held' = held,
     delivered' = -1,
+    deliveredCount' = -1,
+    identityNoneCount' = 0,
+    deadLetterCount' = 0,
     named' = 0,
     lastAction' = "spawnDrawingNext",
     drewEarly' = drewEarly.union(Set(created + 2)),
   }
 
-  // The live incarnation stops with its child, freeing the path.
+  // The live incarnation stops with its children, freeing the path.
   action stop = all {
     live > 0,
     live' = 0,
     created' = created,
     held' = held,
     delivered' = -1,
+    deliveredCount' = -1,
+    identityNoneCount' = 0,
+    deadLetterCount' = 0,
     named' = 0,
     lastAction' = "stop",
     drewEarly' = drewEarly,
@@ -114,6 +144,9 @@ module selection_incarnation {
     live' = live,
     created' = created,
     delivered' = -1,
+    deliveredCount' = -1,
+    identityNoneCount' = 0,
+    deadLetterCount' = 0,
     named' = 0,
     lastAction' = "makeSelection",
     drewEarly' = drewEarly,
@@ -128,20 +161,29 @@ module selection_incarnation {
     live' = live,
     created' = created,
     delivered' = -1,
+    deliveredCount' = -1,
+    identityNoneCount' = 0,
+    deadLetterCount' = 0,
     named' = 0,
     lastAction' = "makeSelectionFromRef",
     drewEarly' = drewEarly,
   }
 
-  action sendTo(target: int, uid: int, name: str): bool = all {
+  action observe(target: int, count: int, idNone: int, dead: int, uid: int, name: str): bool = all {
     live' = live,
     held' = held,
     created' = created,
     delivered' = target,
+    deliveredCount' = count,
+    identityNoneCount' = idNone,
+    deadLetterCount' = dead,
     named' = uid,
     lastAction' = name,
     drewEarly' = drewEarly,
   }
+
+  action sendTo(target: int, uid: int, name: str): bool =
+    observe(target, if (target > 0) 1 else 0, 0, if (target == 0) 1 else 0, uid, name)
 
   // The held selection reaches the child of its own anchor while it lives.
   action sendHeld = all {
@@ -172,6 +214,76 @@ module selection_incarnation {
   // `ActorSelection(<resolved /user/anchor/missing>, "..")`.
   action sendUpFromMissing = sendTo(0, 0, "sendUpFromMissing")
 
+  // `ActorSelection(<handle of k>, "*") ! Identify`: matches `child` and `child2`.
+  action identifyWildcardAll(k: int): bool = all {
+    k > 0,
+    k <= created,
+    if (k == live)
+      observe(k, 2, 0, 0, k, "identifyWildcardAll")
+    else
+      observe(0, 0, 1, 0, k, "identifyWildcardAll"),
+  }
+
+  // `ActorSelection(<handle of k>, "child?") ! Identify`: matches only `child2`.
+  action identifyWildcardSingle(k: int): bool = all {
+    k > 0,
+    k <= created,
+    if (k == live)
+      observe(k, 1, 0, 0, k, "identifyWildcardSingle")
+    else
+      observe(0, 0, 1, 0, k, "identifyWildcardSingle"),
+  }
+
+  // `ActorSelection(<handle of k>, "*/missing") ! Identify`: when `k` lives,
+  // `*` fans out across 2 children (`wildcardFanOut = true`), so missing
+  // descendants drop silently; when `k` stopped, 0 children match before
+  // fan-out and `ActorIdentity(None)` is replied.
+  action identifyWildcardFanOutMissing(k: int): bool = all {
+    k > 0,
+    k <= created,
+    if (k == live)
+      observe(0, 0, 0, 0, k, "identifyWildcardFanOutMissing")
+    else
+      observe(0, 0, 1, 0, k, "identifyWildcardFanOutMissing"),
+  }
+
+  // `ActorSelection(<handle of k>, "child?/missing") ! Identify`: matches 1
+  // child when `k` lives (`wildcardFanOut` stays false), so missing descendant
+  // replies `ActorIdentity(None)` without publishing `DeadLetter`.
+  action identifyWildcardSingleMissing(k: int): bool = all {
+    k > 0,
+    k <= created,
+    observe(0, 0, 1, 0, k, "identifyWildcardSingleMissing"),
+  }
+
+  // `ActorSelection(<handle of the child of k>, "../child2") ! Identify`.
+  action identifyParentSibling(k: int): bool = all {
+    k > 0,
+    k <= created,
+    if (k == live)
+      observe(k, 1, 0, 0, k, "identifyParentSibling")
+    else
+      observe(0, 0, 1, 0, k, "identifyParentSibling"),
+  }
+
+  // `ActorSelection(<handle of the child of k>, "../*") ! Identify`.
+  action identifyParentWildcard(k: int): bool = all {
+    k > 0,
+    k <= created,
+    if (k == live)
+      observe(k, 2, 0, 0, k, "identifyParentWildcard")
+    else
+      observe(0, 0, 1, 0, k, "identifyParentWildcard"),
+  }
+
+  // `system.actorSelection("/user/anchor/missing") ! Identify`.
+  action identifyMissing =
+    observe(0, 0, 1, 0, 0, "identifyMissing")
+
+  // `system.actorSelection("/deadLetters") ! Identify`.
+  action identifyDeadLetters =
+    observe(0, 0, 1, 0, 0, "identifyDeadLetters")
+
   action bugSendHeld = all {
     held > 0,
     sendTo(live, 0, "bugSendHeld"),
@@ -198,9 +310,73 @@ module selection_incarnation {
     sendTo(if (k == live or (live == k + 1 and drewEarly.contains(live))) live else 0, k, "bugIdOrderSendToParent"),
   }
 
+  // Broken wildcard: delivers to whichever incarnation lives at the path.
+  action bugIdentifyWildcardAll(k: int): bool = all {
+    k > 0,
+    k <= created,
+    if (live > 0)
+      observe(live, 2, 0, 0, k, "bugIdentifyWildcardAll")
+    else
+      observe(0, 0, 1, 0, k, "bugIdentifyWildcardAll"),
+  }
+
+  // Broken `?` wildcard: matches both `child` and `child2` instead of only `child2`.
+  action bugIdentifyWildcardSingleMatchesTwo(k: int): bool = all {
+    k > 0,
+    k <= created,
+    if (k == live)
+      observe(k, 2, 0, 0, k, "bugIdentifyWildcardSingleMatchesTwo")
+    else
+      observe(0, 0, 1, 0, k, "bugIdentifyWildcardSingleMatchesTwo"),
+  }
+
+  // Broken wildcard fan-out: replies `ActorIdentity(None)` even after multi-child fan-out.
+  action bugIdentifyWildcardFanOutRepliesNone(k: int): bool = all {
+    k > 0,
+    k <= created,
+    observe(0, 0, 1, 0, k, "bugIdentifyWildcardFanOutRepliesNone"),
+  }
+
+  // Broken relative parent sibling: delivers `../child2` from stopped `k` to live incarnation.
+  action bugIdentifyParentSibling(k: int): bool = all {
+    k > 0,
+    k <= created,
+    if (live > 0)
+      observe(live, 1, 0, 0, k, "bugIdentifyParentSibling")
+    else
+      observe(0, 0, 1, 0, k, "bugIdentifyParentSibling"),
+  }
+
+  // Broken missing `Identify`: publishes `DeadLetter` instead of replying `ActorIdentity(None)`.
+  action bugIdentifyMissingPublishesDeadLetter =
+    observe(0, 0, 0, 1, 0, "bugIdentifyMissingPublishesDeadLetter")
+
+  // Broken missing `Identify`: drops silently instead of replying `ActorIdentity(None)`.
+  action bugIdentifyMissingDrops =
+    observe(0, 0, 0, 0, 0, "bugIdentifyMissingDrops")
+
   action step = {
     nondet k = 1.to(MAX_INCARNATIONS).oneOf()
-    any { spawn, spawnDrawingNext, stop, makeSelection, makeSelectionFromRef(k), sendHeld, sendByUid(k), sendDirect(k), sendToParent(k), sendUpFromMissing }
+    any {
+      spawn,
+      spawnDrawingNext,
+      stop,
+      makeSelection,
+      makeSelectionFromRef(k),
+      sendHeld,
+      sendByUid(k),
+      sendDirect(k),
+      sendToParent(k),
+      sendUpFromMissing,
+      identifyWildcardAll(k),
+      identifyWildcardSingle(k),
+      identifyWildcardFanOutMissing(k),
+      identifyWildcardSingleMissing(k),
+      identifyParentSibling(k),
+      identifyParentWildcard(k),
+      identifyMissing,
+      identifyDeadLetters,
+    }
   }
 
   action stepBugHeld = {
@@ -228,6 +404,36 @@ module selection_incarnation {
     any { spawn, spawnDrawingNext, stop, makeSelection, makeSelectionFromRef(k), sendHeld, sendByUid(k), sendDirect(k), bugSendToParent(k), sendUpFromMissing }
   }
 
+  action stepBugWildcard = {
+    nondet k = 1.to(MAX_INCARNATIONS).oneOf()
+    any { spawn, stop, bugIdentifyWildcardAll(k), bugIdentifyWildcardSingleMatchesTwo(k) }
+  }
+
+  action stepBugWildcardFanOut = {
+    nondet k = 1.to(MAX_INCARNATIONS).oneOf()
+    any { spawn, stop, bugIdentifyWildcardFanOutRepliesNone(k) }
+  }
+
+  action stepBugParentSibling = {
+    nondet k = 1.to(MAX_INCARNATIONS).oneOf()
+    any { spawn, stop, bugIdentifyParentSibling(k) }
+  }
+
+  action stepBugIdentifyMissing = {
+    any { spawn, stop, bugIdentifyMissingPublishesDeadLetter, bugIdentifyMissingDrops }
+  }
+
+  val isIdentifyAction = Set(
+    "identifyWildcardAll", "bugIdentifyWildcardAll",
+    "identifyWildcardSingle", "bugIdentifyWildcardSingleMatchesTwo",
+    "identifyWildcardFanOutMissing", "bugIdentifyWildcardFanOutRepliesNone",
+    "identifyWildcardSingleMissing",
+    "identifyParentSibling", "bugIdentifyParentSibling",
+    "identifyParentWildcard",
+    "identifyMissing", "bugIdentifyMissingPublishesDeadLetter", "bugIdentifyMissingDrops",
+    "identifyDeadLetters"
+  ).contains(lastAction)
+
   // A send reaches no incarnation but the live one.
   val onlyTheLiveIncarnationReceives = delivered > 0 implies delivered == live
 
@@ -243,11 +449,48 @@ module selection_incarnation {
   val missingAnchorReachesNoOne =
     (lastAction == "sendUpFromMissing" or lastAction == "bugSendUpFromMissing") implies delivered <= 0
 
+  // `Identify` never publishes a `DeadLetter`.
+  val identifyNeverPublishesDeadLetter =
+    isIdentifyAction implies deadLetterCount == 0
+
+  // Non-existing paths, `/deadLetters`, single-match wildcard misses, and
+  // stopped-anchor `Identify` selections reply `ActorIdentity(None)`.
+  val missingIdentifyRepliesNone = all {
+    Set(
+      "identifyMissing", "bugIdentifyMissingPublishesDeadLetter", "bugIdentifyMissingDrops",
+      "identifyDeadLetters", "identifyWildcardSingleMissing"
+    ).contains(lastAction)
+      implies (delivered == 0 and deliveredCount == 0 and identityNoneCount == 1 and deadLetterCount == 0),
+    (isIdentifyAction and named > 0 and named != live)
+      implies (delivered == 0 and deliveredCount == 0 and identityNoneCount == 1 and deadLetterCount == 0),
+  }
+
+  // Wildcard fan-out (`matching.len() > 1`) suppresses `ActorIdentity(None)` on
+  // unresolved descendants; 0 matches before fan-out still replies `None`.
+  val wildcardFanOutSuppressesNone =
+    Set("identifyWildcardFanOutMissing", "bugIdentifyWildcardFanOutRepliesNone").contains(lastAction)
+      implies (
+        delivered == 0 and deliveredCount == 0 and deadLetterCount == 0 and
+        (if (named == live) identityNoneCount == 0 else identityNoneCount == 1)
+      )
+
+  // `*` matches both children (`child`, `child2`); `?` and `../child2` match one.
+  val wildcardCountMatchesPattern = all {
+    (Set("identifyWildcardAll", "bugIdentifyWildcardAll", "identifyParentWildcard").contains(lastAction) and delivered > 0)
+      implies deliveredCount == 2,
+    (Set("identifyWildcardSingle", "bugIdentifyWildcardSingleMatchesTwo", "identifyParentSibling", "bugIdentifyParentSibling").contains(lastAction) and delivered > 0)
+      implies deliveredCount == 1,
+  }
+
   val invariant = all {
     onlyTheLiveIncarnationReceives,
     missingAnchorReachesNoOne,
     heldReachesItsOwnAnchor,
     uidReachesItsOwnIncarnation,
+    identifyNeverPublishesDeadLetter,
+    missingIdentifyRepliesNone,
+    wildcardFanOutSuppressesNone,
+    wildcardCountMatchesPattern,
     live <= created,
     held <= created,
   }
@@ -361,4 +604,80 @@ module selection_incarnation {
       .then(spawn)
       .then(bugSendUpFromMissing)
       .expect(delivered == 1 and not(missingAnchorReachesNoOne))
+
+  // Positive witness: wildcards (`*` / `?`), relative parent paths
+  // (`../child2`, `../*`), wildcard fan-out drop (`*/missing`), single-match
+  // wildcard miss (`child?/missing`), and non-existing `Identify` paths.
+  run wildcardAndParentIdentifyTest =
+    init
+      .then(identifyMissing)
+      .expect(delivered == 0 and identityNoneCount == 1 and deadLetterCount == 0 and invariant)
+      .then(identifyDeadLetters)
+      .expect(delivered == 0 and identityNoneCount == 1 and deadLetterCount == 0 and invariant)
+      .then(spawn)
+      .then(identifyWildcardAll(1))
+      .expect(delivered == 1 and deliveredCount == 2 and identityNoneCount == 0 and deadLetterCount == 0 and invariant)
+      .then(identifyWildcardSingle(1))
+      .expect(delivered == 1 and deliveredCount == 1 and identityNoneCount == 0 and deadLetterCount == 0 and invariant)
+      .then(identifyWildcardFanOutMissing(1))
+      .expect(delivered == 0 and deliveredCount == 0 and identityNoneCount == 0 and deadLetterCount == 0 and invariant)
+      .then(identifyWildcardSingleMissing(1))
+      .expect(delivered == 0 and deliveredCount == 0 and identityNoneCount == 1 and deadLetterCount == 0 and invariant)
+      .then(identifyParentSibling(1))
+      .expect(delivered == 1 and deliveredCount == 1 and identityNoneCount == 0 and deadLetterCount == 0 and invariant)
+      .then(identifyParentWildcard(1))
+      .expect(delivered == 1 and deliveredCount == 2 and identityNoneCount == 0 and deadLetterCount == 0 and invariant)
+      .then(stop)
+      .then(spawn)
+      .then(identifyWildcardAll(1))
+      .expect(delivered == 0 and deliveredCount == 0 and identityNoneCount == 1 and deadLetterCount == 0 and invariant)
+      .then(identifyWildcardSingle(1))
+      .expect(delivered == 0 and deliveredCount == 0 and identityNoneCount == 1 and deadLetterCount == 0 and invariant)
+      .then(identifyWildcardFanOutMissing(1))
+      .expect(delivered == 0 and deliveredCount == 0 and identityNoneCount == 1 and deadLetterCount == 0 and invariant)
+      .then(identifyParentSibling(1))
+      .expect(delivered == 0 and deliveredCount == 0 and identityNoneCount == 1 and deadLetterCount == 0 and invariant)
+      .then(identifyParentWildcard(1))
+      .expect(delivered == 0 and deliveredCount == 0 and identityNoneCount == 1 and deadLetterCount == 0 and invariant)
+      .then(identifyWildcardAll(2))
+      .expect(delivered == 2 and deliveredCount == 2 and identityNoneCount == 0 and deadLetterCount == 0 and invariant)
+
+  // Negative controls for #1883: wildcard, relative parent, and `ActorIdentity(None)` bugs.
+  run bugWildcardReachesLaterIncarnationTest =
+    init
+      .then(spawn)
+      .then(stop)
+      .then(spawn)
+      .then(bugIdentifyWildcardAll(1))
+      .expect(delivered == 2 and not(uidReachesItsOwnIncarnation) and not(invariant))
+
+  run bugWildcardQuestionMatchesShortTest =
+    init
+      .then(spawn)
+      .then(bugIdentifyWildcardSingleMatchesTwo(1))
+      .expect(delivered == 1 and deliveredCount == 2 and not(wildcardCountMatchesPattern) and not(invariant))
+
+  run bugWildcardFanOutRepliesNoneTest =
+    init
+      .then(spawn)
+      .then(bugIdentifyWildcardFanOutRepliesNone(1))
+      .expect(identityNoneCount == 1 and not(wildcardFanOutSuppressesNone) and not(invariant))
+
+  run bugParentSiblingReachesLaterIncarnationTest =
+    init
+      .then(spawn)
+      .then(stop)
+      .then(spawn)
+      .then(bugIdentifyParentSibling(1))
+      .expect(delivered == 2 and not(uidReachesItsOwnIncarnation) and not(invariant))
+
+  run bugIdentifyMissingPublishesDeadLetterTest =
+    init
+      .then(bugIdentifyMissingPublishesDeadLetter)
+      .expect(deadLetterCount == 1 and not(identifyNeverPublishesDeadLetter) and not(invariant))
+
+  run bugIdentifyMissingDropsTest =
+    init
+      .then(bugIdentifyMissingDrops)
+      .expect(identityNoneCount == 0 and not(missingIdentifyRepliesNone) and not(invariant))
 }

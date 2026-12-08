@@ -100,6 +100,15 @@ impl ExecutionHost for StdExecutionHost {
     io::stdout().lock().write_all(whole.as_bytes()).unwrap_or(());
   }
 
+  fn write_standard_err(&self, line: &str) {
+    let mut whole = String::with_capacity(line.len() + 1);
+    whole.push_str(line);
+    whole.push('\n');
+    // A process whose standard error is closed loses the line, as Pekko's
+    // `System.err.println` to a closed stream does.
+    io::stderr().lock().write_all(whole.as_bytes()).unwrap_or(());
+  }
+
   fn wall_clock_millis(&self) -> Option<i64> {
     let since_epoch = match SystemTime::now().duration_since(UNIX_EPOCH) {
       | Ok(after) => i128::try_from(after.as_millis()).ok()?,
