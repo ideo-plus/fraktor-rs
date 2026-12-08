@@ -187,37 +187,46 @@ fn coordinated_shutdown_waker_does_not_deadlock_when_woken_under_future_lock() {
     }
   }
 
-  let mut system = new_system(CoordinatedShutdownConfig::default());
-  let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
-  let state = Arc::new(std::sync::Mutex::new((false, None)));
-  let task_state = Arc::clone(&state);
-  co.add_task("service-stop", "lock-held-wake", move || {
-    Box::pin(LockHeldWakeFuture { state: Arc::clone(&task_state) })
-  })
-  .unwrap();
+  let (done_tx, done_rx) = std::sync::mpsc::channel();
+  let worker = std::thread::spawn(move || {
+    let mut system = new_system(CoordinatedShutdownConfig::default());
+    let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+    let state = Arc::new(std::sync::Mutex::new((false, None)));
+    let task_state = Arc::clone(&state);
+    co.add_task("service-stop", "lock-held-wake", move || {
+      Box::pin(LockHeldWakeFuture { state: Arc::clone(&task_state) })
+    })
+    .unwrap();
 
-  let result = co.run(UnknownReason);
-  system.run_until_idle();
-  assert!(!result.is_completed(), "task must still be pending before wake");
+    let result = co.run(UnknownReason);
+    system.run_until_idle();
+    assert!(!result.is_completed(), "task must still be pending before wake");
 
-  let (tx, rx) = std::sync::mpsc::channel();
-  let notifier_state = Arc::clone(&state);
-  std::thread::spawn(move || {
-    // Intentionally hold the mutex across wake(), which deadlocks if wake()
-    // synchronously polls the future on the notifying thread.
-    let mut guard = notifier_state.lock().unwrap();
-    guard.0 = true;
-    let waker = guard.1.take().expect("first poll registered a waker");
-    waker.wake();
-    drop(guard);
-    let _ = tx.send(());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let notifier_state = Arc::clone(&state);
+    std::thread::spawn(move || {
+      // Intentionally hold the mutex across wake(), which deadlocks if wake()
+      // synchronously polls the future on the notifying thread.
+      let mut guard = notifier_state.lock().unwrap();
+      guard.0 = true;
+      let waker = guard.1.take().expect("first poll registered a waker");
+      waker.wake();
+      drop(guard);
+      let _ = tx.send(());
+    });
+
+    rx.recv_timeout(Duration::from_secs(1))
+      .expect("waking a CoordinatedShutdown task under its own lock timed out (deadlocked on waking thread)");
+    system.run_until_idle();
+    assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+    assert!(system.when_terminated().is_completed());
+    drop(system);
+    let _ = done_tx.send(());
   });
-
-  rx.recv_timeout(Duration::from_secs(1))
-    .expect("waking a CoordinatedShutdown task under its own lock timed out (deadlocked on waking thread)");
-  system.run_until_idle();
-  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
-  assert!(system.when_terminated().is_completed());
+  done_rx
+    .recv_timeout(Duration::from_secs(5))
+    .expect("waking a CoordinatedShutdown task under its own lock timed out (deadlocked)");
+  worker.join().expect("worker thread panicked");
 }
 
 // #1229: On a pooled system, waking a CoordinatedShutdown task while holding
@@ -333,40 +342,49 @@ fn coordinated_shutdown_waker_does_not_deadlock_with_inline_bootstrap_execution_
     }
   }
 
-  let setup = ActorSystemSetup::empty()
-    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
-    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(InlineTaskExecutor::new())));
-  let mut system =
-    ActorSystem::with_setup("CoordinatedShutdownInlineBootstrap", Arc::new(ChannelBoundary::new()), setup);
-  let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+  let (done_tx, done_rx) = std::sync::mpsc::channel();
+  let worker = std::thread::spawn(move || {
+    let setup = ActorSystemSetup::empty()
+      .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+      .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(InlineTaskExecutor::new())));
+    let mut system =
+      ActorSystem::with_setup("CoordinatedShutdownInlineBootstrap", Arc::new(ChannelBoundary::new()), setup);
+    let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
 
-  let state = Arc::new(std::sync::Mutex::new((false, None)));
-  let task_state = Arc::clone(&state);
-  co.add_task("service-stop", "inline-bootstrap-lock-held-wake", move || {
-    Box::pin(LockHeldWakeFuture { state: Arc::clone(&task_state) })
-  })
-  .unwrap();
+    let state = Arc::new(std::sync::Mutex::new((false, None)));
+    let task_state = Arc::clone(&state);
+    co.add_task("service-stop", "inline-bootstrap-lock-held-wake", move || {
+      Box::pin(LockHeldWakeFuture { state: Arc::clone(&task_state) })
+    })
+    .unwrap();
 
-  let result = co.run(UnknownReason);
-  system.run_until_idle();
-  assert!(!result.is_completed(), "task must still be pending before wake");
+    let result = co.run(UnknownReason);
+    system.run_until_idle();
+    assert!(!result.is_completed(), "task must still be pending before wake");
 
-  let (tx, rx) = std::sync::mpsc::channel();
-  let notifier_state = Arc::clone(&state);
-  std::thread::spawn(move || {
-    let mut guard = notifier_state.lock().unwrap();
-    guard.0 = true;
-    let waker = guard.1.take().expect("first poll registered a waker");
-    waker.wake();
-    drop(guard);
-    let _ = tx.send(());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let notifier_state = Arc::clone(&state);
+    std::thread::spawn(move || {
+      let mut guard = notifier_state.lock().unwrap();
+      guard.0 = true;
+      let waker = guard.1.take().expect("first poll registered a waker");
+      waker.wake();
+      drop(guard);
+      let _ = tx.send(());
+    });
+
+    rx.recv_timeout(Duration::from_secs(1))
+      .expect("waking under future lock timed out with inline BootstrapSetup execution context");
+    system.run_until_idle();
+    assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+    assert!(system.when_terminated().is_completed());
+    drop(system);
+    let _ = done_tx.send(());
   });
-
-  rx.recv_timeout(Duration::from_secs(1))
+  done_rx
+    .recv_timeout(Duration::from_secs(5))
     .expect("waking under future lock timed out with inline BootstrapSetup execution context");
-  system.run_until_idle();
-  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
-  assert!(system.when_terminated().is_completed());
+  worker.join().expect("worker thread panicked");
 }
 
 // #1229: A shutdown task calling `ActorSystem::terminate()` on the same system
@@ -403,4 +421,101 @@ fn coordinated_shutdown_task_calling_terminate_does_not_spin_on_itself() {
   let system = slot.lock().unwrap().take().expect("system returned to slot");
   assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
   assert!(system.when_terminated().is_completed());
+}
+
+// #1229: On a pooled system with `WaitingPermit`, an actor calling
+// `ActorSystem::terminate()` inside `receive` (holding the system permit) must
+// not spin in `drain_and_wait` waiting for a pool thread's internal task that
+// is itself blocked waiting for that same permit.
+#[test]
+fn coordinated_shutdown_terminate_while_holding_permit_does_not_deadlock_with_active_pool_task() {
+  struct TerminateInReceiveActor {
+    slot: Arc<std::sync::Mutex<Option<ActorSystem>>>,
+    proceed_tx: Option<std::sync::mpsc::Sender<()>>,
+    done_tx: Option<std::sync::mpsc::Sender<()>>,
+  }
+
+  impl Actor for TerminateInReceiveActor {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+      if let Some(tx) = self.proceed_tx.take() {
+        let _ = tx.send(());
+      }
+      std::thread::sleep(Duration::from_millis(20));
+      let mut sys = self.slot.lock().unwrap().take().expect("system is available inside receive");
+      drop(sys.terminate());
+      *self.slot.lock().unwrap() = Some(sys);
+      if let Some(tx) = self.done_tx.take() {
+        let _ = tx.send(());
+      }
+    }
+  }
+
+  let (done_tx, done_rx) = std::sync::mpsc::channel();
+  let worker = std::thread::spawn(move || {
+    let pool = Arc::new(ThreadPoolExecutorFactory::new(std::num::NonZeroUsize::new(2).unwrap()));
+    let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5));
+    let setup = ActorSystemSetup::empty()
+      .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+      .with_setup(dispatchers);
+    let mut system =
+      ActorSystem::with_setup("CoordinatedShutdownPermitDeadlock", Arc::new(ChannelBoundary::new()), setup);
+    let weak = system.downgrade();
+    let when_terminated = system.when_terminated();
+    let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+    let target = system.actor_of(Props::new(|| Idle));
+
+    let (task_started_tx, task_started_rx) = std::sync::mpsc::channel();
+    let (proceed_tx, proceed_rx) = std::sync::mpsc::channel();
+    let (receive_done_tx, receive_done_rx) = std::sync::mpsc::channel();
+    let slot: Arc<std::sync::Mutex<Option<ActorSystem>>> = Arc::new(std::sync::Mutex::new(None));
+
+    let actor_slot = Arc::clone(&slot);
+    let actor_proceed = std::sync::Mutex::new(Some(proceed_tx));
+    let actor_done = std::sync::Mutex::new(Some(receive_done_tx));
+    let caller = system.actor_of(Props::new(move || TerminateInReceiveActor {
+      slot: Arc::clone(&actor_slot),
+      proceed_tx: actor_proceed.lock().unwrap().take(),
+      done_tx: actor_done.lock().unwrap().take(),
+    }));
+    system.run_until_idle();
+
+    let task_weak = weak.clone();
+    let task_target = target.clone();
+    let proceed_rx = std::sync::Mutex::new(proceed_rx);
+    co.add_task("service-stop", "stop-target-needs-permit", move || {
+      let _ = task_started_tx.send(());
+      let _ = proceed_rx.lock().unwrap().recv();
+      task_weak.stop(&task_target);
+      ready(Ok(()))
+    })
+    .unwrap();
+
+    *slot.lock().unwrap() = Some(system);
+
+    let result = co.run(UnknownReason);
+    task_started_rx.recv_timeout(Duration::from_secs(5)).expect("shutdown task started on pool");
+
+    caller.tell("trigger-terminate", caller.clone());
+    weak.run_until_idle();
+
+    receive_done_rx
+      .recv_timeout(Duration::from_secs(5))
+      .expect("calling terminate() while holding permit deadlocked with active pool task");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !result.is_completed() || !when_terminated.is_completed() {
+      assert!(std::time::Instant::now() < deadline, "CoordinatedShutdown did not finish after receive returned");
+      weak.run_until_idle();
+      std::thread::sleep(Duration::from_millis(5));
+    }
+    let system = slot.lock().unwrap().take().expect("system returned to slot");
+    assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+    assert!(system.when_terminated().is_completed());
+    drop(system);
+    let _ = done_tx.send(());
+  });
+  done_rx
+    .recv_timeout(Duration::from_secs(10))
+    .expect("terminate() while holding permit deadlocked with active pool task");
+  worker.join().expect("worker thread panicked");
 }

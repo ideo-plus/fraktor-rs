@@ -151,6 +151,7 @@ impl TaskExecutor for InternalTaskExecutor {
       let ran_inline = Arc::new(AtomicBool::new(false));
       let ticket_in_execute = Arc::clone(&in_execute);
       let ticket_ran_inline = Arc::clone(&ran_inline);
+      let ticket_manual = self.manual.clone();
       let this = self.this.clone();
       let ticket: Box<dyn FnOnce() + Send> = Box::new(move || {
         let same_call = ticket_in_execute.load(Ordering::Acquire) && (submitter.is_none() || context_id() == submitter);
@@ -160,6 +161,9 @@ impl TaskExecutor for InternalTaskExecutor {
           // `BootstrapSetup`). Leave the task queued for manual driving
           // instead of polling inline on the waking thread (#1229).
           ticket_ran_inline.store(true, Ordering::Release);
+          if let Some(manual) = ticket_manual.upgrade() {
+            manual.notify();
+          }
           return;
         }
         if let Some(executor) = this.upgrade() {
