@@ -25,7 +25,7 @@ use fraktor_actor_port::{ConditionTicket, QueueCondition};
 
 use super::BoundedBlockingQueue;
 use crate::kernel::{
-  bounded_blocking_queue::{DrainTarget, Tagged},
+  collections::bounded_blocking_queue::{DrainTarget, Tagged},
   sync::SpinLockFactory,
 };
 

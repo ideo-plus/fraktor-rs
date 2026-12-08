@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use std::panic::{self, AssertUnwindSafe};
 
 use super::PriorityBackingQueue;
-use crate::kernel::bounded_blocking_queue::BackingQueue;
+use crate::kernel::collections::bounded_blocking_queue::BackingQueue;
 
 fn queue_of(values: &[u32]) -> PriorityBackingQueue<u32> {
   let mut queue = PriorityBackingQueue::stable();

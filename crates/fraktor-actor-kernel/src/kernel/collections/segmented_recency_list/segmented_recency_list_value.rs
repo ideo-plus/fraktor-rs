@@ -44,7 +44,7 @@ mod tests;
 /// Pekko pairs doubly linked lists with a hash map. The kernel has no hash
 /// map, so the port keeps each order in a map keyed by a placement sequence
 /// number and looks values up in an ordered map, as
-/// [`RecencyList`](crate::kernel::recency_list::RecencyList) does. Values
+/// [`RecencyList`](crate::kernel::collections::recency_list::RecencyList) does. Values
 /// therefore need `Ord` instead of a hash. Each placement, lookup and removal
 /// takes logarithmic time, so an operation that demotes or removes `k` values
 /// takes `O(k log n)` instead of Pekko's `O(k)`.

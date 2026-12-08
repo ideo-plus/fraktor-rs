@@ -31,7 +31,7 @@
 use alloc::{string::ToString, vec::Vec};
 
 use super::FastFrequencySketch;
-use crate::kernel::frequency_sketch::{bits::Bits, FastFrequencySketchSettings};
+use crate::kernel::collections::frequency_sketch::{bits::Bits, FastFrequencySketchSettings};
 
 // The size after every thousandth of 5000 increments of `((i * 7919) % 613).toString`.
 fn trace(reset_multiplier: f64) -> Vec<i32> {

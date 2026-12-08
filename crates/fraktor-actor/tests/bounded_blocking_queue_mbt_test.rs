@@ -41,7 +41,7 @@ use fraktor_actor_kernel::kernel::{
   actor::actor_system::ActorSystem,
   actor_path::ActorPath,
   actor_ref::ActorRef,
-  bounded_blocking_queue::{BackingQueue, BoundedBlockingQueue, PriorityBackingQueue, Tagged},
+  collections::bounded_blocking_queue::{BackingQueue, BoundedBlockingQueue, PriorityBackingQueue, Tagged},
   dispatch::{BoundedPriorityQueue, MessagePriority, MessageQueue},
   executor::ShardBoundary,
   message::{Envelope, Message},

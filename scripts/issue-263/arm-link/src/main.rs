@@ -16,7 +16,7 @@ use core::{
   ptr::null_mut,
 };
 
-use fraktor_actor_kernel::kernel::double_linked_list::DoubleLinkedList;
+use fraktor_actor_kernel::kernel::collections::double_linked_list::DoubleLinkedList;
 
 // The empty list needs no allocation. Fail any allocation if the ELF is run.
 struct LinkOnlyAllocator;

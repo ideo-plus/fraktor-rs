@@ -11,7 +11,7 @@
       "name": "FraktorBits",
       "lake_target": "FraktorBits",
       "rust_paths": [
-        "crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits.rs"
+        "crates/fraktor-actor-kernel/src/kernel/collections/frequency_sketch/bits.rs"
       ],
       "lean_paths": [
         "tools/lean/FraktorBits.lean",
@@ -20,7 +20,7 @@
       "axioms_file": null,
       "extract": {
         "crate_dir": "crates/fraktor-actor-kernel",
-        "start_from": "crate::kernel::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::frequency_sketch::bits::Bits::power_of_two_exponent",
+        "start_from": "crate::kernel::collections::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::collections::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::collections::frequency_sketch::bits::Bits::power_of_two_exponent",
         "rustc_cap_lints": true,
         "cargo_args": ["-p", "fraktor-actor-kernel"],
         "llbc_name": "Generated.llbc",

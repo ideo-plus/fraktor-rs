@@ -74,7 +74,7 @@
 
 use std::collections::HashMap;
 
-use fraktor_actor_kernel::kernel::frequency_sketch::{
+use fraktor_actor_kernel::kernel::collections::frequency_sketch::{
   FastFrequencySketch, FastFrequencySketchSettings, FrequencySketch, FrequencySketchSettings,
 };
 

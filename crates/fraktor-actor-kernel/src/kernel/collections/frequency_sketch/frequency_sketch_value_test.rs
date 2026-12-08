@@ -33,7 +33,7 @@ use alloc::{string::ToString, vec::Vec};
 mod frequency_sketch_mbt_test;
 
 use super::FrequencySketch;
-use crate::kernel::frequency_sketch::{bits::Bits, FrequencySketchSettings};
+use crate::kernel::collections::frequency_sketch::{bits::Bits, FrequencySketchSettings};
 
 fn sketch(reset_multiplier: f64, counter_bits: i32) -> FrequencySketch<str> {
   FrequencySketch::new(100, FrequencySketchSettings { reset_multiplier, counter_bits, ..Default::default() })
