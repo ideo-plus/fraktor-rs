@@ -18,13 +18,27 @@
 // an actor that is not a pool.
 // systemActorOf attaches the actor below /system in the same way
 // (ActorSystem.scala:941-942), so the system guardian's turn behaves alike;
-// the `attachSystem*` actions name that entry for the replay. The checks
-// that refuse the call itself (name, state, configuration) do not change and
-// are not modelled here.
+// the `attachSystem*` actions name that entry for the replay. Synchronous
+// actorOf refusals — invalid actor names (ActorSystemSpec.scala:138,155,163,
+// Children.scala:268-276), duplicate names (ChildrenContainer.scala:145-148),
+// and terminating/terminated system state (ActorSystemSpec.scala:303-330,
+// Children.scala:305-307) — reject the call before attaching without building
+// a queue or altering the existing actor.
 
 module top_level_attach {
   type Phase = Detached | Refused | Waiting | Running | Failed | Down
-  type Mode = Fixed | RefuseQueue | SkipInitFailure | RefusePool | BuildAtAttach
+  type SystemState = SystemRunning | SystemTerminating | SystemTerminated
+  type ActorName = ValidName | InvalidName
+  type Rejection = NoRejection | InvalidActorName | DuplicateActorName | SystemShuttingDown
+  type Mode =
+    | Fixed
+    | RefuseQueue
+    | SkipInitFailure
+    | RefusePool
+    | BuildAtAttach
+    | AcceptInvalidName
+    | AcceptDuplicateName
+    | AcceptWhileTerminating
   type Observation = {
     returned: bool,
     started: int,
@@ -35,6 +49,14 @@ module top_level_attach {
     systemDown: bool,
     queueBuilt: int,
   }
+  type AttachAttempt = {
+    attempted: bool,
+    name: ActorName,
+    duplicate: bool,
+    duringShutdown: bool,
+    accepted: bool,
+    rejection: Rejection,
+  }
 
   var phase: Phase
   var queueFails: bool
@@ -42,12 +64,27 @@ module top_level_attach {
   var pooled: bool
   var pending: List[int]
   var obs: Observation
+  var systemState: SystemState
+  var shutdownRequested: bool
+  var lastAttempt: AttachAttempt
 
   pure val idle: Observation =
     {
       returned: false, started: 0, initFailures: 0, terminated: false, delivered: [], deadLetters: [], systemDown: false,
       queueBuilt: 0,
     }
+
+  pure val noAttempt: AttachAttempt =
+    {
+      attempted: false, name: ValidName, duplicate: false, duringShutdown: false, accepted: false,
+      rejection: NoRejection,
+    }
+
+  pure def expectedRejection(name: ActorName, shuttingDown: bool, duplicate: bool): Rejection =
+    if (name == InvalidName) InvalidActorName
+    else if (shuttingDown) SystemShuttingDown
+    else if (duplicate) DuplicateActorName
+    else NoRejection
 
   action init = all {
     phase' = Detached,
@@ -56,21 +93,35 @@ module top_level_attach {
     pooled' = false,
     pending' = [],
     obs' = idle,
+    systemState' = SystemRunning,
+    shutdownRequested' = false,
+    lastAttempt' = noAttempt,
   }
 
   // The caller attaches the actor; `fails` says whether its queue throws.
   action attachUsing(fails: bool, mode: Mode): bool = all {
     phase == Detached,
+    systemState == SystemRunning,
     queueFails' = fails,
     routeeRefused' = false,
     pooled' = false,
     pending' = pending,
+    systemState' = systemState,
+    shutdownRequested' = shutdownRequested,
     if (fails and mode == RefuseQueue) all {
       phase' = Refused,
       obs' = { ...obs, queueBuilt: 1 },
+      lastAttempt' = {
+        attempted: true, name: ValidName, duplicate: false, duringShutdown: false, accepted: false,
+        rejection: NoRejection,
+      },
     } else all {
       phase' = Waiting,
       obs' = { ...obs, returned: true, queueBuilt: if (mode == BuildAtAttach) 1 else 0 },
+      lastAttempt' = {
+        attempted: true, name: ValidName, duplicate: false, duringShutdown: false, accepted: true,
+        rejection: NoRejection,
+      },
     },
   }
 
@@ -85,16 +136,27 @@ module top_level_attach {
   // deployment for the routee's path is refused.
   action attachPoolUsing(refused: bool, mode: Mode): bool = all {
     phase == Detached,
+    systemState == SystemRunning,
     queueFails' = false,
     routeeRefused' = refused,
     pooled' = true,
     pending' = pending,
+    systemState' = systemState,
+    shutdownRequested' = shutdownRequested,
     if (refused and mode == RefusePool) all {
       phase' = Refused,
       obs' = obs,
+      lastAttempt' = {
+        attempted: true, name: ValidName, duplicate: false, duringShutdown: false, accepted: false,
+        rejection: NoRejection,
+      },
     } else all {
       phase' = Waiting,
       obs' = { ...obs, returned: true },
+      lastAttempt' = {
+        attempted: true, name: ValidName, duplicate: false, duringShutdown: false, accepted: true,
+        rejection: NoRejection,
+      },
     },
   }
 
@@ -104,6 +166,73 @@ module top_level_attach {
   action attachSystemPoolUsing(refused: bool, mode: Mode): bool = attachPoolUsing(refused, mode)
 
   action attachSystemPoolWith(refused: bool): bool = attachSystemPoolUsing(refused, Fixed)
+
+  // Synchronous actorOf refusal for invalid name, terminating/terminated
+  // system, or duplicate name (evaluated in Pekko's Children.attachChild order).
+  action attemptRefusedAttachUsing(name: ActorName, mode: Mode): bool = {
+    val isDuplicate = Set(Waiting, Running).contains(phase)
+    val isShuttingDown = systemState != SystemRunning
+    val reason = expectedRejection(name, isShuttingDown, isDuplicate)
+    val leaked =
+      (reason == InvalidActorName and mode == AcceptInvalidName)
+        or (reason == SystemShuttingDown and mode == AcceptWhileTerminating)
+        or (reason == DuplicateActorName and mode == AcceptDuplicateName)
+    all {
+      reason != NoRejection,
+      phase' = phase,
+      queueFails' = queueFails,
+      routeeRefused' = routeeRefused,
+      pooled' = pooled,
+      pending' = pending,
+      obs' = obs,
+      systemState' = systemState,
+      shutdownRequested' = shutdownRequested,
+      lastAttempt' = {
+        attempted: true,
+        name: name,
+        duplicate: isDuplicate,
+        duringShutdown: isShuttingDown,
+        accepted: leaked,
+        rejection: if (leaked) NoRejection else reason,
+      },
+    }
+  }
+
+  action attemptRefusedAttach = {
+    nondet name = Set(ValidName, InvalidName).oneOf()
+    attemptRefusedAttachUsing(name, Fixed)
+  }
+
+  // ActorSystem.terminate() initiates shutdown; once terminating, actorOf is
+  // denied until and after termination completes.
+  action beginShutdown: bool = all {
+    systemState == SystemRunning,
+    phase' = phase,
+    queueFails' = queueFails,
+    routeeRefused' = routeeRefused,
+    pooled' = pooled,
+    pending' = pending,
+    obs' = obs,
+    systemState' = SystemTerminating,
+    shutdownRequested' = true,
+    lastAttempt' = lastAttempt,
+  }
+
+  action completeShutdown: bool = all {
+    systemState == SystemTerminating,
+    phase' = if (Set(Waiting, Running).contains(phase)) Down else phase,
+    queueFails' = queueFails,
+    routeeRefused' = routeeRefused,
+    pooled' = pooled,
+    pending' = pending,
+    obs' = if (Set(Waiting, Running).contains(phase))
+      { ...obs, terminated: true, systemDown: true }
+    else
+      { ...obs, systemDown: true },
+    systemState' = SystemTerminated,
+    shutdownRequested' = shutdownRequested,
+    lastAttempt' = lastAttempt,
+  }
 
   action attach = {
     nondet fails = Set(false, true).oneOf()
@@ -127,6 +256,9 @@ module top_level_attach {
     queueFails' = queueFails,
     routeeRefused' = routeeRefused,
     pooled' = pooled,
+    systemState' = systemState,
+    shutdownRequested' = shutdownRequested,
+    lastAttempt' = lastAttempt,
     if (phase == Failed) all {
       pending' = pending,
       obs' = { ...obs, deadLetters: obs.deadLetters.append(nextMessage) },
@@ -144,28 +276,41 @@ module top_level_attach {
     routeeRefused' = routeeRefused,
     pooled' = pooled,
     pending' = [],
+    shutdownRequested' = shutdownRequested,
+    lastAttempt' = lastAttempt,
     val built = if (pooled) obs.queueBuilt else 1
     match phase {
       | Waiting =>
         if (routeeRefused) all {
           phase' = Down,
+          systemState' = SystemTerminated,
           obs' = { ...obs, terminated: true, systemDown: true, deadLetters: obs.deadLetters.concat(pending) },
         } else if (queueFails and mode != SkipInitFailure) all {
           phase' = Failed,
+          systemState' = systemState,
           obs' = { ...obs, initFailures: obs.initFailures + 1, terminated: true,
                    deadLetters: obs.deadLetters.concat(pending), queueBuilt: built },
         } else all {
           phase' = Running,
+          systemState' = systemState,
           obs' = { ...obs, started: obs.started + 1, delivered: obs.delivered.concat(pending), queueBuilt: built },
         }
-      | Running => all { phase' = Running, obs' = { ...obs, delivered: obs.delivered.concat(pending) } }
-      | _ => all { phase' = Failed, obs' = { ...obs, deadLetters: obs.deadLetters.concat(pending) } }
+      | Running => all {
+          phase' = Running,
+          systemState' = systemState,
+          obs' = { ...obs, delivered: obs.delivered.concat(pending) },
+        }
+      | _ => all {
+          phase' = Failed,
+          systemState' = systemState,
+          obs' = { ...obs, deadLetters: obs.deadLetters.concat(pending) },
+        }
     },
   }
 
   action drive = driveUsing(Fixed)
 
-  action step = any { attach, tell, drive }
+  action step = any { attach, attemptRefusedAttach, beginShutdown, completeShutdown, tell, drive }
 
   val waitsForTheGuardian = phase == Waiting implies (obs.started == 0 and obs.delivered == [] and obs.deadLetters == [])
 
@@ -173,7 +318,7 @@ module top_level_attach {
     obs.returned,
     obs.started == 0,
     obs.delivered == [],
-    phase == Waiting or (obs.initFailures == 1 and obs.terminated),
+    phase == Waiting or (obs.initFailures == 1 and obs.terminated) or (shutdownRequested and obs.terminated),
   }
 
   val routeeRefusalFailsTheGuardian = routeeRefused implies all {
@@ -184,12 +329,14 @@ module top_level_attach {
     phase == Waiting or (obs.systemDown and obs.terminated),
   }
 
-  val onlyARefusedRouteeStopsTheSystem = obs.systemDown implies routeeRefused
+  val onlyARefusedRouteeStopsTheSystem = (obs.systemDown and not(shutdownRequested)) implies routeeRefused
 
   val healthyActorStartsOnce = not(queueFails or routeeRefused) implies all {
     obs.initFailures == 0,
-    not(obs.terminated),
-    obs.started == (if (phase == Running) 1 else 0),
+    not(shutdownRequested) implies not(obs.terminated),
+    if (phase == Running) obs.started == 1
+    else if (phase == Down) obs.started <= 1
+    else obs.started == 0,
   }
 
   val keepsTheOrder = all {
@@ -202,10 +349,35 @@ module top_level_attach {
     obs.queueBuilt <= 1,
   }
 
+  val systemStateMatchesDown = all {
+    obs.systemDown iff systemState == SystemTerminated,
+    shutdownRequested implies systemState != SystemRunning,
+  }
+
+  val invalidActorNameIsRefused =
+    (lastAttempt.attempted and lastAttempt.name == InvalidName) implies all {
+      not(lastAttempt.accepted),
+      lastAttempt.rejection == InvalidActorName,
+    }
+
+  val shuttingDownRefusesActorOf =
+    (lastAttempt.attempted and lastAttempt.name == ValidName and lastAttempt.duringShutdown) implies all {
+      not(lastAttempt.accepted),
+      lastAttempt.rejection == SystemShuttingDown,
+    }
+
+  val duplicateActorNameIsRefused =
+    (lastAttempt.attempted and lastAttempt.name == ValidName and not(lastAttempt.duringShutdown) and lastAttempt.duplicate) implies all {
+      not(lastAttempt.accepted),
+      lastAttempt.rejection == DuplicateActorName,
+    }
+
   val invariant = all {
     queueBuiltInTheGuardianTurn,
     waitsForTheGuardian, queueFailureFailsInitialization, routeeRefusalFailsTheGuardian,
     onlyARefusedRouteeStopsTheSystem, healthyActorStartsOnce, keepsTheOrder,
+    systemStateMatchesDown,
+    invalidActorNameIsRefused, shuttingDownRefusesActorOf, duplicateActorNameIsRefused,
   }
 
   run startsInTheGuardianTurnTest =
@@ -262,4 +434,72 @@ module top_level_attach {
       .then(tell).expect(invariant and not(obs.systemDown))
       .then(drive).expect(invariant and obs.systemDown and obs.terminated and obs.started == 0
         and obs.deadLetters == [1])
+
+  // Positive witnesses for synchronous actorOf refusals (#1853).
+  run invalidActorNameIsRefusedTest =
+    init.then(attemptRefusedAttachUsing(InvalidName, Fixed))
+      .expect(invariant and phase == Detached and not(obs.returned) and obs.queueBuilt == 0
+        and not(lastAttempt.accepted) and lastAttempt.rejection == InvalidActorName)
+      .then(attachWith(false)).expect(invariant and phase == Waiting and obs.returned)
+
+  run duplicateActorNameIsRefusedTest =
+    init.then(attachWith(false)).expect(invariant and phase == Waiting)
+      .then(attemptRefusedAttachUsing(ValidName, Fixed))
+      .expect(invariant and phase == Waiting and not(lastAttempt.accepted)
+        and lastAttempt.rejection == DuplicateActorName)
+      .then(drive).expect(invariant and phase == Running and obs.started == 1)
+      .then(attemptRefusedAttachUsing(ValidName, Fixed))
+      .expect(invariant and phase == Running and obs.started == 1 and not(lastAttempt.accepted)
+        and lastAttempt.rejection == DuplicateActorName)
+
+  run terminatingSystemRefusesActorOfTest =
+    init.then(beginShutdown).expect(invariant and systemState == SystemTerminating)
+      .then(attemptRefusedAttachUsing(ValidName, Fixed))
+      .expect(invariant and phase == Detached and not(obs.returned) and not(lastAttempt.accepted)
+        and lastAttempt.rejection == SystemShuttingDown)
+      .then(completeShutdown).expect(invariant and systemState == SystemTerminated and obs.systemDown)
+      .then(attemptRefusedAttachUsing(ValidName, Fixed))
+      .expect(invariant and phase == Detached and not(obs.returned) and not(lastAttempt.accepted)
+        and lastAttempt.rejection == SystemShuttingDown)
+
+  // Negative controls for synchronous actorOf refusal leaks (#1853).
+  run acceptInvalidNameViolatesInvariantTest =
+    init.then(attemptRefusedAttachUsing(InvalidName, AcceptInvalidName))
+      .expect(lastAttempt.accepted and not(invalidActorNameIsRefused) and not(invariant))
+
+  run acceptDuplicateNameViolatesInvariantTest =
+    init.then(attachWith(false))
+      .then(attemptRefusedAttachUsing(ValidName, AcceptDuplicateName))
+      .expect(lastAttempt.accepted and not(duplicateActorNameIsRefused) and not(invariant))
+
+  run acceptWhileTerminatingViolatesInvariantTest =
+    init.then(beginShutdown)
+      .then(attemptRefusedAttachUsing(ValidName, AcceptWhileTerminating))
+      .expect(lastAttempt.accepted and not(shuttingDownRefusesActorOf) and not(invariant))
+
+  run acceptAfterTerminatedViolatesInvariantTest =
+    init.then(beginShutdown)
+      .then(completeShutdown)
+      .then(attemptRefusedAttachUsing(ValidName, AcceptWhileTerminating))
+      .expect(lastAttempt.accepted and not(shuttingDownRefusesActorOf) and not(invariant))
+
+  // Negative controls for the 4 broken modes (#1852).
+  run refuseQueueViolatesInvariantTest =
+    init.then(attachUsing(true, RefuseQueue))
+      .expect(phase == Refused and not(obs.returned) and not(queueFailureFailsInitialization) and not(invariant))
+
+  run skipInitFailureViolatesInvariantTest =
+    init.then(attachWith(true))
+      .then(tell)
+      .then(driveUsing(SkipInitFailure))
+      .expect(phase == Running and obs.started == 1 and obs.initFailures == 0
+        and not(queueFailureFailsInitialization) and not(invariant))
+
+  run refusePoolViolatesInvariantTest =
+    init.then(attachPoolUsing(true, RefusePool))
+      .expect(phase == Refused and not(obs.returned) and not(routeeRefusalFailsTheGuardian) and not(invariant))
+
+  run buildAtAttachViolatesInvariantTest =
+    init.then(attachUsing(false, BuildAtAttach))
+      .expect(phase == Waiting and obs.queueBuilt == 1 and not(queueBuiltInTheGuardianTurn) and not(invariant))
 }
