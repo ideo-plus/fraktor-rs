@@ -200,12 +200,14 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Returns the executor of the system's default dispatcher.
   ///
   /// Mirrors `ActorSystem.executionContext` (`ActorSystem.scala:111`),
-  /// which is `classicSystem.dispatcher`. Unlike Pekko's dispatcher, the
-  /// executor runs a task on the caller for now, so a panicking task unwinds
-  /// to the caller instead of being reported as an `Error` (#1913,
-  /// `docs/pekko-differences.md`).
+  /// which is `classicSystem.dispatcher`. On a boundary with threads, tasks
+  /// run on the default dispatcher's executor without blocking the caller,
+  /// task panics are caught and reported as `Error` events with log source
+  /// `TaskInvocation`, and explicit `report_failure` calls use
+  /// `org.apache.pekko.dispatch.Dispatcher`. On a `no_std` boundary without
+  /// threads, tasks run inline while still reporting caught panics.
   pub fn execution_context(&self) -> Arc<dyn TaskExecutor> {
-    self.classic.default_task_executor()
+    self.classic.execution_context()
   }
 
   /// Starts an actor below `/system` named `name` that runs `behavior`.

@@ -263,6 +263,12 @@ impl DispatcherPool {
     context.is_some_and(|context| context.is_handing_on_current_context())
   }
 
+  /// Returns the executor of `default_slot`, when the pool has one.
+  pub(crate) fn default_executor(&self) -> Option<Arc<dyn DispatcherExecutor>> {
+    let slot = self.default_slot?;
+    self.slots.with(|slots| slots.executors.get(&slot).cloned())
+  }
+
   /// Hands `task` directly to the executor of `default_slot`, without taking
   /// the system's permit first, as Pekko's `internalDispatcher` runs
   /// `CoordinatedShutdown` continuations (`CoordinatedShutdown.scala:717`).

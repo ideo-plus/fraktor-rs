@@ -22,7 +22,7 @@ use core::time::Duration;
 use crate::kernel::message::Envelope;
 use crate::kernel::sync::Arc;
 use fraktor_actor_port::supervision::FailureCatcher;
-use fraktor_actor_port::{ThreadFactory, WakeSignal};
+use fraktor_actor_port::{DispatcherExecutorFactory, ThreadFactory, WakeSignal};
 
 /// The transport that carries the messages that have no mailbox to go to.
 ///
@@ -83,6 +83,18 @@ pub trait ShardBoundary: Send + Sync {
   /// when it starts, and keeps what it gets. A boundary without threads, as
   /// on a bare-metal target, returns `None`.
   fn thread_factory(&self, _system_name: &str) -> Option<Arc<dyn ThreadFactory>> {
+    None
+  }
+
+  /// Returns the factory for the default dispatcher's executor, when the
+  /// platform has threads.
+  ///
+  /// Mirrors the `ExecutorService` behind Pekko's default dispatcher
+  /// (`Dispatcher.scala:103-113`), used by `ActorSystem::execution_context`
+  /// when no explicit dispatcher executor was registered in
+  /// `ActorSystemSetup`. A boundary without threads, as on a bare-metal
+  /// target, returns `None`, and tasks run inline.
+  fn default_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
     None
   }
 

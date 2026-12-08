@@ -39,6 +39,7 @@ use super::all_for_one_children::AllForOneChildren;
 use super::boundary_gate::BoundaryGate;
 use super::child_names::ChildNames;
 use super::clock_generation::ClockGeneration;
+use super::dispatcher_execution_context::DispatcherExecutionContext;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use super::end_stage::{EndStage, SystemDown};
 use super::executor_id::ExecutorId;
@@ -1497,6 +1498,7 @@ pub(crate) struct SharedTables {
   scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
   dispatcher_task_executor: Arc<DispatcherTaskExecutor>,
+  dispatcher_execution_context: Arc<DispatcherExecutionContext>,
   internal_task_executor: Arc<InternalTaskExecutor>,
   not_influence_receive_timeout: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   routes_closed: Arc<AtomicBool>,
@@ -1704,6 +1706,13 @@ impl Executor {
     let event_sink = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SharedTables::event_sink", None));
     let dispatcher_task_executor = Arc::new(DispatcherTaskExecutor::new(Arc::clone(&event_sink)));
     let default_task_executor: Arc<dyn TaskExecutor> = dispatcher_task_executor.clone();
+    let default_pool_name = alloc::format!("{}-{DEFAULT_DISPATCHER_ID}", root.root().address().system());
+    let dispatcher_execution_context = Arc::new(DispatcherExecutionContext::new(
+      default_pool_name,
+      Arc::downgrade(&manual),
+      Arc::clone(&event_sink),
+      boundary.default_dispatcher_executor_factory(),
+    ));
     let internal_task_executor =
       InternalTaskExecutor::new(Arc::downgrade(&manual), Arc::downgrade(&dispatcher_task_executor));
     let state = ExecutorState {
@@ -1810,6 +1819,7 @@ impl Executor {
       scheduler,
       default_task_executor,
       dispatcher_task_executor,
+      dispatcher_execution_context,
       internal_task_executor,
       not_influence_receive_timeout: Arc::new(LockCell::new(
         SpinLockFactory.new_lock(),
@@ -3646,6 +3656,7 @@ impl SharedTables {
   /// Installs the event stream the system publishes its own events to.
   pub(crate) fn set_event_stream(&self, stream: EventStream) {
     self.dispatcher_task_executor.set_event_stream(stream.clone());
+    self.dispatcher_execution_context.set_event_stream(stream.clone());
     let (previous, tick_duration_warning) =
       self.inner.with(|s| (s.event_stream.replace(stream), s.tick_duration_warning.take()));
     drop(previous);
@@ -4232,6 +4243,11 @@ impl SharedTables {
   /// Returns a weak handle to the system's default task executor.
   pub(crate) fn default_task_executor_weak(&self) -> Weak<dyn TaskExecutor> {
     Arc::downgrade(&self.default_task_executor)
+  }
+
+  /// Returns the execution context of the system's default dispatcher.
+  pub(crate) fn execution_context(&self) -> Arc<dyn TaskExecutor> {
+    Arc::clone(&self.dispatcher_execution_context) as Arc<dyn TaskExecutor>
   }
 
   /// Returns the system's internal task executor for non-reentrant
@@ -9492,6 +9508,7 @@ impl SharedTables {
     if let Some(pool) = self.manual.pool() {
       pool.shutdown();
     }
+    self.dispatcher_execution_context.shutdown();
     drop(pending);
     drop(waiting_fn);
     drop(fn_refs);
