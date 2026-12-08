@@ -295,8 +295,12 @@ impl TestKit {
   }
 
   /// Stops the actor system, corresponding to Pekko's `shutdown()`.
+  ///
+  /// Pekko's `shutdownActorSystem` calls `terminate()` and then waits for
+  /// `whenTerminated` (`TestKit.scala`). The system's own work is driven on
+  /// this thread while it ends.
   pub fn shutdown(&mut self) {
-    self.system.terminate();
+    self.system.terminate_and_run();
   }
 
   fn default_timeout(&self) -> Duration {

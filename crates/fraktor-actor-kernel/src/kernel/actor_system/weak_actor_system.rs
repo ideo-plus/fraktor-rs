@@ -461,13 +461,13 @@ impl WeakActorSystem {
     self.scheduler.upgrade().is_none_or(|scheduler| scheduler.is_closed())
   }
 
-  /// Terminates the system without running its coordinated shutdown.
+  /// Starts the end of the system without running its coordinated shutdown.
   ///
   /// Mirrors `ActorSystemImpl.finalTerminate` (`ActorSystem.scala:1143-1148`),
-  /// which the coordinated shutdown calls in its last phase. Calling it again
-  /// changes nothing.
+  /// which the coordinated shutdown calls in its last phase and which only
+  /// asks the guardian to stop. Calling it again changes nothing.
   pub(crate) fn final_terminate(&self) {
-    Executor::lend(&self.upgrade(), |executor| executor.terminate_system());
+    Executor::lend(&self.upgrade(), |executor| executor.begin_termination());
   }
 
   /// Asks the guardian of `target` to stop it, from any thread, when `target`

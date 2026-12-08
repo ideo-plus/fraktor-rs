@@ -293,7 +293,7 @@ fn termination_with_pending_mail_emits_no_dead_letter_logs() {
   let actor = system.actor_of(echo_actor_props());
   let sender = system.dead_letters();
   actor.tell(1_i32, sender.clone());
-  system.terminate();
+  system.terminate_and_run();
   actor.tell(2_i32, sender);
   assert!(!logs.0.lock().unwrap().iter().any(|s| s.contains("dead letters encountered")));
 }
@@ -333,7 +333,7 @@ fn stream_handles_accept_subscriptions_after_termination_and_drop() {
     let actor = system.actor_of(echo_actor_props());
     let stream = system.event_stream();
     if terminate {
-      system.terminate();
+      system.terminate_and_run();
     } else {
       drop(system);
     }
@@ -1172,7 +1172,7 @@ fn terminating_during_watching_discards_later_registers() {
       let target = system.actor_of(echo_actor_props());
       first.stream.subscribe(Some(target.clone()), EventClass::of::<i32>());
       system.run_one();
-      system.terminate();
+      system.terminate_and_run();
       let logs = first.logs.clone();
       first.release().unwrap();
       assert!(!system.run_one());
@@ -1215,7 +1215,7 @@ fn terminate_closes_peer_before_dropping_held_function_ref() {
     system.stop(&held);
     drop(held);
     assert!(!dropped.load(Ordering::SeqCst));
-    system.terminate();
+    system.terminate_and_run();
     assert!(system.is_terminated());
     assert!(dropped.load(Ordering::SeqCst));
     first.release().unwrap();

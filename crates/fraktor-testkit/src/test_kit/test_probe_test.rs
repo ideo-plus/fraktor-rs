@@ -105,7 +105,7 @@ fn fish_for_message_updates_last_message() {
 #[should_panic(expected = "terminat")]
 fn creating_a_probe_after_terminate_is_rejected() {
   let mut system = ActorSystem::new("TestProbeTest", Arc::new(ChannelBoundary::new()));
-  system.terminate();
+  system.terminate_and_run();
 
   let _probe = TestProbe::new(&mut system);
 }

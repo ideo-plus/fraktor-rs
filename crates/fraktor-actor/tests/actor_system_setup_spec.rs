@@ -134,6 +134,6 @@ fn be_available_from_the_extended_actor_system() {
 
   assert_eq!(system.setup().get::<DummySetup>(), Some(&setup));
 
-  system.terminate();
+  system.terminate_and_run();
   assert!(system.is_terminated());
 }

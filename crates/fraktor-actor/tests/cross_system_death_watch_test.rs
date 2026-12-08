@@ -193,8 +193,8 @@ fn r2a_event_stream_unsubscribes_cross_system_actor_on_individual_stop() {
     "stopped cross-system actor must have been unsubscribed"
   );
 
-  sys_a.terminate();
-  sys_b.terminate();
+  sys_a.terminate_and_run();
+  sys_b.terminate_and_run();
 }
 
 #[test]
@@ -213,7 +213,7 @@ fn r2b_event_stream_unsubscribes_cross_system_probe_on_system_termination() {
   sys_b.run_until_idle();
   assert_eq!(probe_b.expect_msg_type::<EventA>(), EventA("before-terminate"));
 
-  sys_b.terminate();
+  sys_b.terminate_and_run();
   assert!(sys_b.is_terminated());
   sys_a.run_until_idle();
   assert!(
@@ -221,7 +221,7 @@ fn r2b_event_stream_unsubscribes_cross_system_probe_on_system_termination() {
     "terminated cross-system TestProbe must have been unsubscribed"
   );
 
-  sys_a.terminate();
+  sys_a.terminate_and_run();
 }
 
 // R3: EventStreamSpec.scala:397-452 (two systems, debug watching/unwatching for cross-system TestProbe).
@@ -297,7 +297,7 @@ fn r4_event_stream_auto_unsubscribes_ask_replier_after_reply() {
     "completed ask temporary replier must have been unsubscribed from EventStream"
   );
 
-  sys.terminate();
+  sys.terminate_and_run();
 }
 
 // R5: General cross-system DeathWatch between normal actors (watch, watch_with, unwatch, bidirectional).
@@ -365,8 +365,8 @@ fn r5_cross_system_normal_actors_watch_watch_with_and_unwatch() {
   let rev = probe_b.expect_msg_type::<ObservedTerminated>();
   assert_eq!(rev, ObservedTerminated { target: watcher_a, existence_confirmed: true, address_terminated: false });
 
-  sys_a.terminate();
-  sys_b.terminate();
+  sys_a.terminate_and_run();
+  sys_b.terminate_and_run();
 }
 
 // R6: Watching a stopped actor whose owning ActorSystem has already been terminated and dropped.
@@ -376,7 +376,7 @@ fn r6_cross_system_watch_after_remote_system_terminated_and_dropped() {
   let dropped_target = {
     let mut sys_b = ActorSystem::new("CrossSysR6B", Arc::new(ChannelBoundary::new()));
     let target = sys_b.actor_of(Props::new(|| Passive));
-    sys_b.terminate();
+    sys_b.terminate_and_run();
     target
   };
 
@@ -392,7 +392,7 @@ fn r6_cross_system_watch_after_remote_system_terminated_and_dropped() {
     ObservedTerminated { target: dropped_target, existence_confirmed: false, address_terminated: false }
   );
 
-  sys_a.terminate();
+  sys_a.terminate_and_run();
 }
 
 // R7: Cross-system DeathWatch with FunctionRef (both directions) and /user guardian.
@@ -540,7 +540,7 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
     ObservedTerminated { target: user_guardian_b, existence_confirmed: true, address_terminated: false }
   );
 
-  sys_a.terminate();
+  sys_a.terminate_and_run();
 }
 
 // R8: Direct DeathWatch on ask temporary reply ref (before reply, after reply, and on timeout).
@@ -610,6 +610,6 @@ fn r8_watch_ask_temporary_replier_on_reply_after_reply_and_on_timeout() {
   assert_eq!(obs3, ObservedTerminated { target: replier3, existence_confirmed: true, address_terminated: false });
   assert!(fut3.is_completed(), "the notice follows the ask deadline");
 
-  sys_a.terminate();
-  sys_b.terminate();
+  sys_a.terminate_and_run();
+  sys_b.terminate_and_run();
 }
