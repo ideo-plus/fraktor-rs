@@ -457,6 +457,18 @@ impl<'a> ActorContext<'a> {
     self.shared.remove_function_ref(&parent, target);
   }
 
+  /// Removes `target` if it is a live function reference created by this actor.
+  ///
+  /// Mirrors the `FunctionRef` branch of Pekko's `ActorContextAdapter.stop`:
+  /// when `target` is a direct child function reference of this actor, it is
+  /// removed and stopped (notifying watchers and sending later messages to
+  /// dead letters) and this method returns `true`. Otherwise it returns
+  /// `false` without changing anything.
+  pub fn try_remove_function_ref(&mut self, target: &ActorRef) -> bool {
+    let parent = self.self_ref();
+    self.shared.try_remove_function_ref(&parent, target)
+  }
+
   /// Registers the function reference `watcher` to receive the
   /// `Terminated` of `target` as a message to its function.
   ///

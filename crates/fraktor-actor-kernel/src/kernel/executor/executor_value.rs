@@ -7136,6 +7136,20 @@ impl SharedTables {
     }
   }
 
+  /// Removes `target` if it is a live function reference registered under
+  /// `parent`, returning `true` when it was removed.
+  pub(crate) fn try_remove_function_ref(&self, parent: &ActorRef, target: &ActorRef) -> bool {
+    if target.path().parent() != parent.path() {
+      return false;
+    }
+    let present = self.inner.with(|s| s.function_refs.contains(target));
+    if present {
+      self.stop_function_ref(target);
+      return true;
+    }
+    false
+  }
+
   /// Removes `target` from the live function reference table and closes
   /// its boundary. Returns `false` when another stop took it first.
   fn close_function_ref(&self, target: &ActorRef) -> bool {

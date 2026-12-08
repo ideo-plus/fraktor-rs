@@ -141,6 +141,9 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     let own = self.self_ref();
     if child.path().parent() == *own.path() {
       let classic = Self::to_classic(child);
+      if self.classic.try_remove_function_ref(&classic) {
+        return;
+      }
       if self.classic.child(child.path().name()).as_ref() == Some(&classic) {
         self.classic.stop(&classic);
       }
@@ -256,7 +259,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     let self_classic = self.classic.self_ref();
     let no_sender = self.classic.dead_letters();
     let target = request.target().clone();
-    let target_terminated = target.classic_ref().is_some_and(|c| c == no_sender || self.classic.is_terminated(&c));
+    let target_terminated = target.classic_ref().is_some_and(|c| c.is_terminated());
     if target_terminated {
       let msg = format!("Recipient[{target:?}] had already been terminated.");
       let mapper = request.into_map_response();

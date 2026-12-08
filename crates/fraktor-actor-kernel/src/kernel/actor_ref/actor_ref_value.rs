@@ -372,8 +372,7 @@ impl ActorRef {
   /// Mirrors `isTerminated` of Pekko's `DeadLetterActorRef`,
   /// `EmptyLocalActorRef`, `LocalActorRef` and `FunctionRef`. It takes no
   /// lock, so an ask made while the recipient's system runs can read it.
-  #[cfg(feature = "blocking-api")]
-  pub(crate) fn is_terminated(&self) -> bool {
+  pub fn is_terminated(&self) -> bool {
     matches!(self.kind, ActorRefKind::DeadLetters | ActorRefKind::Empty)
       || self.mailbox_is_closed()
       || self.boundary().is_some_and(|boundary| boundary.is_closed())

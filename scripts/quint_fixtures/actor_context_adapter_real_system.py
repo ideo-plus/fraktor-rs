@@ -19,11 +19,14 @@ FIXTURE = Fixture(
     runs=(
         "adapterReplaceAndUnhandledTest",
         "adapterDeadLetterAfterStopTest",
+        "spawnedAdapterStopRedirectsToDeadLettersTest",
         "askReplyTimeoutAndImmediateFailuresTest",
+        "crossSystemAskLiveAndTerminatedTest",
     ),
     fields=(
         "actorAlive",
         "sharedRefCreated",
+        "spawnedAdapterAlive",
         "lastAdapted",
         "unhandledCount",
         "deadLetterCount",
@@ -58,6 +61,75 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("askReplyTimeoutAndImmediateFailuresTest",),
+        ),
+        # A broken stop_child that leaves a spawned adapter FunctionRef alive (#2010).
+        Mutant(
+            "stop_adapter_keeps_adapting",
+            (
+                (
+                    "  action stopAdapter: bool = all {\n"
+                    "    actorAlive,\n"
+                    "    spawnedAdapterAlive,\n"
+                    "    actorAlive' = actorAlive,\n"
+                    "    adapterA' = adapterA,\n"
+                    "    adapterB' = adapterB,\n"
+                    "    sharedRefCreated' = sharedRefCreated,\n"
+                    "    spawnedAdapterVersion' = spawnedAdapterVersion,\n"
+                    "    spawnedAdapterAlive' = false,",
+                    "  action stopAdapter: bool = all {\n"
+                    "    actorAlive,\n"
+                    "    spawnedAdapterAlive,\n"
+                    "    actorAlive' = actorAlive,\n"
+                    "    adapterA' = adapterA,\n"
+                    "    adapterB' = adapterB,\n"
+                    "    sharedRefCreated' = sharedRefCreated,\n"
+                    "    spawnedAdapterVersion' = spawnedAdapterVersion,\n"
+                    "    spawnedAdapterAlive' = true,",
+                ),
+            ),
+            runs=("spawnedAdapterStopRedirectsToDeadLettersTest",),
+        ),
+        # A broken cross-system ask that checks the caller's local table and fails immediately (#2010).
+        Mutant(
+            "remote_ask_fails_immediately",
+            (
+                (
+                    "  action askRemoteLive: bool = all {\n"
+                    "    actorAlive,\n"
+                    "    askCount < MaxAsks,\n"
+                    "    val id = askCount + 1\n"
+                    "    all {\n"
+                    "      ask1' = if (id == 1) 1 else ask1,\n"
+                    "      ask2' = if (id == 2) 1 else ask2,\n"
+                    "      ask3' = if (id == 3) 1 else ask3,\n"
+                    "      askCount' = id,\n"
+                    "      deliveredReplies' = deliveredReplies,\n"
+                    "      deliveredTimeouts' = deliveredTimeouts,\n"
+                    "      immediateFailures' = immediateFailures,\n"
+                    "      ignoredLateCompletions' = ignoredLateCompletions,\n"
+                    "      lastClass' = \"\",\n"
+                    "      lastAskId' = id,\n"
+                    "      keepAdapters,\n"
+                    "    }\n"
+                    "  }",
+                    "  action askRemoteLive: bool = all {\n"
+                    "    actorAlive,\n"
+                    "    askCount < MaxAsks,\n"
+                    "    ask1' = ask1,\n"
+                    "    ask2' = ask2,\n"
+                    "    ask3' = ask3,\n"
+                    "    askCount' = askCount,\n"
+                    "    deliveredReplies' = deliveredReplies,\n"
+                    "    deliveredTimeouts' = deliveredTimeouts,\n"
+                    "    immediateFailures' = immediateFailures + 1,\n"
+                    "    ignoredLateCompletions' = ignoredLateCompletions,\n"
+                    "    lastClass' = \"\",\n"
+                    "    lastAskId' = 0,\n"
+                    "    keepAdapters,\n"
+                    "  }",
+                ),
+            ),
+            runs=("crossSystemAskDispatchTest",),
         ),
     ),
 )
