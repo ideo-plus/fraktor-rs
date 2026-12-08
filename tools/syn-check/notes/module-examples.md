@@ -20,8 +20,8 @@
 ## 配置ごとの述語
 
 - `Layout::Legacy`: 旧 lint のまま。`modules/<crate>/examples/`
-- `Layout::Ng`（暫定）: `crates/<crate>/examples/`。先頭の `modules` を `crates` に読み替えただけで、ほかは変えていない。
-  `Layout::Legacy` は `crates/` を、`Layout::Ng` は `modules/` と `showcases/` を対象にしない
+- `Layout::Ng`: `crates/<crate>/examples/`。`crates/` の外にあるサンプル専用ワークスペースクレート `examples/`（`fraktor-examples`、`examples/examples/<example-name>.rs`）が正規の置き場所であり、違反メッセージでもそこを案内する（#1519）。
+  `Layout::Legacy` は `crates/` を、`Layout::Ng` は `modules/`・`showcases/`・ワークスペース直下の `examples/` を対象にしない
 
 ## 写せなかったもの、変えたもの
 
@@ -42,9 +42,6 @@
 
 ## 要判断
 
-- **`Layout::Ng` の対象を `crates/<crate>/examples/` と仮定した。** fraktor-rs のクレートは `crates/<crate>/` にあるので、
-  `modules/<crate>/` を読み替えた。ng で examples を禁止するのか、禁止するならどのクレートの階層か、は人間が決める必要がある
-- **ng には旧 `showcases/` に当たる置き場所がまだ無い。** 旧 lint は移動先を `showcases/std/<example-name>/main.rs` と案内した。
-  ng のメッセージは移動先を名指しせず、「置き場所は未定」と書いている。置き場所が決まったらメッセージを直す
+- **`Layout::Ng` の置き場所は確定済み（#1519）。** ライブラリクレート（`crates/<crate>/examples/`）への配置を禁止し、ワークスペース直下のサンプル専用クレート `examples/`（`fraktor-examples`、`examples/examples/<example-name>.rs`）を正規の置き場所とする。
 - アイテムの有無の判定（コメントだけのファイルには出さない）は旧 lint の副作用である。`examples/` にあるのに
   アイテムが無いファイルを見逃してよいか。暫定では旧 lint どおり出さない
