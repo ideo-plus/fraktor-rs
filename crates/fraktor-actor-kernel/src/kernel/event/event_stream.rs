@@ -52,7 +52,7 @@ use crate::kernel::{
     },
     setup::ActorSystemSetup,
     supervision::ErrorCause,
-    ConfigurationException, LoggingSettings, Terminated,
+    ActorCreationError, ConfigurationException, LoggingSettings, Terminated,
   },
   event::{event_stream_bus::EventStreamBusWeak, reentrant_guard::ReentrantGuard, EventClass, EventStreamBus},
   execution_host,
@@ -484,7 +484,20 @@ impl EventStream {
           let detail = error.to_string();
           execution_host::write_standard_err("error while starting up loggers");
           execution_host::write_standard_err(&detail);
-          return Err(ConfigurationException::new(format!("Could not start logger due to [{detail}]")));
+          let message = format!("Could not start logger due to [{detail}]");
+          let wrapped = match error {
+            | ActorCreationError::Configuration(inner) => ConfigurationException::with_source(message, inner),
+            | ActorCreationError::InvalidName(inner) => {
+              ConfigurationException::with_thrown(message, ErrorCause::Shared(Arc::new(inner)))
+            },
+            | ActorCreationError::IllegalState(inner) => {
+              ConfigurationException::with_thrown(message, ErrorCause::Shared(Arc::new(inner)))
+            },
+            | ActorCreationError::UnsupportedOperation(inner) => {
+              ConfigurationException::with_thrown(message, ErrorCause::Shared(Arc::new(inner)))
+            },
+          };
+          return Err(wrapped);
         },
       };
       if let Err((detail, error)) = self.add_logger(&actor, level) {
@@ -498,22 +511,37 @@ impl EventStream {
     Ok(())
   }
 
-  /// Saves `loggers` and `level` under the logging guard, publishes the
+  /// Saves `loggers` and `level` under the logging guard, unsubscribes any
+  /// previously active loggers omitted from `loggers`, publishes the
   /// `"Default Loggers started"` debug record, and unsubscribes
   /// `StandardOutLogger` unless `keeps_stdout` is set.
   fn finish_start_default_loggers(&self, loggers: &[ActorRef], level: LogLevel, keeps_stdout: bool) {
     let stdout = StandardOutLogger::actor_ref();
-    let (reconciled_added, reconciled_removed, debug_notes) = {
+    let (reconciled_added, reconciled_removed, debug_notes, replaced) = {
       let _entered = self.logging_guard.enter(self.context());
-      let reconciled = self.reconcile_loggers(loggers, level);
-      let loggers = loggers.to_vec();
+      let (added, mut removed, mut notes) = self.reconcile_loggers(loggers, level);
+      let loggers_vec = loggers.to_vec();
       let replaced = self.setup.with(|setup| {
         setup.log_level = Some(level);
-        core::mem::replace(&mut setup.loggers, loggers)
+        core::mem::replace(&mut setup.loggers, loggers_vec)
       });
-      drop(replaced);
-      reconciled
+      for stale in &replaced {
+        if *stale == stdout || loggers.contains(stale) {
+          continue;
+        }
+        for candidate in LOG_LEVELS {
+          let class = candidate.event_class();
+          if self.bus.unsubscribe(stale, class) {
+            removed.push(stale.clone());
+            if self.debug {
+              notes.push(format!("unsubscribing {} from channel {}", stale.path(), class));
+            }
+          }
+        }
+      }
+      (added, removed, notes, replaced)
     };
+    drop(replaced);
     for logger in &reconciled_added {
       self.register_with_unsubscriber(logger);
     }

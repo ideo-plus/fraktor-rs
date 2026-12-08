@@ -36,7 +36,7 @@ use crate::kernel::{
       LoggersSetup, StandardOutLogger,
     },
     setup::ActorSystemSetup,
-    Actor, ActorContext, LoggingSettings, Props,
+    Actor, ActorContext, InvalidActorNameException, LoggingSettings, Props,
   },
   message::Message,
   sync::Arc,
@@ -211,5 +211,89 @@ fn try_with_setup_returns_error_when_loggers_dispatcher_is_missing() {
   let failure = ActorSystem::try_with_setup("MissingDispatcherBoot", Arc::new(ChannelBoundary::new()), setup)
     .expect_err("system startup must fail when pekko.loggers-dispatcher does not exist");
 
-  assert!(failure.to_string().contains("Could not start logger due to"), "unexpected failure message: {failure}",);
+  assert!(failure.to_string().contains("Could not start logger due to"), "unexpected failure message: {failure}");
+  let cause = core::error::Error::source(&failure)
+    .expect("ConfigurationException must preserve the inner verify_configuration error as source");
+  assert!(
+    cause.to_string().contains("Dispatcher [missing-logger-dispatcher] not configured"),
+    "unexpected source cause: {cause}",
+  );
+}
+
+#[test]
+fn try_with_setup_preserves_invalid_name_cause_when_logger_name_is_invalid() {
+  let setup = ActorSystemSetup::empty()
+    .and(LoggersSetup::defaults().with_loggers(vec![LoggerSpec::new("bad/name", Props::empty())]));
+
+  let failure = ActorSystem::try_with_setup("InvalidLoggerNameBoot", Arc::new(ChannelBoundary::new()), setup)
+    .expect_err("system startup must fail when a configured logger name is invalid");
+
+  let invalid_name = failure.with_cause_ref::<InvalidActorNameException, _>(|cause| cause.to_string());
+  assert!(
+    matches!(invalid_name, Ok(Some(ref text)) if text.contains("bad/name")),
+    "expected InvalidActorNameException cause, got {invalid_name:?}",
+  );
+}
+
+#[test]
+fn start_default_loggers_unsubscribes_replaced_loggers_and_keeps_retained_ones() {
+  let started = Arc::new(spin::Mutex::new(Vec::new()));
+  let received_a = Arc::new(spin::Mutex::new(Vec::new()));
+  let received_b = Arc::new(spin::Mutex::new(Vec::new()));
+  let received_c = Arc::new(spin::Mutex::new(Vec::new()));
+  let stopped = Arc::new(AtomicBool::new(false));
+  let setup = ActorSystemSetup::empty().and(LoggingSettings::defaults().with_log_level(LogLevel::Info)).and(
+    LoggersSetup::defaults().with_loggers(vec![
+      LoggerSpec::new("Alpha", recording_logger_props(Some("LoggerInitialized"), &started, &received_a, &stopped)),
+      LoggerSpec::new("Beta", recording_logger_props(Some("LoggerInitialized"), &started, &received_b, &stopped)),
+    ]),
+  );
+  let mut system = ActorSystem::with_setup("ReplaceLoggersBoot", Arc::new(ChannelBoundary::new()), setup);
+  let logger_a = system.resolve_actor_ref(&system.system_guardian().path().with_child("log1-Alpha"));
+  let logger_b = system.resolve_actor_ref(&system.system_guardian().path().with_child("log2-Beta"));
+  let logger_c = system.actor_of(recording_logger_props(Some("LoggerInitialized"), &started, &received_c, &stopped));
+
+  system.event_stream().publish(Info::new(String::from("test"), 0, "before-replace"));
+  system.run_until_idle();
+  assert_eq!(*received_a.lock(), vec![String::from("before-replace")]);
+  assert_eq!(*received_b.lock(), vec![String::from("before-replace")]);
+
+  system
+    .event_stream()
+    .start_default_loggers(&[logger_b.clone(), logger_c.clone()], LogLevel::Info)
+    .expect("replacing loggers must succeed");
+  assert!(
+    !system.event_stream().unsubscribe(Some(logger_a), LogLevel::Info.event_class()),
+    "replaced logger Alpha must already be unsubscribed",
+  );
+
+  system.event_stream().publish(Info::new(String::from("test"), 0, "after-replace"));
+  system.run_until_idle();
+  assert_eq!(*received_a.lock(), vec![String::from("before-replace")], "Alpha must not receive events after removal");
+  assert_eq!(
+    *received_b.lock(),
+    vec![String::from("before-replace"), String::from("after-replace")],
+    "retained logger Beta must keep receiving events",
+  );
+  assert_eq!(*received_c.lock(), vec![String::from("after-replace")], "new logger Gamma must receive events");
+}
+
+#[test]
+fn start_default_loggers_unsubscribes_auto_started_default_logger() {
+  let started = Arc::new(spin::Mutex::new(Vec::new()));
+  let received = Arc::new(spin::Mutex::new(Vec::new()));
+  let stopped = Arc::new(AtomicBool::new(false));
+  let mut system = ActorSystem::new("ReplaceDefaultLogger", Arc::new(ChannelBoundary::new()));
+  let default_logger = system.resolve_actor_ref(&system.system_guardian().path().with_child("log1-DefaultLogger"));
+  let custom = system.actor_of(recording_logger_props(Some("LoggerInitialized"), &started, &received, &stopped));
+
+  system
+    .event_stream()
+    .start_default_loggers(core::slice::from_ref(&custom), LogLevel::Info)
+    .expect("replacing auto-started DefaultLogger must succeed");
+
+  assert!(
+    !system.event_stream().unsubscribe(Some(default_logger), LogLevel::Info.event_class()),
+    "auto-started DefaultLogger must be unsubscribed when replaced by start_default_loggers",
+  );
 }
