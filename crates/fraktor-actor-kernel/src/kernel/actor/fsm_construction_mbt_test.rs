@@ -43,6 +43,7 @@ use spin::Mutex;
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::test_support::FsmHandle;
 use crate::kernel::actor::Actor;
@@ -54,7 +55,6 @@ use crate::kernel::actor::FsmView;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::SubscribeTransitionCallBack;
 use crate::kernel::actor::FSM_TIMER_MAX_DELAY;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;

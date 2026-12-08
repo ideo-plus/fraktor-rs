@@ -23,6 +23,7 @@ mod actor_killed_exception;
 #[cfg(feature = "blocking-api")]
 mod actor_not_found;
 pub mod actor_path;
+pub mod actor_ref;
 mod actor_selection;
 pub mod actor_system;
 mod actor_trait;
@@ -104,6 +105,7 @@ mod stash_overflow_exception;
 mod state_timeout;
 mod status;
 mod subscribe_transition_call_back;
+pub mod supervision;
 mod suppressed_dead_letter;
 mod terminated;
 mod termination_hook;

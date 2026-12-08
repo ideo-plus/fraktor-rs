@@ -27,6 +27,7 @@ use std::thread;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::actor_system::WeakActorSystem;
 use fraktor_actor_kernel::kernel::actor::Actor;
@@ -38,7 +39,6 @@ use fraktor_actor_kernel::kernel::actor::Identify;
 use fraktor_actor_kernel::kernel::actor::Kill;
 use fraktor_actor_kernel::kernel::actor::PoisonPill;
 use fraktor_actor_kernel::kernel::actor::Props;
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 

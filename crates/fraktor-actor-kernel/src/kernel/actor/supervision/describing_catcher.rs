@@ -22,7 +22,7 @@ use core::any::Any;
 
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 
-use crate::kernel::supervision::FailureDescriptions;
+use crate::kernel::actor::supervision::FailureDescriptions;
 use crate::kernel::sync::Arc;
 
 /// Runs work under the boundary's catcher and fills in the text and the type

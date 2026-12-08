@@ -18,9 +18,9 @@
 
 use core::any::Any;
 
+use crate::kernel::actor::supervision::{FailureCause, SupervisorStrategy};
 use crate::kernel::actor::{dispatch_settings::MailboxRequirement, ActorContext};
 use crate::kernel::message::Message;
-use crate::kernel::supervision::{FailureCause, SupervisorStrategy};
 
 /// The behaviour that an actor shows when a message reaches it.
 ///

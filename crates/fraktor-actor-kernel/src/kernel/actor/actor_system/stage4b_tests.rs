@@ -40,16 +40,16 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::stage4b_suspend_counts;
-use crate::kernel::supervision::FailureCause;
+use crate::kernel::actor::supervision::FailureCause;
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
+  actor::supervision::{Directive, RestartWindow, SupervisorStrategy},
   actor::{
     logging::{EventSink, LogEvent},
     Actor, ActorContext, Props,
   },
-  actor_ref::ActorRef,
   message::Message,
-  supervision::{Directive, RestartWindow, SupervisorStrategy},
   sync::Arc,
   tests::{ChannelBoundary, UnwindCatcher},
 };

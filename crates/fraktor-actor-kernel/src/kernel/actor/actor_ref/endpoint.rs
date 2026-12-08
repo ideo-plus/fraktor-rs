@@ -16,7 +16,7 @@
 
 //! Where a handle sends its messages.
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
 use crate::kernel::executor::ActorCell;
 use crate::kernel::executor::BoundaryGate;
@@ -142,7 +142,7 @@ impl Endpoint {
 }
 
 /// The weak form of an [`Endpoint`], held by a
-/// [`WeakActorRef`](crate::kernel::actor_ref::WeakActorRef).
+/// [`WeakActorRef`](crate::kernel::actor::actor_ref::WeakActorRef).
 #[derive(Clone)]
 pub(crate) enum WeakEndpoint {
   Mailbox(Weak<Mailbox<ActorCell>>),

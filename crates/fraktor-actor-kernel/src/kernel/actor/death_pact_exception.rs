@@ -20,7 +20,7 @@ use alloc::format;
 use alloc::string::String;
 use core::fmt;
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 
 /// The failure of an actor that received [`Terminated`](super::Terminated) and
 /// left it unhandled.

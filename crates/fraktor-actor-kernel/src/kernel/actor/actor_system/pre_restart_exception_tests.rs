@@ -37,15 +37,15 @@ use core::any::type_name;
 use std::sync::Mutex;
 
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
+  actor::supervision::{RestartWindow, SupervisorStrategy},
   actor::{
     logging::{EventSink, LogEvent},
     Actor, ActorContext, ActorKilledException, IllegalStateException, Props,
   },
-  actor_ref::ActorRef,
   dispatch::Failure,
   message::Message,
-  supervision::{RestartWindow, SupervisorStrategy},
   sync::Arc,
   tests::{ChannelBoundary, UnwindCatcher},
 };

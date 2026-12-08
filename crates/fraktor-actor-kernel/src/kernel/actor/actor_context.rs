@@ -23,9 +23,11 @@
 //! The view an actor gets while it handles one message.
 
 use crate::kernel::actor::actor_path::ActorPath;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::{ActorLogClass, Mdc};
 use crate::kernel::actor::scheduler::{Scheduler, TaskExecutor};
+use crate::kernel::actor::supervision::SupervisorStrategy;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::actor::Actor;
@@ -44,12 +46,10 @@ use crate::kernel::actor::Terminated;
 use crate::kernel::actor::TimerScheduler;
 use crate::kernel::actor::TimerSchedulerImpl;
 use crate::kernel::actor::WatchNotice;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::event::EventStream;
 use crate::kernel::executor::{CellLocalState, DeferredReply, SharedTables};
 use crate::kernel::message::{Envelope, Message};
-use crate::kernel::supervision::SupervisorStrategy;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::LockCell;
 use alloc::boxed::Box;
@@ -141,7 +141,7 @@ impl<'a> ActorContext<'a> {
   /// - when `message` is a [`Terminated`](crate::kernel::actor::Terminated), records a
   ///   [`DeathPactException`] for the terminated actor and unwinds immediately without publishing
   ///   an [`UnhandledMessage`](crate::kernel::actor::UnhandledMessage), so the supervisor decides
-  ///   with [`FailureKind::DeathPact`](crate::kernel::supervision::FailureKind::DeathPact) (which
+  ///   with [`FailureKind::DeathPact`](crate::kernel::actor::supervision::FailureKind::DeathPact) (which
   ///   stops under the default decider);
   /// - for any other message, publishes `UnhandledMessage(message, sender(), self)` on the event
   ///   stream through the executor and offers a `Warning` to the event sink.

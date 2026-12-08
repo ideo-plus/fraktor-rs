@@ -29,9 +29,9 @@ use crate::kernel::actor::deploy::{
   DefaultResizer, Deploy, DeployError, DeployedRouter, Deployer, DeploymentSection, GroupKind, NumberOfInstances,
   ResizerSection, RouterSelection, Scope,
 };
+use crate::kernel::actor::supervision::{Directive, SupervisorStrategy};
 use crate::kernel::actor::{FromConfig, PoolKind, Props, RouterConfig};
 use crate::kernel::collections::wildcard_index::WildcardIndexError;
-use crate::kernel::supervision::{Directive, SupervisorStrategy};
 
 fn deploy_value(path: &str) -> Deploy {
   Deploy {

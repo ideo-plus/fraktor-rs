@@ -1,7 +1,6 @@
 //! Platform-independent actor path value semantics.
 
 pub mod actor;
-pub mod actor_ref;
 pub mod bytes;
 pub mod collections;
 
@@ -19,7 +18,6 @@ pub mod io;
 pub mod message;
 pub mod pattern;
 pub mod routing;
-pub mod supervision;
 pub mod sync;
 pub mod text;
 pub mod timing;

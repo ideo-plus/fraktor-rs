@@ -24,10 +24,10 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   actor::scheduler::{Cancellable, FnSchedulerTask, InlineTaskExecutor, Scheduler},
   actor::{Actor, ActorContext, DeadLetter, Props},
-  actor_ref::ActorRef,
   event::EventClass,
   message::Message,
 };

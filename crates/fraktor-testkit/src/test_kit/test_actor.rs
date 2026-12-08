@@ -18,11 +18,11 @@
 
 use std::sync::Arc;
 
+use fraktor_actor_kernel::kernel::actor::supervision::SupervisorStrategy;
 use fraktor_actor_kernel::kernel::actor::Actor;
 use fraktor_actor_kernel::kernel::actor::ActorContext;
 use fraktor_actor_kernel::kernel::actor::Props;
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 
 use crate::test_kit::set_auto_pilot::SetAutoPilot;
 use crate::test_kit::set_ignore::SetIgnore;

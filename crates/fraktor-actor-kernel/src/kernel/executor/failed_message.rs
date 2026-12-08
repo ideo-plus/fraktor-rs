@@ -16,7 +16,7 @@
 
 //! The message whose handling failed, kept as one record.
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 
 /// The failed message an actor cell keeps while a failure is handled.

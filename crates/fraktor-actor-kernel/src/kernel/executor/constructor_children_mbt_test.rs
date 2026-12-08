@@ -3,13 +3,13 @@ use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 use spin::Mutex;
 
-use crate::kernel::supervision::FailureCause;
+use crate::kernel::actor::supervision::FailureCause;
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
+  actor::supervision::SupervisorStrategy,
   actor::{Actor, ActorContext, ActorCreationError, Props},
-  actor_ref::ActorRef,
   message::Message,
-  supervision::SupervisorStrategy,
   sync::Arc,
   tests::{assert_rejects_mutants, pick_bool, run_mbt, ChannelBoundary, TraceMutant, UnwindCatcher},
 };

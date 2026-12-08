@@ -18,7 +18,7 @@
 
 use alloc::vec::Vec;
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::routing::Broadcast;
 use crate::kernel::routing::Routee;

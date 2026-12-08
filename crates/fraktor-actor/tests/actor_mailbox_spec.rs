@@ -28,6 +28,7 @@ use std::{
 };
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection};
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
@@ -37,7 +38,6 @@ use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, DeadLetter, PoolKind, Props, RouterConfig,
 };
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::dispatch::{
   BoundedQueue, ControlMessage, DispatcherConfig, DispatcherKind, Dispatchers, MessageQueue, MessageQueueFactory,
   DEFAULT_DISPATCHER_ID,

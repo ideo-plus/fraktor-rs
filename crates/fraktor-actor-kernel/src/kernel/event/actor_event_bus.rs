@@ -25,9 +25,9 @@ use alloc::vec::Vec;
 use portable_atomic::AtomicBool;
 use portable_atomic::Ordering;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::Debug;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::event::EventStream;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;

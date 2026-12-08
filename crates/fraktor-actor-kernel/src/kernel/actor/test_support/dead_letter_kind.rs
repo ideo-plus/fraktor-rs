@@ -16,8 +16,8 @@
 
 //! How the test kit's warning about a dead letter names it.
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::DeadLetter;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::SystemMessage;
 
 /// The kind of a dead letter, as Pekko's `TestEventListener` tells them

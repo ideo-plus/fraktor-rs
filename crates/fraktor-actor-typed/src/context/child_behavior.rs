@@ -22,7 +22,7 @@ use core::{
   fmt,
 };
 
-use fraktor_actor_kernel::kernel::{actor::Props, actor_ref::ActorRef as ClassicActorRef};
+use fraktor_actor_kernel::kernel::{actor::actor_ref::ActorRef as ClassicActorRef, actor::Props};
 
 use crate::{
   behavior::Behavior,

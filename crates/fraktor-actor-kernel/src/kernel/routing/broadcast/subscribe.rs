@@ -16,7 +16,7 @@
 
 //! The message that adds an actor to a broadcaster's subscriber set.
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 
 /// Asks the broadcaster to add its actor to the set it delivers to.
 ///

@@ -40,8 +40,8 @@ use serde::Deserialize;
 
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
+  actor::actor_ref::next_actor_ref,
   actor::address::Address,
-  actor_ref::next_actor_ref,
   dispatch::{
     DispatcherPool, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, Next, ReadyTask, RunLimits,
     SystemMessage, Throughput, UnboundedQueue,

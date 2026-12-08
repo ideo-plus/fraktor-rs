@@ -24,11 +24,11 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use crate::kernel::actor::actor_path::ActorPath;
-use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::actor_ref::ParentCell;
-use crate::kernel::actor_ref::SingleChild;
-use crate::kernel::actor_ref::UidSelector;
-use crate::kernel::actor_ref::WeakActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ParentCell;
+use crate::kernel::actor::actor_ref::SingleChild;
+use crate::kernel::actor::actor_ref::UidSelector;
+use crate::kernel::actor::actor_ref::WeakActorRef;
 use crate::kernel::sync::LockCell;
 use fraktor_actor_port::sync::LockFactory;
 

@@ -16,7 +16,7 @@
 
 //! The message that asks a state machine to stop reporting transitions.
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 
 /// The message that asks the machine to stop reporting to a listener.
 ///

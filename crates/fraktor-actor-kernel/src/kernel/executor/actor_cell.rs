@@ -21,19 +21,19 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 use core::any::Any;
 
+use crate::kernel::actor::supervision::FailureCause;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::supervision::SupervisorStrategy;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
-use crate::kernel::supervision::FailureCause;
-#[cfg(feature = "test-support")]
-use crate::kernel::supervision::SupervisorStrategy;
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::dispatch_settings::CapacityLimit,
   actor::BeforeInstallToken,
   actor::DeliveryToken,
   actor::{
     Actor, ActorContext, BehaviorStack, DeathPactException, Props, TimerMsgHeader, TimerScheduler, TimerSchedulerImpl,
   },
-  actor_ref::ActorRef,
   dispatch::SystemMessage,
   executor::{FailedMessage, SharedTables},
   message::{Envelope, Message},

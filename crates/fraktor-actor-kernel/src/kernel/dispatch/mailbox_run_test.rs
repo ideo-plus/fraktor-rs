@@ -31,8 +31,8 @@ use portable_atomic::Ordering;
 
 use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::actor_path::RootActorPath;
+use crate::kernel::actor::actor_ref::next_actor_ref;
 use crate::kernel::actor::address::Address;
-use crate::kernel::actor_ref::next_actor_ref;
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::Next;
@@ -365,8 +365,8 @@ mod unwind {
 
   use crate::kernel::actor::actor_path::ActorPath;
   use crate::kernel::actor::actor_path::RootActorPath;
+  use crate::kernel::actor::actor_ref::next_actor_ref;
   use crate::kernel::actor::address::Address;
-  use crate::kernel::actor_ref::next_actor_ref;
   use crate::kernel::dispatch::Mailbox;
   use crate::kernel::dispatch::MailboxCell;
   use crate::kernel::dispatch::ManualExecutor;
@@ -1179,8 +1179,8 @@ mod std_locks {
 
     use crate::kernel::actor::actor_path::ActorPath;
     use crate::kernel::actor::actor_path::RootActorPath;
+    use crate::kernel::actor::actor_ref::next_actor_ref;
     use crate::kernel::actor::address::Address;
-    use crate::kernel::actor_ref::next_actor_ref;
     use crate::kernel::dispatch::Mailbox;
     use crate::kernel::dispatch::MailboxCell;
     use crate::kernel::dispatch::MailboxRun;

@@ -16,8 +16,8 @@
 
 use alloc::vec::Vec;
 
+use crate::kernel::actor::actor_ref::{ActorRef, WeakActorRef};
 use crate::kernel::actor::Terminated;
-use crate::kernel::actor_ref::{ActorRef, WeakActorRef};
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{ReplyOutcome, ReplySink};

@@ -31,6 +31,9 @@ use core::sync::atomic::Ordering;
 
 #[cfg(not(feature = "blocking-api"))]
 use crate::kernel::actor::actor_path::ActorPath;
+use crate::kernel::actor::actor_ref::ActorRef;
+#[cfg(not(feature = "blocking-api"))]
+use crate::kernel::actor::actor_ref::{next_actor_id, next_actor_ref};
 use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::Debug;
 use crate::kernel::actor::logging::DefaultLoggingFilter;
@@ -46,14 +49,12 @@ use crate::kernel::actor::logging::LoggingFilterSetup;
 use crate::kernel::actor::logging::StandardOutLogger;
 use crate::kernel::actor::logging::Warning;
 use crate::kernel::actor::setup::ActorSystemSetup;
+use crate::kernel::actor::supervision::ErrorCause;
 use crate::kernel::actor::ConfigurationException;
 use crate::kernel::actor::LoggingSettings;
 #[cfg(not(feature = "blocking-api"))]
 use crate::kernel::actor::Status;
 use crate::kernel::actor::Terminated;
-use crate::kernel::actor_ref::ActorRef;
-#[cfg(not(feature = "blocking-api"))]
-use crate::kernel::actor_ref::{next_actor_id, next_actor_ref};
 use crate::kernel::event::event_stream_bus::EventStreamBusWeak;
 use crate::kernel::event::reentrant_guard::ReentrantGuard;
 use crate::kernel::event::EventClass;
@@ -67,7 +68,6 @@ use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 #[cfg(feature = "blocking-api")]
 use crate::kernel::pattern::AskError;
-use crate::kernel::supervision::ErrorCause;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::{LockCell, SpinLockFactory};
 #[cfg(feature = "blocking-api")]

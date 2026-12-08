@@ -39,7 +39,7 @@ use core::time::Duration;
 
 use fraktor_actor_kernel::kernel::{
   actor::{Actor, ActorContext, Props},
-  actor_ref::ActorRef,
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   executor::ShardBoundary,
   message::{Envelope, Message},

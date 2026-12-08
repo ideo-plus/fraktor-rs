@@ -22,9 +22,9 @@
 
 use core::time::Duration;
 
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::logging::{Debug as LoggingDebug, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, PoisonPill, Props};
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::{ActorEventBus, EventClass};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;

@@ -16,8 +16,8 @@
 
 use std::sync::Arc;
 
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::DeadLetter;
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;

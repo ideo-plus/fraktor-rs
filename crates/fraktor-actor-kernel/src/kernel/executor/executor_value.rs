@@ -76,11 +76,15 @@ use crate::kernel::executor::SystemBoundDeadline;
 use crate::kernel::id_allocator::IdAllocator;
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
+  actor::actor_ref::{
+    next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
+  },
   actor::actor_system::RejectedExecutionException,
   actor::address::{ActorPathExtractor, RelativeActorPath},
   actor::scheduler::{
     fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor,
   },
+  actor::supervision::{CauseLink, Directive, ErrorCause, FailureCause, FailureKind, SupervisorStrategy},
   actor::{
     deploy::{Deployer, GroupKind},
     dispatch_settings::{
@@ -95,9 +99,6 @@ use crate::kernel::{
     ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook, SchedulerSettings, SharedTrampoline,
     Terminated, TerminationHook, TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
     UnsupportedOperationException, WatchNotice,
-  },
-  actor_ref::{
-    next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
   },
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
@@ -117,7 +118,6 @@ use crate::kernel::{
     RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic,
     ScatterGatherFirstCompletedRoutingLogic, SmallestMailboxRoutingLogic,
   },
-  supervision::{CauseLink, Directive, ErrorCause, FailureCause, FailureKind, SupervisorStrategy},
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
 use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};

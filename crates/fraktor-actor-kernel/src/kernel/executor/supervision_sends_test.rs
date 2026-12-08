@@ -24,8 +24,8 @@ use alloc::{
 use super::SupervisionSends;
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
+  actor::actor_ref::{next_actor_ref, ActorRef},
   actor::address::Address,
-  actor_ref::{next_actor_ref, ActorRef},
   dispatch::{RestartCause, SystemMessage},
   executor::NoOpBoundary,
 };

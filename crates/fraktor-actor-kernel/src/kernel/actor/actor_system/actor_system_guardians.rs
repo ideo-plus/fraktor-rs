@@ -18,13 +18,13 @@
 //! created around a guardian of its own, the guardians' handles, and the
 //! actors of `/system`.
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor::actor_system::actor_system_value::ActorSystem;
 use crate::kernel::actor::setup::ActorSystemSetup;
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::InvalidActorNameException;
 use crate::kernel::actor::Props;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::executor::Executor;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::sync::Arc;
@@ -49,7 +49,7 @@ impl ActorSystem {
   /// The system ends once the guardian has stopped, whether it stopped
   /// itself, failed (the root guardian stops it on any failure), or was
   /// stopped by [`terminate`](Self::terminate). The
-  /// [`GuardianSupervisorStrategy`](crate::kernel::supervision::GuardianSupervisorStrategy)
+  /// [`GuardianSupervisorStrategy`](crate::kernel::actor::supervision::GuardianSupervisorStrategy)
   /// of `setup` is not used: the guardian supervises its children itself.
   ///
   /// # Panics

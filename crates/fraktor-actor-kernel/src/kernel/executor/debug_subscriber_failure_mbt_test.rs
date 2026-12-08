@@ -60,16 +60,16 @@ use quint_connect::{
 use serde::Deserialize;
 
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   actor::setup::ActorSystemSetup,
+  actor::supervision::{Directive, FailureCause, SupervisorStrategy},
   actor::{
     logging::{Debug, Error, LogEvent, LogLevel, Warning},
     Actor, ActorContext, ActorIdentity, DebugSettings, Identify, Props, Terminated,
   },
-  actor_ref::ActorRef,
   event::EventClass,
   message::Message,
-  supervision::{Directive, FailureCause, SupervisorStrategy},
   sync::Arc,
   tests::{assert_all_rejected, pick_bool, rejected_as_named, run_mbt, ChannelBoundary, UnwindCatcher},
 };

@@ -18,10 +18,10 @@ use alloc::boxed::Box;
 use alloc::{string::String, vec, vec::Vec};
 
 use crate::kernel::actor::actor_path::ActorPath;
-use crate::kernel::supervision::CauseLink;
-use crate::kernel::supervision::ErrorCause;
-use crate::kernel::supervision::FailureCause;
-use crate::kernel::supervision::FailureKind;
+use crate::kernel::actor::supervision::CauseLink;
+use crate::kernel::actor::supervision::ErrorCause;
+use crate::kernel::actor::supervision::FailureCause;
+use crate::kernel::actor::supervision::FailureKind;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Thrown(u32);

@@ -29,13 +29,13 @@ use std::collections::hash_map::DefaultHasher;
 
 use super::ActorSelection;
 use crate::kernel::actor::actor_path::ActorPath;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::PoolKind;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::RouterConfig;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
@@ -699,7 +699,7 @@ fn parent_of_a_stopped_child_does_not_return_a_later_parent_incarnation_with_an_
 
   // p2 draws its identifier (101) on another thread before p1 creates c (102).
   let p2 = ActorRef::new(101, 2, Arc::new(p_path.clone()), Arc::clone(&boundary));
-  let route: crate::kernel::actor_ref::SystemRoute = Arc::new(|_, _| {});
+  let route: crate::kernel::actor::actor_ref::SystemRoute = Arc::new(|_, _| {});
   let c = ActorRef::new(102, 3, Arc::new(c_path), boundary).with_system_route(route).with_parent(&p1);
   tree.try_insert_cell(&p_path, String::from("c"), c.clone()).expect("c reserves /user/p/c");
   assert_eq!(tree.parent_of(&c), Some(p1.clone()), "c names p1 while p1 is recorded");

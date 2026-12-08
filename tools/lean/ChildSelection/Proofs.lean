@@ -2,7 +2,7 @@ import HeavyQueueGuard
 import ChildSelection.Generated
 
 /-! Properties of the selection value objects in
-`crates/fraktor-actor-kernel/src/kernel/actor_ref/`: `ActorUid`, `UidSelector`, `ParentCell` and
+`crates/fraktor-actor-kernel/src/kernel/actor/actor_ref/`: `ActorUid`, `UidSelector`, `ParentCell` and
 `SingleChild` (item 2276, after #1503 and #1434).
 
 The proofs say that `SingleChild::pick` and `SingleChild::pick_from`, as Charon and Aeneas
@@ -74,8 +74,8 @@ end ChildSelection.Spec
 namespace ChildSelection.Proofs
 
 open Aeneas Aeneas.Std Result fraktor_actor_kernel ChildSelection.Spec
-open kernel.actor_ref.actor_uid kernel.actor_ref.uid_selector kernel.actor_ref.parent_cell
-  kernel.actor_ref.single_child
+open kernel.actor.actor_ref.actor_uid kernel.actor.actor_ref.uid_selector
+  kernel.actor.actor_ref.parent_cell kernel.actor.actor_ref.single_child
 
 /-- The Rust outcome of an original outcome. -/
 def toRust : Out → SingleChild

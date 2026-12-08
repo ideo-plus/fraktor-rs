@@ -31,14 +31,14 @@ use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::executor::ShardBoundary;
-use fraktor_actor_kernel::kernel::message::{Envelope, Message};
-use fraktor_actor_kernel::kernel::supervision::{
+use fraktor_actor_kernel::kernel::actor::supervision::{
   Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy,
 };
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 
 const SPEC_SYSTEM_NAME: &str = "RestartLimitZeroNoClock";
 const EMPLOYEE_NAME: &str = "employee";

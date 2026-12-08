@@ -17,7 +17,7 @@
 use alloc::vec::Vec;
 
 use crate::kernel::{
-  actor_ref::ActorRef,
+  actor::actor_ref::ActorRef,
   dispatch::{RestartCause, SystemMessage},
 };
 

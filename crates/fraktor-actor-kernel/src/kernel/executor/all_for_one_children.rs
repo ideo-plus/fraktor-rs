@@ -19,7 +19,7 @@ use alloc::{string::String, vec::Vec};
 use super::supervision_sends::SupervisionSends;
 
 use crate::kernel::{
-  actor_ref::ActorRef,
+  actor::actor_ref::ActorRef,
   dispatch::{RestartCause, SystemMessage},
 };
 

@@ -30,10 +30,10 @@ use std::{
 };
 
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   actor::setup::ActorSystemSetup,
   actor::{Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props},
-  actor_ref::ActorRef,
   dispatch::Mailbox,
   executor::ActorCell,
   message::Message,

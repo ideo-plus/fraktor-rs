@@ -25,6 +25,7 @@ use alloc::string::String;
 use alloc::string::ToString;
 use core::time::Duration;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::logging::Info;
 use crate::kernel::actor::logging::LogMarker;
 use crate::kernel::actor::logging::Mdc;
@@ -36,7 +37,6 @@ use crate::kernel::actor::DeadLetterSettings;
 use crate::kernel::actor::Dropped;
 use crate::kernel::actor::SuppressedDeadLetter;
 use crate::kernel::actor::UnhandledMessage;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
 use crate::kernel::timing::pretty_duration::PrettyDurationInput;

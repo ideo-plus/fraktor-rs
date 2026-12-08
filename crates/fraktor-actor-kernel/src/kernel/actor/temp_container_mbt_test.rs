@@ -59,9 +59,9 @@ use quint_connect::{
 use serde::Deserialize;
 
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   actor::{Actor, ActorContext, DeadLetter, Props},
-  actor_ref::ActorRef,
   event::EventClass,
   message::Message,
   pattern::AskFuture,

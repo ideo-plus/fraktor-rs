@@ -18,7 +18,7 @@
 
 use alloc::boxed::Box;
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::message_value::Message;
 
 /// One delivery: what the message is, who sent it, and, when it travels

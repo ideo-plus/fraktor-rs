@@ -60,13 +60,13 @@ use std::{
 };
 
 use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::logging::{Error, LogEvent};
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
+use fraktor_actor_kernel::kernel::actor::supervision::{RestartLimit, RestartWindow, SupervisorStrategy};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Kill, PoisonPill, Props, Terminated};
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::supervision::FailureCause;
-use fraktor_actor_kernel::kernel::supervision::{RestartLimit, RestartWindow, SupervisorStrategy};
 use fraktor_testkit::{
   event_filter::{EventFilter, EventSinkRegistry},
   fraktorspec::FraktorSpec,

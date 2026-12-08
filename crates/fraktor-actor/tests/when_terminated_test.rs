@@ -37,10 +37,10 @@ use fraktor_actor_kernel::kernel::actor::actor_system::{
   ActorSystem, FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationWaitError, WeakActorSystem,
 };
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::actor::supervision::{GuardianSupervisorStrategy, SupervisorStrategy};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props, Terminated};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
-use fraktor_actor_kernel::kernel::supervision::{GuardianSupervisorStrategy, SupervisorStrategy};
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 
 const SYSTEM_NAME: &str = "TerminationSpec";

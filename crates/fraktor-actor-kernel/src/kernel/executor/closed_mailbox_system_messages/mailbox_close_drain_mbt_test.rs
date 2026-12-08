@@ -63,16 +63,16 @@ use super::{
   Sink,
 };
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
+  actor::supervision::SupervisorStrategy,
   actor::{
     dispatch_settings::{DispatchSettings, MailboxDefinition},
     Actor, ActorContext, AnyDeadLetter, DeadLetter, Props, SuppressedDeadLetter,
   },
-  actor_ref::ActorRef,
   dispatch::{Mailbox, ManualTask, SystemMessage},
   event::EventClass,
   executor::Executor,
   message::Message,
-  supervision::SupervisorStrategy,
   sync::Arc,
   tests::UnwindCatcher,
 };

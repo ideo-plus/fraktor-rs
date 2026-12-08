@@ -26,10 +26,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::time::Instant;
 
 use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorIdentity, ActorSelection, DeadLetter, Identify, PoisonPill, Props, Terminated,
 };
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::timing::timeout::Timeout;

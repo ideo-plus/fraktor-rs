@@ -16,7 +16,7 @@
 
 //! A message with the sender that delivered it.
 
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
 
 /// One message the test actor received, together with its sender.

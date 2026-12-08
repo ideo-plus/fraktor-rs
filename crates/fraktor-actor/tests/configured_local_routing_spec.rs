@@ -26,8 +26,10 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   actor::setup::ActorSystemSetup,
+  actor::supervision::{Directive, SupervisorStrategy},
   actor::{
     deploy::{
       CustomRouterRegistry, DefaultResizer, DeployError, Deployer, DeploymentSection, NumberOfInstances,
@@ -35,11 +37,9 @@ use fraktor_actor_kernel::kernel::{
     },
     Actor, ActorContext, ActorCreationError, CustomRouterConfig, FromConfig, PoolKind, Props, RouterConfig,
   },
-  actor_ref::ActorRef,
   dispatch::{DispatcherConfig, DispatcherKind, Dispatchers},
   message::Message,
   routing::{CustomRoutee, GetRoutees, Routee, Routees, Router, RoutingLogic},
-  supervision::{Directive, SupervisorStrategy},
 };
 
 type Deliveries = Arc<Mutex<BTreeMap<String, usize>>>;

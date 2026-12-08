@@ -20,7 +20,7 @@ use alloc::boxed::Box;
 
 use portable_atomic::{AtomicBool, Ordering};
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::dispatch::Failure;
 use crate::kernel::dispatch::MailboxRun;
 use crate::kernel::message::Envelope;
@@ -50,14 +50,14 @@ pub(crate) enum ManualTask<C> {
   /// could not finish it under a fresh borrow: the next driver applies
   /// the publication's watch change and releases the subscription
   /// notices that waited behind it.
-  CompleteDebug(crate::kernel::actor_ref::ActorRef),
+  CompleteDebug(crate::kernel::actor::actor_ref::ActorRef),
   /// The unsent rest of an unsubscriber debug publication that a
   /// subscriber's panic interrupted: the next driver sends it to the
   /// recipients that remain and then completes it.
   ResumeDebug(crate::kernel::executor::PendingUnsubscriberDebug),
   /// The held `Terminated` notices of an unsubscriber whose release a
   /// handler's panic interrupted: the next driver hands over the rest.
-  ReleaseDeaths(crate::kernel::actor_ref::ActorRef),
+  ReleaseDeaths(crate::kernel::actor::actor_ref::ActorRef),
 }
 
 impl<C> ManualTask<C> {

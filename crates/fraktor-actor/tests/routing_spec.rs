@@ -29,16 +29,16 @@ use std::sync::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   actor::setup::ActorSystemSetup,
+  actor::supervision::{Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy},
   actor::{
     deploy::{Deployer, DeploymentSection, NumberOfInstances, RouterSelection},
     Actor, ActorContext, ActorCreationError, FromConfig, PoisonPill, PoolKind, Props, RouterConfig, Terminated,
   },
-  actor_ref::ActorRef,
   message::Message,
   routing::{GetRoutees, Resizer, Routee, Routees},
-  supervision::{Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy},
 };
 
 struct TestActor;

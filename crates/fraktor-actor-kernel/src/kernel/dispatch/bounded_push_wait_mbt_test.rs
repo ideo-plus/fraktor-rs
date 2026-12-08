@@ -45,8 +45,8 @@ use serde::{Deserialize, Deserializer};
 use super::{super::Offer, Keeper, Mailbox};
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
+  actor::actor_ref::next_actor_ref,
   actor::address::Address,
-  actor_ref::next_actor_ref,
   dispatch::{blocking_bounded_queue::RoomSignal, BlockingBoundedQueue, MessageQueue, RunLimits, Throughput},
   executor::NoOpBoundary,
   message::{Envelope, Message},

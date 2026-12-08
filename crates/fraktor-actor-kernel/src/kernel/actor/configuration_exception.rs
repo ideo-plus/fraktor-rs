@@ -20,7 +20,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use core::fmt;
 
-use crate::kernel::supervision::{CauseReadBusy, ErrorCause};
+use crate::kernel::actor::supervision::{CauseReadBusy, ErrorCause};
 
 /// The error for a configuration that fails verification when an actor
 /// is created.

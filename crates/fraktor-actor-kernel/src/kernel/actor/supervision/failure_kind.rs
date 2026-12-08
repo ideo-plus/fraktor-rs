@@ -34,7 +34,7 @@ pub enum FailureKind {
   /// which Pekko raises as `DeathPactException`.
   ///
   /// Because `FailureKind` stays `Copy`, this variant does not carry the
-  /// terminated [`ActorRef`](crate::kernel::actor_ref::ActorRef); the monitored
+  /// terminated [`ActorRef`](crate::kernel::actor::actor_ref::ActorRef); the monitored
   /// actor can be identified from the `Error` event's message string
   /// (`"Monitored actor [Actor[...]] terminated"`).
   DeathPact,

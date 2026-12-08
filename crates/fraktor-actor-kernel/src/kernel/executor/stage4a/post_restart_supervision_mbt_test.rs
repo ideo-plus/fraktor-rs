@@ -53,11 +53,11 @@ use serde::{de::IgnoredAny, Deserialize};
 use super::super::SharedTables;
 use super::with_catcher;
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
+  actor::supervision::{Directive, FailureCause, SupervisorStrategy},
   actor::{Actor, ActorContext, Props},
-  actor_ref::ActorRef,
   message::Message,
-  supervision::{Directive, FailureCause, SupervisorStrategy},
   sync::{Arc, Weak},
 };
 

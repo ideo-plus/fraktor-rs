@@ -21,7 +21,7 @@ use alloc::format;
 use alloc::string::String;
 use core::any::Any;
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 
 /// A termination message passed to `watch_with`, with an equality that

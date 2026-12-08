@@ -22,8 +22,8 @@
 //! (`dungeon/Children.scala:66-70`).
 
 use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::ActorRef,
   actor::{Actor, ActorContext, Props, Terminated},
-  actor_ref::ActorRef,
   message::Message,
 };
 use fraktor_testkit::{fraktorspec::FraktorSpec, test_kit::TestProbe};

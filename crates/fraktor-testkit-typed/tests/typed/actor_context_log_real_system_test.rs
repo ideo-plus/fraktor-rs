@@ -26,11 +26,11 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::ActorRef as ClassicActorRef,
   actor::logging::{
     ActorLogClass, Debug, Error, Info, LogEvent, LogLevel as KernelLogLevel, LoggingFilter, LoggingFilterSetup, Warning,
   },
   actor::setup::ActorSystemSetup,
-  actor_ref::ActorRef as ClassicActorRef,
   event::EventClass,
   message::Message,
 };

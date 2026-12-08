@@ -36,18 +36,18 @@ use std::sync::{
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::actor_path::ActorPath,
+  actor::actor_ref::ActorRef,
   actor::actor_system::{ActorSystem, WeakActorSystem},
   actor::setup::ActorSystemSetup,
+  actor::supervision::{Directive, SupervisorStrategy},
   actor::{
     deploy::{
       DefaultResizer, DeployError, DeployedRouter, Deployer, DeploymentSection, ResizerSection, RouterSelection,
     },
     Actor, ActorContext, ActorCreationError, FromConfig, PoolKind, Props, RouterConfig,
   },
-  actor_ref::ActorRef,
   message::Message,
   routing::{AdjustPoolSize, GetRoutees, Resizer, Routee, Routees},
-  supervision::{Directive, SupervisorStrategy},
 };
 
 /// The original's `TestLatch`, counted up instead of down.

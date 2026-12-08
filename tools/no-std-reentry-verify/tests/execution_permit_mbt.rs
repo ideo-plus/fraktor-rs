@@ -51,7 +51,7 @@ use std::{
 
 use fraktor_actor_kernel::kernel::{
   actor::{Actor, ActorContext, Props},
-  actor_ref::ActorRef,
+  actor::actor_ref::ActorRef,
   actor::actor_system::{ActorSystem, WeakActorSystem},
   message::Message,
 };

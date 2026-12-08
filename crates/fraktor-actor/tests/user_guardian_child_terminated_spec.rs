@@ -28,13 +28,13 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::actor::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, PoisonPill, Props, Terminated};
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
 
 const SYSTEM_NAME: &str = "UserGuardianHook";
 const HOOK_FAILED_CAUSE: &str = "IllegalStateException";
@@ -403,10 +403,10 @@ fn m1_normal_stop_after_supervision_stop_does_not_leak_previous_failed_sender() 
 #[cfg(all(feature = "std", feature = "test-support"))]
 #[test]
 fn failure_in_an_unhandled_callback_is_decided_after_the_guardians_receive() {
+  use fraktor_actor_kernel::kernel::actor::supervision::FailureKind;
   use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
   use fraktor_actor_kernel::kernel::actor::UnhandledMessage;
   use fraktor_actor_kernel::kernel::event::EventClass;
-  use fraktor_actor_kernel::kernel::supervision::FailureKind;
   use fraktor_actor_port::supervision::RunOutcome;
 
   let calls: HookLog = Arc::new(Mutex::new(Vec::new()));

@@ -9,10 +9,10 @@ name: Lean Verify
 on:
   pull_request:
     paths:
-      - crates/fraktor-actor-kernel/src/kernel/actor_ref/actor_uid.rs
-      - crates/fraktor-actor-kernel/src/kernel/actor_ref/parent_cell.rs
-      - crates/fraktor-actor-kernel/src/kernel/actor_ref/single_child.rs
-      - crates/fraktor-actor-kernel/src/kernel/actor_ref/uid_selector.rs
+      - crates/fraktor-actor-kernel/src/kernel/actor/actor_ref/actor_uid.rs
+      - crates/fraktor-actor-kernel/src/kernel/actor/actor_ref/parent_cell.rs
+      - crates/fraktor-actor-kernel/src/kernel/actor/actor_ref/single_child.rs
+      - crates/fraktor-actor-kernel/src/kernel/actor/actor_ref/uid_selector.rs
       - crates/fraktor-actor-kernel/src/kernel/collections/frequency_sketch/bits.rs
       - crates/fraktor-actor-kernel/src/kernel/actor/scheduler/round_up.rs
       - crates/fraktor-actor-kernel/src/kernel/timing/token_bucket/token_bucket_value.rs
@@ -42,7 +42,7 @@ env:
   AENEAS_SHA256_ARM64: 4eb4a3a79fb09be7754cd2f13e0c4acf76ed848c56b62de2b78bbb5316789685
   AENEAS_LEAN_BUILD_SHA256_ARM64: b6f406a39cd49e9e69c72cb789c324e801110131a7d60bad7a656a24f9f246bf
   LEAN_DIR: tools/lean
-  CHILD_SELECTION_START: crate::kernel::actor_ref::single_child::SingleChild::pick_from,crate::kernel::actor_ref::uid_selector::UidSelector::from_raw,crate::kernel::actor_ref::uid_selector::UidSelector::ANY,crate::kernel::actor_ref::actor_uid::ActorUid::new,crate::kernel::actor_ref::actor_uid::ActorUid::UNDEFINED,crate::kernel::actor_ref::parent_cell::ParentCell::from_current
+  CHILD_SELECTION_START: crate::kernel::actor::actor_ref::single_child::SingleChild::pick_from,crate::kernel::actor::actor_ref::uid_selector::UidSelector::from_raw,crate::kernel::actor::actor_ref::uid_selector::UidSelector::ANY,crate::kernel::actor::actor_ref::actor_uid::ActorUid::new,crate::kernel::actor::actor_ref::actor_uid::ActorUid::UNDEFINED,crate::kernel::actor::actor_ref::parent_cell::ParentCell::from_current
   BITS_START: crate::kernel::collections::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::collections::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::collections::frequency_sketch::bits::Bits::power_of_two_exponent
   LEDGER_START: crate::domain::rollup_problems::is_done,crate::domain::rollup_problems::RollupProblems::of,crate::domain::count_problems::CountProblems::of,crate::domain::count_problems::CountProblems::green_counts_clean,crate::domain::goal_tally::GoalTally::start,crate::domain::goal_tally::GoalTally::add,crate::domain::goal_tally::GoalTally::is_complete
 

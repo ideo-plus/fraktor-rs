@@ -19,8 +19,8 @@
 use core::fmt;
 use core::time::Duration;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::Terminated;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{AskError, AskFailure, AskHandle};
 

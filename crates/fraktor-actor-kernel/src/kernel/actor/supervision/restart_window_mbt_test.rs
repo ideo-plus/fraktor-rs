@@ -38,7 +38,7 @@ use serde::Deserialize;
 
 use fraktor_actor_kernel_domain::supervision::RestartHistory;
 
-use crate::kernel::supervision::RestartLimit;
+use crate::kernel::actor::supervision::RestartLimit;
 
 #[derive(Clone, Debug, Deserialize)]
 struct Variant {
@@ -210,7 +210,7 @@ fn runs(json: &str) -> Vec<(&'static str, Vec<Step>)> {
 
 #[test]
 fn restart_window_replays_the_runs() {
-  let runs = runs(include_str!("../../../../fraktor-actor/tests/restart_window_traces.json"));
+  let runs = runs(include_str!("../../../../../fraktor-actor/tests/restart_window_traces.json"));
   assert_eq!(runs.len(), 7, "the fixture holds every positive run");
   for (run, steps) in runs {
     if let Err(departure) = replay(&steps) {
@@ -224,20 +224,20 @@ fn restart_window_rejects_each_broken_mode() {
   for (mode, json) in [
     (
       "StrictWindowBoundary",
-      include_str!("../../../../fraktor-actor/tests/restart_window_strict_window_boundary_traces.json"),
+      include_str!("../../../../../fraktor-actor/tests/restart_window_strict_window_boundary_traces.json"),
     ),
-    ("NoWindowReset", include_str!("../../../../fraktor-actor/tests/restart_window_no_window_reset_traces.json")),
+    ("NoWindowReset", include_str!("../../../../../fraktor-actor/tests/restart_window_no_window_reset_traces.json")),
     (
       "WindowOnlyUnlimited",
-      include_str!("../../../../fraktor-actor/tests/restart_window_window_only_unlimited_traces.json"),
+      include_str!("../../../../../fraktor-actor/tests/restart_window_window_only_unlimited_traces.json"),
     ),
     (
       "ZeroRetriesAllowsOne",
-      include_str!("../../../../fraktor-actor/tests/restart_window_zero_retries_allows_one_traces.json"),
+      include_str!("../../../../../fraktor-actor/tests/restart_window_zero_retries_allows_one_traces.json"),
     ),
     (
       "ResetWithoutWindow",
-      include_str!("../../../../fraktor-actor/tests/restart_window_reset_without_window_traces.json"),
+      include_str!("../../../../../fraktor-actor/tests/restart_window_reset_without_window_traces.json"),
     ),
   ] {
     let runs = runs(json);

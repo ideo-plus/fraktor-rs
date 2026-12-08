@@ -29,6 +29,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::coordinated_shutdown::coordinated_shutdown_future::RunOutcome;
 use crate::kernel::actor::actor_system::coordinated_shutdown::shutdown_task::{TaskFactory, TaskFuture};
 use crate::kernel::actor::actor_system::coordinated_shutdown::task_registry::TaskRegistry;
@@ -40,7 +41,6 @@ use crate::kernel::actor::actor_system::{TerminationFuture, WeakActorSystem};
 use crate::kernel::actor::extension::Extension;
 use crate::kernel::actor::logging::LogLevel;
 use crate::kernel::actor::scheduler::{Cancellable, FnSchedulerTask, ScheduleError, Scheduler, TaskExecutor};
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::execution_host::{catch_unwind, ignore_unwind, resume_panic};
 use crate::kernel::message::Message;
 use crate::kernel::routing::TimeoutException;

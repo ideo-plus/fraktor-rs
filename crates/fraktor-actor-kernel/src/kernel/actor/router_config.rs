@@ -20,10 +20,10 @@ use alloc::{format, string::String};
 
 use crate::kernel::{
   actor::actor_path::ActorPath,
+  actor::supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy},
   actor::{PoolKind, Props},
   dispatch::DEFAULT_DISPATCHER_ID,
   routing::Resizer,
-  supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy},
   sync::Arc,
 };
 

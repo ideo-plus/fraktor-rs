@@ -73,8 +73,8 @@ use serde::Deserialize;
 
 use super::super::{EventStream, UnsubscriberNotice};
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
-  actor_ref::ActorRef,
   event::EventClass,
   executor::ShardBoundary,
   message::Message,

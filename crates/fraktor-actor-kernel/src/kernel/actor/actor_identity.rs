@@ -16,7 +16,7 @@
 
 //! The automatic reply to an `Identify` request.
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 
 /// The reply to [`Identify`](super::Identify).

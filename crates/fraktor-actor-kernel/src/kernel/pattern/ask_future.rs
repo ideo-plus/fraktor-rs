@@ -24,8 +24,8 @@ use alloc::string::String;
 use core::fmt;
 use core::time::Duration;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::ActorSelection;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{AskDeadline, AskError, AskFailure, AskHandle, AskTimer, NonPositiveAskTimeoutError};
 use crate::kernel::routing::AskTimeoutException;

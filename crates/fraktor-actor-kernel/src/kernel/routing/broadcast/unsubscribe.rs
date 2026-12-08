@@ -16,7 +16,7 @@
 
 //! The message that removes an actor from a broadcaster's subscriber set.
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 
 /// Asks the broadcaster to remove its actor from the set it delivers to.
 ///

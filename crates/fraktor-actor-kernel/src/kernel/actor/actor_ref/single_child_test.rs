@@ -15,7 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 use super::SingleChild;
-use crate::kernel::actor_ref::{ActorUid, ParentCell, UidSelector};
+use crate::kernel::actor::actor_ref::{ActorUid, ParentCell, UidSelector};
 
 const SEVEN: Option<ActorUid> = Some(ActorUid::new(7));
 const NINE: Option<ActorUid> = Some(ActorUid::new(9));

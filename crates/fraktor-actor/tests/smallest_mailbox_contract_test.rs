@@ -38,7 +38,7 @@ impl Actor for IgnoringActor {
 
 struct SelectWhileProcessing {
   peers: Arc<Mutex<Vec<Routee>>>,
-  enqueue_before_select: Arc<Mutex<Vec<(fraktor_actor_kernel::kernel::actor_ref::ActorRef, usize)>>>,
+  enqueue_before_select: Arc<Mutex<Vec<(fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef, usize)>>>,
   selected: Arc<Mutex<Option<Routee>>>,
 }
 

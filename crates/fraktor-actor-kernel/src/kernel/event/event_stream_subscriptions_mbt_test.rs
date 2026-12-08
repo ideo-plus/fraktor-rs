@@ -30,9 +30,9 @@ use serde::Deserialize;
 
 use super::{mpsc, EventStream};
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   actor::logging::{Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized, Warning},
-  actor_ref::ActorRef,
   event::EventClass,
   message::Message,
   sync::Arc,

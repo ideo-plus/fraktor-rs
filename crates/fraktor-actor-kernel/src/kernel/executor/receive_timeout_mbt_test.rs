@@ -34,18 +34,18 @@ use serde::Deserialize;
 use spin::Mutex;
 
 use super::{death_watch_executor, ActorKey, Executor, Guardian};
-use crate::kernel::supervision::FailureCause;
+use crate::kernel::actor::supervision::FailureCause;
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
+  actor::supervision::SupervisorStrategy,
   actor::{
     dispatch_settings::{DispatchSettings, MailboxKind, MailboxSemantics},
     Actor, ActorContext, DeadLetter, Fsm, FsmState, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
     StateTimeout,
   },
-  actor_ref::ActorRef,
   dispatch::{ClassifiedEnvelope, Mailbox, MessageQueue, MessageQueueFactory, UnboundedQueue},
   event::{EventClass, EventStreamBus},
   message::{Envelope, Message},
-  supervision::SupervisorStrategy,
   sync::Arc,
   tests::{assert_rejects_run_mutants, pick_bool, pick_enum, run_mbt, RunMutant, UnwindCatcher},
 };

@@ -25,6 +25,7 @@ mod tests;
 use alloc::collections::BTreeSet;
 use core::any::TypeId;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::logging::EventSink;
 #[cfg(feature = "test-support")]
@@ -35,7 +36,6 @@ use crate::kernel::actor::Identify;
 use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor::SuppressedDeadLetter;
 use crate::kernel::actor::Terminated;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::event::EventStreamBusWeak;
 use crate::kernel::message::Message;

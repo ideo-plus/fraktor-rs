@@ -21,7 +21,7 @@ use alloc::string::String;
 use core::any::{Any, TypeId};
 use core::fmt;
 
-use crate::kernel::supervision::CauseReadBusy;
+use crate::kernel::actor::supervision::CauseReadBusy;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
 
