@@ -14,7 +14,6 @@
     "deliverDwnAfterUnwatchTest": "壊れたモードかつ配送の前に unwatch を挟む run（quint test が検査する）",
     "doubleDwnTest": "壊れたモードか、待つものを残して終わる run。再生は待つものの無い run を比べる（quint test が検査する）",
     "dwnAsDeadLetterTest": "壊れたモードか、待つものを残して終わる run。再生は待つものの無い run を比べる（quint test が検査する）",
-    "ignoreDwnIfNotWatchingTest": "壊れたモードか、待つものを残して終わる run。再生は待つものの無い run を比べる（quint test が検査する）",
     "ignoreUidOnDwnTest": "入力を、古い子の知らせが届く前に挟む run。再生は入力のたびに待つものを処理するので、この順を作れない（#1715 で追う）",
     "keepWatchingWhileStoppingTest": "壊れたモードか、待つものを残して終わる run。再生は待つものの無い run を比べる（quint test が検査する）",
     "noClosedWatchAnswerTest": "壊れたモードか、待つものを残して終わる run。再生は待つものの無い run を比べる（quint test が検査する）",

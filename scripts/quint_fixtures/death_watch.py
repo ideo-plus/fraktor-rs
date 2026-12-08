@@ -4,9 +4,16 @@ from __future__ import annotations
 
 from quint_fixtures import Mutant, actor_fixture
 
+CELLS = ("c", "o", "p", "w")
+
+
 def project(field: str, value: object) -> object:
-    if field == "normal":
-        return {"#map": [[actor, len(messages)] for actor, messages in value["#map"]]}
+    if field == "watching":
+        grouped: dict[str, list[str]] = {cell: [] for cell in CELLS}
+        for pair in value["#set"]:
+            watcher, watchee = pair["#tup"]
+            grouped.setdefault(watcher, []).append(watchee)
+        return {"#map": [[cell, {"#set": sorted(grouped[cell])}] for cell in CELLS]}
     return value
 
 
@@ -20,11 +27,12 @@ FIXTURE = actor_fixture("death_watch",
     fields=("phase", "watching", "childHeld", "normal", "delivered", "deadLetters"),
     project=project,
     mutants=(
-        Mutant("ignore_dwn_if_not_watching",
-               (("action init = initWith(Ok)", "action init = initWith(IgnoreDWNIfNotWatching)"),), ("parentNotWatchingWitnessTest",)),
-        Mutant("foreign_watch", (), ("foreignWatchAnsweredAsClosedTest",)), Mutant("no_unwatch", (), ("preRestartKeepsWatchTest",)),
+        Mutant("ignore_dwn_if_not_watching", (), ("ignoreDwnIfNotWatchingTest",)),
+        Mutant("foreign_watch", (), ("foreignWatchAnsweredAsClosedTest",)),
+        Mutant("no_unwatch", (), ("preRestartKeepsWatchTest",)),
         Mutant("drop_external_watchers_on_stop", (), ("dropExternalWatchersOnStopTest",)),
         Mutant("external_dwn_when_not_watching", (), ("externalDwnWhenNotWatchingTest",)),
         Mutant("deliver_external_dwn_while_terminated_queued", (), ("deliverExternalDwnWhileTerminatedQueuedTest",)),
+        Mutant("drop_terminated_on_deliver_dwn", (), ("dropTerminatedOnDeliverDwnTest",)),
     ),
 )

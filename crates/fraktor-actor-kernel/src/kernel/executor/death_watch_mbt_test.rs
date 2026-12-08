@@ -118,11 +118,13 @@ struct Traces {
   unwatch_rewatch_witness_test: Vec<Step>,
   external_watcher_notified_on_stop_test: Vec<Step>,
   external_dwn_ignored_while_terminated_queued_test: Vec<Step>,
+  ignore_dwn_if_not_watching_test: Vec<Step>,
   foreign_watch_answered_as_closed_test: Vec<Step>,
   pre_restart_keeps_watch_test: Vec<Step>,
   drop_external_watchers_on_stop_test: Vec<Step>,
   external_dwn_when_not_watching_test: Vec<Step>,
   deliver_external_dwn_while_terminated_queued_test: Vec<Step>,
+  drop_terminated_on_deliver_dwn_test: Vec<Step>,
 }
 
 impl Traces {
@@ -142,11 +144,13 @@ impl Traces {
       ("unwatchRewatchWitnessTest", self.unwatch_rewatch_witness_test),
       ("externalWatcherNotifiedOnStopTest", self.external_watcher_notified_on_stop_test),
       ("externalDwnIgnoredWhileTerminatedQueuedTest", self.external_dwn_ignored_while_terminated_queued_test),
+      ("ignoreDwnIfNotWatchingTest", self.ignore_dwn_if_not_watching_test),
       ("foreignWatchAnsweredAsClosedTest", self.foreign_watch_answered_as_closed_test),
       ("preRestartKeepsWatchTest", self.pre_restart_keeps_watch_test),
       ("dropExternalWatchersOnStopTest", self.drop_external_watchers_on_stop_test),
       ("externalDwnWhenNotWatchingTest", self.external_dwn_when_not_watching_test),
       ("deliverExternalDwnWhileTerminatedQueuedTest", self.deliver_external_dwn_while_terminated_queued_test),
+      ("dropTerminatedOnDeliverDwnTest", self.drop_terminated_on_deliver_dwn_test),
     ]
     .into_iter()
     .filter(|(_, steps)| !steps.is_empty())
@@ -362,10 +366,12 @@ impl World {
   fn drive(&mut self, action: &str) -> bool {
     let args = Self::arguments(action);
     match action.split('(').next().unwrap_or(action) {
-      | "watch" => self.executor_of(args[0]).watch(self.actor(args[0]), self.actor(args[1])),
+      | "watch" | "watchForeignClosedFault" => {
+        self.executor_of(args[0]).watch(self.actor(args[0]), self.actor(args[1]))
+      },
       | "unwatch" => self.executor_of(args[0]).unwatch(self.actor(args[0]), self.actor(args[1])),
       | "beginStop" => self.executor_of(args[0]).stop(self.actor(args[0])),
-      | "restart" => self.actor(args[0]).tell(FAIL, self.actor("d").clone()),
+      | "restart" | "restartKeepWatchFault" => self.actor(args[0]).tell(FAIL, self.actor("d").clone()),
       | "injectExternalDWN" => {
         self.actor(args[0]).send_death_watch_notification(self.actor(args[1]), true, false);
       },
@@ -381,7 +387,16 @@ impl World {
         self.names.lock().unwrap().push((child.clone(), "c"));
         self.refs.insert("c", child);
       },
-      | "init" | "initWith" | "deliverWatch" | "deliverUnwatch" | "deliverDWN" | "receiveTerminated" | "finishStop"
+      | "init"
+      | "deliverWatch"
+      | "deliverUnwatch"
+      | "deliverDWN"
+      | "deliverDwnIgnoreIfNotWatchingFault"
+      | "deliverDwnWhenNotWatchingFault"
+      | "deliverDwnDropTerminatedFault"
+      | "receiveTerminated"
+      | "finishStop"
+      | "finishStopDropExternalWatchersFault"
       | "routeClosed" => return false,
       | other => panic!("unknown death watch action {other}"),
     }
@@ -429,9 +444,18 @@ impl World {
 }
 
 fn is_input(action: &str) -> bool {
-  ["watch(", "unwatch(", "beginStop(", "restart(", "recreateChild", "injectExternalDWN("]
-    .iter()
-    .any(|input| action.starts_with(input))
+  [
+    "watch(",
+    "watchForeignClosedFault(",
+    "unwatch(",
+    "beginStop(",
+    "restart(",
+    "restartKeepWatchFault(",
+    "recreateChild",
+    "injectExternalDWN(",
+  ]
+  .iter()
+  .any(|input| action.starts_with(input))
 }
 
 /// If the input at `index` is followed by `deliverDWN(actor)` that leaves a
@@ -533,7 +557,7 @@ fn death_watch_replay_rejects_the_broken_modes_as_named() {
     Control {
       name: "ignore_dwn_if_not_watching",
       traces: include_str!("../../../../fraktor-actor/tests/death_watch_ignore_dwn_if_not_watching_traces.json"),
-      at: r#"deliverDWN("p")"#,
+      at: r#"deliverDwnIgnoreIfNotWatchingFault("p")"#,
       differs: |model, executor| model.child_held && !executor.child_held,
     },
     // Before #449 a watch of a cell of another system was answered as from
@@ -576,8 +600,17 @@ fn death_watch_replay_rejects_the_broken_modes_as_named() {
       traces: include_str!(
         "../../../../fraktor-actor/tests/death_watch_deliver_external_dwn_while_terminated_queued_traces.json"
       ),
-      at: r#"deliverDWN("w")"#,
+      at: r#"deliverDwnWhenNotWatchingFault("w")"#,
       differs: |model, executor| model.queued("w") == 2 && executor.queued("w") == 1,
+    },
+    // #1922 (EARS-DW-017): deliverDWN must enqueue Terminated("c") for watcher
+    // "w" when "c" stops; the executor delivers Terminated("c") to "w",
+    // rejecting the mutant that drops it on deliverDWN.
+    Control {
+      name: "drop_terminated_on_deliver_dwn",
+      traces: include_str!("../../../../fraktor-actor/tests/death_watch_drop_terminated_on_deliver_dwn_traces.json"),
+      at: r#"deliverDwnDropTerminatedFault("w")"#,
+      differs: |model, executor| !model.received("w", "c") && executor.received("w", "c"),
     },
   ];
   assert_all_rejected(controls.iter().map(Control::verdict));

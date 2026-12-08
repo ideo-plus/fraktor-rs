@@ -9,7 +9,7 @@ quint:
   invariant_root: invariant
   step_action: step
   # 要求に結ばない模型の補助（初期化と step の入れ物）。
-  model_internal: [init, initWith, failUnchanged, step]
+  model_internal: [init, step]
 pekko:
   ref: v2.0.0
   commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
@@ -81,7 +81,7 @@ scenarios:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:327-351
   SCN-DW-007:
     quint_runs: [parentT4WitnessTest, externalWatcherNotifiedOnStopTest]
-    quint_invariants: [parentBeforeWatchers, noDuplicateNotice, noticeOnlyAfterStop, allWatchersNotifiedOnStop]
+    quint_invariants: [parentBeforeWatchers, noDuplicateNotice, noticeOnlyAfterStop, allWatchersNotifiedOnStop, stoppedWatcherReceivesTerminated]
     quint_actions: [watch, deliverWatch, beginStop, finishStop, deliverDWN, receiveTerminated]
     mbt_replays: [mbt-replays/death-watch.json]
     rust_tests:
@@ -213,6 +213,10 @@ negative_control_runs:
     ears_ids: [EARS-DW-014]
     breaks: [noStaleUidTerminated]
     mbt_excluded_reason: 壊れたモード。再生は #1715 で追う
+  dropTerminatedOnDeliverDwnTest:
+    ears_ids: [EARS-DW-017]
+    breaks: [stoppedWatcherReceivesTerminated]
+    mbt_replays: [mbt-replays/death-watch-drop-terminated-on-deliver-dwn.json]
 
 # 原典のケース。台帳のノードの id とケースの名前で名指しする（台帳を2つに割らない）。
 source_cases:
@@ -268,11 +272,6 @@ source_cases:
 
 # 結べない理由。issue で追う。ears_ids は、その EARS を破る負の対照が無い理由（EARS ごとの負の対照の規則）。
 gaps:
-  - id: GAP-DW-001
-    ears_ids: [EARS-DW-017]
-    kind: invariant-gap
-    issue: "#1922"
-    note: 停止の後に監視者が Terminated を受け取ることを縛る不変条件と、それを破る負の対照が無い（allWatchersNotifiedOnStop は DWN の発行まで）。#1922 が閉じるまでは #1797 の境界のとおり、到達性は crates/fraktor-actor/tests/death_watch_spec.rs:312-324 が受け持つ
   - id: GAP-DW-004
     kind: missing-in-quint
     issue: "#1835"
