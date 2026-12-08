@@ -798,31 +798,9 @@ impl ActorSystem {
   /// Delivers at most one message of the manually driven dispatcher and
   /// returns whether it delivered one.
   ///
-  /// This is a stepping aid for tests that check a deadline between
-  /// messages; it is not one run of a mailbox. A run of a mailbox handles up
-  /// to `throughput` messages; `run_one` hands a single message to a single
-  /// actor and then returns, whatever the throughput of its dispatcher is.
-  /// Use `run_until_idle` to drive the system the way a dispatcher does.
-  ///
-  /// It keeps running ready mailboxes that only have system messages to
-  /// handle until it delivers one message or nothing is ready. Returns
-  /// false if this call delivered neither a normal message nor an
-  /// envelope.
-  ///
-  /// It first takes at most one envelope from the boundary and puts it
-  /// behind the work that waits, so a call that delivers an envelope
-  /// taken at that first step, such as an internal notice the event
-  /// stream posted before the call, counts it and returns `true`. A
-  /// notice posted during the call itself, after that first take - for
-  /// example by the `pre_start` of an actor the call creates - is not
-  /// delivered by that call: when the call then delivers no message and
-  /// no envelope it returns `false`, and the notice waits for the next
-  /// call.
-  ///
-  /// It first runs the work of the system's scheduler whose time has come,
-  /// such as the timers of `ActorContext::timers()`, without holding the
-  /// system's permit, so the messages that work sends are among those the call
-  /// delivers (#938).
+  /// It takes the same step as [`WeakActorSystem::run_one`], which says what
+  /// the step counts, the envelope it takes first, the scheduler work it
+  /// runs, and the calling-thread actors it reaches.
   pub fn run_one(&mut self) -> bool {
     self.scheduler.fire_due_tasks();
     // A publication this call leaves is sent before the call goes

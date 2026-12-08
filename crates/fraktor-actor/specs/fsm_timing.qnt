@@ -88,6 +88,12 @@
 //   FixedRate is in executor_timer_deadline.qnt. See design section 6 for tests.
 //
 // Single-file spec checked by `scripts/quint-check-specs.sh`.
+// This model is the delivery of a `TestActorRef` or `TestFsmRef` whose recipe
+// names the hand-driven default dispatcher, as Pekko lets a recipe choose
+// (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
+// calling-thread dispatcher, handles a message on the sender's thread (#259,
+// `calling_thread_dispatch.qnt`); the same invariants of that default are not
+// yet modelled here, and #1972 rewrites them.
 module fsm_timing {
   type TimeoutOverride = NoOverride | OverrideAfter | OverrideInfinite
   type TransitionKind = Goto | Stay | Unhandled
