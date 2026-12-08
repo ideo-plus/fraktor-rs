@@ -873,7 +873,7 @@ impl ActorSystem {
       match coordinated.filter(|coordinated| coordinated.terminates_system()) {
         | Some(coordinated) => {
           drop(coordinated.run(ActorSystemTerminateReason));
-          self.drain_internal_tasks_after_terminate();
+          self.executor.executor().drain_internal_tasks();
         },
         | None => self.final_terminate(),
       }

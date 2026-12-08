@@ -3609,11 +3609,17 @@ impl SharedTables {
       .get::<crate::kernel::setup::BootstrapSetup>()
       .and_then(|bootstrap| bootstrap.default_execution_context())
       .filter(|_| !has_executor);
+    let uses_execution_context = context.is_some();
     if let Some(context) = context {
       let executor = Arc::new(ExecutionContextExecutor::new(Arc::clone(context)));
       dispatchers = dispatchers.with_executor(&default, executor, Throughput::new(DEFAULT_THROUGHPUT));
     }
     self.set_dispatchers(dispatchers);
+    if uses_execution_context {
+      if let Some(pool) = self.manual.pool() {
+        pool.disable_default_internal_dispatch();
+      }
+    }
   }
 
   /// Returns the dispatcher an actor that names none runs on when the system
@@ -3712,7 +3718,9 @@ impl SharedTables {
           if let Some(publication) = pending {
             publication.publish(Some(&gate));
           }
-          gate.executor().drain_internal_tasks();
+          if gate.executor().manual.pool().is_some_and(|pool| pool.allows_default_internal_dispatch()) {
+            gate.executor().drain_internal_tasks();
+          }
         }
       })
     });

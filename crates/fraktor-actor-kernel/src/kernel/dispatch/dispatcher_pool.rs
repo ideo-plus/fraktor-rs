@@ -102,6 +102,11 @@ pub(crate) struct DispatcherPool {
   /// published is not published again.
   reporting: AtomicBool,
   default_slot: Option<usize>,
+  /// Whether `default_slot` may be used for off-thread internal tasks
+  /// (`CoordinatedShutdown` continuations). Disabled when `default_slot` wraps
+  /// a `BootstrapSetup` execution context that does not guarantee off-thread
+  /// execution (#1229).
+  default_internal_dispatch: AtomicBool,
   ticket: Box<dyn Fn(usize) -> Ticket + Send + Sync>,
   rejected: Box<dyn Fn() + Send + Sync>,
 }
@@ -124,6 +129,7 @@ impl DispatcherPool {
       parked_total: AtomicUsize::new(0),
       reporting: AtomicBool::new(false),
       default_slot,
+      default_internal_dispatch: AtomicBool::new(true),
       ticket,
       rejected,
     }
@@ -234,6 +240,18 @@ impl DispatcherPool {
     accepted
   }
 
+  /// Disables dispatching internal tasks onto `default_slot`, leaving them in
+  /// the manual queue when `default_slot` is backed by a `BootstrapSetup`
+  /// execution context that may execute inline on the calling thread (#1229).
+  pub(crate) fn disable_default_internal_dispatch(&self) {
+    self.default_internal_dispatch.store(false, Ordering::Release);
+  }
+
+  /// Returns whether `default_slot` is allowed to run internal tasks.
+  pub(crate) fn allows_default_internal_dispatch(&self) -> bool {
+    self.default_internal_dispatch.load(Ordering::Acquire)
+  }
+
   /// Hands `task` directly to the executor of `default_slot`, without taking
   /// the system's permit first, as Pekko's `internalDispatcher` runs
   /// `CoordinatedShutdown` continuations (`CoordinatedShutdown.scala:717`).
@@ -241,8 +259,12 @@ impl DispatcherPool {
   /// # Errors
   ///
   /// Returns `task` inside [`RejectedExecution`] when no default pool
-  /// executor exists or the executor has shut down.
+  /// executor exists, off-thread dispatch is disabled for `default_slot`, or
+  /// the executor has shut down.
   pub(crate) fn execute_default(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+    if !self.allows_default_internal_dispatch() {
+      return Err(RejectedExecution::new(task));
+    }
     let Some(slot) = self.default_slot else {
       return Err(RejectedExecution::new(task));
     };

@@ -26,7 +26,7 @@ use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 use super::actor_cell::ActorCell;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use crate::kernel::dispatch::ManualExecutor;
-use crate::kernel::execution_host::context_id;
+use crate::kernel::execution_host::{catch_unwind, context_id};
 use crate::kernel::scheduler::TaskExecutor;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
 use fraktor_actor_port::sync::LockFactory;
@@ -121,17 +121,19 @@ impl InternalTaskExecutor {
 
   /// Drains queued tasks and waits for any internal task currently running on
   /// another thread to finish, without spinning on tasks active on the current
-  /// execution context (for `terminate` and `Drop`).
+  /// execution context (for `Drop`).
   pub(crate) fn drain_and_wait(&self) {
     loop {
       self.drain();
-      let active = self.active.load(Ordering::Acquire);
-      let self_active = match context_id() {
-        | Some(ctx) => self.active_contexts.with(|contexts| contexts.iter().filter(|id| **id == ctx).count()),
-        | None => active,
-      };
-      if active <= self_active && !self.has_pending() {
-        return;
+      let (pending, active) = self.tasks.with(|tasks| (!tasks.is_empty(), self.active.load(Ordering::Acquire)));
+      if !pending {
+        let self_active = match context_id() {
+          | Some(ctx) => self.active_contexts.with(|contexts| contexts.iter().filter(|id| **id == ctx).count()),
+          | None => active,
+        };
+        if active <= self_active {
+          return;
+        }
       }
       core::hint::spin_loop();
     }
@@ -172,7 +174,7 @@ impl TaskExecutor for InternalTaskExecutor {
       });
       let dispatched = {
         let _guard = ExecuteGuard(&in_execute);
-        pool.execute_default(ticket).is_ok()
+        matches!(catch_unwind(|| pool.execute_default(ticket)), Ok(Ok(())))
       };
       if dispatched && !ran_inline.load(Ordering::Acquire) {
         return;

@@ -33,6 +33,7 @@ use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatcher
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::scheduler::InlineTaskExecutor;
 use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, BootstrapSetup};
+use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
 
 fn new_system(config: CoordinatedShutdownConfig) -> ActorSystem {
   let settings = CoordinatedShutdownSettings::try_from(config).expect("the config is valid");
@@ -517,5 +518,244 @@ fn coordinated_shutdown_terminate_while_holding_permit_does_not_deadlock_with_ac
   done_rx
     .recv_timeout(Duration::from_secs(10))
     .expect("terminate() while holding permit deadlocked with active pool task");
+  worker.join().expect("worker thread panicked");
+}
+
+// #1229: Calling `ActorSystem::terminate()` while another worker thread is
+// already executing a shutdown task that waits for a signal from the caller
+// after `terminate()` returns must return `TerminationFuture` without spinning.
+#[test]
+fn coordinated_shutdown_terminate_does_not_block_on_already_running_pool_task() {
+  let (done_tx, done_rx) = std::sync::mpsc::channel();
+  let worker = std::thread::spawn(move || {
+    let pool = Arc::new(ThreadPoolExecutorFactory::new(std::num::NonZeroUsize::new(2).unwrap()));
+    let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5));
+    let setup = ActorSystemSetup::empty()
+      .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+      .with_setup(dispatchers);
+    let mut system =
+      ActorSystem::with_setup("CoordinatedShutdownNonBlockingTerminate", Arc::new(ChannelBoundary::new()), setup);
+    let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = std::sync::Mutex::new(release_rx);
+    co.add_task("service-stop", "waits-for-post-terminate-signal", move || {
+      let _ = started_tx.send(());
+      let _ = release_rx.lock().unwrap().recv();
+      ready(Ok(()))
+    })
+    .unwrap();
+
+    let result = co.run(UnknownReason);
+    started_rx.recv_timeout(Duration::from_secs(5)).expect("shutdown task started on pool");
+
+    let terminated = system.terminate();
+    assert!(!terminated.is_completed(), "shutdown task is still waiting for signal");
+
+    let _ = release_tx.send(());
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !result.is_completed() || !terminated.is_completed() {
+      assert!(std::time::Instant::now() < deadline, "CoordinatedShutdown did not finish after release");
+      system.run_until_idle();
+      std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+    assert!(terminated.is_completed());
+    drop(system);
+    let _ = done_tx.send(());
+  });
+  done_rx.recv_timeout(Duration::from_secs(10)).expect("ActorSystem::terminate() blocked on already-running pool task");
+  worker.join().expect("worker thread panicked");
+}
+
+// #1229: With `BootstrapSetup::with_default_execution_context(InlineTaskExecutor)`,
+// holding a Future's mutex while calling `actor.tell(...)` whose actor wakes
+// that Future must not run the continuation inline before `tell()` returns.
+#[test]
+fn coordinated_shutdown_nested_tell_wake_does_not_deadlock_with_inline_bootstrap_execution_context() {
+  struct LockHeldWakeFuture {
+    state: Arc<std::sync::Mutex<(bool, Option<core::task::Waker>)>>,
+  }
+
+  impl core::future::Future for LockHeldWakeFuture {
+    type Output = Result<(), Box<dyn core::error::Error + Send + Sync>>;
+
+    fn poll(self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> core::task::Poll<Self::Output> {
+      let mut guard = self.state.lock().unwrap();
+      if guard.0 {
+        core::task::Poll::Ready(Ok(()))
+      } else {
+        guard.1 = Some(cx.waker().clone());
+        core::task::Poll::Pending
+      }
+    }
+  }
+
+  struct WakingActor {
+    waker_slot: Arc<std::sync::Mutex<Option<core::task::Waker>>>,
+  }
+
+  impl Actor for WakingActor {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+      if let Some(waker) = self.waker_slot.lock().unwrap().take() {
+        waker.wake();
+      }
+    }
+  }
+
+  let (done_tx, done_rx) = std::sync::mpsc::channel();
+  let worker = std::thread::spawn(move || {
+    let setup = ActorSystemSetup::empty()
+      .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+      .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(InlineTaskExecutor::new())));
+    let mut system =
+      ActorSystem::with_setup("CoordinatedShutdownNestedInlineTell", Arc::new(ChannelBoundary::new()), setup);
+    let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+
+    let state = Arc::new(std::sync::Mutex::new((false, None)));
+    let task_state = Arc::clone(&state);
+    co.add_task("service-stop", "nested-tell-wake", move || {
+      Box::pin(LockHeldWakeFuture { state: Arc::clone(&task_state) })
+    })
+    .unwrap();
+
+    let waker_slot = Arc::new(std::sync::Mutex::new(None));
+    let actor_slot = Arc::clone(&waker_slot);
+    let actor = system.actor_of(Props::new(move || WakingActor { waker_slot: Arc::clone(&actor_slot) }));
+    system.run_until_idle();
+
+    let result = co.run(UnknownReason);
+    system.run_until_idle();
+    assert!(!result.is_completed(), "task must still be pending before wake");
+
+    {
+      let mut guard = state.lock().unwrap();
+      guard.0 = true;
+      *waker_slot.lock().unwrap() = guard.1.take();
+      // Hold `state` mutex across `tell()`; the actor wakes the future inside
+      // `receive` on the same thread via `ExecutionContextExecutor`.
+      actor.tell("wake", actor.clone());
+    }
+
+    system.run_until_idle();
+    assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+    assert!(system.when_terminated().is_completed());
+    drop(system);
+    let _ = done_tx.send(());
+  });
+  done_rx
+    .recv_timeout(Duration::from_secs(5))
+    .expect("nested tell -> wake under future lock deadlocked with inline BootstrapSetup execution context");
+  worker.join().expect("worker thread panicked");
+}
+
+// #1229: If the default dispatcher executor panics inside `execute` when
+// scheduling an internal continuation, `InternalTaskExecutor` must keep the
+// queued task accepted for manual driving instead of unwinding and letting
+// `CoordinatedShutdown` schedule a duplicate concurrent driver.
+#[test]
+fn coordinated_shutdown_panicking_default_executor_falls_back_to_manual_drive() {
+  struct PanickingExecutor {
+    panic_on_execute: Arc<AtomicBool>,
+    inner: Box<dyn DispatcherExecutor>,
+  }
+
+  impl DispatcherExecutor for PanickingExecutor {
+    fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+      if self.panic_on_execute.load(Ordering::Acquire) {
+        panic!("simulated default executor panic");
+      }
+      self.inner.execute(task)
+    }
+
+    fn shutdown(&self) {
+      self.inner.shutdown();
+    }
+  }
+
+  struct PanickingExecutorFactory {
+    panic_on_execute: Arc<AtomicBool>,
+    inner: ThreadPoolExecutorFactory,
+  }
+
+  impl DispatcherExecutorFactory for PanickingExecutorFactory {
+    fn create(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+      Box::new(PanickingExecutor {
+        panic_on_execute: Arc::clone(&self.panic_on_execute),
+        inner: self.inner.create(name),
+      })
+    }
+
+    fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+      self.create(name)
+    }
+  }
+
+  let (done_tx, done_rx) = std::sync::mpsc::channel();
+  let worker = std::thread::spawn(move || {
+    let panic_on_execute = Arc::new(AtomicBool::new(false));
+    let factory = Arc::new(PanickingExecutorFactory {
+      panic_on_execute: Arc::clone(&panic_on_execute),
+      inner: ThreadPoolExecutorFactory::new(std::num::NonZeroUsize::new(1).unwrap()),
+    });
+    let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, factory, Throughput::new(5));
+    let setup = ActorSystemSetup::empty()
+      .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+      .with_setup(dispatchers);
+    let mut system =
+      ActorSystem::with_setup("CoordinatedShutdownPanickingExecutor", Arc::new(ChannelBoundary::new()), setup);
+    let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+
+    let state = Arc::new(std::sync::Mutex::new((false, None::<core::task::Waker>)));
+    let task_state = Arc::clone(&state);
+    co.add_task("service-stop", "panic-fallback", move || {
+      let state = Arc::clone(&task_state);
+      Box::pin(core::future::poll_fn(move |cx| {
+        let mut guard = state.lock().unwrap();
+        if guard.0 {
+          core::task::Poll::Ready(Ok(()))
+        } else {
+          guard.1 = Some(cx.waker().clone());
+          core::task::Poll::Pending
+        }
+      }))
+    })
+    .unwrap();
+
+    let result = co.run(UnknownReason);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let waker = loop {
+      {
+        let mut guard = state.lock().unwrap();
+        if let Some(waker) = guard.1.take() {
+          guard.0 = true;
+          break waker;
+        }
+      }
+      assert!(std::time::Instant::now() < deadline, "first poll did not register a waker");
+      system.run_until_idle();
+      std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(!result.is_completed(), "task must be pending before wake");
+
+    // Arm the panic only for the wake's `execute_default` dispatch; must not
+    // unwind out of `wake()` and must fall back to manual driving.
+    panic_on_execute.store(true, Ordering::Release);
+    waker.wake();
+    panic_on_execute.store(false, Ordering::Release);
+
+    while !result.is_completed() || !system.when_terminated().is_completed() {
+      assert!(std::time::Instant::now() < deadline, "CoordinatedShutdown did not finish after manual fallback");
+      system.run_until_idle();
+      std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+    assert!(system.when_terminated().is_completed());
+    drop(system);
+    let _ = done_tx.send(());
+  });
+  done_rx.recv_timeout(Duration::from_secs(10)).expect("panicking default executor prevented manual fallback");
   worker.join().expect("worker thread panicked");
 }
