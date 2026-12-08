@@ -19,7 +19,9 @@
 //! Mirrors `org.apache.pekko.testkit.TestActorRef`.
 
 mod calling_thread_dispatcher_id;
+mod start_wait_step;
 mod test_actor_ref_value;
 
 pub use calling_thread_dispatcher_id::CALLING_THREAD_DISPATCHER_ID;
+pub(crate) use start_wait_step::StartWaitStep;
 pub use test_actor_ref_value::TestActorRef;

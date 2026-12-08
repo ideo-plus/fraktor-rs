@@ -803,42 +803,16 @@ impl ActorSystem {
   /// runs, and the calling-thread actors it reaches.
   pub fn run_one(&mut self) -> bool {
     self.scheduler.fire_due_tasks();
-    // A publication this call leaves is sent before the call goes
-    // on. A publication that only resumes an earlier notice does not
-    // count as this call's delivery, so the call then tries the work
-    // that is already ready, without polling the boundary again. The
-    // continuation borrows without waiting: when another driver
-    // holds the executor - the publication has left its completion
-    // to that driver - the call returns what it delivered and stops.
-    let mut delivered = false;
-    let mut first = true;
-    loop {
-      let step = if first {
-        Some(Executor::lend(&self.executor, |executor| {
-          let step_delivered = executor.run_one();
-          (step_delivered, executor.take_unsubscriber_debug())
-        }))
-      } else {
-        Executor::try_lend(&self.executor, |executor| {
-          let step_delivered = executor.run_one_without_poll();
-          (step_delivered, executor.take_unsubscriber_debug())
-        })
-      };
-      first = false;
-      let Some((step_delivered, publication)) = step else {
-        return delivered;
-      };
-      delivered = delivered || step_delivered;
-      match publication {
-        | Some(publication) => {
-          publication.publish(Some(&self.executor));
-          if delivered {
-            return true;
-          }
-        },
-        | None => return delivered,
-      }
-    }
+    super::WeakActorSystem::drive_one(&self.executor, true).unwrap_or(false)
+  }
+
+  /// Like [`Self::run_one`], except it returns `None` without waiting when
+  /// another thread currently holds the system's execution permit, and does
+  /// not fire due scheduler tasks on the caller's thread (a task could block
+  /// waiting for the permit held by a pool worker).
+  #[cfg(feature = "test-support")]
+  pub fn try_run_one(&mut self) -> Option<bool> {
+    super::WeakActorSystem::drive_one(&self.executor, false)
   }
 
   /// Waits at most `max` for work for the system: a mailbox with a message
