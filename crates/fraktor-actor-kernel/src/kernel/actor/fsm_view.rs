@@ -107,7 +107,7 @@ pub(crate) fn finite_duration_text(duration: Duration) -> String {
 /// Panics with the rejection text for a repeating timer of zero period,
 /// as Pekko's `checkPeriod` throws, after cancelling the executor row of
 /// a timer of `name` that already runs.
-fn check_named_period(timers: &Option<Arc<LockCell<FsmTimerState>>>, name: &str, period: Duration) {
+pub(crate) fn check_named_period(timers: &Option<Arc<LockCell<FsmTimerState>>>, name: &str, period: Duration) {
   if !period.is_zero() {
     return;
   }
@@ -121,7 +121,7 @@ fn check_named_period(timers: &Option<Arc<LockCell<FsmTimerState>>>, name: &str,
 /// limit of `tick_duration`, after cancelling the executor row of a
 /// timer of `name` that already runs, as Pekko's `startTimer` cancels
 /// the old timer before its `schedule` throws.
-fn check_named_delay(
+pub(crate) fn check_named_delay(
   timers: &Option<Arc<LockCell<FsmTimerState>>>,
   name: &str,
   delay: Duration,

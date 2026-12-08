@@ -49,9 +49,7 @@ struct DyingActor;
 
 impl Actor for DyingActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"die") {
-      panic!("hello");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"die"), "hello");
   }
 }
 
@@ -553,9 +551,7 @@ impl ShardBoundary for CloseUnwindsOnce {
   }
 
   fn close(&self) {
-    if self.closes.fetch_add(1, Ordering::SeqCst) == 0 {
-      panic!("the boundary's close is interrupted");
-    }
+    assert!(self.closes.fetch_add(1, Ordering::SeqCst) != 0, "the boundary's close is interrupted");
     self.transport.close();
   }
 }

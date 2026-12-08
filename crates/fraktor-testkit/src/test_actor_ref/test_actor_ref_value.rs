@@ -351,9 +351,7 @@ impl TestActorRef {
         break;
       }
     }
-    if self.actor_gone() && !self.handle.has_started() {
-      panic!("the actor at {} failed to start", self.actor_ref.path());
-    }
+    assert!(!self.actor_gone() || self.handle.has_started(), "the actor at {} failed to start", self.actor_ref.path());
   }
 
   /// Returns the handle of the actor this reference wraps.
@@ -446,9 +444,11 @@ impl TestActorRef {
     match self.handle.read_snapshot::<T>() {
       | Some(snapshot) => snapshot,
       | None => {
-        if self.handle.has_snapshot() {
-          panic!("the actor at {} published an underlying snapshot of another type", self.actor_ref.path());
-        }
+        assert!(
+          !self.handle.has_snapshot(),
+          "the actor at {} published an underlying snapshot of another type",
+          self.actor_ref.path()
+        );
         panic!("the actor at {} does not provide an underlying snapshot", self.actor_ref.path());
       },
     }
@@ -509,28 +509,24 @@ impl TestActorRef {
   /// it is sent, or while it is waited for, and when the probe is not
   /// processed within the default timeout.
   fn sync_with_probe(&self) {
-    if self.actor_gone() {
-      panic!("underlying actor is terminated");
-    }
+    assert!(!self.actor_gone(), "underlying actor is terminated");
     if self.system.read_failed_directly(&self.actor_ref) {
       return;
     }
     let sequence = self.handle.send_read_probe(&self.actor_ref);
-    if self.actor_gone() {
-      panic!("underlying actor is terminated");
-    }
+    assert!(!self.actor_gone(), "underlying actor is terminated");
     let started = Instant::now();
     while self.handle.processed_sequence() < sequence && !self.actor_gone() {
-      if started.elapsed() > PROBE_TIMEOUT {
-        panic!("timeout while waiting for the actor at {} to process a probe", self.actor_ref.path());
-      }
+      assert!(
+        started.elapsed() <= PROBE_TIMEOUT,
+        "timeout while waiting for the actor at {} to process a probe",
+        self.actor_ref.path()
+      );
       if !self.system.run_one() {
         std::thread::sleep(Duration::from_millis(1));
       }
     }
-    if self.actor_gone() {
-      panic!("underlying actor is terminated");
-    }
+    assert!(!self.actor_gone(), "underlying actor is terminated");
   }
 
   /// Returns whether the actor is gone, by its handle or by its

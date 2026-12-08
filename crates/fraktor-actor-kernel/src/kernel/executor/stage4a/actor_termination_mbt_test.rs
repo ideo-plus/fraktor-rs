@@ -587,7 +587,7 @@ impl World {
     let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorder = outside.function_ref("recorder", {
       let notices = notices.clone();
-      move |_: &ActorRef, message: Message| {
+      move |_: Option<&ActorRef>, message: Message| {
         if let Some(terminated) = message.downcast_ref::<Terminated>() {
           notices.lock().unwrap().push(terminated.target().clone());
         }
@@ -597,7 +597,7 @@ impl World {
     let post_stop_errors = Arc::new(std::sync::Mutex::new(0));
     let errors = system.function_ref("postStopErrors", {
       let post_stop_errors = post_stop_errors.clone();
-      move |_: &ActorRef, message: Message| {
+      move |_: Option<&ActorRef>, message: Message| {
         if message.downcast_ref::<Error>().is_some_and(|error| LogEvent::message(error).contains(POST_STOP_FAILURE)) {
           *post_stop_errors.lock().unwrap() += 1;
         }
@@ -754,7 +754,7 @@ impl World {
         self.system.actor_selection(&user_path).tell(Kill, self.system.dead_letters());
       },
       | "rootIsAFunctionRef" => {
-        let root = self.system.function_ref("root", |_: &ActorRef, _: Message| {});
+        let root = self.system.function_ref("root", |_: Option<&ActorRef>, _: Message| {});
         self.root = Some(root);
       },
       | "sysStep" | "runSys" | "runSysWith" | "runSysPostStopFail" | "receive" => {

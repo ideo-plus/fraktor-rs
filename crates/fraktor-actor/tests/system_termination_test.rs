@@ -105,7 +105,7 @@ fn child_of(system: &ActorSystem, parent: &ActorRef, name: &str) -> ActorRef {
 /// handler takes.
 fn system_function_ref(system: &mut ActorSystem, log: &Log) -> ActorRef {
   let log = log.clone();
-  system.function_ref("holder", move |_: &ActorRef, _: Message| log.push("handler:holder"))
+  system.function_ref("holder", move |_: Option<&ActorRef>, _: Message| log.push("handler:holder"))
 }
 
 /// Starts a real actor below `parent`.
@@ -130,7 +130,7 @@ fn guardians(system: &ActorSystem) -> Vec<(ActorRef, &'static str)> {
 /// the label of its target, and each text it takes as a reply.
 fn recorder(system: &mut ActorSystem, log: &Log, labels: Vec<(ActorRef, &'static str)>) -> ActorRef {
   let log = log.clone();
-  system.function_ref("recorder", move |_: &ActorRef, message: Message| {
+  system.function_ref("recorder", move |_: Option<&ActorRef>, message: Message| {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       let label = labels.iter().find(|(target, _)| target == terminated.target()).map_or("unknown", |(_, label)| label);
       log.push(format!("terminated:{label}"));
@@ -348,7 +348,7 @@ struct TellsItsRef {
 impl TellsItsRef {
   fn create_ref(&self, context: &mut ActorContext<'_>) {
     let log = self.log.clone();
-    let reference = context.add_function_ref(move |_: &ActorRef, _: Message| log.push("handler"));
+    let reference = context.add_function_ref(move |_: Option<&ActorRef>, _: Message| log.push("handler"));
     *self.reference.lock().expect("the slot") = Some(reference);
   }
 }
@@ -815,9 +815,7 @@ fn issue637_without_a_catcher_a_panicking_callback_unwinds_out_of_the_stop() {
   system.downgrade().on_termination({
     let reference = reference.clone();
     move |stopped| {
-      if stopped == &reference {
-        panic!("uncaught callback");
-      }
+      assert!(stopped != &reference, "uncaught callback");
     }
   });
   system.downgrade().on_termination({
@@ -1016,11 +1014,9 @@ fn terminate_again_ends_the_system_after_a_guardian_notice_unwound() {
   let watcher = outside.function_ref("panics", {
     let armed = armed.clone();
     let log = log.clone();
-    move |_: &ActorRef, _: Message| {
+    move |_: Option<&ActorRef>, _: Message| {
       // Panics once, so no later notice panics while the test unwinds.
-      if armed.swap(false, Ordering::SeqCst) {
-        panic!("the guardian watcher fails");
-      }
+      assert!(!armed.swap(false, Ordering::SeqCst), "the guardian watcher fails");
       log.push("notice");
     }
   });
@@ -1142,6 +1138,42 @@ fn deferred_reply_is_sent_once_on_terminate() {
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
 }
 
+// #1927 / Actor.scala L518 + PipeToSupport.scala L31:
+// `stop_and_reply_after_termination` mirrors `context.stop(self)` followed by
+// `future pipeTo replyTo` inside the actor, so the recipient observes the
+// stopped actor (`self`) as `sender()`, not itself.
+#[test]
+fn stop_and_reply_after_termination_names_stopped_actor_as_sender() {
+  struct CaptureSender {
+    captured: Arc<Mutex<Option<(String, ActorRef)>>>,
+  }
+
+  impl Actor for CaptureSender {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if let Some(text) = message.downcast_ref::<&str>() {
+        *self.captured.lock().unwrap() = Some(((*text).to_string(), context.sender()));
+      }
+    }
+  }
+
+  let log = Log::default();
+  let mut system = new_system("DeferredReplySender");
+  let captured = Arc::new(Mutex::new(None));
+  let receiver = system.actor_of(Props::new({
+    let captured = Arc::clone(&captured);
+    move || CaptureSender { captured: Arc::clone(&captured) }
+  }));
+  let (parent, _child) = start_replier(&mut system, &log);
+  parent.tell("stop", receiver.clone());
+  system.run_until_idle();
+
+  let (reply, observed_sender) = captured.lock().unwrap().clone().expect("receiver received deferred reply");
+  assert_eq!(reply, "done");
+  assert_ne!(observed_sender, receiver, "deferred reply must not name the recipient itself as sender");
+  assert_eq!(observed_sender, parent, "deferred reply must name the stopped actor as sender");
+  system.terminate();
+}
+
 // Section 5, row 7, counting the sends through the individual stop.
 #[test]
 fn deferred_reply_is_sent_once_on_individual_stop() {
@@ -1193,7 +1225,7 @@ fn subscribe_dead_letters(system: &mut ActorSystem, outside: &mut ActorSystem) -
   let recorded: DeadLetters = Arc::new(Mutex::new(Vec::new()));
   let sink = {
     let recorded = recorded.clone();
-    outside.function_ref("dead-letter-recorder", move |_: &ActorRef, message: Message| {
+    outside.function_ref("dead-letter-recorder", move |_: Option<&ActorRef>, message: Message| {
       if let Some(dead_letter) = message.downcast_ref::<DeadLetter>() {
         let text = dead_letter.message().downcast_ref::<&'static str>().copied();
         recorded.lock().expect("dead letters").push((
@@ -1222,7 +1254,7 @@ fn subscribe_guardian_unhandled(
     let unhandled = unhandled.clone();
     let sender = system.dead_letters();
     let guardian = guardian.clone();
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(event) = message.downcast_ref::<UnhandledMessage>() {
         if event.sender() == &sender && event.recipient() == &guardian {
           unhandled.fetch_add(1, Ordering::SeqCst);
@@ -1321,7 +1353,7 @@ fn system_stop_top_level_user_actor_preserves_guardian_fifo_order() {
   let mut outside = new_system("StopChildR2Outside");
   let unhandled_sink = {
     let log = log.clone();
-    outside.function_ref("unhandled-recorder", move |_: &ActorRef, message: Message| {
+    outside.function_ref("unhandled-recorder", move |_: Option<&ActorRef>, message: Message| {
       if let Some(unhandled) = message.downcast_ref::<UnhandledMessage>() {
         if let Some(text) = unhandled.message().downcast_ref::<&'static str>() {
           log.push(format!("unhandled:{text}"));
@@ -1449,11 +1481,11 @@ fn system_stop_and_weak_stop_close_system_function_ref_synchronously() {
   let system_guardian = guardians(&system).swap_remove(1).0;
   let ref_direct = {
     let log = log.clone();
-    system.function_ref("sync-direct", move |_: &ActorRef, _: Message| log.push("handler:direct"))
+    system.function_ref("sync-direct", move |_: Option<&ActorRef>, _: Message| log.push("handler:direct"))
   };
   let ref_weak = {
     let log = log.clone();
-    system.function_ref("sync-weak", move |_: &ActorRef, _: Message| log.push("handler:weak"))
+    system.function_ref("sync-weak", move |_: Option<&ActorRef>, _: Message| log.push("handler:weak"))
   };
   assert_eq!(ref_direct.path().parent(), system_guardian.path());
   assert_eq!(ref_weak.path().parent(), system_guardian.path());
@@ -1724,7 +1756,7 @@ fn stop_through_guardian_stops_a_function_reference_while_waiting_for_a_hook() {
   let guardian = system_guardian(&system);
   let holder = system_function_ref(&mut system, &log);
   let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
-  let probe = system.function_ref("probe", |_: &ActorRef, _: Message| {});
+  let probe = system.function_ref("probe", |_: Option<&ActorRef>, _: Message| {});
   let actor = start_below(&system, &guardian, "actor", &log);
   system.run_until_idle();
 
@@ -1824,7 +1856,7 @@ fn hook_terminated_before_user_shutdown_is_removed_and_not_awaited() {
   let dead_letter_listener = outside.function_ref("dead_letters", {
     let hook_ref = hook.actor.clone();
     let dead_hook_notifications = dead_hook_notifications.clone();
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(dead_letter) = message.downcast_ref::<DeadLetter>() {
         if *dead_letter.recipient() == hook_ref && dead_letter.message().is::<TerminationHook>() {
           dead_hook_notifications.fetch_add(1, Ordering::SeqCst);
@@ -1881,7 +1913,7 @@ fn register_from_dead_letters_and_late_register_during_terminating_are_unhandled
   let mut outside = new_system("Outside");
   let unhandled_listener = outside.function_ref("unhandled", {
     let unhandled = unhandled.clone();
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(event) = message.downcast_ref::<UnhandledMessage>() {
         if event.message().is::<RegisterTerminationHook>() {
           unhandled.lock().expect("unhandled log").push((event.sender().clone(), event.recipient().clone()));
@@ -2086,7 +2118,7 @@ fn register_termination_hook_from_terminated_sender_is_ignored_without_hanging()
   let mut system = new_system("TerminatedHookSender");
   let unhandled_count = Arc::new(AtomicUsize::new(0));
   let unhandled_counter = Arc::clone(&unhandled_count);
-  let listener = system.function_ref("unhandled-probe", move |_: &ActorRef, message: Message| {
+  let listener = system.function_ref("unhandled-probe", move |_: Option<&ActorRef>, message: Message| {
     if message.is::<UnhandledMessage>() {
       unhandled_counter.fetch_add(1, Ordering::SeqCst);
     }
@@ -2142,9 +2174,7 @@ struct PanicsOnBoom;
 
 impl Actor for PanicsOnBoom {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("fatal actor panic");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "fatal actor panic");
   }
 }
 

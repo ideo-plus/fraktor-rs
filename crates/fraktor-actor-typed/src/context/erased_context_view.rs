@@ -16,14 +16,22 @@
 
 //! The typed view of an erased context.
 
-use alloc::{boxed::Box, vec::Vec};
-use core::{any::Any, convert::Infallible, marker::PhantomData};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use core::{
+  any::{Any, TypeId},
+  convert::Infallible,
+  marker::PhantomData,
+  time::Duration,
+};
+
+use fraktor_actor_kernel::kernel::scheduler::Cancellable;
 
 use crate::{
   actor_ref::ActorRef,
   behavior::Behavior,
-  context::{ActorContext, ChildBehavior, ErasedActorContext},
+  context::{ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter},
   logging::ActorLogger,
+  timer::TimerScheduler,
 };
 
 /// Shows an [`ErasedActorContext`] to a behavior of `U` as its
@@ -97,5 +105,49 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
 
   fn set_logger_name(&mut self, name: &str) {
     self.erased.set_logger_name(name);
+  }
+
+  fn timer_scheduler(&mut self) -> TimerScheduler<U>
+  where
+    U: Clone + Send + Sync,
+  {
+    panic!(
+      "the child {} cannot create a typed TimerScheduler while starting with erased messages",
+      self.erased.self_ref().path()
+    )
+  }
+
+  fn schedule_once_erased(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<Infallible>,
+    message: Arc<dyn Any + Send + Sync>,
+  ) -> Arc<dyn Cancellable> {
+    self.erased.schedule_once_erased(delay, target, message)
+  }
+
+  fn spawn_message_adapter_erased(
+    &mut self,
+    adapt: ErasedMessageAdapter<U>,
+    name: Option<&str>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    let erased_adapt: ErasedMessageAdapter<Box<dyn Any + Send>> =
+      Arc::new(move |msg| Box::new(adapt(msg)) as Box<dyn Any + Send>);
+    self.erased.spawn_message_adapter_erased(erased_adapt, name)
+  }
+
+  fn message_adapter_erased(
+    &mut self,
+    message_type: TypeId,
+    message_type_name: &'static str,
+    adapt: ErasedMessageAdapter<U>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    let erased_adapt: ErasedMessageAdapter<Box<dyn Any + Send>> =
+      Arc::new(move |msg| Box::new(adapt(msg)) as Box<dyn Any + Send>);
+    self.erased.message_adapter_erased(message_type, message_type_name, erased_adapt)
+  }
+
+  fn ask_erased(&mut self, request: AskRequest<U>) {
+    self.erased.ask_erased(request.map_target(|u| Box::new(u) as Box<dyn Any + Send>));
   }
 }

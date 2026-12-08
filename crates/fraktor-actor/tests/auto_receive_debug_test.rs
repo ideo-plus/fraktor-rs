@@ -172,7 +172,7 @@ fn a_subscriber_resolves_the_logging_actor_as_alive() {
     let resolved = Arc::clone(&resolved);
     let actor = actor.clone();
     let source = source.clone();
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(event) = message.downcast_ref::<Debug>() {
         if event.log_source() == source && event.message().starts_with("received AutoReceiveMessage") {
           resolved.lock().unwrap().push(weak.resolve_actor_ref(&actor.path()) == actor);
@@ -190,10 +190,11 @@ fn a_subscriber_resolves_the_logging_actor_as_alive() {
 /// Returns a function reference that panics on every `Debug` whose source is
 /// `source`, as a synchronously called subscriber that fails would.
 fn failing_debug_subscriber(system: &mut ActorSystem, source: String) -> ActorRef {
-  system.function_ref("failingDebugSubscriber", move |_: &ActorRef, message: Message| {
-    if message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == source) {
-      panic!("the Debug subscriber fails");
-    }
+  system.function_ref("failingDebugSubscriber", move |_: Option<&ActorRef>, message: Message| {
+    assert!(
+      !message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == source),
+      "the Debug subscriber fails"
+    );
   })
 }
 
@@ -249,7 +250,7 @@ fn a_debug_subscriber_failure_whose_payload_panics_on_drop_fails_neither_the_act
   let mut probe = TestProbe::new(&mut system);
   let actor = system.actor_of(Props::new(|| Target));
   let source = actor.path().to_string();
-  let failing = system.function_ref("payloadPanicsOnDrop", move |_: &ActorRef, message: Message| {
+  let failing = system.function_ref("payloadPanicsOnDrop", move |_: Option<&ActorRef>, message: Message| {
     if message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == source) {
       std::panic::panic_any(PanicsOnDrop);
     }

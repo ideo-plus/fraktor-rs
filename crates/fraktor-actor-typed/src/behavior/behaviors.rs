@@ -22,6 +22,7 @@ use crate::{
   behavior::{Behavior, BehaviorInterceptor, InterceptorBehavior, ReceiveBehavior, Signal},
   context::ActorContext,
   stash::StashBuffer,
+  timer::TimerScheduler,
 };
 
 /// The constructors of behaviors.
@@ -52,6 +53,18 @@ impl Behaviors {
     F: Fn(StashBuffer<T>) -> Behavior<T> + Send + Sync + 'static,
   {
     Self::setup(move |_: &mut dyn ActorContext<T>| factory(StashBuffer::new(capacity)))
+  }
+
+  /// Returns a behavior that `factory` builds, when the actor starts it, with
+  /// a [`TimerScheduler`] bound to the actor's context.
+  ///
+  /// Mirrors `Behaviors.withTimers`.
+  pub fn with_timers<T, F>(factory: F) -> Behavior<T>
+  where
+    T: Clone + Send + Sync + 'static,
+    F: Fn(TimerScheduler<T>) -> Behavior<T> + Send + Sync + 'static,
+  {
+    Self::setup(move |context: &mut dyn ActorContext<T>| factory(context.timer_scheduler()))
   }
 
   /// Returns the behavior that keeps the current behavior.

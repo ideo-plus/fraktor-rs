@@ -155,7 +155,7 @@ impl FraktorSpec {
     let registry = Arc::new(EventSinkRegistry::with_dead_letter_subscription());
     let weak_registry = Arc::downgrade(&registry);
     let local_dead_letters = system.dead_letters();
-    let listener = system.function_ref("TestkitDeadLetterListener", move |_: &ActorRef, message: Message| {
+    let listener = system.function_ref("TestkitDeadLetterListener", move |_: Option<&ActorRef>, message: Message| {
       if let (Some(letter), Some(registry)) = (message.downcast_ref::<DeadLetter>(), weak_registry.upgrade()) {
         registry.receive_dead_letter(letter, &local_dead_letters);
       }

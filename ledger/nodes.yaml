@@ -169,7 +169,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典35件のうち15件を behavior_test_kit_spec.rs に書き、withTimers で包まない fixture で回して成功した。spawn・stop・watch の効果を確かめる8件（#1333）とログ・signal の3件（#1336）は、withTimers が包むだけでは結果を変えないので数える。効果が無いことを確かめる4件（NoEffects の3件は #1274、return if effects have taken place は #1333）は、fixture を原典どおりに戻せる T3（#1335）まで tests_not_counted に置く。残る20件は typed の口（message adapter・ask は #1334、timers・scheduleOnce は #1335、Props は #1337、receptionist は #1338、ActorContext.system は #1363）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md・docs/design/issue-1333-actor-context-spawn-stop-watch.md §5・docs/design/issue-1336-actor-context-log-and-captured-log-event.md）。'
+    reason: '原典35件のうち29件を behavior_test_kit_spec.rs に書き、原典どおり Behaviors::with_timers で包んだ fixture で回して成功した（#1334 の message adapter・run・ask の10件、#1335 で既存 deferred 4件を昇格し、timer・scheduleOnce の4件を追加）。残る6件は typed の口（Props は #1337、receptionist は #1338、ActorContext.system は #1363）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md・docs/design/issue-1333-actor-context-spawn-stop-watch.md §5・docs/design/issue-1336-actor-context-log-and-captured-log-event.md・docs/design/issue-1334-actor-context-message-adapter-and-ask.md・docs/design/issue-1335-typed-timers-and-schedule-once.md）。'
   needs:
     testkit: ['expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: ['random']
@@ -178,25 +178,13 @@ nodes:
     coverage: approx
   cases:
     total: 35
-    ported: 11
-    passing: 11
+    ported: 29
+    passing: 29
     excluded: []
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/testkit/behavior_test_kit_spec.rs
     tests_not_counted:
-    - test: behavior_test_kit_must_allow_expecting_no_effects_by_type
-      kind: deferred
-      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
-    - test: behavior_test_kit_must_allow_expecting_no_effects
-      kind: deferred
-      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
-    - test: behavior_test_kit_must_allow_assertions_using_partial_functions_match_on_no_effect
-      kind: deferred
-      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1274-behavior-test-kit-specs.md）。"
-    - test: behavior_test_kit_must_return_if_effects_have_taken_place
-      kind: deferred
-      reason: "足りない fixture（withTimers は T3）が揃うまで数えない。前半は効果が記録されていないことを確かめ、原典の fixture は withTimers で包まれ、縮めた fixture ではタイマーがあっても効果が記録されないことを確かめていない（#1335、docs/design/issue-1333-actor-context-spawn-stop-watch.md §5）。"
     - test: stubbed_actor_context_must_start_child_setup_immediately_on_spawn
       kind: auxiliary
       reason: "#1361 で追加した、子の setup が spawn のときに走ることを確かめる補助試験（StubbedActorContext.scala:115-129、docs/design/issue-1361-stubbed-child-start.md）。原典のケースではない。"
@@ -1192,10 +1180,10 @@ nodes:
     module: actor-tests
     class: ActorSelectionSpec
     test_cases_approx: 28
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "原典28件のうち22件を移植し、22件が通る（#1269）。文字列のパスでの選択と ActorContext.actorSelection は #1305 で入れ、それが要る13件を移した。残る6件は、任意の anchor から作る公開の ActorSelection(anchorRef, path)（#1306）が要るので未移植のまま数える。send messages directly、send messages with correct sender、drop messages which cannot be delivered、compare equally、print nicely、have a stringly serializable path の6件。#1306 が閉じて残りのケースを移すまで red のままにする。"
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'last-sender', 'await-cond', 'receive-while', 'receive-n']
     premise_flags: ['nano-time']
@@ -1204,13 +1192,14 @@ nodes:
     coverage: approx
   cases:
     total: 28
-    ported: 22
-    passing: 22
+    ported: 28
+    passing: 28
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_selection_spec.rs
   goal: G0issue1269
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSelectionTest.java
   name: actor-tests:ActorSelectionTest
   kind: test
@@ -1648,7 +1637,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典19件のうち15件を移植し、15件が通る（#1271 で11件、#1305 後の追加移植で L153・L169・L190・L209 の4件）。L138（work when reply uses actor selection）は /temp の PromiseActorRef を ActorSelection で解決できない不具合（#1648）のため #[ignore] 付きで配置しており移植済みには数えない。L111 は ask に sender を渡す口が無い（#1304）。L61（null の ActorRef）と L83（負の timeout）は対象が Rust に無いため、オーナーの承認で除外した。"
+    reason: "原典19件のうち16件を移植し、16件が通る（#1271 で11件、#1305 後の追加移植で L138・L153・L169・L190・L209 の5件。L138 は #1648 で /temp の解決を直して通した）。L111 は ask に sender を渡す口が無い（#1304）。L61（null の ActorRef）と L83（負の timeout）は対象が Rust に無いため、オーナーの承認で除外した。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated']
     premise_flags: []
@@ -1657,8 +1646,8 @@ nodes:
     coverage: approx
   cases:
     total: 19
-    ported: 15
-    passing: 15
+    ported: 16
+    passing: 16
     excluded:
     - name: "return broken promises on unsupported ActorRefs"
       reason: "v2.0.0 の AskSpec.scala L56-66。null の ActorRef に ask するケースで、対象が Rust に無い。Rust の ActorRef は null を表せない。"
@@ -1671,10 +1660,6 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/ask_spec.rs
-    tests_not_counted:
-    - test: work_when_reply_uses_actor_selection
-      kind: deferred
-      reason: "AskSpec.scala L138（work when reply uses actor selection）。/temp の PromiseActorRef を ActorSelection で解決できない不具合（#1648）で落ちるので #[ignore] を付け、移植済みに数えない。#1648 を直す PR で #[ignore] を外し、数に入れる。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/AsyncDnsManagerSpec.scala
   name: actor-tests:AsyncDnsManagerSpec
@@ -1893,10 +1878,10 @@ nodes:
     module: actor-tests
     class: BoundedBlockingQueueSpec
     test_cases_approx: 52
-  status: red
+  status: green
   triage:
     kind: adapt
-    reason: "Pekko v2.0.0 の全 62 件を移した。#189 と項目2225 で BoundedQueue と BlockingBoundedQueue に移した 21 件に加え、#1385 で原典の util.BoundedBlockingQueue を kernel::bounded_blocking_queue に写し、62 件すべてを背後のキューと condition を差し込んだ BoundedBlockingQueue に対して流す（区分 B の 8 件と区分 C の 33 件も除外なし）。原典が例外を投げるケースは panic で、null は Option::None で写した。ケースと区分は docs/design/issue-189-bounded-queue-test-cases.md、設計は docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md。ノードは、試す機能（反復子の remove）に一時的なずれ #1768（docs/pekko-differences.md）がある間 red とし、#1768 を直す PR で green に戻す。"
+    reason: "Pekko v2.0.0 の全 62 件を移した。#189 と項目2225 で BoundedQueue と BlockingBoundedQueue に移した 21 件に加え、#1385 で原典の util.BoundedBlockingQueue を kernel::bounded_blocking_queue に写し、62 件すべてを背後のキューと condition を差し込んだ BoundedBlockingQueue に対して流す（区分 B の 8 件と区分 C の 33 件も除外なし）。原典が例外を投げるケースは panic で、null は Option::None で写した。ケースと区分は docs/design/issue-189-bounded-queue-test-cases.md、設計は docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md。反復子の remove の一時的なずれ #1768 は、要素に挿入の通し番号を持たせて原典の参照の同一性に合わせて戻した。同じ参照を入れ直したときの差 #1953 は、比べ方を渡す口 with_identity で原典と同じにし、渡さないときに残る差はオーナーの承認（2026-12-07）で環境の違いとした（docs/pekko-differences.md）。"
   needs:
     testkit: []
     premise_flags: ['thread-sleep']
@@ -1976,6 +1961,7 @@ nodes:
       kind: auxiliary
       reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/routing/BroadcastSpec.scala
   name: actor-tests:BroadcastSpec
   kind: test
@@ -4800,6 +4786,10 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/pattern_spec.rs
+    tests_not_counted:
+    - test: graceful_stop_after_system_termination_fails_at_once_as_the_scheduler_has_shut_down
+      kind: auxiliary
+      reason: "#1646 で足した、終了した系への graceful_stop が送らずに ScheduleError::SchedulerShutDown で即座に失敗することを確かめる補助試験。原典の PatternSpec のケースではないので件数に含めない。"
   goal: G0issue1303
   verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/pattern/PatternsTest.java
@@ -4996,10 +4986,10 @@ nodes:
     module: actor-tests
     class: PriorityDispatcherSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "原典2件を移した。unbounded は PriorityQueue（UnboundedPriorityMailbox）、bounded は #1385 で足した BoundedPriorityQueue（BoundedPriorityMailbox、容量1000・push time-out 10秒）を、子アクターの dispatcher の MailboxKind::Custom で使う。原典の Random.shuffle は種を決めた並べ替えで写した（docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg']
     premise_flags: ['random']
@@ -5007,14 +4997,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/priority_dispatcher_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/pattern/PromiseRefSpec.scala
   name: actor-tests:PromiseRefSpec
   kind: test
@@ -5872,10 +5863,10 @@ nodes:
     module: actor-tests
     class: StablePriorityDispatcherSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "原典2件を移した。unbounded は PriorityQueue の stable（UnboundedStablePriorityMailbox）、bounded は #1385 で足した BoundedPriorityQueue::new_stable（BoundedStablePriorityMailbox、容量1000・push time-out 10秒）を使い、同じ優先度のメッセージが送った順に出ることを確かめる。原典の Random.shuffle は種を決めた並べ替えで写した（docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg']
     premise_flags: ['random']
@@ -5883,14 +5874,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/stable_priority_dispatcher_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/actor/StashJavaAPI.java
   name: actor-tests:StashJavaAPI
   # v1.7.1 由来（非 Spec/Test 命名）（#556）。
@@ -6751,10 +6743,10 @@ nodes:
     module: actor-typed-tests
     class: ActorContextAskSpec
     test_cases_approx: 8
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典8件のうち、context.ask を見る5件を actor_context_ask_spec.rs に移して成功した（#1942）。残る3件は typed の askWithStatus を待つ（#1981）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -6762,13 +6754,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 8
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/actor_context_ask_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/ActorContextAskTest.java
   name: actor-typed-tests:ActorContextAskTest
@@ -6925,6 +6917,9 @@ nodes:
       kind: deferred
       reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
     - test: an_actor_context_must_not_allow_null_messages
+      kind: deferred
+      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
+    - test: an_actor_context_must_create_a_named_adapter
       kind: deferred
       reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
   goal: null
@@ -8805,7 +8800,7 @@ nodes:
     module: actor-typed-tests
     class: MessageAdapterSpec
     test_cases_approx: 6
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -8816,14 +8811,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 6
+    ported: 6
+    passing: 6
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/message_adapter_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/MonitorSpec.scala
   name: actor-typed-tests:MonitorSpec
   kind: test
@@ -9688,7 +9684,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典19件のうち、T1（#1394）の8件（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）と unhandled・dead letters の probe（#1396）の2件の計10件を stash_spec.rs に移した。残る9件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけを待っていた1件（signal PostStop to the latest unstashed behavior on failure）は #1395 で書いたが、最後に unstash した振る舞いに PostStop が届かない（#1713）ので ignore を付けて数えない（失敗のログの文面は #1714）（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md、#1396 の設計は docs/design/issue-1396-unhandled-and-dead-letter-probes.md）。'
+    reason: '原典19件のうち、T1（#1394）の8件（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）と unhandled・dead letters の probe（#1396）の2件の計10件を stash_spec.rs に移した。残る9件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）、LoggingTestKit だけを待っていた1件（signal PostStop to the latest unstashed behavior on failure）は #1395 で書いたが、ActorTestKit に失敗の Error の文面を入れる setup を渡す口が無い（#1796）ので ignore を付けて数えない（PostStop は #1713 で届き、文面は #1714 の FailureDescriptions の登録が要る）（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md、#1396 の設計は docs/design/issue-1396-unhandled-and-dead-letter-probes.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -27261,7 +27257,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典14件のうち、時刻とスレッドに頼らず主張に届く3件（log info with marker、support null marker、include actorSystem name in sourceActorSystem）を移植した（#1219）。null の marker は marker の無い事象、null の MDC の値は None として移す。log error with stackTrace、log info with parameters、put custom MDC values when specified、Support null values in custom MDC の4件は、sourceThread を除く照合を同じ試験に書いたが、sourceThread は #304 のスレッド名を待つので未移植と数える。log error with stackTrace のスタックの行（std のバックトレースで移す）と、slf4j の Marker の2件（名前と子を持つ marker で移す）は（pekkoUid は #1238 で照合した）、#1219 の後の PR で移すまで未移植と数える（docs/design/issue-1219-tracing-logger.md）。log info with marker and properties は LogMarker に属性が無く（#1354）、Logging(system, ...) と Logging(eventStream, ...) の4件は LogSource が無いため未移植である
+    reason: 原典14件のうち、時刻とスレッドに頼らず主張に届く4件（log info with marker、support null marker、include actorSystem name in sourceActorSystem、log info with marker and properties）を移植した（#1219・#1354）。null の marker は marker の無い事象、null の MDC の値は None として移す。log error with stackTrace、log info with parameters、put custom MDC values when specified、Support null values in custom MDC の4件は、sourceThread を除く照合を同じ試験に書いたが、sourceThread は #304 のスレッド名を待つので未移植と数える。log error with stackTrace のスタックの行（std のバックトレースで移す）と、slf4j の Marker の2件（名前と子を持つ marker で移す）は（pekkoUid は #1238 で照合した）、#1219 の後の PR で移すまで未移植と数える（docs/design/issue-1219-tracing-logger.md）。Logging(system, ...) と Logging(eventStream, ...) の4件は LogSource が無いため未移植である
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'await-cond']
     premise_flags: []
@@ -27270,13 +27266,16 @@ nodes:
     coverage: approx
   cases:
     total: 14
-    ported: 3
-    passing: 3
+    ported: 4
+    passing: 4
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/slf4j_logger_spec.rs
     tests_not_counted:
+    - test: slf4j_logger_must_emit_marker_properties_as_fields
+      kind: auxiliary
+      reason: "#1354 で足した、DeadLetterListener の marker（pekkoDeadLetter）の属性 pekkoMessageClass が tracing の欄に出ることを確かめる補助の試験。原典のケースではない"
     - test: slf4j_logger_must_log_error_with_stack_trace
       kind: deferred
       reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
@@ -28288,7 +28287,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowBatchSpec
-    test_cases_approx: 5
+    test_cases_approx: 16
   status: unported
   triage:
     kind: pending
@@ -28704,7 +28703,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowDoOnFirstSpec
-    test_cases_approx: 2
+    test_cases_approx: 7
   status: unported
   triage:
     kind: pending
@@ -28834,7 +28833,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowExpandSpec
-    test_cases_approx: 6
+    test_cases_approx: 16
   status: unported
   triage:
     kind: pending
@@ -28860,7 +28859,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowExtrapolateSpec
-    test_cases_approx: 7
+    test_cases_approx: 11
   status: unported
   triage:
     kind: pending
@@ -29146,7 +29145,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowGroupBySpec
-    test_cases_approx: 22
+    test_cases_approx: 23
   status: unported
   triage:
     kind: pending
@@ -29172,7 +29171,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowGroupedAdjacentByWeightedSpec
-    test_cases_approx: 6
+    test_cases_approx: 14
   status: unported
   triage:
     kind: pending
@@ -29224,7 +29223,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowGroupedWeightedSpec
-    test_cases_approx: 8
+    test_cases_approx: 9
   status: unported
   triage:
     kind: pending
@@ -29276,7 +29275,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowIdleInjectSpec
-    test_cases_approx: 9
+    test_cases_approx: 11
   status: unported
   triage:
     kind: pending
@@ -30057,7 +30056,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowRecoverWithSpec
-    test_cases_approx: 19
+    test_cases_approx: 42
   status: unported
   triage:
     kind: pending
@@ -30500,7 +30499,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowThrottleSpec
-    test_cases_approx: 22
+    test_cases_approx: 28
   status: unported
   triage:
     kind: pending
@@ -31077,7 +31076,7 @@ nodes:
   pekko:
     module: stream-tests
     class: GraphBroadcastSpec
-    test_cases_approx: 11
+    test_cases_approx: 13
   status: unported
   triage:
     kind: pending
@@ -32359,7 +32358,7 @@ nodes:
   pekko:
     module: stream-tests
     class: LazyFlowSpec
-    test_cases_approx: 24
+    test_cases_approx: 15
   status: unported
   triage:
     kind: pending
@@ -32385,7 +32384,7 @@ nodes:
   pekko:
     module: stream-tests
     class: LazySinkSpec
-    test_cases_approx: 11
+    test_cases_approx: 1
   status: unported
   triage:
     kind: pending

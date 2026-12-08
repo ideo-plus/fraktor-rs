@@ -38,7 +38,7 @@ fn dead_letter_logs(limit: DeadLetterLogLimit, messages: i32) -> Vec<String> {
   let mut system = ActorSystem::with_setup("ConfiguredListener", Arc::new(ChannelBoundary::new()), setup);
   let seen = Arc::new(Mutex::new(Vec::new()));
   let logs = seen.clone();
-  let probe = system.function_ref("info", move |_: &ActorRef, message: Message| {
+  let probe = system.function_ref("info", move |_: Option<&ActorRef>, message: Message| {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().message().to_string());
   });
   system.event_stream().subscribe(Some(probe), EventClass::of::<Info>());
@@ -105,7 +105,7 @@ impl ListenerRestart {
     let mut system = ActorSystem::with_setup("ListenerRestart", Arc::new(ChannelBoundary::new()), setup);
     let final_logs = Arc::new(AtomicUsize::new(0));
     let logs = final_logs.clone();
-    let probe = system.function_ref("info", move |_: &ActorRef, message: Message| {
+    let probe = system.function_ref("info", move |_: Option<&ActorRef>, message: Message| {
       if message
         .downcast_ref::<Info>()
         .unwrap()

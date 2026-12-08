@@ -586,8 +586,8 @@ fn shortest_digits(value: f64) -> (Vec<u8>, i32) {
     | _ => {},
   }
   let scientific = format!("{value:e}");
-  let (mantissa, exponent_text) = scientific.split_once('e').expect("LowerExp always writes an exponent");
-  let exponent: i32 = exponent_text.parse().expect("the exponent is an integer");
+  let (mantissa, exponent_text) = scientific.split_once('e').unwrap_or((scientific.as_str(), "0"));
+  let exponent = decimal_exponent(exponent_text);
   let mut digits: Vec<u8> = mantissa.bytes().filter(|byte| *byte != b'.').collect();
   if is_odd_tie_with_even_lower(bits, &digits, exponent) {
     if let Some(last) = digits.last_mut() {
@@ -655,7 +655,8 @@ pub(crate) fn java_double_to_string(value: f64) -> String {
     return format!("{sign}0.0");
   }
   let (digits, exponent) = shortest_digits(magnitude);
-  let digits_text = core::str::from_utf8(&digits).expect("digits are ASCII");
+  let digits_text_string: String = digits.iter().copied().map(char::from).collect();
+  let digits_text = digits_text_string.as_str();
   if (1.0e-3..1.0e7).contains(&magnitude) {
     let point = exponent + 1;
     if point <= 0 {
@@ -744,7 +745,8 @@ fn format_fixed_text(value: f64, decimals: usize) -> String {
       }
     }
   };
-  let scaled_text = core::str::from_utf8(&scaled).expect("digits are ASCII");
+  let scaled_text_string: String = scaled.iter().copied().map(char::from).collect();
+  let scaled_text = scaled_text_string.as_str();
   if decimals == 0 {
     return format!("{sign}{scaled_text}");
   }
@@ -795,7 +797,8 @@ fn format_g(value: f64, precision: usize) -> String {
 /// Renders `precision` significant digits whose first digit has decimal
 /// exponent `exponent`, in the `%g` form.
 fn render_g(digits: &[u8], exponent: i32, precision: usize) -> String {
-  let digits_text = core::str::from_utf8(digits).expect("digits are ASCII");
+  let digits_text_string: String = digits.iter().copied().map(char::from).collect();
+  let digits_text = digits_text_string.as_str();
   if exponent < -4 || exponent >= precision as i32 {
     let mut out = String::new();
     out.push(digits_text.as_bytes()[0] as char);
@@ -833,4 +836,14 @@ fn render_g(digits: &[u8], exponent: i32, precision: usize) -> String {
     out.push_str(&digits_text[point..]);
     out
   }
+}
+
+/// The value of an exponent that `{:e}` writes: an optional `-`, then
+/// decimal digits.
+fn decimal_exponent(text: &str) -> i32 {
+  let (sign, digits) = match text.strip_prefix('-') {
+    | Some(digits) => (-1, digits),
+    | None => (1, text),
+  };
+  sign * digits.bytes().fold(0_i32, |value, digit| value * 10 + i32::from(digit.wrapping_sub(b'0')))
 }

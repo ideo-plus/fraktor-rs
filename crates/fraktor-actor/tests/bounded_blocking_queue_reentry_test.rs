@@ -30,10 +30,10 @@ use std::time::Duration;
 // The bundle defines the std execution host the kernel links against.
 use fraktor_actor as _;
 use fraktor_actor_adaptor_std::CondvarQueueConditionFactory;
-use fraktor_actor_kernel::kernel::bounded_blocking_queue::{BoundedBlockingQueue, DrainTarget};
+use fraktor_actor_kernel::kernel::bounded_blocking_queue::{BoundedBlockingQueue, DrainTarget, Tagged};
 use fraktor_actor_kernel::kernel::sync::SpinLockFactory;
 
-type Queue<E> = BoundedBlockingQueue<E, VecDeque<E>>;
+type Queue<E> = BoundedBlockingQueue<E, VecDeque<Tagged<E>>>;
 
 fn queue<E>(capacity: usize) -> Queue<E> {
   BoundedBlockingQueue::new(capacity, Some(VecDeque::new()), &SpinLockFactory, &CondvarQueueConditionFactory)
@@ -180,4 +180,97 @@ fn a_call_from_inside_an_element_equality_panics() {
   WATCHED.with(|slot| *slot.borrow_mut() = None);
   assert!(inside.is_err(), "the call from inside the equality must panic");
   assert_eq!(watched.len(), 1, "the queue is usable again after the panic");
+}
+
+// The iterator's `remove` takes out the very element `next` returned, as
+// Pekko's does by `eq` (`BoundedBlockingQueue.scala:265-276`, #1768): an
+// equal element put in after the snapshot is another element and stays.
+#[test]
+fn iterator_remove_takes_out_the_element_it_returned_and_not_an_equal_one() {
+  let source = queue(2);
+  source.put(String::from("a"));
+  let mut iterator = source.iterator();
+  assert_eq!(iterator.next().as_deref(), Some("a"));
+  assert_eq!(source.poll().as_deref(), Some("a"));
+  source.put(String::from("a"));
+  iterator.remove();
+  assert_eq!(source.to_vec(), [String::from("a")], "the equal element put in later is not the one returned");
+}
+
+#[test]
+fn iterator_remove_takes_out_the_element_it_returned_while_the_queue_holds_it() {
+  let source = queue(3);
+  for element in ["a", "b", "a"] {
+    source.put(String::from(element));
+  }
+  let mut iterator = source.iterator();
+  assert_eq!(iterator.next().as_deref(), Some("a"));
+  assert_eq!(iterator.next().as_deref(), Some("b"));
+  assert_eq!(iterator.next().as_deref(), Some("a"));
+  iterator.remove();
+  assert_eq!(source.to_vec(), [String::from("a"), String::from("b")], "the last `a` returned is the one removed");
+}
+
+// With the identity of its elements (`with_identity`), the iterator's
+// `remove` removes the very object `next` returned, as Pekko's does by `eq`
+// (`BoundedBlockingQueue.scala:265-276`), also when that object was taken out
+// and put in again after the iterator was made (#1953).
+#[test]
+fn iterator_remove_with_identity_takes_out_the_same_object_put_in_again() {
+  let source = queue::<Arc<String>>(2).with_identity(Arc::ptr_eq);
+  let object = Arc::new(String::from("a"));
+  source.put(Arc::clone(&object));
+  let mut iterator = source.iterator();
+  assert!(Arc::ptr_eq(&iterator.next().expect("the object"), &object));
+  let taken = source.poll().expect("the object");
+  source.put(taken);
+  iterator.remove();
+  assert!(source.is_empty(), "the same object put in again is the one `next` returned");
+}
+
+#[test]
+fn iterator_remove_with_identity_leaves_an_equal_other_object() {
+  let source = queue::<Arc<String>>(2).with_identity(Arc::ptr_eq);
+  let object = Arc::new(String::from("a"));
+  source.put(Arc::clone(&object));
+  let mut iterator = source.iterator();
+  assert!(iterator.next().is_some());
+  drop(source.poll());
+  let other = Arc::new(String::from("a"));
+  source.put(Arc::clone(&other));
+  iterator.remove();
+  let left = source.to_vec();
+  assert_eq!(left.len(), 1, "an equal object that is another object stays");
+  assert!(Arc::ptr_eq(&left[0], &other));
+}
+
+// Without the identity, an object put in again is another insert and stays:
+// the difference docs/pekko-differences.md records for a queue whose element
+// type has no identity.
+#[test]
+fn iterator_remove_without_identity_leaves_the_same_object_put_in_again() {
+  let source = queue::<Arc<String>>(2);
+  let object = Arc::new(String::from("a"));
+  source.put(Arc::clone(&object));
+  let mut iterator = source.iterator();
+  assert!(iterator.next().is_some());
+  let taken = source.poll().expect("the object");
+  source.put(taken);
+  iterator.remove();
+  assert_eq!(source.len(), 1, "without the identity, the object put in again is another insert");
+}
+
+// The identity sees the copy `next` returned. A `Box` copy is a new object,
+// so an identity by address finds nothing more, and `remove` still removes
+// the insert `next` returned, by its serial.
+#[test]
+fn iterator_remove_with_an_identity_a_copy_does_not_keep_still_takes_out_the_insert() {
+  let source =
+    queue::<Box<i64>>(2).with_identity(|left, right| core::ptr::eq(left.as_ref() as *const i64, right.as_ref()));
+  source.put(Box::new(1));
+  source.put(Box::new(2));
+  let mut iterator = source.iterator();
+  assert_eq!(iterator.next().as_deref(), Some(&1));
+  iterator.remove();
+  assert_eq!(source.to_vec().iter().map(|boxed| **boxed).collect::<Vec<_>>(), [2]);
 }

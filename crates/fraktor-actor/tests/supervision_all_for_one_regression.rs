@@ -968,7 +968,7 @@ type PreRestartTexts = Arc<Mutex<Vec<String>>>;
 fn subscribe_pre_restart_exceptions(system: &mut ActorSystem) -> PreRestartTexts {
   let seen: PreRestartTexts = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&seen);
-  let listener = system.function_ref("errors", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("errors", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<Error>() {
       if error.cause_name() == Some(PRE_RESTART_EXCEPTION) {
         sink.lock().unwrap().push(String::from(error.cause_message().unwrap_or_default()));

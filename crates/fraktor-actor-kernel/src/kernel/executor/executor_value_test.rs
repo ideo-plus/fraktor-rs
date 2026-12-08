@@ -36,16 +36,30 @@ mod debug_subscriber_failure_mbt_test;
 mod execution_permit_mbt_test;
 mod failure_cause_chain_test;
 mod fatal_stop_unwind_mbt_test;
+// The traces send from noSender, which only the blocking waits' build offers.
+#[cfg(feature = "blocking-api")]
 mod function_ref_mbt_test;
 mod lock_release_test;
 mod non_user_guardian_failure_test;
 mod receive_timeout_mbt_test;
 mod router_mailbox_selection_mbt_test;
-mod scatter_gather_reply_mbt_test;
+#[cfg(feature = "blocking-api")]
+mod temporary_reply_mbt_test;
 mod tick_duration_warning_test;
 mod unnamed_child_names_test;
 mod unsubscriber_delivery_order_mbt_test;
 mod user_guardian_watch_test;
+
+#[cfg(feature = "test-support")]
+impl Executor {
+  /// Draws the identifier of the next actor created at `path` now, so that
+  /// actors created before it carry larger identifiers, as when another
+  /// thread draws it and reserves the path later (#1952).
+  pub(crate) fn draw_actor_id_ahead(&self, path: ActorPath) {
+    let id = next_actor_id();
+    self.inner.with(|s| s.ids_drawn_ahead.push((path, id)));
+  }
+}
 
 impl crate::kernel::executor::CellLocalState {
   pub(crate) fn unlimited() -> Self {
@@ -502,7 +516,7 @@ fn a_gather_piped_twice_answers_only_the_first_sender() {
   let replies = Arc::new(Mutex::new(Vec::new()));
   let sender = |name: &'static str| {
     let replies = replies.clone();
-    executor.function_ref(name, move |_: &ActorRef, message: Message| {
+    executor.function_ref(name, move |_: Option<&ActorRef>, message: Message| {
       replies.lock().unwrap().push((name, message.downcast_ref::<&'static str>().copied()));
     })
   };
@@ -532,7 +546,7 @@ fn stopping_a_gather_reply_address_fails_the_ask_as_stopped_once() {
   let replies = Arc::new(Mutex::new(Vec::new()));
   let asker = executor.function_ref("asker", {
     let replies = replies.clone();
-    move |_: &ActorRef, message: Message| replies.lock().unwrap().push(message)
+    move |_: Option<&ActorRef>, message: Message| replies.lock().unwrap().push(message)
   });
   let request = Arc::new(ScatterGatherRequest::new(executor.dead_letters()));
   let within = Duration::from_secs(5);
@@ -833,7 +847,7 @@ fn a_refused_termination_notice_is_counted_only_after_acceptance() {
   executor.set_dead_letter_bus(bus.downgrade());
   let rejected = Arc::new(Mutex::new(Vec::new()));
   let observed = Arc::clone(&rejected);
-  let subscriber = executor.function_ref("refusedNotices", move |_: &ActorRef, message: Message| {
+  let subscriber = executor.function_ref("refusedNotices", move |_: Option<&ActorRef>, message: Message| {
     if let Some(notice) =
       message.downcast_ref::<SuppressedDeadLetter>().and_then(|letter| letter.message().downcast_ref::<Terminated>())
     {
@@ -1065,7 +1079,7 @@ fn unstash_all_accounts_for_partially_enqueued_terminated_when_reentrant_dead_le
   executor.run_until_idle();
 
   let target_for_subscriber = owner.clone();
-  let reentrant_filler = executor.function_ref("reentrantFiller", move |_: &ActorRef, message: Message| {
+  let reentrant_filler = executor.function_ref("reentrantFiller", move |_: Option<&ActorRef>, message: Message| {
     if let Some(dead) = message.downcast_ref::<DeadLetter>() {
       if dead.message().downcast_ref::<&'static str>() == Some(&"overflow-trigger") {
         target_for_subscriber.tell("filler", target_for_subscriber.clone());
@@ -1076,13 +1090,14 @@ fn unstash_all_accounts_for_partially_enqueued_terminated_when_reentrant_dead_le
 
   let suppressed: Arc<Mutex<Vec<ActorRef>>> = Arc::new(Mutex::new(Vec::new()));
   let suppressed_sink = Arc::clone(&suppressed);
-  let suppressed_collector = executor.function_ref("suppressedCollector", move |_: &ActorRef, message: Message| {
-    if let Some(dead) = message.downcast_ref::<SuppressedDeadLetter>() {
-      if let Some(notice) = dead.message().downcast_ref::<Terminated>() {
-        suppressed_sink.lock().unwrap().push(notice.target().clone());
+  let suppressed_collector =
+    executor.function_ref("suppressedCollector", move |_: Option<&ActorRef>, message: Message| {
+      if let Some(dead) = message.downcast_ref::<SuppressedDeadLetter>() {
+        if let Some(notice) = dead.message().downcast_ref::<Terminated>() {
+          suppressed_sink.lock().unwrap().push(notice.target().clone());
+        }
       }
-    }
-  });
+    });
   bus.subscribe(Some(suppressed_collector), EventClass::of::<SuppressedDeadLetter>());
 
   let mut death_watch = crate::kernel::executor::DeathWatch::new();
@@ -1930,9 +1945,7 @@ mod uid_clash_restart {
 
   impl Actor for RestartedParent {
     fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-      if message.downcast_ref::<&'static str>() == Some(&"fail") {
-        panic!("restart on demand");
-      }
+      assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "restart on demand");
       if message.downcast_ref::<Terminated>().is_some() {
         self.observations.lock().expect("observations are not poisoned").grandchild_terminated_notice = Some(true);
       }
@@ -2092,7 +2105,7 @@ fn record_dead_letters(executor: &Executor) -> (DeadLetterLog, EventStreamBus) {
   executor.set_dead_letter_bus(bus.downgrade());
   let delivered: DeadLetterLog = Arc::new(Mutex::new(Vec::new()));
   let inbox = delivered.clone();
-  let recorded = executor.function_ref("recordedDeadLetters", move |_: &ActorRef, message: Message| {
+  let recorded = executor.function_ref("recordedDeadLetters", move |_: Option<&ActorRef>, message: Message| {
     let dead = message.downcast_ref::<crate::kernel::actor::DeadLetter>().unwrap();
     inbox.lock().unwrap().push((dead.sender().clone(), *dead.message().downcast_ref::<&'static str>().unwrap()));
   });
@@ -2180,9 +2193,7 @@ struct FailingRestartStasher;
 
 impl Actor for FailingRestartStasher {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message == "crash" {
-      panic!("crash (expected)");
-    }
+    assert!(message != "crash", "crash (expected)");
     context.stash();
   }
 
@@ -2305,7 +2316,7 @@ mod stage3 {
   fn dead_letters_of(system: &mut ActorSystem) -> Log {
     let collected = new_log();
     let sink = Arc::clone(&collected);
-    let collector = system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+    let collector = system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
       if let Some(letter) = message.downcast_ref::<DeadLetter>() {
         if let Some(text) = letter.message().downcast_ref::<&'static str>() {
           sink.lock().unwrap().push(String::from(*text));
@@ -2401,7 +2412,7 @@ mod stage3 {
     let mut system = system("WaitForATestActor");
     let received = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&received);
-    let probe = system.function_ref("probe", move |_: &ActorRef, _: Message| {
+    let probe = system.function_ref("probe", move |_: Option<&ActorRef>, _: Message| {
       counter.fetch_add(1, Ordering::SeqCst);
     });
     let sender = system.dead_letters();
@@ -2554,12 +2565,12 @@ mod stage3 {
     let log = new_log();
     let replies = new_log();
     let sink = Arc::clone(&replies);
-    let reply_to = system.function_ref("reply-to", move |_: &ActorRef, message: Message| {
+    let reply_to = system.function_ref("reply-to", move |_: Option<&ActorRef>, message: Message| {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         sink.lock().unwrap().push(String::from(*text));
       }
     });
-    let failing_sender = system.function_ref("failing-sender", |_: &ActorRef, _: Message| {});
+    let failing_sender = system.function_ref("failing-sender", |_: Option<&ActorRef>, _: Message| {});
     let (actor_log, to) = (Arc::clone(&log), reply_to.clone());
     let actor =
       system.actor_of(Props::new(move || StopsThenFails { log: Arc::clone(&actor_log), reply_to: to.clone() }));
@@ -3204,9 +3215,7 @@ mod stage4a {
 
     fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
       if let Some(text) = message.downcast_ref::<&'static str>() {
-        if Some(*text) == self.fail_on {
-          panic!("{} fails on {text}", self.label);
-        }
+        assert!(Some(*text) != self.fail_on, "{} fails on {text}", self.label);
         self.record(text);
       }
     }
@@ -3244,7 +3253,7 @@ mod stage4a {
   fn dead_letters_of(system: &mut ActorSystem) -> Log {
     let collected = new_log();
     let sink = Arc::clone(&collected);
-    let collector = system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+    let collector = system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
       let letter = match (message.downcast_ref::<DeadLetter>(), message.downcast_ref::<SuppressedDeadLetter>()) {
         | (Some(letter), _) => letter.message().clone(),
         | (None, Some(letter)) => letter.message().clone(),
@@ -3546,9 +3555,7 @@ mod stage4a {
           context.actor_of(Props::empty(), "grandchild").expect("top-level actor starts a grandchild");
         }
         fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-          if message.downcast_ref::<&str>() == Some(&"boom") {
-            panic!("top-level fails on boom");
-          }
+          assert!(message.downcast_ref::<&str>() != Some(&"boom"), "top-level fails on boom");
         }
       }
       TopLevelWithGrandchild
@@ -4016,12 +4023,12 @@ mod stage4a {
     let mut system = with_catcher("Stage4aT5");
     let log = new_log();
     let (watch_log, reply_log, callback_log) = (Arc::clone(&log), Arc::clone(&log), Arc::clone(&log));
-    let watcher = system.function_ref("watcher", move |_: &ActorRef, message: Message| {
+    let watcher = system.function_ref("watcher", move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<Terminated>().is_some() {
         watch_log.lock().unwrap().push(String::from("terminated"));
       }
     });
-    let reply_to = system.function_ref("reply-to", move |_: &ActorRef, message: Message| {
+    let reply_to = system.function_ref("reply-to", move |_: Option<&ActorRef>, message: Message| {
       if message == "reply" {
         reply_log.lock().unwrap().push(String::from("reply"));
       }
@@ -4105,7 +4112,7 @@ mod stage4a {
     let log = new_log();
     let notices = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&notices);
-    let watcher = system.function_ref("watcher", move |_: &ActorRef, message: Message| {
+    let watcher = system.function_ref("watcher", move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<Terminated>().is_some() {
         counted.fetch_add(1, Ordering::SeqCst);
       }
@@ -4543,12 +4550,12 @@ mod stage4a {
     let mut system = with_catcher("Stage4aFunctionRefWatch");
     let notices = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&notices);
-    let watcher = system.function_ref("watcher", move |_: &ActorRef, message: Message| {
+    let watcher = system.function_ref("watcher", move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<Terminated>().is_some() {
         counted.fetch_add(1, Ordering::SeqCst);
       }
     });
-    let parent = system.function_ref("parent", |_: &ActorRef, _: Message| {});
+    let parent = system.function_ref("parent", |_: Option<&ActorRef>, _: Message| {});
     system.downgrade().spawn_child(&parent, Props::empty(), Some("kid"), SupervisorStrategy::default_strategy());
     system.run_until_idle();
     system.watch(&watcher, &parent);
@@ -4568,7 +4575,7 @@ mod stage4a {
     let mut system = with_catcher("Stage4aFunctionRefDecider");
     let log = new_log();
     let asked = Arc::new(AtomicUsize::new(0));
-    let parent = system.function_ref("parent", |_: &ActorRef, _: Message| {});
+    let parent = system.function_ref("parent", |_: Option<&ActorRef>, _: Message| {});
     let child = system.downgrade().spawn_child(
       &parent,
       Node::new("c", &log).failing_on("boom").props(),
@@ -4601,9 +4608,7 @@ mod stage4a {
 
   impl Actor for InlineResumeLeaf {
     fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-      if message == "fail" {
-        panic!("inline child receive failed");
-      }
+      assert!(message != "fail", "inline child receive failed");
       self.record("answered");
     }
 
@@ -4619,9 +4624,7 @@ mod stage4a {
 
     fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
       self.record("post_restart");
-      if self.instance == 2 {
-        panic!("inline child post_restart failed");
-      }
+      assert!(self.instance != 2, "inline child post_restart failed");
     }
 
     fn post_stop(&mut self) {
@@ -4637,7 +4640,7 @@ mod stage4a {
     let log = new_log();
     let errors = Arc::new(Mutex::new(Vec::new()));
     let observed = Arc::clone(&errors);
-    let listener = system.function_ref("errors", move |_: &ActorRef, message: Message| {
+    let listener = system.function_ref("errors", move |_: Option<&ActorRef>, message: Message| {
       if let Some(error) = message.downcast_ref::<Error>() {
         observed.lock().unwrap().push((error.cause_name().map(String::from), String::from(error.message())));
       }
@@ -4658,7 +4661,7 @@ mod stage4a {
         panic!("inline decider panicked");
       }
     });
-    let parent = system.function_ref("inline-parent", |_: &ActorRef, _: Message| {});
+    let parent = system.function_ref("inline-parent", |_: Option<&ActorRef>, _: Message| {});
     let instances = AtomicUsize::new(0);
     let recorded = Arc::clone(&log);
     let child = system.downgrade().spawn_child(
@@ -4705,13 +4708,11 @@ mod stage4a {
     let recorded = Arc::clone(&log);
     let attempts = AtomicUsize::new(0);
     let asked = Arc::new(AtomicUsize::new(0));
-    let parent = system.function_ref("inline-parent", |_: &ActorRef, _: Message| {});
+    let parent = system.function_ref("inline-parent", |_: Option<&ActorRef>, _: Message| {});
     let child = system.downgrade().spawn_child(
       &parent,
       Props::new(move || {
-        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-          panic!("child construction failed before creating an instance");
-        }
+        assert!(attempts.fetch_add(1, Ordering::SeqCst) != 0, "child construction failed before creating an instance");
         Node::new("retried", &recorded)
       }),
       Some("child"),
@@ -4782,7 +4783,7 @@ mod stage4a {
     let log = new_log();
     let asked_for_k = Arc::new(AtomicUsize::new(0));
     let asked_for_x = Arc::new(AtomicUsize::new(0));
-    let parent = executor.function_ref("parent", |_: &ActorRef, _: Message| {});
+    let parent = executor.function_ref("parent", |_: Option<&ActorRef>, _: Message| {});
     let k = executor.spawn_child(
       &parent,
       Node::new("k", &log).supervising_with(panicking_decider(&asked_for_x)).props(),
@@ -4831,7 +4832,7 @@ mod stage4a {
   fn issue301_resume_forwards_the_parent_failure_payload_to_only_the_child_that_caused_it() {
     let mut system = with_catcher("ForwardResumeFailurePayload");
     let log = new_log();
-    let parent = system.function_ref("inline-parent", |_: &ActorRef, _: Message| {});
+    let parent = system.function_ref("inline-parent", |_: Option<&ActorRef>, _: Message| {});
     let ancestor_decider = SupervisorStrategy::one_for_one(3).with_decider(|_, _| panic!("outer decider panic"));
     let parent_decider = SupervisorStrategy::one_for_one(3).with_decider(|_, _| panic!("direct parent's own failure"));
     let k = system.downgrade().spawn_child(
@@ -4888,9 +4889,7 @@ mod stage4a {
       if message == "first failure" {
         std::panic::panic_any(String::from("initial receive failure"));
       }
-      if message == "later failure" {
-        panic!("ordinary failure after successful retry");
-      }
+      assert!(message != "later failure", "ordinary failure after successful retry");
       context.sender().tell(self.number, context.self_ref());
     }
 
@@ -4920,7 +4919,7 @@ mod stage4a {
     let mut system = with_catcher("CascadingRestartFailures");
     let errors = Arc::new(Mutex::new(Vec::new()));
     let observed_errors = Arc::clone(&errors);
-    let listener = system.function_ref("cascading-errors", move |_: &ActorRef, message: Message| {
+    let listener = system.function_ref("cascading-errors", move |_: Option<&ActorRef>, message: Message| {
       if let Some(error) = message.downcast_ref::<Error>() {
         observed_errors.lock().unwrap().push((
           error.cause_name().map(String::from),
@@ -4945,9 +4944,9 @@ mod stage4a {
       .unwrap();
     let replies = Arc::new(Mutex::new(Vec::new()));
     let observed = Arc::clone(&replies);
-    let probe = system.function_ref("probe", move |sender: &ActorRef, message: Message| {
+    let probe = system.function_ref("probe", move |sender: Option<&ActorRef>, message: Message| {
       if let Some(number) = message.downcast_ref::<usize>() {
-        observed.lock().unwrap().push((sender.clone(), *number));
+        observed.lock().unwrap().push((sender.cloned().expect("the child replies with itself as the sender"), *number));
       }
     });
     system.run_until_idle();
@@ -5213,9 +5212,7 @@ mod stage4a {
 
   impl Actor for FatalPostRestartParent {
     fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-      if message == "boom" {
-        panic!("initial failure");
-      }
+      assert!(message != "boom", "initial failure");
     }
 
     fn pre_restart(
@@ -5228,9 +5225,7 @@ mod stage4a {
     }
 
     fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
-      if self.number == 2 {
-        panic!("fatal post_restart failure");
-      }
+      assert!(self.number != 2, "fatal post_restart failure");
     }
   }
 
@@ -5444,15 +5439,11 @@ mod stage4a {
     }
     impl Actor for FatalOnceParent {
       fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-        if message.downcast_ref::<&str>() == Some(&"boom") {
-          panic!("initial parent failure");
-        }
+        assert!(message.downcast_ref::<&str>() != Some(&"boom"), "initial parent failure");
       }
 
       fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
-        if self.number == 2 {
-          panic!("post_restart failure marks fatal");
-        }
+        assert!(self.number != 2, "post_restart failure marks fatal");
       }
 
       fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -5657,9 +5648,7 @@ mod stage4a {
       let Some(text) = message.downcast_ref::<&'static str>() else {
         return;
       };
-      if Some(*text) == self.fail_on {
-        panic!("{} fails on {text}", self.label);
-      }
+      assert!(Some(*text) != self.fail_on, "{} fails on {text}", self.label);
       match *text {
         | "stop-target" => {
           let target = self.target.lock().unwrap().clone().expect("the target is spawned");
@@ -5842,7 +5831,8 @@ mod stage4a {
 
   // R4. The reply is fraktor's rule (`stop_and_reply`): it reaches the
   // `reply_to`, here dead letters, once `x` has stopped and its watcher has
-  // been told. Its dead letter names `reply_to` as both sender and recipient.
+  // been told. Its dead letter names the stopped actor `x` as sender and
+  // `reply_to` as recipient (#1927).
   #[test]
   fn a_restart_does_not_wait_for_a_child_that_stopped_itself_with_a_reply() {
     let mut family = family("Mark347R4", None, SupervisorStrategy::default_strategy(), false);
@@ -5850,19 +5840,20 @@ mod stage4a {
     // The sender and the recipient of each dead letter that carries a text.
     let ends: Arc<Mutex<Vec<(ActorRef, ActorRef)>>> = Arc::new(Mutex::new(Vec::new()));
     let collected_ends = Arc::clone(&ends);
-    let watcher = family.system.function_ref("watcher", move |_: &ActorRef, message: Message| {
+    let watcher = family.system.function_ref("watcher", move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<Terminated>().is_some() {
         watch_log.lock().unwrap().push(String::from("watcher:terminated"));
       }
     });
-    let collector = family.system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
-      if let Some(letter) = message.downcast_ref::<DeadLetter>() {
-        if let Some(text) = letter.message().downcast_ref::<&'static str>() {
-          dead_log.lock().unwrap().push(std::format!("dead:{text}"));
-          collected_ends.lock().unwrap().push((letter.sender().clone(), letter.recipient().clone()));
+    let collector =
+      family.system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
+        if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+          if let Some(text) = letter.message().downcast_ref::<&'static str>() {
+            dead_log.lock().unwrap().push(std::format!("dead:{text}"));
+            collected_ends.lock().unwrap().push((letter.sender().clone(), letter.recipient().clone()));
+          }
         }
-      }
-    });
+      });
     family.system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
     family.system.watch(&watcher, &family.x);
 
@@ -5876,7 +5867,7 @@ mod stage4a {
     assert!(position(&log, "x:post_stop") < position(&log, "watcher:terminated"), "{log:?}");
     assert!(position(&log, "watcher:terminated") < position(&log, "dead:bye"), "{log:?}");
     let reply_to = family.system.dead_letters();
-    assert_eq!(*ends.lock().unwrap(), [(reply_to.clone(), reply_to)], "the sender and the recipient of the reply");
+    assert_eq!(*ends.lock().unwrap(), [(family.x.clone(), reply_to)], "the sender and the recipient of the reply");
   }
 
   // R5: a `PoisonPill` stops `x` from its own queue, which marks nothing
@@ -6276,9 +6267,7 @@ mod stage4a {
     }
 
     fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-      if message.downcast_ref::<&'static str>() == Some(&"boom-x") {
-        panic!("x fails on boom-x");
-      }
+      assert!(message.downcast_ref::<&'static str>() != Some(&"boom-x"), "x fails on boom-x");
     }
 
     fn post_stop(&mut self) {
@@ -6363,7 +6352,7 @@ mod stage4a {
 
     let notices = Arc::new(Mutex::new(Vec::<Terminated>::new()));
     let observed = Arc::clone(&notices);
-    let watcher = system.function_ref("watcher", move |_: &ActorRef, message: Message| {
+    let watcher = system.function_ref("watcher", move |_: Option<&ActorRef>, message: Message| {
       if let Some(notice) = message.downcast_ref::<Terminated>() {
         observed.lock().unwrap().push(notice.clone());
       }
@@ -6679,7 +6668,7 @@ mod stage4a {
     let collected = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&collected);
     let collector =
-      system.function_ref("all-dead-letters-collector", move |_: &ActorRef, message: Message| {
+      system.function_ref("all-dead-letters-collector", move |_: Option<&ActorRef>, message: Message| {
         let report = match message.downcast_ref::<SuppressedDeadLetter>() {
           | Some(letter)
             if matches!(letter.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Terminate)) =>
@@ -6708,7 +6697,7 @@ mod stage4a {
     system.run_until_idle();
     let notices = Arc::new(Mutex::new(Vec::new()));
     let told = Arc::clone(&notices);
-    let watcher = system.function_ref("watcher", move |_: &ActorRef, message: Message| {
+    let watcher = system.function_ref("watcher", move |_: Option<&ActorRef>, message: Message| {
       if let Some(notice) = message.downcast_ref::<Terminated>() {
         told.lock().unwrap().push(notice.target().clone());
       }
@@ -6827,7 +6816,7 @@ mod closed_mailbox_system_messages {
     let (executor, bus) = executor_with_dead_letter_bus();
     let delivered: Reports = Arc::new(Mutex::new(Vec::new()));
     let inbox = delivered.clone();
-    let collector = executor.function_ref("systemMessageCollector", move |_: &ActorRef, message: Message| {
+    let collector = executor.function_ref("systemMessageCollector", move |_: Option<&ActorRef>, message: Message| {
       inbox.lock().unwrap().push(message);
     });
     bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
@@ -7106,7 +7095,7 @@ mod closed_mailbox_system_messages {
     let recorded = observed.clone();
     let (target, original_sender) = (owner.clone(), sender.clone());
     let (route, dead_letters) = (executor.dead_letters_shared.clone(), executor.dead_letters());
-    let collector = executor.function_ref("stopOrderCollector", move |_: &ActorRef, message: Message| {
+    let collector = executor.function_ref("stopOrderCollector", move |_: Option<&ActorRef>, message: Message| {
       let event = AnyDeadLetter::from_message(&message).expect("subscribed to both dead letter classes");
       if let Some(&text) = event.message().downcast_ref::<&'static str>() {
         assert!(matches!(event, AnyDeadLetter::DeadLetter(_)));
@@ -7338,9 +7327,10 @@ mod closed_mailbox_system_messages {
     bus.declare_subclass(EventClass::of::<SuppressedDeadLetter>(), EventClass::of::<AllDeadLetters>());
     let all_reports: Reports = Arc::new(Mutex::new(Vec::new()));
     let all_inbox = Arc::clone(&all_reports);
-    let all_collector = executor.function_ref("allDeadLettersCollector", move |_: &ActorRef, message: Message| {
-      all_inbox.lock().unwrap().push(message);
-    });
+    let all_collector =
+      executor.function_ref("allDeadLettersCollector", move |_: Option<&ActorRef>, message: Message| {
+        all_inbox.lock().unwrap().push(message);
+      });
     bus.subscribe(Some(all_collector), EventClass::of::<AllDeadLetters>());
 
     let actor = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
@@ -7530,7 +7520,7 @@ mod full_bounded_mailbox {
 
     let log: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&log);
-    let collector = executor.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+    let collector = executor.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
       let seen = if let Some(letter) = message.downcast_ref::<DeadLetter>() {
         Seen {
           kind: "DeadLetter",
@@ -7552,7 +7542,7 @@ mod full_bounded_mailbox {
     });
     bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
     bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
-    let sender = executor.function_ref("sender", |_: &ActorRef, _: Message| {});
+    let sender = executor.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
     // A mailbox of capacity 2 with no actor in it. The executor is never
     // driven, so nothing leaves the queue.
@@ -7602,9 +7592,10 @@ fn check_stop_releases_register_sender(same_stream: bool) {
     stop_with_debug_in_flight(same_stream);
     let _ = finished.send(());
   });
-  if result.recv_timeout(std::time::Duration::from_secs(5)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-    panic!("stop_all waited for the Debug publication to return");
-  }
+  assert!(
+    result.recv_timeout(std::time::Duration::from_secs(5)) != Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+    "stop_all waited for the Debug publication to return"
+  );
   if let Err(cause) = driver.join() {
     std::panic::resume_unwind(cause);
   }
@@ -7616,7 +7607,7 @@ fn stop_with_debug_in_flight(same_stream: bool) {
   let executor = death_watch_executor();
   let publishing_bus = EventStreamBus::new();
   publishing_bus.set_debug(true);
-  let publishing_actor = executor.function_ref("publishing", |_: &ActorRef, _: Message| {});
+  let publishing_actor = executor.function_ref("publishing", |_: Option<&ActorRef>, _: Message| {});
   let target = executor.dead_letters();
   let register = |bus: &EventStreamBus, actor: &ActorRef, sender| {
     let notice = UnsubscriberNotice {
@@ -7632,13 +7623,13 @@ fn stop_with_debug_in_flight(same_stream: bool) {
 
   // This sender is carried only by the second envelope once stop_all clears the
   // executor's function refs. Its boundary lets us observe retention at shutdown.
-  let sender = executor.function_ref("registerSender", |_: &ActorRef, _: Message| {});
+  let sender = executor.function_ref("registerSender", |_: Option<&ActorRef>, _: Message| {});
   let boundary = Arc::downgrade(sender.boundary().unwrap());
   if same_stream {
     executor.deliver(register(&publishing_bus, &publishing_actor, sender), None);
   } else {
     let other_bus = EventStreamBus::new();
-    let other_actor = executor.function_ref("independent", |_: &ActorRef, _: Message| {});
+    let other_actor = executor.function_ref("independent", |_: Option<&ActorRef>, _: Message| {});
     executor.deliver(register(&other_bus, &other_actor, sender), None);
   }
   executor.stop_all();
@@ -7663,11 +7654,11 @@ fn owns_recognizes_stopped_function_refs_and_rejects_foreign_dead_letters_and_dr
   let other = death_watch_executor();
   let dead_letters = executor.dead_letters();
 
-  let top_level = executor.function_ref("topLevel", |_: &ActorRef, _: Message| {});
+  let top_level = executor.function_ref("topLevel", |_: Option<&ActorRef>, _: Message| {});
   let parent = executor.try_spawn_user(Props::empty(), None).unwrap();
-  let child_fref = executor.add_function_ref(&parent, |_: &ActorRef, _: Message| {});
+  let child_fref = executor.add_function_ref(&parent, |_: Option<&ActorRef>, _: Message| {});
   let child_actor_ref = child_fref.as_actor_ref();
-  let foreign = other.function_ref("foreign", |_: &ActorRef, _: Message| {});
+  let foreign = other.function_ref("foreign", |_: Option<&ActorRef>, _: Message| {});
 
   assert!(executor.owns(&top_level));
   assert!(executor.owns(&child_actor_ref));
@@ -7681,7 +7672,7 @@ fn owns_recognizes_stopped_function_refs_and_rejects_foreign_dead_letters_and_dr
 
   let from_dropped = {
     let transient = death_watch_executor();
-    let fref = transient.function_ref("transient", |_: &ActorRef, _: Message| {});
+    let fref = transient.function_ref("transient", |_: Option<&ActorRef>, _: Message| {});
     transient.stop(&fref);
     fref
   };
@@ -8581,19 +8572,19 @@ mod issue_444_stop_closed_child {
       let all = Arc::new(Mutex::new(Vec::new()));
 
       let dl_sink = Arc::clone(&dead_letters);
-      let dl_ref = system.function_ref("issue444-dead-letters", move |_: &ActorRef, message: Message| {
+      let dl_ref = system.function_ref("issue444-dead-letters", move |_: Option<&ActorRef>, message: Message| {
         dl_sink.lock().unwrap().push(std::format!("{message:?}"));
       });
       system.event_stream().subscribe(Some(dl_ref), EventClass::of::<DeadLetter>());
 
       let sup_sink = Arc::clone(&suppressed);
-      let sup_ref = system.function_ref("issue444-suppressed", move |_: &ActorRef, message: Message| {
+      let sup_ref = system.function_ref("issue444-suppressed", move |_: Option<&ActorRef>, message: Message| {
         sup_sink.lock().unwrap().push(classify_suppressed(&message));
       });
       system.event_stream().subscribe(Some(sup_ref), EventClass::of::<SuppressedDeadLetter>());
 
       let all_sink = Arc::clone(&all);
-      let all_ref = system.function_ref("issue444-all-dead-letters", move |_: &ActorRef, message: Message| {
+      let all_ref = system.function_ref("issue444-all-dead-letters", move |_: Option<&ActorRef>, message: Message| {
         all_sink.lock().unwrap().push(classify_suppressed(&message));
       });
       system.event_stream().subscribe(Some(all_ref), EventClass::of::<AllDeadLetters>());
@@ -8775,7 +8766,7 @@ mod issue_444_stop_closed_child {
     let user_guardian =
       system.resolve_actor_ref(&ActorPath::from_string("pekko://Issue444R5Local").expect("root").with_child("user"));
     let dead_letters = system.dead_letters();
-    let stopped_fn = system.function_ref("issue444-stopped-fn", |_: &ActorRef, _: Message| {});
+    let stopped_fn = system.function_ref("issue444-stopped-fn", |_: Option<&ActorRef>, _: Message| {});
     system.stop(&stopped_fn);
     system.run_until_idle();
 
@@ -9372,9 +9363,7 @@ mod stage4c2_tests {
   impl Drop for PanickingDropActor {
     fn drop(&mut self) {
       self.0.lock().unwrap().push("cell dropped");
-      if !std::thread::panicking() {
-        panic!("the cell's drop failed");
-      }
+      assert!(std::thread::panicking(), "the cell's drop failed");
     }
   }
 

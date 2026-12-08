@@ -69,6 +69,16 @@ mod pre_restart_exception_tests;
 #[cfg(test)]
 mod unsubscriber_turn_order_mbt_test;
 
+/// The replay of `terminated_system_operations.qnt`: each operation on a
+/// running and on a terminated system, as Pekko v2.0.0 does it. The ask
+/// family is built with `blocking-api` only.
+#[cfg(all(test, feature = "blocking-api"))]
+mod terminated_system_operations_mbt_test;
+
+/// The runs of `terminated_system_operations.qnt` that wait for open bugs.
+#[cfg(all(test, feature = "blocking-api"))]
+mod terminated_system_operations_bugs_test;
+
 /// A logging filter factory that starts the unsubscriber during the system's
 /// start (#1219). It reads the executor through the private `executor` field.
 #[cfg(test)]
@@ -582,7 +592,7 @@ fn a_function_ref_stops_running_its_handler_after_terminate() {
   let seen = Arc::new(Mutex::new(Vec::new()));
   let observer = Arc::clone(&seen);
   let mut system = system("PekkoCustomSpec");
-  let test_actor = system.function_ref("testActor", move |_sender: &ActorRef, message: Message| {
+  let test_actor = system.function_ref("testActor", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       observer.lock().unwrap().push(*text);
     }
@@ -604,7 +614,7 @@ fn function_ref_after_terminate_is_rejected() {
   let mut system = system("PekkoCustomSpec");
   system.terminate_and_run();
 
-  system.function_ref("testActor", |_sender: &ActorRef, _message: Message| {});
+  system.function_ref("testActor", |_sender: Option<&ActorRef>, _message: Message| {});
 }
 
 #[test]
@@ -630,7 +640,7 @@ fn weak_function_ref_after_terminate_is_rejected() {
   let weak = system.downgrade();
   system.terminate_and_run();
 
-  weak.function_ref("late", |_sender: &ActorRef, _message: Message| {});
+  weak.function_ref("late", |_sender: Option<&ActorRef>, _message: Message| {});
 }
 
 #[test]
@@ -638,12 +648,12 @@ fn watching_a_live_function_ref_sends_no_terminated() {
   let observed = Arc::new(Mutex::new(Vec::<Terminated>::new()));
   let recorder = Arc::clone(&observed);
   let mut system = system("PekkoCustomSpec");
-  let watcher = system.function_ref("watcher", move |_sender: &ActorRef, message: Message| {
+  let watcher = system.function_ref("watcher", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       recorder.lock().unwrap().push(terminated.clone());
     }
   });
-  let target = system.function_ref("target", |_sender: &ActorRef, _message: Message| {});
+  let target = system.function_ref("target", |_sender: Option<&ActorRef>, _message: Message| {});
 
   system.watch(&watcher, &target);
   system.run_until_idle();
@@ -765,13 +775,13 @@ fn stopping_a_watched_function_ref_tells_its_watcher_and_stops_its_handler() {
   let handled = Arc::new(AtomicUsize::new(0));
   let recorder = Arc::clone(&observed);
   let mut system = system("PekkoCustomSpec");
-  let watcher = system.function_ref("watcher", move |_sender: &ActorRef, message: Message| {
+  let watcher = system.function_ref("watcher", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       recorder.lock().unwrap().push(terminated.clone());
     }
   });
   let counted = Arc::clone(&handled);
-  let target = system.function_ref("target", move |_sender: &ActorRef, _message: Message| {
+  let target = system.function_ref("target", move |_sender: Option<&ActorRef>, _message: Message| {
     counted.fetch_add(1, Ordering::SeqCst);
   });
 
@@ -800,7 +810,7 @@ fn stopping_a_function_ref_stops_its_child_first_and_tells_both_watchers() {
   let target_seen = Arc::new(Mutex::new(Vec::<Terminated>::new()));
   let mut system = system("PekkoCustomSpec");
 
-  let target = system.function_ref("target", |_sender: &ActorRef, _message: Message| {});
+  let target = system.function_ref("target", |_sender: Option<&ActorRef>, _message: Message| {});
   let child = system.downgrade().spawn_child(
     &target,
     Props::new({
@@ -885,9 +895,7 @@ struct PanicsOnRestart;
 
 impl Actor for PanicsOnRestart {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
@@ -902,18 +910,14 @@ struct FailsFirstMessage;
 
 impl Actor for FailsFirstMessage {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure");
   }
 }
 
 fn fails_first_message_or_panics_on_recreation(creations: Arc<AtomicUsize>) -> Props {
   Props::new(move || {
     let created = creations.fetch_add(1, Ordering::SeqCst);
-    if created >= 1 {
-      panic!("simulated failure of the recipe");
-    }
+    assert!(created < 1, "simulated failure of the recipe");
     FailsFirstMessage
   })
 }
@@ -991,9 +995,7 @@ struct CountsPostStopOnRestartFailure {
 
 impl Actor for CountsPostStopOnRestartFailure {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure");
   }
 
   fn post_stop(&mut self) {
@@ -1007,9 +1009,7 @@ struct CountsPostStopAndPanicsOnRestart {
 
 impl Actor for CountsPostStopAndPanicsOnRestart {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
@@ -1043,9 +1043,7 @@ fn a_child_whose_factory_fails_stops_the_retained_instance_again() {
       let post_stops = Arc::clone(&post_stops);
       move || {
         let created = creations.fetch_add(1, Ordering::SeqCst);
-        if created >= 1 {
-          panic!("simulated failure of the recipe");
-        }
+        assert!(created < 1, "simulated failure of the recipe");
         CountsPostStopOnRestartFailure { post_stops: Arc::clone(&post_stops) }
       }
     }),
@@ -1249,9 +1247,7 @@ struct FailsStartUntil {
 impl Actor for FailsStartUntil {
   fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
     let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
-    if attempt < self.failures {
-      panic!("simulated failure of preStart");
-    }
+    assert!(attempt >= self.failures, "simulated failure of preStart");
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
@@ -1536,9 +1532,7 @@ impl Actor for StartsWorkerThenFailsOnce {
     if let Ok(worker) = worker {
       self.workers.lock().unwrap().push(worker);
     }
-    if attempt == 1 {
-      panic!("simulated initialization failure");
-    }
+    assert!(attempt != 1, "simulated initialization failure");
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
@@ -1633,9 +1627,7 @@ impl Actor for ReportsItsOwnLiveness {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     let me = context.self_ref();
     self.seen.lock().unwrap().push(("receive", context.is_terminated(&me)));
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure");
   }
 
   fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
@@ -1663,9 +1655,7 @@ impl Actor for StartsLiveChild {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     let me = context.self_ref();
     self.seen.lock().unwrap().push(("receive", context.is_terminated(&me)));
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure");
   }
 
   fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
@@ -1786,7 +1776,7 @@ fn a_panicking_child_terminated_hook_leaves_the_parent_alive_and_logs_once() {
   system.set_event_sink(Arc::new(RecordingSink { events: Arc::clone(&events) }));
   let observer = system.function_ref("observer", {
     let replies = Arc::clone(&replies);
-    move |_sender: &ActorRef, message: Message| {
+    move |_sender: Option<&ActorRef>, message: Message| {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         replies.lock().unwrap().push(*text);
       }
@@ -1830,9 +1820,7 @@ fn strategy_with_a_panicking_decider(
   failure: crate::kernel::supervision::FailureKind,
 ) -> crate::kernel::supervision::SupervisorStrategy {
   crate::kernel::supervision::SupervisorStrategy::one_for_one(3).with_decider(move |_child, cause| {
-    if cause.kind() == failure {
-      panic!("{}", DECIDER_PANIC_MESSAGE);
-    }
+    assert!(cause.kind() != failure, "{}", DECIDER_PANIC_MESSAGE);
     crate::kernel::supervision::Directive::Restart
   })
 }
@@ -1912,7 +1900,7 @@ fn a_panicking_decider_on_a_message_failure_restarts_the_supervisor_and_keeps_th
   system.set_event_sink(Arc::new(RecordingSink { events: Arc::clone(&events) }));
   let observer = system.function_ref("observer", {
     let replies = Arc::clone(&replies);
-    move |_sender: &ActorRef, message: Message| {
+    move |_sender: Option<&ActorRef>, message: Message| {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         replies.lock().unwrap().push(*text);
       }
@@ -2308,9 +2296,7 @@ struct ChangesBehaviorBeforeRestart;
 
 impl Actor for ChangesBehaviorBeforeRestart {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("restart after installing a behavior in the hook");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "restart after installing a behavior in the hook");
     context.sender().tell("initial", context.self_ref());
   }
 
@@ -2332,7 +2318,7 @@ fn a_behavior_installed_by_pre_restart_does_not_survive_recreation() {
   let mut system = with_catcher("PekkoCustomSpec");
   let observer = system.function_ref("observer", {
     let replies = Arc::clone(&replies);
-    move |_sender: &ActorRef, message: Message| {
+    move |_sender: Option<&ActorRef>, message: Message| {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         replies.lock().unwrap().push(*text);
       }
@@ -2487,9 +2473,7 @@ fn a_failed_parent_recreation_does_not_retry_its_uninitialized_child() {
     let received = Arc::clone(&received);
     let failed_child = Arc::clone(&failed_child);
     move || {
-      if creations.fetch_add(1, Ordering::SeqCst) > 0 {
-        panic!("the parent recipe fails on restart");
-      }
+      assert!(creations.fetch_add(1, Ordering::SeqCst) == 0, "the parent recipe fails on restart");
       KeepsChildrenOnRestart {
         restarts: Arc::clone(&restarts),
         attempts: Arc::clone(&attempts),
@@ -2631,9 +2615,7 @@ struct CountsRestarts {
 
 impl Actor for CountsRestarts {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure of the child");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the child");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
@@ -2667,9 +2649,7 @@ impl Actor for ChangesStrategyOnRestart {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"panic") {
-      panic!("simulated failure of the parent");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"panic"), "simulated failure of the parent");
   }
 
   fn supervisor_strategy(&self) -> crate::kernel::supervision::SupervisorStrategy {
@@ -2829,9 +2809,7 @@ impl Actor for StartsVictimStopperThenFailsOnce {
       crate::kernel::supervision::SupervisorStrategy::default_strategy(),
     );
     self.children.lock().unwrap().push(child);
-    if attempt == 1 {
-      panic!("simulated initialization failure");
-    }
+    assert!(attempt != 1, "simulated initialization failure");
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
@@ -2998,14 +2976,14 @@ fn guardian_non_cell_watch_and_function_ref_watch_wait_for_termination() {
   let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
   let watcher_count = counts.clone();
   let watched = guardian.clone();
-  let watcher = system.function_ref("watcher", move |_: &ActorRef, msg: Message| {
+  let watcher = system.function_ref("watcher", move |_: Option<&ActorRef>, msg: Message| {
     if msg.downcast_ref::<Terminated>().is_some_and(|notice| notice.target() == &watched) {
       watcher_count[0].fetch_add(1, Ordering::Relaxed);
     }
   });
   let terminated_count = counts.clone();
   let target = guardian.clone();
-  let function = FunctionRef::new(system.function_ref("function", move |_: &ActorRef, msg: Message| {
+  let function = FunctionRef::new(system.function_ref("function", move |_: Option<&ActorRef>, msg: Message| {
     if msg.downcast_ref::<Terminated>().is_some_and(|notice| notice.target() == &target) {
       terminated_count[1].fetch_add(1, Ordering::Relaxed);
     }
@@ -3125,12 +3103,12 @@ fn subscription_debug_texts(setup: ActorSystemSetup) -> Vec<String> {
   let seen = Arc::new(Mutex::new(Vec::new()));
   let observer = Arc::clone(&seen);
   let mut system = ActorSystem::with_setup("EventStreamDebug", Arc::new(ChannelBoundary::new()), setup);
-  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+  let recorder = system.function_ref("recorder", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
       observer.lock().unwrap().push(debug.message().to_string());
     }
   });
-  let other = system.function_ref("other", |_sender: &ActorRef, _message: Message| {});
+  let other = system.function_ref("other", |_sender: Option<&ActorRef>, _message: Message| {});
   let stream = system.event_stream();
   let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
   assert!(stream.subscribe(Some(recorder), debug_channel));
@@ -3175,12 +3153,12 @@ fn a_subscriber_watched_at_the_unsubscriber_start_dies_after_its_posted_register
   let stream = crate::kernel::event::EventStream::new(system.downgrade(), true);
   let records = Arc::new(Mutex::new(Vec::new()));
   let recorded = Arc::clone(&records);
-  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+  let recorder = system.function_ref("recorder", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
       recorded.lock().unwrap().push(debug.message().to_string());
     }
   });
-  let subscriber = system.function_ref("subscriber", |_sender: &ActorRef, _message: Message| {});
+  let subscriber = system.function_ref("subscriber", |_sender: Option<&ActorRef>, _message: Message| {});
   let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
   assert!(stream.subscribe(Some(recorder), debug_channel));
   assert!(stream.subscribe(Some(subscriber.clone()), crate::kernel::event::EventClass::of::<u8>()));
@@ -3218,19 +3196,17 @@ fn a_panic_on_one_held_death_leaves_the_later_held_deaths_for_the_next_driver() 
   let stream = system.event_stream();
   let records = Arc::new(Mutex::new(Vec::new()));
   let recorded = Arc::clone(&records);
-  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+  let recorder = system.function_ref("recorder", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
       recorded.lock().unwrap().push(debug.message().to_string());
     }
   });
-  let first = system.function_ref("first", |_sender: &ActorRef, _message: Message| {});
-  let second = system.function_ref("second", |_sender: &ActorRef, _message: Message| {});
+  let first = system.function_ref("first", |_sender: Option<&ActorRef>, _message: Message| {});
+  let second = system.function_ref("second", |_sender: Option<&ActorRef>, _message: Message| {});
   let trigger = alloc::format!("unsubscribe {} ", first.path());
-  let panicker = system.function_ref("panicker", move |_sender: &ActorRef, message: Message| {
+  let panicker = system.function_ref("panicker", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
-      if debug.message().starts_with(&trigger) {
-        panic!("debug recipient fails");
-      }
+      assert!(!debug.message().starts_with(&trigger), "debug recipient fails");
     }
   });
   let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
@@ -3268,21 +3244,21 @@ fn a_death_during_a_release_of_held_deaths_waits_behind_them() {
   let stream = system.event_stream();
   let records = Arc::new(Mutex::new(Vec::new()));
   let recorded = Arc::clone(&records);
-  let recorder = system.function_ref("recorder", move |_sender: &ActorRef, message: Message| {
+  let recorder = system.function_ref("recorder", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
       recorded.lock().unwrap().push(debug.message().to_string());
     }
   });
-  let first = system.function_ref("first", |_sender: &ActorRef, _message: Message| {});
-  let second = system.function_ref("second", |_sender: &ActorRef, _message: Message| {});
-  let third = system.function_ref("third", |_sender: &ActorRef, _message: Message| {});
+  let first = system.function_ref("first", |_sender: Option<&ActorRef>, _message: Message| {});
+  let second = system.function_ref("second", |_sender: Option<&ActorRef>, _message: Message| {});
+  let third = system.function_ref("third", |_sender: Option<&ActorRef>, _message: Message| {});
   let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();
   assert!(stream.subscribe(Some(recorder), debug_channel));
   assert!(stream.subscribe(Some(third.clone()), crate::kernel::event::EventClass::of::<u16>()));
   let weak = system.downgrade();
   let trigger = alloc::format!("unsubscribe {} ", first.path());
   let stopped = third.clone();
-  let stopper = system.function_ref("stopper", move |_sender: &ActorRef, message: Message| {
+  let stopper = system.function_ref("stopper", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
       if debug.message().starts_with(&trigger) {
         weak.stop(&stopped);
@@ -3322,7 +3298,7 @@ fn log_configuration_publishes_the_settings_at_info_with_the_system_source() {
   let mut system = system("LogConfiguration");
   let seen = Arc::new(Mutex::new(Vec::new()));
   let logs = Arc::clone(&seen);
-  let probe = system.function_ref("info", move |_: &ActorRef, message: Message| {
+  let probe = system.function_ref("info", move |_: Option<&ActorRef>, message: Message| {
     logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().clone());
   });
   assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<Info>()));

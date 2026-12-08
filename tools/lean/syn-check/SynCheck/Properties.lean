@@ -22,13 +22,14 @@ theorem ownerMatches_iff (o : Option U32) (d : U32) :
 
 theorem fieldHoldsForeign_iff (cx : Context) (f : FieldRef) :
     fieldHoldsForeign R cx f = true ↔ HoldsForeign cx f := by
-  have hnode : ∀ node, nodeIsForeign R cx node = true ↔ ForeignNode cx node := by
-    intro node
+  have hnode : ∀ (d : FieldDecl) node,
+      nodeIsForeign R cx d.generics.val node = true ↔ ForeignNode cx d node := by
+    intro d node
     cases node with
     | TraitObject => simp [nodeIsForeign, R, LOCK_CALLBACK, ForeignNode]
     | Ident n =>
       simp only [nodeIsForeign, genericIsClosure, genericMatches, boundsHaveClosure, ForeignNode,
-        ClosureGeneric, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq, closure_iff]
+        ClosureGeneric, List.any_eq_true, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, closure_iff]
     | Bound t => simp [nodeIsForeign, ForeignNode, closure_iff]
     | Other => simp [nodeIsForeign, ForeignNode]
   simp only [fieldHoldsForeign, declMatches, tyHoldsForeign, HoldsForeign, List.any_eq_true,

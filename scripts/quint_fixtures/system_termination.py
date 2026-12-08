@@ -29,6 +29,7 @@ FIXTURE = actor_fixture("system_termination",
         "rootFailureTest",
         "terminateFromReceiveTest",
         "terminateStartsOnlyTest",
+        "deferredReplySenderTest",
     ),
     fields=("requested", "log", "hooks", "dead", "sgPhase", "outcome"),
     mutants=(
@@ -168,6 +169,14 @@ FIXTURE = actor_fixture("system_termination",
             "refused_callback_dropped_in_the_lock",
             (("log.append(disposal.get(c)).append(refusal.get(c))", "log.append(refusal.get(c))"),),
             ("ordinaryTest", "terminateFromReceiveTest"),
+        ),
+        # Before #1927: `flush_deferred_replies` named the recipient itself as
+        # the sender instead of the stopped actor (`leaf`).
+        Mutant(
+            "deferred_reply_recipient_as_sender",
+            (('deferredReplySender\' = "leaf",\n    log\' = log.append("deferredReply:leaf"),',
+              'deferredReplySender\' = "receiver",\n    log\' = log.append("deferredReply:receiver"),'),),
+            ("deferredReplySenderTest",),
         ),
     ),
 )

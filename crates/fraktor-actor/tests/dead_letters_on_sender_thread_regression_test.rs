@@ -57,7 +57,7 @@ type Log = Arc<Mutex<Vec<Seen>>>;
 fn subscribe_collector(system: &mut ActorSystem, stream: fraktor_actor_kernel::kernel::event::EventStream) -> Log {
   let log: Log = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&log);
-  let collector = system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+  let collector = system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
     let carried = message
       .downcast_ref::<DeadLetter>()
       .map(|letter| letter.message())
@@ -91,7 +91,7 @@ fn a_tell_after_the_system_terminated_publishes_nothing() {
   let mut system_a = ActorSystem::new("RefusedRouteAfterTerminateA", Arc::new(ChannelBoundary::new()));
   let mut system_b = ActorSystem::new("RefusedRouteAfterTerminateB", Arc::new(ChannelBoundary::new()));
   let target = stopped_actor(&mut system_a);
-  let sender = system_b.function_ref("sender", |_: &ActorRef, _: Message| {});
+  let sender = system_b.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
   let stream_a = system_a.event_stream();
   let log = subscribe_collector(&mut system_b, stream_a);
 

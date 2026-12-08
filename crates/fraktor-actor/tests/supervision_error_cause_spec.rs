@@ -51,7 +51,7 @@ fn new_system(name: &str) -> ActorSystem {
 fn subscribe_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<Error>>> {
   let seen: Arc<Mutex<Vec<Error>>> = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&seen);
-  let listener = system.function_ref("errors", move |_sender: &ActorRef, message: Message| {
+  let listener = system.function_ref("errors", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<Error>() {
       sink.lock().unwrap().push(error.clone());
     }
@@ -116,9 +116,7 @@ struct StrPanicActor;
 
 impl Actor for StrPanicActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"fail") {
-      panic!("expected-str");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "expected-str");
   }
 }
 
@@ -454,9 +452,7 @@ struct PreRestartFailActor;
 
 impl Actor for PreRestartFailActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"fail") {
-      panic!("trigger pre_restart");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "trigger pre_restart");
   }
 
   fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
@@ -470,15 +466,11 @@ struct PostRestartFailActor {
 
 impl Actor for PostRestartFailActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"fail") {
-      panic!("trigger post_restart");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "trigger post_restart");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
-    if self.starts.fetch_add(1, Ordering::SeqCst) == 0 {
-      panic!("post_restart boom");
-    }
+    assert!(self.starts.fetch_add(1, Ordering::SeqCst) != 0, "post_restart boom");
   }
 }
 

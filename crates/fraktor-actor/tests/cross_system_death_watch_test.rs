@@ -414,7 +414,7 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
   }
   impl Actor for HostFunctionRef {
     fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-      let fref = context.add_function_ref(|_: &ActorRef, _: Message| {});
+      let fref = context.add_function_ref(|_: Option<&ActorRef>, _: Message| {});
       *self.out.lock().unwrap() = Some(fref.as_actor_ref());
       self.held = Some(fref);
     }
@@ -463,7 +463,7 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
   impl Actor for FunctionWatcherHost {
     fn pre_start(&mut self, context: &mut ActorContext<'_>) {
       let sink = Arc::clone(&self.sink);
-      let fref = context.add_function_ref(move |_: &ActorRef, message: Message| {
+      let fref = context.add_function_ref(move |_: Option<&ActorRef>, message: Message| {
         if let Some(term) = message.downcast_ref::<Terminated>() {
           sink.lock().unwrap().push(ObservedTerminated {
             target: term.target().clone(),

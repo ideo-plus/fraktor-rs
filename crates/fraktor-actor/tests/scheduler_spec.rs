@@ -112,7 +112,7 @@ struct RecordedError {
 fn record_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<RecordedError>>> {
   let errors = Arc::new(Mutex::new(Vec::new()));
   let recorded = Arc::clone(&errors);
-  let probe = system.function_ref("error-probe", move |_: &ActorRef, message: Message| {
+  let probe = system.function_ref("error-probe", move |_: Option<&ActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<LogError>() {
       recorded.lock().unwrap().push(RecordedError {
         source: error.log_source().to_string(),
@@ -622,9 +622,7 @@ fn terminate_logs_a_failing_task_run_on_close_to_the_system_log_and_runs_the_res
         Duration::from_secs(10),
         Arc::new(FnSchedulerTask::run_on_close(move || {
           ran.fetch_add(1, Ordering::AcqRel);
-          if fails {
-            panic!("close task failed");
-          }
+          assert!(!fails, "close task failed");
         })),
         Arc::clone(&exec),
       )
@@ -985,7 +983,7 @@ fn check_stop_continuous_scheduling_when_actor_terminated(mode: RepeatMode) {
   let dead_letters = Arc::new(AtomicUsize::new(0));
   let probe = system.function_ref("dead-letter-probe", {
     let dead_letters = Arc::clone(&dead_letters);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<DeadLetter>().is_some() {
         dead_letters.fetch_add(1, Ordering::AcqRel);
       }
@@ -1047,9 +1045,7 @@ fn check_stop_continuous_scheduling_on_exception(mode: RepeatMode) {
       Arc::new(FnSchedulerTask::new(move || {
         let c = count_clone.fetch_add(1, Ordering::AcqRel) + 1;
         seen_clone.lock().unwrap().push(c);
-        if c == 3 {
-          panic!("TEST");
-        }
+        assert!(c != 3, "TEST");
       })),
       system.default_task_executor(),
     )
@@ -1115,9 +1111,7 @@ fn check_stop_continuous_scheduling_on_illegal_state(mode: RepeatMode) {
       Arc::new(FnSchedulerTask::new(move || {
         let c = c2.fetch_add(1, Ordering::AcqRel) + 1;
         s2.lock().unwrap().push(c);
-        if c == 3 {
-          panic!("TEST-3");
-        }
+        assert!(c != 3, "TEST-3");
       })),
       exec,
     )

@@ -25,7 +25,8 @@ use super::DispatcherTaskExecutor;
 use crate::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
 use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use crate::kernel::scheduler::TaskExecutor;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Recorded {
@@ -59,7 +60,8 @@ impl EventSink for RecordingSink {
 
 fn executor_with_sink() -> (DispatcherTaskExecutor, Arc<RecordingSink>) {
   let sink = Arc::new(RecordingSink::default());
-  let slot: Arc<Mutex<Option<Arc<dyn EventSink>>>> = Arc::new(Mutex::new(Some(sink.clone() as Arc<dyn EventSink>)));
+  let slot: Arc<LockCell<Option<Arc<dyn EventSink>>>> =
+    Arc::new(LockCell::new(SpinLockFactory.new_lock(), "test::event_sink", Some(sink.clone() as Arc<dyn EventSink>)));
   (DispatcherTaskExecutor::new(slot), sink)
 }
 

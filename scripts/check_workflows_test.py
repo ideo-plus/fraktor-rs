@@ -11,13 +11,19 @@ ci.yml before #1040 (#1034).
 from __future__ import annotations
 
 import io
+import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_workflows  # noqa: E402
+import check_workflows_check_pr  # noqa: E402
 
 MAIN_PR_CI_BEFORE_694 = """
 on:
@@ -164,6 +170,268 @@ class WorkflowLintTests(unittest.TestCase):
 
     def test_explicit_pwsh_does_not_pass(self):
         self.assertEqual(rules(CI_BEFORE_1040.replace("        run: |", "        shell: pwsh\n        run: |")), ["windows-shell"])
+
+
+CHECK_PR = Path(check_workflows_check_pr.CHECK_PR)
+CI_YML = Path(check_workflows.WORKFLOWS) / "ci.yml"
+KERNEL_ALONE = (
+    "cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings",
+    "cargo clippy -p fraktor-actor-kernel --all-targets --features test-support -- -D warnings",
+    "cargo clippy -p fraktor-actor-kernel --all-targets --features test-support,blocking-api -- -D warnings",
+)
+
+
+class CheckPrTest(unittest.TestCase):
+    """check_pr.sh runs what ci.yml's check job runs (#1956).
+
+    The negative control is check_pr.sh before #1956, cut down to the lines
+    whose absence let #1920 reach merge_group: no clippy of the kernel alone.
+    """
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.dir = Path(temporary.name)
+        self.ci = CI_YML.read_text(encoding="utf-8")
+
+    def check_pr(self, text: str) -> Path:
+        path = self.dir / "check_pr.sh"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def messages(self, check_pr: Path = CHECK_PR, ci: str | None = None) -> list[str]:
+        workflow = yaml.safe_load(self.ci if ci is None else ci)
+        return check_workflows_check_pr.check_pr_violations("ci.yml", workflow, lambda rule, message: message, check_pr)
+
+    def test_check_pr_runs_every_command_of_the_check_job(self):
+        self.assertEqual(self.messages(), [])
+
+    def test_check_pr_without_the_kernel_alone_clippy_does_not_pass(self):
+        text = CHECK_PR.read_text(encoding="utf-8")
+        for command in KERNEL_ALONE:
+            line = command.replace("cargo clippy", 'cargo clippy -j "$jobs"') + "\n"
+            self.assertIn(line, text)
+            text = text.replace(line, "")
+        messages = self.messages(self.check_pr(text))
+        self.assertEqual(len(messages), 3, messages)
+        for command, message in zip(KERNEL_ALONE, messages):
+            self.assertIn(f"`{command}`", message)
+
+    def test_the_build_without_std_needs_the_flags_of_its_step(self):
+        text = CHECK_PR.read_text(encoding="utf-8").replace(
+            'RUSTFLAGS="-D warnings" cargo check -j "$jobs" -p fraktor-actor-typed', 'cargo check -j "$jobs" -p fraktor-actor-typed')
+        messages = self.messages(self.check_pr(text))
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("RUSTFLAGS='-D warnings' cargo check -p fraktor-actor-typed", messages[0])
+
+    def test_a_cargo_command_added_to_the_job_alone_does_not_pass(self):
+        ci = self.ci.replace("          cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings\n",
+                             "          cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings\n"
+                             "          cargo clippy -p fraktor-actor-kernel --lib --features blocking-api -- -D warnings\n")
+        self.assertEqual(len(self.messages(ci=ci)), 1)
+        listed = {"cargo clippy -p fraktor-actor-kernel --lib --features blocking-api -- -D warnings": "reason"}
+        with mock.patch.dict(check_workflows_check_pr.MERGE_GROUP_ONLY, listed):
+            self.assertEqual(self.messages(ci=ci), [])
+
+    def test_a_command_split_over_lines_is_read_whole(self):
+        ci = self.ci.replace("          cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings\n",
+                             "          cargo clippy -p fraktor-actor-kernel \\\n            --all-targets --lib -- -D warnings\n")
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("`cargo clippy -p fraktor-actor-kernel --all-targets --lib -- -D warnings`", messages[0])
+
+    def test_rustflags_assigned_before_the_command_count_as_its_flags(self):
+        ci = self.ci.replace("        env:\n          RUSTFLAGS: -D warnings\n", "").replace(
+            "          cargo check -p fraktor-actor-typed --target", '          RUSTFLAGS="-D warnings" cargo check -p fraktor-actor-typed --target')
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 4, messages)
+        self.assertFalse([message for message in messages if "fraktor-actor-typed" in message], messages)
+
+    def test_rustflags_of_the_job_and_the_workflow_count(self):
+        job = self.ci.replace("      CHECK_TIMEOUT_MINUTES: 54\n", "      CHECK_TIMEOUT_MINUTES: 54\n      RUSTFLAGS: -D warnings\n", 1)
+        workflow = self.ci.replace("\nenv:\n", "\nenv:\n  RUSTFLAGS: -D warnings\n", 1)
+        self.assertNotEqual(job, self.ci)
+        self.assertNotEqual(workflow, self.ci)
+        for ci in (job, workflow):
+            with self.subTest(ci=ci[:40]):
+                messages = self.messages(ci=ci)
+                self.assertTrue(messages)
+                self.assertTrue(all("RUSTFLAGS='-D warnings'" in message for message in messages), messages)
+
+    def test_a_step_added_to_the_job_without_an_entry_does_not_pass(self):
+        ci = self.ci.replace("      - name: cargo fmt\n", "      - name: cargo doc\n        run: cargo doc --workspace\n      - name: cargo fmt\n")
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 2, messages)
+        self.assertIn("step `cargo doc` が", messages[0])
+        self.assertIn("`cargo doc --workspace`", messages[1])
+
+    def test_an_entry_left_after_its_step_is_gone_does_not_pass(self):
+        ci = self.ci.replace("      - name: Run time against the limit\n", "      - name: Run time\n")
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 2, messages)
+        self.assertIn("`Run time` が", messages[0])
+        self.assertIn("`Run time against the limit` に当たる step", messages[1])
+
+    def test_the_kernel_alone_runs_when_the_kernel_is_in_the_scope(self):
+        calls = [" ".join(command) for _, command in check_workflows_check_pr.check_pr_calls(
+            CHECK_PR, scope="fraktor-actor fraktor-actor-kernel")]
+        for command in KERNEL_ALONE:
+            self.assertIn(command, calls)
+        self.assertIn("cargo check -p fraktor-actor-kernel --features blocking-api --target thumbv7em-none-eabihf", calls)
+
+    def test_a_scope_without_the_kernel_or_the_bundle_skips_their_checks(self):
+        calls = [" ".join(command) for _, command in check_workflows_check_pr.check_pr_calls(
+            CHECK_PR, scope="fraktor-actor-typed")]
+        self.assertFalse([call for call in calls if "fraktor-actor-kernel " in call or "no-test-support" in call], calls)
+        self.assertIn("cargo check -p fraktor-actor-typed --target thumbv7em-none-eabihf", calls)
+
+
+CONDITION_ONE_CALL = '  python3 scripts/condition_one_coverage.py --binary "$coverage_binary" --out "$coverage_profiles/condition-one"\n'
+
+
+class CheckPrJobsTest(unittest.TestCase):
+    """Every job of ci.yml says where it runs before merge_group, and check_pr.sh runs the local ones (#1960)."""
+
+    setUp = CheckPrTest.setUp
+    check_pr = CheckPrTest.check_pr
+    messages = CheckPrTest.messages
+
+    def without(self, line: str) -> Path:
+        text = CHECK_PR.read_text(encoding="utf-8")
+        self.assertIn(line, text)
+        return self.check_pr(text.replace(line, ""))
+
+    def test_a_job_added_to_ci_without_an_entry_does_not_pass(self):
+        ci = self.ci.replace("\n  windows:\n", "\n  riscv:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n\n  windows:\n")
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("job `riscv` が", messages[0])
+
+    def test_an_entry_left_after_its_job_is_gone_does_not_pass(self):
+        ci = self.ci.replace("\n  windows:\n", "\n  windows-host:\n")
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 2, messages)
+        self.assertIn("job `windows-host` が", messages[0])
+        self.assertIn("JOBS の `windows` に当たる job", messages[1])
+
+    def test_each_row_of_a_fixed_os_matrix_is_an_entry(self):
+        ci = self.ci.replace("os: [ubuntu-latest, macos-15-intel]", "os: [ubuntu-latest, macos-15-intel, ubuntu-24.04-arm]")
+        self.assertNotEqual(ci, self.ci)
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("`execution-host-link-check (ubuntu-24.04-arm)`", messages[0])
+
+    def test_check_pr_without_a_command_of_a_local_job_does_not_pass(self):
+        messages = self.messages(self.without(
+            'CARGO_TARGET_DIR="$kernel_tests" cargo test -j "$jobs" --locked --manifest-path tools/kernel-source-tests/Cargo.toml'
+            " --lib --no-default-features --features test-support\n"))
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("job `kernel-no-std` の `cargo test --manifest-path tools/kernel-source-tests/Cargo.toml", messages[0])
+
+    def test_the_coverage_build_needs_the_flags_of_its_job(self):
+        messages = self.messages(self.without('RUSTFLAGS="-C instrument-coverage" '))
+        self.assertEqual(len(messages), 2, messages)
+        self.assertIn("job `fsm-timer-scan-coverage` の `RUSTFLAGS='-C instrument-coverage' cargo test", messages[0])
+        self.assertIn("job `condition-one-coverage` の", messages[1])
+
+    def test_a_script_of_a_local_job_must_run_in_check_pr(self):
+        call = CONDITION_ONE_CALL
+        text = CHECK_PR.read_text(encoding="utf-8")
+        self.assertIn(call, text)
+        for label, variant in (("deleted", text.replace(call, "")), ("commented", text.replace(call, "  # " + call.lstrip()))):
+            with self.subTest(variant=label):
+                messages = self.messages(self.check_pr(variant))
+                self.assertEqual(len(messages), 1, messages)
+                self.assertIn("job `condition-one-coverage` の `scripts/condition_one_coverage.py`", messages[0])
+
+    def test_the_table_of_jobs_holds_without_a_check_job(self):
+        ci = self.ci.replace("\n  check:\n", "\n  check-all:\n", 1)
+        self.assertNotEqual(ci, self.ci)
+        messages = self.messages(ci=ci)
+        self.assertEqual(len(messages), 2, messages)
+        self.assertIn("job `check-all` が", messages[0])
+        self.assertIn("JOBS の `check` に当たる job", messages[1])
+
+    def test_a_job_left_to_merge_group_needs_none_of_its_commands_here(self):
+        check_pr = self.without(CONDITION_ONE_CALL)
+        moved = {"condition-one-coverage": (check_workflows_check_pr.MERGE_GROUP, "reason")}
+        with mock.patch.dict(check_workflows_check_pr.JOBS, moved):
+            self.assertEqual(self.messages(check_pr), [])
+
+    def test_the_armv5te_half_is_merge_group_only_until_a_machine_runs_it(self):
+        command = [sys.executable, str(check_workflows_check_pr.__file__), "--merge-group-only"]
+        armv5te = "cargo test -j 4 --locked --manifest-path scripts/issue-263/irq-model/Cargo.toml --target armv5te-unknown-linux-gnueabi"
+        host = "cargo test --locked --manifest-path scripts/issue-263/irq-model/Cargo.toml"
+        self.assertEqual(subprocess.run([*command, armv5te], check=False).returncode, 0)
+        self.assertEqual(subprocess.run([*command, host], check=False).returncode, 1)
+
+    def test_the_lint_does_not_depend_on_the_armv5te_tools_of_the_machine(self):
+        armv5te = "cargo test --manifest-path scripts/issue-263/irq-model/Cargo.toml --target armv5te-unknown-linux-gnueabi"
+        calls = [" ".join(call) for _, call in check_workflows_check_pr.check_pr_calls(CHECK_PR, "--all")]
+        self.assertIn(armv5te, calls)
+        self.assertEqual(self.messages(), [])
+        with mock.patch.dict(check_workflows_check_pr.MERGE_GROUP_ONLY, {}, clear=True):
+            self.assertEqual(self.messages(), [])
+
+    def test_a_scope_that_selects_no_job_runs_none(self):
+        calls = check_workflows_check_pr.check_pr_calls(CHECK_PR, scope="fraktor-actor-typed")
+        self.assertFalse([call for _, call in calls if any("kernel-source-tests" in word or "irq-model" in word for word in call)])
+
+    def run_id_allocator_with_listed_armv5te(self, check_pr: Path) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            scripts = repo / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "check_pr.sh").write_text(check_pr.read_text(encoding="utf-8"), encoding="utf-8")
+            stubs = {
+                **{name: check_workflows_check_pr.RECORD if name.endswith(".py") else "" for name in check_workflows_check_pr.STUBBED_SCRIPTS},
+                "scripts/select_rust_scope.py": check_workflows_check_pr.SCOPE,
+                "scripts/select_check_pr_jobs.py": check_workflows_check_pr.JOB_SELECTION,
+                "scripts/mbt_test_selection.py": check_workflows_check_pr.MBT_SELECTION,
+                "scripts/check_workflows_check_pr.py": "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n",
+            }
+            for name, text in stubs.items():
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                check_workflows_check_pr.write(repo / name, text)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            check_workflows_check_pr.write(bin_dir / "cargo", check_workflows_check_pr.CARGO)
+            check_workflows_check_pr.write(bin_dir / "git", check_workflows_check_pr.GIT)
+            check_workflows_check_pr.write(bin_dir / "jq", check_workflows_check_pr.JQ)
+            for tool in check_workflows_check_pr.TOOLS:
+                check_workflows_check_pr.write(bin_dir / tool, "#!/bin/sh\n")
+            (bin_dir / "python3").symlink_to(sys.executable)
+            (root / "cargo.log").touch()
+            (root / "scripts.log").touch()
+            env = {
+                "PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": temporary, "FRAKTOR_CHECK_PR_QUEUED": "1",
+                "FRAKTOR_CHECK_PR_LOG_DIR": str(root / "logs"), "CHECK_PR_CARGO_LOG": str(root / "cargo.log"),
+                "CHECK_PR_SCOPE": "", "CHECK_PR_ALL_JOBS": "id-allocator", "CHECK_PR_JOBS": "id-allocator",
+                "CHECK_PR_SCRIPT_LOG": str(root / "scripts.log"),
+            }
+            return subprocess.run(
+                ["bash", str(scripts / "check_pr.sh")], cwd=repo, env=env,
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+
+    def test_armv5te_still_in_merge_group_only_warns_instead_of_failing_check_pr(self):
+        result = self.run_id_allocator_with_listed_armv5te(CHECK_PR)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("::warning::", output)
+        self.assertIn("MERGE_GROUP_ONLY", output)
+
+    def test_pre_2042_exit_1_fails_when_armv5te_runs_while_still_in_merge_group_only(self):
+        warning_line = '      echo "::warning::\\`$armv5te\\` ran here; remove it from MERGE_GROUP_ONLY in scripts/check_workflows_check_pr.py" >&2\n'
+        pre_fix = (
+            '      echo "error: \\`$armv5te\\` ran here; remove it from MERGE_GROUP_ONLY in scripts/check_workflows_check_pr.py" >&2\n'
+            "      exit 1\n"
+        )
+        text = CHECK_PR.read_text(encoding="utf-8")
+        self.assertIn(warning_line, text)
+        result = self.run_id_allocator_with_listed_armv5te(self.check_pr(text.replace(warning_line, pre_fix, 1)))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

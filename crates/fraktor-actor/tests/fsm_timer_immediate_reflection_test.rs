@@ -76,13 +76,13 @@ impl World {
     let log: Log = Log::default();
     let dead_letters: Arc<Mutex<Vec<ActorRef>>> = Arc::new(Mutex::new(Vec::new()));
     let dl_sink = dead_letters.clone();
-    let collector = system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+    let collector = system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
       if let Some(letter) = message.downcast_ref::<DeadLetter>() {
         dl_sink.lock().unwrap().push(letter.recipient().clone());
       }
     });
     system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
-    let tester = system.function_ref("tester", |_: &ActorRef, _: Message| {});
+    let tester = system.function_ref("tester", |_: Option<&ActorRef>, _: Message| {});
     Self { system, clock, log, dead_letters, tester }
   }
 

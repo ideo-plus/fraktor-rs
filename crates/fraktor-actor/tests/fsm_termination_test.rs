@@ -121,7 +121,7 @@ impl World {
     let log = Log::default();
     system.set_event_sink(Arc::new(ErrorSink { log: log.clone() }));
     let replies = log.clone();
-    let tester = system.function_ref("tester", move |_: &ActorRef, message: Message| {
+    let tester = system.function_ref("tester", move |_: Option<&ActorRef>, message: Message| {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         replies.lock().unwrap().push(format!("reply {text}"));
       } else if let Some(current) = message.downcast_ref::<CurrentState<u8>>() {
@@ -392,4 +392,34 @@ fn set_state_with_a_stop_reason_names_the_state_and_data_the_handler_receives() 
   spec.await_cond(|| !log.lock().unwrap().is_empty(), Duration::from_secs(3));
   assert_eq!(*log.lock().unwrap(), [stopped("Normal", NOWHERE, 77)]);
   spec.terminate();
+}
+
+// RED test for #1426 (docs/pekko-differences.md row 193):
+// Pekko v2.0.0 `FSM.scala:679-680, 690-701, 886-888, 933-946`:
+// `initialize()` runs `makeTransition(currentState)` immediately; when the
+// initial state has no state function, `terminate` records `Failure` and calls
+// only the handler already registered at that point. A handler registered via
+// `onTermination` *after* `initialize()` is never called (not even in `postStop`,
+// because `stopReason` is already set).
+#[test]
+fn on_termination_registered_after_initialize_is_not_called_on_missing_initial_state() {
+  fn build(log: Log) -> Fsm<u8, u32> {
+    let mut fsm = Fsm::<u8, u32>::new();
+    fsm.with_state_display();
+    fsm.start_with(NOWHERE, 0);
+    fsm.initialize();
+    fsm.on_termination(move |_context, reason, state, data| {
+      log.lock().unwrap().push(stopped(&reason_name(reason), *state, *data));
+    });
+    fsm
+  }
+
+  let mut world = World::new();
+  let fsm = world.spawn(build, restarting());
+  world.stop(&fsm);
+  let handler_calls: Vec<String> = world.lines().into_iter().filter(|line| line.starts_with("stop ")).collect();
+  assert!(
+    handler_calls.is_empty(),
+    "onTermination registered after initialize() must not be called when initial state is missing (FSM.scala:690-701, 886-888, 933-946), got {handler_calls:?}",
+  );
 }

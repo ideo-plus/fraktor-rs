@@ -27,6 +27,7 @@ use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, D
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_testkit::test_actor_ref::{TestActorRef, CALLING_THREAD_DISPATCHER_ID};
 use serde::Deserialize;
 
@@ -49,6 +50,10 @@ struct Registration {
 enum ParentLine {
   Started,
   NowSupervising,
+  Restarting,
+  Restarted,
+  Stopping,
+  Stopped,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +79,9 @@ struct Traces {
   supervision_disabled_test: Vec<Step>,
   no_supervise_test: Vec<Step>,
   log_while_stopping_test: Vec<Step>,
+  lifecycle_restart_and_stop_test: Vec<Step>,
+  lifecycle_stop_without_child_test: Vec<Step>,
+  missing_lifecycle_log_test: Vec<Step>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -113,7 +121,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
   let seen = Arc::new(Mutex::new(Vec::new()));
   let receiver = system.function_ref("captureWatchLogs", {
     let seen = Arc::clone(&seen);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(event) = message.downcast_ref::<Debug>() {
         if event.log_source() == source
           && (event.message().starts_with("now watched by") || event.message().starts_with("no longer watched by"))
@@ -173,6 +181,7 @@ impl Actor for Spawner {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     match message.downcast_ref::<&str>().copied() {
       | Some("spawn") => self.spawn(context),
+      | Some("fail") => panic!("restart parent"),
       | Some("stopThenSpawn") => {
         let own = context.self_ref();
         context.stop(&own);
@@ -181,6 +190,8 @@ impl Actor for Spawner {
       | _ => {},
     }
   }
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {}
 }
 
 fn parent_line(message: &str) -> Option<ParentLine> {
@@ -188,6 +199,14 @@ fn parent_line(message: &str) -> Option<ParentLine> {
     Some(ParentLine::Started)
   } else if message.starts_with("now supervising ") {
     Some(ParentLine::NowSupervising)
+  } else if message == "restarting" {
+    Some(ParentLine::Restarting)
+  } else if message == "restarted" {
+    Some(ParentLine::Restarted)
+  } else if message == "stopping" {
+    Some(ParentLine::Stopping)
+  } else if message == "stopped" {
+    Some(ParentLine::Stopped)
   } else {
     None
   }
@@ -207,7 +226,7 @@ fn replay_supervision(steps: &[Step]) -> Result<(), SupervisionDifference> {
   let receiver = system.function_ref("captureParentLogs", {
     let seen = Arc::clone(&seen);
     let source = Arc::clone(&source);
-    move |_: &ActorRef, message: Message| {
+    move |_: Option<&ActorRef>, message: Message| {
       if let Some(event) = message.downcast_ref::<Debug>() {
         if event.log_source() == *source.lock().unwrap() {
           seen.lock().unwrap().extend(parent_line(event.message()));
@@ -218,9 +237,14 @@ fn replay_supervision(steps: &[Step]) -> Result<(), SupervisionDifference> {
   assert!(system.event_stream().subscribe(Some(receiver), EventClass::of::<Debug>()));
   let spawned = Arc::new(Mutex::new(0));
   let mut parent = None;
+  let mut expected_spawns = 0usize;
   for step in steps {
     match step.action.as_str() {
-      | "initSupervision" | "initSupervisionDisabled" | "initNoSupervise" | "initLogWhileStopping" => {},
+      | "initSupervision"
+      | "initSupervisionDisabled"
+      | "initNoSupervise"
+      | "initLogWhileStopping"
+      | "initMissingLifecycleLog" => {},
       | "startParentWithChild" => {
         let props = Props::new({
           let spawned = Arc::clone(&spawned);
@@ -229,9 +253,18 @@ fn replay_supervision(steps: &[Step]) -> Result<(), SupervisionDifference> {
         let started = system.actor_of_named(props, "parent").unwrap();
         *source.lock().unwrap() = started.path().to_string();
         parent = Some(started);
+        expected_spawns += 1;
       },
-      | "spawnFromMessage" => parent.as_ref().unwrap().tell("spawn", system.dead_letters()),
-      | "stopThenSpawn" => parent.as_ref().unwrap().tell("stopThenSpawn", system.dead_letters()),
+      | "spawnFromMessage" => {
+        parent.as_ref().unwrap().tell("spawn", system.dead_letters());
+        expected_spawns += 1;
+      },
+      | "stopThenSpawn" => {
+        parent.as_ref().unwrap().tell("stopThenSpawn", system.dead_letters());
+        expected_spawns += 1;
+      },
+      | "restartParent" => parent.as_ref().unwrap().tell("fail", system.dead_letters()),
+      | "finishStopParent" => system.stop(parent.as_ref().unwrap()),
       | action => panic!("unrecognized supervision action {action}"),
     }
     system.run_until_idle();
@@ -244,14 +277,19 @@ fn replay_supervision(steps: &[Step]) -> Result<(), SupervisionDifference> {
       });
     }
   }
-  assert_eq!(*spawned.lock().unwrap(), steps.len() - 1, "every step after init starts one child");
+  assert_eq!(*spawned.lock().unwrap(), expected_spawns, "every spawn step starts one child");
   Ok(())
 }
 
 #[test]
 fn death_watch_debug_replays_the_parent_supervise_turn() {
   let traces: Traces = itf::from_str(include_str!("death_watch_debug_traces.json")).unwrap();
-  for trace in [traces.supervision_order_test, traces.supervision_disabled_test] {
+  for trace in [
+    traces.supervision_order_test,
+    traces.supervision_disabled_test,
+    traces.lifecycle_restart_and_stop_test,
+    traces.lifecycle_stop_without_child_test,
+  ] {
     assert!(!trace.is_empty());
     replay_supervision(&trace).unwrap();
   }
@@ -271,8 +309,17 @@ fn death_watch_debug_rejects_a_stopping_parent_that_logs_its_child() {
   let traces: Traces = itf::from_str(include_str!("death_watch_debug_log_while_stopping_traces.json")).unwrap();
   let difference = replay_supervision(&traces.log_while_stopping_test).unwrap_err();
   assert_eq!(difference.action, "stopThenSpawn");
+  assert_eq!(difference.model, vec![ParentLine::Stopping, ParentLine::Stopped, ParentLine::NowSupervising]);
+  assert_eq!(difference.actual, vec![ParentLine::Stopping, ParentLine::Stopped]);
+}
+
+#[test]
+fn death_watch_debug_rejects_missing_lifecycle_logs() {
+  let traces: Traces = itf::from_str(include_str!("death_watch_debug_missing_lifecycle_log_traces.json")).unwrap();
+  let difference = replay_supervision(&traces.missing_lifecycle_log_test).unwrap_err();
+  assert_eq!(difference.action, "startParentWithChild");
   assert_eq!(difference.model, vec![ParentLine::NowSupervising]);
-  assert!(difference.actual.is_empty());
+  assert_eq!(difference.actual, vec![ParentLine::Started, ParentLine::NowSupervising]);
 }
 
 #[test]

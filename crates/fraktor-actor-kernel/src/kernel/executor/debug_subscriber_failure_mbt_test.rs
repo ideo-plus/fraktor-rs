@@ -170,14 +170,14 @@ impl World {
     let actor = slot.lock().expect("the slot is not poisoned").clone().expect("the supervisor started its child");
     let identified = Arc::new(AtomicI64::new(0));
     let counted = Arc::clone(&identified);
-    let answers = system.function_ref("answers", move |_: &ActorRef, message: Message| {
+    let answers = system.function_ref("answers", move |_: Option<&ActorRef>, message: Message| {
       if message.is::<ActorIdentity>() {
         counted.fetch_add(1, Ordering::SeqCst);
       }
     });
     let terminated = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&terminated);
-    let watcher = system.function_ref("watcher", move |_: &ActorRef, message: Message| {
+    let watcher = system.function_ref("watcher", move |_: Option<&ActorRef>, message: Message| {
       if message.is::<Terminated>() {
         seen.store(true, Ordering::SeqCst);
       }
@@ -186,10 +186,8 @@ impl World {
     system.run_until_idle();
     if failing {
       let source = actor.path().to_string();
-      let subscriber = system.function_ref("failingLogSubscriber", move |_: &ActorRef, message: Message| {
-        if is_log_of(&message, &source) {
-          panic!("the log subscriber fails");
-        }
+      let subscriber = system.function_ref("failingLogSubscriber", move |_: Option<&ActorRef>, message: Message| {
+        assert!(!is_log_of(&message, &source), "the log subscriber fails");
       });
       for channel in [EventClass::of::<Debug>(), EventClass::of::<Warning>(), EventClass::of::<Error>()] {
         assert!(system.event_stream().subscribe(Some(subscriber.clone()), channel));

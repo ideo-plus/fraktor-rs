@@ -13,7 +13,7 @@ from pathlib import Path
 from ledger_case_fields import OUTSIDE, _is_int
 from ledger_case_names import canonical_case, case_from_comments, parse_case_string
 from ledger_case_paths import _own_crate_dir, _resolve_repo_path
-from ledger_rust_cases import build_module_map, parse_rust_tests, parse_scala_cases
+from ledger_rust_cases import build_module_map, parse_rust_tests, read_scala_cases
 
 
 def _original_cases(node_id, pekko_root, source_verified, prefix, errors):
@@ -26,12 +26,12 @@ def _original_cases(node_id, pekko_root, source_verified, prefix, errors):
     if not original_path.is_file():
         errors.append(prefix + f"original source {node_id} is missing")
         return None
-    cases, accounted = parse_scala_cases(original_path, require_heading=True)
-    if cases is None or not accounted:
+    read = read_scala_cases(original_path, require_heading=True)
+    if read.unreadable is not None:
         errors.append(prefix + f"original source {node_id} uses a grammar that "
-                               "cannot be fully accounted for")
+                               f"cannot be fully accounted for ({read.unreadable})")
         return None
-    return cases
+    return read.cases
 
 
 def _allows_bare_quoted(node):

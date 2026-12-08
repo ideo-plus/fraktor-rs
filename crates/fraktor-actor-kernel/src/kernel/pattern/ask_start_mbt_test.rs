@@ -16,12 +16,14 @@
 
 //! Replays the runs of `specs/ask_start.qnt` against a real ask: to a live
 //! actor, a stopped one, an empty reference and dead letters, with a zero or
-//! a positive timeout (#1299, #1300, #1301).
+//! a positive timeout (#1299, #1300, #1301), and through a selection before
+//! and after its system terminates (#1646).
 
 use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 use core::any::type_name;
+use core::fmt;
 use core::time::Duration;
 
 use quint_connect::{
@@ -31,26 +33,30 @@ use quint_connect::{
 use serde::Deserialize;
 use spin::Mutex;
 
-use crate::kernel::actor::{Actor, ActorContext, DeadLetter, IllegalStateException, Props};
+use crate::kernel::actor::{Actor, ActorContext, ActorSelection, DeadLetter, IllegalStateException, Props};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{AskError, AskFuture, NonPositiveAskTimeoutError};
 use crate::kernel::routing::AskTimeoutException;
+use crate::kernel::scheduler::ScheduleError;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::{assert_rejects_run_mutants, ChannelBoundary, RunMutant};
 use crate::kernel::timeout::Timeout;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/ask_start.qnt";
 const SEED: &str = "0x1299";
-const RUNS: [&str; 6] = [
+const RUNS: [&str; 9] = [
   "deadLettersFailAtOnceTest",
   "emptyReferenceFailsAtOnceTest",
   "stoppedRecipientFailsBeforeTheTimeoutIsCheckedTest",
   "zeroTimeoutIsNotSentTest",
   "positiveTimeoutExpiresTest",
   "positiveTimeoutRepliedTest",
+  "selectionPositiveRepliedTest",
+  "selectionAfterTerminationIsRefusedTest",
+  "selectionZeroAfterTerminationIsNotSentTest",
 ];
 const QUESTION: &str = "question";
 /// Long enough that no step before `Expire` reaches the deadline on a slow
@@ -93,6 +99,9 @@ struct Fixture {
   received: Arc<Mutex<Received>>,
   dead_letters: Arc<Mutex<usize>>,
   future: Option<AskFuture>,
+  /// The selection the ask went through, when it did not go to the
+  /// recipient's handle.
+  selection: Option<ActorSelection>,
 }
 
 impl Fixture {
@@ -100,7 +109,7 @@ impl Fixture {
     let mut system = ActorSystem::new("AskStartMBT", Arc::new(ChannelBoundary::new()));
     let dead_letters = Arc::new(Mutex::new(0));
     let counted = dead_letters.clone();
-    let listener = system.function_ref("dead-letters", move |_: &ActorRef, message: Message| {
+    let listener = system.function_ref("dead-letters", move |_: Option<&ActorRef>, message: Message| {
       if message.downcast_ref::<DeadLetter>().is_some_and(|letter| letter.message().downcast_ref() == Some(&QUESTION)) {
         *counted.lock() += 1;
       }
@@ -124,7 +133,7 @@ impl Fixture {
       },
     };
     system.run_until_idle();
-    Ok(Self { system, kind, recipient, received, dead_letters, future: None })
+    Ok(Self { system, kind, recipient, received, dead_letters, future: None, selection: None })
   }
 
   fn step(&mut self, action: &str) -> Result {
@@ -133,8 +142,17 @@ impl Fixture {
         self.system.stop(&self.recipient);
         self.kind = RecipientKind::Stopped;
       },
+      | "TerminateSystem" => {
+        let terminated = self.system.terminate();
+        self.system.run_until_idle();
+        if !terminated.try_await_result(POSITIVE).is_ok_and(|result| result.is_ok()) {
+          return Err(IllegalStateException::new("the system did not terminate cleanly".into()).into());
+        }
+      },
       | "AskZero" => self.future = Some(self.recipient.ask_with_timeout(QUESTION, Timeout::new(Duration::ZERO))),
       | "AskPositive" => self.future = Some(self.recipient.ask_with_timeout(QUESTION, Timeout::new(POSITIVE))),
+      | "SelectZero" => self.select(Duration::ZERO),
+      | "SelectPositive" => self.select(POSITIVE),
       | "Reply" => {
         let sender = self.received.lock().sender.clone();
         let sender = sender.ok_or_else(|| IllegalStateException::new("the question has no sender".into()))?;
@@ -150,14 +168,25 @@ impl Fixture {
     Ok(())
   }
 
+  fn select(&mut self, timeout: Duration) {
+    let selection = self.system.actor_selection(&self.recipient.path());
+    self.future = Some(selection.ask_with_timeout(QUESTION, Timeout::new(timeout)));
+    self.selection = Some(selection);
+  }
+
   fn outcome(&self) -> Result<Outcome> {
     let Some(future) = &self.future else {
       return Ok(Outcome::NotAsked);
     };
+    let asked: &dyn fmt::Display = match &self.selection {
+      | Some(selection) => selection,
+      | None => &self.recipient,
+    };
     let message_type = type_name::<&str>();
-    let terminated = AskTimeoutException::recipient_terminated(&self.recipient, message_type);
-    let timed_out = AskTimeoutException::timed_out(&self.recipient, POSITIVE, message_type);
-    let not_sent = NonPositiveAskTimeoutError::new(&self.recipient, message_type);
+    let terminated = AskTimeoutException::recipient_terminated(asked, message_type);
+    let timed_out = AskTimeoutException::timed_out(asked, POSITIVE, message_type);
+    let not_sent = NonPositiveAskTimeoutError::new(asked, message_type);
+    let refused = ScheduleError::SchedulerShutDown("cannot enqueue after timer shutdown".into());
     Ok(match future.try_await_result(Duration::ZERO) {
       | Err(AskError::WaitTimedOut) => Outcome::Pending,
       | Ok(message) if message.downcast_ref::<&str>() == Some(&"reply") => Outcome::Replied,
@@ -166,6 +195,7 @@ impl Fixture {
       | Err(AskError::Failed(cause)) if cause.downcast_ref::<NonPositiveAskTimeoutError>() == Some(&not_sent) => {
         Outcome::NotSent
       },
+      | Err(AskError::Failed(cause)) if cause.downcast_ref::<ScheduleError>() == Some(&refused) => Outcome::Refused,
       | other => return Err(IllegalStateException::new(format!("unexpected ask result {other:?}")).into()),
     })
   }
@@ -180,12 +210,14 @@ enum Outcome {
   RecipientTerminated,
   NotSent,
   TimedOut,
+  Refused,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct AskState {
   recipient: RecipientKind,
+  system_terminated: bool,
   outcome: Outcome,
   delivered: usize,
   dead_letters: usize,
@@ -225,6 +257,7 @@ impl State<AskStartDriver> for AskState {
     };
     Ok(Self {
       recipient,
+      system_terminated: fixture.system.is_terminated(),
       outcome: fixture.outcome()?,
       delivered: fixture.received.lock().questions,
       dead_letters: *fixture.dead_letters.lock(),
@@ -254,7 +287,7 @@ fn an_ask_decides_at_once_for_a_terminated_recipient_and_a_zero_timeout_mbt() {
   assert!(failures.is_empty(), "the real ask does not follow these runs:\n{}", failures.join("\n"));
 }
 
-// Negative controls (#853): each mutant is the ask before #1299 or #1300, and
+// Negative controls (#853): each mutant is the ask before #1299, #1300 or #1646, and
 // the real ask rejects the run it changes, at the first state that differs and
 // on the outcome the rule decides (#979).
 #[test]
@@ -263,7 +296,7 @@ fn an_ask_rejects_each_mutant_of_its_start() {
   let waits_for_the_deadline = "{ ...r, outcome: RecipientTerminated, deadLetters: r.deadLetters + 1 }";
   let waits = "{ ...r, outcome: Pending, deadLetters: r.deadLetters + 1 }";
   let differs: fn(&AskState, &AskState) -> bool = |model, rust| model.outcome != rust.outcome;
-  let mutants: [RunMutant<'_, AskState>; 4] = [
+  let mutants: [RunMutant<'_, AskState>; 5] = [
     // #1299: an ask to dead letters waits for its deadline.
     RunMutant {
       name: "dead-letters-wait",
@@ -298,6 +331,16 @@ fn an_ask_rejects_each_mutant_of_its_start() {
       to: "else if (timeout == Zero) { ...r, outcome: TimedOut, delivered: r.delivered + 1 }",
       run: "zeroTimeoutIsNotSentTest",
       at: "AskZero",
+      differs,
+    },
+    // #1646: a selection ask after its system terminated sends nothing and
+    // stays pending until its deadline.
+    RunMutant {
+      name: "selection-after-termination-waits",
+      from: "else if (r.systemTerminated) { ...r, outcome: Refused }",
+      to: "else if (r.systemTerminated) { ...r, outcome: Pending }",
+      run: "selectionAfterTerminationIsRefusedTest",
+      at: "SelectPositive",
       differs,
     },
   ];

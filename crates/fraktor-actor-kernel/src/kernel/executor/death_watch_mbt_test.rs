@@ -42,8 +42,9 @@
 //! `preRestartWitnessTest`, `uidClashRecreatedChildIsWatchedAfreshTest`
 //! (where `p` creates `c` again under its old name after its restart and the
 //! replay drives that as `Executor::spawn_child`, #1542),
-//! `externalDwnIgnoredWhenNotWatchingTest`, `unwatchRewatchWitnessTest`, and
-//! `externalWatcherNotifiedOnStopTest`). `allActionsWitnessTest` is not replayed: it lets
+//! `externalDwnIgnoredWhenNotWatchingTest`, `unwatchRewatchWitnessTest`,
+//! `externalWatcherNotifiedOnStopTest`, and
+//! `externalDwnIgnoredWhileTerminatedQueuedTest`). `allActionsWitnessTest` is not replayed: it lets
 //! an input in between a delivery and the handling of what it queued, which
 //! the executor does in one run.
 //!
@@ -53,7 +54,9 @@
 //! `init` in the mode `IgnoreDWNIfNotWatching`, the spec's own runs of
 //! the modes before #449 (`foreignWatchAnsweredAsClosedTest`), before #400
 //! (`preRestartKeepsWatchTest`), before #1166 (`dropExternalWatchersOnStopTest`),
-//! and before #1309 (`externalDwnWhenNotWatchingTest`).
+//! before #1309 (`externalDwnWhenNotWatchingTest`), and #1916
+//! (`deliverExternalDwnWhileTerminatedQueuedTest`, comparing queued normal
+//! `Terminated` counts while the watcher's normal mailbox is suspended).
 
 use alloc::{
   boxed::Box,
@@ -68,7 +71,7 @@ use super::death_watch_executor;
 use crate::kernel::{
   actor::{Actor, ActorContext, AnyDeadLetter, DeadLetter, Props, SuppressedDeadLetter, Terminated},
   actor_ref::ActorRef,
-  dispatch::SystemMessage,
+  dispatch::{Mailbox, SystemMessage},
   event::{EventClass, EventStreamBus},
   executor::Executor,
   message::Message,
@@ -95,6 +98,7 @@ struct Step {
   phase: BTreeMap<String, Tag>,
   watching: BTreeMap<String, BTreeSet<String>>,
   child_held: bool,
+  normal: BTreeMap<String, usize>,
   delivered: Vec<(String, String, bool)>,
   dead_letters: Vec<DeadEvent>,
 }
@@ -113,10 +117,12 @@ struct Traces {
   external_dwn_ignored_when_not_watching_test: Vec<Step>,
   unwatch_rewatch_witness_test: Vec<Step>,
   external_watcher_notified_on_stop_test: Vec<Step>,
+  external_dwn_ignored_while_terminated_queued_test: Vec<Step>,
   foreign_watch_answered_as_closed_test: Vec<Step>,
   pre_restart_keeps_watch_test: Vec<Step>,
   drop_external_watchers_on_stop_test: Vec<Step>,
   external_dwn_when_not_watching_test: Vec<Step>,
+  deliver_external_dwn_while_terminated_queued_test: Vec<Step>,
 }
 
 impl Traces {
@@ -135,10 +141,12 @@ impl Traces {
       ("externalDwnIgnoredWhenNotWatchingTest", self.external_dwn_ignored_when_not_watching_test),
       ("unwatchRewatchWitnessTest", self.unwatch_rewatch_witness_test),
       ("externalWatcherNotifiedOnStopTest", self.external_watcher_notified_on_stop_test),
+      ("externalDwnIgnoredWhileTerminatedQueuedTest", self.external_dwn_ignored_while_terminated_queued_test),
       ("foreignWatchAnsweredAsClosedTest", self.foreign_watch_answered_as_closed_test),
       ("preRestartKeepsWatchTest", self.pre_restart_keeps_watch_test),
       ("dropExternalWatchersOnStopTest", self.drop_external_watchers_on_stop_test),
       ("externalDwnWhenNotWatchingTest", self.external_dwn_when_not_watching_test),
+      ("deliverExternalDwnWhileTerminatedQueuedTest", self.deliver_external_dwn_while_terminated_queued_test),
     ]
     .into_iter()
     .filter(|(_, steps)| !steps.is_empty())
@@ -154,6 +162,7 @@ struct Observed {
   closed: BTreeSet<String>,
   watching: BTreeMap<String, BTreeSet<String>>,
   child_held: bool,
+  queued_terminated: BTreeMap<String, usize>,
   delivered: Vec<(String, String)>,
   dead_letters: Vec<String>,
 }
@@ -169,6 +178,11 @@ impl Observed {
         .map(|cell| (cell.to_string(), step.watching.get(*cell).cloned().unwrap_or_default()))
         .collect(),
       child_held: step.child_held,
+      queued_terminated: CELLS
+        .iter()
+        .filter(|cell| live(cell))
+        .map(|cell| (cell.to_string(), step.normal.get(*cell).copied().unwrap_or(0)))
+        .collect(),
       delivered: step.delivered.iter().map(|(watcher, watchee, _)| (watcher.clone(), watchee.clone())).collect(),
       dead_letters: step.dead_letters.iter().map(|event| std::format!("{}({})", event.tag, event.value)).collect(),
     }
@@ -177,6 +191,11 @@ impl Observed {
   /// Whether `watcher` received the `Terminated` of `watchee`.
   fn received(&self, watcher: &str, watchee: &str) -> bool {
     self.delivered.iter().any(|(by, of)| by == watcher && of == watchee)
+  }
+
+  /// Number of queued normal messages (pending `Terminated`) in `watcher`.
+  fn queued(&self, watcher: &str) -> usize {
+    self.queued_terminated.get(watcher).copied().unwrap_or(0)
   }
 }
 
@@ -291,7 +310,7 @@ impl World {
     let dead_letters = Arc::new(std::sync::Mutex::new(Vec::new()));
     let collector = executor.function_ref("deathWatchDeadLetters", {
       let dead_letters = dead_letters.clone();
-      move |_: &ActorRef, message: Message| dead_letters.lock().unwrap().push(dead_letter_kind(&message))
+      move |_: Option<&ActorRef>, message: Message| dead_letters.lock().unwrap().push(dead_letter_kind(&message))
     });
     bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
     bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
@@ -324,6 +343,18 @@ impl World {
   /// The quoted names in an action, as in `watch("w", "x")`.
   fn arguments(action: &str) -> Vec<&str> {
     action.split('"').skip(1).step_by(2).collect()
+  }
+
+  fn suspend_normal(&self, name: &str) {
+    let mailbox = self.executor_of(name).mailbox_of(self.actor(name)).expect("live cell has a mailbox");
+    assert!(mailbox.suspend(), "{name} mailbox suspends");
+  }
+
+  fn resume_normal(&self, name: &str) {
+    let mailbox = self.executor_of(name).mailbox_of(self.actor(name)).expect("live cell has a mailbox");
+    assert!(mailbox.resume(), "{name} mailbox resumes");
+    Mailbox::schedule(&mailbox);
+    self.settle();
   }
 
   /// Drives one input of the model. Returns false for an action the executor
@@ -377,10 +408,20 @@ impl World {
         (cell.to_string(), watched)
       })
       .collect();
+    let queued_terminated = CELLS
+      .iter()
+      .filter(|cell| !closed.contains(**cell))
+      .map(|cell| {
+        let queued =
+          self.executor_of(cell).mailbox_of(self.actor(cell)).map_or(0, |mailbox| mailbox.number_of_messages());
+        (cell.to_string(), queued)
+      })
+      .collect();
     Observed {
       closed,
       watching,
       child_held: self.executor.child_of(self.actor("p"), "c").is_some(),
+      queued_terminated,
       delivered: self.delivered.lock().unwrap().clone(),
       dead_letters: self.dead_letters.lock().unwrap().clone(),
     }
@@ -393,14 +434,45 @@ fn is_input(action: &str) -> bool {
     .any(|input| action.starts_with(input))
 }
 
+/// If the input at `index` is followed by `deliverDWN(actor)` that leaves a
+/// queued normal `Terminated` without running `receiveTerminated(actor)` before
+/// the next input (or end of run), returns `Some(actor)` so the replay suspends
+/// `actor`'s normal mailbox and compares `queued_terminated` (#1916).
+fn suspended_watcher_for(steps: &[Step], index: usize) -> Option<&str> {
+  if !is_input(&steps[index].action) {
+    return None;
+  }
+  let end = steps[index + 1..].iter().position(|s| is_input(&s.action)).map_or(steps.len(), |o| index + 1 + o);
+  let last = &steps[end - 1];
+  CELLS.into_iter().find(|cell| last.normal.get(*cell).copied().unwrap_or(0) > 0)
+}
+
 /// Replays one run and returns the first point where the executors and the
 /// model differ.
 fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Divergence>> {
   let mut world = World::new();
+  let mut suspended: Option<&str> = None;
   for (index, step) in steps.iter().enumerate() {
+    if suspended.is_none() {
+      if let Some(watcher) = suspended_watcher_for(steps, index) {
+        world.suspend_normal(watcher);
+        suspended = Some(watcher);
+      }
+    }
     let driven = world.drive(&step.action);
     assert_eq!(driven, is_input(&step.action), "{run}: {} is an input exactly when it is driven", step.action);
-    if steps.get(index + 1).is_some_and(|next| !is_input(&next.action)) {
+    if let Some(watcher) = suspended {
+      if step.action.starts_with("receiveTerminated(") && World::arguments(&step.action).first() == Some(&watcher) {
+        world.resume_normal(watcher);
+        suspended = None;
+      }
+    }
+    let next_resumes = suspended.is_some_and(|watcher| {
+      steps.get(index + 1).is_some_and(|next| {
+        next.action.starts_with("receiveTerminated(") && World::arguments(&next.action).first() == Some(&watcher)
+      })
+    });
+    if !next_resumes && steps.get(index + 1).is_some_and(|next| !is_input(&next.action)) {
       continue;
     }
     let model = Observed::of_model(step);
@@ -415,7 +487,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Divergence>> {
 #[test]
 fn death_watch_runs_replay_on_the_executor() {
   let runs = Traces::load(include_str!("../../../../fraktor-actor/tests/death_watch_traces.json")).runs();
-  assert_eq!(runs.len(), 9, "every replayed run is in the fixture");
+  assert_eq!(runs.len(), 10, "every replayed run is in the fixture");
   for (run, steps) in runs {
     replay(run, &steps).unwrap_or_else(|divergence| panic!("{}", divergence.describe()));
   }
@@ -495,6 +567,17 @@ fn death_watch_replay_rejects_the_broken_modes_as_named() {
       traces: include_str!("../../../../fraktor-actor/tests/death_watch_external_dwn_when_not_watching_traces.json"),
       at: r#"receiveTerminated("w")"#,
       differs: |model, executor| model.received("w", "x") && !executor.received("w", "x"),
+    },
+    // External DWN while a prior Terminated is already queued in `w`'s normal
+    // mailbox must not enqueue a second Terminated (#1916); the executor keeps
+    // `queued_terminated["w"] == 1`, rejecting the mutant that enqueues 2.
+    Control {
+      name: "deliver_external_dwn_while_terminated_queued",
+      traces: include_str!(
+        "../../../../fraktor-actor/tests/death_watch_deliver_external_dwn_while_terminated_queued_traces.json"
+      ),
+      at: r#"deliverDWN("w")"#,
+      differs: |model, executor| model.queued("w") == 2 && executor.queued("w") == 1,
     },
   ];
   assert_all_rejected(controls.iter().map(Control::verdict));

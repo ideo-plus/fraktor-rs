@@ -119,9 +119,7 @@ impl ShardBoundary for CloseFailingBoundary {
 
   fn close(&self) {
     self.attempts.fetch_add(1, Ordering::SeqCst);
-    if self.fails {
-      panic!("the boundary's close is interrupted");
-    }
+    assert!(!self.fails, "the boundary's close is interrupted");
     self.transport.close();
   }
 }

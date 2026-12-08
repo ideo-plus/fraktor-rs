@@ -42,13 +42,15 @@ use crate::kernel::actor::logging::StandardOutLogger;
 use crate::kernel::actor::logging::Warning;
 use crate::kernel::actor::LoggingSettings;
 use crate::kernel::actor::Terminated;
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef};
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::event::event_stream_bus::EventStreamBusWeak;
 use crate::kernel::event::reentrant_guard::ReentrantGuard;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStreamBus;
 use crate::kernel::executor::BoundaryGate;
+use crate::kernel::executor::FunctionBoundary;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
@@ -312,7 +314,7 @@ impl EventStream {
     let bus = self.bus.clone();
     let debug = self.debug;
     let name = format!("{UNSUBSCRIBER_NAME}-{}", UNSUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed));
-    self.system.unsubscriber_ref(&name, &self.bus.downgrade(), move |_sender: &ActorRef, message: Message| {
+    self.system.unsubscriber_ref(&name, &self.bus.downgrade(), move |_sender: Option<&ActorRef>, message: Message| {
       let Some(terminated) = message.downcast_ref::<Terminated>() else {
         return;
       };
@@ -399,7 +401,9 @@ impl EventStream {
   /// level.
   ///
   /// Mirrors `LoggingBus.startDefaultLoggers`: each logger receives
-  /// `InitializeLogger` and its subscription is set to exactly the channels of
+  /// `InitializeLogger` from a temporary reply address, as `addLogger` asks
+  /// it with `actor ? InitializeLogger(this)`, so the logger's answer goes
+  /// there rather than back to the logger, and its subscription is set to exactly the channels of
   /// the accepted levels, and `level` is remembered so a later
   /// [`EventStream::set_log_level`] can change the set. The accepted channels
   /// are subscribed and the channels `level` does not accept are unsubscribed,
@@ -422,7 +426,7 @@ impl EventStream {
     let loggers: Vec<ActorRef> = loggers.iter().filter(|logger| **logger != stdout).cloned().collect();
     let loggers = loggers.as_slice();
     for logger in loggers {
-      logger.tell(InitializeLogger::new(self.bus.clone()), logger.clone());
+      logger.tell(InitializeLogger::new(self.bus.clone()), Self::asker_of(logger));
     }
     self.system.run_until_idle();
     for candidate in LOG_LEVELS {
@@ -449,6 +453,15 @@ impl EventStream {
     if !keeps_stdout {
       self.unsubscribe_all(Some(stdout));
     }
+  }
+
+  /// Returns the temporary reply address below `/temp` that asks `logger`
+  /// to initialize, as the `PromiseActorRef` of Pekko's ask does, and takes
+  /// its answer.
+  fn asker_of(logger: &ActorRef) -> ActorRef {
+    let name = format!("${}", next_actor_id());
+    let path = ActorPath::from_root(logger.path().root().clone()).with_child("temp").with_child(&name);
+    next_actor_ref(path, Arc::new(FunctionBoundary::new(Arc::new(|_: &ActorRef, _: Message| {}))))
   }
 
   /// Subscribes the standard out logger to the levels `level` accepts and
@@ -600,22 +613,23 @@ impl EventStream {
       return;
     }
     let bus = self.bus.downgrade();
-    let forwarder = self.system.function_ref(UNHANDLED_FORWARDER_NAME, move |_sender: &ActorRef, message: Message| {
-      let Some(unhandled) = message.downcast_ref::<crate::kernel::actor::UnhandledMessage>() else {
-        return;
-      };
-      let source = unhandled.recipient().path().to_string();
-      let message = unhandled.message();
-      let message_text = match message.downcast_ref::<&'static str>() {
-        | Some(text) => (*text).to_string(),
-        | None => match message.downcast_ref::<String>() {
-          | Some(text) => text.clone(),
-          | None => format!("{message:?}"),
-        },
-      };
-      let text = format!("unhandled message from {}: {message_text}", unhandled.sender());
-      bus.publish(Debug::new(source, unhandled.recipient().unhandled_log_class(), &text));
-    });
+    let forwarder =
+      self.system.function_ref(UNHANDLED_FORWARDER_NAME, move |_sender: Option<&ActorRef>, message: Message| {
+        let Some(unhandled) = message.downcast_ref::<crate::kernel::actor::UnhandledMessage>() else {
+          return;
+        };
+        let source = unhandled.recipient().path().to_string();
+        let message = unhandled.message();
+        let message_text = match message.downcast_ref::<&'static str>() {
+          | Some(text) => (*text).to_string(),
+          | None => match message.downcast_ref::<String>() {
+            | Some(text) => text.clone(),
+            | None => format!("{message:?}"),
+          },
+        };
+        let text = format!("unhandled message from {}: {message_text}", unhandled.sender());
+        bus.publish(Debug::new(source, unhandled.recipient().unhandled_log_class(), &text));
+      });
     self.bus.subscribe(Some(forwarder), EventClass::of::<crate::kernel::actor::UnhandledMessage>());
   }
 

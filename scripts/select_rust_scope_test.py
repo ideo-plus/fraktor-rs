@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from select_rust_scope import SYN_CHECK, scope_for_paths  # noqa: E402
+from select_rust_scope import SYN_CHECK, replay_sources, scope_for_paths  # noqa: E402
 
 GRAPH = {
     "fraktor-actor-port": ("crates/fraktor-actor-port", set()),
@@ -57,9 +57,10 @@ class SelectRustScopeTest(unittest.TestCase):
         for path in (
             "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tools/syn-check/src/main.rs",
             "tools/actor-architecture/tests/dependency_directions/main.rs",
-            "tools/no-std-reentry-verify/src/lib.rs",
+            "tools/no-std-reentry-verify/src/lib.rs", "tools/no-test-support-verify/src/lib.rs",
             "docs/design/specs/frequency_sketch_test.qnt", "crates/stray.txt",
-            "scripts/check_crate_dependencies.py",
+            "scripts/check_crate_dependencies.py", "scripts/check_execution_host_definers_test.py",
+            "scripts/check_kernel_source_tests_manifest.py",
         ):
             with self.subTest(path=path):
                 self.assertIsNone(scope_for_paths(["crates/fraktor-actor-port/src/lib.rs", path], GRAPH))
@@ -70,6 +71,7 @@ class SelectRustScopeTest(unittest.TestCase):
             scope_for_paths(["tools/syn-check/src/main.rs", "tools/syn-check/notes/x.md", "docs/a.md"], GRAPH),
             SYN_CHECK,
         )
+        self.assertEqual(scope_for_paths(["scripts/syn_check_at_base.sh"], GRAPH), SYN_CHECK)
 
     def test_syn_check_with_anything_rust_selects_the_whole_workspace(self) -> None:
         for path in (
@@ -85,6 +87,25 @@ class SelectRustScopeTest(unittest.TestCase):
             scope_for_paths(["crates/fraktor-actor-typed/specs/x.qnt"], GRAPH),
             {"fraktor-actor-typed", "fraktor-testkit-typed"},
         )
+    def test_traces_the_kernel_reads_select_the_kernel(self) -> None:
+        self.assertEqual(
+            scope_for_paths(["crates/fraktor-actor/tests/retry_traces.json"], GRAPH),
+            set(GRAPH) - {"fraktor-actor-port"},
+        )
+        self.assertNotIn("fraktor-actor-kernel", scope_for_paths(["crates/fraktor-actor/tests/retry_test.rs"], GRAPH))
+
+    def test_a_replay_registration_names_the_test_it_checks(self) -> None:
+        rows = {
+            "mbt-replays/a.json": '{"source": "crates/fraktor-actor-kernel/src/kernel/a_mbt_test.rs", "job": "kernel-no-std"}',
+            "mbt-replays/broken.json": "{",
+            "mbt-replays/gone.json": None,
+            "ledger/mbt-targets/a.json": '{"source": "crates/fraktor-actor-typed/src/lib.rs"}',
+        }
+        self.assertEqual(
+            replay_sources(rows, rows.get),
+            {"crates/fraktor-actor-kernel/src/kernel/a_mbt_test.rs"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -125,7 +125,8 @@ fn a_stop_answered_by_another_message_unwatches_the_target_at_once() {
   let stop = graceful_stop_on(&target, LONG, Message::new(PoisonPill), CAPTURED);
   let watcher = watcher_of(&seen);
   let before = cancelled();
-  let sender = target.replier("other", |_sender: &ActorRef, _message: Message| {});
+  let root = RootActorPath::new(Address::new("pekko", "GracefulStop"));
+  let sender = next_actor_ref(ActorPath::from_root(root).with_child("other"), Arc::new(ChannelBoundary::new()));
 
   watcher.tell("not a Terminated", sender);
 
@@ -163,4 +164,24 @@ fn the_stop_message_reaches_the_target_from_dead_letters() {
 
   assert!(stopped.is_completed());
   assert_eq!(*senders.lock().unwrap(), alloc::vec![system.dead_letters()]);
+}
+
+// `gracefulStop` sends the stop message from `Actor.noSender`, and
+// `FunctionRef.!` hands that `null` to its function as it is
+// (`ActorRef.scala:868-873`).
+#[test]
+fn the_stop_message_reaches_a_function_reference_from_no_sender() {
+  use crate::kernel::actor_system::ActorSystem;
+
+  let mut system = ActorSystem::new("GracefulStopFunctionSender", Arc::new(ChannelBoundary::new()));
+  let senders = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&senders);
+  let target = system.function_ref("target", move |sender: Option<&ActorRef>, _: Message| {
+    recorded.lock().unwrap().push(sender.cloned());
+  });
+
+  let _stopping = graceful_stop_with(&target, Duration::from_secs(5), Message::new("stop"));
+  system.run_until_idle();
+
+  assert_eq!(*senders.lock().unwrap(), alloc::vec![None]);
 }

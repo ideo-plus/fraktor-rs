@@ -23,6 +23,7 @@
 // - `actor-tests/src/test/scala/org/apache/pekko/actor/ActorSelectionSpec.scala`
 // - `actor-tests/src/test/scala/org/apache/pekko/pattern/AskSpec.scala`
 
+use core::any::type_name;
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
@@ -36,6 +37,7 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::AskError;
+use fraktor_actor_kernel::kernel::scheduler::ScheduleError;
 use fraktor_actor_kernel::kernel::timeout::Timeout;
 use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -300,8 +302,16 @@ fn r8_resolve_one_zero_timeout_returns_actor_not_found() {
   assert_eq!(err.path(), &echo.path());
 }
 
+// Pekko's `AskableActorSelection.internalAsk` builds a `PromiseActorRef`,
+// whose `scheduleOnce` on the stopped scheduler of a terminated system throws
+// `IllegalStateException("cannot enqueue after timer shutdown")` before the
+// question is sent (`pattern/AskSupport.scala` L455-464, L728;
+// `LightArrayRevolverScheduler.scala` L180-186, L225-238). The port returns
+// that exception as `ScheduleError::SchedulerShutDown`, as its scheduler does,
+// so the ask fails with it at once and sends nothing (#1646). `resolveOne` asks
+// the same way, and the port folds the failed ask into `ActorNotFound`.
 #[test]
-fn r9_selection_ask_and_resolve_one_after_system_termination_time_out_cleanly() {
+fn r9_selection_ask_and_resolve_one_after_system_termination_fail_at_once_as_the_scheduler_has_shut_down() {
   let mut system = new_system("SelectionAfterTermSpec");
   attach_wait_driver(&system);
   let echo = system.actor_of_named(echo_actor_props(), "echo").expect("spawn echo");
@@ -311,16 +321,45 @@ fn r9_selection_ask_and_resolve_one_after_system_termination_time_out_cleanly() 
   system.run_until_idle();
   terminated.try_await_result(Duration::from_secs(1)).expect("system should terminate").expect("clean termination");
 
-  let ask_timeout = Duration::from_millis(40);
-  let ask_outcome =
-    selection.ask_with_timeout("ping", Timeout::new(ask_timeout)).try_await_result(Duration::from_millis(150));
-  assert!(matches!(ask_outcome, Err(AskError::AskTimedOut(_))), "expected AskTimedOut, got {ask_outcome:?}");
+  let ask = selection.ask_with_timeout("ping", Timeout::new(Duration::from_secs(60)));
+  assert!(ask.is_completed(), "the ask fails before it returns");
+  match ask.try_await_result(Duration::ZERO) {
+    | Err(AskError::Failed(cause)) => assert_eq!(
+      cause.downcast_ref::<ScheduleError>(),
+      Some(&ScheduleError::SchedulerShutDown("cannot enqueue after timer shutdown".into())),
+    ),
+    | other => panic!("expected the refusal of a stopped scheduler, got {other:?}"),
+  }
 
-  let resolve_err = selection
-    .resolve_one(Timeout::new(Duration::from_millis(40)))
-    .try_await_result(Duration::from_millis(150))
-    .expect_err("resolve_one after termination must fail with ActorNotFound");
+  let resolve = selection.resolve_one(Timeout::new(Duration::from_secs(60)));
+  assert!(resolve.is_completed(), "the resolve fails before it returns");
+  let resolve_err = resolve.try_await_result(Duration::ZERO).expect_err("resolve_one after termination must fail");
   assert_eq!(resolve_err.path(), &echo.path());
+}
+
+// Pekko's `AskableActorRef.internalAsk` looks at the recipient first: an
+// actor of a terminated system has been terminated, so the ask fails at once
+// with `AskTimeoutException` and never reaches the scheduler
+// (`pattern/AskSupport.scala` L371-379, #1646).
+#[test]
+fn actor_ref_ask_after_system_termination_fails_at_once_as_recipient_terminated() {
+  let mut system = new_system("ActorRefAfterTermSpec");
+  attach_wait_driver(&system);
+  let echo = system.actor_of_named(echo_actor_props(), "echo").expect("spawn echo");
+
+  let terminated = system.terminate();
+  system.run_until_idle();
+  terminated.try_await_result(Duration::from_secs(1)).expect("system should terminate").expect("clean termination");
+
+  let ask = echo.ask_with_timeout("ping", Timeout::new(Duration::from_secs(60)));
+  assert!(ask.is_completed(), "the ask fails before it returns");
+  match ask.try_await_result(Duration::ZERO) {
+    | Err(AskError::AskTimedOut(cause)) => assert_eq!(
+      cause.message(),
+      format!("Recipient [{echo}] had already been terminated. Message of type [{}].", type_name::<&str>()),
+    ),
+    | other => panic!("expected the AskTimeoutException of a terminated recipient, got {other:?}"),
+  }
 }
 
 struct FixedClock(Duration);

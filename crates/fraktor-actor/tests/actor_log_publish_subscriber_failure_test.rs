@@ -50,19 +50,21 @@ fn test_system(name: &str) -> ActorSystem {
 }
 
 fn subscribe_panicking_error(system: &mut ActorSystem, name: &str, needle: &'static str) {
-  let subscriber = system.function_ref(name, move |_: &ActorRef, message: Message| {
-    if message.downcast_ref::<LogError>().is_some_and(|event| event.message().contains(needle)) {
-      panic!("synchronous Error subscriber fails on {needle}");
-    }
+  let subscriber = system.function_ref(name, move |_: Option<&ActorRef>, message: Message| {
+    assert!(
+      !message.downcast_ref::<LogError>().is_some_and(|event| event.message().contains(needle)),
+      "synchronous Error subscriber fails on {needle}"
+    );
   });
   assert!(system.event_stream().subscribe(Some(subscriber), EventClass::of::<LogError>()));
 }
 
 fn subscribe_panicking_warning(system: &mut ActorSystem, name: &str, needle: &'static str) {
-  let subscriber = system.function_ref(name, move |_: &ActorRef, message: Message| {
-    if message.downcast_ref::<Warning>().is_some_and(|event| event.message().contains(needle)) {
-      panic!("synchronous Warning subscriber fails on {needle}");
-    }
+  let subscriber = system.function_ref(name, move |_: Option<&ActorRef>, message: Message| {
+    assert!(
+      !message.downcast_ref::<Warning>().is_some_and(|event| event.message().contains(needle)),
+      "synchronous Warning subscriber fails on {needle}"
+    );
   });
   assert!(system.event_stream().subscribe(Some(subscriber), EventClass::of::<Warning>()));
 }
@@ -110,21 +112,15 @@ impl Actor for FailingChild {
     _reason: &(dyn core::any::Any + Send),
     _message: Option<&Message>,
   ) {
-    if self.fail_pre_restart {
-      panic!("pre_restart_boom");
-    }
+    assert!(!self.fail_pre_restart, "pre_restart_boom");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
-    if self.fail_post_restart {
-      panic!("post_restart_boom");
-    }
+    assert!(!self.fail_post_restart, "post_restart_boom");
   }
 
   fn post_stop(&mut self) {
-    if self.fail_post_stop {
-      panic!("post_stop_boom");
-    }
+    assert!(!self.fail_post_stop, "post_stop_boom");
   }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
@@ -295,10 +291,11 @@ fn user_guardian_failure_log_subscriber_panic_does_not_abort_shutdown() {
   );
   system.event_stream().set_log_level(LogLevel::Debug);
   let user = system.dead_letters().path().parent().with_child("user").to_string();
-  let subscriber = system.function_ref("panickingGuardianError", move |_: &ActorRef, message: Message| {
-    if message.downcast_ref::<LogError>().is_some_and(|event| event.log_source() == user) {
-      panic!("synchronous Error subscriber fails on the user guardian");
-    }
+  let subscriber = system.function_ref("panickingGuardianError", move |_: Option<&ActorRef>, message: Message| {
+    assert!(
+      !message.downcast_ref::<LogError>().is_some_and(|event| event.log_source() == user),
+      "synchronous Error subscriber fails on the user guardian"
+    );
   });
   assert!(system.event_stream().subscribe(Some(subscriber), EventClass::of::<LogError>()));
   let child = system.actor_of(Props::new(|| FailingChild {

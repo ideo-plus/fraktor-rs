@@ -58,7 +58,7 @@ impl PrettyDurationInput {
   /// Formats this duration with the most appropriate unit and 4 digits of
   /// precision, as the original's `pretty` does.
   pub fn pretty(&self) -> String {
-    self.pretty_with(false, NonZeroUsize::new(4).expect("4 is not zero"))
+    self.pretty_with(false, NonZeroUsize::MIN.saturating_add(3))
   }
 
   /// Formats this duration with the most appropriate unit, as the

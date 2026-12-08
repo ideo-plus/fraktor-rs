@@ -117,9 +117,7 @@ struct RestartedActor {
 
 impl Actor for RestartedActor {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<PleaseRestart>().is_some() {
-      panic!("restart");
-    }
+    assert!(message.downcast_ref::<PleaseRestart>().is_none(), "restart");
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       record_termination(&self.shared, terminated);
       let driver = self.driver.clone();

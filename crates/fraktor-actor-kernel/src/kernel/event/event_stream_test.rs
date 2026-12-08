@@ -25,9 +25,12 @@ use std::sync::{mpsc, Barrier};
 use std::time::Duration;
 
 use super::EventStream;
-use crate::kernel::actor::logging::{Debug, Error, Info, LogEvent, LogLevel, Warning};
+use crate::kernel::actor::logging::{
+  Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized, Warning,
+};
 use crate::kernel::actor::DebugSettings;
 use crate::kernel::actor::UnhandledMessage;
+use crate::kernel::actor::{Actor, ActorContext, Props};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventClass;
@@ -96,7 +99,7 @@ fn concurrent_init_unsubscriber_succeeds_for_exactly_one_caller() {
   let mut system = ActorSystem::new("ConcurrentInitInCrate", Arc::new(ChannelBoundary::new()));
   let weak = system.downgrade();
   let candidates: Vec<ActorRef> = (0..THREADS)
-    .map(|index| system.function_ref(&format!("unsubscriber-{index}"), |_: &ActorRef, _: Message| {}))
+    .map(|index| system.function_ref(&format!("unsubscriber-{index}"), |_: Option<&ActorRef>, _: Message| {}))
     .collect();
 
   for round in 0..ROUNDS {
@@ -149,7 +152,7 @@ fn received_levels(stream: &EventStream, inbox: &mpsc::Receiver<LogLevel>) -> Ve
 /// A default logger that reports the level of each log event it receives.
 fn level_logger(system: &mut ActorSystem) -> (ActorRef, mpsc::Receiver<LogLevel>) {
   let (sender, inbox) = mpsc::channel();
-  let logger = system.function_ref("levelLogger", move |_: &ActorRef, message: Message| {
+  let logger = system.function_ref("levelLogger", move |_: Option<&ActorRef>, message: Message| {
     let level = if message.is::<Error>() {
       LogLevel::Error
     } else if message.is::<Warning>() {
@@ -219,7 +222,7 @@ fn set_log_level_from_a_handler_inside_set_log_level_enters_again() {
   let reentrant = {
     let stream = stream.clone();
     let fired = fired.clone();
-    system.function_ref("reentrantSetter", move |_: &ActorRef, message: Message| {
+    system.function_ref("reentrantSetter", move |_: Option<&ActorRef>, message: Message| {
       if message.is::<Debug>() && !fired.swap(true, Ordering::SeqCst) {
         stream.set_log_level(LogLevel::Warning);
       }
@@ -257,12 +260,12 @@ fn concurrent_start_unhandled_message_forwarder_starts_one_forwarder() {
 
   let mut system = ActorSystem::new("ConcurrentForwarder", Arc::new(ChannelBoundary::new()));
   let (sender, forwarded) = mpsc::channel();
-  let observer = system.function_ref("forwardedDebugs", move |_: &ActorRef, message: Message| {
+  let observer = system.function_ref("forwardedDebugs", move |_: Option<&ActorRef>, message: Message| {
     if message.is::<Debug>() {
       sender.send(()).ok();
     }
   });
-  let recipient = system.function_ref("unhandledRecipient", |_: &ActorRef, _: Message| {});
+  let recipient = system.function_ref("unhandledRecipient", |_: Option<&ActorRef>, _: Message| {});
 
   for round in 0..ROUNDS {
     let stream = EventStream::new(system.downgrade(), false);
@@ -296,17 +299,18 @@ fn stream_with_failing_debug_recipient(
   let mut system = ActorSystem::with_setup("FailingDebugRecipient", Arc::new(ChannelBoundary::new()), setup);
   let stream = system.event_stream();
   let (recorded_to, recorded) = mpsc::channel();
-  let recorder = system.function_ref("recorder", move |_: &ActorRef, message: Message| {
+  let recorder = system.function_ref("recorder", move |_: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<Debug>() {
       recorded_to.send(String::from(debug.message())).ok();
     }
   });
-  let subscriber = system.function_ref("subscriber", |_: &ActorRef, _: Message| {});
+  let subscriber = system.function_ref("subscriber", |_: Option<&ActorRef>, _: Message| {});
   let trigger = format!("unsubscribing {} {removal}", subscriber.path());
-  let failing = system.function_ref("failingRecipient", move |_: &ActorRef, message: Message| {
-    if message.downcast_ref::<Debug>().is_some_and(|debug| debug.message().starts_with(&trigger)) {
-      panic!("the Debug recipient fails");
-    }
+  let failing = system.function_ref("failingRecipient", move |_: Option<&ActorRef>, message: Message| {
+    assert!(
+      !message.downcast_ref::<Debug>().is_some_and(|debug| debug.message().starts_with(&trigger)),
+      "the Debug recipient fails"
+    );
   });
   stream.subscribe(Some(recorder), EventClass::of::<Debug>());
   stream.subscribe(Some(failing), EventClass::of::<Debug>());
@@ -367,4 +371,146 @@ fn the_unsubscriber_keeps_the_standard_out_logger_set_up_while_the_loggers_stop(
     stream.bus.recipients(LogLevel::Warning.event_class()).contains(&StandardOutLogger::actor_ref()),
     "the unsubscriber took the standard out logger off as if it had stopped"
   );
+}
+
+struct SenderRecorder {
+  senders: mpsc::Sender<ActorRef>,
+}
+
+impl Actor for SenderRecorder {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<u32>().is_some() {
+      self.senders.send(context.sender()).ok();
+    }
+  }
+}
+
+/// Pekko's `EventStream.publish(event, subscriber)` sends `subscriber ! event`
+/// from the stream, which is no actor, so the sender is `Actor.noSender`
+/// (EventStream.scala:51-54) and the subscriber reads the system's dead
+/// letters as its `sender()` (AbstractDispatcher.scala:43-51) (#1810).
+#[test]
+fn publish_reaches_an_actor_subscriber_from_the_system_dead_letters() {
+  let mut system = ActorSystem::new("PublishSenderActor", Arc::new(ChannelBoundary::new()));
+  let (senders_to, senders) = mpsc::channel();
+  let subscriber = system.actor_of(Props::new(move || SenderRecorder { senders: senders_to.clone() }));
+  let stream = system.event_stream();
+  stream.subscribe(Some(subscriber.clone()), EventClass::of::<u32>());
+  system.run_until_idle();
+
+  stream.publish(7_u32);
+  system.run_until_idle();
+
+  let sender = senders.try_recv().expect("the subscriber receives the event");
+  assert_ne!(sender, subscriber, "the subscriber is not its own sender");
+  assert_eq!(sender, system.dead_letters());
+}
+
+/// A function reference receives Pekko's `null` sender as `None`
+/// (EventStream.scala:51-54, FunctionRef.!) (#1810).
+#[test]
+fn publish_reaches_a_function_reference_subscriber_with_no_sender() {
+  let mut system = ActorSystem::new("PublishSenderFunction", Arc::new(ChannelBoundary::new()));
+  let (senders_to, senders) = mpsc::channel();
+  let subscriber = system.function_ref("subscriber", move |sender: Option<&ActorRef>, message: Message| {
+    if message.downcast_ref::<u32>().is_some() {
+      senders_to.send(sender.cloned()).ok();
+    }
+  });
+  let stream = system.event_stream();
+  stream.subscribe(Some(subscriber), EventClass::of::<u32>());
+
+  stream.publish(7_u32);
+  system.run_until_idle();
+
+  assert_eq!(senders.try_recv().expect("the subscriber receives the event"), None);
+}
+
+/// The unsubscriber's `watching` record goes through the same
+/// `EventStream.publish` (EventStreamUnsubscriber.scala:40-47), so its
+/// recipients get no sender either, as do the stream's own `subscribing`
+/// records (EventStream.scala:62-63) (#1810).
+#[test]
+fn debug_records_of_the_stream_and_its_unsubscriber_reach_their_recipients_with_no_sender() {
+  let setup = ActorSystemSetup::empty().with_setup(DebugSettings::defaults().with_event_stream(true));
+  let mut system = ActorSystem::with_setup("DebugRecordSender", Arc::new(ChannelBoundary::new()), setup);
+  let stream = system.event_stream();
+  let (records_to, records) = mpsc::channel();
+  let recorder = system.function_ref("recorder", move |sender: Option<&ActorRef>, message: Message| {
+    if let Some(debug) = message.downcast_ref::<Debug>() {
+      records_to.send((String::from(debug.message()), sender.cloned())).ok();
+    }
+  });
+  stream.subscribe(Some(recorder), EventClass::of::<Debug>());
+  system.run_until_idle();
+  records.try_iter().for_each(drop);
+  let subscriber = system.function_ref("subscriber", |_: Option<&ActorRef>, _: Message| {});
+
+  stream.subscribe(Some(subscriber.clone()), EventClass::of::<u32>());
+  system.run_until_idle();
+
+  let records: Vec<(String, Option<ActorRef>)> = records.try_iter().collect();
+  let subscribing = format!("subscribing {} to channel", subscriber.path());
+  let watching = format!("watching {}", subscriber.path());
+  assert!(records.iter().any(|(text, _)| text.starts_with(&subscribing)), "no subscribing record in {records:?}");
+  assert!(records.iter().any(|(text, _)| text.starts_with(&watching)), "no watching record in {records:?}");
+  for (text, sender) in &records {
+    assert_eq!(sender, &None, "the record {text:?} carries a sender");
+  }
+}
+
+enum LoggerStart {
+  Asked { sender: ActorRef, logger: ActorRef },
+  AnswerCameBack,
+}
+
+/// A logger that answers `InitializeLogger` the way Pekko's loggers do
+/// (`EventStreamSpec.scala:53-56`, `LoggerSpec.scala:105-107`) and records
+/// who asked and whether its answer came back to it.
+struct AnsweringLogger {
+  starts: mpsc::Sender<LoggerStart>,
+}
+
+impl Actor for AnsweringLogger {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<InitializeLogger>() {
+      let sender = context.sender();
+      self.starts.send(LoggerStart::Asked { sender: sender.clone(), logger: context.self_ref() }).ok();
+      context.tell(&sender, LoggerInitialized);
+    } else if message.is::<LoggerInitialized>() {
+      self.starts.send(LoggerStart::AnswerCameBack).ok();
+    }
+  }
+}
+
+/// Pekko's `LoggingBus.addLogger` asks the logger with
+/// `actor ? InitializeLogger(this)` (Logging.scala:216-243), so the logger's
+/// `sender()` is the temporary reply address of the ask, below `/temp`, and
+/// the `LoggerInitialized` it sends there does not come back to it (#1844).
+#[test]
+fn start_default_loggers_asks_each_logger_from_a_temporary_reply_address() {
+  let mut system = ActorSystem::new("LoggerStartSender", Arc::new(ChannelBoundary::new()));
+  let (starts_to, starts) = mpsc::channel();
+  let logger = system.actor_of(Props::new(move || AnsweringLogger { starts: starts_to.clone() }));
+  let stream = system.event_stream();
+
+  stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info);
+  system.run_until_idle();
+
+  let starts: Vec<LoggerStart> = starts.try_iter().collect();
+  let seen: Vec<String> = starts
+    .iter()
+    .map(|start| match start {
+      | LoggerStart::Asked { sender, .. } => format!("asked from {}", sender.path()),
+      | LoggerStart::AnswerCameBack => String::from("answer came back"),
+    })
+    .collect();
+  assert_eq!(starts.len(), 1, "the logger is asked once and its answer does not come back to it: {seen:?}");
+  let LoggerStart::Asked { sender, logger: asked } = &starts[0] else {
+    panic!("the answer came back to the logger");
+  };
+  assert_eq!(asked, &logger);
+  assert_ne!(sender, &logger, "the logger is not its own asker");
+  let elements = sender.path().elements();
+  assert_eq!(elements.first().map(String::as_str), Some("temp"), "the asker {} is below /temp", sender.path());
 }

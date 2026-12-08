@@ -123,7 +123,8 @@ class GraphInterpreterPortsSpec extends StreamSpec {
         self.assertEqual(info["case_count"], 1)
         self.assertIn("has_loop", info["dynamic_flags"])
         self.assertIn("interpolated_case", info["dynamic_flags"])
-        self.assertTrue(info["legacy_accounted"])
+        # Since #1846 ledger_scala_cases reports the file as unreadable instead of zero cases.
+        self.assertFalse(info["legacy_accounted"])
         self.assertEqual(info["legacy_case_count"], 0)
         self.assertFalse(info["legacy_verified"])
 

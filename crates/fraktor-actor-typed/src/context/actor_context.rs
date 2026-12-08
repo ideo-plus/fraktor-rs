@@ -16,10 +16,25 @@
 
 //! The context of a typed actor.
 
-use alloc::{boxed::Box, vec::Vec};
-use core::{any::Any, convert::Infallible};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use core::{
+  any::{Any, TypeId},
+  convert::Infallible,
+  time::Duration,
+};
 
-use crate::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior, logging::ActorLogger};
+use fraktor_actor_kernel::kernel::{routing::TimeoutException, scheduler::Cancellable};
+
+use crate::{
+  actor_ref::ActorRef,
+  behavior::Behavior,
+  context::{AskRequest, ChildBehavior},
+  logging::ActorLogger,
+  timer::TimerScheduler,
+};
+
+/// Erased message adapter function (`U -> T`).
+pub type ErasedMessageAdapter<T> = Arc<dyn Fn(Box<dyn Any + Send>) -> T + Send + Sync>;
 
 /// What a behavior can ask of the actor that runs it.
 ///
@@ -150,6 +165,50 @@ pub trait ActorContext<T: 'static> {
   /// Forgets the behavior [`keep_behavior_on_failure`](Self::keep_behavior_on_failure)
   /// kept.
   fn forget_behavior_on_failure(&mut self) {}
+
+  /// Returns a [`TimerScheduler`] for this actor.
+  ///
+  /// Mirrors `ActorContextImpl.mkTimer`, called by
+  /// [`Behaviors::with_timers`](crate::behavior::Behaviors::with_timers).
+  fn timer_scheduler(&mut self) -> TimerScheduler<T>
+  where
+    T: Clone + Send + Sync;
+
+  /// Schedules `message` to be sent to `target` after `delay`.
+  ///
+  /// Behaviors call [`schedule_once`](#method.schedule_once).
+  fn schedule_once_erased(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<Infallible>,
+    message: Arc<dyn Any + Send + Sync>,
+  ) -> Arc<dyn Cancellable>;
+
+  /// Spawns a message adapter child actor with its input type erased.
+  ///
+  /// Behaviors call [`spawn_message_adapter`](#method.spawn_message_adapter)
+  /// or [`spawn_message_adapter_named`](#method.spawn_message_adapter_named).
+  fn spawn_message_adapter_erased(
+    &mut self,
+    adapt: ErasedMessageAdapter<T>,
+    name: Option<&str>,
+  ) -> ActorRef<Box<dyn Any + Send>>;
+
+  /// Registers a message adapter for `message_type` and returns the shared
+  /// adapter reference.
+  ///
+  /// Behaviors call [`message_adapter`](#method.message_adapter).
+  fn message_adapter_erased(
+    &mut self,
+    message_type: TypeId,
+    message_type_name: &'static str,
+    adapt: ErasedMessageAdapter<T>,
+  ) -> ActorRef<Box<dyn Any + Send>>;
+
+  /// Initiates an `ask` request with erased request and response types.
+  ///
+  /// Behaviors call [`ask`](#method.ask).
+  fn ask_erased(&mut self, request: AskRequest<T>);
 }
 
 impl<T: 'static> dyn ActorContext<T> + '_ {
@@ -208,5 +267,75 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     T: PartialEq,
   {
     self.watch_ref_with(&other.to_nothing(), message);
+  }
+
+  /// Schedules `message` to be sent to `target` after `delay` and returns a
+  /// [`Cancellable`] handle.
+  ///
+  /// Mirrors `ActorContext.scheduleOnce`.
+  pub fn schedule_once<U: Send + Sync + 'static>(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<U>,
+    message: U,
+  ) -> Arc<dyn Cancellable> {
+    self.schedule_once_erased(delay, &target.to_nothing(), Arc::new(message))
+  }
+
+  /// Spawns an anonymous message adapter that transforms incoming `U` messages
+  /// into `T` and delivers them to this actor.
+  ///
+  /// Mirrors `ActorContext.spawnMessageAdapter(f)`.
+  pub fn spawn_message_adapter<U: Send + 'static>(
+    &mut self,
+    f: impl Fn(U) -> T + Send + Sync + 'static,
+  ) -> ActorRef<U> {
+    let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
+      let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");
+      f(msg)
+    });
+    self.spawn_message_adapter_erased(adapt, None).typed()
+  }
+
+  /// Spawns a named message adapter that transforms incoming `U` messages into
+  /// `T` and delivers them to this actor.
+  ///
+  /// Mirrors `ActorContext.spawnMessageAdapter(f, name)`.
+  pub fn spawn_message_adapter_named<U: Send + 'static>(
+    &mut self,
+    f: impl Fn(U) -> T + Send + Sync + 'static,
+    name: &str,
+  ) -> ActorRef<U> {
+    let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
+      let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");
+      f(msg)
+    });
+    self.spawn_message_adapter_erased(adapt, Some(name)).typed()
+  }
+
+  /// Registers a message adapter for `U` and returns an `ActorRef<U>` that
+  /// adapts messages in this actor's message processing context.
+  ///
+  /// Mirrors `ActorContext.messageAdapter`.
+  pub fn message_adapter<U: Send + 'static>(&mut self, f: impl Fn(U) -> T + Send + Sync + 'static) -> ActorRef<U> {
+    let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
+      let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");
+      f(msg)
+    });
+    self.message_adapter_erased(TypeId::of::<U>(), core::any::type_name::<U>(), adapt).typed()
+  }
+
+  /// Sends a request created by `create_request` to `target` and adapts the
+  /// response (or timeout) into `T` using `map_response`.
+  ///
+  /// Mirrors `ActorContext.ask`.
+  pub fn ask<Req: Clone + Send + Sync + 'static, Res: Send + 'static>(
+    &mut self,
+    target: &ActorRef<Req>,
+    response_timeout: Duration,
+    create_request: impl FnOnce(ActorRef<Res>) -> Req + Send + 'static,
+    map_response: impl Fn(Result<Res, TimeoutException>) -> T + Send + Sync + 'static,
+  ) {
+    self.ask_erased(AskRequest::new(target, response_timeout, create_request, map_response));
   }
 }

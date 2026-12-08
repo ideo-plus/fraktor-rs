@@ -210,7 +210,7 @@ impl World {
     system.set_clock(Arc::new(clock.clone()));
     let dead: Log = Log::default();
     let sink = dead.clone();
-    let collector = system.function_ref("collector", move |_: &ActorRef, message: Message| {
+    let collector = system.function_ref("collector", move |_: Option<&ActorRef>, message: Message| {
       if let Some(letter) = message.downcast_ref::<DeadLetter>() {
         sink.lock().unwrap().push(letter.sender().path().name().to_string());
       }
@@ -218,7 +218,7 @@ impl World {
     system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
     let log: Log = Log::default();
     let replies = log.clone();
-    let tester = system.function_ref("tester", move |_: &ActorRef, message: Message| {
+    let tester = system.function_ref("tester", move |_: Option<&ActorRef>, message: Message| {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         replies.lock().unwrap().push(format!("tester {text}"));
       }
@@ -859,7 +859,7 @@ fn observe_restart_timer(
   let recorded = Arc::clone(&seen);
   let target = target.clone();
   let dead_letters = world.system.dead_letters();
-  let listener = world.system.function_ref("restart-timer", move |_: &ActorRef, message: Message| {
+  let listener = world.system.function_ref("restart-timer", move |_: Option<&ActorRef>, message: Message| {
     if message.downcast_ref::<DeadLetter>().is_some_and(|letter| {
       letter.recipient() == &target
         && letter.sender() == &dead_letters
@@ -1147,7 +1147,7 @@ fn subscribe_log_events(world: &mut World) -> (Log, Log) {
   let errors: Log = Log::default();
   let warning_sink = Arc::clone(&warnings);
   let error_sink = Arc::clone(&errors);
-  let listener = world.system.function_ref("log-events", move |_: &ActorRef, message: Message| {
+  let listener = world.system.function_ref("log-events", move |_: Option<&ActorRef>, message: Message| {
     if let Some(warning) = message.downcast_ref::<Warning>() {
       warning_sink.lock().unwrap().push(warning.message().to_string());
     }
@@ -1546,7 +1546,7 @@ fn subscribe_transition_callback_in_unregistered_state_still_replies_current_sta
 
   let received = Arc::new(Mutex::new(Vec::<CurrentState<u8>>::new()));
   let sink = Arc::clone(&received);
-  let listener = world.system.function_ref("listener", move |_: &ActorRef, message: Message| {
+  let listener = world.system.function_ref("listener", move |_: Option<&ActorRef>, message: Message| {
     if let Some(current) = message.downcast_ref::<CurrentState<u8>>() {
       sink.lock().unwrap().push(current.clone());
     }
@@ -1917,7 +1917,7 @@ fn issue368_r1_fsm_state_stop_terminates_without_transition_or_listener() {
 
   let transitions = Arc::new(Mutex::new(Vec::<Transition<u8>>::new()));
   let sink = Arc::clone(&transitions);
-  let listener = world.system.function_ref("r1-listener", move |_: &ActorRef, message: Message| {
+  let listener = world.system.function_ref("r1-listener", move |_: Option<&ActorRef>, message: Message| {
     if let Some(transition) = message.downcast_ref::<Transition<u8>>() {
       sink.lock().unwrap().push(transition.clone());
     }
@@ -2127,7 +2127,7 @@ fn transition_to_nonexistent_state_publishes_error_log() {
   let mut world = World::new();
   let recorded: Arc<Mutex<Vec<ErrorRecord>>> = Arc::new(Mutex::new(Vec::new()));
   let recorded_sink = Arc::clone(&recorded);
-  let listener = world.system.function_ref("error-listener", move |_: &ActorRef, message: Message| {
+  let listener = world.system.function_ref("error-listener", move |_: Option<&ActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<Error>() {
       recorded_sink.lock().unwrap().push((
         error.log_source().to_string(),
@@ -2286,7 +2286,7 @@ type ErrorRecord = (String, String, Option<String>);
 fn subscribe_error_records(world: &mut World) -> Arc<Mutex<Vec<ErrorRecord>>> {
   let recorded: Arc<Mutex<Vec<ErrorRecord>>> = Arc::new(Mutex::new(Vec::new()));
   let recorded_sink = Arc::clone(&recorded);
-  let listener = world.system.function_ref("error-records", move |_: &ActorRef, message: Message| {
+  let listener = world.system.function_ref("error-records", move |_: Option<&ActorRef>, message: Message| {
     if let Some(error) = message.downcast_ref::<Error>() {
       recorded_sink.lock().unwrap().push((
         error.log_source().to_string(),

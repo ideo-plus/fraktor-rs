@@ -36,7 +36,6 @@ use crate::kernel::timeout::Timeout;
 use super::AskFuture;
 
 mod ask_pipe_timeout_mbt_test;
-mod ask_reply_mbt_test;
 mod ask_start_mbt_test;
 
 /// An actor that ignores every message, so an `ask` it receives never replies.
@@ -69,8 +68,8 @@ struct AskSender {
 }
 
 impl AskSender {
-  fn set(&self, sender: &ActorRef) {
-    *self.sender.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sender.clone());
+  fn set(&self, sender: Option<&ActorRef>) {
+    *self.sender.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = sender.cloned();
   }
 
   fn take(&self) -> ActorRef {
@@ -92,14 +91,16 @@ fn a_panicking_ask_watcher_does_not_stop_other_notices_or_the_reply_pipe() {
   let mut system = system();
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _: Message| captured.set(sender));
-  let panicking = system.function_ref("panicking", |_: &ActorRef, _: Message| panic!("watcher failure"));
+  let responder = system.function_ref("responder", move |sender: Option<&ActorRef>, _: Message| captured.set(sender));
+  let panicking = system.function_ref("panicking", |_: Option<&ActorRef>, _: Message| panic!("watcher failure"));
   let notices = Sink::default();
   let notice_sink = notices.clone();
-  let watcher = system.function_ref("watcher", move |_: &ActorRef, message: Message| notice_sink.record(message));
+  let watcher =
+    system.function_ref("watcher", move |_: Option<&ActorRef>, message: Message| notice_sink.record(message));
   let replies = Sink::default();
   let reply_sink = replies.clone();
-  let recipient = system.function_ref("recipient", move |_: &ActorRef, message: Message| reply_sink.record(message));
+  let recipient =
+    system.function_ref("recipient", move |_: Option<&ActorRef>, message: Message| reply_sink.record(message));
   let future = responder.ask("question");
   future.pipe_to(recipient);
   let replier = ask_sender.take();
@@ -121,17 +122,17 @@ fn a_blocked_ask_watcher_does_not_delay_another_ask_deadline() {
   let mut system = system();
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _: Message| captured.set(sender));
+  let responder = system.function_ref("responder", move |sender: Option<&ActorRef>, _: Message| captured.set(sender));
   let (entered, blocked) = mpsc::channel();
   let (release, released) = mpsc::channel::<()>();
   let released = Mutex::new(released);
-  let blocker = system.function_ref("blocker", move |_: &ActorRef, _: Message| {
+  let blocker = system.function_ref("blocker", move |_: Option<&ActorRef>, _: Message| {
     entered.send(()).unwrap();
     released.lock().unwrap().recv_timeout(Duration::from_secs(4)).expect("the test releases the blocked watcher");
   });
   let notices = Sink::default();
   let sink = notices.clone();
-  let quiet = system.function_ref("quiet", move |_: &ActorRef, message: Message| sink.record(message));
+  let quiet = system.function_ref("quiet", move |_: Option<&ActorRef>, message: Message| sink.record(message));
   let timeout = Timeout::new(Duration::from_millis(100));
   let _first = responder.ask_with_timeout("first", timeout);
   let first = ask_sender.take();
@@ -152,12 +153,13 @@ fn pipe_to_before_the_reply_sends_the_reply_once_it_arrives() {
 
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
+  let responder =
+    system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| captured.set(sender));
 
   let sink = Sink::default();
   let recorder = sink.clone();
   let recipient =
-    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+    system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
   let future: AskFuture = responder.ask("question");
 
@@ -177,12 +179,13 @@ fn pipe_to_after_the_reply_sends_the_reply_at_once() {
 
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
+  let responder =
+    system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| captured.set(sender));
 
   let sink = Sink::default();
   let recorder = sink.clone();
   let recipient =
-    system.function_ref("recipient", move |_sender: &ActorRef, message: Message| recorder.record(message));
+    system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
   let future = responder.ask("question");
   let sender = ask_sender.take();
@@ -204,13 +207,15 @@ fn a_reply_to_the_piped_sender_is_dropped_and_the_result_is_unchanged() {
   let responder_recorder = responder_sink.clone();
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, message: Message| {
+  let responder = system.function_ref("responder", move |sender: Option<&ActorRef>, message: Message| {
     responder_recorder.record(message);
     captured.set(sender);
   });
 
-  let recipient = system.function_ref("recipient", move |sender: &ActorRef, _message: Message| {
-    sender.tell("reply-to-pipe", sender.clone());
+  let recipient = system.function_ref("recipient", move |sender: Option<&ActorRef>, _message: Message| {
+    if let Some(sender) = sender {
+      sender.tell("reply-to-pipe", sender.clone());
+    }
   });
 
   let future = responder.ask("question");
@@ -336,10 +341,10 @@ impl crate::kernel::executor::ShardBoundary for ClocklessBoundary {
 fn watched_ask(system: &mut ActorSystem, timeout: Timeout) -> (AskFuture, ActorRef, ActorRef, Sink, Instant) {
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _: Message| captured.set(sender));
+  let responder = system.function_ref("responder", move |sender: Option<&ActorRef>, _: Message| captured.set(sender));
   let notices = Sink::default();
   let sink = notices.clone();
-  let watcher = system.function_ref("watcher", move |_: &ActorRef, message: Message| sink.record(message));
+  let watcher = system.function_ref("watcher", move |_: Option<&ActorRef>, message: Message| sink.record(message));
   let started = Instant::now();
   let future = responder.ask_with_timeout("question", timeout);
   let replier = ask_sender.take();
@@ -430,7 +435,7 @@ fn a_wait_that_does_not_drive_wakes_soon_after_a_reply_from_another_thread() {
   let mut system = system();
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _: Message| captured.set(sender));
+  let responder = system.function_ref("responder", move |sender: Option<&ActorRef>, _: Message| captured.set(sender));
   let future = responder.ask("question");
   let replier = ask_sender.take();
   // The reply thread counts its delay from the moment the wait is about to
@@ -528,7 +533,7 @@ fn an_ask_with_a_zero_timeout_fails_as_an_illegal_argument_and_sends_nothing() {
   let mut system = system();
   let received = Sink::default();
   let sink = received.clone();
-  let target = system.function_ref("target", move |_: &ActorRef, message: Message| sink.record(message));
+  let target = system.function_ref("target", move |_: Option<&ActorRef>, message: Message| sink.record(message));
 
   let future = target.ask_with_timeout("foo", Timeout::new(Duration::ZERO));
   system.run_until_idle();
@@ -551,7 +556,7 @@ fn a_selection_ask_with_a_zero_timeout_names_the_selection() {
   let mut system = system();
   let received = Sink::default();
   let sink = received.clone();
-  let target = system.function_ref("target", move |_: &ActorRef, message: Message| sink.record(message));
+  let target = system.function_ref("target", move |_: Option<&ActorRef>, message: Message| sink.record(message));
   let selection = system.actor_selection(&target.path());
 
   let future = selection.ask_with_timeout("foo", Timeout::new(Duration::ZERO));
@@ -603,7 +608,7 @@ fn an_ask_of_a_wrapped_message_names_the_payload_type() {
   let mut system = system();
   system.attach_wait_driver();
   let silent = system.actor_of(Props::new(|| SilentActor));
-  let target = system.function_ref("target", |_: &ActorRef, _: Message| {});
+  let target = system.function_ref("target", |_: Option<&ActorRef>, _: Message| {});
 
   let expired = silent.ask_with_timeout(Message::new(17_i32), Timeout::new(Duration::from_millis(20)));
   let not_sent = target.ask_with_timeout(Message::new(17_i32), Timeout::new(Duration::ZERO));
@@ -622,7 +627,7 @@ fn an_ask_of_a_wrapped_message_names_the_payload_type() {
 #[test]
 fn an_ask_to_a_stopped_function_reference_is_sent_and_fails_at_once_even_with_a_zero_timeout() {
   let mut system = system();
-  let target = system.function_ref("target", |_: &ActorRef, _: Message| {});
+  let target = system.function_ref("target", |_: Option<&ActorRef>, _: Message| {});
   system.stop(&target);
   system.run_until_idle();
 
@@ -651,7 +656,7 @@ fn a_piped_result_reaches_its_recipient_from_dead_letters() {
   let mut system = system();
   let ask_sender = AskSender::default();
   let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _: Message| captured.set(sender));
+  let responder = system.function_ref("responder", move |sender: Option<&ActorRef>, _: Message| captured.set(sender));
   let senders = Arc::new(Mutex::new(Vec::new()));
   let recorded = Arc::clone(&senders);
   let recipient = system.actor_of(Props::new(move || SenderRecorder(Arc::clone(&recorded))));
@@ -677,7 +682,8 @@ fn an_ask_to_a_stopped_actor_sends_the_question_from_dead_letters() {
   let mut system = system();
   let letters = Sink::default();
   let letter_sink = letters.clone();
-  let listener = system.function_ref("listener", move |_: &ActorRef, message: Message| letter_sink.record(message));
+  let listener =
+    system.function_ref("listener", move |_: Option<&ActorRef>, message: Message| letter_sink.record(message));
   let letter_class = crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>();
   assert!(system.event_stream().subscribe(Some(listener), letter_class));
   let stopped = system.actor_of(Props::new(|| SilentActor));
@@ -706,13 +712,65 @@ fn an_ask_to_a_path_without_an_actor_sends_the_question_from_dead_letters() {
   let mut system = system();
   let letters = Sink::default();
   let letter_sink = letters.clone();
-  let listener = system.function_ref("listener", move |_: &ActorRef, message: Message| letter_sink.record(message));
+  let listener =
+    system.function_ref("listener", move |_: Option<&ActorRef>, message: Message| letter_sink.record(message));
   let letter_class = crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>();
   assert!(system.event_stream().subscribe(Some(listener), letter_class));
   let unknown = system.dead_letters().path().parent().with_child("user").with_child("unknown");
   let empty = system.resolve_actor_ref(&unknown);
 
   let _failed = empty.ask("question");
+  system.run_until_idle();
+
+  let senders: Vec<ActorRef> = letters
+    .take()
+    .iter()
+    .filter_map(|message| message.downcast_ref::<crate::kernel::actor::DeadLetter>())
+    .filter(|letter| letter.message().downcast_ref::<&str>() == Some(&"question"))
+    .map(|letter| letter.sender().clone())
+    .collect();
+  assert_eq!(senders, alloc::vec![system.dead_letters()]);
+}
+
+// `pipeTo` sends from `Actor.noSender`, and `FunctionRef.!` hands that `null`
+// to its function as it is (`ActorRef.scala:868-873`).
+#[test]
+fn a_piped_result_reaches_a_function_reference_from_no_sender() {
+  let mut system = system();
+  let ask_sender = AskSender::default();
+  let captured = ask_sender.clone();
+  let responder = system.function_ref("responder", move |sender: Option<&ActorRef>, _: Message| captured.set(sender));
+  let senders = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&senders);
+  let recipient = system.function_ref("recipient", move |sender: Option<&ActorRef>, _: Message| {
+    recorded.lock().unwrap().push(sender.cloned());
+  });
+
+  let piped = responder.ask("question");
+  piped.pipe_to(recipient);
+  ask_sender.take().tell("answer", responder);
+  system.run_until_idle();
+
+  assert_eq!(*senders.lock().unwrap(), alloc::vec![None]);
+}
+
+// A stopped `FunctionRef` hands its messages to `deadLetterMessageHandler`,
+// which tells `deadLetters` with the `null` sender; the dead letter then names
+// `deadLetters` as its sender (`ActorRef.scala:834-835`, `ActorRef.scala:656-661`).
+#[test]
+fn an_ask_to_a_stopped_function_reference_sends_the_question_from_dead_letters() {
+  let mut system = system();
+  let letters = Sink::default();
+  let letter_sink = letters.clone();
+  let listener =
+    system.function_ref("listener", move |_: Option<&ActorRef>, message: Message| letter_sink.record(message));
+  let letter_class = crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>();
+  assert!(system.event_stream().subscribe(Some(listener), letter_class));
+  let stopped = system.function_ref("stopped", |_: Option<&ActorRef>, _: Message| {});
+  system.stop(&stopped);
+  system.run_until_idle();
+
+  let _failed = stopped.ask("question");
   system.run_until_idle();
 
   let senders: Vec<ActorRef> = letters

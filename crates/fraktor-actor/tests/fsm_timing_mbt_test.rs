@@ -279,9 +279,7 @@ fn caller_failure(action: impl FnOnce()) -> &'static str {
 }
 
 fn transition(cell: &Cell, message: &Message) -> Option<FsmState<u8, ()>> {
-  if message.is::<Crash>() {
-    panic!("the replay restarts the machine");
-  }
+  assert!(!message.is::<Crash>(), "the replay restarts the machine");
   if message.is::<StopFromState>() {
     return Some(FsmState::stop());
   }
@@ -400,7 +398,7 @@ impl World {
     });
     let requester_received = Arc::new(AtomicU64::new(0));
     let counted = Arc::clone(&requester_received);
-    let requester = system.function_ref("requester", move |_: &ActorRef, message: Message| {
+    let requester = system.function_ref("requester", move |_: Option<&ActorRef>, message: Message| {
       if message.is::<NamedTimerMessage>() {
         counted.fetch_add(1, Ordering::SeqCst);
       }
