@@ -47,9 +47,9 @@
 // the file does not compile: that compile error is the intended red for this
 // node.
 
+use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::{event_filter::EventFilter, fraktorspec::FraktorSpec, implicit_sender::ImplicitSender};
 

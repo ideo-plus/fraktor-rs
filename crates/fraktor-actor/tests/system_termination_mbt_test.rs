@@ -57,12 +57,12 @@ use std::sync::{Arc, Mutex, Weak};
 use std::task::{Wake, Waker};
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, FunctionRef, Kill, Props, RegisterTerminationHook, Terminated, TerminationHook,
   TerminationHookDone,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 

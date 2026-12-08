@@ -5,9 +5,9 @@ use spin::Mutex;
 
 use crate::kernel::supervision::FailureCause;
 use crate::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{Actor, ActorContext, ActorCreationError, Props},
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   message::Message,
   supervision::SupervisorStrategy,
   sync::Arc,

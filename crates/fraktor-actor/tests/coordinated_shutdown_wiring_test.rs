@@ -24,11 +24,11 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignal, CondvarSignalFactory, ThreadPoolExecutorFactory};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor_kernel::kernel::actor_system::coordinated_shutdown::{
+use fraktor_actor_kernel::kernel::actor::actor_system::coordinated_shutdown::{
   CoordinatedShutdownConfig, CoordinatedShutdownId, CoordinatedShutdownSettings, ShutdownPhaseConfig, UnknownReason,
 };
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::scheduler::{InlineTaskExecutor, TaskExecutor};
@@ -68,7 +68,8 @@ fn the_end_of_the_system_does_not_time_out_a_phase_that_does_not_recover() {
 
   assert!(system.when_terminated().is_completed());
   let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
-  let result = co.run_from(fraktor_actor_kernel::kernel::actor_system::coordinated_shutdown::UnknownReason, None);
+  let result =
+    co.run_from(fraktor_actor_kernel::kernel::actor::actor_system::coordinated_shutdown::UnknownReason, None);
   assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
 }
 
@@ -117,7 +118,8 @@ fn a_task_of_the_last_phase_sees_a_user_actor_end_with_the_system() {
   system.run_until_idle();
 
   assert!(system.when_terminated().is_completed());
-  let result = co.run_from(fraktor_actor_kernel::kernel::actor_system::coordinated_shutdown::UnknownReason, None);
+  let result =
+    co.run_from(fraktor_actor_kernel::kernel::actor::actor_system::coordinated_shutdown::UnknownReason, None);
   assert!(matches!(result.result(), Some(Ok(()))), "the run ends when the actor has ended: {result:?}");
 }
 
@@ -136,7 +138,8 @@ fn a_task_of_the_last_phase_sees_a_system_actor_end_with_the_system() {
   system.run_until_idle();
 
   assert!(system.when_terminated().is_completed());
-  let result = co.run_from(fraktor_actor_kernel::kernel::actor_system::coordinated_shutdown::UnknownReason, None);
+  let result =
+    co.run_from(fraktor_actor_kernel::kernel::actor::actor_system::coordinated_shutdown::UnknownReason, None);
   assert!(matches!(result.result(), Some(Ok(()))), "the run ends when the actor has ended: {result:?}");
 }
 
@@ -152,7 +155,7 @@ fn a_task_waits_for_an_actor_of_another_system_until_it_ends() {
   other.run_until_idle();
   co.add_actor_termination_task("before-actor-system-terminate", "other-actor", &actor, None).unwrap();
 
-  let result = co.run(fraktor_actor_kernel::kernel::actor_system::coordinated_shutdown::UnknownReason);
+  let result = co.run(fraktor_actor_kernel::kernel::actor::actor_system::coordinated_shutdown::UnknownReason);
   system.run_until_idle();
   other.run_until_idle();
   system.run_until_idle();

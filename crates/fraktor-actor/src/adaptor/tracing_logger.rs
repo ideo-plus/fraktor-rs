@@ -72,7 +72,7 @@ const UID_FIELD: &str = "pekkoUid";
 ///   is `null`, and any other value, another `Option` included, its `Debug`
 ///   text.
 /// - The field `pekkoUid` carries the system's uid
-///   ([`ActorSystem::uid`](fraktor_actor_kernel::kernel::actor_system::ActorSystem::uid)),
+///   ([`ActorSystem::uid`](fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem::uid)),
 ///   as Pekko puts `ActorSystem.uid` in the MDC.
 ///
 /// `tracing` takes the target and the field names only as `&'static str`, so

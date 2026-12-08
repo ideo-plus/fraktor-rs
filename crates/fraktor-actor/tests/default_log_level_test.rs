@@ -23,9 +23,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, Info, LogEvent, LogLevel, LoggingReceive};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DebugSettings, LoggingSettings, Props, Receive};
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;

@@ -40,7 +40,7 @@ use core::time::Duration;
 use fraktor_actor_kernel::kernel::{
   actor::{Actor, ActorContext, Props},
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
+  actor::actor_system::ActorSystem,
   executor::ShardBoundary,
   message::{Envelope, Message},
 };
@@ -250,7 +250,7 @@ pub fn resolve_from_receive(log: &Log, probe: fn() -> usize) {
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 pub mod cortex_m_single_core {
   use cortex_m::peripheral::{scb::VectActive, SCB};
-  use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+  use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 
   /// The active vector: 0 in thread mode, the exception or interrupt
   /// number in a handler.

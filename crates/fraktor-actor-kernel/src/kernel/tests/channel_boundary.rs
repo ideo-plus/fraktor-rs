@@ -19,7 +19,7 @@ use std::{
 
 use super::{CondvarSignal, UnwindCatcher};
 use crate::kernel::{
-  actor_system::ActorSystem,
+  actor::actor_system::ActorSystem,
   executor::ShardBoundary,
   message::{Envelope, Message},
 };

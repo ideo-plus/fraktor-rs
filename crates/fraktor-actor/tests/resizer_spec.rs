@@ -35,6 +35,7 @@ use std::sync::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_system::{ActorSystem, WeakActorSystem},
   actor::{
     deploy::{
       DefaultResizer, DeployError, DeployedRouter, Deployer, DeploymentSection, ResizerSection, RouterSelection,
@@ -43,7 +44,6 @@ use fraktor_actor_kernel::kernel::{
   },
   actor_path::ActorPath,
   actor_ref::ActorRef,
-  actor_system::{ActorSystem, WeakActorSystem},
   message::Message,
   routing::{AdjustPoolSize, GetRoutees, Resizer, Routee, Routees},
   setup::ActorSystemSetup,

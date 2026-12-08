@@ -21,9 +21,9 @@
 use alloc::sync::Arc;
 
 use fraktor_actor_kernel::kernel::{
+  actor::actor_system::{ActorSystem as ClassicActorSystem, TerminationFuture},
   actor::{ActorCreationError, InvalidMessageException},
   actor_path::ActorPath,
-  actor_system::{ActorSystem as ClassicActorSystem, TerminationFuture},
   executor::ShardBoundary,
   scheduler::TaskExecutor,
   setup::ActorSystemSetup,

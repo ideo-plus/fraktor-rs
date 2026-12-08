@@ -23,9 +23,9 @@ use portable_atomic::{AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 use super::ClockCorrection;
+use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::{Actor, ActorContext, DeadLetter, Props, SchedulerSettings};
 use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::scheduler::{

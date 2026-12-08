@@ -27,7 +27,7 @@ use core::ptr;
 
 use linkme::distributed_slice;
 
-use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::extension::ExtensionError;
 
 #[cfg(test)]
@@ -175,7 +175,7 @@ impl LibraryExtension {
 /// each time a system starts:
 ///
 /// ```
-/// use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+/// use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 /// use fraktor_actor_kernel::kernel::extension::{Extension, ExtensionError, ExtensionId};
 ///
 /// struct Metrics;

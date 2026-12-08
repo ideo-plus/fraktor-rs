@@ -16,8 +16,8 @@
 
 use super::*;
 
+use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::{LogEvent, LogLevel};
-use crate::kernel::actor_system::WeakActorSystem;
 
 #[derive(Default)]
 struct WarningSink {

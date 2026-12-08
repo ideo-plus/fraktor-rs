@@ -34,9 +34,9 @@ use serde::Deserialize;
 
 use super::super::RoutedEndpoint;
 use crate::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{Actor, ActorContext, Props},
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   message::Message,
   routing::{CustomRoutee, Routee, Router, RoutingLogic},
   sync::{Arc, Weak},

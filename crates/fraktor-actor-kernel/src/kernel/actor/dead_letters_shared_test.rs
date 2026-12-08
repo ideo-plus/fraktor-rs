@@ -424,7 +424,7 @@ fn replacing_the_event_sink_drops_the_old_one_outside_the_lock() {
 #[test]
 fn dropping_the_system_and_its_handles_releases_the_event_sink() {
   let system =
-    crate::kernel::actor_system::ActorSystem::new("DeadLettersSinkLeakSpec", Arc::new(ChannelBoundary::new()));
+    crate::kernel::actor::actor_system::ActorSystem::new("DeadLettersSinkLeakSpec", Arc::new(ChannelBoundary::new()));
   let sink = Arc::new(CountingSink::default());
   let weak = Arc::downgrade(&sink);
   system.set_event_sink(sink.clone());

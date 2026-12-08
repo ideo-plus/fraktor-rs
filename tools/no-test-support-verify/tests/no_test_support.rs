@@ -29,7 +29,7 @@ use fraktor_actor_kernel::kernel::{
   actor::{Actor, ActorContext, Props},
   actor_path::ActorPath,
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
+  actor::actor_system::ActorSystem,
   message::Message,
 };
 

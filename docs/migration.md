@@ -1,5 +1,12 @@
 # 移行注記
 
+## `kernel::actor_system` を `kernel::actor::actor_system` へ移設した（#2118、Refs #2117）
+
+案 A1（段階 1/5）として、`fraktor_actor_kernel::kernel::actor_system` を `fraktor_actor_kernel::kernel::actor::actor_system` へ移設しました。旧パスの再エクスポートや互換エイリアスは残していません。
+
+- `fraktor_actor_kernel::kernel::actor_system::...` で import している箇所は、すべて `fraktor_actor_kernel::kernel::actor::actor_system::...` へ更新してください（`ActorSystem`、`WeakActorSystem`、`Settings`、`TerminationFuture`、`TerminationFailure`、`TerminationWaitError`、`coordinated_shutdown::*` 等）。
+- 移設型の `core::any::type_name()`・`Message::payload_type_name()`・dead letter の型名表示も `fraktor_actor_kernel::kernel::actor::actor_system::...` へ変わります（例: `TerminationWaitError` は `fraktor_actor_kernel::kernel::actor::actor_system::termination_wait_error::TerminationWaitError`）。型名を文字列で完全一致させているフィルターや試験は新しい名前へ更新してください。
+
 ## fraktor-actor-port を 0.2.0 にした（#304、項目2132）
 
 `ExecutionHost` に、ログの事象が作られたときの壁時計・スレッド名・時間帯を読む3つのメソッドを足しました。どれも既定の実装が `None` を返すので、自前の host はそのまま組み立てられます。

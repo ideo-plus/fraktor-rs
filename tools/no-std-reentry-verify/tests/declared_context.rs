@@ -36,7 +36,7 @@ use std::{
 
 use fraktor_actor_kernel::kernel::{
   actor::{ActorContext, Props},
-  actor_system::ActorSystem,
+  actor::actor_system::ActorSystem,
   supervision::SupervisorStrategy,
 };
 #[cfg(not(feature = "std"))]

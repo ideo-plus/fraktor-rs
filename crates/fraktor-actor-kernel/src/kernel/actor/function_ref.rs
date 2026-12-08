@@ -42,7 +42,7 @@ mod tests;
 /// reference to the executor — so it is `Send + Sync` and can travel as
 /// a message, as the original's cases send it. The operations that need
 /// the executor (`watch`, `unwatch`, `isWatching` in the original) live
-/// on [`ActorSystem`](crate::kernel::actor_system::ActorSystem) and
+/// on [`ActorSystem`](crate::kernel::actor::actor_system::ActorSystem) and
 /// [`ActorContext`](crate::kernel::actor::ActorContext), which lend the
 /// executor at the call site; this keeps the handle independent of the
 /// executor's `Rc`/`Arc` choice. `Copy` is not derived because

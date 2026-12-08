@@ -18,9 +18,9 @@ use alloc::string::String;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::DispatchFailureReporting;
+use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::logging::Error;
 use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::{EventClass, EventStream};
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;

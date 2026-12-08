@@ -19,8 +19,8 @@ use super::*;
 #[cfg(test)]
 use std::{eprintln, sync::mpsc, thread};
 
+use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::LogEvent;
-use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::event::EventClass;
 
 #[derive(Default)]

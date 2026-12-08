@@ -23,6 +23,7 @@ mod actor_killed_exception;
 #[cfg(feature = "blocking-api")]
 mod actor_not_found;
 mod actor_selection;
+pub mod actor_system;
 mod actor_trait;
 mod all_dead_letters;
 mod any_dead_letter;

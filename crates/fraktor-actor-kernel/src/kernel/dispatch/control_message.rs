@@ -23,7 +23,7 @@
 /// marker with `isInstanceOf` at run time; Rust cannot test trait
 /// membership at run time, so a type that implements this trait must also
 /// be registered with
-/// [`ActorSystem::register_control_message`](crate::kernel::actor_system::ActorSystem::register_control_message),
+/// [`ActorSystem::register_control_message`](crate::kernel::actor::actor_system::ActorSystem::register_control_message),
 /// which records its `TypeId` in the table control-aware mailboxes read.
 /// The trait itself carries no behaviour; it exists so the intent is
 /// visible at the type, as in Pekko.

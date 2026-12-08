@@ -36,9 +36,9 @@ use std::{
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{Actor, ActorContext, PoisonPill, Props, SchedulerSettings},
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   message::Message,
   setup::ActorSystemSetup,
 };

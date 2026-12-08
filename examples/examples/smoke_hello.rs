@@ -18,8 +18,8 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{Actor, ActorContext, Props},
-  actor_system::ActorSystem,
   message::Message,
 };
 

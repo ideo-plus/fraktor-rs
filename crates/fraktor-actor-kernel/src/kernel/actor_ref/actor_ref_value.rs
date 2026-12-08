@@ -24,11 +24,11 @@ use core::hash::{Hash, Hasher};
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicI32, Ordering};
 
+#[cfg(feature = "blocking-api")]
+use crate::kernel::actor::actor_system::WaitDrivers;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{ActorUid, DeadLettersEndpoint, Endpoint, GatedBoundary, RoutedBoundary, SystemRoute};
-#[cfg(feature = "blocking-api")]
-use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
 #[cfg(feature = "blocking-api")]
 use crate::kernel::executor::ActorTree;
@@ -474,7 +474,7 @@ impl ActorRef {
   /// `ask` included: that system's dead letters are delivered only once
   /// the handler returns.
   ///
-  /// [`ActorSystem::new`]: crate::kernel::actor_system::ActorSystem::new
+  /// [`ActorSystem::new`]: crate::kernel::actor::actor_system::ActorSystem::new
   pub fn tell<M: Any + Send + Sync>(&self, message: M, sender: ActorRef) {
     self.send_message(Message::new(message), sender);
   }

@@ -22,6 +22,6 @@
 /// the marker with `isInstanceOf` at run time; Rust cannot test trait
 /// membership at run time, so a type that implements this trait must also
 /// be registered with
-/// [`ActorSystem::register_not_influence_receive_timeout`](crate::kernel::actor_system::ActorSystem::register_not_influence_receive_timeout)
+/// [`ActorSystem::register_not_influence_receive_timeout`](crate::kernel::actor::actor_system::ActorSystem::register_not_influence_receive_timeout)
 /// before the first message is delivered in that system.
 pub trait NotInfluenceReceiveTimeout {}

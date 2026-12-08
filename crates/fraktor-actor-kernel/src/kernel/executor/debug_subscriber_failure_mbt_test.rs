@@ -60,12 +60,12 @@ use quint_connect::{
 use serde::Deserialize;
 
 use crate::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{
     logging::{Debug, Error, LogEvent, LogLevel, Warning},
     Actor, ActorContext, ActorIdentity, DebugSettings, Identify, Props, Terminated,
   },
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   event::EventClass,
   message::Message,
   setup::ActorSystemSetup,

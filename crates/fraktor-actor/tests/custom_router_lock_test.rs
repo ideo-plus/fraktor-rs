@@ -25,12 +25,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{
     deploy::{CustomRouterRegistry, Deployer, DeploymentSection, RouterSelection},
     ActorCreationError, CustomRouterConfig, FromConfig, Props,
   },
   actor_ref::{ActorRef, WeakActorRef},
-  actor_system::ActorSystem,
   message::Message,
   routing::{CustomRoutee, Routee, Router, RoutingLogic},
   setup::ActorSystemSetup,

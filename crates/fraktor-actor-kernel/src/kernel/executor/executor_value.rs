@@ -50,6 +50,11 @@ use super::supervision_sends::SupervisionSends;
 use super::system_lifecycle::{FatalDelivery, Guardian, SystemGuardianPhase, SystemLifecycle, TerminationOrder};
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
 use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
+#[cfg(feature = "blocking-api")]
+use crate::kernel::actor::actor_system::WaitDrivers;
+use crate::kernel::actor::actor_system::{
+  FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome,
+};
 use crate::kernel::actor::check_max_delay;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorControl;
@@ -57,9 +62,6 @@ use crate::kernel::actor::test_support::ActorControl;
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::SyncSetStateReply;
-#[cfg(feature = "blocking-api")]
-use crate::kernel::actor_system::WaitDrivers;
-use crate::kernel::actor_system::{FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome};
 #[cfg(feature = "test-support")]
 use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::dispatch::CallingThreadRunner;
@@ -73,6 +75,7 @@ use crate::kernel::id_allocator::IdAllocator;
 #[cfg(feature = "blocking-api")]
 use crate::kernel::scheduler::ScheduleError;
 use crate::kernel::{
+  actor::actor_system::RejectedExecutionException,
   actor::{
     deploy::{Deployer, GroupKind},
     dispatch_settings::{
@@ -92,7 +95,6 @@ use crate::kernel::{
   actor_ref::{
     next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
   },
-  actor_system::RejectedExecutionException,
   address::{ActorPathExtractor, RelativeActorPath},
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
@@ -1480,7 +1482,7 @@ impl ExecutorState {
 pub(crate) struct SharedTables {
   id: ExecutorId,
   /// The system's uid, drawn at startup (Pekko's `provider.systemUid`).
-  system_uid: crate::kernel::actor_system::SystemUid,
+  system_uid: crate::kernel::actor::actor_system::SystemUid,
   boundary: Arc<dyn ShardBoundary>,
   manual: Arc<ManualExecutor<ActorCell>>,
   tree: Arc<ActorTree>,
@@ -1789,7 +1791,7 @@ impl Executor {
     tree.insert_function_ref(&root, String::from("deadLetters"), dead_letters.as_ref().clone());
     let shared = Arc::new(SharedTables {
       id: ExecutorId::next(),
-      system_uid: crate::kernel::actor_system::SystemUid::draw(),
+      system_uid: crate::kernel::actor::actor_system::SystemUid::draw(),
       boundary,
       manual,
       tree,
@@ -2489,10 +2491,10 @@ impl SharedTables {
   ///
   /// Panics when the system never handed its handle in, which no
   /// system built through `ActorSystem` does.
-  pub(crate) fn weak_system(&self) -> crate::kernel::actor_system::WeakActorSystem {
+  pub(crate) fn weak_system(&self) -> crate::kernel::actor::actor_system::WeakActorSystem {
     let handle =
       self.inner.with(|s| s.self_handle.clone()).expect("the actor system handed its handle to its executor");
-    crate::kernel::actor_system::WeakActorSystem::new(
+    crate::kernel::actor::actor_system::WeakActorSystem::new(
       self.root.root().name().to_string(),
       handle,
       Arc::downgrade(&self.boundary),

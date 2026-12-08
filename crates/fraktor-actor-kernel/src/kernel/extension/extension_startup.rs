@@ -20,7 +20,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::extension::{ExtensionError, ExtensionId};
 
 /// One erased registration step of [`ExtensionStartup`].
