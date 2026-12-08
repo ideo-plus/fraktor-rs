@@ -36,9 +36,9 @@ use fraktor_actor_kernel::kernel::{
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
+  actor_system::ActorSystem,
   behavior::{Behaviors, FailureCause, Signal},
   logging::LogLevel as TypedLogLevel,
-  system::ActorSystem,
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, TestException};
 

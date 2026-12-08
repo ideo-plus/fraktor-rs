@@ -37,10 +37,10 @@ use fraktor_actor_kernel::kernel::{
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
+  actor_system::ActorSystem,
   behavior::{Behavior, Behaviors},
   context::ActorContext,
-  event::{DeadLetter, UnhandledMessage},
-  system::ActorSystem,
+  eventstream::{DeadLetter, UnhandledMessage},
 };
 
 use crate::{

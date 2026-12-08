@@ -33,9 +33,9 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
+  actor_system::ActorSystem,
   behavior::{Behavior, Behaviors, Signal},
   props::{MailboxSelector, Props},
-  system::ActorSystem,
 };
 use fraktor_testkit_typed::test_probe::TestProbe;
 

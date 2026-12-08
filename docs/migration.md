@@ -1,5 +1,33 @@
 # 移行注記
 
+## fraktor-actor-typed のモジュール再配置（#2123・#2124・#2125・#2126）
+
+`fraktor-actor-typed` を Apache Pekko v2.0.0 のパッケージ階層に合わせて整理し、内部 SPI を `internal::*` へ分離するとともに、`system` を `actor_system`、`event` を `eventstream` へ改名しました。旧パスの再エクスポートや互換エイリアスは残していません。
+
+### 公開パスの新旧対照
+
+| 旧パス | 新パス |
+|---|---|
+| `fraktor_actor_typed::actor_ref::ActorRefImpl` | `fraktor_actor_typed::internal::actor_ref::ActorRefImpl` |
+| `fraktor_actor_typed::context::ErasedActorContext` | `fraktor_actor_typed::internal::context::ErasedActorContext` |
+| `fraktor_actor_typed::timer::TimerSchedulerImpl` | `fraktor_actor_typed::internal::timer::TimerSchedulerImpl` |
+| `fraktor_actor_typed::system::ActorSystem` | `fraktor_actor_typed::actor_system::ActorSystem` |
+| `fraktor_actor_typed::system::Settings` | `fraktor_actor_typed::actor_system::Settings` |
+| `fraktor_actor_typed::event::DeadLetter` | `fraktor_actor_typed::eventstream::DeadLetter` |
+| `fraktor_actor_typed::event::UnhandledMessage` | `fraktor_actor_typed::eventstream::UnhandledMessage` |
+
+`actor_ref::ActorRef`、`behavior::*`、`context::*`（`ErasedActorContext` を除く）、`logging::*`、`props::*`、`stash::*`、`timer::*`（`TimerSchedulerImpl` を除く）の公開パスは変わりません。
+
+### 型の表示（`core::any::type_name`）
+
+改名・移設した型の `core::any::type_name` は新しいモジュールパスを返します。
+
+- `ActorSystem`・`Settings`：`fraktor_actor_typed::system::...` → `fraktor_actor_typed::actor_system::...`
+- `DeadLetter`・`UnhandledMessage`：`fraktor_actor_typed::event::...` → `fraktor_actor_typed::eventstream::...`
+- `ActorRefImpl`・`ErasedActorContext`・`TimerSchedulerImpl`：`fraktor_actor_typed::<module>::...` → `fraktor_actor_typed::internal::<module>::...`
+
+型名を文字列で完全一致させているログフィルターやテストは、新しいパスへ更新してください。
+
 ## fraktor-actor-port を 0.2.0 にした（#304、項目2132）
 
 `ExecutionHost` に、ログの事象が作られたときの壁時計・スレッド名・時間帯を読む3つのメソッドを足しました。どれも既定の実装が `None` を返すので、自前の host はそのまま組み立てられます。
