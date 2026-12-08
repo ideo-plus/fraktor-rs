@@ -48,6 +48,193 @@ impl_def core.time.Duration.Insts.CoreCmpPartialOrdDuration :
     core.time.Duration.Insts.CoreCmpPartialOrdDuration
 }
 
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:9-24:14
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.Insts.CoreCloneClone.clone
+  (self : routing.resizer_bounds.ResizerBounds) :
+  Result routing.resizer_bounds.ResizerBounds
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:9-24:14 -/
+@[reducible]
+def routing.resizer_bounds.ResizerBounds.Insts.CoreCloneClone :
+  core.clone.Clone routing.resizer_bounds.ResizerBounds := {
+  clone := routing.resizer_bounds.ResizerBounds.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::marker::Copy for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:16-24:20 -/
+@[reducible]
+def routing.resizer_bounds.ResizerBounds.Insts.CoreMarkerCopy :
+  core.marker.Copy routing.resizer_bounds.ResizerBounds := {
+  cloneInst := routing.resizer_bounds.ResizerBounds.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds> for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:22-24:31
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.Insts.CoreCmpPartialEqResizerBounds.eq
+  (self : routing.resizer_bounds.ResizerBounds)
+  (other : routing.resizer_bounds.ResizerBounds) :
+  Result Bool
+  := do
+  if self.lower_bound = other.lower_bound
+  then
+    if self.upper_bound = other.upper_bound
+    then ok (self.messages_per_resize = other.messages_per_resize)
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds> for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:22-24:31 -/
+@[reducible]
+def routing.resizer_bounds.ResizerBounds.Insts.CoreCmpPartialEqResizerBounds :
+  core.cmp.PartialEq routing.resizer_bounds.ResizerBounds
+  routing.resizer_bounds.ResizerBounds := {
+  eq :=
+    routing.resizer_bounds.ResizerBounds.Insts.CoreCmpPartialEqResizerBounds.eq
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:22-24:31 -/
+@[reducible]
+def routing.resizer_bounds.ResizerBounds.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq routing.resizer_bounds.ResizerBounds := {
+}
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:33-24:35
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : routing.resizer_bounds.ResizerBounds) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:33-24:35 -/
+@[reducible]
+def routing.resizer_bounds.ResizerBounds.Insts.CoreCmpEq : core.cmp.Eq
+  routing.resizer_bounds.ResizerBounds := {
+  partialEqInst :=
+    routing.resizer_bounds.ResizerBounds.Insts.CoreCmpPartialEqResizerBounds
+  assert_fields_are_eq :=
+    routing.resizer_bounds.ResizerBounds.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:37-24:42
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.Insts.CoreFmtDebug.fmt
+  (self : routing.resizer_bounds.ResizerBounds) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU32 self.lower_bound
+  let dyn1 := Dyn.mk _ core.fmt.DebugU32 self.upper_bound
+  let dyn2 :=
+    Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) self.messages_per_resize
+  core.fmt.Formatter.debug_struct_field3_finish f (toStr
+    "ResizerBounds lower_bound upper_bound messages_per_resize") dyn dyn1 dyn2
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:37-24:42 -/
+@[reducible]
+def routing.resizer_bounds.ResizerBounds.Insts.CoreFmtDebug : core.fmt.Debug
+  routing.resizer_bounds.ResizerBounds := {
+  fmt := routing.resizer_bounds.ResizerBounds.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 34:2-36:3
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.new
+  (lower_bound : Std.U32) (upper_bound : Std.U32)
+  (messages_per_resize : Std.U32) :
+  Result routing.resizer_bounds.ResizerBounds
+  := do
+  ok { lower_bound, upper_bound, messages_per_resize }
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::lower_bound]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 40:2-42:3
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.impl.lower_bound
+  (self : routing.resizer_bounds.ResizerBounds) : Result Std.U32 := do
+  ok self.lower_bound
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::upper_bound]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 46:2-48:3
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.impl.upper_bound
+  (self : routing.resizer_bounds.ResizerBounds) : Result Std.U32 := do
+  ok self.upper_bound
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::messages_per_resize]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 52:2-54:3
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.impl.messages_per_resize
+  (self : routing.resizer_bounds.ResizerBounds) : Result Std.U32 := do
+  ok self.messages_per_resize
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::is_time_for_resize]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 61:2-68:3
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.is_time_for_resize
+  (self : routing.resizer_bounds.ResizerBounds) (message_counter : Std.U64) :
+  Result Bool
+  := do
+  let interval ← lift (UScalar.cast .U64 self.messages_per_resize)
+  if interval = 0#u64
+  then ok false
+  else let i ← message_counter % interval
+       ok (i = 0#u64)
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::bound_as_int]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 109:0-115:1 -/
+def routing.resizer_bounds.bound_as_int
+  (bound : Std.U32) : Result Std.I32 := do
+  let i ← lift (IScalar.hcast .U32 core.num.I32.MAX)
+  if bound > i
+  then ok core.num.I32.MAX
+  else ok (UScalar.hcast .I32 bound)
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clamp_size]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 74:2-84:3
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.clamp_size
+  (self : routing.resizer_bounds.ResizerBounds) (proposed_size : Std.I32) :
+  Result Std.I32
+  := do
+  let lower ← routing.resizer_bounds.bound_as_int self.lower_bound
+  let upper ← routing.resizer_bounds.bound_as_int self.upper_bound
+  if proposed_size < lower
+  then ok lower
+  else if proposed_size > upper
+       then ok upper
+       else ok proposed_size
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clamp_delta]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 94:2-105:3
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.clamp_delta
+  (self : routing.resizer_bounds.ResizerBounds) (current_size : Std.I32)
+  (delta : Std.I32) :
+  Result Std.I32
+  := do
+  let proposed ← lift (core.num.I32.wrapping_add current_size delta)
+  let lower ← routing.resizer_bounds.bound_as_int self.lower_bound
+  let upper ← routing.resizer_bounds.bound_as_int self.upper_bound
+  if proposed < lower
+  then
+    let i ← lift (core.num.I32.wrapping_sub lower proposed)
+    ok (core.num.I32.wrapping_add delta i)
+  else
+    if proposed > upper
+    then
+      let i ← lift (core.num.I32.wrapping_sub proposed upper)
+      ok (core.num.I32.wrapping_sub delta i)
+    else ok delta
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 36:9-36:14
     Visibility: public -/

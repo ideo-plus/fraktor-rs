@@ -25,4 +25,5 @@
 
 #![no_std]
 
+pub mod routing;
 pub mod supervision;
