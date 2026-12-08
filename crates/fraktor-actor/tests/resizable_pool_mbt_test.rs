@@ -15,18 +15,33 @@
 // This file has been modified from the Apache Pekko original.
 
 //! Replays the named runs of `specs/resizable_pool.qnt` on a round robin pool
-//! of no routees whose resizer is the spec's (#1357).
+//! of no routees whose resizer is the spec's (#1357). A run that starts with
+//! `initFromSection` replays on a pool that `FromConfig` takes from a round
+//! robin deployment section with a `DefaultResizer` of the spec's bounds
+//! (#1771). A run that starts with `initRefusedAtStart` replays on a pool
+//! whose routees a deployment section refuses, one that starts with
+//! `initThrowingResizer` on a pool whose resizer throws, one that starts with
+//! `initSendingAtStart` on a child pool created synchronously whose initial
+//! resize sends one normal message to its own pool, and a run with
+//! `sendWhileHeadFull` on a pool whose head mailbox holds one message.
 
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
-  actor::{Actor, ActorContext, PoolKind, Props, RouterConfig, Terminated},
+  actor::{
+    deploy::{Deployer, DeploymentSection, ResizerSection, RouterSelection},
+    dispatch_settings::{DispatchSettings, MailboxDefinition},
+    Actor, ActorContext, FromConfig, PoolKind, Props, RouterConfig, Terminated,
+  },
+  actor_path::ActorPath,
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
+  actor_system::{ActorSystem, WeakActorSystem},
   message::Message,
   routing::{AdjustPoolSize, GetRoutees, Resizer, Routee, Routees},
+  setup::ActorSystemSetup,
 };
 use serde::Deserialize;
 
@@ -35,6 +50,7 @@ use serde::Deserialize;
 struct Pool {
   routees: usize,
   head_alive: bool,
+  delivered: usize,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +67,11 @@ struct Traces {
   clamp_adjust_pool_size_test: Vec<Step>,
   not_terminate_when_empty_test: Vec<Step>,
   all_actions_reachable_test: Vec<Step>,
+  section_pool_starts_at_lower_bound_test: Vec<Step>,
+  refused_resize_leaves_the_flag_test: Vec<Step>,
+  refused_initial_resize_test: Vec<Step>,
+  resizer_throwing_at_start_test: Vec<Step>,
+  held_message_at_start_reaches_routee_test: Vec<Step>,
 }
 
 #[derive(Debug)]
@@ -85,10 +106,70 @@ impl Resizer for StepResizer {
   }
 }
 
-struct TestActor;
+/// A resizer that throws when it resizes, so the pool's initial resize throws.
+struct ThrowingResizer;
+
+impl Resizer for ThrowingResizer {
+  fn is_time_for_resize(&self, _message_counter: u64) -> bool {
+    true
+  }
+
+  fn resize(&self, _current_routees: &[Routee]) -> i32 {
+    panic!("the resizer cannot resize")
+  }
+}
+
+/// A resizer that sends one normal message to its own pool in the initial
+/// resize and otherwise behaves like [`StepResizer`].
+struct SendingResizer {
+  system: WeakActorSystem,
+  sent: AtomicBool,
+}
+
+impl Resizer for SendingResizer {
+  fn is_time_for_resize(&self, message_counter: u64) -> bool {
+    StepResizer.is_time_for_resize(message_counter)
+  }
+
+  fn resize(&self, current_routees: &[Routee]) -> i32 {
+    if !self.sent.swap(true, Ordering::AcqRel) {
+      let path = ActorPath::from_string("pekko://ResizablePool/user/parent/router").expect("a valid path");
+      let pool = self.system.resolve_actor_ref(&path);
+      pool.tell(1_u32, pool.clone());
+    }
+    StepResizer.resize(current_routees)
+  }
+
+  fn clamp(&self, proposed_size: i32) -> i32 {
+    StepResizer.clamp(proposed_size)
+  }
+}
+
+struct TestActor {
+  delivered: Arc<AtomicUsize>,
+}
 
 impl Actor for TestActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    self.delivered.fetch_add(1, Ordering::AcqRel);
+  }
+}
+
+struct SendingParent {
+  delivered: Arc<AtomicUsize>,
+  router: Arc<Mutex<Option<ActorRef>>>,
+}
+
+impl Actor for SendingParent {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    let resizer = SendingResizer { system: context.system(), sent: AtomicBool::new(false) };
+    let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
+    let delivered = Arc::clone(&self.delivered);
+    let router = context
+      .actor_of(Props::new(move || TestActor { delivered: Arc::clone(&delivered) }).with_router(pool), "router")
+      .expect("the pool is created");
+    *self.router.lock().unwrap() = Some(router);
+  }
 }
 
 struct Watcher {
@@ -124,10 +205,113 @@ fn routees(system: &mut ActorSystem, router: &ActorRef) -> Vec<ActorRef> {
     .collect()
 }
 
-fn replay(steps: &[Step]) -> Result<(), Difference> {
-  let mut system = ActorSystem::new("ResizablePool", Arc::new(ChannelBoundary::new()));
+fn routee_props(delivered: &Arc<AtomicUsize>) -> Props {
+  let delivered = Arc::clone(delivered);
+  Props::new(move || TestActor { delivered: Arc::clone(&delivered) })
+}
+
+// The model's section pool: `FromConfig` resolved by a round robin section with
+// a `DefaultResizer` of the model's bounds and no `nr-of-instances`
+// (`ResizerSpec.scala:144-158`). Its first resize after the initial one is due
+// at the model's second message.
+fn section_pool(delivered: &Arc<AtomicUsize>) -> (ActorSystem, ActorRef) {
+  let section = DeploymentSection {
+    router: RouterSelection::RoundRobinPool,
+    resizer: Some(ResizerSection {
+      lower_bound: 2,
+      upper_bound: 4,
+      messages_per_resize: 2,
+      ..ResizerSection::default()
+    }),
+    ..DeploymentSection::default()
+  };
+  let deployer = Deployer::from_sections([("/router".to_string(), section)]).expect("the section is valid");
+  let mut system = ActorSystem::with_setup(
+    "ResizablePool",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(deployer),
+  );
+  let router =
+    system.actor_of_named(routee_props(delivered).with_from_config(FromConfig::default()), "router").unwrap();
+  (system, router)
+}
+
+// The model's pool whose initial resize is refused: a deployment section
+// names a missing dispatcher for every routee of `/router`.
+fn refusing_pool(delivered: &Arc<AtomicUsize>) -> (ActorSystem, ActorRef) {
+  let section = DeploymentSection { dispatcher: "missing".to_string(), ..DeploymentSection::default() };
+  let deployer = Deployer::from_sections([("/router/*".to_string(), section)]).expect("the section is valid");
+  let mut system = ActorSystem::with_setup(
+    "ResizablePool",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(deployer),
+  );
   let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(StepResizer);
-  let router = system.actor_of(Props::new(|| TestActor).with_router(pool));
+  let router = system.actor_of_named(routee_props(delivered).with_router(pool), "router").unwrap();
+  (system, router)
+}
+
+// The model's pool whose head mailbox one management message fills: the
+// pool's mailbox is bounded to one message and refuses at once.
+fn bounded_pool(delivered: &Arc<AtomicUsize>) -> (ActorSystem, ActorRef) {
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox("bounded-head", MailboxDefinition::bounded(1, 0));
+  let mut system = ActorSystem::with_setup(
+    "ResizablePool",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(settings),
+  );
+  let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(StepResizer);
+  let router = system.actor_of(routee_props(delivered).with_mailbox("bounded-head").with_router(pool));
+  (system, router)
+}
+
+// The model's child pool created synchronously from a parent's receive whose
+// initial resize sends one normal message to its own pool.
+fn sending_at_start_pool(delivered: &Arc<AtomicUsize>) -> (ActorSystem, ActorRef) {
+  let mut system = ActorSystem::new("ResizablePool", Arc::new(ChannelBoundary::new()));
+  let router = Arc::new(Mutex::new(None));
+  let parent = system
+    .actor_of_named(
+      Props::new({
+        let delivered = Arc::clone(delivered);
+        let router = Arc::clone(&router);
+        move || SendingParent { delivered: Arc::clone(&delivered), router: Arc::clone(&router) }
+      }),
+      "parent",
+    )
+    .unwrap();
+  system.run_until_idle();
+  parent.tell(1_u32, system.dead_letters());
+  system.run_until_idle();
+  let router = router.lock().unwrap().clone().expect("the parent created the router");
+  (system, router)
+}
+
+fn build_pool(steps: &[Step], delivered: &Arc<AtomicUsize>) -> (ActorSystem, ActorRef) {
+  match steps.first().map(|step| step.action.as_str()) {
+    | Some("initFromSection") => section_pool(delivered),
+    | Some("initRefusedAtStart") => refusing_pool(delivered),
+    | Some("initThrowingResizer") => {
+      let mut system = ActorSystem::new("ResizablePool", Arc::new(ChannelBoundary::new()));
+      let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(ThrowingResizer);
+      let router = system.actor_of_named(routee_props(delivered).with_router(pool), "router").unwrap();
+      (system, router)
+    },
+    | Some("initSendingAtStart") => sending_at_start_pool(delivered),
+    | _ if steps.iter().any(|step| step.action == "sendWhileHeadFull") => bounded_pool(delivered),
+    | _ => {
+      let mut system = ActorSystem::new("ResizablePool", Arc::new(ChannelBoundary::new()));
+      let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(StepResizer);
+      let router = system.actor_of(routee_props(delivered).with_router(pool));
+      (system, router)
+    },
+  }
+}
+
+fn replay(steps: &[Step]) -> Result<(), Difference> {
+  let delivered = Arc::new(AtomicUsize::new(0));
+  let (mut system, router) = build_pool(steps, &delivered);
   let terminated = Arc::new(Mutex::new(false));
   let _watcher = system.actor_of(Props::new({
     let target = router.clone();
@@ -139,8 +323,13 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
   for step in steps {
     let dead_letters = system.dead_letters();
     let observed = match step.action.as_str() {
-      | "init" => true,
+      | "init" | "initFromSection" | "initRefusedAtStart" | "initThrowingResizer" | "initSendingAtStart" => true,
       | "send" => {
+        router.tell(1_u32, dead_letters);
+        false
+      },
+      | "sendWhileHeadFull" => {
+        router.tell(GetRoutees, dead_letters.clone());
         router.tell(1_u32, dead_letters);
         false
       },
@@ -169,10 +358,10 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
       continue;
     }
     system.run_until_idle();
-    let head_alive = !*terminated.lock().unwrap();
+    let head_alive = !*terminated.lock().unwrap() && !system.is_actor_terminated(&router);
     let routees = if head_alive { routees(&mut system, &router).len() } else { 0 };
-    let actual = Pool { routees, head_alive };
-    let model = Pool { routees: step.pool.routees, head_alive: step.pool.head_alive };
+    let actual = Pool { routees, head_alive, delivered: delivered.load(Ordering::Acquire) };
+    let model = Pool { routees: step.pool.routees, head_alive: step.pool.head_alive, delivered: step.pool.delivered };
     if actual != model {
       return Err(Difference { action: step.action.clone(), model, actual });
     }
@@ -193,6 +382,11 @@ fn resizable_pool_replays_the_runs() {
     &traces.clamp_adjust_pool_size_test,
     &traces.not_terminate_when_empty_test,
     &traces.all_actions_reachable_test,
+    &traces.section_pool_starts_at_lower_bound_test,
+    &traces.refused_resize_leaves_the_flag_test,
+    &traces.refused_initial_resize_test,
+    &traces.resizer_throwing_at_start_test,
+    &traces.held_message_at_start_reaches_routee_test,
   ] {
     assert!(!run.is_empty());
     replay(run).unwrap();
@@ -237,4 +431,39 @@ fn resizable_pool_rejects_a_pool_without_the_initial_resize() {
   let difference = replay(&traces.resize_every_other_message_test).unwrap_err();
   assert_eq!(difference.action, "init");
   assert_eq!((difference.model.routees, difference.actual.routees), (0, 2));
+}
+
+#[test]
+fn resizable_pool_rejects_a_section_pool_that_drops_the_resizer() {
+  let traces = traces(include_str!("resizable_pool_section_resizer_dropped_traces.json"));
+  let difference = replay(&traces.section_pool_starts_at_lower_bound_test).unwrap_err();
+  assert_eq!(difference.action, "initFromSection");
+  assert_eq!((difference.model.routees, difference.actual.routees), (1, 2));
+}
+
+#[test]
+fn resizable_pool_rejects_a_refused_resize_that_clears_the_flag() {
+  let traces = traces(include_str!("resizable_pool_clears_refused_flag_traces.json"));
+  let difference = replay(&traces.refused_resize_leaves_the_flag_test).unwrap_err();
+  assert_eq!(difference.action, "drain");
+  assert_eq!((difference.model.routees, difference.actual.routees), (3, 2));
+}
+
+#[test]
+fn resizable_pool_rejects_a_pool_kept_after_its_initial_resize_is_refused() {
+  let traces = traces(include_str!("resizable_pool_keeps_refused_pool_traces.json"));
+  let difference = replay(&traces.refused_initial_resize_test).unwrap_err();
+  assert_eq!(difference.action, "initRefusedAtStart");
+  assert_eq!((difference.model.head_alive, difference.actual.head_alive), (true, false));
+  let difference = replay(&traces.resizer_throwing_at_start_test).unwrap_err();
+  assert_eq!(difference.action, "initThrowingResizer");
+  assert_eq!((difference.model.head_alive, difference.actual.head_alive), (true, false));
+}
+
+#[test]
+fn resizable_pool_rejects_a_pool_that_routes_while_starting() {
+  let traces = traces(include_str!("resizable_pool_routes_while_starting_traces.json"));
+  let difference = replay(&traces.held_message_at_start_reaches_routee_test).unwrap_err();
+  assert_eq!(difference.action, "initSendingAtStart");
+  assert_eq!((difference.model.delivered, difference.actual.delivered), (0, 1));
 }
