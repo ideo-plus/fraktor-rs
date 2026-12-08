@@ -69,10 +69,10 @@ check_module!(
   IndexOutOfBoundsError,
   MarkNotSupportedError,
 );
-check_module!(double_linked_list, DoubleLinkedList<u8>, NodeId);
-check_module!(frequency_list, FrequencyList<u8>);
+check_module!(collections::double_linked_list, DoubleLinkedList<u8>, NodeId);
+check_module!(collections::frequency_list, FrequencyList<u8>);
 check_module!(
-  frequency_sketch,
+  collections::frequency_sketch,
   FrequencySketch<str>,
   FastFrequencySketch<str>,
   FrequencySketchSettings,
@@ -80,19 +80,19 @@ check_module!(
   StringHashCode,
   StringHasher,
 );
-check_module!(immutable_int_map, ImmutableIntMap);
-check_module!(message_buffer, MessageBuffer<u8, u16>, MessageBufferMap<u32, u8, u16>);
+check_module!(collections::immutable_int_map, ImmutableIntMap);
+check_module!(collections::message_buffer, MessageBuffer<u8, u16>, MessageBufferMap<u32, u8, u16>);
 check_module!(timing::pretty_duration, PrettyDurationInput);
-check_module!(recency_list, RecencyList<u8>);
-check_module!(segmented_recency_list, SegmentedRecencyList<u8>);
+check_module!(collections::recency_list, RecencyList<u8>);
+check_module!(collections::segmented_recency_list, SegmentedRecencyList<u8>);
 
 #[test]
 fn frequency_sketch_hasher() {
-  use fraktor_actor_kernel::kernel::frequency_sketch::FrequencySketchHasher;
+  use fraktor_actor_kernel::kernel::collections::frequency_sketch::FrequencySketchHasher;
 
   let name = type_name::<dyn FrequencySketchHasher<str>>();
   assert!(name.starts_with("dyn "), "{name} names a trait object");
-  assert_named_under(&name["dyn ".len()..], "frequency_sketch");
+  assert_named_under(&name["dyn ".len()..], "collections::frequency_sketch");
 }
 
 #[test]

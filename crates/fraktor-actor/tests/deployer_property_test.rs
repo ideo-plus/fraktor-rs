@@ -29,7 +29,7 @@ use fraktor_actor_kernel::kernel::actor::deploy::{
   Scope,
 };
 use fraktor_actor_kernel::kernel::actor::PoolKind;
-use fraktor_actor_kernel::kernel::wildcard_index::WildcardIndex;
+use fraktor_actor_kernel::kernel::collections::wildcard_index::WildcardIndex;
 
 struct SplitMix64(u64);
 

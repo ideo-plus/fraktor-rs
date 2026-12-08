@@ -50,7 +50,7 @@ use core::{
 };
 use std::sync::Arc;
 
-use fraktor_actor_kernel::kernel::recency_list::RecencyList;
+use fraktor_actor_kernel::kernel::collections::recency_list::RecencyList;
 use fraktor_actor_port::Clock;
 
 // The original's `RecencyListSpec.TestClock`: durations are always in seconds.

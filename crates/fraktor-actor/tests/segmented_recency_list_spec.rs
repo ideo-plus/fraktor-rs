@@ -59,7 +59,7 @@ use core::{
 };
 use std::sync::Arc;
 
-use fraktor_actor_kernel::kernel::segmented_recency_list::SegmentedRecencyList;
+use fraktor_actor_kernel::kernel::collections::segmented_recency_list::SegmentedRecencyList;
 use fraktor_actor_port::Clock;
 
 // The original's `SegmentedRecencyListSpec.TestClock`: durations are always in

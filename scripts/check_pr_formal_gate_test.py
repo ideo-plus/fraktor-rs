@@ -317,7 +317,7 @@ class SelectFormalTargetsTest(unittest.TestCase):
 
         l_bits = select_formal_targets.select_lean_targets(
             REPO_ROOT,
-            {"crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits.rs"},
+            {"crates/fraktor-actor-kernel/src/kernel/collections/frequency_sketch/bits.rs"},
             run_all=False,
         )
         self.assertEqual([(item["name"], item["rust_changed"]) for item in l_bits], [("FraktorBits", True)])

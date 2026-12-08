@@ -24,20 +24,12 @@ const FOUNDATIONS: &[&str] = &[
   "actor_path",
   "address",
   "bytes",
-  "double_linked_list",
-  "frequency_list",
-  "frequency_sketch",
+  "collections",
   "id_allocator",
-  "immutable_int_map",
-  "index",
   "io",
-  "message_buffer",
-  "recency_list",
-  "segmented_recency_list",
   "sync",
   "text",
   "timing",
-  "wildcard_index",
 ];
 
 #[test]

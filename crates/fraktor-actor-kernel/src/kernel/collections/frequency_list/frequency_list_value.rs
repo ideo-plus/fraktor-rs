@@ -56,7 +56,7 @@ mod tests;
 /// hash map, so the port keeps the buckets in a double-linked list keyed by
 /// bucket id, each bucket's values in a map keyed by a placement sequence
 /// number, and looks values up in an ordered map, as
-/// [`RecencyList`](crate::kernel::recency_list::RecencyList) does. Values
+/// [`RecencyList`](crate::kernel::collections::recency_list::RecencyList) does. Values
 /// therefore need `Ord` instead of a hash. Each value remembers its placement
 /// sequence, so placing a value in a bucket, looking it up and taking it out
 /// of its bucket each take logarithmic time, and an operation that walks `k`

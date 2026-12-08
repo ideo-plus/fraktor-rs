@@ -23,36 +23,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-// Scala (https://www.scala-lang.org)
-//
-// Copyright EPFL and Lightbend, Inc.
-//
-// Licensed under Apache License 2.0
-// (http://www.apache.org/licenses/LICENSE-2.0).
-//
-// See the NOTICE file distributed with this work for
-// additional information regarding copyright ownership.
-//
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
 // at the repository root.
 //
 // This file has been modified from the Apache Pekko original.
 
-use super::StringHasher;
-use crate::kernel::frequency_sketch::FrequencySketchHasher;
+use super::StringHashCode;
+use crate::kernel::collections::frequency_sketch::FrequencySketchHasher;
 
-// The expected values are `MurmurHash3.stringHash(value, 135283237)` on Scala 2.13.18.
+// The expected values are `String.hashCode` on the JVM.
 #[test]
-fn hashes_strings_as_the_original() {
-  let hasher = StringHasher::default();
-  assert_eq!(hasher.hash("foo"), 537_187_922);
-  assert_eq!(hasher.hash("bar"), -185_253_344);
-  assert_eq!(hasher.hash("baz"), -478_924_459);
-  assert_eq!(hasher.hash(""), -1_699_863_197);
-  assert_eq!(hasher.hash("a"), 329_321_386);
-}
-
-#[test]
-fn a_different_seed_gives_a_different_hash() {
-  assert_ne!(StringHasher::new(1).hash("foo"), StringHasher::default().hash("foo"));
+fn hashes_strings_as_the_jvm_string_hash_code() {
+  assert_eq!(StringHashCode.hash("foo"), 101_574);
+  assert_eq!(StringHashCode.hash("bar"), 97_299);
+  assert_eq!(StringHashCode.hash(""), 0);
 }

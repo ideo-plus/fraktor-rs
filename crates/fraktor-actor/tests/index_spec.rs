@@ -34,7 +34,7 @@ use std::{
   thread,
 };
 
-use fraktor_actor_kernel::kernel::index::Index;
+use fraktor_actor_kernel::kernel::collections::index::Index;
 // The index's lock names the caller's context through the execution host
 // this crate defines; the binary links it only when it names the crate.
 use fraktor_actor as _;

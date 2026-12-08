@@ -47,7 +47,7 @@ use super::hasher_seal::HasherSeal;
 /// A sketch with a hasher of this crate compiles:
 ///
 /// ```
-/// use fraktor_actor_kernel::kernel::frequency_sketch::{
+/// use fraktor_actor_kernel::kernel::collections::frequency_sketch::{
 ///   FastFrequencySketch, FastFrequencySketchSettings, FrequencySketchHasher, StringHashCode,
 /// };
 ///
@@ -71,7 +71,7 @@ use super::hasher_seal::HasherSeal;
 /// because the trait is sealed:
 ///
 /// ```compile_fail,E0277
-/// use fraktor_actor_kernel::kernel::frequency_sketch::{
+/// use fraktor_actor_kernel::kernel::collections::frequency_sketch::{
 ///   FastFrequencySketch, FastFrequencySketchSettings, FrequencySketchHasher, StringHashCode,
 /// };
 ///
@@ -94,7 +94,7 @@ use super::hasher_seal::HasherSeal;
 /// this crate, compiles:
 ///
 /// ```
-/// use fraktor_actor_kernel::kernel::frequency_sketch::{
+/// use fraktor_actor_kernel::kernel::collections::frequency_sketch::{
 ///   FastFrequencySketch, FastFrequencySketchSettings, FrequencySketchHasher, StringHashCode,
 /// };
 ///
@@ -111,7 +111,7 @@ use super::hasher_seal::HasherSeal;
 /// compile, because the seal is for `StringHashCode` and `str` only:
 ///
 /// ```compile_fail,E0277
-/// use fraktor_actor_kernel::kernel::frequency_sketch::{
+/// use fraktor_actor_kernel::kernel::collections::frequency_sketch::{
 ///   FastFrequencySketch, FastFrequencySketchSettings, FrequencySketchHasher, StringHashCode,
 /// };
 ///

@@ -34,8 +34,8 @@ use super::scope::Scope;
 use crate::kernel::actor::InvalidActorNameException;
 use crate::kernel::actor::PoolKind;
 use crate::kernel::actor_path::ActorPath;
+use crate::kernel::collections::wildcard_index::WildcardIndex;
 use crate::kernel::setup::Setup;
-use crate::kernel::wildcard_index::WildcardIndex;
 
 #[cfg(test)]
 #[path = "deployer_value_test.rs"]

@@ -13,7 +13,7 @@ on:
       - crates/fraktor-actor-kernel/src/kernel/actor_ref/parent_cell.rs
       - crates/fraktor-actor-kernel/src/kernel/actor_ref/single_child.rs
       - crates/fraktor-actor-kernel/src/kernel/actor_ref/uid_selector.rs
-      - crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits.rs
+      - crates/fraktor-actor-kernel/src/kernel/collections/frequency_sketch/bits.rs
       - crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs
       - crates/fraktor-actor-kernel/src/kernel/timing/token_bucket/token_bucket_value.rs
       - crates/fraktor-actor-kernel-domain/**
@@ -43,7 +43,7 @@ env:
   AENEAS_LEAN_BUILD_SHA256_ARM64: b6f406a39cd49e9e69c72cb789c324e801110131a7d60bad7a656a24f9f246bf
   LEAN_DIR: tools/lean
   CHILD_SELECTION_START: crate::kernel::actor_ref::single_child::SingleChild::pick_from,crate::kernel::actor_ref::uid_selector::UidSelector::from_raw,crate::kernel::actor_ref::uid_selector::UidSelector::ANY,crate::kernel::actor_ref::actor_uid::ActorUid::new,crate::kernel::actor_ref::actor_uid::ActorUid::UNDEFINED,crate::kernel::actor_ref::parent_cell::ParentCell::from_current
-  BITS_START: crate::kernel::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::frequency_sketch::bits::Bits::power_of_two_exponent
+  BITS_START: crate::kernel::collections::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::collections::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::collections::frequency_sketch::bits::Bits::power_of_two_exponent
   LEDGER_START: crate::domain::rollup_problems::is_done,crate::domain::rollup_problems::RollupProblems::of,crate::domain::count_problems::CountProblems::of,crate::domain::count_problems::CountProblems::green_counts_clean,crate::domain::goal_tally::GoalTally::start,crate::domain::goal_tally::GoalTally::add,crate::domain::goal_tally::GoalTally::is_complete
 
 jobs:

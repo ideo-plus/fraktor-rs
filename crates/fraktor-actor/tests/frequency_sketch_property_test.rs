@@ -51,7 +51,7 @@
 
 use std::collections::BTreeMap;
 
-use fraktor_actor_kernel::kernel::frequency_sketch::{
+use fraktor_actor_kernel::kernel::collections::frequency_sketch::{
   FastFrequencySketch, FastFrequencySketchSettings, FrequencySketch, FrequencySketchHasher, FrequencySketchSettings,
   StringHashCode, StringHasher,
 };

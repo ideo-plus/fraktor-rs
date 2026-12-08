@@ -30,8 +30,8 @@ use crate::kernel::actor::deploy::{
   ResizerSection, RouterSelection, Scope,
 };
 use crate::kernel::actor::{FromConfig, PoolKind, Props, RouterConfig};
+use crate::kernel::collections::wildcard_index::WildcardIndexError;
 use crate::kernel::supervision::{Directive, SupervisorStrategy};
-use crate::kernel::wildcard_index::WildcardIndexError;
 
 fn deploy_value(path: &str) -> Deploy {
   Deploy {

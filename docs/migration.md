@@ -1,5 +1,24 @@
 # 移行注記
 
+## `pekko.util` コレクション群 10 モジュールを `kernel::collections` 配下へ集約した（#2120、Refs #2117）
+
+案 A1（段階 3/5）として、`fraktor_actor_kernel::kernel` 直下のコレクション系 10 モジュールを `fraktor_actor_kernel::kernel::collections::*` 配下へ移設しました。旧パスの再エクスポートや互換エイリアスは残していません。
+
+| 旧パス | 新パス |
+|---|---|
+| `fraktor_actor_kernel::kernel::bounded_blocking_queue::...` | `fraktor_actor_kernel::kernel::collections::bounded_blocking_queue::...` |
+| `fraktor_actor_kernel::kernel::double_linked_list::...` | `fraktor_actor_kernel::kernel::collections::double_linked_list::...` |
+| `fraktor_actor_kernel::kernel::frequency_list::...` | `fraktor_actor_kernel::kernel::collections::frequency_list::...` |
+| `fraktor_actor_kernel::kernel::frequency_sketch::...` | `fraktor_actor_kernel::kernel::collections::frequency_sketch::...` |
+| `fraktor_actor_kernel::kernel::immutable_int_map::...` | `fraktor_actor_kernel::kernel::collections::immutable_int_map::...` |
+| `fraktor_actor_kernel::kernel::index::...` | `fraktor_actor_kernel::kernel::collections::index::...` |
+| `fraktor_actor_kernel::kernel::message_buffer::...` | `fraktor_actor_kernel::kernel::collections::message_buffer::...` |
+| `fraktor_actor_kernel::kernel::recency_list::...` | `fraktor_actor_kernel::kernel::collections::recency_list::...` |
+| `fraktor_actor_kernel::kernel::segmented_recency_list::...` | `fraktor_actor_kernel::kernel::collections::segmented_recency_list::...` |
+| `fraktor_actor_kernel::kernel::wildcard_index::...` | `fraktor_actor_kernel::kernel::collections::wildcard_index::...` |
+
+- 移設型の `core::any::type_name()`・`Message::payload_type_name()`・dead letter の型名表示も新パスへ変わります（例: `DoubleLinkedList` は `fraktor_actor_kernel::kernel::collections::double_linked_list::double_linked_list_value::DoubleLinkedList`、`FrequencySketch` は `fraktor_actor_kernel::kernel::collections::frequency_sketch::frequency_sketch_value::FrequencySketch`）。型名を文字列で完全一致させているフィルターや試験は新しい名前へ更新してください。
+
 ## `pekko.util` 前半（`bytes`/`timing`/`text`/`sync::switch`）と `routing::broadcast` を高凝集再配置した（#2119、Refs #2117）
 
 案 A1（段階 2/5）として、`fraktor_actor_kernel::kernel` 直下の 10 モジュールを責務別の高凝集モジュールへ移設しました。旧パスの再エクスポートや互換エイリアスは残していません。

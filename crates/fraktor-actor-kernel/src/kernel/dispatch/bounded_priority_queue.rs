@@ -23,7 +23,7 @@ use core::{cmp::Ordering, time::Duration};
 use fraktor_actor_port::{sync::LockFactory, QueueConditionFactory};
 
 use crate::kernel::{
-  bounded_blocking_queue::{BoundedBlockingQueue, PriorityBackingQueue, Tagged},
+  collections::bounded_blocking_queue::{BoundedBlockingQueue, PriorityBackingQueue, Tagged},
   dispatch::{ClassifiedEnvelope, MessagePriority, MessageQueue},
   message::{Envelope, Message},
 };
