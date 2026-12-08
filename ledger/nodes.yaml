@@ -6948,6 +6948,15 @@ nodes:
     - test: an_actor_context_must_create_a_named_adapter
       kind: deferred
       reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
+    - test: an_actor_context_with_timers_delivers_single_timer_in_real_system
+      kind: auxiliary
+      reason: "#1967 で追加した、Behaviors.withTimers の1回きりのタイマーが届くことを実際の系で確かめる補助試験（ActorContextImpl.scala:109-126・208、TimerSchedulerImpl.scala）。原典のケースではない。"
+    - test: an_actor_context_schedule_once_delivers_message_in_real_system
+      kind: auxiliary
+      reason: "#1967 で追加した、scheduleOnce の予約が届くことを実際の系で確かめる補助試験（ActorContextImpl.scala:109-126・208、TimerSchedulerImpl.scala）。原典のケースではない。"
+    - test: an_actor_context_schedule_once_cancelled_sends_nothing_in_real_system
+      kind: auxiliary
+      reason: "#1967 で追加した、取り消した scheduleOnce が何も送らないことを実際の系で確かめる補助試験（ActorContextImpl.scala:109-126・208、TimerSchedulerImpl.scala）。原典のケースではない。"
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/ActorLoggingSpec.scala
   name: actor-typed-tests:ActorLoggingSpec
@@ -9846,10 +9855,11 @@ nodes:
     module: actor-typed-tests
     class: TimerSpec
     test_cases_approx: 5
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典13件のうち9件を timer_spec.rs に移して実際の系で成功した（#1967）。再起動に関わる4件（discard timers from old incarnation after restart の alt 1・alt 2、discard TimerMsg on restart、discard TimerMsg when exception from withTimers block）は typed の Behaviors.supervise を待つ（#1397）。not leak timers when PostStop is used は、実際の系の typed context.log() が何も出さない（#2037）ので、ログの代わりに probe への知らせで停止を待つ。'
+
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'fish-for-message', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: ['thread-sleep']
@@ -9857,13 +9867,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 13
+    ported: 9
+    passing: 9
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/timer_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TransformMessagesSpec.scala
   name: actor-typed-tests:TransformMessagesSpec

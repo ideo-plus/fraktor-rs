@@ -28,7 +28,7 @@ use fraktor_actor_kernel::kernel::{routing::TimeoutException, scheduler::Cancell
 use crate::{
   actor_ref::ActorRef,
   behavior::Behavior,
-  context::{AskRequest, ChildBehavior},
+  context::{AskRequest, ChildBehavior, ScheduleOncePayload, TypedScheduleOncePayload},
   logging::ActorLogger,
   timer::TimerScheduler,
 };
@@ -181,7 +181,7 @@ pub trait ActorContext<T: 'static> {
     &mut self,
     delay: Duration,
     target: &ActorRef<Infallible>,
-    message: Arc<dyn Any + Send + Sync>,
+    payload: Box<dyn ScheduleOncePayload>,
   ) -> Arc<dyn Cancellable>;
 
   /// Spawns a message adapter child actor with its input type erased.
@@ -279,7 +279,11 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     target: &ActorRef<U>,
     message: U,
   ) -> Arc<dyn Cancellable> {
-    self.schedule_once_erased(delay, &target.to_nothing(), Arc::new(message))
+    self.schedule_once_erased(
+      delay,
+      &target.to_nothing(),
+      Box::new(TypedScheduleOncePayload::new(target.clone(), message)),
+    )
   }
 
   /// Spawns an anonymous message adapter that transforms incoming `U` messages
