@@ -144,4 +144,16 @@ module constructor_children {
   run retryAfterDuplicateThenRestartTest = init.then(reserveWith(true, true)).then(complete)
     .then(ping).then(crash).then(ping).then(stop)
     .expect(invariant and obs.replies == [2, 3] and obs.parentStops == [2, 3] and not(obs.parentAlive))
+
+  run rejectFirstChildBreaksInvariantTest = init.then(reserveWith(false, false))
+    .then(rejectFirstChildStep)
+    .expect(not(constructorCanRegisterChild) and not(invariant))
+
+  run skipStopCleanupBreaksInvariantTest = init.then(reserveWith(true, false))
+    .then(skipStopCleanupStep)
+    .expect(not(stopsWithoutOrphan) and not(invariant))
+
+  run retryBeforeCleanupBreaksInvariantTest = init.then(reserveWith(true, true))
+    .then(retryBeforeCleanupStep)
+    .expect(not(stopsBeforeReusingName) and not(invariant))
 }
