@@ -20,10 +20,11 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use fraktor_actor_port::DispatcherExecutor;
+use fraktor_actor_port::{DispatcherExecutor, RejectedExecution};
 
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::execution_context_executor::ExecutionContextExecutor;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
 
@@ -102,6 +103,11 @@ pub(crate) struct DispatcherPool {
   /// published is not published again.
   reporting: AtomicBool,
   default_slot: Option<usize>,
+  /// Set when `default_slot` is backed by a `BootstrapSetup`
+  /// [`ExecutionContextExecutor`], so internal tasks can detect whether they
+  /// are running inline inside its outer `execute` loop on the calling thread
+  /// while still allowing async execution contexts to run off-thread (#1229).
+  default_execution_context: LockCell<Option<Arc<ExecutionContextExecutor>>>,
   ticket: Box<dyn Fn(usize) -> Ticket + Send + Sync>,
   rejected: Box<dyn Fn() + Send + Sync>,
 }
@@ -124,6 +130,11 @@ impl DispatcherPool {
       parked_total: AtomicUsize::new(0),
       reporting: AtomicBool::new(false),
       default_slot,
+      default_execution_context: LockCell::new(
+        SpinLockFactory.new_lock(),
+        "DispatcherPool::default_execution_context",
+        None,
+      ),
       ticket,
       rejected,
     }
@@ -161,13 +172,13 @@ impl DispatcherPool {
     });
   }
 
-  /// Returns the slots that keep a ticket, without walking the slots when
-  /// none does.
-  pub(crate) fn parked_slots(&self) -> Vec<usize> {
+  /// Returns each slot that keeps a ticket together with its parked count,
+  /// without walking the slots when none does.
+  pub(crate) fn parked_counts(&self) -> Vec<(usize, usize)> {
     if self.parked_total.load(Ordering::Acquire) == 0 {
       return Vec::new();
     }
-    self.slots.with(|slots| slots.parked.keys().copied().collect())
+    self.slots.with(|slots| slots.parked.iter().map(|(&slot, &count)| (slot, count)).collect())
   }
 
   /// Takes one ticket kept for `slot`, returning whether there was one.
@@ -232,6 +243,43 @@ impl DispatcherPool {
     };
     unwinding.slot = None;
     accepted
+  }
+
+  /// Records the `BootstrapSetup` [`ExecutionContextExecutor`] backing
+  /// `default_slot` so internal tasks can tell an inline nested execution on
+  /// the caller's thread apart from an off-thread async execution (#1229).
+  pub(crate) fn set_default_execution_context(&self, context: Arc<ExecutionContextExecutor>) {
+    let previous = self.default_execution_context.with(|slot| slot.replace(context));
+    drop(previous);
+  }
+
+  /// Returns whether the current execution context is inside the
+  /// `BootstrapSetup` [`ExecutionContextExecutor`]'s outer handing loop.
+  pub(crate) fn is_default_handing_on_current_context(&self) -> bool {
+    let context = self.default_execution_context.with(|slot| match slot {
+      | Some(ctx) => Some(Arc::clone(ctx)),
+      | None => None,
+    });
+    context.is_some_and(|context| context.is_handing_on_current_context())
+  }
+
+  /// Hands `task` directly to the executor of `default_slot`, without taking
+  /// the system's permit first, as Pekko's `internalDispatcher` runs
+  /// `CoordinatedShutdown` continuations (`CoordinatedShutdown.scala:717`).
+  ///
+  /// # Errors
+  ///
+  /// Returns `task` inside [`RejectedExecution`] when no default pool
+  /// executor exists or the executor has shut down.
+  pub(crate) fn execute_default(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+    let Some(slot) = self.default_slot else {
+      return Err(RejectedExecution::new(task));
+    };
+    let executor = self.slots.with(|slots| slots.executors.get(&slot).cloned());
+    match executor {
+      | Some(executor) => executor.execute(task),
+      | None => Err(RejectedExecution::new(task)),
+    }
   }
 
   /// Shuts every executor down, for a system that terminates. The tasks

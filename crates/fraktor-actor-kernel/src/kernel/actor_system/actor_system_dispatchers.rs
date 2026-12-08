@@ -21,6 +21,8 @@ use crate::kernel::actor_system::actor_system_value::ActorSystem;
 use crate::kernel::dispatch::MessageDispatcher;
 use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use crate::kernel::executor::Executor;
+use crate::kernel::scheduler::TaskExecutor;
+use crate::kernel::sync::Arc;
 
 impl ActorSystem {
   /// Returns the default dispatcher of the system.
@@ -47,5 +49,34 @@ impl ActorSystem {
   /// has the id, or an alias leads nowhere.
   pub fn lookup_dispatcher(&self, id: &str) -> Result<MessageDispatcher, ConfigurationException> {
     Executor::lend(&self.executor, |executor| executor.lookup_dispatcher(id)).map_err(ConfigurationException::new)
+  }
+
+  /// Returns the system's internal task executor for non-reentrant
+  /// continuations such as `CoordinatedShutdown`.
+  pub(crate) fn internal_task_executor(&self) -> Arc<dyn TaskExecutor> {
+    self.executor.executor().internal_task_executor()
+  }
+
+  /// Runs the executor with `run` until idle, draining queued internal tasks
+  /// and publishing each unsubscriber debug event outside the system's permit.
+  pub(super) fn drain_executor(&self, run: fn(&Executor)) {
+    let drain = |executor: &Executor| {
+      run(executor);
+      executor.take_unsubscriber_debug()
+    };
+    loop {
+      self.executor.executor().drain_internal_tasks();
+      let mut pending = Executor::lend(&self.executor, drain);
+      while let Some(publication) = pending {
+        if !publication.publish(Some(&self.executor)) {
+          self.executor.executor().drain_internal_tasks();
+          return;
+        }
+        pending = Executor::try_lend(&self.executor, drain).flatten();
+      }
+      if !self.executor.executor().has_internal_tasks() {
+        return;
+      }
+    }
   }
 }

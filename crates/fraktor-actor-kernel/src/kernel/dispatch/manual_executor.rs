@@ -506,20 +506,31 @@ impl<C: MailboxCell> ManualExecutor<C> {
     let Some(pool) = self.pool.get() else {
       return;
     };
+    // Snapshot each slot's parked count so a ticket that defers and re-parks
+    // itself on the same thread (#1630) cannot spin this loop.
+    let mut remaining = pool.parked_counts();
+    if remaining.is_empty() {
+      return;
+    }
     // A slot whose executor refuses keeps its ticket again; the pass goes on
     // with the other slots, and the next change hands that one over again.
     let mut refused = Vec::new();
     loop {
-      let parked = pool.parked_slots();
       let ready = self.tasks.with(|tasks| {
         let queue = tasks.as_ref()?;
-        parked.iter().copied().find(|slot| {
-          !refused.contains(slot) && queue.runnable_index_where(&|task| self.slot_of(task) == Some(*slot)).is_some()
+        remaining.iter().find_map(|&(slot, left)| {
+          (left > 0
+            && !refused.contains(&slot)
+            && queue.runnable_index_where(&|task| self.slot_of(task) == Some(slot)).is_some())
+          .then_some(slot)
         })
       });
       let Some(slot) = ready.filter(|slot| pool.unpark(*slot)) else {
         return;
       };
+      if let Some((_, left)) = remaining.iter_mut().find(|(s, _)| *s == slot) {
+        *left -= 1;
+      }
       if !self.hand_over(slot, None) {
         refused.push(slot);
       }

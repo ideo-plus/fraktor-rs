@@ -1,4 +1,4 @@
-"""The fixture of crates/fraktor-actor/specs/coordinated_shutdown_tasks.qnt (#727).
+"""The fixture of crates/fraktor-actor/specs/coordinated_shutdown_tasks.qnt (#727, #1229).
 
 Every run of the spec. Each mutant breaks one invariant and keeps one run whose
 steps stay enabled: its run ends at the step that tells the mutant from the spec.
@@ -19,6 +19,7 @@ RUNS = (
     "abortOnFailureTest",
     "lateStartTimesOutTest",
     "skipDisabledPhaseTest",
+    "wakeQueuesWithoutPollingTest",
 )
 
 # The part of the state the replay compares; the rest is the phase bookkeeping.
@@ -34,9 +35,9 @@ FIXTURE = actor_fixture("coordinated_shutdown_tasks",
             ("ids.filter(id => phaseOf(id) == phase and acc.tasks.get(id).status == Pending)",
              "ids.filter(id => phaseOf(id) == phase and acc.tasks.get(id).status != Unregistered\n"
              "          and acc.tasks.get(id).status != Running)"),
-            (".then(start(1, 1)).expect(state.tasks.get(1).status == Running and state.tasks.get(2).status == Cancelled)\n"
-             "      .then(complete(1, true)).expect(state.result == Done and invariant)",
-             ".then(start(1, 1))"),
+            (".then(start(1, 1)).then(drive).expect(state.tasks.get(1).status == Running and state.tasks.get(2).status == Cancelled)\n"
+             "      .then(complete(1, true)).then(drive).expect(state.result == Done and invariant)",
+             ".then(start(1, 1)).then(drive)"),
         ), ("cancelShutdownTasksTest",)),
         # runsOnlyWhenItsPhaseOpens: a task added to the running phase joins it.
         Mutant("late_registration_joins_phase", (
@@ -46,36 +47,61 @@ FIXTURE = actor_fixture("coordinated_shutdown_tasks",
              "    else { ...state, tasks: state.tasks.set(id, { status: Pending, outcome: Incomplete }) }),"),
             (".then(register(3)).then(register(2))\n"
              "      .then(cancel(4)).expect(state.cancelled and state.active == 1)\n"
-             "      .then(complete(1, true)).expect(state.active == 2 and state.batch == Set(3))\n"
+             "      .then(complete(1, true)).then(drive).expect(state.active == 2 and state.batch == Set(3))\n"
              "      .then(register(5)).expect(state.tasks.get(5).status == Pending)\n"
-             "      .then(complete(3, true))\n"
-             "      .then(complete(5, true)).expect(state.result == Done and state.tasks.get(2).status == Pending and invariant)",
+             "      .then(complete(3, true)).then(drive)\n"
+             "      .then(complete(5, true)).then(drive).expect(state.result == Done and state.tasks.get(2).status == Pending and invariant)",
              ".then(register(3)).then(register(2))"),
         ), ("registerAndCancelWhileRunningTest",)),
         # phaseEndsWhenSettled: a phase that does not recover goes on at its deadline.
         Mutant("timeout_ignores_recover", (
-            ("else if (recovers(later, later.active)) openPhases(closePhase(later))",
-             "else if (true) openPhases(closePhase(later))"),
-            (".then(tick).then(tick).expect(state.result == TimedOut and state.tasks.get(5).status == Pending)\n"
-             "      .then(complete(3, true)).expect(state.result == TimedOut and invariant)",
-             ".then(tick).then(tick)"),
+            ("if (recovers(polled, active)) openPhases(closePhase(polled))",
+             "if (true) openPhases(closePhase(polled))"),
+            (".then(tick).then(tick).then(drive).expect(state.result == TimedOut and state.tasks.get(5).status == Pending)\n"
+             "      .then(complete(3, true)).then(drive).expect(state.result == TimedOut and invariant)",
+             ".then(tick).then(tick).then(drive)"),
         ), ("abortAtDeadlineTest",)),
         # phaseEndsWhenSettled: the next phase opens when the first task of a phase completes.
         Mutant("next_phase_after_first_completion", (
-            ("val settled = recorded.batch.forall(", "val settled = recorded.batch.exists("),
-            (".then(complete(3, true)).expect(state.active == 2 and state.tasks.get(5).status == Pending)\n"
-             "      .then(complete(4, true)).expect(state.active == 3)\n"
-             "      .then(complete(5, true)).expect(state.result == Done and invariant)",
-             ".then(complete(3, true))"),
+            ("and polled.batch.forall(id => polled.tasks.get(id).outcome != Incomplete)",
+             "and polled.batch.exists(id => polled.tasks.get(id).outcome != Incomplete)"),
+            (".then(complete(3, true)).then(drive).expect(state.active == 2 and state.tasks.get(5).status == Pending)\n"
+             "      .then(complete(4, true)).then(drive).expect(state.active == 3)\n"
+             "      .then(complete(5, true)).then(drive).expect(state.result == Done and invariant)",
+             ".then(complete(3, true)).then(drive)"),
         ), ("runOrderedPhasesTest",)),
         # reasonIsKept: a second run while the first is open starts over with its reason.
         Mutant("second_run_restarts", (
             ("transition(if (state.reason != 0) state", "transition(if (state.result != Open) state"),
             (".then(start(1, 1)).expect(state.reason == 2 and state.active == 2)\n"
-             "      .then(complete(3, true))\n"
-             "      .then(complete(5, true)).expect(state.result == Done and state.reason == 2 and invariant)\n"
+             "      .then(complete(3, true)).then(drive)\n"
+             "      .then(complete(5, true)).then(drive).expect(state.result == Done and state.reason == 2 and invariant)\n"
              "      .then(start(1, 1)).expect(state.result == Done and state.tasks.get(1).status == Pending)",
              ".then(start(1, 1))"),
         ), ("runFromPhaseOnceTest",)),
+        # wakeDoesNotPoll (#1229): waking a task polls and advances the phase inline.
+        Mutant("wake_polls_inline", (
+            ("transitionComplete({\n"
+             "        ...state,\n"
+             "        pendingOutcomes: state.pendingOutcomes.set(id, if (succeeded) Succeeded else Failed),\n"
+             "      }),",
+             "transitionComplete({\n"
+             "        val recorded = { ...state, tasks: state.tasks.set(id, { ...task, outcome: if (succeeded) Succeeded else Failed }) }\n"
+             "        val counts = state.result == Open and state.active == phaseOf(id) and state.batch.contains(id)\n"
+             "        val settled = recorded.batch.forall(other => recorded.tasks.get(other).outcome != Incomplete)\n"
+             "        if (not(counts)) recorded\n"
+             "        else if (not(succeeded) and not(recovers(state, state.active))) { ...closePhase(recorded), result: TaskFailed }\n"
+             "        else if (settled) openPhases(closePhase(recorded))\n"
+             "        else recorded\n"
+             "      }),"),
+            (".then(complete(1, true))\n"
+             "      .expect(state.tasks.get(1).outcome == Incomplete and state.active == 1 and state.tasks.get(3).status == Pending and invariant)\n"
+             "      .then(drive)\n"
+             "      .expect(state.tasks.get(1).outcome == Succeeded and state.active == 2 and state.tasks.get(3).status == Running and invariant)\n"
+             "      .then(complete(3, true))\n"
+             "      .expect(state.tasks.get(3).outcome == Incomplete and state.result == Open and invariant)\n"
+             "      .then(drive).expect(state.result == Done and invariant)",
+             ".then(complete(1, true))"),
+        ), ("wakeQueuesWithoutPollingTest",)),
     ),
 )

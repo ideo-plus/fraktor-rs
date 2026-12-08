@@ -72,8 +72,9 @@ const PHASE_ACTOR_SYSTEM_TERMINATE: &str = "actor-system-terminate";
 /// shutdown to add or cancel tasks should hold a [`Weak`](alloc::sync::Weak) reference: the
 /// shutdown owns its tasks until they start.
 ///
-/// A wake of a task's future may poll the future on the waking thread, so
-/// the future must be woken with no lock held that its poll takes. A panic
+/// A wake of a task's future queues its poll and dispatches the drive on
+/// the shutdown's executor (the system's internal dispatcher), so a waker
+/// never polls the future synchronously on the waking thread. A panic
 /// in a task's function or future is the failure of the task, as an
 /// exception is in the original, when the execution host catches panics (a
 /// host on the standard library does). On a host that catches nothing, the
@@ -288,6 +289,17 @@ impl CoordinatedShutdown {
   /// shutdown weakly: the extension lives as long as its system, and a run
   /// whose shutdown is dropped before it ends does not complete.
   pub fn run_from<R: Reason>(&self, reason: R, from_phase: Option<&str>) -> CoordinatedShutdownFuture {
+    self.run_from_reporting_start(reason, from_phase).0
+  }
+
+  /// Like [`run_from`](Self::run_from), also returning whether this call was
+  /// the first to start the shutdown run (`true`) or observed an already
+  /// started run (`false`).
+  pub(crate) fn run_from_reporting_start<R: Reason>(
+    &self,
+    reason: R,
+    from_phase: Option<&str>,
+  ) -> (CoordinatedShutdownFuture, bool) {
     let reason: Arc<dyn Reason> = Arc::new(reason);
     let (first, replaced) = self.shared.reason.with(|started| {
       if started.is_none() {
@@ -307,7 +319,7 @@ impl CoordinatedShutdown {
       self.shared.driver.with(|driver| driver.remaining = remaining);
       self.shared.submit(Input::Open);
     }
-    self.shared.completion.clone()
+    (self.shared.completion.clone(), first)
   }
 
   /// Returns the timeout of `phase`.
@@ -512,14 +524,17 @@ impl Shared {
     (self.log)(level, message);
   }
 
-  /// Queues `input` and, unless another call is driving the run, takes the
-  /// inputs one at a time until none is left. Tasks, futures, the scheduler
-  /// and the log are called with no lock held, so any of them may add,
-  /// cancel or run again; what they cause is queued for the same loop.
+  /// Queues `input` and, unless a drive is already queued or running,
+  /// dispatches [`drive`](Self::drive) on `self.executor`.
+  ///
+  /// Tasks, futures, the scheduler and the log are never called on the
+  /// submitting thread when `self.executor` is asynchronous or queued
+  /// (as the system's internal dispatcher is, mirroring Pekko's
+  /// `system.dispatchers.internalDispatcher`, `CoordinatedShutdown.scala:717`).
   fn submit(&self, input: Input) {
     let closed = matches!(input, Input::Deadline { .. })
       && self.system.with(|system| system.clone()).is_some_and(|system| system.scheduler_is_closed());
-    let driven_elsewhere = self.driver.with(|driver| {
+    let already_driving = self.driver.with(|driver| {
       if let Input::Deadline { epoch } = input {
         let early = closed
           && driver
@@ -536,9 +551,29 @@ impl Shared {
       driver.inputs.push_back(input);
       core::mem::replace(&mut driver.driving, true)
     });
-    if driven_elsewhere {
+    if already_driving {
       return;
     }
+    self.schedule_drive();
+  }
+
+  /// Dispatches [`drive`](Self::drive) onto `self.executor`, resetting
+  /// `driver.driving` if `execute` itself unwinds before accepting the task.
+  fn schedule_drive(&self) {
+    let mut guard = DrivingGuard { driver: &self.driver, armed: true };
+    let this = self.this.clone();
+    self.executor.execute(Box::new(move || {
+      if let Some(shared) = this.upgrade() {
+        shared.drive();
+      }
+    }));
+    guard.armed = false;
+  }
+
+  /// Takes queued inputs one at a time until none is left. Tasks, futures,
+  /// the scheduler and the log are called with no lock held, so any of them
+  /// may add, cancel or run again; what they cause is queued for the same loop.
+  fn drive(&self) {
     let mut guard = DrivingGuard { driver: &self.driver, armed: true };
     loop {
       let next = self.driver.with(|driver| {
@@ -788,9 +823,9 @@ impl Shared {
 
 /// Wakes the run for the task at `index` of the phase opened as `epoch`.
 ///
-/// When no call is driving the run, the wake drives it on the waking
-/// thread and polls the task there. A waker must therefore be called with
-/// no lock held that the task's future takes when it is polled.
+/// The wake only queues `Input::Poll` and dispatches the drive on the
+/// shutdown's executor, so the waking thread does not poll the task
+/// synchronously.
 struct TaskWaker {
   shared: Weak<Shared>,
   epoch: u64,

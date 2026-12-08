@@ -772,30 +772,6 @@ impl ActorSystem {
     self.drain_executor(|executor| executor.run_until_idle());
   }
 
-  /// Runs the executor with `run` until idle, publishing each unsubscriber
-  /// debug event a drain leaves waiting.
-  pub(super) fn drain_executor(&self, run: fn(&Executor)) {
-    // A drain can leave an unsubscriber debug event waiting: publish
-    // it with no borrow of the executor held, then resume the drain,
-    // so the notices that follow are delivered after it, in order.
-    let drain = |executor: &Executor| {
-      run(executor);
-      executor.take_unsubscriber_debug()
-    };
-    let mut pending = Executor::lend(&self.executor, drain);
-    while let Some(publication) = pending {
-      // A publication that could not finish under a fresh borrow
-      // leaves its completion to the next driver; this drain stops
-      // here instead of borrowing against the driver that holds the
-      // executor. A drain that resumes borrows without waiting too,
-      // for the same reason.
-      if !publication.publish(Some(&self.executor)) {
-        return;
-      }
-      pending = Executor::try_lend(&self.executor, drain).flatten();
-    }
-  }
-
   /// Delivers at most one message of the manually driven dispatcher and
   /// returns whether it delivered one.
   ///
@@ -804,6 +780,7 @@ impl ActorSystem {
   /// runs, and the calling-thread actors it reaches.
   pub fn run_one(&mut self) -> bool {
     self.scheduler.fire_due_tasks();
+    self.executor.executor().drain_internal_tasks();
     super::WeakActorSystem::drive_one(&self.executor, true).unwrap_or(false)
   }
 
@@ -867,7 +844,12 @@ impl ActorSystem {
         .is_none_or(CoordinatedShutdownSettings::run_by_actor_system_terminate);
       let coordinated = if run_by_terminate { self.register_extension(&CoordinatedShutdownId).ok() } else { None };
       match coordinated.filter(|coordinated| coordinated.terminates_system()) {
-        | Some(coordinated) => drop(coordinated.run(ActorSystemTerminateReason)),
+        | Some(coordinated) => {
+          let (_future, started) = coordinated.run_from_reporting_start(ActorSystemTerminateReason, None);
+          if started {
+            self.executor.executor().drain_internal_tasks();
+          }
+        },
         | None => self.final_terminate(),
       }
     }
@@ -937,6 +919,7 @@ impl Drop for ActorSystem {
       || {
         self.terminate();
         self.final_terminate();
+        self.executor.executor().clear_pending_internal_tasks();
         self.drain_executor(|executor| executor.run_end_until_idle());
       },
       || {

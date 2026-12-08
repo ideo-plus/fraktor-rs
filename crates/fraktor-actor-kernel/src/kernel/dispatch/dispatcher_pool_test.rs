@@ -27,6 +27,12 @@ use crate::kernel::sync::Arc;
 // Replays specs/dispatcher_pool_slots.qnt traces on the pool (#1565).
 mod dispatcher_pool_slots_mbt_test;
 
+impl DispatcherPool {
+  pub(crate) fn parked_slots(&self) -> alloc::vec::Vec<usize> {
+    self.parked_counts().into_iter().map(|(slot, _)| slot).collect()
+  }
+}
+
 /// Counts the tickets it is handed without running them, and refuses them
 /// after shutdown.
 #[derive(Default)]

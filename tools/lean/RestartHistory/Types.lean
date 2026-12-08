@@ -41,6 +41,17 @@ inductive event.logger_init_verdict.LoggerInitVerdict where
 | FailUnexpected : event.logger_init_verdict.LoggerInitVerdict
 | FailAsk : event.logger_init_verdict.LoggerInitVerdict
 
+/-- [fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 21:0-34:1
+    Visibility: public -/
+@[discriminant isize]
+inductive executor.permit_acquire_decision.PermitAcquireDecision where
+| Reuse : executor.permit_acquire_decision.PermitAcquireDecision
+| Take : executor.permit_acquire_decision.PermitAcquireDecision
+| Wait : executor.permit_acquire_decision.PermitAcquireDecision
+| Defer : executor.permit_acquire_decision.PermitAcquireDecision
+| Refuse : executor.permit_acquire_decision.PermitAcquireDecision
+
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting]
     Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 27:0-34:1
     Visibility: public -/

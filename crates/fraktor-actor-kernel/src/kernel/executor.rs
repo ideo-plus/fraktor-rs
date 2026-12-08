@@ -13,6 +13,7 @@ mod executor_value;
 mod failed_message;
 mod function_boundary;
 mod gated_executor;
+mod internal_task_executor;
 mod live_actors;
 mod noop_boundary;
 mod scatter_gather_timeout_key;
