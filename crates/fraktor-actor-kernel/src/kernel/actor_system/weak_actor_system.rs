@@ -529,6 +529,7 @@ impl WeakActorSystem {
       let mut pending = Executor::lend(&executor, drain);
       while let Some(publication) = pending {
         if !publication.publish(Some(&executor)) {
+          executor.executor().drain_internal_tasks();
           return;
         }
         pending = Executor::try_lend(&executor, drain).flatten();

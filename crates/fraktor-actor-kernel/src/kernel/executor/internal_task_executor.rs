@@ -18,24 +18,47 @@
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
+use alloc::vec::Vec;
 use core::any::Any;
 
-use portable_atomic::{AtomicUsize, Ordering};
+use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::actor_cell::ActorCell;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use crate::kernel::dispatch::ManualExecutor;
+use crate::kernel::execution_host::context_id;
 use crate::kernel::scheduler::TaskExecutor;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
 use fraktor_actor_port::sync::LockFactory;
 
-/// Decrements `InternalTaskExecutor::active` when a popped task returns or
-/// unwinds.
-struct ActiveGuard<'a>(&'a AtomicUsize);
+/// Decrements `InternalTaskExecutor::active` and removes the context entry
+/// when a popped task returns or unwinds.
+struct ActiveGuard<'a> {
+  active: &'a AtomicUsize,
+  active_contexts: &'a LockCell<Vec<usize>>,
+  context: Option<usize>,
+}
 
 impl Drop for ActiveGuard<'_> {
   fn drop(&mut self) {
-    self.0.fetch_sub(1, Ordering::AcqRel);
+    if let Some(ctx) = self.context {
+      self.active_contexts.with(|contexts| {
+        if let Some(pos) = contexts.iter().position(|id| *id == ctx) {
+          contexts.swap_remove(pos);
+        }
+      });
+    }
+    self.active.fetch_sub(1, Ordering::AcqRel);
+  }
+}
+
+/// Clears the inline-execution flag when `pool.execute_default` returns or
+/// unwinds.
+struct ExecuteGuard<'a>(&'a AtomicBool);
+
+impl Drop for ExecuteGuard<'_> {
+  fn drop(&mut self) {
+    self.0.store(false, Ordering::Release);
   }
 }
 
@@ -52,6 +75,7 @@ pub(crate) struct InternalTaskExecutor {
   this: Weak<Self>,
   tasks: LockCell<VecDeque<Box<dyn FnOnce() + Send>>>,
   active: AtomicUsize,
+  active_contexts: LockCell<Vec<usize>>,
   manual: Weak<ManualExecutor<ActorCell>>,
   failures: Weak<DispatcherTaskExecutor>,
 }
@@ -62,7 +86,9 @@ impl InternalTaskExecutor {
   pub(crate) fn new(manual: Weak<ManualExecutor<ActorCell>>, failures: Weak<DispatcherTaskExecutor>) -> Arc<Self> {
     Arc::new_cyclic(|this| {
       let tasks = LockCell::new(SpinLockFactory.new_lock(), "InternalTaskExecutor::tasks", VecDeque::new());
-      Self { this: this.clone(), tasks, active: AtomicUsize::new(0), manual, failures }
+      let active_contexts =
+        LockCell::new(SpinLockFactory.new_lock(), "InternalTaskExecutor::active_contexts", Vec::new());
+      Self { this: this.clone(), tasks, active: AtomicUsize::new(0), active_contexts, manual, failures }
     })
   }
 
@@ -84,18 +110,27 @@ impl InternalTaskExecutor {
       let Some(task) = task else {
         return;
       };
-      let _guard = ActiveGuard(&self.active);
+      let ctx = context_id();
+      if let Some(id) = ctx {
+        self.active_contexts.with(|contexts| contexts.push(id));
+      }
+      let _guard = ActiveGuard { active: &self.active, active_contexts: &self.active_contexts, context: ctx };
       task();
     }
   }
 
   /// Drains queued tasks and waits for any internal task currently running on
-  /// a pool thread to finish, for callers finishing system termination
-  /// (`terminate_and_run`, `Drop`).
+  /// another thread to finish, without spinning on tasks active on the current
+  /// execution context (for `terminate` and `Drop`).
   pub(crate) fn drain_and_wait(&self) {
     loop {
       self.drain();
-      if self.active.load(Ordering::Acquire) == 0 && !self.has_pending() {
+      let active = self.active.load(Ordering::Acquire);
+      let self_active = match context_id() {
+        | Some(ctx) => self.active_contexts.with(|contexts| contexts.iter().filter(|id| **id == ctx).count()),
+        | None => active,
+      };
+      if active <= self_active && !self.has_pending() {
         return;
       }
       core::hint::spin_loop();
@@ -111,13 +146,31 @@ impl TaskExecutor for InternalTaskExecutor {
     };
     self.tasks.with(|tasks| tasks.push_back(task));
     if let Some(pool) = manual.pool() {
+      let submitter = context_id();
+      let in_execute = Arc::new(AtomicBool::new(true));
+      let ran_inline = Arc::new(AtomicBool::new(false));
+      let ticket_in_execute = Arc::clone(&in_execute);
+      let ticket_ran_inline = Arc::clone(&ran_inline);
       let this = self.this.clone();
       let ticket: Box<dyn FnOnce() + Send> = Box::new(move || {
+        let same_call = ticket_in_execute.load(Ordering::Acquire) && (submitter.is_none() || context_id() == submitter);
+        if same_call {
+          // The default executor ran this ticket synchronously on the
+          // submitting thread (e.g. `InlineTaskExecutor` via
+          // `BootstrapSetup`). Leave the task queued for manual driving
+          // instead of polling inline on the waking thread (#1229).
+          ticket_ran_inline.store(true, Ordering::Release);
+          return;
+        }
         if let Some(executor) = this.upgrade() {
           executor.drain();
         }
       });
-      if pool.execute_default(ticket).is_ok() {
+      let dispatched = {
+        let _guard = ExecuteGuard(&in_execute);
+        pool.execute_default(ticket).is_ok()
+      };
+      if dispatched && !ran_inline.load(Ordering::Acquire) {
         return;
       }
     }

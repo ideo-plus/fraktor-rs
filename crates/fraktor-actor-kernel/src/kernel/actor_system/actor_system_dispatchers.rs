@@ -69,6 +69,7 @@ impl ActorSystem {
       let mut pending = Executor::lend(&self.executor, drain);
       while let Some(publication) = pending {
         if !publication.publish(Some(&self.executor)) {
+          self.executor.executor().drain_internal_tasks();
           return;
         }
         pending = Executor::try_lend(&self.executor, drain).flatten();

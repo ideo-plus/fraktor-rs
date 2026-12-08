@@ -31,7 +31,8 @@ use fraktor_actor_kernel::kernel::actor_system::coordinated_shutdown::{
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::scheduler::InlineTaskExecutor;
+use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, BootstrapSetup};
 
 fn new_system(config: CoordinatedShutdownConfig) -> ActorSystem {
   let settings = CoordinatedShutdownSettings::try_from(config).expect("the config is valid");
@@ -304,6 +305,102 @@ fn coordinated_shutdown_waker_runs_continuation_on_pool_thread_without_deadlocki
     system.run_until_idle();
     std::thread::sleep(Duration::from_millis(5));
   }
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  assert!(system.when_terminated().is_completed());
+}
+
+// #1229: Even when `BootstrapSetup::with_default_execution_context` installs
+// an `InlineTaskExecutor` as the default dispatcher's executor, waking a
+// `CoordinatedShutdown` task while holding its future's mutex must not poll
+// inline on the notifying thread or deadlock.
+#[test]
+fn coordinated_shutdown_waker_does_not_deadlock_with_inline_bootstrap_execution_context() {
+  struct LockHeldWakeFuture {
+    state: Arc<std::sync::Mutex<(bool, Option<core::task::Waker>)>>,
+  }
+
+  impl core::future::Future for LockHeldWakeFuture {
+    type Output = Result<(), Box<dyn core::error::Error + Send + Sync>>;
+
+    fn poll(self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> core::task::Poll<Self::Output> {
+      let mut guard = self.state.lock().unwrap();
+      if guard.0 {
+        core::task::Poll::Ready(Ok(()))
+      } else {
+        guard.1 = Some(cx.waker().clone());
+        core::task::Poll::Pending
+      }
+    }
+  }
+
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(BootstrapSetup::empty().with_default_execution_context(Arc::new(InlineTaskExecutor::new())));
+  let mut system =
+    ActorSystem::with_setup("CoordinatedShutdownInlineBootstrap", Arc::new(ChannelBoundary::new()), setup);
+  let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+
+  let state = Arc::new(std::sync::Mutex::new((false, None)));
+  let task_state = Arc::clone(&state);
+  co.add_task("service-stop", "inline-bootstrap-lock-held-wake", move || {
+    Box::pin(LockHeldWakeFuture { state: Arc::clone(&task_state) })
+  })
+  .unwrap();
+
+  let result = co.run(UnknownReason);
+  system.run_until_idle();
+  assert!(!result.is_completed(), "task must still be pending before wake");
+
+  let (tx, rx) = std::sync::mpsc::channel();
+  let notifier_state = Arc::clone(&state);
+  std::thread::spawn(move || {
+    let mut guard = notifier_state.lock().unwrap();
+    guard.0 = true;
+    let waker = guard.1.take().expect("first poll registered a waker");
+    waker.wake();
+    drop(guard);
+    let _ = tx.send(());
+  });
+
+  rx.recv_timeout(Duration::from_secs(1))
+    .expect("waking under future lock timed out with inline BootstrapSetup execution context");
+  system.run_until_idle();
+  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+  assert!(system.when_terminated().is_completed());
+}
+
+// #1229: A shutdown task calling `ActorSystem::terminate()` on the same system
+// must not spin waiting for its own active `InternalTaskExecutor::drain` frame.
+#[test]
+fn coordinated_shutdown_task_calling_terminate_does_not_spin_on_itself() {
+  let system = new_system(CoordinatedShutdownConfig::default());
+  let weak = system.downgrade();
+  let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+  let slot: Arc<std::sync::Mutex<Option<ActorSystem>>> = Arc::new(std::sync::Mutex::new(Some(system)));
+  let called_terminate = Arc::new(AtomicBool::new(false));
+  let task_slot = Arc::clone(&slot);
+  let task_called = Arc::clone(&called_terminate);
+  let (tx, rx) = std::sync::mpsc::channel();
+  co.add_task("service-stop", "reentrant-terminate", move || {
+    let mut sys = task_slot.lock().unwrap().take().expect("system is available inside shutdown task");
+    let _ = sys.terminate();
+    task_called.store(true, Ordering::SeqCst);
+    *task_slot.lock().unwrap() = Some(sys);
+    let _ = tx.send(());
+    ready(Ok(()))
+  })
+  .unwrap();
+
+  let result = co.run(UnknownReason);
+  let handle = std::thread::spawn(move || {
+    weak.run_until_idle();
+  });
+
+  rx.recv_timeout(Duration::from_secs(2))
+    .expect("calling ActorSystem::terminate() from inside a shutdown task spun on itself");
+  handle.join().expect("drive thread returned");
+  assert!(called_terminate.load(Ordering::SeqCst), "shutdown task called terminate()");
+  let system = slot.lock().unwrap().take().expect("system returned to slot");
   assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
   assert!(system.when_terminated().is_completed());
 }
