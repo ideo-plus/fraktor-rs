@@ -18,11 +18,14 @@
 // bounded_blocking_queue: the waits of Pekko v2.0.0's BoundedBlockingQueue on
 // its two conditions, notFull and notEmpty:
 //   - actor/src/main/scala/org/apache/pekko/util/BoundedBlockingQueue.scala
-//       (:50-66 put, :68-84 take, :86-97 offer, :132-142 poll,
-//        :162-168 clear)
+//       (:50-66 put, :68-84 take, :86-97 offer, :99-113 offer with timeout,
+//        :115-130 poll with timeout, :132-142 poll, :144-153 remove,
+//        :162-168 clear, :183-187 peek, :189-212 drainTo)
 //   - actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala
 //       (:124 and :201 a waiter wakes when the queue changes, :144 and :220
-//        a woken waiter checks the size again)
+//        a woken waiter checks the size again, :275-366 offer with timeout,
+//        :395-465 poll with timeout, :467-491 remove, :521-534 peek,
+//        :536-574 drainTo)
 //
 // A state is taken where no caller is between two of its steps: every caller
 // either has returned or waits on a condition. A signal moves the waiter that
@@ -44,6 +47,8 @@ module bounded_blocking_queue {
     wokenPutters: List[int],
     parkedTakers: List[int],
     wokenTakers: List[int],
+    timedPutter: int,
+    timedTaker: int,
     received: int -> int,
   }
 
@@ -57,12 +62,21 @@ module bounded_blocking_queue {
   // The takers waiting on notEmpty, each by its number, in enrolment order.
   var parkedTakers: List[int]
   var wokenTakers: List[int]
+  // The active timed putter/taker enrolled on a condition (-1 when none).
+  var timedPutter: int
+  var timedTaker: int
   // The value each taker that returned received.
   var received: int -> int
-  // What the last `poll` returned; -1 for an empty queue (null).
+  // What the last `poll` or timed `poll` returned; -1 for an empty queue (null).
   var lastPolled: int
-  // Whether the last `offer` was accepted.
+  // Whether the last `offer` or timed `offer` was accepted.
   var lastOfferAccepted: bool
+  // Whether the last `remove` found and removed an element.
+  var lastRemoved: bool
+  // What the last `peek` returned; -1 for an empty queue (null).
+  var lastPeeked: int
+  // Elements moved by the last `drainTo`, head first.
+  var lastDrained: List[int]
   var nextValue: int
   var nextTaker: int
   var lastAction: str
@@ -83,6 +97,16 @@ module bounded_blocking_queue {
   pure def givesUpAtDeadline(bug: str): bool = bug == "gives_up_at_deadline"
   // A removal whose equality panics drops the elements.
   pure def panicEmpties(bug: str): bool = bug == "panic_empties"
+  // Timed offer inserts without signalling notEmpty.
+  pure def offerTimeoutDropsNotEmptySignal(bug: str): bool = bug == "offer_timeout_no_signal"
+  // Timed poll takes without signalling notFull.
+  pure def pollTimeoutDropsNotFullSignal(bug: str): bool = bug == "poll_timeout_no_signal"
+  // remove(e) removes an element without signalling notFull.
+  pure def removeDropsNotFullSignal(bug: str): bool = bug == "remove_no_signal"
+  // peek() removes the head element from the queue.
+  pure def peekRemovesHead(bug: str): bool = bug == "peek_removes"
+  // drainTo removes elements without signalling notFull.
+  pure def drainDropsNotFullSignal(bug: str): bool = bug == "drain_no_signal"
 
   val current: Queue = {
     queue: queue,
@@ -90,6 +114,8 @@ module bounded_blocking_queue {
     wokenPutters: wokenPutters,
     parkedTakers: parkedTakers,
     wokenTakers: wokenTakers,
+    timedPutter: timedPutter,
+    timedTaker: timedTaker,
     received: received,
   }
 
@@ -111,29 +137,47 @@ module bounded_blocking_queue {
   // An element goes in and notEmpty is signalled (put, offer, a woken put).
   pure def insert(s: Queue, value: int, bug: str): Queue = {
     val inserted = { ...s, queue: s.queue.append(value) }
-    if (dropsNotEmptySignal(bug)) inserted else signalNotEmpty(inserted)
+    if (dropsNotEmptySignal(bug) or offerTimeoutDropsNotEmptySignal(bug)) inserted else signalNotEmpty(inserted)
   }
 
-  // The head goes to `taker` and notFull is signalled (take, a woken take).
+  // The head goes to `taker` and notFull is signalled (take, timed poll, a woken take).
   pure def takeHead(s: Queue, taker: int, bug: str): Queue = {
     val taken = { ...s, queue: s.queue.tail(), received: s.received.put(taker, s.queue.head()) }
-    if (dropsNotFullSignal(bug)) taken else signalNotFull(taken)
+    if (dropsNotFullSignal(bug) or pollTimeoutDropsNotFullSignal(bug)) taken else signalNotFull(taken)
   }
 
-  action become(s: Queue, name: str, polled: int, accepted: bool, values: int, takers: int): bool = all {
+  action becomeWith(
+    s: Queue,
+    name: str,
+    polled: int,
+    accepted: bool,
+    removed: bool,
+    peeked: int,
+    drained: List[int],
+    values: int,
+    takers: int
+  ): bool = all {
     queue' = s.queue,
     parkedPutters' = s.parkedPutters,
     wokenPutters' = s.wokenPutters,
     parkedTakers' = s.parkedTakers,
     wokenTakers' = s.wokenTakers,
+    timedPutter' = s.timedPutter,
+    timedTaker' = s.timedTaker,
     received' = s.received,
     lastPolled' = polled,
     lastOfferAccepted' = accepted,
+    lastRemoved' = removed,
+    lastPeeked' = peeked,
+    lastDrained' = drained,
     nextValue' = values,
     nextTaker' = takers,
     lastAction' = name,
     preQueue' = queue,
   }
+
+  action become(s: Queue, name: str, polled: int, accepted: bool, values: int, takers: int): bool =
+    becomeWith(s, name, polled, accepted, lastRemoved, lastPeeked, lastDrained, values, takers)
 
   action init: bool = all {
     queue' = List(),
@@ -141,9 +185,14 @@ module bounded_blocking_queue {
     wokenPutters' = List(),
     parkedTakers' = List(),
     wokenTakers' = List(),
+    timedPutter' = -1,
+    timedTaker' = -1,
     received' = Map(),
     lastPolled' = -1,
     lastOfferAccepted' = false,
+    lastRemoved' = false,
+    lastPeeked' = -1,
+    lastDrained' = List(),
     nextValue' = 0,
     nextTaker' = 0,
     lastAction' = "init",
@@ -184,11 +233,11 @@ module bounded_blocking_queue {
   // poll() (:132-142): takes the head, or answers null at once.
   action pollWith(bug: str): bool = all {
     quiescent,
-    if (queue.length() > 0) {
-      val taken = { ...current, queue: queue.tail() }
-      val after = if (pollDropsNotFullSignal(bug)) taken else signalNotFull(taken)
-      become(after, "poll", queue.head(), lastOfferAccepted, nextValue, nextTaker)
-    } else become(current, "poll", -1, lastOfferAccepted, nextValue, nextTaker),
+    val hasItem = queue.length() > 0
+    val taken = if (hasItem) { ...current, queue: queue.tail() } else current
+    val after = if (hasItem and not(pollDropsNotFullSignal(bug))) signalNotFull(taken) else taken
+    val polled = if (hasItem) queue.head() else -1
+    become(after, "poll", polled, lastOfferAccepted, nextValue, nextTaker),
   }
 
   // clear() (:162-168): empties the queue and signals every putter. Taken
@@ -211,29 +260,157 @@ module bounded_blocking_queue {
     become(signalNotEmpty(current), "signalNotEmptyFromOutside", lastPolled, lastOfferAccepted, nextValue, nextTaker),
   }
 
-  // The woken putter checks the size again (`putElement()` after
-  // `notFull.await()`): it inserts when there is room and waits again,
+  // The woken putter checks the size again (`putElement()` / `offerElement()`
+  // after `notFull.await*()`): it inserts when there is room and waits again,
   // enrolling anew, when there is none.
   action wakePutterWith(bug: str): bool = all {
     wokenPutters.length() > 0,
     val value = wokenPutters.head()
+    val isTimed = value == timedPutter
     val rest = { ...current, wokenPutters: wokenPutters.tail() }
+    val canInsert = queue.length() < Capacity or skipsRecheck(bug)
     val after =
-      if (queue.length() < Capacity or skipsRecheck(bug)) insert(rest, value, bug)
+      if (canInsert) insert({ ...rest, timedPutter: if (isTimed) -1 else timedPutter }, value, bug)
       else { ...rest, parkedPutters: parkedPutters.append(value) }
-    become(after, "wakePutter", lastPolled, lastOfferAccepted, nextValue, nextTaker),
+    val accepted = if (canInsert and isTimed) true else lastOfferAccepted
+    become(after, "wakePutter", lastPolled, accepted, nextValue, nextTaker),
   }
 
-  // The woken taker checks the queue again (`takeElement()` after
-  // `notEmpty.await()`).
+  // The woken taker checks the queue again (`takeElement()` / `pollElement()`
+  // after `notEmpty.await*()`).
   action wakeTakerWith(bug: str): bool = all {
     wokenTakers.length() > 0,
     val taker = wokenTakers.head()
+    val isTimed = taker == timedTaker
     val rest = { ...current, wokenTakers: wokenTakers.tail() }
+    val hasItem = queue.length() > 0
     val after =
-      if (queue.length() > 0) takeHead(rest, taker, bug)
+      if (hasItem) takeHead({ ...rest, timedTaker: if (isTimed) -1 else timedTaker }, taker, bug)
       else { ...rest, parkedTakers: parkedTakers.append(taker) }
-    become(after, "wakeTaker", lastPolled, lastOfferAccepted, nextValue, nextTaker),
+    val polled = if (hasItem and isTimed) queue.head() else lastPolled
+    become(after, "wakeTaker", polled, lastOfferAccepted, nextValue, nextTaker),
+  }
+
+  // offer(e, timeout, unit) (:99-113) with positive timeout: inserts when the
+  // size is below the capacity, else waits on notFull.
+  action offerTimeoutWith(bug: str): bool = all {
+    quiescent,
+    nextValue < MaxValues,
+    timedPutter == -1,
+    val hasRoom = queue.length() < Capacity
+    val after =
+      if (hasRoom) insert(current, nextValue, bug)
+      else {
+        ...current,
+        parkedPutters: parkedPutters.append(nextValue),
+        timedPutter: nextValue,
+      }
+    val accepted = if (hasRoom) true else lastOfferAccepted
+    become(after, "offerTimeout", lastPolled, accepted, nextValue + 1, nextTaker),
+  }
+
+  // A parked timed offer reaches its deadline (:103-110): checks the size
+  // before giving up, and leaves parkedPutters returning false when full.
+  action offerTimeoutExpires: bool = all {
+    quiescent,
+    queue.length() == Capacity,
+    parkedPutters.length() > 0,
+    parkedPutters.head() == timedPutter,
+    val rest = {
+      ...current,
+      parkedPutters: parkedPutters.tail(),
+      timedPutter: -1,
+    }
+    become(rest, "offerTimeoutExpires", lastPolled, false, nextValue, nextTaker),
+  }
+
+  // poll(timeout, unit) (:115-130) with positive timeout: takes the head when
+  // non-empty, else waits on notEmpty.
+  action pollTimeoutWith(bug: str): bool = all {
+    quiescent,
+    nextTaker < MaxTakers,
+    timedTaker == -1,
+    val hasItem = queue.length() > 0
+    val after =
+      if (hasItem) takeHead(current, nextTaker, bug)
+      else {
+        ...current,
+        parkedTakers: parkedTakers.append(nextTaker),
+        timedTaker: nextTaker,
+      }
+    val polled = if (hasItem) queue.head() else lastPolled
+    become(after, "pollTimeout", polled, lastOfferAccepted, nextValue, nextTaker + 1),
+  }
+
+  // A parked timed poll reaches its deadline (:118-127): polls the backing
+  // queue before giving up, and leaves parkedTakers returning null when empty.
+  action pollTimeoutExpires: bool = all {
+    quiescent,
+    queue.length() == 0,
+    parkedTakers.length() > 0,
+    parkedTakers.head() == timedTaker,
+    val rest = {
+      ...current,
+      parkedTakers: parkedTakers.tail(),
+      timedTaker: -1,
+    }
+    become(rest, "pollTimeoutExpires", -1, lastOfferAccepted, nextValue, nextTaker),
+  }
+
+  // Removes the tail of a queue of size <= Capacity without `slice`.
+  pure def dropLast(xs: List[int]): List[int] =
+    if (xs.length() <= 1) List() else List(xs.head())
+
+  // remove(e) (:144-153): removes the target (here the tail when present) and
+  // signals notFull when an element was removed.
+  action removePresentWith(bug: str): bool = all {
+    quiescent,
+    val hasItem = queue.length() > 0
+    val trimmed = if (hasItem) { ...current, queue: dropLast(queue) } else current
+    val after = if (hasItem and not(removeDropsNotFullSignal(bug))) signalNotFull(trimmed) else trimmed
+    becomeWith(after, "removeElement", lastPolled, lastOfferAccepted, hasItem, lastPeeked, lastDrained, nextValue, nextTaker),
+  }
+
+  // remove(e) (:144-153) for an absent element: returns false, keeps the queue
+  // unchanged, and does not signal notFull.
+  action removeMissing: bool = all {
+    quiescent,
+    becomeWith(current, "removeMissing", lastPolled, lastOfferAccepted, false, lastPeeked, lastDrained, nextValue, nextTaker),
+  }
+
+  // peek() (:183-187): returns the head (or -1 when empty) without removing it.
+  action peekWith(bug: str): bool = all {
+    quiescent,
+    val hasItem = queue.length() > 0
+    val peeked = if (hasItem) queue.head() else -1
+    val after = if (hasItem and peekRemovesHead(bug)) { ...current, queue: queue.tail() } else current
+    becomeWith(after, "peek", lastPolled, lastOfferAccepted, lastRemoved, peeked, lastDrained, nextValue, nextTaker),
+  }
+
+  // Prefix / suffix split for `drainTo` on a queue of size <= Capacity without `slice`.
+  pure def drainedPrefix(xs: List[int], count: int): List[int] =
+    if (count <= 0) List()
+    else if (count == 1) List(xs.head())
+    else xs
+
+  pure def drainedRest(xs: List[int], count: int): List[int] =
+    if (count <= 0) xs
+    else if (count == 1) xs.tail()
+    else List()
+
+  // drainTo(c, maxElements) (:189-212): moves at most `maxElements` head
+  // elements in FIFO order and signals all parked putters when any moved.
+  action drainToWith(maxElements: int, bug: str): bool = all {
+    quiescent,
+    parkedPutters.length() <= 1,
+    val count =
+      if (maxElements <= 0 or queue.length() == 0) 0
+      else if (maxElements < queue.length()) maxElements
+      else queue.length()
+    val drained = drainedPrefix(queue, count)
+    val rest = { ...current, queue: drainedRest(queue, count) }
+    val after = if (count > 0 and not(drainDropsNotFullSignal(bug))) signalAllNotFull(rest) else rest
+    becomeWith(after, "drainTo", lastPolled, lastOfferAccepted, lastRemoved, lastPeeked, drained, nextValue, nextTaker),
   }
 
   action putElement: bool = putWith("none")
@@ -241,6 +418,13 @@ module bounded_blocking_queue {
   action pollElement: bool = pollWith("none")
   action wakePutter: bool = wakePutterWith("none")
   action wakeTaker: bool = wakeTakerWith("none")
+  action offerTimeout: bool = offerTimeoutWith("none")
+  action pollTimeout: bool = pollTimeoutWith("none")
+  action removeElement: bool = removePresentWith("none")
+  action peekElement: bool = peekWith("none")
+  action drainAll: bool = drainToWith(Capacity, "none")
+  action drainOne: bool = drainToWith(1, "none")
+  action drainZero: bool = drainToWith(0, "none")
 
   // A sender of a mailbox whose offer was refused and whose push time-out is
   // up offers once more (`offer(e, timeout, unit)` at :99-113 checks the
@@ -266,18 +450,128 @@ module bounded_blocking_queue {
   action lateRetry: bool = lateRetryWith("none")
   action panickingRemove: bool = panickingRemoveWith("none")
 
+  // Unified transitions for `step` so Apalache explores every operation
+  // without multiplying the per-transition SMT invariant checks.
+  action enqueueStep: bool = {
+    nondet kind = Set("put", "offerTimeout", "offer", "lateRetry").oneOf()
+    all {
+      quiescent,
+      nextValue < MaxValues,
+      kind != "offerTimeout" or timedPutter == -1,
+      val hasRoom = queue.length() < Capacity
+      val parks = kind == "put" or kind == "offerTimeout"
+      val after =
+        if (hasRoom) insert(current, nextValue, "none")
+        else if (parks) {
+          ...current,
+          parkedPutters: parkedPutters.append(nextValue),
+          timedPutter: if (kind == "offerTimeout") nextValue else timedPutter,
+        }
+        else current
+      val accepted =
+        if (kind == "offer" or kind == "lateRetry") hasRoom
+        else if (kind == "offerTimeout" and hasRoom) true
+        else lastOfferAccepted
+      become(after, kind, lastPolled, accepted, nextValue + 1, nextTaker),
+    }
+  }
+
+  action takeOrPollTimeoutStep: bool = {
+    nondet timed = Set(false, true).oneOf()
+    all {
+      quiescent,
+      nextTaker < MaxTakers,
+      not(timed) or timedTaker == -1,
+      val hasItem = queue.length() > 0
+      val after =
+        if (hasItem) takeHead(current, nextTaker, "none")
+        else {
+          ...current,
+          parkedTakers: parkedTakers.append(nextTaker),
+          timedTaker: if (timed) nextTaker else timedTaker,
+        }
+      val name = if (timed) "pollTimeout" else "take"
+      val polled = if (timed and hasItem) queue.head() else lastPolled
+      become(after, name, polled, lastOfferAccepted, nextValue, nextTaker + 1),
+    }
+  }
+
+  action clearOrDrainStep: bool = {
+    nondet mode = Set("clear", "drainAll", "drainOne").oneOf()
+    all {
+      quiescent,
+      parkedPutters.length() <= 1,
+      val isClear = mode == "clear"
+      val hasItem = queue.length() > 0
+      val isOne = mode == "drainOne" and queue.length() == 2
+      val drained =
+        if (isClear) lastDrained
+        else if (isOne) List(queue.head())
+        else queue
+      val rest = { ...current, queue: if (isOne) queue.tail() else List() }
+      val after = if (isClear or hasItem) signalAllNotFull(rest) else rest
+      val name = if (isClear) "clear" else "drainTo"
+      becomeWith(after, name, lastPolled, lastOfferAccepted, lastRemoved, lastPeeked, drained, nextValue, nextTaker),
+    }
+  }
+
+  action pollOrRemoveStep: bool = {
+    nondet isPoll = Set(true, false).oneOf()
+    all {
+      quiescent,
+      val hasItem = queue.length() > 0
+      val nextQueue =
+        if (not(hasItem)) queue
+        else if (isPoll) queue.tail()
+        else dropLast(queue)
+      val trimmed = { ...current, queue: nextQueue }
+      val after = if (hasItem) signalNotFull(trimmed) else trimmed
+      val polled = if (isPoll) (if (hasItem) queue.head() else -1) else lastPolled
+      val removed = if (isPoll) lastRemoved else hasItem
+      val name = if (isPoll) "poll" else "removeElement"
+      becomeWith(after, name, polled, lastOfferAccepted, removed, lastPeeked, lastDrained, nextValue, nextTaker),
+    }
+  }
+
+  action readOnlyStep: bool = {
+    nondet mode = Set("missing", "panic", "peek", "drainZero").oneOf()
+    all {
+      quiescent,
+      mode != "panic" or queue.length() > 0,
+      val hasItem = queue.length() > 0
+      val removed = if (mode == "missing") false else lastRemoved
+      val peeked = if (mode == "peek") (if (hasItem) queue.head() else -1) else lastPeeked
+      val drained = if (mode == "drainZero") List() else lastDrained
+      val name =
+        if (mode == "missing") "removeMissing"
+        else if (mode == "panic") "panickingRemove"
+        else if (mode == "peek") "peek"
+        else "drainTo"
+      becomeWith(current, name, lastPolled, lastOfferAccepted, removed, peeked, drained, nextValue, nextTaker),
+    }
+  }
+
+  action signalOutsideStep: bool = {
+    nondet isNotFull = Set(true, false).oneOf()
+    all {
+      quiescent,
+      val after = if (isNotFull) signalNotFull(current) else signalNotEmpty(current)
+      val name = if (isNotFull) "signalNotFullFromOutside" else "signalNotEmptyFromOutside"
+      become(after, name, lastPolled, lastOfferAccepted, nextValue, nextTaker),
+    }
+  }
+
   action step: bool = any {
-    putElement,
-    takeElement,
-    offer,
-    pollElement,
-    clear,
-    signalNotFullFromOutside,
-    signalNotEmptyFromOutside,
+    enqueueStep,
+    takeOrPollTimeoutStep,
+    clearOrDrainStep,
+    pollOrRemoveStep,
+    readOnlyStep,
+    signalOutsideStep,
     wakePutter,
     wakeTaker,
-    lateRetry,
-    panickingRemove,
+    offerTimeoutExpires,
+    pollTimeoutExpires,
   }
 
   // --- Invariants ---
@@ -304,8 +598,37 @@ module bounded_blocking_queue {
   val panickingRemoveKeepsElements: bool =
     lastAction == "panickingRemove" implies queue == preQueue
 
+  // peek() never mutates the queue and returns its head (or -1 when empty).
+  val peekPreservesQueue: bool =
+    lastAction == "peek" implies (
+      queue == preQueue and lastPeeked == (if (preQueue.length() > 0) preQueue.head() else -1)
+    )
+
+  // drainTo moves a FIFO prefix out of the queue without losing or reordering elements.
+  val drainMovesPrefix: bool =
+    lastAction == "drainTo" implies (
+      lastDrained.length() + queue.length() == preQueue.length()
+        and (lastDrained.length() == 0 implies queue == preQueue)
+        and (lastDrained.length() == 1 implies (lastDrained.head() == preQueue.head() and queue == preQueue.tail()))
+        and (lastDrained.length() == preQueue.length() implies lastDrained == preQueue)
+    )
+
+  // remove(e) reports whether an element was removed and changes length by at most 1.
+  val removeResultMatches: bool =
+    (lastAction == "removeElement" or lastAction == "removeMissing") implies (
+      lastRemoved == (queue.length() + 1 == preQueue.length())
+        and (not(lastRemoved) implies queue == preQueue)
+    )
+
   val invariant: bool =
-    bounded and noLostWakeup and oneWokenAtATime and lateRetryTakesRoom and panickingRemoveKeepsElements
+    bounded
+      and noLostWakeup
+      and oneWokenAtATime
+      and lateRetryTakesRoom
+      and panickingRemoveKeepsElements
+      and peekPreservesQueue
+      and drainMovesPrefix
+      and removeResultMatches
 
   // --- Runs ---
 
@@ -438,6 +761,106 @@ module bounded_blocking_queue {
       .then(takeElement)
       .expect(received == Map(0 -> 0) and invariant)
 
+  // Spec :276-286 (offer with timeout does not block if not full and signals notEmpty).
+  run offerTimeoutAcceptsAndWakesTakerTest =
+    init
+      .then(takeElement)
+      .then(offerTimeout)
+      .then(wakeTaker)
+      .expect(lastOfferAccepted and received == Map(0 -> 0) and queue == List() and invariant)
+
+  // Spec :310-315 (offer with timeout returns false if the timeout is exceeded).
+  run offerTimeoutExpiresWhenFullTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(offerTimeout)
+      .expect(parkedPutters == List(2) and invariant)
+      .then(offerTimeoutExpires)
+      .expect(not(lastOfferAccepted) and parkedPutters == List() and queue == List(0, 1) and invariant)
+
+  // Spec :317-365 (offer with timeout rechecks size on spurious wake, then inserts when room opens).
+  run offerTimeoutWakesOnRoomTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(offerTimeout)
+      .then(signalNotFullFromOutside)
+      .then(wakePutter)
+      .expect(parkedPutters == List(2) and queue == List(0, 1) and invariant)
+      .then(takeElement)
+      .then(wakePutter)
+      .expect(lastOfferAccepted and parkedPutters == List() and queue == List(1, 2) and invariant)
+
+  // Spec :396-409 (poll with timeout does not block if non-empty and signals notFull).
+  run pollTimeoutTakesAndWakesPutterTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(putElement)
+      .then(pollTimeout)
+      .then(wakePutter)
+      .expect(lastPolled == 0 and received == Map(0 -> 0) and queue == List(1, 2) and invariant)
+
+  // Spec :438-442 (poll with timeout returns null if the timeout is exceeded).
+  run pollTimeoutExpiresWhenEmptyTest =
+    init
+      .then(pollTimeout)
+      .expect(parkedTakers == List(0) and invariant)
+      .then(pollTimeoutExpires)
+      .expect(lastPolled == -1 and parkedTakers == List() and received == Map() and invariant)
+
+  // Spec :444-464 (poll with timeout wakes and takes when the queue becomes non-empty).
+  run pollTimeoutWakesOnPutTest =
+    init
+      .then(pollTimeout)
+      .then(signalNotEmptyFromOutside)
+      .then(wakeTaker)
+      .expect(parkedTakers == List(0) and invariant)
+      .then(putElement)
+      .then(wakeTaker)
+      .expect(lastPolled == 0 and received == Map(0 -> 0) and parkedTakers == List() and invariant)
+
+  // Spec :468-490 (remove returns false on empty/missing, true on hit and signals notFull).
+  run removeWakesPutterAndHandlesMissingTest =
+    init
+      .then(removeMissing)
+      .expect(not(lastRemoved) and queue == List() and invariant)
+      .then(putElement)
+      .then(putElement)
+      .then(removeMissing)
+      .expect(not(lastRemoved) and queue == List(0, 1) and invariant)
+      .then(putElement)
+      .then(removeElement)
+      .then(wakePutter)
+      .expect(lastRemoved and queue == List(0, 2) and parkedPutters == List() and invariant)
+
+  // Spec :521-534 (peek returns the head without removing it, or null when empty).
+  run peekPreservesQueueTest =
+    init
+      .then(peekElement)
+      .expect(lastPeeked == -1 and queue == List() and invariant)
+      .then(putElement)
+      .then(putElement)
+      .then(peekElement)
+      .expect(lastPeeked == 0 and queue == List(0, 1) and invariant)
+
+  // Spec :558-574 (drainTo moves elements in FIFO order and wakes parked putters).
+  run drainToMovesFifoAndWakesPutterTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(drainZero)
+      .expect(lastDrained == List() and queue == List(0, 1) and invariant)
+      .then(drainOne)
+      .expect(lastDrained == List(0) and queue == List(1) and invariant)
+      .then(putElement)
+      .then(putElement)
+      .expect(parkedPutters == List(3) and queue == List(1, 2) and invariant)
+      .then(drainAll)
+      .then(wakePutter)
+      .expect(lastDrained == List(1, 2) and queue == List(3) and parkedPutters == List() and invariant)
+
   // --- Negative controls (the invariant is not vacuous) ---
 
   run bugSignalDroppedTest =
@@ -485,4 +908,40 @@ module bounded_blocking_queue {
       .then(putElement)
       .then(panickingRemoveWith("panic_empties"))
       .expect(queue == List() and not(panickingRemoveKeepsElements) and not(invariant))
+
+  run bugOfferTimeoutNoSignalTest =
+    init
+      .then(takeElement)
+      .then(offerTimeoutWith("offer_timeout_no_signal"))
+      .expect(parkedTakers == List(0) and not(noLostWakeup) and not(invariant))
+
+  run bugPollTimeoutNoSignalTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(putElement)
+      .then(pollTimeoutWith("poll_timeout_no_signal"))
+      .expect(parkedPutters == List(2) and not(noLostWakeup) and not(invariant))
+
+  run bugRemoveNoSignalTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(putElement)
+      .then(removePresentWith("remove_no_signal"))
+      .expect(parkedPutters == List(2) and not(noLostWakeup) and not(invariant))
+
+  run bugPeekRemovesTest =
+    init
+      .then(putElement)
+      .then(peekWith("peek_removes"))
+      .expect(queue == List() and not(peekPreservesQueue) and not(invariant))
+
+  run bugDrainNoSignalTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(putElement)
+      .then(drainToWith(Capacity, "drain_no_signal"))
+      .expect(parkedPutters == List(2) and not(noLostWakeup) and not(invariant))
 }
