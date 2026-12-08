@@ -116,7 +116,6 @@ struct Harness {
   shared_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
   shared_ref_path: Option<String>,
   spawned_adapter_ref: Option<ActorRef<MsgA>>,
-  spawned_adapter_alive: bool,
   next_fn_id: u32,
   pending_reply_tos: Vec<ActorRef<u32>>,
   actor_alive: bool,
@@ -242,7 +241,6 @@ impl Harness {
       shared_adapter_ref: None,
       shared_ref_path: None,
       spawned_adapter_ref: None,
-      spawned_adapter_alive: false,
       next_fn_id: 1,
       pending_reply_tos: Vec::new(),
       actor_alive: true,
@@ -272,11 +270,19 @@ impl Harness {
     self.shared_adapter_ref = Some(r);
   }
 
+  fn spawned_adapter_is_alive(&self) -> bool {
+    self
+      .spawned_adapter_ref
+      .as_ref()
+      .and_then(|adapter| adapter.classic_ref())
+      .is_some_and(|classic| !classic.is_terminated())
+  }
+
   fn observe(&self) -> Observed {
     Observed {
       actor_alive: self.actor_alive,
       shared_ref_created: self.shared_ref_path.is_some(),
-      spawned_adapter_alive: self.spawned_adapter_alive,
+      spawned_adapter_alive: self.spawned_adapter_is_alive(),
       last_adapted: self.last_adapted,
       unhandled_count: self.unhandled_count,
       dead_letter_count: self.dead_letter_count,
@@ -325,7 +331,6 @@ impl Harness {
       let reply = self.kit.create_test_probe::<ActorRef<MsgA>>();
       self.actor.tell(Command::SpawnAdapter(fn_id, reply.actor_ref().clone()));
       self.spawned_adapter_ref = Some(reply.receive_message());
-      self.spawned_adapter_alive = true;
       return true;
     }
     if row.action == "stopAdapter" {
@@ -333,13 +338,13 @@ impl Harness {
       let ack = self.kit.create_test_probe::<()>();
       self.actor.tell(Command::StopAdapter(adapter, ack.actor_ref().clone()));
       ack.expect_message(());
-      self.spawned_adapter_alive = false;
       return true;
     }
     if row.action == "deliverSpawned" {
+      let alive = self.spawned_adapter_is_alive();
       let adapter = self.spawned_adapter_ref.as_ref().expect("spawned adapter must exist");
       adapter.tell(MsgA);
-      if !self.actor_alive || !self.spawned_adapter_alive {
+      if !self.actor_alive || !alive {
         let _ = self.dead_letter_probe.receive_message();
         self.dead_letter_count += 1;
       } else {
@@ -359,7 +364,6 @@ impl Harness {
       self.actor.tell(Command::Stop);
       term.expect_terminated(&self.actor);
       self.actor_alive = false;
-      self.spawned_adapter_alive = false;
     } else if row.action == "askZeroTimeout" {
       let target = self.ask_target_probe.actor_ref().clone();
       self.actor.tell(Command::AskZero { target });
