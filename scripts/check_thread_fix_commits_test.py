@@ -147,5 +147,48 @@ class CheckThreadFixCommitsTest(unittest.TestCase):
         self.assertEqual(self.run_check(threads, self.old), [])
 
 
+    def test_pr_1948_a_hash_of_another_repository_after_the_first_sentence_is_not_a_fix(self) -> None:
+        threads = [
+            thread(
+                f"対応済み（{self.fix[:9]}）。reactive-streams/reactive-streams-jvm v1.0.4"
+                "（944163a4b2477a2bebaaada86b0ba910b6302f2f）の4つの検証クラスから、移した試験を選んだ。"
+            )
+        ]
+        self.assertEqual(self.run_check(threads, self.fix), [])
+
+    def test_an_unpushed_fix_in_the_first_sentence_is_still_rejected(self) -> None:
+        threads = [thread("対応済み（abcdef123）。原典は 944163a4b2477a2bebaaada86b0ba910b6302f2f。")]
+        self.assertEqual(self.run_check(threads, self.fix), [check.Violation("u1", "abcdef123")])
+
+    def test_a_commit_of_this_repository_after_the_first_sentence_still_counts(self) -> None:
+        git("switch", "-q", "-c", "elsewhere", self.base)
+        other = commit("f.txt", "elsewhere\n", "not on the PR")
+        threads = [thread(f"対応済み（{self.fix[:9]}）。あわせて {other[:9]} も直した。")]
+        self.assertEqual(self.run_check(threads, self.fix), [check.Violation("u1", other[:9])])
+
+    def test_a_reply_whose_only_hashes_are_of_other_repositories_cites_no_fix(self) -> None:
+        threads = [thread("対応済み：原典に合わせた。原典は 944163a4b2477a2bebaaada86b0ba910b6302f2f。")]
+        self.assertEqual(self.run_check(threads, self.fix), [check.Violation("u1", None)])
+
+    def test_a_hash_in_the_first_sentence_is_read_as_the_fix(self) -> None:
+        threads = [thread(f"対応済み：944163a4b2477a2bebaaada86b0ba910b6302f2f に合わせた（{self.fix[:9]}）。")]
+        self.assertEqual(
+            self.run_check(threads, self.fix), [check.Violation("u1", "944163a4b2477a2bebaaada86b0ba910b6302f2f")]
+        )
+
+
+
+class WorkflowDefaultsTest(unittest.TestCase):
+    """The author's run on the PR (`--pr N` alone) and the merge group's run read the same words and cutoff."""
+
+    def test_the_defaults_are_what_the_workflow_passes(self) -> None:
+        workflow = (pathlib.Path(__file__).resolve().parent.parent / ".github/workflows/review-thread-resolution.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(f"FIX_WORDS: {check.FIX_WORDS}\n", workflow)
+        self.assertIn(f"EXPLAIN_WORD: {check.EXPLAIN_WORD}\n", workflow)
+        self.assertIn(f'REQUIRE_SHA_SINCE: "{check.REQUIRE_SHA_SINCE}"\n', workflow)
+
+
 if __name__ == "__main__":
     unittest.main()
