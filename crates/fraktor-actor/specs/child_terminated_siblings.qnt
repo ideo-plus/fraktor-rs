@@ -81,7 +81,7 @@ module child_terminated_siblings {
 
   // The children whose notice the parent handled in the first `n` calls.
   pure def handledIn(calls: List[Call], n: int): Set[str] =
-    range(0, n).foldl(Set(), (acc, i) => acc.union(Set(calls[i].child)))
+    calls.indices().filter(i => i < n).map(i => calls[i].child)
 
   val invariant = all {
     // A hook gets every child it has not yet handled, running or stopped.
