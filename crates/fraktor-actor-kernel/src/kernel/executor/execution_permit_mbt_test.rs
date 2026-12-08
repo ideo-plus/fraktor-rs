@@ -103,15 +103,25 @@ impl<'de> Deserialize<'de> for PermitState {
   {
     #[derive(Deserialize)]
     struct Spec {
-      depth: BTreeMap<i64, i64>,
-      owner: BTreeMap<i64, i64>,
-      #[serde(rename = "takenAt")]
-      taken_at: BTreeMap<(i64, i64), i64>,
+      d1: i64,
+      d2: i64,
+      o1: i64,
+      o2: i64,
+      ta11: i64,
+      ta12: i64,
+      ta21: i64,
+      ta22: i64,
       last: i64,
     }
     let spec = Spec::deserialize(deserializer)?;
-    let held = spec.taken_at.into_iter().filter(|&(_, frame)| frame != NOT_HELD).map(|(pair, _)| pair).collect();
-    Ok(Self { depth: spec.depth, owner: spec.owner, held, last: spec.last })
+    let depth = BTreeMap::from([(1, spec.d1), (2, spec.d2)]);
+    let owner = BTreeMap::from([(1, spec.o1), (2, spec.o2)]);
+    let held = [((1, 1), spec.ta11), ((1, 2), spec.ta12), ((2, 1), spec.ta21), ((2, 2), spec.ta22)]
+      .into_iter()
+      .filter(|&(_, frame)| frame != NOT_HELD)
+      .map(|(pair, _)| pair)
+      .collect();
+    Ok(Self { depth, owner, held, last: spec.last })
   }
 }
 
@@ -842,30 +852,30 @@ fn execution_permit_mbt_rejects_each_mutant() {
       // A same-thread call into a held system is refused, as before #688.
       Mutant {
         name: "refuses-reentry",
-        // Only `callWith`: `callCallingThread` reuses a held permit too.
-        from: "ctOwner' = ctOwner,\n    if (held(t, s)) all {\n      push(t, s, false),",
-        to: "ctOwner' = ctOwner,\n    if (false) all {\n      push(t, s, false),",
+        // Only `callStep`: `callCallingThread` reuses a held permit too.
+        from: "action callStep(t: int, s: int): bool = all {\n    idle(t),\n    depthOf(t) < maxDepth,\n    lastThread' = t,\n    lastSystem' = s,\n    keepPool,\n    keepSleep,\n    keepCt,\n    if (held(t, s)) all {",
+        to: "action callStep(t: int, s: int): bool = all {\n    idle(t),\n    depthOf(t) < maxDepth,\n    lastThread' = t,\n    lastSystem' = s,\n    keepPool,\n    keepSleep,\n    keepCt,\n    if (false) all {",
         differs: |model, rust| model.last != rust.last,
       },
       // An unwind gives back no permit.
       Mutant {
         name: "unwind-keeps-owner",
-        from: "owner' = systems.mapBy(s => if (held(t, s)) heirOn(t, s) else owner.get(s)),",
-        to: "owner' = owner,",
+        from: "o1' = if (held(t, 1)) wt1 else o1,\n      o2' = if (held(t, 2)) wt2 else o2,",
+        to: "o1' = o1,\n      o2' = o2,",
         differs: |model, rust| model.owner != rust.owner,
       },
       // The return of a reusing call gives back the permit taken further out.
       Mutant {
         name: "reuse-releases",
-        from: "owner' = if (took) owner.set(s, w) else owner,",
-        to: "owner' = owner.set(s, w),",
+        from: "o1' = if (took and s == 1) w else o1,\n      o2' = if (took and s == 2) w else o2,",
+        to: "o1' = if (s == 1) w else o1,\n      o2' = if (s == 2) w else o2,",
         differs: |model, rust| model.owner != rust.owner,
       },
       // A thread waits for a permit while it holds another (W1, #256).
       Mutant {
         name: "waits-while-holding",
-        from: "action call(t: int, s: int): bool = callWith(t, s, false, false)",
-        to: "action call(t: int, s: int): bool = callWith(t, s, true, false)",
+        from: "action call(t: int, s: int): bool = callStep(t, s)",
+        to: "action call(t: int, s: int): bool = bugCallWaitingWhileHolding(t, s)",
         differs: |model, rust| model.last == WAITING && rust.last == REFUSED,
       },
       // A permit given back is left free instead of handed to the first
@@ -880,16 +890,16 @@ fn execution_permit_mbt_rejects_each_mutant() {
       // the permit, as before #259's wait.
       Mutant {
         name: "refuses-calling-thread-waiter",
-        from: "action call(t: int, s: int): bool = callWith(t, s, false, false)",
-        to: "action call(t: int, s: int): bool = callWith(t, s, false, true)",
+        from: "action call(t: int, s: int): bool = callStep(t, s)",
+        to: "action call(t: int, s: int): bool = bugCallIgnoringCallingThreadRun(t, s)",
         differs: |model, rust| model.last == CT_REFUSED && rust.last == WAITING,
       },
       // A calling-thread run that gives the permit back leaves it free
       // instead of handing it to the caller that waits for it.
       Mutant {
         name: "calling-thread-run-leaves-it-free",
-        from: "val w = if (took and not(barges)) nextOwner(s) else 0",
-        to: "val w = if (took and not(barges) and ctOwner.get(s) != t) nextOwner(s) else 0",
+        from: "val w = if (took and not(barges)) waiterOf(s) else 0",
+        to: "val w = if (took and not(barges) and not(isCt(s))) waiterOf(s) else 0",
         differs: |model, rust| model.owner != rust.owner,
       },
       // A thread whose calling-thread run holds a permit gives back another
