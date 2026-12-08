@@ -47,18 +47,45 @@ env:
 jobs:
   verify:
     name: Lean proofs
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Fork PRs always fall back to GitHub-hosted ubuntu-24.04 so untrusted PR
+    # code never runs on self-hosted Spark runners.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          && fromJSON('["self-hosted", "linux", "ARM64", "fraktor-lean"]')
+          || 'ubuntu-24.04' }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
 
+      - name: Detect prebaked Layer 1 (Aeneas + Lean + Mathlib)
+        id: prebaked
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          expected_toolchain=$(tr -d '[:space:]' < "$LEAN_DIR/lean-toolchain")
+          if [ -n "${AENEAS_PREBAKED_DIR:-}" ] \
+             && [ "${AENEAS_TAG:-}" = "${{ env.AENEAS_TAG }}" ] \
+             && [ "${LEAN_TOOLCHAIN_PREBAKED:-}" = "$expected_toolchain" ] \
+             && [ -x "${AENEAS_PREBAKED_DIR}/charon" ] \
+             && [ -d "${LEAN_PACKAGES_PREBAKED_DIR:-}" ]; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            ln -s "$AENEAS_PREBAKED_DIR" "$LEAN_DIR/.aeneas"
+            mkdir -p "$LEAN_DIR/.lake"
+            ln -s "$LEAN_PACKAGES_PREBAKED_DIR" "$LEAN_DIR/.lake/packages"
+            { "$LEAN_DIR/.aeneas/charon" version; "$LEAN_DIR/.aeneas/aeneas" -version; } | tee out/versions.txt
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Cache the Aeneas release
+        if: steps.prebaked.outputs.hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/aeneas-release
           key: aeneas-release-${{ env.AENEAS_TAG }}-${{ env.AENEAS_SHA256 }}-${{ env.AENEAS_LEAN_BUILD_SHA256 }}
 
       - name: Download and check the Aeneas release
+        if: steps.prebaked.outputs.hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p ~/aeneas-release out
@@ -78,6 +105,7 @@ jobs:
           tar xzf ~/aeneas-release/lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz -C .aeneas/backends/lean/.lake/build
 
       - name: Install the Charon toolchain
+        if: steps.prebaked.outputs.hit != 'true'
         run: |
           set -euo pipefail
           channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$LEAN_DIR/.aeneas/rust-toolchain")
@@ -169,35 +197,53 @@ jobs:
         run: echo "::warning::The committed Lean differs from the regenerated Lean; see generated.diff in the artifact."
 
       - name: Install Lean
+        if: steps.prebaked.outputs.hit != 'true'
         run: |
           set -euo pipefail
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Cache the Lean build
+      # Layer 1 (Mathlib + Aeneas deps): only needed on ubuntu-24.04 fallback.
+      - name: Cache Lean Layer 1 (dependencies)
+        if: steps.prebaked.outputs.hit != 'true'
         uses: actions/cache@v4
         with:
           path: |
-            ${{ env.LEAN_DIR }}/.lake
+            ${{ env.LEAN_DIR }}/.lake/packages
             ${{ env.LEAN_DIR }}/.aeneas/backends/lean/.lake
-          key: lean-build-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}
+          key: lean-deps-${{ runner.arch }}-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}
 
       - name: Fetch the Mathlib cache
+        if: steps.prebaked.outputs.hit != 'true'
         working-directory: ${{ env.LEAN_DIR }}
         run: lake exe cache get
+
+      # Layer 2 (fraktor-rs own modules, ~7.8 MB zstd): incremental cache with restore-keys.
+      - name: Cache Lean Layer 2 (project modules)
+        id: cache-layer2
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LEAN_DIR }}/.lake/build
+          key: lean-self-${{ runner.arch }}-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            lean-self-${{ runner.arch }}-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-
 
       - name: lake build (proofs against the regenerated Lean)
         working-directory: ${{ env.LEAN_DIR }}
         run: |
           set -euo pipefail
-          cp "$GITHUB_WORKSPACE/out/gen/Generated.lean" FraktorBits/Generated.lean
-          cp "$GITHUB_WORKSPACE/out/gen_child_selection/ChildSelection.lean" ChildSelection/Generated.lean
-          cp "$GITHUB_WORKSPACE/out/gen_round_up/Types.lean" "$GITHUB_WORKSPACE/out/gen_round_up/Funs.lean" RoundUp/
-          cp "$GITHUB_WORKSPACE/out/gen_token_bucket/Types.lean" "$GITHUB_WORKSPACE/out/gen_token_bucket/Funs.lean" TokenBucket/
-          cp "$GITHUB_WORKSPACE/out/gen_restart_history/Types.lean" "$GITHUB_WORKSPACE/out/gen_restart_history/Funs.lean" RestartHistory/
-          cp "$GITHUB_WORKSPACE/out/gen_syn_check/Judge.lean" syn-check/SynCheck/Judge.lean
-          cp "$GITHUB_WORKSPACE/out/gen_ledger_domain/Types.lean" "$GITHUB_WORKSPACE/out/gen_ledger_domain/Funs.lean" \
-            ledger-domain/LedgerDomain/
+          copy_if_changed() { cmp -s "$1" "$2" 2>/dev/null || cp "$1" "$2"; }
+          copy_if_changed "$GITHUB_WORKSPACE/out/gen/Generated.lean" FraktorBits/Generated.lean
+          copy_if_changed "$GITHUB_WORKSPACE/out/gen_child_selection/ChildSelection.lean" ChildSelection/Generated.lean
+          copy_if_changed "$GITHUB_WORKSPACE/out/gen_round_up/Types.lean" RoundUp/Types.lean
+          copy_if_changed "$GITHUB_WORKSPACE/out/gen_round_up/Funs.lean" RoundUp/Funs.lean
+          copy_if_changed "$GITHUB_WORKSPACE/out/gen_token_bucket/Types.lean" TokenBucket/Types.lean
+          copy_if_changed "$GITHUB_WORKSPACE/out/gen_token_bucket/Funs.lean" TokenBucket/Funs.lean
+          copy_if_changed "$GITHUB_WORKSPACE/out/gen_restart_history/Types.lean" RestartHistory/Types.lean
+          copy_if_changed "$GITHUB_WORKSPACE/out/gen_restart_history/Funs.lean" RestartHistory/Funs.lean
+          copy_if_changed "$GITHUB_WORKSPACE/out/gen_syn_check/Judge.lean" syn-check/SynCheck/Judge.lean
+          copy_if_changed "$GITHUB_WORKSPACE/out/gen_ledger_domain/Types.lean" ledger-domain/LedgerDomain/Types.lean
+          copy_if_changed "$GITHUB_WORKSPACE/out/gen_ledger_domain/Funs.lean" ledger-domain/LedgerDomain/Funs.lean
           lake build 2>&1 | tee "$GITHUB_WORKSPACE/out/lake_build.log"
           if grep -n "declaration uses .sorry." "$GITHUB_WORKSPACE/out/lake_build.log"; then exit 1; fi
 
