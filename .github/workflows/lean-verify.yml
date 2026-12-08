@@ -36,9 +36,11 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  AENEAS_TAG: nightly-2026.12.04-bdd300b
+  AENEAS_RELEASE_TAG: nightly-2026.12.04-bdd300b
   AENEAS_SHA256: 6cba7e7f82ac6b013419de71f91c769463ad94729e56fb0f9f784cbd5308174d
   AENEAS_LEAN_BUILD_SHA256: a606103049c98e63c1a11d2833b2dc3550315919f005fea7cb3edf54243ea01f
+  AENEAS_SHA256_ARM64: 4eb4a3a79fb09be7754cd2f13e0c4acf76ed848c56b62de2b78bbb5316789685
+  AENEAS_LEAN_BUILD_SHA256_ARM64: b6f406a39cd49e9e69c72cb789c324e801110131a7d60bad7a656a24f9f246bf
   LEAN_DIR: tools/lean
   CHILD_SELECTION_START: crate::kernel::actor_ref::single_child::SingleChild::pick_from,crate::kernel::actor_ref::uid_selector::UidSelector::from_raw,crate::kernel::actor_ref::uid_selector::UidSelector::ANY,crate::kernel::actor_ref::actor_uid::ActorUid::new,crate::kernel::actor_ref::actor_uid::ActorUid::UNDEFINED,crate::kernel::actor_ref::parent_cell::ParentCell::from_current
   BITS_START: crate::kernel::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::frequency_sketch::bits::Bits::power_of_two_exponent
@@ -63,10 +65,13 @@ jobs:
           set -euo pipefail
           mkdir -p out
           expected_toolchain=$(tr -d '[:space:]' < "$LEAN_DIR/lean-toolchain")
+          prebaked_aeneas_tag="${AENEAS_TAG_PREBAKED:-${AENEAS_TAG:-}}"
           if [ -n "${AENEAS_PREBAKED_DIR:-}" ] \
-             && [ "${AENEAS_TAG:-}" = "${{ env.AENEAS_TAG }}" ] \
+             && [ -n "$prebaked_aeneas_tag" ] \
+             && [ "$prebaked_aeneas_tag" = "$AENEAS_RELEASE_TAG" ] \
              && [ "${LEAN_TOOLCHAIN_PREBAKED:-}" = "$expected_toolchain" ] \
              && [ -x "${AENEAS_PREBAKED_DIR}/charon" ] \
+             && [ -x "${AENEAS_PREBAKED_DIR}/aeneas" ] \
              && [ -d "${LEAN_PACKAGES_PREBAKED_DIR:-}" ]; then
             echo "hit=true" >> "$GITHUB_OUTPUT"
             ln -s "$AENEAS_PREBAKED_DIR" "$LEAN_DIR/.aeneas"
@@ -82,27 +87,47 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/aeneas-release
-          key: aeneas-release-${{ env.AENEAS_TAG }}-${{ env.AENEAS_SHA256 }}-${{ env.AENEAS_LEAN_BUILD_SHA256 }}
+          key: aeneas-release-${{ runner.arch }}-${{ env.AENEAS_RELEASE_TAG }}-${{ runner.arch == 'ARM64' && env.AENEAS_SHA256_ARM64 || env.AENEAS_SHA256 }}-${{ runner.arch == 'ARM64' && env.AENEAS_LEAN_BUILD_SHA256_ARM64 || env.AENEAS_LEAN_BUILD_SHA256 }}
 
       - name: Download and check the Aeneas release
         if: steps.prebaked.outputs.hit != 'true'
         run: |
           set -euo pipefail
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64)
+              # The mirror of the upstream release in this repository (#1198):
+              # https://github.com/AeneasVerif/aeneas/releases/tag/$AENEAS_RELEASE_TAG
+              base="https://github.com/ideo-plus/fraktor-rs/releases/download/aeneas-mirror-$AENEAS_RELEASE_TAG"
+              aeneas_tar="aeneas-linux-x86_64.tar.gz"
+              lean_build_tar="lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz"
+              aeneas_sha="$AENEAS_SHA256"
+              lean_build_sha="$AENEAS_LEAN_BUILD_SHA256"
+              ;;
+            aarch64|arm64)
+              base="https://github.com/AeneasVerif/aeneas/releases/download/$AENEAS_RELEASE_TAG"
+              aeneas_tar="aeneas-linux-aarch64.tar.gz"
+              lean_build_tar="lean-build-aeneas-aarch64-unknown-linux-gnu.tar.gz"
+              aeneas_sha="$AENEAS_SHA256_ARM64"
+              lean_build_sha="$AENEAS_LEAN_BUILD_SHA256_ARM64"
+              ;;
+            *)
+              echo "::error::Unsupported architecture for Aeneas fallback: $arch" >&2
+              exit 1
+              ;;
+          esac
           mkdir -p ~/aeneas-release out
           cd ~/aeneas-release
-          # The mirror of the upstream release in this repository (#1198):
-          # https://github.com/AeneasVerif/aeneas/releases/tag/$AENEAS_TAG
-          base="https://github.com/ideo-plus/fraktor-rs/releases/download/aeneas-mirror-$AENEAS_TAG"
-          for name in aeneas-linux-x86_64.tar.gz lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz; do
+          for name in "$aeneas_tar" "$lean_build_tar"; do
             [ -f "$name" ] || curl -sSfL -o "$name" "$base/$name"
           done
           printf '%s  %s\n%s  %s\n' \
-            "$AENEAS_SHA256" aeneas-linux-x86_64.tar.gz \
-            "$AENEAS_LEAN_BUILD_SHA256" lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz | sha256sum -c -
+            "$aeneas_sha" "$aeneas_tar" \
+            "$lean_build_sha" "$lean_build_tar" | sha256sum -c -
           cd "$GITHUB_WORKSPACE/$LEAN_DIR"
           mkdir -p .aeneas/backends/lean/.lake/build
-          tar xzf ~/aeneas-release/aeneas-linux-x86_64.tar.gz -C .aeneas
-          tar xzf ~/aeneas-release/lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz -C .aeneas/backends/lean/.lake/build
+          tar xzf "$HOME/aeneas-release/$aeneas_tar" -C .aeneas
+          tar xzf "$HOME/aeneas-release/$lean_build_tar" -C .aeneas/backends/lean/.lake/build
 
       - name: Install the Charon toolchain
         if: steps.prebaked.outputs.hit != 'true'
@@ -200,7 +225,9 @@ jobs:
         if: steps.prebaked.outputs.hit != 'true'
         run: |
           set -euo pipefail
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          if ! command -v elan >/dev/null 2>&1; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       # Layer 1 (Mathlib + Aeneas deps): only needed on ubuntu-24.04 fallback.
@@ -211,7 +238,7 @@ jobs:
           path: |
             ${{ env.LEAN_DIR }}/.lake/packages
             ${{ env.LEAN_DIR }}/.aeneas/backends/lean/.lake
-          key: lean-deps-${{ runner.arch }}-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}
+          key: lean-deps-${{ runner.arch }}-${{ env.AENEAS_RELEASE_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}
 
       - name: Fetch the Mathlib cache
         if: steps.prebaked.outputs.hit != 'true'
@@ -224,9 +251,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.LEAN_DIR }}/.lake/build
-          key: lean-self-v2-${{ runner.arch }}-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-${{ github.sha }}
+          key: lean-self-v2-${{ runner.arch }}-${{ env.AENEAS_RELEASE_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-${{ github.sha }}
           restore-keys: |
-            lean-self-v2-${{ runner.arch }}-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-
+            lean-self-v2-${{ runner.arch }}-${{ env.AENEAS_RELEASE_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-
 
       # Aeneas's lakefile.lean sets `precompileModules := (IO.getEnv "CI").isNone` on AeneasMeta.
       # Unsetting CI matches the prebuilt Aeneas archive traces while keeping GITHUB_ACTIONS=true
