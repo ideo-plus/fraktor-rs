@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: stash
+domain_code: STASH
+requirements:
+  - id: EARS-STASH-001
+    parent: SRS-STASH-001
+    pattern: ubiquitous
+    text: 有界 Stash を持つアクターは、常に退避済みメッセージの件数を設定された stash 容量の上限以下に保たなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:181-189
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:138-150
+  - id: EARS-STASH-002
+    parent: SRS-STASH-002
+    pattern: unwanted
+    text: もし unstashAll により退避済みメッセージを戻す際に有界メールボックスの空き容量を超えた場合、システムはより新しい退避メッセージをメールボックス先頭へ残し、溢れた最古側のメッセージを新しい溢れから順に DeadLetters へ配送しなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:217-251
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:122-136
+  - id: EARS-STASH-003
+    parent: SRS-STASH-003
+    pattern: event_driven
+    text: 退避済みメッセージを持つアクターが停止するとき、システムは退避済みメッセージを破棄せず順序どおりにメールボックスへ戻してから未処理分を DeadLetters へ配送しなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:93-101
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:133-136
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:148-150
+  - id: EARS-STASH-004
+    parent: SRS-STASH-004
+    pattern: event_driven
+    text: 退避された Terminated メッセージが unstashAll によりメールボックスから溢れて DeadLetters へ出たとき、システムは生存中のアクターに対する Terminated 再受信登録を維持し、再送された Terminated を 1 回だけ受信できるようにしなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:265-276
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:83-98
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:186-190

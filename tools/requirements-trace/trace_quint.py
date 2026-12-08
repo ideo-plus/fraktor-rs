@@ -73,7 +73,7 @@ def _split_top_level(body: str, sep: str) -> list[str]:
 
 def _val_rhs(text: str, name: str) -> str | None:
     """`val <name> = ...` の右辺（次のトップレベル宣言または閉じた波括弧まで）。"""
-    match = re.search(rf"^\s*val\s+{re.escape(name)}\s*=", text, re.M)
+    match = re.search(rf"^\s*val\s+{re.escape(name)}(?:\s*:\s*bool)?\s*=", text, re.M)
     if not match:
         return None
     rest = text[match.end():]
@@ -93,12 +93,13 @@ def _val_rhs(text: str, name: str) -> str | None:
 
 
 def _extract_invariants(text: str, root: str, seen: set[str] | None = None) -> set[str] | None:
-    """`val <root> = and { ... }` または `val <root> = a and b ...` から不変条件の名を拾う。"""
+    """`and`・`all` のブロックまたは中置の `and` から不変条件の名を拾う。"""
     seen = set() if seen is None else seen
     if root in seen:
         return None
     seen.add(root)
-    block = _block_after(text, re.compile(rf"\bval\s+{re.escape(root)}\s*=\s*and\s*\{{"))
+    block = _block_after(
+        text, re.compile(rf"\bval\s+{re.escape(root)}(?:\s*:\s*bool)?\s*=\s*(?:and|all)\s*\{{"))
     if block is not None:
         raw_terms = [t.strip() for t in _split_top_level(block, ",") if t.strip()]
     else:
