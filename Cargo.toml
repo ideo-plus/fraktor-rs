@@ -9,6 +9,7 @@ members = [
     "crates/fraktor-actor-typed",
     "crates/fraktor-testkit",
     "crates/fraktor-testkit-typed",
+    "examples",
 ]
 resolver = "2"
 
