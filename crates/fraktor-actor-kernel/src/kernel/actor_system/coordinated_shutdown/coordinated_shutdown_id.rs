@@ -57,7 +57,7 @@ impl ExtensionId for CoordinatedShutdownId {
       | _ => stream.publish(Info::new(String::from(LOG_SOURCE), LOG_CLASS, &message)),
     });
     let coordinated =
-      CoordinatedShutdown::new(settings, system.scheduler(), system.default_task_executor(), log, &SpinLockFactory);
+      CoordinatedShutdown::new(settings, system.scheduler(), system.internal_task_executor(), log, &SpinLockFactory);
     coordinated.init(system.downgrade(), system.when_terminated());
     Ok(coordinated)
   }

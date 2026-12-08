@@ -158,16 +158,44 @@ fn settings(enabled_b: bool, recover_b: bool, timeout: Duration) -> CoordinatedS
 
 type LogLines = Arc<Mutex<Vec<(LogLevel, String)>>>;
 
-fn shutdown_with(
+/// A [`TaskExecutor`] that queues submitted tasks until [`drain`](Self::drain)
+/// runs them outside the submitter's stack and locks (#1229).
+#[derive(Default)]
+struct QueuedTaskExecutor {
+  tasks: Mutex<alloc::collections::VecDeque<Box<dyn FnOnce() + Send>>>,
+}
+
+impl QueuedTaskExecutor {
+  fn drain(&self) {
+    while let Some(task) = self.tasks.lock().unwrap().pop_front() {
+      task();
+    }
+  }
+}
+
+impl TaskExecutor for QueuedTaskExecutor {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) {
+    self.tasks.lock().unwrap().push_back(task);
+  }
+}
+
+fn shutdown_with_executor(
   settings: CoordinatedShutdownSettings,
   scheduler: &Arc<TestScheduler>,
+  executor: Arc<dyn TaskExecutor>,
 ) -> (CoordinatedShutdown, LogLines) {
   let lines: LogLines = Arc::new(Mutex::new(Vec::new()));
   let recorded = Arc::clone(&lines);
   let log: ShutdownLog = Arc::new(move |level, message| recorded.lock().unwrap().push((level, message)));
   let scheduler: Arc<dyn Scheduler> = Arc::clone(scheduler) as Arc<dyn Scheduler>;
-  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
   (CoordinatedShutdown::new(settings, scheduler, executor, log, &SpinLockFactory), lines)
+}
+
+fn shutdown_with(
+  settings: CoordinatedShutdownSettings,
+  scheduler: &Arc<TestScheduler>,
+) -> (CoordinatedShutdown, LogLines) {
+  shutdown_with_executor(settings, scheduler, Arc::new(InlineTaskExecutor::new()))
 }
 
 fn shutdown() -> (CoordinatedShutdown, Arc<TestScheduler>) {
@@ -215,6 +243,16 @@ impl Completion {
       slot.1.take()
     };
     if let Some(waker) = waker {
+      waker.wake();
+    }
+  }
+
+  /// Completes the slot and calls `waker.wake()` while still holding the
+  /// future's mutex, proving that `wake()` never polls synchronously (#1229).
+  fn complete_under_lock(&self, result: TaskResult) {
+    let mut slot = self.slot.lock().unwrap();
+    slot.0 = Some(result);
+    if let Some(waker) = slot.1.take() {
       waker.wake();
     }
   }
@@ -523,4 +561,85 @@ fn a_timeout_that_fires_while_a_task_is_polled_wins_over_its_end() {
     },
     | other => panic!("the phase that does not recover times out: {other:?}"),
   }
+}
+
+/// `coordinatedShutdownTerminationWatcher` receives `Terminated` while the
+/// system's permit is held; its wake must only queue the drive so the next
+/// phase (`actor-system-terminate`) runs after the permit is released,
+/// preventing `already borrowed` panics on `no_std` hosts with
+/// `context_id = None` (#1229).
+#[test]
+fn termination_watcher_wake_runs_next_phase_outside_executor_permit() {
+  struct QueueBoundary(Mutex<alloc::collections::VecDeque<crate::kernel::message::Envelope>>);
+
+  impl crate::kernel::executor::ShardBoundary for QueueBoundary {
+    fn post(&self, envelope: crate::kernel::message::Envelope) {
+      self.0.lock().unwrap().push_back(envelope);
+    }
+
+    fn poll(&self) -> Option<crate::kernel::message::Envelope> {
+      self.0.lock().unwrap().pop_front()
+    }
+
+    fn poll_within(&self, _max: Duration) -> Option<crate::kernel::message::Envelope> {
+      self.poll()
+    }
+
+    fn has_pending(&self) -> bool {
+      !self.0.lock().unwrap().is_empty()
+    }
+
+    fn close(&self) {
+      self.0.lock().unwrap().clear();
+    }
+  }
+
+  struct Idle;
+
+  impl crate::kernel::actor::Actor for Idle {
+    fn receive(&mut self, _: &mut crate::kernel::actor::ActorContext<'_>, _: crate::kernel::message::Message) {}
+  }
+
+  let mut system = crate::kernel::actor_system::ActorSystem::new(
+    "CoordinatedShutdownNoReenterPermit",
+    Arc::new(QueueBoundary(Mutex::new(alloc::collections::VecDeque::new()))),
+  );
+  let co = system
+    .register_extension(&crate::kernel::actor_system::coordinated_shutdown::CoordinatedShutdownId)
+    .expect("the extension is created");
+  let actor = system.actor_of(crate::kernel::actor::Props::new(|| Idle));
+  system.run_until_idle();
+  co.add_actor_termination_task("before-actor-system-terminate", "watch-idle", &actor, None).unwrap();
+
+  let weak = system.downgrade();
+  let watched = actor.clone();
+  let permit_was_free = Arc::new(AtomicBool::new(false));
+  let observed = Arc::clone(&permit_was_free);
+  co.add_task("actor-system-terminate", "check-permit-free", move || {
+    // Calling `weak.is_actor_terminated(&watched)` from another thread acquires
+    // the permit without same-thread reentry; it panics with `already borrowed`
+    // if the waking `FunctionRef` held the permit across the phase transition.
+    let free = std::thread::scope(|scope| {
+      scope
+        .spawn(|| {
+          std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| weak.is_actor_terminated(&watched))).is_ok()
+        })
+        .join()
+        .unwrap()
+    });
+    observed.store(free, Ordering::SeqCst);
+    ready(TaskResult::Ok(()))
+  })
+  .unwrap();
+
+  let result = co.run(UnknownReason);
+  system.run_until_idle();
+  assert!(!result.is_completed(), "shutdown waits for the watched actor");
+
+  system.stop(&actor);
+  system.run_until_idle();
+
+  assert!(permit_was_free.load(Ordering::SeqCst), "actor-system-terminate ran while the system permit was released");
+  assert!(matches!(result.result(), Some(Ok(()))), "the run completed cleanly: {result:?}");
+  assert!(system.when_terminated().is_completed(), "the system terminated cleanly");
 }

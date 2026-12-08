@@ -23,10 +23,11 @@
 //! compared with the model's. `coordinated_shutdown_tasks_matches_quint_spec`
 //! replays random traces through `quint-connect` (the quint job).
 //!
-//! The negative control replays one run of each of five mutants of the spec:
+//! The negative control replays one run of each of six mutants of the spec:
 //! a phase starts its cancelled tasks, a task added to the running phase joins
 //! it, a phase that does not recover goes on at its deadline, the next phase
-//! opens when the first task of a phase ends, and a second run starts over.
+//! opens when the first task of a phase ends, a second run starts over, and
+//! waking a task polls and advances the phase inline (#1229).
 //! Each run ends at the step the mutant changes, and the shutdown must differ
 //! from the mutant there.
 
@@ -43,10 +44,10 @@ use quint_connect::{Config, Driver, Result, State, Step};
 use serde::Deserialize;
 
 use super::super::CoordinatedShutdown;
-use super::{settings, shutdown_with, Completion, TestScheduler};
+use super::{settings, shutdown_with_executor, Completion, QueuedTaskExecutor, TestScheduler};
 use crate::kernel::actor_system::coordinated_shutdown::{CoordinatedShutdownFuture, Reason};
 use crate::kernel::routing::TimeoutException;
-use crate::kernel::scheduler::Cancellable;
+use crate::kernel::scheduler::{Cancellable, TaskExecutor};
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::{pick_bool, pick_i64, run_mbt};
 
@@ -86,6 +87,7 @@ struct Runs {
   abort_on_failure_test: Vec<FixtureStep>,
   late_start_times_out_test: Vec<FixtureStep>,
   skip_disabled_phase_test: Vec<FixtureStep>,
+  wake_queues_without_polling_test: Vec<FixtureStep>,
 }
 
 impl Runs {
@@ -93,7 +95,7 @@ impl Runs {
     itf::from_str(text).expect("decode the coordinated shutdown traces")
   }
 
-  fn all(&self) -> [(&'static str, &[FixtureStep]); 10] {
+  fn all(&self) -> [(&'static str, &[FixtureStep]); 11] {
     [
       ("runOrderedPhasesTest", self.run_ordered_phases_test.as_slice()),
       ("cancelShutdownTasksTest", self.cancel_shutdown_tasks_test.as_slice()),
@@ -105,6 +107,7 @@ impl Runs {
       ("abortOnFailureTest", self.abort_on_failure_test.as_slice()),
       ("lateStartTimesOutTest", self.late_start_times_out_test.as_slice()),
       ("skipDisabledPhaseTest", self.skip_disabled_phase_test.as_slice()),
+      ("wakeQueuesWithoutPollingTest", self.wake_queues_without_polling_test.as_slice()),
     ]
   }
 }
@@ -157,6 +160,7 @@ struct ShutdownState {
 struct ShutdownDriver {
   shutdown: CoordinatedShutdown,
   scheduler: Arc<TestScheduler>,
+  executor: Arc<QueuedTaskExecutor>,
   handles: BTreeMap<i64, Arc<dyn Cancellable>>,
   started: Arc<Mutex<BTreeSet<i64>>>,
   completions: BTreeMap<i64, Completion>,
@@ -174,10 +178,16 @@ impl Default for ShutdownDriver {
 impl ShutdownDriver {
   fn new(enabled_b: bool, recover_b: bool) -> Self {
     let scheduler = Arc::new(TestScheduler::default());
-    let (shutdown, _) = shutdown_with(settings(enabled_b, recover_b, TICK * 2), &scheduler);
+    let executor = Arc::new(QueuedTaskExecutor::default());
+    let (shutdown, _) = shutdown_with_executor(
+      settings(enabled_b, recover_b, TICK * 2),
+      &scheduler,
+      Arc::clone(&executor) as Arc<dyn TaskExecutor>,
+    );
     Self {
       shutdown,
       scheduler,
+      executor,
       handles: BTreeMap::new(),
       started: Arc::new(Mutex::new(BTreeSet::new())),
       completions: BTreeMap::new(),
@@ -223,16 +233,20 @@ impl ShutdownDriver {
     self.run = Some(run);
   }
 
-  /// Gives task `id` its result. The outcome is what its future returns
-  /// when the shutdown polls it.
+  /// Gives task `id` its result and wakes it while holding the future's
+  /// lock. The outcome is recorded only when `drive` polls the future (#1229).
   fn complete(&mut self, id: i64, succeeded: bool) {
     let result = if succeeded { Ok(()) } else { Err(Box::from("the task failed")) };
-    self.completions[&id].complete(result);
+    self.completions[&id].complete_under_lock(result);
   }
 
   fn tick(&mut self) {
     self.now += 1;
     self.scheduler.advance(TICK);
+  }
+
+  fn drive(&mut self) {
+    self.executor.drain();
   }
 
   /// Takes one action of the model, written as the run writes it.
@@ -249,6 +263,7 @@ impl ShutdownDriver {
       | "start" => self.start(int(0), int(1)),
       | "complete" => self.complete(int(0), flag(1)),
       | "tick" => self.tick(),
+      | "drive" => self.drive(),
       | action => return Err(std::io::Error::other(format!("unknown shutdown action: {action}")).into()),
     }
     Ok(())
@@ -330,6 +345,7 @@ impl Driver for ShutdownDriver {
       | "start" => self.start(pick_i64(step, "reason")?, pick_i64(step, "from")?),
       | "complete" => self.complete(pick_i64(step, "id")?, pick_bool(step, "succeeded")?),
       | "tick" => self.tick(),
+      | "drive" => self.drive(),
       | action => return Err(std::io::Error::other(format!("unknown shutdown action: {action}")).into()),
     }
     Ok(())
@@ -365,7 +381,7 @@ fn coordinated_shutdown_rejects_each_mutant_at_the_step_it_changes() {
     (
       include_str!("../../../../../fraktor-actor/tests/coordinated_shutdown_tasks_cancelled_task_runs_traces.json"),
       "cancelShutdownTasksTest",
-      "start(1, 1)",
+      "drive",
     ),
     (
       include_str!(
@@ -377,19 +393,24 @@ fn coordinated_shutdown_rejects_each_mutant_at_the_step_it_changes() {
     (
       include_str!("../../../../../fraktor-actor/tests/coordinated_shutdown_tasks_timeout_ignores_recover_traces.json"),
       "abortAtDeadlineTest",
-      "tick",
+      "drive",
     ),
     (
       include_str!(
         "../../../../../fraktor-actor/tests/coordinated_shutdown_tasks_next_phase_after_first_completion_traces.json"
       ),
       "runOrderedPhasesTest",
-      "complete(3, true)",
+      "drive",
     ),
     (
       include_str!("../../../../../fraktor-actor/tests/coordinated_shutdown_tasks_second_run_restarts_traces.json"),
       "runFromPhaseOnceTest",
       "start(1, 1)",
+    ),
+    (
+      include_str!("../../../../../fraktor-actor/tests/coordinated_shutdown_tasks_wake_polls_inline_traces.json"),
+      "wakeQueuesWithoutPollingTest",
+      "complete(1, true)",
     ),
   ];
   for (traces, run, at) in mutants {

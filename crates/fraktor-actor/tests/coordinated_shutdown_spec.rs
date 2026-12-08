@@ -456,7 +456,7 @@ fn coordinated_shutdown_must_run_ordered_phases() {
 // CoordinatedShutdown must "cancel shutdown tasks".
 #[test]
 fn coordinated_shutdown_must_cancel_shutdown_tasks() {
-  let shutdown = Shutdown::new(vec![("a", empty_phase())]);
+  let mut shutdown = Shutdown::new(vec![("a", empty_phase())]);
   let probe = Messages::default();
   let create_task = |message: &'static str| {
     let probe = probe.clone();
@@ -478,6 +478,7 @@ fn coordinated_shutdown_must_cancel_shutdown_tasks() {
   assert!(task2.is_cancelled());
 
   let result = shutdown.co.run(UnknownReason);
+  shutdown.system.run_until_idle();
   assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
   let messages = probe.received();
   assert_eq!(messages.len(), 2);
@@ -490,7 +491,7 @@ fn coordinated_shutdown_must_cancel_shutdown_tasks() {
 // CoordinatedShutdown must "re-register the same task if requested".
 #[test]
 fn coordinated_shutdown_must_re_register_the_same_task_if_requested() {
-  let shutdown = Shutdown::new(vec![("a", empty_phase())]);
+  let mut shutdown = Shutdown::new(vec![("a", empty_phase())]);
   let test_probe = Messages::default();
 
   let task_name = "labor";
@@ -514,6 +515,7 @@ fn coordinated_shutdown_must_re_register_the_same_task_if_requested() {
   assert!(task1.is_cancelled());
 
   let result = shutdown.co.run(UnknownReason);
+  shutdown.system.run_until_idle();
   assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
   let messages = test_probe.received();
   assert_eq!(messages.len(), 2);
@@ -587,7 +589,7 @@ fn coordinated_shutdown_must_honor_registration_and_cancellation_in_later_phases
 // CoordinatedShutdown must "cancel tasks across threads".
 #[test]
 fn coordinated_shutdown_must_cancel_tasks_across_threads() {
-  let shutdown = Shutdown::new(vec![("a", empty_phase()), ("b", phase(&["a"]))]);
+  let mut shutdown = Shutdown::new(vec![("a", empty_phase()), ("b", phase(&["a"]))]);
   let co: Weak<CoordinatedShutdown> = Arc::downgrade(&shutdown.co);
   let test_probe = Messages::default();
 
@@ -628,6 +630,7 @@ fn coordinated_shutdown_must_cancel_tasks_across_threads() {
   });
 
   let result = shutdown.co.run(UnknownReason);
+  shutdown.system.run_until_idle();
   assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
   let messages = test_probe.received();
   assert_eq!(messages.len(), 20);
@@ -640,13 +643,14 @@ fn coordinated_shutdown_must_cancel_tasks_across_threads() {
 // CoordinatedShutdown must "run from a given phase".
 #[test]
 fn coordinated_shutdown_must_run_from_a_given_phase() {
-  let shutdown = Shutdown::new(vec![("a", empty_phase()), ("b", phase(&["a"])), ("c", phase(&["b", "a"]))]);
+  let mut shutdown = Shutdown::new(vec![("a", empty_phase()), ("b", phase(&["a"])), ("c", phase(&["b", "a"]))]);
   let test_actor = Messages::default();
   shutdown.co.add_task("a", "a1", tell(&test_actor, "A")).unwrap();
   shutdown.co.add_task("b", "b1", tell(&test_actor, "B")).unwrap();
   shutdown.co.add_task("c", "c1", tell(&test_actor, "C")).unwrap();
 
   let result = shutdown.co.run_from(CustomReason, Some("b"));
+  shutdown.system.run_until_idle();
 
   assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
   assert_eq!(test_actor.received(), ["B", "C"]);
@@ -660,12 +664,13 @@ fn is_custom_reason(reason: Option<Arc<dyn Reason>>) -> bool {
 // CoordinatedShutdown must "only run once".
 #[test]
 fn coordinated_shutdown_must_only_run_once() {
-  let shutdown = Shutdown::new(vec![("a", empty_phase())]);
+  let mut shutdown = Shutdown::new(vec![("a", empty_phase())]);
   let test_actor = Messages::default();
   shutdown.co.add_task("a", "a1", tell(&test_actor, "A")).unwrap();
   assert!(shutdown.co.shutdown_reason().is_none());
 
   let first = shutdown.co.run(CustomReason);
+  shutdown.system.run_until_idle();
   assert!(matches!(first.result(), Some(Ok(()))), "the run succeeds: {first:?}");
   assert!(is_custom_reason(shutdown.co.shutdown_reason()));
   assert_eq!(test_actor.received(), ["A"]);
@@ -716,6 +721,7 @@ fn coordinated_shutdown_must_continue_after_timeout_or_failure() {
   shutdown.co.add_task("c", "c1", tell(&test_actor, "C")).unwrap();
 
   let result = shutdown.co.run(UnknownReason);
+  shutdown.system.run_until_idle();
 
   assert_eq!(test_actor.received(), ["A"], "b waits for a2 although a1 failed");
   assert!(shutdown.advance_until(Duration::from_secs(1), || test_actor.received().len() > 1));
@@ -751,6 +757,7 @@ fn coordinated_shutdown_must_abort_if_recover_is_off() {
   shutdown.co.add_task("c", "c1", tell(&test_actor, "C")).unwrap();
 
   let result = shutdown.co.run(UnknownReason);
+  shutdown.system.run_until_idle();
 
   assert_eq!(test_actor.received(), ["B"]);
   assert!(shutdown.advance_until(Duration::from_secs(1), || result.is_completed()));
@@ -784,6 +791,7 @@ fn coordinated_shutdown_must_skip_tasks_in_disabled_phase() {
   shutdown.co.add_task("c", "c1", tell(&test_actor, "C")).unwrap();
 
   let result = shutdown.co.run(UnknownReason);
+  shutdown.system.run_until_idle();
 
   assert_eq!(test_actor.received(), ["C"]);
   assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
@@ -798,7 +806,7 @@ fn coordinated_shutdown_must_skip_tasks_in_disabled_phase() {
 // in earlier phase".
 #[test]
 fn coordinated_shutdown_must_be_possible_to_add_tasks_in_later_phase_from_task_in_earlier_phase() {
-  let shutdown = Shutdown::new(vec![("a", empty_phase()), ("b", phase(&["a"]))]);
+  let mut shutdown = Shutdown::new(vec![("a", empty_phase()), ("b", phase(&["a"]))]);
   let co: Weak<CoordinatedShutdown> = Arc::downgrade(&shutdown.co);
   let test_actor = Messages::default();
   shutdown
@@ -814,6 +822,7 @@ fn coordinated_shutdown_must_be_possible_to_add_tasks_in_later_phase_from_task_i
     .unwrap();
 
   let result = shutdown.co.run(UnknownReason);
+  shutdown.system.run_until_idle();
 
   assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
   assert_eq!(test_actor.received(), ["A", "B"]);
