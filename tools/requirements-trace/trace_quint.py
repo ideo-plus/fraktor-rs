@@ -193,7 +193,7 @@ def _action_heads(body: str) -> list[str]:
 
 
 def _extract_step_actions(text: str, step_action: str, seen: set[str] | None = None) -> set[str] | None:
-    """`action <step_action> = any { ... }`・`{ ... any { ... } }`・委譲 `action step = stepWith(...)` から action を拾う。"""
+    """直下の `any`、`{ ... }` や `all { ... }` 内の `any`、委譲先から action を拾う。"""
     seen = set() if seen is None else seen
     if step_action in seen:
         return None
@@ -201,7 +201,8 @@ def _extract_step_actions(text: str, step_action: str, seen: set[str] | None = N
     direct = _block_after(text, re.compile(rf"\baction\s+{re.escape(step_action)}(?:\([^)]*\))?(?:\s*:\s*bool)?\s*=\s*any\s*\{{"))
     if direct is not None:
         return set(_action_heads(direct))
-    block = _block_after(text, re.compile(rf"\baction\s+{re.escape(step_action)}(?:\([^)]*\))?(?:\s*:\s*bool)?\s*=\s*\{{"))
+    block = _block_after(
+        text, re.compile(rf"\baction\s+{re.escape(step_action)}(?:\([^)]*\))?(?:\s*:\s*bool)?\s*=\s*(?:all\s*)?\{{"))
     if block is not None:
         inner_any = _block_after(block, re.compile(r"\bany\s*\{"))
         if inner_any is not None:

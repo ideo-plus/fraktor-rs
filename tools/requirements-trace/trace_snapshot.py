@@ -17,8 +17,8 @@ from trace_refs import _pekko_refs, source_case_files
 from trace_rules import PEKKO_REF, Context
 from trace_model import REQUIREMENTS
 
-CASE = re.compile(r'^\s*s?"((?:[^"\\]|\\.)*)"\s+(?:taggedAs\b[^{]*?)?in'
-                  r'(?:\s+EventFilter\b[^{]*?\.intercept)?\s*\{')
+CASE = re.compile(r'^[ \t]*s?"((?:[^"\\\n]|\\.)*)"[ \t]+(?:taggedAs\b[^{};\n]*(?:\n[^{};\n]*)?[ \t]+)?in'
+                  r'(?:[ \t]+EventFilter\b[^{\n]*?\.intercept)?[ \t]*\{', re.M)
 ABSTRACT_CLASS = re.compile(r"^\s*abstract\s+class\s+(\w+)\b")
 SUBCLASS = re.compile(r'^\s*class\s+(\w+)\b[^\{]*\bextends\s+(\w+)\s*\(\s*"([^"]+)"')
 
@@ -48,12 +48,11 @@ def _class_end(lines: list[str], start_idx: int) -> int:
 
 
 def spec_cases(text: str) -> list[dict]:
-    """ScalaTest のケースを行番号つきで拾う。補間文字列と `EventFilter(...).intercept` も扱う。
+    """ScalaTest のケースを行番号つきで拾う。補間文字列、改行を挟む `taggedAs`、`EventFilter(...).intercept` も扱う。
     同一ファイル内の `abstract class Base` を継承する具象クラス `class Sub extends Base("Suite")` が
     ある場合は、基底クラスのケースを各具象スイート名で展開する。"""
     lines = text.splitlines()
-    raw = [{"line": number, "name": m.group(1)} for number, line in enumerate(lines, 1)
-           if (m := CASE.match(line))]
+    raw = [{"line": text.count("\n", 0, m.start()) + 1, "name": m.group(1)} for m in CASE.finditer(text)]
     bases: dict[str, tuple[int, int]] = {}
     subs: list[tuple[str, str, int, int]] = []
     for idx, line in enumerate(lines):

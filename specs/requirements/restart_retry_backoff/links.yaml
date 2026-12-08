@@ -151,6 +151,12 @@ source_cases:
   gaps:
   - GAP-SRR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RestartSpec.scala
+  case: reset exponential backoff back to minimum when source runs for at least minimum backoff without completing
+  scenarios:
+  - SCN-SRR-001
+  gaps:
+  - GAP-SRR-002
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RestartSpec.scala
   case: reset maxRestarts when source runs for at least minimum backoff without completing
   scenarios:
   - SCN-SRR-001
@@ -193,6 +199,12 @@ source_cases:
   - SCN-SRR-001
   gaps:
   - GAP-SRR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RestartSpec.scala
+  case: reset exponential backoff back to minimum when sink runs for at least minimum backoff without completing
+  scenarios:
+  - SCN-SRR-001
+  gaps:
+  - GAP-SRR-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RestartSpec.scala
   case: reset maxRestarts when sink runs for at least minimum backoff without completing
   scenarios:

@@ -295,6 +295,10 @@
           "name": "not drop a pending last element on upstream finish"
         },
         {
+          "line": 239,
+          "name": "append zero weighted elements to a full group before timeout received, if downstream hasn't pulled yet"
+        },
+        {
           "line": 265,
           "name": "not emit an empty group if first element is heavier than maxWeight"
         },

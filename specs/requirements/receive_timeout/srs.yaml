@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: receive_timeout
+domain_code: RT
+requirements:
+  - id: SRS-RT-000
+    parent: null
+    title: Pekko v2.0.0 との ReceiveTimeout 振る舞い互換
+    description: ReceiveTimeout について、Apache Pekko v2.0.0 と外部から観察できる振る舞いが同じであること。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:79-352
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala:24-104
+  - id: SRS-RT-001
+    parent: SRS-RT-000
+    title: 有限タイムアウトの設定・解除・未指定時の抑止
+    description: 有限時間の受信タイムアウトを設定したときだけ期限を予約し、未指定または無限設定では予約を取り消し発火させないこと。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala:36-78
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:90-103
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:144-178
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:244-327
+  - id: SRS-RT-002
+    parent: SRS-RT-000
+    title: 通常メッセージと NotInfluenceReceiveTimeout による再予約・維持
+    description: タイムアウトに影響する通常メッセージ処理では有限タイムアウトを取り消して再予約し、NotInfluenceReceiveTimeout メッセージでは設定変更が無い限り既存の期限および発火状態を維持すること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:568-585
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala:49-93
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:122-142
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:180-218
+  - id: SRS-RT-003
+    parent: SRS-RT-000
+    title: 発火の単発性・noSender・キュー保存
+    description: 1 回の期限予約につき ReceiveTimeout は送信元なし（noSender）で最大 1 回発火し、一度メールボックスへ積まれた ReceiveTimeout は設定解除後も破棄せず保存すること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala:74-78
+      - actor/src/main/scala/org/apache/pekko/actor/Scheduler.scala:355-359
+  - id: SRS-RT-004
+    parent: SRS-RT-000
+    title: 停止・再起動と ReceiveTimeout の寿命管理
+    description: アクター停止時は受信タイムアウト設定と予約タスクを取り消して未処理分を破棄し、再起動時は設定とメールボックスを保持したまま期限を再予約すること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:160-185
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:287-291
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:330-350
+  - id: SRS-RT-005
+    parent: SRS-RT-000
+    title: 子アクター終了フックとタイムアウトの独立性
+    description: 子アクター停止時の handleChildTerminated フックは親のタイムアウトタスクをその場では取消・再予約せず、フック内の設定変更は次のメッセージ処理時の検査で反映すること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:327-351
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala:39-72
+  - id: SRS-RT-006
+    parent: SRS-RT-000
+    title: 0 遅延タイムアウト起動時の PoisonPill と FSM 状態タイムアウトの順序
+    description: preStart で 0 遅延の受信タイムアウトを設定した起動において、先着 PoisonPill 時の 2 回の 0 遅延送信の破棄と、FSM 初期化時の StateTimeout 先行配送を守ること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:568-585
+      - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:671-673
+      - actor/src/main/scala/org/apache/pekko/actor/LightArrayRevolverScheduler.scala:223-227
+      - actor/src/main/scala/org/apache/pekko/actor/FSM.scala:700-702
+      - actor/src/main/scala/org/apache/pekko/actor/FSM.scala:901-913

@@ -20,6 +20,10 @@
           "name": "backoff before restart"
         },
         {
+          "line": 163,
+          "name": "reset exponential backoff back to minimum when source runs for at least minimum backoff without completing"
+        },
+        {
           "line": 197,
           "name": "cancel the currently running source when cancelled"
         },
@@ -66,6 +70,10 @@
         {
           "line": 442,
           "name": "backoff before restart"
+        },
+        {
+          "line": 468,
+          "name": "reset exponential backoff back to minimum when sink runs for at least minimum backoff without completing"
         },
         {
           "line": 510,
