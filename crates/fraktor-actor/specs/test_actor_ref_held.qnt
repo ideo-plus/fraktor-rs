@@ -45,12 +45,6 @@
 // with the second decision pending. The deciders answer `Restart` or `Stop`
 // as the step picks; `test_actor_ref.qnt` covers the default strategy,
 // which stops an actor whose `post_restart` failed.
-// This model is the delivery of a `TestActorRef` or `TestFsmRef` whose recipe
-// names the hand-driven default dispatcher, as Pekko lets a recipe choose
-// (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
-// calling-thread dispatcher, handles a message on the sender's thread (#259,
-// `calling_thread_dispatch.qnt`); the same invariants of that default are not
-// yet modelled here, and #1972 rewrites them.
 module test_actor_ref_held {
   type Read = { kind: str, gen: int, failures: int, count: int }
 
@@ -100,6 +94,10 @@ module test_actor_ref_held {
   action initFatalB = initWith(true)
 
   val held = cAlive and pending != "none"
+  // `C` runs on CallingThread while `A` and `B` are hand-driven: `C`'s mailbox
+  // is suspended immediately when `C` itself or its direct parent `B` fails,
+  // whereas `A`'s `Suspend` to `B` waits in `B`'s hand-driven mailbox.
+  val cSuspended = cAlive and (pending == "B" or pending == "C")
 
   val current: Read = { kind: "value", gen: cGen, failures: cFailures, count: cCount }
 
@@ -129,16 +127,16 @@ module test_actor_ref_held {
     keepGhosts,
   }
 
-  action sendUser = all {
+  action sendUserWith(syncWhenRunning: bool): bool = all {
     cAlive,
     userSent < MaxUser,
-    cQueue < MaxQueue,
-    cQueue' = cQueue + 1,
+    (cSuspended or not(syncWhenRunning)) implies cQueue < MaxQueue,
+    cCount' = if (not(cSuspended) and syncWhenRunning) cCount + 1 else cCount,
+    cQueue' = if (cSuspended or not(syncWhenRunning)) cQueue + 1 else cQueue,
     userSent' = userSent + 1,
     cAlive' = cAlive,
     cGen' = cGen,
     cFailures' = cFailures,
-    cCount' = cCount,
     cFatal' = cFatal,
     bFatal' = bFatal,
     pending' = pending,
@@ -147,6 +145,8 @@ module test_actor_ref_held {
     lastRead' = lastRead,
     keepGhosts,
   }
+
+  action sendUser = sendUserWith(true)
 
   // The pending failure's parent decides. A restart or a stop of `A` or
   // `B` stops `C` with them, except that a restart of a `B` marked failed
@@ -225,8 +225,11 @@ module test_actor_ref_held {
   // A read outside a held decision sees every message queued before it.
   val readKeepsOrder = not(readSkippedQueue)
   val pendingOnlyWhileAlive = pending == "none" or cAlive
+  // On CallingThread (#259, #1972), `sendUser` runs synchronously whenever `C`'s
+  // mailbox is not suspended, so no user message sits queued then.
+  val synchronousWhileRunning = not(cSuspended) implies cQueue == 0
 
-  val invariant = readKeepsDecisions and readKeepsOrder and pendingOnlyWhileAlive
+  val invariant = readKeepsDecisions and readKeepsOrder and pendingOnlyWhileAlive and synchronousWhileRunning
 
   // ---- Bugs the negative controls inject. ----
 
@@ -247,9 +250,9 @@ module test_actor_ref_held {
   // `B`'s failure suspends `C`.
   action bugAncestorPerpetratorOnly = readWith(false, pending == "B" and bFatal and not(cFatal))
 
-  // Over-broad: every read is taken off the instance, so a running actor
-  // is read before the messages queued ahead of the read.
-  action bugDirectWhileRunning = readWith(true, false)
+  // Pre-#259 negative control: `sendUser` queues instead of running
+  // synchronously on CallingThread while `C` is running.
+  action bugSendUserQueuesWhileRunning = sendUserWith(false)
 
   // ---- Runs. ----
 
@@ -374,9 +377,8 @@ module test_actor_ref_held {
       .then(bugAncestorPerpetratorOnly)
       .expect(not(readKeepsDecisions) and lastRead.gen == 2)
 
-  run bugDirectWhileRunningTest =
+  run bugSendUserQueuesWhileRunningTest =
     init
-      .then(sendUser)
-      .then(bugDirectWhileRunning)
-      .expect(not(readKeepsOrder))
+      .then(bugSendUserQueuesWhileRunning)
+      .expect(not(synchronousWhileRunning) and not(invariant))
 }
