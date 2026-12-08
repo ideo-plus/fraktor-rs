@@ -112,6 +112,7 @@ pub struct ActorSystem {
   dead_letters: Weak<ActorRef>,
   pub(super) scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
+  execution_context: Arc<dyn TaskExecutor>,
   event_stream: EventStream,
   setup: ActorSystemSetup,
   pub(super) extensions: BTreeMap<TypeId, ExtensionEntry>,
@@ -223,6 +224,7 @@ impl ActorSystem {
     let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
     let scheduler = Executor::lend(&executor, |executor| executor.revolver_scheduler());
     let default_task_executor = Executor::lend(&executor, |executor| executor.default_task_executor());
+    let execution_context = Executor::lend(&executor, |executor| executor.execution_context());
     let system = WeakActorSystem::new(
       name.to_string(),
       Arc::downgrade(&executor),
@@ -282,6 +284,7 @@ impl ActorSystem {
       dead_letters,
       scheduler,
       default_task_executor,
+      execution_context,
       event_stream,
       setup,
       extensions: BTreeMap::new(),
@@ -655,6 +658,17 @@ impl ActorSystem {
   /// Returns the default task executor used for scheduled tasks on this system.
   pub fn default_task_executor(&self) -> Arc<dyn TaskExecutor> {
     Arc::clone(&self.default_task_executor)
+  }
+
+  /// Returns the execution context of the system's default dispatcher.
+  ///
+  /// Mirrors `ActorSystem.dispatcher` (`ActorSystem.scala:381`) when used as an
+  /// `ExecutionContext`: submitted tasks run on the default dispatcher's
+  /// executor without blocking the caller when the platform supplies threads,
+  /// task panics are caught and reported as `TaskInvocation` errors, and
+  /// explicit failures are reported under `org.apache.pekko.dispatch.Dispatcher`.
+  pub fn execution_context(&self) -> Arc<dyn TaskExecutor> {
+    Arc::clone(&self.execution_context)
   }
 
   /// Advances the system's scheduler by a single deterministic tick step.

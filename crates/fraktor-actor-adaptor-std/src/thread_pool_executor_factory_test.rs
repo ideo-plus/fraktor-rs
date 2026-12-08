@@ -21,6 +21,7 @@ use std::time::Duration;
 use fraktor_actor_port::DispatcherExecutorFactory;
 
 use super::ThreadPoolExecutorFactory;
+use crate::thread_pool_config::scaled_pool_size;
 
 #[test]
 fn each_executor_names_its_threads_after_the_name_it_was_made_with() {
@@ -47,4 +48,12 @@ fn a_pinned_executor_has_one_thread_whatever_the_factory_has() {
   for _ in 0..8 {
     assert_eq!(named.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(), Some("Factory-pinned-1"));
   }
+}
+
+#[test]
+fn default_dispatcher_uses_pekko_reference_conf_bounds() {
+  let factory = ThreadPoolExecutorFactory::default_dispatcher();
+  let threads = factory.threads().get();
+  assert_eq!(threads, scaled_pool_size(8, 1.0, 64));
+  assert!((8..=64).contains(&threads));
 }

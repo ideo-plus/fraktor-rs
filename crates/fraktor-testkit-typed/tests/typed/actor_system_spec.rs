@@ -174,8 +174,24 @@ fn has_a_working_thread_factory() {
 #[test]
 fn is_able_to_run_futures() {
   let mut sys = new_system("futures", Behaviors::empty::<String>());
+  let caller_thread = thread::current().id();
+  let (started_tx, started_rx) = mpsc::channel();
+  let (release_tx, release_rx) = mpsc::channel::<()>();
   let (sender, receiver) = mpsc::channel();
-  sys.execution_context().execute(Box::new(move || sender.send(42).expect("the test waits for the value")));
+  sys.execution_context().execute(Box::new(move || {
+    let worker_thread = thread::current().id();
+    let worker_name = thread::current().name().unwrap_or("").to_string();
+    started_tx.send((worker_thread, worker_name)).expect("send worker info");
+    release_rx.recv_timeout(Duration::from_secs(3)).expect("caller releases gate");
+    sender.send(42).expect("the test waits for the value");
+  }));
+  let (worker_thread, worker_name) = started_rx.recv_timeout(Duration::from_secs(3)).expect("task ran off-thread");
+  assert_ne!(worker_thread, caller_thread, "execution_context must not run on the caller thread");
+  assert!(
+    worker_name.starts_with("adapter-futures-pekko.actor.default-dispatcher-"),
+    "unexpected worker thread name: {worker_name:?}"
+  );
+  release_tx.send(()).expect("release worker");
   assert_eq!(receiver.recv_timeout(Duration::from_secs(3)), Ok(42));
   let _termination = sys.terminate();
   sys.classic().downgrade().run_until_idle();
