@@ -665,6 +665,28 @@ class MultiSpecAndSyntaxTests(unittest.TestCase):
         self.assertEqual(sym.actions, {"alpha", "bugBeta", "gamma"})
         self.assertEqual(sym.runs, {"okTest"})
 
+    def test_guarded_step_branches_collect_actions_without_guards(self):
+        from trace_quint import quint_symbols
+        qnt = """module m {
+  var x: int
+  val ready = x >= 0
+  action reset = x' = 0
+  action stop = x' = -1
+  action receive(i: int): bool = x' = i
+  action step = any {
+    all { ready, any { reset, stop } },
+    all {
+      ready,
+      nondet i = Set(1, 2).oneOf()
+      receive(i),
+    },
+  }
+  val invariant = ready
+}
+"""
+        sym = quint_symbols(qnt, "invariant", "step")
+        self.assertEqual(sym.actions, {"reset", "stop", "receive"})
+
     def test_inline_only_and_block_falls_back_to_invariant_root(self):
         from trace_quint import quint_symbols
         qnt = """module m {
