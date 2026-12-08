@@ -191,6 +191,18 @@ nodes:
     - test: stubbed_actor_context_must_propagate_child_start_panic_on_spawn
       kind: auxiliary
       reason: "#1361 で追加した、子の start の panic が spawn を呼んだ親の失敗になることを確かめる補助試験（StubbedActorContext.scala:115-129、docs/design/issue-1361-stubbed-child-start.md）。原典のケースではない。"
+    - test: a_spawned_child_can_use_with_timers_and_record_timer_effects
+      kind: auxiliary
+      reason: "#1989 で追加した、子が withTimers を使い子の test kit が TimerScheduled を記録することを確かめる補助試験（StubbedActorContext.scala:115-129、EffectfulActorContext.scala:163-209）。原典のケースではない。"
+    - test: spawn_message_adapter_child_is_a_test_kit_of_the_input_type
+      kind: auxiliary
+      reason: "#1989 で追加した、spawn_message_adapter の子が入力の型の test kit として引けることを確かめる補助試験（StubbedActorContext.scala:175-189、docs/pekko-differences.md の #1989 の行）。原典のケースではない。"
+    - test: effect_scheduled_compares_the_message_with_the_expected_one_by_value
+      kind: auxiliary
+      reason: "#1989 で追加した、Scheduled::expected と記録した Effect::Scheduled を値で比べることを確かめる補助試験（Effect.scala:268-270、docs/pekko-differences.md の #1989 の行）。原典のケースではない。"
+    - test: effect_scheduled_refuses_to_compare_two_recorded_messages
+      kind: auxiliary
+      reason: "#1989 で追加した、記録した Effect::Scheduled どうしで値を比べられないとき panic することを確かめる補助試験（docs/pekko-differences.md の #1989 の行）。原典のケースではない。"
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/BehaviorTestKitTest.java
   name: actor-testkit-typed:BehaviorTestKitTest

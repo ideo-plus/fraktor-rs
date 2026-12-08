@@ -34,7 +34,8 @@ GATE_INPUTS = {
         "scripts/mbt_registry*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
         "mbt-replays/*", "quint-verify.json", "quint-verify/*",
         "scripts/gha_expr.py", "scripts/workflow_triggers_test.py", "scripts/check_workflows*.py",
-        "scripts/check_test_files_run*.py", "tools/opencode-router/*", "*_test.py", "*.sh",
+        "scripts/check_test_files_run*.py", "scripts/check_examples_output*.py",
+        "tools/opencode-router/*", "*_test.py", "*.sh",
         "package.json", "rust-toolchain.toml",
     ),
     "ledger": (
@@ -147,6 +148,7 @@ PYTHON_TESTS = (
     PythonTest("tools/license-headers/license_headers_cli_test.py", yaml=False),
     PythonTest("tools/opencode-router/opencode_router_test.py", yaml=False, inputs=("tools/opencode-router/*",)),
     PythonTest("scripts/check_test_files_run_test.py", yaml=False),
+    PythonTest("scripts/check_examples_output_test.py", yaml=False),
     PythonTest("tools/lean/scripts/build_test.py", yaml=False),
     PythonTest("scripts/check_test_files_run.py", yaml=False),
 )

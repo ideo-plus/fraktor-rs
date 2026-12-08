@@ -33,7 +33,11 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «RestartHistory» {}
 
+@[default_target] lean_lib «StartWait» {}
+
 @[default_target] lean_lib «TimerIntercept» {}
+
+@[default_target] lean_lib «LoggerInit» {}
 
 lean_lib «RoundUpModel» {}
 

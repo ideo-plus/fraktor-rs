@@ -4,13 +4,23 @@
 //   (`scheduleOnce`, `mkTimer`, lines 158-209)
 // - `actor-testkit-typed/src/main/scala/org/apache/pekko/actor/testkit/typed/Effect.scala`
 //   (`Scheduled`, `TimerScheduled`, `TimerCancelled`)
+// - `actor-testkit-typed/src/main/scala/org/apache/pekko/actor/testkit/typed/internal/StubbedActorContext.scala`
+//   (`spawn`, lines 115-129: a child is a `BehaviorTestKitImpl` of its own,
+//   which starts the child's behavior and records its timers in its own
+//   effect queue, #1989)
+//
+// `phase` 0 is the behavior starting (its `setup`, where `withTimers` takes
+// the scheduler the later actions use), and `takeOver` is the test kit taking
+// the started actor over (`BehaviorTestKitImpl` for the root, `childTestKit`
+// for a child). The records and the active timers of the start carry over.
 //
 // Scope & check size:
 // - 2 timer keys ("k1", "k2"), 3 modes (1 = single, 2 = fixedDelay, 3 = fixedRate),
-//   bounded by `max_steps = 5` (`full_max_steps = 6`) in
-//   `quint-verify/actor_context_timers.json`.
-// - Every action (`startTimer`, `sendTimer`, `cancelTimer`, `cancelAllTimers`,
-//   `scheduleOnce`) is exercised by the `run` tests and reachable from `init`.
+//   bounded by `max_steps = 6` (`full_max_steps = 7`) in
+//   `quint-verify/actor_context_timers.json`; `takeOver` takes one of the steps.
+// - Every action (`startTimer`, `takeOver`, `sendTimer`, `cancelTimer`,
+//   `cancelAllTimers`, `scheduleOnce`) is exercised by the `run` tests and
+//   reachable from `init`.
 // - What is NOT modeled here: real wall-clock scheduling in
 //   `ActorContextAdapter` (tracked by #1967) and arbitrary key hash collisions.
 module actor_context_timers {
@@ -19,9 +29,14 @@ module actor_context_timers {
   pure val Modes = Set(1, 2, 3)
   pure val MaxEffects = 6
 
+  var phase: int
   var k1Mode: int
   var k2Mode: int
   var activeCount: int
+  // The timers started and not ended yet, by key, independent of the table
+  // the test kit reads.
+  var k1Live: bool
+  var k2Live: bool
 
   var timerScheduledCalls: int
   var timerCancelledEffects: int
@@ -56,6 +71,9 @@ module actor_context_timers {
       else (if (overriding) "TimerScheduled:k2:fixedRate:true" else "TimerScheduled:k2:fixedRate:false")
 
   action init = all {
+    phase' = 0,
+    k1Live' = false,
+    k2Live' = false,
     k1Mode' = 0,
     k2Mode' = 0,
     activeCount' = 0,
@@ -76,6 +94,9 @@ module actor_context_timers {
     effects.length() < MaxEffects,
     val wasActive = modeOf(key, k1Mode, k2Mode) != 0
     all {
+      phase' = phase,
+      k1Live' = (k1Live or key == "k1"),
+      k2Live' = (k2Live or key == "k2"),
       k1Mode' = if (key == "k1") mode else k1Mode,
       k2Mode' = if (key == "k2") mode else k2Mode,
       activeCount' = if (wasActive) activeCount else activeCount + 1,
@@ -92,10 +113,14 @@ module actor_context_timers {
 
   // `Effect.TimerScheduled.send()`: delivers if active; deactivates only SingleMode.
   action sendTimer(key: str): bool = all {
+    phase == 1,
     key == "k1" or key == "k2",
     val m = modeOf(key, k1Mode, k2Mode)
     val deactivates = m == 1
     all {
+      phase' = phase,
+      k1Live' = (k1Live and not(key == "k1" and deactivates)),
+      k2Live' = (k2Live and not(key == "k2" and deactivates)),
       k1Mode' = if (key == "k1" and deactivates) 0 else k1Mode,
       k2Mode' = if (key == "k2" and deactivates) 0 else k2Mode,
       activeCount' = if (deactivates) activeCount - 1 else activeCount,
@@ -112,10 +137,14 @@ module actor_context_timers {
 
   // `TimerScheduler.cancel(key)`: emits `TimerCancelled(key)` only if `key` is active.
   action cancelTimer(key: str): bool = all {
+    phase == 1,
     key == "k1" or key == "k2",
     val wasActive = modeOf(key, k1Mode, k2Mode) != 0
     all {
       not(wasActive) or effects.length() < MaxEffects,
+      phase' = phase,
+      k1Live' = (k1Live and key != "k1"),
+      k2Live' = (k2Live and key != "k2"),
       k1Mode' = if (key == "k1") 0 else k1Mode,
       k2Mode' = if (key == "k2") 0 else k2Mode,
       activeCount' = if (wasActive) activeCount - 1 else activeCount,
@@ -132,10 +161,14 @@ module actor_context_timers {
 
   // `TimerScheduler.cancelAll()`: cancels every active timer in deterministic order.
   action cancelAllTimers: bool = all {
+    phase == 1,
     effects.length() + activeCount <= MaxEffects,
     val addK1 = if (k1Mode != 0) effects.append("TimerCancelled:k1") else effects
     val addBoth = if (k2Mode != 0) addK1.append("TimerCancelled:k2") else addK1
     all {
+      phase' = phase,
+      k1Live' = false,
+      k2Live' = false,
       k1Mode' = 0,
       k2Mode' = 0,
       activeCount' = 0,
@@ -152,7 +185,11 @@ module actor_context_timers {
 
   // `ActorContext.scheduleOnce(delay, target, msg)` emits `Effect.Scheduled`.
   action scheduleOnce: bool = all {
+    phase == 1,
     effects.length() < MaxEffects,
+    phase' = phase,
+    k1Live' = k1Live,
+    k2Live' = k2Live,
     k1Mode' = k1Mode,
     k2Mode' = k2Mode,
     activeCount' = activeCount,
@@ -166,7 +203,28 @@ module actor_context_timers {
     lastMode' = 0,
   }
 
+  // The test kit takes the started actor over: what the start recorded and
+  // the timers it started stay as they are.
+  action takeOver: bool = all {
+    phase == 0,
+    phase' = 1,
+    k1Live' = k1Live,
+    k2Live' = k2Live,
+    k1Mode' = k1Mode,
+    k2Mode' = k2Mode,
+    activeCount' = activeCount,
+    timerScheduledCalls' = timerScheduledCalls,
+    timerCancelledEffects' = timerCancelledEffects,
+    scheduledOnceCalls' = scheduledOnceCalls,
+    overridingCount' = overridingCount,
+    deliveredCount' = deliveredCount,
+    effects' = effects,
+    lastKey' = "",
+    lastMode' = 0,
+  }
+
   action step = any {
+    takeOver,
     nondet key = Keys.oneOf()
     nondet mode = Modes.oneOf()
     startTimer(key, mode),
@@ -191,7 +249,16 @@ module actor_context_timers {
   val effectsCountMatchesOperations: bool =
     effects.length() == timerScheduledCalls + timerCancelledEffects + scheduledOnceCalls
 
+  // The table the test kit reads holds the timers started and not ended,
+  // also the ones the behavior started before the test kit took it over.
+  val activeTableKeepsLiveTimers: bool =
+    ((k1Mode != 0) == k1Live) and ((k2Mode != 0) == k2Live)
+
+  val phaseInRange: bool = phase == 0 or phase == 1
+
   val invariant: bool = all {
+    phaseInRange,
+    activeTableKeepsLiveTimers,
     activeCountMatchesKeys,
     modesInRange,
     overridingBounded,
@@ -201,12 +268,14 @@ module actor_context_timers {
   // Deterministic runs for MBT replay and negative-control mutation tests.
   run singleTimerDeactivatesOnSendTest =
     init
+      .then(takeOver)
       .then(startTimer("k1", 1))
       .then(sendTimer("k1"))
       .then(sendTimer("k1"))
 
   run periodicTimerStaysActiveAndOverridesTest =
     init
+      .then(takeOver)
       .then(startTimer("k1", 2))
       .then(sendTimer("k1"))
       .then(startTimer("k1", 3))
@@ -214,6 +283,7 @@ module actor_context_timers {
 
   run cancelInactiveIsNoopTest =
     init
+      .then(takeOver)
       .then(cancelTimer("k1"))
       .then(startTimer("k1", 1))
       .then(cancelTimer("k1"))
@@ -221,7 +291,19 @@ module actor_context_timers {
 
   run cancelAllAndScheduleOnceTest =
     init
+      .then(takeOver)
       .then(startTimer("k1", 2))
       .then(scheduleOnce)
       .then(cancelAllTimers)
+
+  // #1989: the behavior starts a timer while it starts, the test kit takes it
+  // over, and the scheduler taken at the start keeps recording into the test
+  // kit and sees the timer it started.
+  run timersCarryOverTheTakeOverTest =
+    init
+      .then(startTimer("k1", 2))
+      .then(takeOver)
+      .then(startTimer("k2", 1))
+      .then(startTimer("k1", 3))
+      .then(cancelTimer("k1"))
 }

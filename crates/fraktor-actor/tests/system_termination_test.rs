@@ -1962,7 +1962,10 @@ fn default_loggers_are_stopped_after_all_termination_hooks_done() {
   );
   let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
   let _outside = watch_guardians_from_outside(&mut system, &log);
-  system.event_stream().start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info);
+  system
+    .event_stream()
+    .start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info)
+    .expect("the loggers start");
   system.run_until_idle();
 
   poison_user_guardian(&mut system, &worker);

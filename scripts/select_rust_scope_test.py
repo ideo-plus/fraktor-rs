@@ -107,5 +107,13 @@ class SelectRustScopeTest(unittest.TestCase):
         )
 
 
+    def test_workspace_member_outside_crates_selects_the_whole_workspace(self) -> None:
+        graph = {
+            **GRAPH,
+            "fraktor-examples": ("examples", {"fraktor-actor", "fraktor-actor-kernel"}),
+        }
+        self.assertIsNone(scope_for_paths(["examples/examples/smoke_hello.rs"], graph))
+
+
 if __name__ == "__main__":
     unittest.main()
