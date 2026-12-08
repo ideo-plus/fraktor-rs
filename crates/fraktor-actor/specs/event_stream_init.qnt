@@ -13,6 +13,7 @@
 //   State variable        | Production state
 //   ----------------------+---------------------------------------------------------
 //   hasBoundary           | `EventStream.boundary.is_some()` (fixed in `EventStream::new`)
+//   debug                 | `EventStream.debug` (fixed in `EventStream::new`)
 //   slot                  | `StreamSetup.unsubscriber` (`0` = `None`, `t` = `Some(u_t)`)
 //   busSubs               | `EventStreamBus` subscriber set (`bus.subscribers()`)
 //   callerState[t]        | Progress of caller `t` inside `EventStream::init_unsubscriber(u_t)`
@@ -40,6 +41,12 @@
 //         `stepBugReverseSnapshot`): breaks `noLostRegistration`.
 //   (iii) Installing before checking `hasBoundary` (`bugInstallBeforeBoundaryCheck`,
 //         `stepBugNoBoundaryGuard`): breaks `noInstallWithoutBoundary`.
+//   (iv)  Winner publishing init Debug when `debug == false`
+//         (`bugInitEmitsDebugWhenDisabled`, `stepBugInitDebugWhenDisabled`):
+//         breaks `noDebugWhenDisabled`.
+//   (v)   Loser publishing reject Debug when `debug == false`
+//         (`bugRejectEmitsDebugWhenDisabled`, `stepBugRejectDebugWhenDisabled`):
+//         breaks `noDebugWhenDisabled`.
 //
 // (b) Reachability witnesses (`val saw*`):
 //   Every normal action (`initNoBoundary`, `initInstall`, `initSnapshotAndRegister`,
@@ -52,9 +59,9 @@
 //     2 concurrent `subscribe` calls (`SUB_CALLERS = {1, 2}`), 2 subscribers
 //     (`SUBSCRIBERS = {1, 2}`), `max-steps = 20`, `max-samples = 10000`.
 //   - Out of scope: `spin::Mutex` starvation/fairness, `Executor::lend` concurrent
-//     borrows during `start_unsubscriber`, `debug == false` suppression of Debug
-//     messages, and post-registration delivery/unsubscribe/stop lifecycles
-//     (covered by `event_stream_unsubscriber.qnt`).
+//     borrows during `start_unsubscriber`, and post-registration
+//     delivery/unsubscribe/stop lifecycles (covered by
+//     `event_stream_unsubscriber.qnt`).
 module event_stream_init {
   type CallerState =
     | Idle
@@ -77,6 +84,7 @@ module event_stream_init {
   pure val SUBSCRIBERS = Set(1, 2)
 
   var hasBoundary: bool
+  var debug: bool
   // 0 means None; t in INIT_CALLERS means Some(u_t).
   var slot: int
   var busSubs: Set[int]
@@ -89,8 +97,9 @@ module event_stream_init {
   var registeredFromInit: int -> Set[int]
   var lastAction: str
 
-  action initWith(boundary: bool): bool = all {
+  action initWith(boundary: bool, debugEnabled: bool): bool = all {
     hasBoundary' = boundary,
+    debug' = debugEnabled,
     slot' = 0,
     busSubs' = Set(),
     callerState' = INIT_CALLERS.mapBy(_ => Idle),
@@ -105,7 +114,8 @@ module event_stream_init {
 
   action init = {
     nondet b = Set(true, false).oneOf()
-    initWith(b)
+    nondet d = Set(true, false).oneOf()
+    initWith(b, d)
   }
 
   // `if self.boundary.is_none() { return false; }` before touching `setup`.
@@ -114,6 +124,7 @@ module event_stream_init {
     callerState.get(t) == Idle,
     callerState' = callerState.set(t, RejectedNoBoundary),
     hasBoundary' = hasBoundary,
+    debug' = debug,
     slot' = slot,
     busSubs' = busSubs,
     subState' = subState,
@@ -134,6 +145,7 @@ module event_stream_init {
     slot' = t,
     callerState' = callerState.set(t, Installed),
     hasBoundary' = hasBoundary,
+    debug' = debug,
     busSubs' = busSubs,
     subState' = subState,
     winners' = winners,
@@ -145,16 +157,17 @@ module event_stream_init {
   }
 
   // t_snap: after releasing `setup.lock()`, snapshot `bus.subscribers()`,
-  // publish one initialization Debug, post Register for each initial subscriber,
-  // and return `true`.
+  // publish one initialization Debug when `debug` is enabled, post Register for
+  // each initial subscriber, and return `true`.
   action initSnapshotAndRegister(t: int): bool = all {
     callerState.get(t) == Installed,
     winners' = winners.union(Set(t)),
-    initDebugs' = initDebugs.append(t),
+    initDebugs' = if (debug) initDebugs.append(t) else initDebugs,
     registeredBy' = registeredBy.set(t, registeredBy.get(t).union(busSubs)),
     registeredFromInit' = registeredFromInit.set(t, registeredFromInit.get(t).union(busSubs)),
     callerState' = callerState.set(t, Won),
     hasBoundary' = hasBoundary,
+    debug' = debug,
     slot' = slot,
     busSubs' = busSubs,
     subState' = subState,
@@ -163,15 +176,16 @@ module event_stream_init {
   }
 
   // Loser path: under `setup.lock()`, observe `Some(present)`, release guard,
-  // publish one loser Debug naming `t` and `present`, register 0 subscribers,
-  // and return `false`.
+  // publish one loser Debug naming `t` and `present` when `debug` is enabled,
+  // register 0 subscribers, and return `false`.
   action initReject(t: int): bool = all {
     hasBoundary,
     callerState.get(t) == Idle,
     slot != 0,
-    loserDebugs' = loserDebugs.append({ mine: t, present: slot }),
+    loserDebugs' = if (debug) loserDebugs.append({ mine: t, present: slot }) else loserDebugs,
     callerState' = callerState.set(t, Lost),
     hasBoundary' = hasBoundary,
+    debug' = debug,
     slot' = slot,
     busSubs' = busSubs,
     subState' = subState,
@@ -188,6 +202,7 @@ module event_stream_init {
     busSubs' = busSubs.union(Set(s)),
     subState' = subState.set(c, SubAdded(s)),
     hasBoundary' = hasBoundary,
+    debug' = debug,
     slot' = slot,
     callerState' = callerState,
     winners' = winners,
@@ -232,6 +247,7 @@ module event_stream_init {
           registeredBy,
       subState' = subState.set(c, SubDone),
       hasBoundary' = hasBoundary,
+      debug' = debug,
       slot' = slot,
       busSubs' = busSubs,
       callerState' = callerState,
@@ -250,6 +266,7 @@ module event_stream_init {
     slot == 0,
     callerState' = callerState.set(t, CheckedEmpty),
     hasBoundary' = hasBoundary,
+    debug' = debug,
     slot' = slot,
     busSubs' = busSubs,
     subState' = subState,
@@ -266,6 +283,7 @@ module event_stream_init {
     slot' = t,
     callerState' = callerState.set(t, Installed),
     hasBoundary' = hasBoundary,
+    debug' = debug,
     busSubs' = busSubs,
     subState' = subState,
     winners' = winners,
@@ -283,6 +301,7 @@ module event_stream_init {
     slot == 0,
     callerState' = callerState.set(t, Snapshotted(busSubs)),
     hasBoundary' = hasBoundary,
+    debug' = debug,
     slot' = slot,
     busSubs' = busSubs,
     subState' = subState,
@@ -302,11 +321,12 @@ module event_stream_init {
       slot == 0,
       slot' = t,
       winners' = winners.union(Set(t)),
-      initDebugs' = initDebugs.append(t),
+      initDebugs' = if (debug) initDebugs.append(t) else initDebugs,
       registeredBy' = registeredBy.set(t, registeredBy.get(t).union(snap)),
       registeredFromInit' = registeredFromInit.set(t, registeredFromInit.get(t).union(snap)),
       callerState' = callerState.set(t, Won),
       hasBoundary' = hasBoundary,
+      debug' = debug,
       busSubs' = busSubs,
       subState' = subState,
       loserDebugs' = loserDebugs,
@@ -321,6 +341,7 @@ module event_stream_init {
     slot' = t,
     callerState' = callerState.set(t, Installed),
     hasBoundary' = hasBoundary,
+    debug' = debug,
     busSubs' = busSubs,
     subState' = subState,
     winners' = winners,
@@ -329,6 +350,42 @@ module event_stream_init {
     registeredBy' = registeredBy,
     registeredFromInit' = registeredFromInit,
     lastAction' = "bugInstallBeforeBoundaryCheck",
+  }
+
+  // --- Negative control (iv): emitting init Debug even when `debug == false` ---
+  action bugInitEmitsDebugWhenDisabled(t: int): bool = all {
+    callerState.get(t) == Installed,
+    winners' = winners.union(Set(t)),
+    initDebugs' = initDebugs.append(t),
+    registeredBy' = registeredBy.set(t, registeredBy.get(t).union(busSubs)),
+    registeredFromInit' = registeredFromInit.set(t, registeredFromInit.get(t).union(busSubs)),
+    callerState' = callerState.set(t, Won),
+    hasBoundary' = hasBoundary,
+    debug' = debug,
+    slot' = slot,
+    busSubs' = busSubs,
+    subState' = subState,
+    loserDebugs' = loserDebugs,
+    lastAction' = "bugInitEmitsDebugWhenDisabled",
+  }
+
+  // --- Negative control (v): emitting loser Debug even when `debug == false` ---
+  action bugRejectEmitsDebugWhenDisabled(t: int): bool = all {
+    hasBoundary,
+    callerState.get(t) == Idle,
+    slot != 0,
+    loserDebugs' = loserDebugs.append({ mine: t, present: slot }),
+    callerState' = callerState.set(t, Lost),
+    hasBoundary' = hasBoundary,
+    debug' = debug,
+    slot' = slot,
+    busSubs' = busSubs,
+    subState' = subState,
+    winners' = winners,
+    initDebugs' = initDebugs,
+    registeredBy' = registeredBy,
+    registeredFromInit' = registeredFromInit,
+    lastAction' = "bugRejectEmitsDebugWhenDisabled",
   }
 
   action step = {
@@ -388,6 +445,34 @@ module event_stream_init {
     }
   }
 
+  action stepBugInitDebugWhenDisabled = {
+    nondet t = INIT_CALLERS.oneOf()
+    nondet c = SUB_CALLERS.oneOf()
+    nondet s = SUBSCRIBERS.oneOf()
+    any {
+      initNoBoundary(t),
+      initInstall(t),
+      bugInitEmitsDebugWhenDisabled(t),
+      initReject(t),
+      subscribeAdd(c, s),
+      subscribeRegister(c),
+    }
+  }
+
+  action stepBugRejectDebugWhenDisabled = {
+    nondet t = INIT_CALLERS.oneOf()
+    nondet c = SUB_CALLERS.oneOf()
+    nondet s = SUBSCRIBERS.oneOf()
+    any {
+      initNoBoundary(t),
+      initInstall(t),
+      initSnapshotAndRegister(t),
+      bugRejectEmitsDebugWhenDisabled(t),
+      subscribeAdd(c, s),
+      subscribeRegister(c),
+    }
+  }
+
   // No init_unsubscriber or subscribe call is currently between its two steps.
   val quiescent =
     INIT_CALLERS.forall(t => match callerState.get(t) {
@@ -419,9 +504,12 @@ module event_stream_init {
       val d = loserDebugs[i]
       d.present == slot and d.mine != d.present and callerState.get(d.mine) == Lost
     )
+  val noDebugWhenDisabled =
+    not(debug) implies (initDebugs.length() == 0 and loserDebugs.length() == 0)
   val loserDebugCountMatchesLosers =
-    loserDebugs.length() == INIT_CALLERS.filter(t => callerState.get(t) == Lost).size()
-  val initDebugCountMatchesWinners = initDebugs.length() == winners.size()
+    debug implies (loserDebugs.length() == INIT_CALLERS.filter(t => callerState.get(t) == Lost).size())
+  val initDebugCountMatchesWinners =
+    debug implies (initDebugs.length() == winners.size())
   val noLostRegistration =
     (quiescent and slot != 0) implies busSubs.subseteq(registeredBy.get(slot))
 
@@ -431,6 +519,7 @@ module event_stream_init {
     and slotHoldsWinner
     and onlyWinnerRegisters
     and noInstallWithoutBoundary
+    and noDebugWhenDisabled
     and loserDebugMatchesSlot
     and loserDebugCountMatchesLosers
     and initDebugCountMatchesWinners
@@ -453,11 +542,18 @@ module event_stream_init {
     INIT_CALLERS.exists(t => callerState.get(t) == Installed) and loserDebugs.length() > 0
   val sawQuiescentWithWinnerAndLoser =
     quiescent and winners.size() == 1 and loserDebugs.length() >= 1 and busSubs.size() >= 1
+  val sawQuiescentWithDebugDisabled =
+    quiescent
+    and not(debug)
+    and winners.size() == 1
+    and INIT_CALLERS.exists(t => callerState.get(t) == Lost)
+    and initDebugs.length() == 0
+    and loserDebugs.length() == 0
 
   // Positive scenario: 3 callers race; caller 2 rejects during caller 1's
   // t_inst..t_snap window and caller 3 rejects afterward.
   run singleWinnerAndTwoLosersTest =
-    initWith(true)
+    initWith(true, true)
       .then(subscribeAdd(1, 1))
       .then(subscribeRegister(1))
       .then(initInstall(1))
@@ -476,10 +572,33 @@ module event_stream_init {
         and invariant
       )
 
+  // Positive scenario: with debug == false, winner and losers still converge
+  // without emitting initDebugs or loserDebugs.
+  run debugDisabledSuppressesInitAndLoserDebugTest =
+    initWith(true, false)
+      .then(subscribeAdd(1, 1))
+      .then(subscribeRegister(1))
+      .then(initInstall(1))
+      .then(initReject(2))
+      .then(initSnapshotAndRegister(1))
+      .then(initReject(3))
+      .expect(
+        quiescent
+        and not(debug)
+        and slot == 1
+        and winners == Set(1)
+        and initDebugs == List()
+        and loserDebugs == List()
+        and registeredBy.get(1) == Set(1)
+        and registeredBy.get(2) == Set()
+        and registeredBy.get(3) == Set()
+        and invariant
+      )
+
   // Positive scenario: concurrent subscribe interleaves between t_inst and t_snap,
   // and another subscribe arrives after t_snap; neither is lost.
   run concurrentSubscribeAroundInstallWindowTest =
-    initWith(true)
+    initWith(true, true)
       .then(initInstall(1))
       .then(subscribeAdd(1, 1))
       .then(initSnapshotAndRegister(1))
@@ -497,7 +616,7 @@ module event_stream_init {
   // Positive scenario: without a boundary, init_unsubscriber rejects without
   // installing or publishing any Debug event.
   run noBoundaryRejectsWithoutInstallOrDebugTest =
-    initWith(false)
+    initWith(false, true)
       .then(subscribeAdd(1, 1))
       .then(subscribeRegister(1))
       .then(initNoBoundary(1))
@@ -515,7 +634,7 @@ module event_stream_init {
   // lets two callers both win, publish two init Debugs, and register initial
   // subscribers to a non-slot unsubscriber.
   run bugCheckStoreSplitViolatesSingleWinnerTest =
-    initWith(true)
+    initWith(true, true)
       .then(subscribeAdd(1, 1))
       .then(subscribeRegister(1))
       .then(bugCheckEmpty(1))
@@ -535,7 +654,7 @@ module event_stream_init {
   // unsubscriber (t_snap < t_inst) loses a concurrent subscriber whose
   // subscribeRegister observed slot == 0.
   run bugReverseSnapshotLosesSubscriberTest =
-    initWith(true)
+    initWith(true, true)
       .then(bugSnapshotBeforeInstall(1))
       .then(subscribeAdd(1, 1))
       .then(subscribeRegister(1))
@@ -545,7 +664,25 @@ module event_stream_init {
   // (a)(iii) Negative control: installing before checking hasBoundary violates
   // noInstallWithoutBoundary on a stream whose system is already gone.
   run bugInstallBeforeBoundaryCheckViolatesNoBoundaryTest =
-    initWith(false)
+    initWith(false, true)
       .then(bugInstallBeforeBoundaryCheck(1))
       .expect(not(noInstallWithoutBoundary) and not(invariant))
+
+  // (a)(iv) Negative control: publishing init Debug when debug == false
+  // violates noDebugWhenDisabled.
+  run bugInitDebugEmittedWhenDisabledViolatesInvariantTest =
+    initWith(true, false)
+      .then(subscribeAdd(1, 1))
+      .then(subscribeRegister(1))
+      .then(initInstall(1))
+      .then(bugInitEmitsDebugWhenDisabled(1))
+      .expect(not(noDebugWhenDisabled) and not(invariant))
+
+  // (a)(v) Negative control: publishing loser Debug when debug == false
+  // violates noDebugWhenDisabled.
+  run bugRejectDebugEmittedWhenDisabledViolatesInvariantTest =
+    initWith(true, false)
+      .then(initInstall(1))
+      .then(bugRejectEmitsDebugWhenDisabled(2))
+      .expect(not(noDebugWhenDisabled) and not(invariant))
 }
