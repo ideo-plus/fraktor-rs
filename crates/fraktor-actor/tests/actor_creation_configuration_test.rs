@@ -32,6 +32,7 @@ use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
   DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics,
 };
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, Error as ErrorEvent, LogEvent};
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, ConfigurationException, DeadLetter, DebugSettings, GroupRouterConfig,
   IllegalStateException, InvalidActorNameException, Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
@@ -43,7 +44,6 @@ use fraktor_actor_kernel::kernel::dispatch::{
 };
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_testkit::{event_filter::EventFilter, fraktorspec::FraktorSpec};

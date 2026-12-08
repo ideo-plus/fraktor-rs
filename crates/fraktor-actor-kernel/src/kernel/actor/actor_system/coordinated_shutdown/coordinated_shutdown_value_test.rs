@@ -35,7 +35,7 @@ use crate::kernel::actor::actor_system::coordinated_shutdown::{
   CoordinatedShutdownConfig, CoordinatedShutdownSettings, ShutdownPhaseConfig, UnknownReason,
 };
 use crate::kernel::actor::logging::LogLevel;
-use crate::kernel::scheduler::{
+use crate::kernel::actor::scheduler::{
   Cancellable, InlineTaskExecutor, ScheduleError, Scheduler, SchedulerTask, TaskExecutor,
 };
 use crate::kernel::sync::{Arc, SpinLockFactory};
@@ -540,7 +540,7 @@ fn a_timeout_that_fires_while_a_task_is_polled_wins_over_its_end() {
         if counted.fetch_add(1, Ordering::AcqRel) == 0 {
           let waker = context.waker().clone();
           let task: Arc<dyn SchedulerTask> =
-            Arc::new(crate::kernel::scheduler::FnSchedulerTask::new(move || waker.wake_by_ref()));
+            Arc::new(crate::kernel::actor::scheduler::FnSchedulerTask::new(move || waker.wake_by_ref()));
           timers.schedule_once(Duration::from_millis(100), task, Arc::new(InlineTaskExecutor::new())).unwrap();
           return Poll::Pending;
         }

@@ -23,11 +23,11 @@ use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::{
   ActorContext, DeadLetter, Fsm, FsmState, FsmView, Kill, PoisonPill, Props, FSM_TIMER_MAX_DELAY,
 };
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;

@@ -17,6 +17,7 @@
 use std::sync::Mutex;
 use std::vec::Vec;
 
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorIdentity;
 use crate::kernel::actor::DeadLetter;
@@ -27,7 +28,6 @@ use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::SuppressedDeadLetter;
 use crate::kernel::actor::Terminated;
-use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::event::EventClass;
@@ -100,8 +100,8 @@ impl Actor for Sink {
 }
 
 fn new_executor() -> Executor {
-  let address = crate::kernel::address::Address::new("pekko", "DeadLettersSharedTest");
-  let root = crate::kernel::actor_path::RootActorPath::new(address);
+  let address = crate::kernel::actor::address::Address::new("pekko", "DeadLettersSharedTest");
+  let root = crate::kernel::actor::actor_path::RootActorPath::new(address);
   Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()))
 }
 

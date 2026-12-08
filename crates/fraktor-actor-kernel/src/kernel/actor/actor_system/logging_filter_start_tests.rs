@@ -26,12 +26,12 @@ use alloc::boxed::Box;
 
 use crate::kernel::{
   actor::actor_system::ActorSystem,
+  actor::setup::ActorSystemSetup,
   actor::{
     logging::{DefaultLoggingFilter, LoggingFilter, LoggingFilterSetup},
     DebugSettings,
   },
   executor::Executor,
-  setup::ActorSystemSetup,
   sync::Arc,
   tests::ChannelBoundary,
 };

@@ -33,6 +33,7 @@ use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection};
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
   CapacityLimit, DispatchSettings, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics,
 };
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, DeadLetter, PoolKind, Props, RouterConfig,
 };
@@ -43,7 +44,6 @@ use fraktor_actor_kernel::kernel::dispatch::{
 };
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_actor_port::sync::LockFactory;
 
 const DEFAULT: &str = "pekko.actor.default-mailbox";

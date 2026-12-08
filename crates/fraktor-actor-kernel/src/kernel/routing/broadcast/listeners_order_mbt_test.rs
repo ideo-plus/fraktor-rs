@@ -41,9 +41,9 @@ use serde::Deserialize;
 use spin::Mutex;
 
 use super::super::Subscribers;
-use crate::kernel::actor_path::{ActorPath, RootActorPath};
+use crate::kernel::actor::actor_path::{ActorPath, RootActorPath};
+use crate::kernel::actor::address::Address;
 use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::address::Address;
 use crate::kernel::message::Message;
 use crate::kernel::routing::broadcast::{Subscribe, Unsubscribe, WithSubscribers};
 use crate::kernel::sync::Arc;

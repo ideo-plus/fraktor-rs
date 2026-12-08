@@ -20,7 +20,7 @@ use core::fmt;
 
 use fraktor_actor_port::WakeSignalFactory;
 
-use crate::kernel::setup::Setup;
+use crate::kernel::actor::setup::Setup;
 use crate::kernel::sync::Arc;
 
 /// What the platform gives the dispatchers of a system whose callers may

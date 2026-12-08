@@ -28,10 +28,10 @@ use std::{
 
 use fraktor_actor_kernel::kernel::{
   actor::logging::{Error, LogEvent},
+  actor::setup::ActorSystemSetup,
   actor_ref::ActorRef as ClassicActorRef,
   event::EventClass,
   message::Message,
-  setup::ActorSystemSetup,
   supervision::FailureDescriptions,
 };
 

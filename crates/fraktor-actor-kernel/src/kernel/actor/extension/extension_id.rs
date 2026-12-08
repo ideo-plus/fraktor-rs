@@ -20,7 +20,7 @@
 use core::any::Any;
 
 use crate::kernel::actor::actor_system::ActorSystem;
-use crate::kernel::extension::{Extension, ExtensionError};
+use crate::kernel::actor::extension::{Extension, ExtensionError};
 
 /// The id of an extension: the key the registry counts it under, and the
 /// factory that creates it.

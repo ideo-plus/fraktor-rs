@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, Setup};
+use fraktor_actor_kernel::kernel::actor::setup::{ActorSystemSetup, Setup};
 
 /// Set in the child, which then checks the settings text instead of
 /// starting another child.

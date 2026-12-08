@@ -23,7 +23,7 @@ use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_ref::ParentCell;
 use crate::kernel::actor_ref::SingleChild;

@@ -16,7 +16,7 @@
 
 //! The actor a wrapped failure names, with the wrapper that names it.
 
-use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::dispatch::InitializationWrapper;
 
 /// The actor the wrapper of a failure names: the original actor of an

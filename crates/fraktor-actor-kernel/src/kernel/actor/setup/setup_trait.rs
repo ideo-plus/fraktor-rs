@@ -19,7 +19,7 @@
 use core::any::Any;
 use core::fmt;
 
-use crate::kernel::setup::ActorSystemSetup;
+use crate::kernel::actor::setup::ActorSystemSetup;
 
 /// A setup part that can be put inside an [`ActorSystemSetup`].
 ///

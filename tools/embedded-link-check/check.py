@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SLICE_SOURCE = HERE.parents[1] / "crates" / "fraktor-actor-kernel" / "src" / "kernel" / "extension" / "library_extension.rs"
+SLICE_SOURCE = HERE.parents[1] / "crates" / "fraktor-actor-kernel" / "src" / "kernel" / "actor" / "extension" / "library_extension.rs"
 TARGET = "thumbv7em-none-eabihf"
 BINARY = "embedded-link-check"
 SCRIPT = "fraktor-ext.x"

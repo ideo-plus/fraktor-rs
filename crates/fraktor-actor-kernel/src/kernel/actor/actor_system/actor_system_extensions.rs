@@ -26,9 +26,11 @@
 use core::any::{Any, TypeId};
 
 use crate::kernel::actor::actor_system::ActorSystem;
+use crate::kernel::actor::extension::{
+  ExtensionEntry, ExtensionError, ExtensionId, ExtensionStartup, LibraryExtension,
+};
+use crate::kernel::actor::setup::ActorSystemSetup;
 use crate::kernel::executor::ShardBoundary;
-use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionId, ExtensionStartup, LibraryExtension};
-use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::sync::Arc;
 
 impl ActorSystem {

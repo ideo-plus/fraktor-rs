@@ -19,7 +19,7 @@
 
 use alloc::string::String;
 
-use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor::actor_path::ActorPath;
 
 /// Which `ActorInitializationException` wraps the cause of an
 /// initialization failure, and so the text it carries.

@@ -18,7 +18,7 @@
 
 use alloc::{boxed::Box, sync::Arc};
 
-use fraktor_actor_kernel::kernel::{actor::FunctionRef, scheduler::SchedulerTask};
+use fraktor_actor_kernel::kernel::{actor::scheduler::SchedulerTask, actor::FunctionRef};
 use spin::Mutex;
 
 use crate::internal::adapter::AskSlot;

@@ -59,9 +59,9 @@ use std::{
   },
 };
 
+use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor::logging::{Error, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Kill, PoisonPill, Props, Terminated};
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;

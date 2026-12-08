@@ -16,7 +16,7 @@
 
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::kernel::scheduler::{AlreadyCancelled, AtomicCancellable, Cancellable, NotCancellable};
+use crate::kernel::actor::scheduler::{AlreadyCancelled, AtomicCancellable, Cancellable, NotCancellable};
 use crate::kernel::sync::Arc;
 
 struct ProbeCancellable {

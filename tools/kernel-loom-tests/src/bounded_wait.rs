@@ -16,9 +16,9 @@ use core::time::Duration;
 
 use fraktor_actor_port::{execution_host, WakeSignal};
 
-use crate::kernel::actor_path::{ActorPath, RootActorPath};
+use crate::kernel::actor::actor_path::{ActorPath, RootActorPath};
 use crate::kernel::actor_ref::next_actor_ref;
-use crate::kernel::address::Address;
+use crate::kernel::actor::address::Address;
 use crate::kernel::dispatch::{
   BlockingBoundedQueue, ClassifiedEnvelope, Mailbox, MailboxCell, MessageQueue, Next, RunLimits, SystemMessage,
   Throughput,

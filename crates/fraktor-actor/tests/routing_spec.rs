@@ -30,6 +30,7 @@ use std::sync::{
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::actor_system::ActorSystem,
+  actor::setup::ActorSystemSetup,
   actor::{
     deploy::{Deployer, DeploymentSection, NumberOfInstances, RouterSelection},
     Actor, ActorContext, ActorCreationError, FromConfig, PoisonPill, PoolKind, Props, RouterConfig, Terminated,
@@ -37,7 +38,6 @@ use fraktor_actor_kernel::kernel::{
   actor_ref::ActorRef,
   message::Message,
   routing::{GetRoutees, Resizer, Routee, Routees},
-  setup::ActorSystemSetup,
   supervision::{Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy},
 };
 

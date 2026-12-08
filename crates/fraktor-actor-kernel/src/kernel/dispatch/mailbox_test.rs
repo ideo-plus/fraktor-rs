@@ -23,10 +23,10 @@ use alloc::{boxed::Box, format};
 use std::vec::Vec;
 
 use super::Mailbox;
-use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_path::RootActorPath;
+use crate::kernel::actor::actor_path::ActorPath;
+use crate::kernel::actor::actor_path::RootActorPath;
+use crate::kernel::actor::address::Address;
 use crate::kernel::actor_ref::next_actor_ref;
-use crate::kernel::address::Address;
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::ManualExecutor;
 use crate::kernel::dispatch::ManualTask;

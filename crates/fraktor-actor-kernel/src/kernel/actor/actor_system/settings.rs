@@ -22,7 +22,7 @@ use alloc::format;
 use alloc::string::String;
 use core::fmt;
 
-use crate::kernel::setup::ActorSystemSetup;
+use crate::kernel::actor::setup::ActorSystemSetup;
 
 #[cfg(test)]
 #[path = "settings_test.rs"]

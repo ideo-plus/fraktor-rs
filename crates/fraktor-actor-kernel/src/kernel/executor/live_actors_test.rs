@@ -24,7 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::ActorTree;
-use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_ref, ActorRef};
 use crate::kernel::executor::FunctionBoundary;
 use crate::kernel::message::Message;

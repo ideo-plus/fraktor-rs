@@ -47,6 +47,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxKind, MailboxSemantics};
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, ConfigurationException, PoolKind, Props, RouterConfig, Status, Terminated,
 };
@@ -54,7 +55,6 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::dispatch::{MessageQueue, MessageQueueFactory};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::AskError;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::supervision::{
   Directive, FailureCause, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
 };

@@ -28,12 +28,12 @@ use std::sync::{mpsc, Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{ActorContext, Fsm, FsmState, FsmView, FSM_TIMER_MAX_DELAY};
 use fraktor_actor_kernel::kernel::dispatch::{
   DispatcherConfig, DispatcherKind, DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID,
 };
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
 use crate::default_timeout::DefaultTimeout;
 use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;

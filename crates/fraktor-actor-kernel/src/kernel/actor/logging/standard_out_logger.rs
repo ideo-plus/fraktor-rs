@@ -16,8 +16,8 @@
 
 //! The logger that prints log events to the host's standard output.
 
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::logging::{Debug, Error, EventSink, Info, LogEvent, StdOutLogger, Warning};
-use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_ref, ActorRef};
 use crate::kernel::execution_host;
 use crate::kernel::executor::FunctionBoundary;

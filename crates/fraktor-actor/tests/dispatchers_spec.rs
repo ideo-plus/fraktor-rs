@@ -35,6 +35,7 @@ use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory}
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection, NumberOfInstances, RouterSelection};
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind};
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, ActorIdentity, ConfigurationException, FromConfig, Identify, Props,
@@ -45,7 +46,6 @@ use fraktor_actor_kernel::kernel::dispatch::{
   DEFAULT_DISPATCHER_ID,
 };
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
 const MY_DISPATCHER: &str = "myapp.mydispatcher";
 const THREAD_POOL_DISPATCHER: &str = "myapp.thread-pool-dispatcher";

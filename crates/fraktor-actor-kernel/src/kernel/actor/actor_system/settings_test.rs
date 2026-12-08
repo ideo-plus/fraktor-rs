@@ -17,7 +17,7 @@
 use alloc::string::{String, ToString};
 
 use super::Settings;
-use crate::kernel::setup::{ActorSystemSetup, Setup};
+use crate::kernel::actor::setup::{ActorSystemSetup, Setup};
 
 #[derive(Debug)]
 struct Home {

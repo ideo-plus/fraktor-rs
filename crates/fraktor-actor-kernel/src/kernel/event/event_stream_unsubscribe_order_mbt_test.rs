@@ -58,6 +58,7 @@ use serde::Deserialize;
 use super::super::EventStream;
 use crate::kernel::{
   actor::actor_system::ActorSystem,
+  actor::setup::ActorSystemSetup,
   actor::{
     logging::{Debug, LogEvent},
     DebugSettings,
@@ -65,7 +66,6 @@ use crate::kernel::{
   actor_ref::ActorRef,
   event::EventClass,
   message::Message,
-  setup::ActorSystemSetup,
   sync::Arc,
   tests::{assert_all_rejected, pick_bool, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
 };

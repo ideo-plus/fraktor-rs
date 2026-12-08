@@ -23,19 +23,19 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::deploy::GroupKind;
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, DeadLetter, GroupRouterConfig, PoisonPill, PoolKind, Props, RouterConfig,
   Terminated, UnhandledMessage,
 };
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::routing::{AddRoutee, AdjustPoolSize, GetRoutees, RemoveRoutee, Routee, Routees};
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::new(name, Arc::new(ChannelBoundary::new()))

@@ -23,8 +23,8 @@ use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, Rejected
 
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use crate::kernel::actor::scheduler::TaskExecutor;
 use crate::kernel::execution_host::context_id;
-use crate::kernel::scheduler::TaskExecutor;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
 

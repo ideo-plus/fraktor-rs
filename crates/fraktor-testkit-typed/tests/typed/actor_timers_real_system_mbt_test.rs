@@ -35,11 +35,11 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::setup::ActorSystemSetup,
   actor::{DeadLetter, SchedulerSettings},
   actor_ref::ActorRef as ClassicActorRef,
   event::EventClass,
   message::Message,
-  setup::ActorSystemSetup,
 };
 use fraktor_actor_port::{scheduler::TickOutcome, Clock};
 use fraktor_actor_typed::{

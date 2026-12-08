@@ -20,7 +20,7 @@ use alloc::string::String;
 use alloc::string::ToString;
 use core::{cmp::Ordering, fmt};
 
-use crate::kernel::address::uri_parts::UriParts;
+use crate::kernel::actor::address::uri_parts::UriParts;
 
 #[cfg(test)]
 #[path = "address_value_test.rs"]

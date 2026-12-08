@@ -25,7 +25,7 @@ use core::{
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::InvalidMessageException, actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef,
+  actor::actor_path::ActorPath, actor::InvalidMessageException, actor_ref::ActorRef as ClassicActorRef,
 };
 
 use crate::internal::actor_ref::{ActorRefImpl, AnyActorRef, NothingRef};

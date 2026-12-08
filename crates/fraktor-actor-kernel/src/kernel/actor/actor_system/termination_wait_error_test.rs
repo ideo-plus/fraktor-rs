@@ -21,7 +21,7 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use crate::kernel::actor::actor_system::ActorSystem;
-use crate::kernel::setup::ActorSystemSetup;
+use crate::kernel::actor::setup::ActorSystemSetup;
 use crate::kernel::tests::ChannelBoundary;
 
 use super::TerminationWaitError;

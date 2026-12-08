@@ -28,7 +28,7 @@ use core::ptr;
 use linkme::distributed_slice;
 
 use crate::kernel::actor::actor_system::ActorSystem;
-use crate::kernel::extension::ExtensionError;
+use crate::kernel::actor::extension::ExtensionError;
 
 #[cfg(test)]
 #[path = "library_extension_test.rs"]
@@ -70,7 +70,7 @@ const LIBRARY_MARK: u32 = 0x4652_4B4C;
 /// Mirrors one entry of Pekko's `pekko.library-extensions`, which a library
 /// adds from its own `reference.conf`. Every system collects these entries
 /// when it starts, before the columns of an
-/// [`ExtensionStartup`](crate::kernel::extension::ExtensionStartup).
+/// [`ExtensionStartup`](crate::kernel::actor::extension::ExtensionStartup).
 ///
 /// Each entry carries a mark next to its registration step. A system reads
 /// every mark before it runs any step, so an entry whose memory was never
@@ -171,12 +171,12 @@ impl LibraryExtension {
 ///
 /// Mirrors a library's `reference.conf` entry
 /// `pekko.library-extensions += "..."`. The argument is an expression of an
-/// [`ExtensionId`](crate::kernel::extension::ExtensionId) type, evaluated
+/// [`ExtensionId`](crate::kernel::actor::extension::ExtensionId) type, evaluated
 /// each time a system starts:
 ///
 /// ```
 /// use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-/// use fraktor_actor_kernel::kernel::extension::{Extension, ExtensionError, ExtensionId};
+/// use fraktor_actor_kernel::kernel::actor::extension::{Extension, ExtensionError, ExtensionId};
 ///
 /// struct Metrics;
 /// impl Extension for Metrics {}
@@ -200,7 +200,7 @@ impl LibraryExtension {
 /// `use that_crate as _;`.
 ///
 /// Registering the same id several times, or also listing it in an
-/// [`ExtensionStartup`](crate::kernel::extension::ExtensionStartup),
+/// [`ExtensionStartup`](crate::kernel::actor::extension::ExtensionStartup),
 /// creates it once: the registry is keyed by the id's type. The order
 /// among link-time registrations follows the link and is not guaranteed;
 /// all of them run before the startup columns.
@@ -215,10 +215,10 @@ impl LibraryExtension {
 macro_rules! library_extension {
   ($id:expr $(,)?) => {
     const _: () = {
-      $crate::kernel::extension::LIBRARY_EXTENSIONS! {
-        #![linkme_macro = $crate::kernel::extension::LIBRARY_EXTENSIONS]
-        static REGISTRATION: $crate::kernel::extension::LibraryExtension =
-          $crate::kernel::extension::LibraryExtension::registered_by_library(|system| {
+      $crate::kernel::actor::extension::LIBRARY_EXTENSIONS! {
+        #![linkme_macro = $crate::kernel::actor::extension::LIBRARY_EXTENSIONS]
+        static REGISTRATION: $crate::kernel::actor::extension::LibraryExtension =
+          $crate::kernel::actor::extension::LibraryExtension::registered_by_library(|system| {
             system.register_extension(&$id).map(|_| ())
           });
       }

@@ -33,7 +33,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use serde::Deserialize;
 
 use super::*;
-use crate::kernel::{actor_path::RootActorPath, address::Address};
+use crate::kernel::{actor::actor_path::RootActorPath, actor::address::Address};
 
 type DropLog = std::sync::Arc<std::sync::Mutex<std::vec::Vec<&'static str>>>;
 

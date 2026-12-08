@@ -28,8 +28,8 @@ use std::time::Duration;
 use fraktor_actor_port::{WakeSignal, WakeSignalFactory};
 
 use super::GatedExecutor;
-use crate::kernel::actor_path::{ActorPath, RootActorPath};
-use crate::kernel::address::Address;
+use crate::kernel::actor::actor_path::{ActorPath, RootActorPath};
+use crate::kernel::actor::address::Address;
 use crate::kernel::executor::Executor;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::{ChannelBoundary, CondvarSignal};

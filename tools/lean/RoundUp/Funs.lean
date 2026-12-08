@@ -25,14 +25,14 @@ noncomputable section
 
 namespace fraktor_actor_kernel
 
-/-- [fraktor_actor_kernel::kernel::scheduler::round_up::NANOS_PER_SEC]
-    Source: 'crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs', lines 25:0-25:42 -/
+/-- [fraktor_actor_kernel::kernel::actor::scheduler::round_up::NANOS_PER_SEC]
+    Source: 'crates/fraktor-actor-kernel/src/kernel/actor/scheduler/round_up.rs', lines 25:0-25:42 -/
 @[global_simps, irreducible]
-def kernel.scheduler.round_up.NANOS_PER_SEC : Std.U128 := 1000000000#u128
+def kernel.actor.scheduler.round_up.NANOS_PER_SEC : Std.U128 := 1000000000#u128
 
-/-- [fraktor_actor_kernel::kernel::scheduler::round_up::round_up]:
-    Source: 'crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs', lines 34:0-47:1 -/
-def kernel.scheduler.round_up.round_up
+/-- [fraktor_actor_kernel::kernel::actor::scheduler::round_up::round_up]:
+    Source: 'crates/fraktor-actor-kernel/src/kernel/actor/scheduler/round_up.rs', lines 34:0-47:1 -/
+def kernel.actor.scheduler.round_up.round_up
   (delay : core.time.Duration) (tick_duration : core.time.Duration) :
   Result core.time.Duration
   := do
@@ -48,8 +48,9 @@ def kernel.scheduler.round_up.round_up
       let tick_nanos ← core.time.Duration.as_nanos tick_duration
       let i ← core.num.U128.div_ceil delay_nanos tick_nanos
       let rounded_nanos ← core.num.U128.saturating_mul i tick_nanos
-      let secs ← rounded_nanos / kernel.scheduler.round_up.NANOS_PER_SEC
-      let i1 ← rounded_nanos % kernel.scheduler.round_up.NANOS_PER_SEC
+      let secs ←
+        rounded_nanos / kernel.actor.scheduler.round_up.NANOS_PER_SEC
+      let i1 ← rounded_nanos % kernel.actor.scheduler.round_up.NANOS_PER_SEC
       let subsec_nanos ← lift (UScalar.cast .U32 i1)
       let r ← U64.Insts.CoreConvertTryFromU128TryFromIntError.try_from secs
       match r with

@@ -80,10 +80,10 @@ use std::sync::Arc;
 use fraktor_actor_kernel::kernel::actor::logging::{
   empty_mdc, Debug, Error, Info, LogClass, LogEvent, LogLevel, LogPublisher, Mdc, MdcValue, Warning,
 };
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, LoggingSettings, Props};
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 

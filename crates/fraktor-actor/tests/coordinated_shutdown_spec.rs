@@ -39,6 +39,8 @@ use fraktor_actor_kernel::kernel::{
     },
     ActorSystem,
   },
+  actor::scheduler::{Cancellable, FnSchedulerTask, Scheduler, TaskExecutor},
+  actor::setup::ActorSystemSetup,
   actor::{
     logging::{Info, LogEvent, Warning},
     PoisonPill, SchedulerSettings, Terminated,
@@ -47,8 +49,6 @@ use fraktor_actor_kernel::kernel::{
   event::EventClass,
   message::Message,
   routing::TimeoutException,
-  scheduler::{Cancellable, FnSchedulerTask, Scheduler, TaskExecutor},
-  setup::ActorSystemSetup,
 };
 use fraktor_actor_port::{scheduler::TickOutcome, Clock};
 use fraktor_testkit::test_kit::TestProbe;

@@ -23,7 +23,7 @@ use crate::kernel::actor::logging::LogLevel;
 use crate::kernel::actor::actor_system::coordinated_shutdown::{
   CoordinatedShutdown, CoordinatedShutdownConfig, CoordinatedShutdownSettings, ShutdownPhaseConfig, UnknownReason,
 };
-use crate::kernel::scheduler::{
+use crate::kernel::actor::scheduler::{
   Cancellable, InlineTaskExecutor, ScheduleError, Scheduler, SchedulerTask, TaskExecutor,
 };
 use crate::kernel::sync::Arc;

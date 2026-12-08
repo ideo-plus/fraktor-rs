@@ -23,8 +23,8 @@ use spin::Mutex;
 
 use super::DispatcherTaskExecutor;
 use crate::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
+use crate::kernel::actor::scheduler::TaskExecutor;
 use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
-use crate::kernel::scheduler::TaskExecutor;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
 

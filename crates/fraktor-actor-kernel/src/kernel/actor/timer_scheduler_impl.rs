@@ -24,9 +24,9 @@ use super::{
   InfluenceReceiveTimeoutTimerMsg, NotInfluenceReceiveTimeoutTimerMsg, TimerEntry, TimerMode, TimerMsgHeader,
   TimerOwnerId, TimerScheduler,
 };
+use crate::kernel::actor::scheduler::{Scheduler, TaskExecutor};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
-use crate::kernel::scheduler::{Scheduler, TaskExecutor};
 use crate::kernel::sync::Arc;
 
 #[cfg(test)]

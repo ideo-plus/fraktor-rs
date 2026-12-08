@@ -50,7 +50,7 @@ pub struct DeadLetterSettings {
   suspend_duration: Option<Duration>,
 }
 
-impl crate::kernel::setup::Setup for DeadLetterSettings {}
+impl crate::kernel::actor::setup::Setup for DeadLetterSettings {}
 
 impl DeadLetterSettings {
   /// Creates the settings with a log `limit` and an optional suspend

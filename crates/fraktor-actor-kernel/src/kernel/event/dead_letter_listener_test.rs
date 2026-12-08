@@ -22,6 +22,7 @@ use alloc::{
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::logging::{Info, LogEvent, LogLevel, MdcValue};
 use crate::kernel::actor::AnyDeadLetter;
@@ -31,7 +32,6 @@ use crate::kernel::actor::DeadLetterSettings;
 use crate::kernel::actor::Dropped;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::UnhandledMessage;
-use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{ActorRef, ActorRefKind};
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::event::dead_letter_listener::dead_letter_info;
@@ -46,8 +46,10 @@ fn dead_letters_handle() -> ActorRef {
   ActorRef::new(
     0,
     0,
-    std::sync::Arc::new(crate::kernel::actor_path::ActorPath::from_root(
-      crate::kernel::actor_path::RootActorPath::new(crate::kernel::address::Address::new("pekko", "Listener")),
+    std::sync::Arc::new(crate::kernel::actor::actor_path::ActorPath::from_root(
+      crate::kernel::actor::actor_path::RootActorPath::new(crate::kernel::actor::address::Address::new(
+        "pekko", "Listener",
+      )),
     )),
     std::sync::Arc::new(ChannelBoundary::new()),
   )
@@ -57,8 +59,10 @@ fn target() -> ActorRef {
   ActorRef::new(
     1,
     0,
-    std::sync::Arc::new(crate::kernel::actor_path::ActorPath::from_root(
-      crate::kernel::actor_path::RootActorPath::new(crate::kernel::address::Address::new("pekko", "Listener")),
+    std::sync::Arc::new(crate::kernel::actor::actor_path::ActorPath::from_root(
+      crate::kernel::actor::actor_path::RootActorPath::new(crate::kernel::actor::address::Address::new(
+        "pekko", "Listener",
+      )),
     )),
     std::sync::Arc::new(ChannelBoundary::new()),
   )

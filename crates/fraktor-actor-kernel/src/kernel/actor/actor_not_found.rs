@@ -21,7 +21,7 @@ use alloc::boxed::Box;
 use core::error::Error;
 use core::fmt;
 
-use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor::actor_path::ActorPath;
 
 /// The error returned when `ActorSelection::resolve_one` cannot identify an
 /// actor for the selection.

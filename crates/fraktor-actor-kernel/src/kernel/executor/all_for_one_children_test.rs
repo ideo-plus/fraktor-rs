@@ -23,9 +23,9 @@ use alloc::{
 
 use super::AllForOneChildren;
 use crate::kernel::{
-  actor_path::{ActorPath, RootActorPath},
+  actor::actor_path::{ActorPath, RootActorPath},
+  actor::address::Address,
   actor_ref::{next_actor_ref, ActorRef},
-  address::Address,
   dispatch::{RestartCause, SystemMessage},
   executor::NoOpBoundary,
 };

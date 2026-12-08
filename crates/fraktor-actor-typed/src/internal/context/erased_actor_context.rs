@@ -24,7 +24,7 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::scheduler::Cancellable;
+use fraktor_actor_kernel::kernel::actor::scheduler::Cancellable;
 
 use crate::{
   actor_ref::ActorRef,

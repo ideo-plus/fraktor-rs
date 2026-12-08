@@ -37,13 +37,13 @@ use crate::kernel::actor::actor_system::coordinated_shutdown::{
   CoordinatedShutdownError, CoordinatedShutdownFuture, CoordinatedShutdownSettings, Reason, ShutdownPhase,
 };
 use crate::kernel::actor::actor_system::{TerminationFuture, WeakActorSystem};
+use crate::kernel::actor::extension::Extension;
 use crate::kernel::actor::logging::LogLevel;
+use crate::kernel::actor::scheduler::{Cancellable, FnSchedulerTask, ScheduleError, Scheduler, TaskExecutor};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::execution_host::{catch_unwind, ignore_unwind, resume_panic};
-use crate::kernel::extension::Extension;
 use crate::kernel::message::Message;
 use crate::kernel::routing::TimeoutException;
-use crate::kernel::scheduler::{Cancellable, FnSchedulerTask, ScheduleError, Scheduler, TaskExecutor};
 use crate::kernel::sync::{Arc, LockCell, Weak};
 use fraktor_actor_port::sync::LockFactory;
 

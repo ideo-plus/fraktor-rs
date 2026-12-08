@@ -31,8 +31,8 @@ use crate::kernel::{
     CoordinatedShutdownConfig, CoordinatedShutdownSettingsError, Reason, ShutdownPhase, ShutdownPhaseConfig,
     ShutdownReasonOverride,
   },
+  actor::setup::Setup,
   actor::ConfigurationException,
-  setup::Setup,
 };
 
 #[cfg(test)]

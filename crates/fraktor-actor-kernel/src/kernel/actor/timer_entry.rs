@@ -16,8 +16,8 @@
 
 //! Active timer entry tracked by `TimerSchedulerImpl`.
 
+use crate::kernel::actor::scheduler::Cancellable;
 use crate::kernel::message::Message;
-use crate::kernel::scheduler::Cancellable;
 use crate::kernel::sync::Arc;
 
 /// Stored state for one active timer registration.

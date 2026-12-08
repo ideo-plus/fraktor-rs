@@ -18,8 +18,8 @@
 //! ones it leaves unset (`RouterConfig.scala:116-133`, `Pool.enrichWithPoolDispatcher`).
 
 use crate::kernel::{
+  actor::actor_path::ActorPath,
   actor::{deploy::DefaultResizer, FromConfig, PoolKind, Props, RouterConfig},
-  actor_path::ActorPath,
   supervision::{Directive, RestartWindow, SupervisorStrategy},
 };
 

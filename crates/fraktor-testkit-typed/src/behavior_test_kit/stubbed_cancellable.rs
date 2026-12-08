@@ -18,7 +18,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use fraktor_actor_kernel::kernel::scheduler::Cancellable;
+use fraktor_actor_kernel::kernel::actor::scheduler::Cancellable;
 
 /// Idempotent `Cancellable` backed by an `AtomicBool`.
 ///

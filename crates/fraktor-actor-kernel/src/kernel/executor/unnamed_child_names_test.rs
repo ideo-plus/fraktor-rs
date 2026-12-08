@@ -25,8 +25,8 @@ use super::*;
 use crate::kernel::actor::{PoolKind, RouterConfig};
 
 fn executor() -> Executor {
-  let address = crate::kernel::address::Address::new("pekko", "UnnamedChildNames");
-  let root = crate::kernel::actor_path::RootActorPath::new(address);
+  let address = crate::kernel::actor::address::Address::new("pekko", "UnnamedChildNames");
+  let root = crate::kernel::actor::actor_path::RootActorPath::new(address);
   Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()))
 }
 

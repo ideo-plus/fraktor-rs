@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::kernel::supervision::FailureCause;
-use crate::kernel::{actor::actor_system::FatalErrorSettings, setup::ActorSystemSetup};
+use crate::kernel::{actor::actor_system::FatalErrorSettings, actor::setup::ActorSystemSetup};
 use alloc::{string::String, vec::Vec};
 
 /// Like `with_catcher`, but a panic that escapes the catcher terminates the

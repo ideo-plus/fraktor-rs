@@ -18,8 +18,8 @@
 
 use core::fmt;
 
-use crate::kernel::scheduler::TaskExecutor;
-use crate::kernel::setup::Setup;
+use crate::kernel::actor::scheduler::TaskExecutor;
+use crate::kernel::actor::setup::Setup;
 use crate::kernel::sync::Arc;
 
 /// Where a system runs the mailboxes of its default dispatcher.

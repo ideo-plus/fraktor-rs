@@ -22,8 +22,10 @@
 
 //! The view an actor gets while it handles one message.
 
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::{ActorLogClass, Mdc};
+use crate::kernel::actor::scheduler::{Scheduler, TaskExecutor};
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::actor::Actor;
@@ -42,13 +44,11 @@ use crate::kernel::actor::Terminated;
 use crate::kernel::actor::TimerScheduler;
 use crate::kernel::actor::TimerSchedulerImpl;
 use crate::kernel::actor::WatchNotice;
-use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::event::EventStream;
 use crate::kernel::executor::{CellLocalState, DeferredReply, SharedTables};
 use crate::kernel::message::{Envelope, Message};
-use crate::kernel::scheduler::{Scheduler, TaskExecutor};
 use crate::kernel::supervision::SupervisorStrategy;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::LockCell;
@@ -190,7 +190,7 @@ impl<'a> ActorContext<'a> {
   /// does, reached from inside an actor that is running in the system.
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
-  pub fn resolve_actor_ref(&self, path: &crate::kernel::actor_path::ActorPath) -> ActorRef {
+  pub fn resolve_actor_ref(&self, path: &crate::kernel::actor::actor_path::ActorPath) -> ActorRef {
     self.shared.resolve_actor_ref(path)
   }
 

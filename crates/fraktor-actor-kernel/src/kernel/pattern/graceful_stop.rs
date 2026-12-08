@@ -57,7 +57,7 @@ pub fn graceful_stop(target: &ActorRef, timeout: Duration) -> GracefulStopFuture
 /// dead letters as the sender.
 ///
 /// On a system that has terminated, the stop fails at once with
-/// [`ScheduleError::SchedulerShutDown`](crate::kernel::scheduler::ScheduleError::SchedulerShutDown)
+/// [`ScheduleError::SchedulerShutDown`](crate::kernel::actor::scheduler::ScheduleError::SchedulerShutDown)
 /// and sends nothing, where Pekko's `scheduleOnce` throws
 /// `IllegalStateException` on the stopped scheduler. This holds while the
 /// terminated system is still held: once every handle on it has been

@@ -26,7 +26,7 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::{routing::TimeoutException, scheduler::Cancellable};
+use fraktor_actor_kernel::kernel::{actor::scheduler::Cancellable, routing::TimeoutException};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal, Terminated},

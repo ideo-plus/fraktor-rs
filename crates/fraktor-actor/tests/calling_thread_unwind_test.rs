@@ -27,12 +27,12 @@ use std::sync::Arc;
 
 use fraktor_actor_kernel::kernel::actor::actor_system::FatalErrorSettings;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxKind, MailboxSemantics};
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::dispatch::{
   ClassifiedEnvelope, DispatcherConfig, DispatcherKind, Dispatchers, MessageQueue, MessageQueueFactory, UnboundedQueue,
 };
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;

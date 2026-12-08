@@ -17,8 +17,8 @@
 use alloc::{boxed::Box, format, string::String};
 use core::time::Duration;
 
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::{ActorKilledException, DeadLetter, IllegalStateException, Status, SuppressedDeadLetter};
-use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_id, ActorRef, SystemRoute};
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::{ScatterGatherTimeoutKey, ShardBoundary, SharedTables};

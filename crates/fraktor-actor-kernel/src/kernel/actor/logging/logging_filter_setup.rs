@@ -20,8 +20,8 @@ use alloc::boxed::Box;
 use core::fmt;
 
 use crate::kernel::actor::logging::logging_filter::LoggingFilter;
+use crate::kernel::actor::setup::Setup;
 use crate::kernel::event::EventStream;
-use crate::kernel::setup::Setup;
 use crate::kernel::sync::Arc;
 
 type Factory = dyn Fn(&EventStream) -> Arc<dyn LoggingFilter> + Send + Sync;

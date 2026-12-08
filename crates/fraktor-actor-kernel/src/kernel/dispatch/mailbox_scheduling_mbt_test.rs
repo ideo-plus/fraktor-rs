@@ -72,9 +72,9 @@ use quint_connect::{Driver, Result, State, Step};
 use serde::{Deserialize, Deserializer};
 
 use crate::kernel::{
-  actor_path::{ActorPath, RootActorPath},
+  actor::actor_path::{ActorPath, RootActorPath},
+  actor::address::Address,
   actor_ref::next_actor_ref,
-  address::Address,
   dispatch::{
     AcquireCell, DispatcherPool, Mailbox, MailboxCell, MailboxRun, MailboxStatus, ManualExecutor, ManualTask, Next,
     RunLimits, SystemMessage, Throughput, UnboundedQueue,

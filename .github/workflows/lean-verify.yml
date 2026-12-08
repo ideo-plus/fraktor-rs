@@ -14,7 +14,7 @@ on:
       - crates/fraktor-actor-kernel/src/kernel/actor_ref/single_child.rs
       - crates/fraktor-actor-kernel/src/kernel/actor_ref/uid_selector.rs
       - crates/fraktor-actor-kernel/src/kernel/collections/frequency_sketch/bits.rs
-      - crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs
+      - crates/fraktor-actor-kernel/src/kernel/actor/scheduler/round_up.rs
       - crates/fraktor-actor-kernel/src/kernel/timing/token_bucket/token_bucket_value.rs
       - crates/fraktor-actor-kernel-domain/**
       - crates/fraktor-actor-port/src/time.rs
@@ -145,7 +145,7 @@ jobs:
           out="$GITHUB_WORKSPACE/out"
           "$charon" cargo --preset=aeneas --start-from="$BITS_START" --rustc-arg=--cap-lints=warn \
             --dest-file "$out/Generated.llbc" -- -p fraktor-actor-kernel
-          "$charon" cargo --preset=aeneas --start-from=crate::kernel::scheduler::round_up::round_up \
+          "$charon" cargo --preset=aeneas --start-from=crate::kernel::actor::scheduler::round_up::round_up \
             --rustc-arg=--cap-lints=warn --dest-file "$out/RoundUp.llbc" -- -p fraktor-actor-kernel
           "$charon" cargo --preset=aeneas \
             --start-from=crate::kernel::timing::token_bucket::token_bucket_value::TokenBucket::offer \

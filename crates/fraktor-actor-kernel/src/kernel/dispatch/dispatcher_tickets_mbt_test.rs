@@ -39,9 +39,9 @@ use fraktor_actor_port::{DispatcherExecutor, RejectedExecution};
 use serde::Deserialize;
 
 use crate::kernel::{
-  actor_path::{ActorPath, RootActorPath},
+  actor::actor_path::{ActorPath, RootActorPath},
+  actor::address::Address,
   actor_ref::next_actor_ref,
-  address::Address,
   dispatch::{
     DispatcherPool, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, Next, ReadyTask, RunLimits,
     SystemMessage, Throughput, UnboundedQueue,

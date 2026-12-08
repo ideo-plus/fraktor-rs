@@ -29,10 +29,10 @@ use std::vec::Vec;
 use portable_atomic::AtomicU64;
 use portable_atomic::Ordering;
 
-use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_path::RootActorPath;
+use crate::kernel::actor::actor_path::ActorPath;
+use crate::kernel::actor::actor_path::RootActorPath;
+use crate::kernel::actor::address::Address;
 use crate::kernel::actor_ref::next_actor_ref;
-use crate::kernel::address::Address;
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::Next;
@@ -363,10 +363,10 @@ mod unwind {
   use std::sync::Mutex;
   use std::vec::Vec;
 
-  use crate::kernel::actor_path::ActorPath;
-  use crate::kernel::actor_path::RootActorPath;
+  use crate::kernel::actor::actor_path::ActorPath;
+  use crate::kernel::actor::actor_path::RootActorPath;
+  use crate::kernel::actor::address::Address;
   use crate::kernel::actor_ref::next_actor_ref;
-  use crate::kernel::address::Address;
   use crate::kernel::dispatch::Mailbox;
   use crate::kernel::dispatch::MailboxCell;
   use crate::kernel::dispatch::ManualExecutor;
@@ -1177,10 +1177,10 @@ mod std_locks {
     use std::time::Duration;
     use std::time::Instant;
 
-    use crate::kernel::actor_path::ActorPath;
-    use crate::kernel::actor_path::RootActorPath;
+    use crate::kernel::actor::actor_path::ActorPath;
+    use crate::kernel::actor::actor_path::RootActorPath;
+    use crate::kernel::actor::address::Address;
     use crate::kernel::actor_ref::next_actor_ref;
-    use crate::kernel::address::Address;
     use crate::kernel::dispatch::Mailbox;
     use crate::kernel::dispatch::MailboxCell;
     use crate::kernel::dispatch::MailboxRun;

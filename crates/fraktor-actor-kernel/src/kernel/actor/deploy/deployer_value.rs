@@ -31,11 +31,11 @@ use super::number_of_instances::NumberOfInstances;
 use super::resizer_section::ResizerSection;
 use super::router_selection::RouterSelection;
 use super::scope::Scope;
+use crate::kernel::actor::actor_path::ActorPath;
+use crate::kernel::actor::setup::Setup;
 use crate::kernel::actor::InvalidActorNameException;
 use crate::kernel::actor::PoolKind;
-use crate::kernel::actor_path::ActorPath;
 use crate::kernel::collections::wildcard_index::WildcardIndex;
-use crate::kernel::setup::Setup;
 
 #[cfg(test)]
 #[path = "deployer_value_test.rs"]
@@ -52,7 +52,7 @@ mod tests;
 /// single-threaded lookup) cannot tell apart.
 ///
 /// Handed to an actor system through
-/// [`ActorSystemSetup`](crate::kernel::setup::ActorSystemSetup), the
+/// [`ActorSystemSetup`](crate::kernel::actor::setup::ActorSystemSetup), the
 /// deployer is consulted when an actor that is not a router is created:
 /// the dispatcher and mailbox of the deployment found for the actor's
 /// path override the ones in its `Props`.

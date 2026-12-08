@@ -19,7 +19,7 @@
 use alloc::boxed::Box;
 use core::any::Any;
 
-use fraktor_actor_kernel::kernel::{actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
+use fraktor_actor_kernel::kernel::{actor::actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
 
 use crate::internal::actor_ref::ActorRefImpl;
 

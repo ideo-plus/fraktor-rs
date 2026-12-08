@@ -19,8 +19,8 @@
 use alloc::{format, string::String};
 
 use crate::kernel::{
+  actor::actor_path::ActorPath,
   actor::{PoolKind, Props},
-  actor_path::ActorPath,
   dispatch::DEFAULT_DISPATCHER_ID,
   routing::Resizer,
   supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy},

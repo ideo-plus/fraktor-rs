@@ -34,13 +34,13 @@ use serde::Deserialize;
 use spin::Mutex;
 
 use crate::kernel::actor::actor_system::ActorSystem;
+use crate::kernel::actor::scheduler::{InlineTaskExecutor, ScheduleError};
 use crate::kernel::actor::{Actor, ActorContext, DeadLetter, IllegalStateException, Props, ResolveOneError};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{AskError, AskFuture};
 use crate::kernel::routing::AskTimeoutException;
-use crate::kernel::scheduler::{InlineTaskExecutor, ScheduleError};
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::{assert_rejects_run_mutants, ChannelBoundary, RunMutant};
 use crate::kernel::timing::timeout::Timeout;

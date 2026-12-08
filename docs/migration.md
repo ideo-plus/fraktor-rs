@@ -1,5 +1,19 @@
 # 移行注記
 
+## `address`/`extension`/`scheduler`/`setup`/`actor_path` を `kernel::actor` 配下へ統合した（#2121、Refs #2117）
+
+案 A1（段階 4/5）として、`fraktor_actor_kernel::kernel` 直下の 5 モジュール（`actor_path`・`address`・`extension`・`scheduler`・`setup`）を `fraktor_actor_kernel::kernel::actor::*` 配下へ統合しました。旧パスの再エクスポートや互換エイリアスは残していません。
+
+| 旧パス | 新パス |
+|---|---|
+| `fraktor_actor_kernel::kernel::actor_path::...` | `fraktor_actor_kernel::kernel::actor::actor_path::...` |
+| `fraktor_actor_kernel::kernel::address::...` | `fraktor_actor_kernel::kernel::actor::address::...` |
+| `fraktor_actor_kernel::kernel::extension::...` | `fraktor_actor_kernel::kernel::actor::extension::...` |
+| `fraktor_actor_kernel::kernel::scheduler::...` | `fraktor_actor_kernel::kernel::actor::scheduler::...` |
+| `fraktor_actor_kernel::kernel::setup::...` | `fraktor_actor_kernel::kernel::actor::setup::...` |
+
+- 移設型の `core::any::type_name()`・`Message::payload_type_name()`・dead letter の型名表示も新パスへ変わります（例: `Address` は `fraktor_actor_kernel::kernel::actor::address::address_value::Address`、`ActorSystemSetup` は `fraktor_actor_kernel::kernel::actor::setup::actor_system_setup::ActorSystemSetup`）。型名を文字列で完全一致させているフィルターや試験は新しい名前へ更新してください。
+
 ## `pekko.util` コレクション群 10 モジュールを `kernel::collections` 配下へ集約した（#2120、Refs #2117）
 
 案 A1（段階 3/5）として、`fraktor_actor_kernel::kernel` 直下のコレクション系 10 モジュールを `fraktor_actor_kernel::kernel::collections::*` 配下へ移設しました。旧パスの再エクスポートや互換エイリアスは残していません。

@@ -26,9 +26,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::setup::{ActorSystemSetup, Setup};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::Envelope;
-use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, Setup};
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::WakeSignal;
 use fraktor_actor_typed::{actor_system::ActorSystem, behavior::Behaviors};

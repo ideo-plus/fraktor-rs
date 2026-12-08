@@ -23,7 +23,7 @@ use core::future::Future;
 use core::pin::Pin;
 
 use crate::kernel::actor::actor_system::coordinated_shutdown::task_registry::TaskRegistry;
-use crate::kernel::scheduler::Cancellable;
+use crate::kernel::actor::scheduler::Cancellable;
 use crate::kernel::sync::{LockCell, Weak};
 use fraktor_actor_port::sync::RawLock;
 

@@ -25,6 +25,7 @@ use core::time::Duration;
 
 use crate::kernel::actor::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor::actor_system::RejectedExecutionException;
+use crate::kernel::actor::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
@@ -37,7 +38,6 @@ use crate::kernel::executor::Executor;
 use crate::kernel::executor::GatedExecutor;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Message;
-use crate::kernel::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
 use crate::kernel::supervision::SupervisorStrategy;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
@@ -276,7 +276,7 @@ impl WeakActorSystem {
   /// A call from inside `receive` on the same thread reuses that call's
   /// permit with `std`. See the type documentation for the re-entry
   /// boundary.
-  pub fn resolve_actor_ref(&self, path: &crate::kernel::actor_path::ActorPath) -> ActorRef {
+  pub fn resolve_actor_ref(&self, path: &crate::kernel::actor::actor_path::ActorPath) -> ActorRef {
     Executor::lend(&self.upgrade(), |executor| executor.resolve_actor_ref(path))
   }
 

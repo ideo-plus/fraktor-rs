@@ -24,8 +24,8 @@ use alloc::vec::Vec;
 use super::{
   CapacityLimit, DispatchResolutionError, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics,
 };
+use crate::kernel::actor::setup::Setup;
 use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
-use crate::kernel::setup::Setup;
 
 #[cfg(test)]
 #[path = "dispatch_settings_value_test.rs"]
@@ -68,7 +68,7 @@ const MAX_ALIAS_DEPTH: usize = 20;
 /// Mirrors the dispatcher and mailbox sections of Pekko's configuration
 /// (the `Mailboxes` resolution), with the HOCON text replaced by values.
 /// The settings travel as a [`Setup`] inside an
-/// [`ActorSystemSetup`](crate::kernel::setup::ActorSystemSetup), and the
+/// [`ActorSystemSetup`](crate::kernel::actor::setup::ActorSystemSetup), and the
 /// executor resolves the definition of each actor when it is spawned;
 /// later changes do not reach actors that already run.
 #[derive(Clone, Debug, Default)]

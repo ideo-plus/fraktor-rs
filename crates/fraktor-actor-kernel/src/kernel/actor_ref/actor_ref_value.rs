@@ -24,10 +24,10 @@ use core::hash::{Hash, Hasher};
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicI32, Ordering};
 
+use crate::kernel::actor::actor_path::ActorPath;
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor::actor_system::WaitDrivers;
 use crate::kernel::actor::ActorContext;
-use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{ActorUid, DeadLettersEndpoint, Endpoint, GatedBoundary, RoutedBoundary, SystemRoute};
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
 #[cfg(feature = "blocking-api")]

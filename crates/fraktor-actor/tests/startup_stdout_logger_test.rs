@@ -30,8 +30,8 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::logging::LogEvent;
 use fraktor_actor_kernel::kernel::actor::logging::Warning;
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::SchedulerSettings;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
 const CHILD_ENV: &str = "FRAKTOR_TEST_RUN_STARTUP_STDOUT_CHILD";
 

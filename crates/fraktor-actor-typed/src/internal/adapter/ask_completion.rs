@@ -18,7 +18,7 @@
 
 use alloc::sync::Arc;
 
-use fraktor_actor_kernel::kernel::{actor::FunctionRef, scheduler::Cancellable};
+use fraktor_actor_kernel::kernel::{actor::scheduler::Cancellable, actor::FunctionRef};
 
 /// The outcome of [`AskSlot::complete`](crate::internal::adapter::AskSlot::complete).
 pub(crate) struct AskCompletion {

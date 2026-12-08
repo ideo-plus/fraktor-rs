@@ -26,6 +26,8 @@ use core::time::Duration;
 use std::sync::Mutex;
 
 use crate::kernel::actor::logging::LogEvent;
+use crate::kernel::actor::setup::ActorSystemSetup;
+use crate::kernel::actor::setup::Setup;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::Kill;
@@ -36,8 +38,6 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
-use crate::kernel::setup::ActorSystemSetup;
-use crate::kernel::setup::Setup;
 
 use super::ActorSystem;
 use crate::kernel::supervision::FailureCause;
@@ -2889,9 +2889,9 @@ fn named_top_level_creation_verifies_dispatcher_configuration() {
 
 #[test]
 fn named_top_level_creation_applies_router_verification_and_head() {
+  use crate::kernel::actor::setup::ActorSystemSetup;
   use crate::kernel::actor::{PoolKind, RouterConfig};
   use crate::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
-  use crate::kernel::setup::ActorSystemSetup;
 
   let dispatchers = Dispatchers::new(alloc::vec![DispatcherConfig {
     id: "balancing-dispatcher".to_string(),
