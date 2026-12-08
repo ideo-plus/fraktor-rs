@@ -44,6 +44,7 @@ const BOUNDED_DEQUE: &str = "pekko.actor.mailbox.bounded-deque-based";
 const UNBOUNDED_CONTROL_AWARE: &str = "pekko.actor.mailbox.unbounded-control-aware-queue-based";
 const BOUNDED_CONTROL_AWARE: &str = "pekko.actor.mailbox.bounded-control-aware-queue-based";
 const LOGGER_QUEUE: &str = "pekko.actor.mailbox.logger-queue";
+const TYPED_DEFAULT_MAILBOX: &str = "pekko.actor.typed.default-mailbox";
 
 static BUILTIN_MAILBOX_KINDS: &[(&str, MailboxKind)] = &[
   ("unbounded", MailboxKind::Unbounded),
@@ -54,10 +55,10 @@ static BUILTIN_MAILBOX_KINDS: &[(&str, MailboxKind)] = &[
   (UNBOUNDED_CONTROL_AWARE, MailboxKind::UnboundedControlAware),
   (BOUNDED_CONTROL_AWARE, MailboxKind::BoundedControlAware),
   (LOGGER_QUEUE, MailboxKind::Logger),
+  // `pekko.actor.typed.default-mailbox` of actor-typed's `reference.conf`,
+  // a `SingleConsumerOnlyUnboundedMailbox`.
+  (TYPED_DEFAULT_MAILBOX, MailboxKind::Unbounded),
 ];
-
-/// The original's `Mailboxes.BoundedCapacityPrefix`.
-const BOUNDED_CAPACITY_PREFIX: &str = "bounded-capacity:";
 
 /// The original's `MaxDispatcherAliasDepth`.
 const MAX_ALIAS_DEPTH: usize = 20;
@@ -83,6 +84,13 @@ pub struct DispatchSettings {
 }
 
 impl DispatchSettings {
+  /// The prefix of a mailbox name that names a bounded mailbox by its
+  /// capacity alone: `bounded-capacity:N`.
+  ///
+  /// Mirrors `Mailboxes.BoundedCapacityPrefix` (`Mailboxes.scala:43`), the
+  /// name typed `MailboxSelector.bounded(N)` hands the classic side.
+  pub const BOUNDED_CAPACITY_PREFIX: &'static str = "bounded-capacity:";
+
   /// Creates settings with the built-in mailbox definitions.
   pub fn new() -> Self {
     Self::default()
@@ -199,7 +207,7 @@ impl DispatchSettings {
   /// `i32`. A negative one is refused as `BoundedMailbox` does, and zero as
   /// the bounded queue does when the mailbox is created.
   fn bounded_capacity(name: &str) -> Option<CapacityLimit> {
-    if !name.starts_with(BOUNDED_CAPACITY_PREFIX) {
+    if !name.starts_with(Self::BOUNDED_CAPACITY_PREFIX) {
       return None;
     }
     let capacity = name.split(':').nth(1)?.parse::<i32>().ok()?;

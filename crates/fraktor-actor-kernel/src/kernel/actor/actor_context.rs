@@ -238,7 +238,7 @@ impl<'a> ActorContext<'a> {
   }
 
   /// Returns the class of the running actor, as Pekko's `clazz(actor)`.
-  pub(crate) fn actor_log_class(&self) -> Option<ActorLogClass> {
+  pub fn actor_log_class(&self) -> Option<ActorLogClass> {
     self.shared.actor_log_class(self.self_ref)
   }
 
@@ -257,7 +257,8 @@ impl<'a> ActorContext<'a> {
     })
   }
 
-  pub(crate) fn event_stream(&self) -> Option<EventStream> {
+  /// Returns the system's event stream, if the system has one.
+  pub fn event_stream(&self) -> Option<EventStream> {
     self.shared.event_stream()
   }
 
@@ -455,6 +456,18 @@ impl<'a> ActorContext<'a> {
   pub fn remove_function_ref(&mut self, target: &FunctionRef) {
     let parent = self.self_ref();
     self.shared.remove_function_ref(&parent, target);
+  }
+
+  /// Removes `target` if it is a live function reference created by this actor.
+  ///
+  /// Mirrors the `FunctionRef` branch of Pekko's `ActorContextAdapter.stop`:
+  /// when `target` is a direct child function reference of this actor, it is
+  /// removed and stopped (notifying watchers and sending later messages to
+  /// dead letters) and this method returns `true`. Otherwise it returns
+  /// `false` without changing anything.
+  pub fn try_remove_function_ref(&mut self, target: &ActorRef) -> bool {
+    let parent = self.self_ref();
+    self.shared.try_remove_function_ref(&parent, target)
   }
 
   /// Registers the function reference `watcher` to receive the

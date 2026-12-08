@@ -22,9 +22,11 @@ use crate::kernel::actor::ActorIdentity;
 use crate::kernel::actor::ActorNotFound;
 use crate::kernel::actor::ActorSelection;
 use crate::kernel::actor::Identify;
+use crate::kernel::actor::ResolveOneError;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::pattern::AskFuture;
+use crate::kernel::pattern::{AskError, AskFuture};
+use crate::kernel::scheduler::ScheduleError;
 use crate::kernel::timeout::Timeout;
 
 /// The pending result of [`ActorSelection::resolve_one`].
@@ -48,15 +50,21 @@ impl ResolveOneFuture {
 
   /// Waits up to `max` for the resolved [`ActorRef`].
   ///
-  /// Returns `Err(ActorNotFound)` when no actor matches, the reply is not a
-  /// positive [`ActorIdentity`], the resolve timeout expires, or `max` elapses.
-  pub fn try_await_result(&self, max: Duration) -> Result<ActorRef, ActorNotFound> {
+  /// Returns [`ResolveOneError::NotFound`] when no actor matches, the reply is
+  /// not a positive [`ActorIdentity`], the resolve timeout expires, or `max`
+  /// elapses, and [`ResolveOneError::Refused`] when the identification could
+  /// not be asked because the system's scheduler has shut down, which Pekko's
+  /// `resolveOne` throws instead of completing with `ActorNotFound` (#1799).
+  pub fn try_await_result(&self, max: Duration) -> Result<ActorRef, ResolveOneError> {
     match self.ask.try_await_result(max) {
       | Ok(reply) => reply
         .downcast_ref::<ActorIdentity>()
         .and_then(|identity| identity.actor_ref().cloned())
-        .ok_or_else(|| ActorNotFound::new(self.path.clone())),
-      | Err(_) => Err(ActorNotFound::new(self.path.clone())),
+        .ok_or_else(|| ResolveOneError::NotFound(ActorNotFound::new(self.path.clone()))),
+      | Err(AskError::Failed(cause)) if cause.downcast_ref::<ScheduleError>().is_some() => Err(
+        ResolveOneError::Refused(cause.downcast_ref::<ScheduleError>().cloned().expect("the cause is a ScheduleError")),
+      ),
+      | Err(_) => Err(ResolveOneError::NotFound(ActorNotFound::new(self.path.clone()))),
     }
   }
 }
@@ -66,8 +74,8 @@ impl ActorSelection {
   ///
   /// Mirrors `org.apache.pekko.actor.ActorSelection.resolveOne`: sends
   /// `Identify(None)` via [`ActorSelection::ask_with_timeout`] and returns a
-  /// [`ResolveOneFuture`] that yields the identified actor or
-  /// [`ActorNotFound`].
+  /// [`ResolveOneFuture`] that yields the identified actor or a
+  /// [`ResolveOneError`].
   pub fn resolve_one(&self, timeout: Timeout) -> ResolveOneFuture {
     let ask = self.ask_with_timeout(Identify::new(Option::<()>::None), timeout);
     ResolveOneFuture { ask, path: self.path() }

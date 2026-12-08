@@ -14,6 +14,14 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+//! The replay runs the actor on a dispatcher the recipe names, the hand-driven
+//! default one, whose mailbox runs when the test drives the system: Pekko keeps
+//! a dispatcher a `TestActorRef` or `TestFSMRef` recipe names
+//! (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
+//! calling-thread dispatcher, handles a message on the sender's thread (#259);
+//! the same invariants of that default are not yet modelled or replayed here,
+//! and #1972 rewrites them.
+//!
 //! Replays runs of `specs/test_actor_ref.qnt` with two drivers.
 //!
 //! The first replays the runs that read a `TestActorRef` from its callers and
@@ -22,7 +30,7 @@
 //! answer a caller got and the number of `ReceiveTimeout` messages the actor
 //! received:
 //!
-//! - `initWith(true, period)`: a system with a manual clock, one tick being
+//! - `initWith(period)`: a system with a manual clock, one tick being
 //!   five seconds, and an actor whose `pre_start` sets a receive timeout of
 //!   `period` ticks, or none for 0;
 //! - `start`: `TestActorRef::from_props`, which returns once the actor runs;
@@ -66,13 +74,14 @@ use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, DeadLetter, Props, ReceiveTimeout, ReceiveTimeoutSetting, SuppressedDeadLetter, Terminated,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_port::supervision::RunOutcome;
 use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
-use fraktor_testkit::test_actor_ref::{TestActorRef, CALLING_THREAD_DISPATCHER_ID};
+use fraktor_testkit::test_actor_ref::TestActorRef;
 use serde::Deserialize;
 
 const SPEC_SYSTEM_NAME: &str = "TestActorRefMbt";
@@ -258,8 +267,8 @@ struct Driver {
 impl Driver {
   fn new(init: &str) -> Self {
     let period = match init {
-      | "initWith(true, Period)" => Some(Duration::from_secs(PERIOD_TICKS * SECONDS_PER_TICK)),
-      | "initWith(true, 0)" => None,
+      | "initWith(Period)" => Some(Duration::from_secs(PERIOD_TICKS * SECONDS_PER_TICK)),
+      | "initWith(0)" => None,
       | other => panic!("unexpected first action `{other}`"),
     };
     let spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
@@ -303,7 +312,10 @@ impl Driver {
     match action {
       | "start" => {
         let (period, timeouts) = (self.period, Arc::clone(&self.timeouts));
-        let props = Props::new(move || Target { period, timeouts: Arc::clone(&timeouts) });
+        // The replay drives every delivery by hand, so the actor names the
+        // hand-driven default dispatcher (see the module comment, #259).
+        let props =
+          Props::new(move || Target { period, timeouts: Arc::clone(&timeouts) }).with_dispatcher(DEFAULT_DISPATCHER_ID);
         self.target = Some(Arc::new(TestActorRef::from_props(self.spec.system_mut(), props)));
       },
       | "tick" => {
@@ -413,7 +425,6 @@ struct Item {
 #[serde(rename_all = "camelCase")]
 struct HandleState {
   action: String,
-  ctd: bool,
   timeout: i64,
   phase: String,
   generation: i64,
@@ -439,7 +450,6 @@ struct HandleTraces {
   restart_read_sees_new_instance_test: Vec<HandleState>,
   stop_with_probe_in_flight_test: Vec<HandleState>,
   restart_failure_stops_test: Vec<HandleState>,
-  direct_receive_stops_on_calling_thread_test: Vec<HandleState>,
   start_failure_stops_test: Vec<HandleState>,
   direct_receive_keeps_the_queue_test: Vec<HandleState>,
   direct_receive_stop_waits_for_the_mailbox_test: Vec<HandleState>,
@@ -449,7 +459,6 @@ struct HandleTraces {
   bug_sequence_rewind_test: Vec<HandleState>,
   bug_probe_overtakes_test: Vec<HandleState>,
   bug_notify_before_handle_test: Vec<HandleState>,
-  bug_direct_skips_system_run_test: Vec<HandleState>,
 }
 
 #[derive(Deserialize)]
@@ -703,9 +712,7 @@ impl HandleDriver {
       factory_shared.inst_state.store(0, Ordering::SeqCst);
       Counted { generation, count: 0, shared: Arc::clone(&factory_shared) }
     });
-    if state.ctd {
-      props = props.with_dispatcher(CALLING_THREAD_DISPATCHER_ID);
-    }
+    props = props.with_dispatcher(DEFAULT_DISPATCHER_ID);
     let target = system
       .downgrade()
       .try_spawn_test_actor(Some(&parent), props, None, handle.clone())
@@ -833,7 +840,7 @@ impl HandleDriver {
         self.shared.fail_restart.store(action == "restartFails", Ordering::SeqCst);
         self.run_until_idle();
       },
-      | "directReceive(true)" | "directReceive(false)" | "bugDirectSkipsSystemRun(true)" => {
+      | "directReceive(true)" | "directReceive(false)" => {
         let stop = action.ends_with("(true)");
         let message = if stop { Message::new(SelfStop) } else { Message::new(Poke) };
         let sender = self.spec.system().dead_letters();
@@ -936,7 +943,6 @@ fn the_handle_follows_every_step_of_the_model() {
     ("restartReadSeesNewInstanceTest", traces.restart_read_sees_new_instance_test),
     ("stopWithProbeInFlightTest", traces.stop_with_probe_in_flight_test),
     ("restartFailureStopsTest", traces.restart_failure_stops_test),
-    ("directReceiveStopsOnCallingThreadTest", traces.direct_receive_stops_on_calling_thread_test),
     ("startFailureStopsTest", traces.start_failure_stops_test),
     ("directReceiveKeepsTheQueueTest", traces.direct_receive_keeps_the_queue_test),
     ("directReceiveStopWaitsForTheMailboxTest", traces.direct_receive_stop_waits_for_the_mailbox_test),
@@ -1038,23 +1044,6 @@ fn the_replay_rejects_watchers_told_before_the_mark() {
       && d.action == "bugNotifyBeforeHandle"
       && d.model.watcher == "before the mark"
       && d.seen.watcher == "not yet",
-    "{d:?}\n{}",
-    d.table
-  );
-}
-
-// Negative control: on the calling-thread dispatcher, `receive` returns
-// without running the stop it queued; the system has stopped the actor.
-#[test]
-fn the_replay_rejects_a_receive_that_leaves_its_stop_queued() {
-  let d = rejected(&handle_traces().bug_direct_skips_system_run_test);
-  assert!(
-    d.index == 2
-      && d.action == "bugDirectSkipsSystemRun(true)"
-      && d.model.phase == "running"
-      && !d.model.terminated
-      && d.seen.phase == "stopped"
-      && d.seen.terminated,
     "{d:?}\n{}",
     d.table
   );

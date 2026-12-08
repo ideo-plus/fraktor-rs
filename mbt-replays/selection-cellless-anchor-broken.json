@@ -1,0 +1,9 @@
+{
+  "source": "crates/fraktor-actor-kernel/src/kernel/actor/selection_cellless_anchor_mbt_test.rs",
+  "manifest": "tools/kernel-source-tests/Cargo.toml",
+  "target": "kernel_source_tests",
+  "job": "quint",
+  "step": "quint-connect MBT",
+  "test": "kernel_crate::kernel::actor::actor_selection::tests::selection_cellless_anchor_mbt_test::rust_rejects_traces_that_drop_or_walk_past_a_cellless_anchor",
+  "spec": "crates/fraktor-actor/specs/selection_cellless_anchor.qnt"
+}

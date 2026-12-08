@@ -49,6 +49,7 @@ pub struct Error {
   log_source: String,
   log_class: i32,
   actor_log_class: Option<ActorLogClass>,
+  logger_name: Option<String>,
   message: String,
   marker: Option<LogMarker>,
   mdc: Mdc,
@@ -74,6 +75,7 @@ impl Error {
       log_source,
       log_class,
       actor_log_class: None,
+      logger_name: None,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
@@ -96,6 +98,7 @@ impl Error {
       log_source,
       log_class,
       actor_log_class: None,
+      logger_name: None,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
@@ -118,6 +121,7 @@ impl Error {
       log_source,
       log_class,
       actor_log_class: None,
+      logger_name: None,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
@@ -146,6 +150,7 @@ impl Error {
       log_source,
       log_class,
       actor_log_class: None,
+      logger_name: None,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
@@ -154,9 +159,38 @@ impl Error {
 
   /// Returns this event carrying `marker`.
   #[must_use]
-  pub(crate) fn with_marker(mut self, marker: LogMarker) -> Self {
+  pub fn with_marker(mut self, marker: LogMarker) -> Self {
     self.marker = Some(marker);
     self
+  }
+
+  /// Creates an error event carrying a shared cause value `cause` whose
+  /// displayable type name is `cause_name`.
+  pub fn with_erased_cause(
+    cause: Arc<dyn Any + Send + Sync>,
+    cause_name: &str,
+    log_source: String,
+    log_class: i32,
+    message: &str,
+  ) -> Self {
+    let cause_message = cause
+      .as_ref()
+      .downcast_ref::<String>()
+      .cloned()
+      .or_else(|| cause.as_ref().downcast_ref::<&'static str>().map(|text| (*text).to_string()));
+    Self {
+      origin: EventOrigin::now(),
+      cause: Some(cause_name.to_string()),
+      cause_message,
+      cause_value: Some(ErrorCause::Shared(cause)),
+      log_source,
+      log_class,
+      actor_log_class: None,
+      logger_name: None,
+      message: message.to_string(),
+      marker: None,
+      mdc: empty_mdc(),
+    }
   }
 
   /// Creates an error event that keeps `cause` itself, so a subscriber can
@@ -177,6 +211,7 @@ impl Error {
       log_source,
       log_class,
       actor_log_class: None,
+      logger_name: None,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
@@ -198,9 +233,16 @@ impl Error {
 
   /// Attaches the publisher's diagnostic context and source actor type.
   #[must_use]
-  pub(crate) fn with_diagnostics(mut self, mdc: Mdc, actor_log_class: Option<ActorLogClass>) -> Self {
+  pub fn with_diagnostics(mut self, mdc: Mdc, actor_log_class: Option<ActorLogClass>) -> Self {
     self.mdc = mdc;
     self.actor_log_class = actor_log_class;
+    self
+  }
+
+  /// Attaches an explicit logger name to this event.
+  #[must_use]
+  pub fn with_logger_name(mut self, logger_name: String) -> Self {
+    self.logger_name = Some(logger_name);
     self
   }
 
@@ -277,6 +319,10 @@ impl LogEvent for Error {
 
   fn actor_log_class(&self) -> Option<ActorLogClass> {
     self.actor_log_class
+  }
+
+  fn logger_name(&self) -> Option<&str> {
+    self.logger_name.as_deref()
   }
 
   fn message(&self) -> &str {

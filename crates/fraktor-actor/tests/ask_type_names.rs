@@ -27,7 +27,7 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
-use fraktor_actor_kernel::kernel::actor::{ActorNotFound, ResolveOneFuture};
+use fraktor_actor_kernel::kernel::actor::{ActorNotFound, ResolveOneError, ResolveOneFuture};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
@@ -63,7 +63,10 @@ fn the_nine_types_are_built_and_named_after_their_definitions() {
   let ack: StatusReplyAck = StatusReplyAck;
   let missing = silent.path().root().with_child("user").with_child("missing");
   let resolve: ResolveOneFuture = system.actor_selection(&missing).resolve_one(Timeout::new(Duration::from_millis(50)));
-  let not_found: ActorNotFound = resolve.try_await_result(Duration::from_secs(1)).expect_err("nothing is there");
+  let not_found: ActorNotFound = match resolve.try_await_result(Duration::from_secs(1)) {
+    | Err(ResolveOneError::NotFound(not_found)) => not_found,
+    | other => panic!("nothing is there, so the resolve fails with ActorNotFound, got {other:?}"),
+  };
 
   assert!(matches!(wait, AskError::WaitTimedOut));
   assert!(matches!(status_failure, StatusAskError::Ask(_)));

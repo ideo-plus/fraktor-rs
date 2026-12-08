@@ -33,7 +33,7 @@ use quint_connect::{
 use serde::Deserialize;
 use spin::Mutex;
 
-use crate::kernel::actor::{Actor, ActorContext, DeadLetter, IllegalStateException, Props};
+use crate::kernel::actor::{Actor, ActorContext, DeadLetter, IllegalStateException, Props, ResolveOneError};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventClass;
@@ -47,9 +47,9 @@ use crate::kernel::timeout::Timeout;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/terminated_system_operations.qnt";
 const SEED: &str = "0x1646";
-/// The runs the real system follows. The runs it does not follow yet wait in
-/// `terminated_system_operations_bugs_test` for their bugs (#2017, #1799).
-const RUNS: [&str; 7] = [
+/// Every run of `terminated_system_operations.qnt`; the real system follows
+/// all of them.
+const RUNS: [&str; 12] = [
   "tellsBeforeTerminationTest",
   "asksBeforeTerminationTest",
   "askSelectionAfterTerminationIsRefusedTest",
@@ -57,6 +57,11 @@ const RUNS: [&str; 7] = [
   "registerOnTerminationAfterTerminationIsRejectedTest",
   "actorOfAfterTerminationIsRejectedTest",
   "scheduleOnceAfterTerminationIsRejectedTest",
+  "tellStoppedAfterTerminationPublishesTest",
+  "tellDeadLettersAfterTerminationPublishesTest",
+  "tellSelectionAfterTerminationPublishesTest",
+  "askRefAfterTerminationFailsAtOnceTest",
+  "resolveOneAfterTerminationIsRefusedTest",
 ];
 const MARKERS: [&str; 4] = ["tell-stopped", "tell-dead-letters", "tell-selection", "question"];
 /// Long enough that no ask reaches its deadline while a run replays.
@@ -167,6 +172,7 @@ impl Fixture {
         self.settle();
         match future.try_await_result(POSITIVE) {
           | Ok(_) => Outcome::Resolved,
+          | Err(ResolveOneError::Refused(ScheduleError::SchedulerShutDown(_))) => Outcome::Refused,
           | Err(_) => Outcome::NotFound,
         }
       },
@@ -272,7 +278,7 @@ impl State<TerminatedOperationsDriver> for SystemState {
 
 /// Replays each of `runs` and returns the ones the real system does not
 /// follow, with the reason.
-pub(super) fn replay(runs: &[&str]) -> Vec<String> {
+fn replay(runs: &[&str]) -> Vec<String> {
   let mut failures = Vec::new();
   for run in runs {
     let config = TestRunner {

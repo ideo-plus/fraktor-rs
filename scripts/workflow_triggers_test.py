@@ -815,16 +815,42 @@ class QuintSpecPartsOnPullRequests(unittest.TestCase):
             self.assertIn("specs=true", run("--event", "merge_group", "--merge-group-base", "0" * 40))
 
 
+BEFORE_GATE_1778 = """if [[ "$CI_RESULT" != success || "$CHECK_RESULT" != success ]]; then
+  exit 1
+fi
+if [[ "$EVENT" == merge_group && "$FULL_CHECK" != true ]]; then
+  exit 1
+fi
+if [[ "$EVENT" == merge_group && "$QUINT_SPECS" != unchanged && "$QUINT_SPECS" != true ]]; then
+  exit 1
+fi"""
+
+
 class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
     def setUp(self):
         self.script = gate_script(load("main-pr-ci.yml"))
 
-    def test_a_pr_passes_without_the_spec_parts_or_full_check(self):
-        self.assertTrue(gate_passes(self.script, "pull_request", "false", full_check="false"))
-        self.assertTrue(gate_passes(self.script, "pull_request", "", full_check="false"))
+    def test_a_pr_passes_with_full_check_and_quint_parts(self):
+        self.assertTrue(gate_passes(self.script, "pull_request", "false", full_check="true"))
+        self.assertTrue(gate_passes(self.script, "pull_request", "true", full_check="true"))
 
-    def test_a_pr_fails_when_the_light_check_fails(self):
-        self.assertFalse(gate_passes(self.script, "pull_request", "", full_check="false", check="failure"))
+    def test_a_pr_fails_when_full_check_is_not_true(self):
+        # Negative control 1 (#2043): #1778's gate allowed FULL_CHECK=false on pull_request;
+        # the new gate rejects it.
+        self.assertTrue(gate_passes(BEFORE_GATE_1778, "pull_request", "false", full_check="false"))
+        for full_check in ("false", ""):
+            with self.subTest(full_check=full_check):
+                self.assertFalse(gate_passes(self.script, "pull_request", "false", full_check=full_check))
+
+    def test_a_pr_fails_when_quint_parts_was_skipped(self):
+        # Negative control 2 (#2043): pull_request must report quint-specs as true or false.
+        self.assertTrue(gate_passes(BEFORE_GATE_1778, "pull_request", "", full_check="true"))
+        for specs in ("", "skipped", "unchanged"):
+            with self.subTest(specs=specs):
+                self.assertFalse(gate_passes(self.script, "pull_request", specs, full_check="true"))
+
+    def test_a_pr_fails_when_check_fails(self):
+        self.assertFalse(gate_passes(self.script, "pull_request", "false", full_check="true", check="failure"))
 
     def test_a_merge_group_run_passes_with_the_spec_parts_and_full_check(self):
         self.assertTrue(gate_passes(self.script, "merge_group", "true", full_check="true"))
@@ -837,7 +863,10 @@ class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
         self.assertIn("changes no Quint input", result.stdout)
 
     def test_unchanged_does_not_excuse_a_failed_run(self):
+        # Negative control 3 (#2043): skipped secondary jobs yield CI_RESULT=success,
+        # but a core job failure must still fail the gate.
         self.assertFalse(gate_passes(self.script, "merge_group", "unchanged", ci="failure"))
+        self.assertFalse(gate_passes(self.script, "merge_group", "unchanged", check="failure"))
 
     def test_unchanged_does_not_excuse_a_merge_group_without_the_full_check(self):
         self.assertFalse(gate_passes(self.script, "merge_group", "unchanged", full_check="false"))
@@ -860,9 +889,12 @@ class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
         self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "", full_check=""))
 
 
-HEAVY_CI_JOBS = (
+CORE_CI_JOBS = (
+    "check",
     "quint-parts",
     "quint",
+)
+PR_AND_PUSH_ONLY_CI_JOBS = (
     "no-std-reentry",
     "kernel-no-std",
     "id-allocator",
@@ -871,6 +903,16 @@ HEAVY_CI_JOBS = (
     "fsm-timer-scan-coverage",
     "condition-one-coverage",
     "windows",
+)
+SELF_HOSTED_PR_JOBS = (
+    "check",
+    "quint-parts",
+    "quint",
+    "no-std-reentry",
+    "kernel-no-std",
+    "embedded-link-check",
+    "fsm-timer-scan-coverage",
+    "condition-one-coverage",
 )
 
 
@@ -901,56 +943,36 @@ def check_steps_run(job: dict, event_name: str, base_ref: str = "") -> list[str]
     return ran
 
 
-class LightweightPrCiAndFullMergeGroup(unittest.TestCase):
-    """A PR to main runs only lightweight static checks; merge_group runs the full CI (#1722)."""
+class HeavyPrCiAndLightMergeGroup(unittest.TestCase):
+    """PRs run the full matrix (heavy Linux on fraktor-pr); merge_group runs core self-hosted jobs only (#2043)."""
 
     def setUp(self):
         self.ci = load("ci.yml")
         self.main_pr_ci = load("main-pr-ci.yml")
 
-    def test_a_pr_to_main_skips_heavy_jobs_and_keeps_check(self):
+    def test_merge_group_runs_core_jobs_only_and_skips_secondary_matrix(self):
         jobs = self.ci["jobs"]
-        self.assertTrue(ci_job_runs(jobs["check"], "pull_request", "main"))
-        for name in HEAVY_CI_JOBS:
-            with self.subTest(job=name):
-                self.assertFalse(ci_job_runs(jobs[name], "pull_request", "main"))
+        for name in CORE_CI_JOBS:
+            with self.subTest(core=name):
+                self.assertTrue(ci_job_runs(jobs[name], "merge_group"))
+        for name in PR_AND_PUSH_ONLY_CI_JOBS:
+            with self.subTest(skipped=name):
+                self.assertFalse(ci_job_runs(jobs[name], "merge_group"))
 
-    def test_merge_group_push_dispatch_and_non_main_pr_run_all_jobs(self):
+    def test_pr_push_and_dispatch_run_all_jobs(self):
         jobs = self.ci["jobs"]
         for event_name, base_ref in (
-            ("merge_group", ""),
+            ("pull_request", "main"),
+            ("pull_request", "j5ik2o/stack"),
             ("push", ""),
             ("workflow_dispatch", ""),
-            ("pull_request", "j5ik2o/stack"),
         ):
-            for name in ("check", *HEAVY_CI_JOBS):
+            for name in (*CORE_CI_JOBS, *PR_AND_PUSH_ONLY_CI_JOBS):
                 with self.subTest(event=event_name, base_ref=base_ref, job=name):
                     self.assertTrue(ci_job_runs(jobs[name], event_name, base_ref))
 
-    def test_a_pr_to_main_runs_only_lightweight_steps_in_check(self):
-        ran = set(check_steps_run(self.ci["jobs"]["check"], "pull_request", "main"))
-        self.assertTrue({
-            "Verify PR test merge parents",
-            "Ignored tests name no issue this PR closes (#1557)",
-            "Report Quint and MBT gaps",
-            "Light static checks (PR to main)",
-            "Run time against the limit",
-        } <= ran)
-        for heavy in (
-            "Fast gates (python, ledger, license, hygiene)",
-            "check:aislop",
-            "cargo test",
-            "cargo clippy",
-            "syn checker",
-            "MBT replays are selected",
-        ):
-            self.assertNotIn(heavy, ran)
-
-    def test_merge_group_runs_all_full_steps_in_check(self):
-        ran = set(check_steps_run(self.ci["jobs"]["check"], "merge_group"))
-        self.assertNotIn("Light static checks (PR to main)", ran)
-        self.assertTrue({
-            "Verify merge group parents",
+    def test_both_pr_and_merge_group_run_all_full_steps_in_check(self):
+        required = {
             "Ignored tests name no issue this PR closes (#1557)",
             "Fast gates (python, ledger, license, hygiene)",
             "check:aislop",
@@ -960,13 +982,57 @@ class LightweightPrCiAndFullMergeGroup(unittest.TestCase):
             "cargo check (no_std, thumbv7em)",
             "syn checker",
             "MBT replays are selected",
-        } <= ran)
+        }
+        for event_name, base_ref in (("pull_request", "main"), ("merge_group", "")):
+            ran = set(check_steps_run(self.ci["jobs"]["check"], event_name, base_ref))
+            self.assertNotIn("Light static checks (PR to main)", ran, event_name)
+            self.assertTrue(required <= ran, (event_name, required - ran))
 
     def test_full_check_output_is_wired_to_the_gate(self):
         outputs = self.ci["on"]["workflow_call"]["outputs"]
         self.assertEqual(outputs["full-check"]["value"], "${{ jobs.check.outputs.full-check }}")
         env = self.main_pr_ci["jobs"]["gate"]["steps"][0]["env"]
         self.assertEqual(env["FULL_CHECK"], "${{ needs.ci.outputs.full-check }}")
+
+    def test_same_repo_pr_uses_fraktor_pr_and_fork_pr_never_uses_self_hosted(self):
+        # Negative control 4 (#2043): fork PRs must never resolve to self-hosted on any job.
+        same_pr = ci_context("pull_request", head_repo="ideo-plus/fraktor-rs")
+        fork_pr = ci_context("pull_request", head_repo="attacker/fraktor-rs")
+        deleted_fork_pr = ci_context("pull_request", head_repo=None)
+
+        for name in SELF_HOSTED_PR_JOBS:
+            runs_on = self.ci["jobs"][name]["runs-on"]
+            self.assertEqual(evaluate(runs_on, same_pr), SELF_HOSTED_PR_LABELS, name)
+            self.assertEqual(evaluate(runs_on, fork_pr), "ubuntu-latest", name)
+            self.assertEqual(evaluate(runs_on, deleted_fork_pr), "ubuntu-latest", name)
+            self.assertEqual(evaluate(runs_on, ci_context("push")), "ubuntu-latest", name)
+
+        # execution-host-link-check: ubuntu-latest row uses fraktor-pr for same-repo PR,
+        # ubuntu-latest for fork PR; macos-15-intel always stays macos-15-intel.
+        link_runs_on = self.ci["jobs"]["execution-host-link-check"]["runs-on"]
+        self.assertEqual(evaluate(link_runs_on, {**same_pr, "matrix": {"os": "ubuntu-latest"}}), SELF_HOSTED_PR_LABELS)
+        self.assertEqual(evaluate(link_runs_on, {**fork_pr, "matrix": {"os": "ubuntu-latest"}}), "ubuntu-latest")
+        self.assertEqual(evaluate(link_runs_on, {**same_pr, "matrix": {"os": "macos-15-intel"}}), "macos-15-intel")
+        self.assertEqual(evaluate(link_runs_on, {**fork_pr, "matrix": {"os": "macos-15-intel"}}), "macos-15-intel")
+
+        # Gate also guards fork PRs.
+        gate_runs_on = self.main_pr_ci["jobs"]["gate"]["runs-on"]
+        self.assertEqual(evaluate(gate_runs_on, same_pr), SELF_HOSTED_PR_LABELS)
+        self.assertEqual(evaluate(gate_runs_on, fork_pr), "ubuntu-latest")
+        self.assertEqual(evaluate(gate_runs_on, deleted_fork_pr), "ubuntu-latest")
+
+        # Negative control: stripping the head.repo guard leaks self-hosted to fork PRs.
+        unguarded = self.ci["jobs"]["check"]["runs-on"].replace(
+            "&& github.event.pull_request.head.repo.full_name == github.repository", ""
+        )
+        self.assertEqual(evaluate(unguarded, fork_pr), SELF_HOSTED_PR_LABELS)
+
+    def test_check_workflows_check_pr_matches_updated_ci(self):
+        # Negative control 5 (#2043): check_workflows_check_pr STEPS must drop the removed light step.
+        import check_workflows_check_pr
+        self.assertNotIn("Light static checks (PR to main)", check_workflows_check_pr.STEPS)
+        self.assertEqual(check_workflows_check_pr.step_messages(self.ci), [])
+        self.assertEqual(check_workflows_check_pr.job_messages(self.ci), [])
 
 
 class QuintNetReport(unittest.TestCase):
@@ -1067,11 +1133,20 @@ class CheckTimeLimit(unittest.TestCase):
 
 
 SELF_HOSTED_LABELS = ["self-hosted", "linux", "ARM64", "fraktor"]
+SELF_HOSTED_PR_LABELS = ["self-hosted", "linux", "ARM64", "fraktor", "fraktor-pr"]
 
 
-def ci_context(event: str, run_id: int = 7, attempt: int = 1, ref: str = "refs/heads/main") -> dict:
+def ci_context(
+    event: str,
+    run_id: int = 7,
+    attempt: int = 1,
+    ref: str = "refs/heads/main",
+    head_repo: str | None = "ideo-plus/fraktor-rs",
+) -> dict:
+    pr = {"number": PR, "head": {"repo": {"full_name": head_repo} if head_repo is not None else None}}
     return {"github": {"event_name": event, "run_id": str(run_id), "run_attempt": str(attempt), "ref": ref,
-                       "event": {"pull_request": {"number": PR}, "merge_group": {"head_sha": "abc"}}}}
+                       "repository": "ideo-plus/fraktor-rs",
+                       "event": {"pull_request": pr, "merge_group": {"head_sha": "abc"}}}}
 
 
 def ci_group(workflow: dict, context: dict) -> object:
@@ -1128,9 +1203,11 @@ class MergeGroupGateTakesASelfHostedRunner(unittest.TestCase):
         for job, runs_on in self.runs_on.items():
             self.assertEqual(evaluate(runs_on, ci_context("merge_group")), SELF_HOSTED_LABELS, job)
 
-    def test_other_events_stay_on_github(self):
+    def test_same_repo_pr_uses_fraktor_pr_and_other_events_stay_on_github(self):
         for job, runs_on in self.runs_on.items():
-            for event in ("pull_request", "push", "workflow_dispatch"):
+            self.assertEqual(evaluate(runs_on, ci_context("pull_request")), SELF_HOSTED_PR_LABELS, job)
+            self.assertEqual(evaluate(runs_on, ci_context("pull_request", head_repo="fork/fraktor-rs")), "ubuntu-latest", job)
+            for event in ("push", "workflow_dispatch"):
                 self.assertEqual(evaluate(runs_on, ci_context(event)), "ubuntu-latest", (job, event))
 
     def test_before_the_merge_group_queued_behind_github(self):
