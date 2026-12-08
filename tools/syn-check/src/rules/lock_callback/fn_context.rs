@@ -225,7 +225,9 @@ fn carried_traits(
       let Some(last) = path.path.segments.last() else {
         return BTreeSet::new();
       };
-      if let Some((_, alias)) = facts.resolve_alias(scope, &path.path) {
+      let is_hidden = path.path.leading_colon.is_none()
+        && path.path.segments.first().is_some_and(|segment| by_param.contains_key(&segment.ident.to_string()));
+      if !is_hidden && let Some((_, alias)) = facts.resolve_alias(scope, &path.path) {
         if depth >= MAX_ALIAS_DEPTH {
           // An alias left unexpanded at the depth limit is not the container
           // its name may spell (`type Vec<T> = Arc<T>`).

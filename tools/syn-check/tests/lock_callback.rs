@@ -317,7 +317,10 @@ fn structs_and_aliases_resolve_by_module_path() {
 /// - 102：`use super::sinks::{self, Wrapped as SinkAlias}` の別名 import と group `self`。
 /// - 118・141：`vec_alias::Items<T>` の `clone`（欄・引数）は報告し、`arc_alias::Items<T>`（135・146）は報告しない。
 /// - 先頭 `::`（`::external::Shared`、158）とブロック内 `use` 隠蔽（166）は報告しない。
+/// - 181：ブロック内 `type LocalShared = Arc<dyn EventSink>` を検出し、別ブロックの同名 `u32` 別名（198）や
+///   外側 `Shared` を隠蔽する局所 `type Shared = u32`（215）は報告しない。
+/// - 型パラメータ `T` の関連型 `T::Item`（240）は同名 `mod T { type Item = Arc<dyn EventSink>; }` へ展開せず報告しない。
 #[test]
 fn struct_and_alias_identity_edge_cases() {
-  assert_eq!(lines("struct_and_alias_identity_edges.rs"), vec![34, 71, 87, 102, 118, 141]);
+  assert_eq!(lines("struct_and_alias_identity_edges.rs"), vec![34, 71, 87, 102, 118, 141, 181]);
 }

@@ -168,3 +168,75 @@ pub fn block_shadow_ok(lock: &Mutex<u32>) {
   let _ = lock;
   let _ = helper::<u32>;
 }
+
+pub fn block_local_alias_bad(sink: Arc<dyn EventSink>) {
+  type LocalShared = Arc<dyn EventSink>;
+
+  struct LocalHolder {
+    slot: Mutex<Option<LocalShared>>,
+  }
+
+  impl LocalHolder {
+    fn set(&self, next: LocalShared) {
+      *self.slot.lock().unwrap() = Some(next);
+    }
+  }
+
+  let holder = LocalHolder { slot: Mutex::new(None) };
+  holder.set(sink);
+}
+
+pub fn block_local_alias_ok() {
+  type LocalShared = u32;
+
+  struct LocalHolder {
+    slot: Mutex<Option<LocalShared>>,
+  }
+
+  impl LocalHolder {
+    fn set(&self, next: LocalShared) {
+      *self.slot.lock().unwrap() = Some(next);
+    }
+  }
+
+  let holder = LocalHolder { slot: Mutex::new(None) };
+  holder.set(1);
+}
+
+pub fn block_local_alias_shadows_outer_ok() {
+  type Shared = u32;
+
+  struct ShadowHolder {
+    slot: Mutex<Option<Shared>>,
+  }
+
+  impl ShadowHolder {
+    fn set(&self, next: Shared) {
+      *self.slot.lock().unwrap() = Some(next);
+    }
+  }
+
+  let holder = ShadowHolder { slot: Mutex::new(None) };
+  holder.set(1);
+}
+
+#[allow(non_snake_case)]
+mod T {
+  use std::sync::Arc;
+
+  pub type Item = Arc<dyn super::EventSink>;
+}
+
+pub trait HasItem {
+  type Item;
+}
+
+pub struct AssocHolder<T: HasItem> {
+  slot: Mutex<Option<T::Item>>,
+}
+
+impl<T: HasItem<Item = u32>> AssocHolder<T> {
+  pub fn set(&self, next: u32) {
+    *self.slot.lock().unwrap() = Some(next);
+  }
+}

@@ -81,8 +81,8 @@ struct FileFacts {
   /// The module the visit is in, as the path of `mod` names from the file.
   module:          Vec<String>,
   /// Names bound by `use`, `mod`, `type`, or `struct` in each enclosing block
-  /// within the current module (`None` for a `use` or `type` that shadows outer
-  /// items, `Some(segment)` for a block-local `mod` or `struct`'s
+  /// within the current module (`None` for a `use` that shadows outer items,
+  /// `Some(segment)` for a block-local `mod`, `type`, or `struct`'s
   /// position-tagged segment). Non-empty when inside a block (so module-level
   /// tables are not polluted); cleared while visiting an inline `mod`.
   block_locals:    Vec<BTreeMap<String, Option<String>>>,
@@ -106,8 +106,9 @@ struct StructGenerics {
 /// The module and block-local bindings where a path resolves.
 ///
 /// Each entry in `block_locals` maps a name bound in an enclosing block to
-/// `None` (a `use` or `type` that shadows outer items) or `Some(segment)` (a
-/// block-local `mod` or `struct`'s position-tagged segment in `module`).
+/// `None` (a `use` that shadows outer items) or `Some(segment)` (a
+/// block-local `mod`, `type`, or `struct`'s position-tagged segment in
+/// `module`).
 #[derive(Clone, Default)]
 pub(super) struct ResolveScope {
   pub(super) module:       Vec<String>,
@@ -200,12 +201,12 @@ impl<'ast> Visit<'ast> for FileFacts {
   }
 
   fn visit_item_type(&mut self, item: &'ast ItemType) {
-    if self.block_locals.is_empty() {
-      let id = self.types.add_alias(&self.module, &item.ident.to_string());
-      let scope = ResolveScope { module: self.module.clone(), block_locals: BTreeMap::new() };
-      let params = positional_params(&item.generics);
-      self.aliases.insert(id, Alias { scope, params, ty: item.ty.as_ref().clone() });
-    }
+    let segment = tagged_segment(&item.ident, !self.block_locals.is_empty());
+    let id = self.types.add_alias(&self.module, &segment);
+    let scope =
+      ResolveScope { module: self.module.clone(), block_locals: collect_block_locals(&self.block_locals) };
+    let params = positional_params(&item.generics);
+    self.aliases.insert(id, Alias { scope, params, ty: item.ty.as_ref().clone() });
     visit::visit_item_type(self, item);
   }
 
@@ -248,9 +249,9 @@ impl<'ast> Visit<'ast> for FileFacts {
   }
 }
 
-/// The path segment for an item. A `mod` or `struct` declared inside a block
-/// gets a position-tagged segment so it cannot collide with an outer `use` or
-/// another block's item of the same name.
+/// The path segment for an item. A `mod`, `type`, or `struct` declared inside
+/// a block gets a position-tagged segment so it cannot collide with an outer
+/// `use` or another block's item of the same name.
 fn tagged_segment(ident: &Ident, in_block: bool) -> String {
   if !in_block {
     return ident.to_string();
@@ -262,7 +263,7 @@ fn tagged_segment(ident: &Ident, in_block: bool) -> String {
 /// The names bound by direct `use`, `mod`, `type`, or `struct` items in
 /// `block`.
 ///
-/// A `use` or `type` maps to `None` (shadowing outer items); a `mod` or
+/// A `use` maps to `None` (shadowing outer items); a `mod`, `type`, or
 /// `struct` maps to `Some(segment)` with its position-tagged segment in the
 /// enclosing module.
 fn block_local_bindings(block: &Block) -> BTreeMap<String, Option<String>> {
@@ -278,7 +279,7 @@ fn block_local_bindings(block: &Block) -> BTreeMap<String, Option<String>> {
         bindings.insert(item_mod.ident.to_string(), Some(tagged_segment(&item_mod.ident, true)));
       },
       | Stmt::Item(Item::Type(item_type)) => {
-        bindings.insert(item_type.ident.to_string(), None);
+        bindings.insert(item_type.ident.to_string(), Some(tagged_segment(&item_type.ident, true)));
       },
       | Stmt::Item(Item::Struct(item_struct)) => {
         bindings.insert(item_struct.ident.to_string(), Some(tagged_segment(&item_struct.ident, true)));

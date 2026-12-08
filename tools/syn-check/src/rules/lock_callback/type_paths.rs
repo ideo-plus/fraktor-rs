@@ -4,6 +4,10 @@ use syn::{ItemUse, Path, UseTree};
 
 use super::ResolveScope;
 
+#[cfg(test)]
+#[path = "type_paths_test.rs"]
+mod tests;
+
 /// The structs, type aliases, modules and `use` imports of a file, by module,
 /// so that a struct target or type alias path resolves to the declaration of
 /// the file it names rather than to any declaration of the same name (#2014).
@@ -164,7 +168,3 @@ fn collect_use(tree: &UseTree, prefix: &mut Vec<String>, found: &mut Vec<(String
     | UseTree::Glob(_) => {},
   }
 }
-
-#[cfg(test)]
-#[path = "type_paths_test.rs"]
-mod tests;

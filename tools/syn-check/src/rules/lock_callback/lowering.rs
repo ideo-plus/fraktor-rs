@@ -376,10 +376,9 @@ fn parts(
             return;
           }
         }
-        let is_single_hidden = path.path.leading_colon.is_none()
-          && path.path.segments.len() == 1
+        let is_hidden = path.path.leading_colon.is_none()
           && path.path.segments.first().is_some_and(|segment| self.hidden.contains(&segment.ident.to_string()));
-        if !is_single_hidden && let Some(expanded) = self.expand(&path.path) {
+        if !is_hidden && let Some(expanded) = self.expand(&path.path) {
           for part in expanded {
             self.push(part);
           }
