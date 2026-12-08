@@ -1,0 +1,35 @@
+# fraktor-examples
+
+`fraktor-examples` は、`crates/` の外に独立して配置したサンプル専用ワークスペースクレートです。
+各サンプルは再エクスポートに頼らず、型を定義元のクレートパス（`fraktor_actor_kernel::...`・`fraktor_actor_typed::...` 等）から直接 import します。
+
+## 実行方法
+
+```sh
+cargo run -p fraktor-examples --example <example-name>
+```
+
+最小の疎通サンプル:
+
+```sh
+cargo run -p fraktor-examples --example smoke_hello
+```
+
+## 出力照合の検証
+
+各サンプルの期待標準出力は `examples/expected/<example-name>.out` に置きます。
+以下のどちらでも、全サンプルの実行結果と期待出力の一致を検証できます。
+
+```sh
+cargo test -p fraktor-examples
+uv run python3 scripts/check_examples_output.py
+```
+
+## サンプル索引
+
+| 番号 | サンプル名 | 題材 | 難易度 | 区分 | Pekko v2.0.0 原典パス |
+|---|---|---|---|---|---|
+| 00 | `smoke_hello` | 最小疎通（`ActorSystem` 起動・送受信・終了） | 入門 | classic | Pekko 原典なし（fraktor の拡張） |
+
+後続のサンプル追加 PR では、`01` 以降の番号を順に追記してください。
+原典が存在しないサンプルには「Pekko 原典なし（fraktor の拡張）」と記載します。

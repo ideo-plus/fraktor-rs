@@ -15,6 +15,11 @@ RUNS = (
     "clampAdjustPoolSizeTest",
     "notTerminateWhenEmptyTest",
     "allActionsReachableTest",
+    "sectionPoolStartsAtLowerBoundTest",
+    "refusedResizeLeavesTheFlagTest",
+    "refusedInitialResizeTest",
+    "resizerThrowingAtStartTest",
+    "heldMessageAtStartReachesRouteeTest",
 )
 
 
@@ -37,5 +42,28 @@ FIXTURE = actor_fixture("resizable_pool",
         Mutant("stops_when_empty", (started_in("StopsWhenEmpty"),), ("notTerminateWhenEmptyTest",)),
         # The pool starts without the initial resize.
         Mutant("no_initial_resize", (started_in("NoInitialResize"),), ("resizeEveryOtherMessageTest",)),
+        # A pool made from a deployment section loses the section's resizer (#1771).
+        Mutant(
+            "section_resizer_dropped",
+            (("action initFromSection = initSectionWith(Fixed)",
+              "action initFromSection = initSectionWith(SectionResizerDropped)"),),
+            ("sectionPoolStartsAtLowerBoundTest",),
+        ),
+        # A Resize the head's full mailbox refuses clears the flag.
+        Mutant("clears_refused_flag", (started_in("ClearsRefusedFlag"),), ("refusedResizeLeavesTheFlagTest",)),
+        # A pool whose initial resize is refused runs with the routees it made.
+        Mutant(
+            "keeps_refused_pool",
+            (("action initRefusedAtStart = initRefusedWith(Fixed)",
+              "action initRefusedAtStart = initRefusedWith(KeepsRefusedPool)"),),
+            ("refusedInitialResizeTest", "resizerThrowingAtStartTest"),
+        ),
+        # A normal message sent during the initial resize is routed before the routees exist.
+        Mutant(
+            "routes_while_starting",
+            (("action initSendingAtStart = initSendingAtStartWith(Fixed)",
+              "action initSendingAtStart = initSendingAtStartWith(RoutesWhileStarting)"),),
+            ("heldMessageAtStartReachesRouteeTest",),
+        ),
     ),
 )

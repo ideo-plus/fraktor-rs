@@ -130,6 +130,38 @@ fn dropping_a_pooled_system_releases_its_actors() {
   }
 }
 
+/// `terminate_and_run` drives the end on the caller's context, including the
+/// stops of the actors whose mailboxes a pool runs, so the system has ended
+/// when it returns (item 2226, S4).
+#[test]
+fn terminate_and_run_finishes_the_actors_a_pool_runs() {
+  let dispatchers =
+    Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
+  let mut system = pooled_system("PoolTerminateAndRun", dispatchers);
+  let token = Arc::new(());
+  let weak = Arc::downgrade(&token);
+  let (names, named) = mpsc::channel();
+  let names = Arc::new(Mutex::new(names));
+  let holders: Vec<_> = (0..8)
+    .map(|_| {
+      let (token, names) = (Arc::clone(&token), Arc::clone(&names));
+      system.actor_of(Props::new(move || Holder { _token: Arc::clone(&token), names: Arc::clone(&names) }))
+    })
+    .collect();
+  drop(token);
+  for holder in &holders {
+    holder.tell("hello", system.dead_letters());
+  }
+  for _ in &holders {
+    named.recv_timeout(WAIT).expect("the actor ran on the pool");
+  }
+
+  let end = system.terminate_and_run();
+
+  assert!(end.is_completed(), "the end is complete when terminate_and_run returns");
+  assert!(weak.upgrade().is_none(), "every actor the pool ran has stopped");
+}
+
 /// Runs each task on a new thread named `bootstrap-context`.
 struct NamedThreads;
 

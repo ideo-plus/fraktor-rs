@@ -211,6 +211,21 @@ pub(crate) struct HolderRecord<'a> {
   recorded: bool,
 }
 
+/// Proof that the caller is the outermost holder of the permit, after its
+/// work has returned: no `receive` and no termination callback of this
+/// system is on the stack. Only a [`HolderRecord`] makes one, so the system
+/// can close only there.
+pub(crate) struct SettlePoint<'a> {
+  _record: &'a HolderRecord<'a>,
+}
+
+impl<'a> HolderRecord<'a> {
+  /// Returns the proof that the work of this holder has returned.
+  pub(crate) const fn settle_point(&'a self) -> SettlePoint<'a> {
+    SettlePoint { _record: self }
+  }
+}
+
 impl Drop for HolderRecord<'_> {
   fn drop(&mut self) {
     if self.recorded {

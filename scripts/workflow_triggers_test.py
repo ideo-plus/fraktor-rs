@@ -1015,9 +1015,9 @@ class HeavyPrCiAndLightMergeGroup(unittest.TestCase):
         self.assertEqual(evaluate(link_runs_on, {**same_pr, "matrix": {"os": "macos-15-intel"}}), "macos-15-intel")
         self.assertEqual(evaluate(link_runs_on, {**fork_pr, "matrix": {"os": "macos-15-intel"}}), "macos-15-intel")
 
-        # Gate also guards fork PRs.
+        # Gate runs on ubuntu-latest for all PRs (same-repo, fork, deleted fork) (#2081).
         gate_runs_on = self.main_pr_ci["jobs"]["gate"]["runs-on"]
-        self.assertEqual(evaluate(gate_runs_on, same_pr), SELF_HOSTED_PR_LABELS)
+        self.assertEqual(evaluate(gate_runs_on, same_pr), "ubuntu-latest")
         self.assertEqual(evaluate(gate_runs_on, fork_pr), "ubuntu-latest")
         self.assertEqual(evaluate(gate_runs_on, deleted_fork_pr), "ubuntu-latest")
 
@@ -1203,15 +1203,33 @@ class MergeGroupGateTakesASelfHostedRunner(unittest.TestCase):
         for job, runs_on in self.runs_on.items():
             self.assertEqual(evaluate(runs_on, ci_context("merge_group")), SELF_HOSTED_LABELS, job)
 
-    def test_same_repo_pr_uses_fraktor_pr_and_other_events_stay_on_github(self):
-        for job, runs_on in self.runs_on.items():
-            self.assertEqual(evaluate(runs_on, ci_context("pull_request")), SELF_HOSTED_PR_LABELS, job)
-            self.assertEqual(evaluate(runs_on, ci_context("pull_request", head_repo="fork/fraktor-rs")), "ubuntu-latest", job)
-            for event in ("push", "workflow_dispatch"):
-                self.assertEqual(evaluate(runs_on, ci_context(event)), "ubuntu-latest", (job, event))
+    def test_gate_uses_ubuntu_latest_for_pr_and_other_non_merge_group_events(self):
+        runs_on = self.runs_on["gate"]
+        self.assertEqual(evaluate(runs_on, ci_context("pull_request")), "ubuntu-latest")
+        self.assertEqual(evaluate(runs_on, ci_context("pull_request", head_repo="fork/fraktor-rs")), "ubuntu-latest")
+        self.assertEqual(evaluate(runs_on, ci_context("pull_request", head_repo=None)), "ubuntu-latest")
+        for event in ("push", "workflow_dispatch"):
+            self.assertEqual(evaluate(runs_on, ci_context(event)), "ubuntu-latest", event)
+
+    def test_quint_parts_uses_fraktor_pr_for_same_repo_pr_and_github_otherwise(self):
+        runs_on = self.runs_on["quint-parts"]
+        self.assertEqual(evaluate(runs_on, ci_context("pull_request")), SELF_HOSTED_PR_LABELS)
+        self.assertEqual(evaluate(runs_on, ci_context("pull_request", head_repo="fork/fraktor-rs")), "ubuntu-latest")
+        for event in ("push", "workflow_dispatch"):
+            self.assertEqual(evaluate(runs_on, ci_context(event)), "ubuntu-latest", event)
 
     def test_before_the_merge_group_queued_behind_github(self):
         self.assertNotEqual(evaluate("ubuntu-latest", ci_context("merge_group")), SELF_HOSTED_LABELS)
+        pre_2081_gate = (
+            "${{ github.event_name == 'merge_group'"
+            " && fromJSON('[\"self-hosted\", \"linux\", \"ARM64\", \"fraktor\"]')"
+            " || (github.event_name == 'pull_request'"
+            " && github.event.pull_request.head.repo.full_name == github.repository"
+            " && fromJSON('[\"self-hosted\", \"linux\", \"ARM64\", \"fraktor\", \"fraktor-pr\"]')"
+            " || 'ubuntu-latest') }}"
+        )
+        self.assertEqual(evaluate(pre_2081_gate, ci_context("pull_request")), SELF_HOSTED_PR_LABELS)
+        self.assertEqual(evaluate(pre_2081_gate, ci_context("merge_group")), SELF_HOSTED_LABELS)
 
 
 def queue_run(run_id: int, branch: str, created_at: str, event: str = "merge_group", status: str = "in_progress") -> Run:

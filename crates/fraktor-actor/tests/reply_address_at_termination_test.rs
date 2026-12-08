@@ -402,7 +402,7 @@ fn a_scatter_gather_whose_routee_system_terminated_stays_pending_past_within_and
   gathering.run_until_idle();
   let reply_address = reply_addresses.lock().unwrap().pop().expect("the watcher got the reply address");
 
-  drop(routee_system.terminate());
+  drop(routee_system.terminate_and_run());
   *clock.0.lock().unwrap() = WITHIN + Duration::from_secs(1);
   drop(routee_system);
   gathering.run_until_idle();

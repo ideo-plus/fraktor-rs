@@ -57,11 +57,11 @@ impl ActorSystem {
     self.executor.executor().internal_task_executor()
   }
 
-  /// Runs the executor until idle, draining queued internal tasks and
-  /// publishing each unsubscriber debug event outside the system's permit.
-  pub(super) fn drain_executor(&self) {
+  /// Runs the executor with `run` until idle, draining queued internal tasks
+  /// and publishing each unsubscriber debug event outside the system's permit.
+  pub(super) fn drain_executor(&self, run: fn(&Executor)) {
     let drain = |executor: &Executor| {
-      executor.run_until_idle();
+      run(executor);
       executor.take_unsubscriber_debug()
     };
     loop {

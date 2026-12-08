@@ -978,8 +978,10 @@ fn coordinated_shutdown_drop_under_future_lock_does_not_wait_for_active_pool_tas
 
 // #1229: When `BootstrapSetup::with_default_execution_context` supplies an
 // asynchronous `TaskExecutor` (running tasks on a separate thread), waking a
-// pending `CoordinatedShutdown` task must complete `TerminationFuture` without
-// requiring explicit `run_one()` / `run_until_idle()` calls.
+// pending `CoordinatedShutdown` task must advance shutdown into
+// `actor-system-terminate` on that executor without requiring explicit
+// `run_one()` / `run_until_idle()` calls, after which driving the system
+// completes `TerminationFuture` (#1964).
 #[test]
 fn coordinated_shutdown_waker_completes_without_manual_drive_with_async_bootstrap_execution_context() {
   struct SpawnTaskExecutor;
@@ -992,6 +994,7 @@ fn coordinated_shutdown_waker_completes_without_manual_drive_with_async_bootstra
 
   let (done_tx, done_rx) = std::sync::mpsc::channel();
   let worker = std::thread::spawn(move || {
+    let worker_thread = std::thread::current().id();
     let setup = ActorSystemSetup::empty()
       .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
       .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(SpawnTaskExecutor)));
@@ -1023,6 +1026,19 @@ fn coordinated_shutdown_waker_completes_without_manual_drive_with_async_bootstra
     })
     .unwrap();
 
+    let (terminate_phase_tx, terminate_phase_rx) = std::sync::mpsc::channel();
+    let terminate_phase_tx = std::sync::Mutex::new(Some(terminate_phase_tx));
+    co.add_task("actor-system-terminate", "observe-async-bootstrap-phase", move || {
+      let tx = terminate_phase_tx.lock().unwrap().take();
+      async move {
+        if let Some(tx) = tx {
+          let _ = tx.send(std::thread::current().id());
+        }
+        Ok(())
+      }
+    })
+    .unwrap();
+
     let terminated = system.terminate();
     polled_rx.recv_timeout(Duration::from_secs(5)).expect("first poll ran");
     assert!(!terminated.is_completed(), "task must still be pending before wake");
@@ -1034,14 +1050,23 @@ fn coordinated_shutdown_waker_completes_without_manual_drive_with_async_bootstra
     };
     waker.wake();
 
-    // Must complete asynchronously via `SpawnTaskExecutor` without any manual
-    // `run_one()` or `run_until_idle()` call.
+    // Must advance asynchronously via `SpawnTaskExecutor` into
+    // `actor-system-terminate` without any manual `run_one()` or
+    // `run_until_idle()` call.
+    let phase_thread = terminate_phase_rx
+      .recv_timeout(Duration::from_secs(5))
+      .expect("CoordinatedShutdown did not advance asynchronously with async BootstrapSetup execution context");
+    assert_ne!(phase_thread, worker_thread, "continuation ran off the caller thread");
+
+    // `final_terminate` only starts termination (#1964); driving the system
+    // completes `TerminationFuture`.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !terminated.is_completed() {
       assert!(
         std::time::Instant::now() < deadline,
-        "TerminationFuture did not complete asynchronously with async BootstrapSetup execution context"
+        "TerminationFuture did not complete after driving async BootstrapSetup termination"
       );
+      system.run_until_idle();
       std::thread::sleep(Duration::from_millis(5));
     }
     assert!(system.when_terminated().is_completed());

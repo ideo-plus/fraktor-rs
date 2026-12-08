@@ -1,0 +1,13 @@
+[package]
+name = "fraktor-examples"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+fraktor-actor = { path = "../crates/fraktor-actor" }
+fraktor-actor-kernel = { path = "../crates/fraktor-actor-kernel" }
