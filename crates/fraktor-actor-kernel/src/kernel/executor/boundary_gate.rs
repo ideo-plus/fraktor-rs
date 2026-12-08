@@ -18,7 +18,6 @@
 
 use portable_atomic::{AtomicBool, Ordering};
 
-#[cfg(feature = "blocking-api")]
 use crate::kernel::actor_ref::ActorRef;
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
@@ -30,11 +29,12 @@ use crate::kernel::sync::{Arc, Weak};
 /// created with.
 ///
 /// The gate closes when the system terminates, before the system asks the
-/// boundary to close. A handle of a terminated system then drops what it
-/// would post, whatever the boundary's own `close` did: a custom boundary
-/// whose `close` panics would otherwise keep the envelopes, and the handles
-/// in them, with no driver left to take them. Pekko sends a message for a
-/// terminated system to dead letters and keeps nothing.
+/// boundary to close. A handle of a terminated system then sends what it
+/// would post to the system's dead letters on the sender's thread, as Pekko
+/// sends a message for a terminated system to dead letters (#2017), and
+/// never to the boundary, whatever the boundary's own `close` did: a custom
+/// boundary whose `close` panics would otherwise keep the envelopes, and the
+/// handles in them, with no driver left to take them.
 #[derive(Clone)]
 pub(crate) struct BoundaryGate {
   closed: Arc<AtomicBool>,
@@ -47,7 +47,6 @@ pub(crate) struct BoundaryGate {
   owner: Option<Arc<spin::Once<Weak<SharedTables>>>>,
   /// The dead letters of the gate's system, which a message sent without a
   /// sender to a handle behind the gate names as its sender.
-  #[cfg(feature = "blocking-api")]
   dead_letters: Weak<ActorRef>,
 }
 
@@ -60,7 +59,6 @@ impl BoundaryGate {
       #[cfg(feature = "blocking-api")]
       wait_drivers: None,
       owner: None,
-      #[cfg(feature = "blocking-api")]
       dead_letters: Weak::new(),
     }
   }
@@ -96,7 +94,6 @@ impl BoundaryGate {
   }
 
   /// The gate, knowing the dead letters of its system.
-  #[cfg(feature = "blocking-api")]
   pub(crate) fn with_dead_letters(mut self, dead_letters: Weak<ActorRef>) -> Self {
     self.dead_letters = dead_letters;
     self
@@ -104,16 +101,19 @@ impl BoundaryGate {
 
   /// Returns the dead letters of the gate's system, or `None` once the system
   /// is gone or when none was installed.
-  #[cfg(feature = "blocking-api")]
   pub(crate) fn dead_letters(&self) -> Option<ActorRef> {
     self.dead_letters.upgrade().map(|dead_letters| dead_letters.as_ref().clone())
   }
 
-  /// Posts `envelope` to `boundary` while the system runs, and drops it once
-  /// the system has terminated.
+  /// Posts `envelope` to `boundary` while the system runs. Once the system
+  /// has terminated, it routes the envelope through the system's dead letter
+  /// rules instead, and drops it when the system's tables are gone.
   pub(crate) fn post(&self, boundary: &dyn ShardBoundary, envelope: Envelope) {
     if self.closed.load(Ordering::SeqCst) {
-      drop(envelope);
+      match self.system_tables() {
+        | Some(tables) => tables.route_after_termination(envelope),
+        | None => drop(envelope),
+      }
       return;
     }
     boundary.post(envelope);

@@ -1637,7 +1637,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "原典19件のうち15件を移植し、15件が通る（#1271 で11件、#1305 後の追加移植で L153・L169・L190・L209 の4件）。L138（work when reply uses actor selection）は /temp の PromiseActorRef を ActorSelection で解決できない不具合（#1648）のため #[ignore] 付きで配置しており移植済みには数えない。L111 は ask に sender を渡す口が無い（#1304）。L61（null の ActorRef）と L83（負の timeout）は対象が Rust に無いため、オーナーの承認で除外した。"
+    reason: "原典19件のうち16件を移植し、16件が通る（#1271 で11件、#1305 後の追加移植で L138・L153・L169・L190・L209 の5件。L138 は #1648 で /temp の解決を直して通した）。L111 は ask に sender を渡す口が無い（#1304）。L61（null の ActorRef）と L83（負の timeout）は対象が Rust に無いため、オーナーの承認で除外した。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated']
     premise_flags: []
@@ -1646,8 +1646,8 @@ nodes:
     coverage: approx
   cases:
     total: 19
-    ported: 15
-    passing: 15
+    ported: 16
+    passing: 16
     excluded:
     - name: "return broken promises on unsupported ActorRefs"
       reason: "v2.0.0 の AskSpec.scala L56-66。null の ActorRef に ask するケースで、対象が Rust に無い。Rust の ActorRef は null を表せない。"
@@ -1660,10 +1660,6 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/ask_spec.rs
-    tests_not_counted:
-    - test: work_when_reply_uses_actor_selection
-      kind: deferred
-      reason: "AskSpec.scala L138（work when reply uses actor selection）。/temp の PromiseActorRef を ActorSelection で解決できない不具合（#1648）で落ちるので #[ignore] を付け、移植済みに数えない。#1648 を直す PR で #[ignore] を外し、数に入れる。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/AsyncDnsManagerSpec.scala
   name: actor-tests:AsyncDnsManagerSpec
@@ -1882,10 +1878,10 @@ nodes:
     module: actor-tests
     class: BoundedBlockingQueueSpec
     test_cases_approx: 52
-  status: red
+  status: green
   triage:
     kind: adapt
-    reason: "Pekko v2.0.0 の全 62 件を移した。#189 と項目2225 で BoundedQueue と BlockingBoundedQueue に移した 21 件に加え、#1385 で原典の util.BoundedBlockingQueue を kernel::bounded_blocking_queue に写し、62 件すべてを背後のキューと condition を差し込んだ BoundedBlockingQueue に対して流す（区分 B の 8 件と区分 C の 33 件も除外なし）。原典が例外を投げるケースは panic で、null は Option::None で写した。ケースと区分は docs/design/issue-189-bounded-queue-test-cases.md、設計は docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md。反復子の remove の一時的なずれ #1768 は、要素に挿入の通し番号を持たせて原典の参照の同一性に合わせて戻した。同じ参照を入れ直したときの差が一時的なずれ #1953（docs/pekko-differences.md）として残るので、試す機能（反復子の remove）にずれがある間はノードを red とし、#1953 を直す PR で green に戻す。"
+    reason: "Pekko v2.0.0 の全 62 件を移した。#189 と項目2225 で BoundedQueue と BlockingBoundedQueue に移した 21 件に加え、#1385 で原典の util.BoundedBlockingQueue を kernel::bounded_blocking_queue に写し、62 件すべてを背後のキューと condition を差し込んだ BoundedBlockingQueue に対して流す（区分 B の 8 件と区分 C の 33 件も除外なし）。原典が例外を投げるケースは panic で、null は Option::None で写した。ケースと区分は docs/design/issue-189-bounded-queue-test-cases.md、設計は docs/design/issue-1385-bounded-blocking-queue-and-priority-mailboxes.md。反復子の remove の一時的なずれ #1768 は、要素に挿入の通し番号を持たせて原典の参照の同一性に合わせて戻した。同じ参照を入れ直したときの差 #1953 は、比べ方を渡す口 with_identity で原典と同じにし、渡さないときに残る差はオーナーの承認（2026-12-07）で環境の違いとした（docs/pekko-differences.md）。"
   needs:
     testkit: []
     premise_flags: ['thread-sleep']
@@ -1965,6 +1961,7 @@ nodes:
       kind: auxiliary
       reason: "BoundedBlockingQueueSpec の 21 件を、メールボックスのキュー（BoundedQueue・BlockingBoundedQueue）でも確かめる補助の試験（#189、項目2225）。同じケースは mod bounded_blocking_queue で BoundedBlockingQueue に対して数える（#1385、docs/design/issue-189-bounded-queue-test-cases.md）。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/routing/BroadcastSpec.scala
   name: actor-tests:BroadcastSpec
   kind: test
@@ -6746,10 +6743,10 @@ nodes:
     module: actor-typed-tests
     class: ActorContextAskSpec
     test_cases_approx: 8
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典8件のうち、context.ask を見る5件を actor_context_ask_spec.rs に移して成功した（#1942）。残る3件は typed の askWithStatus を待つ（#1981）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -6757,13 +6754,17 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 8
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/actor_context_ask_spec.rs
+    tests_not_counted:
+    - test: actor_context_ask_must_reach_live_target_in_another_actor_system_and_fail_after_stop
+      kind: auxiliary
+      reason: "#2010 で追加した、別の系の生きている宛先への ask と停止後の即失敗を確かめる回帰試験（AskPattern.scala:147-151）。原典のケースではない。"
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/ActorContextAskTest.java
   name: actor-typed-tests:ActorContextAskTest
@@ -6920,6 +6921,9 @@ nodes:
       kind: deferred
       reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
     - test: an_actor_context_must_not_allow_null_messages
+      kind: deferred
+      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
+    - test: an_actor_context_must_create_a_named_adapter
       kind: deferred
       reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
   goal: null
@@ -8800,7 +8804,7 @@ nodes:
     module: actor-typed-tests
     class: MessageAdapterSpec
     test_cases_approx: 6
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -8811,14 +8815,22 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 6
+    ported: 6
+    passing: 6
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/message_adapter_spec.rs
+    tests_not_counted:
+    - test: message_adapters_must_stop_spawned_adapter_via_context_stop
+      kind: auxiliary
+      reason: "#2010 で追加した、spawn_message_adapter を context.stop で止めて dead letters へ流れることを確かめる回帰試験（ActorContextAdapter.scala:85-99）。原典のケースではない。"
+    - test: message_adapters_must_stop_shared_adapter_via_context_stop
+      kind: auxiliary
+      reason: "#2010 で追加した、共有 message_adapter を context.stop で止めて dead letters へ流れることを確かめる回帰試験（ActorContextAdapter.scala:85-99）。原典のケースではない。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/MonitorSpec.scala
   name: actor-typed-tests:MonitorSpec
   kind: test
@@ -28286,7 +28298,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowBatchSpec
-    test_cases_approx: 5
+    test_cases_approx: 16
   status: unported
   triage:
     kind: pending
@@ -28702,7 +28714,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowDoOnFirstSpec
-    test_cases_approx: 2
+    test_cases_approx: 7
   status: unported
   triage:
     kind: pending
@@ -28832,7 +28844,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowExpandSpec
-    test_cases_approx: 6
+    test_cases_approx: 16
   status: unported
   triage:
     kind: pending
@@ -28858,7 +28870,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowExtrapolateSpec
-    test_cases_approx: 7
+    test_cases_approx: 11
   status: unported
   triage:
     kind: pending
@@ -29144,7 +29156,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowGroupBySpec
-    test_cases_approx: 22
+    test_cases_approx: 23
   status: unported
   triage:
     kind: pending
@@ -29170,7 +29182,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowGroupedAdjacentByWeightedSpec
-    test_cases_approx: 6
+    test_cases_approx: 14
   status: unported
   triage:
     kind: pending
@@ -29222,7 +29234,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowGroupedWeightedSpec
-    test_cases_approx: 8
+    test_cases_approx: 9
   status: unported
   triage:
     kind: pending
@@ -29274,7 +29286,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowIdleInjectSpec
-    test_cases_approx: 9
+    test_cases_approx: 11
   status: unported
   triage:
     kind: pending
@@ -30055,7 +30067,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowRecoverWithSpec
-    test_cases_approx: 19
+    test_cases_approx: 42
   status: unported
   triage:
     kind: pending
@@ -30498,7 +30510,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowThrottleSpec
-    test_cases_approx: 22
+    test_cases_approx: 28
   status: unported
   triage:
     kind: pending
@@ -31075,7 +31087,7 @@ nodes:
   pekko:
     module: stream-tests
     class: GraphBroadcastSpec
-    test_cases_approx: 11
+    test_cases_approx: 13
   status: unported
   triage:
     kind: pending
@@ -32357,7 +32369,7 @@ nodes:
   pekko:
     module: stream-tests
     class: LazyFlowSpec
-    test_cases_approx: 24
+    test_cases_approx: 15
   status: unported
   triage:
     kind: pending
@@ -32383,7 +32395,7 @@ nodes:
   pekko:
     module: stream-tests
     class: LazySinkSpec
-    test_cases_approx: 11
+    test_cases_approx: 1
   status: unported
   triage:
     kind: pending

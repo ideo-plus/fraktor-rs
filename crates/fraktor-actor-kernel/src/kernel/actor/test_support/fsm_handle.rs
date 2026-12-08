@@ -221,7 +221,7 @@ impl<S, D> FsmHandle<S, D> {
     }
     let sequence = self.allocate_sequence();
     if let Some(actor) = actor {
-      actor.tell(FsmControl::<S, D>::Sentinel { sequence }, actor.clone());
+      actor.tell(FsmControl::<S, D>::Sentinel { sequence }, actor.no_sender());
     }
     sequence
   }
@@ -431,7 +431,7 @@ impl<S, D> FsmHandle<S, D> {
     };
     let ack = Arc::new(AtomicBool::new(false));
     let probe = FsmSyncProbe::new(ack.clone());
-    actor_ref.tell(probe, actor_ref.clone());
+    actor_ref.tell(probe, actor_ref.no_sender());
     let acknowledged = ack.clone();
     let predicate = move || acknowledged.load(portable_atomic::Ordering::Acquire);
     drive_until(&predicate);

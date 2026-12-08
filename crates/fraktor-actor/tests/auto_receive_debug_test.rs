@@ -191,9 +191,10 @@ fn a_subscriber_resolves_the_logging_actor_as_alive() {
 /// `source`, as a synchronously called subscriber that fails would.
 fn failing_debug_subscriber(system: &mut ActorSystem, source: String) -> ActorRef {
   system.function_ref("failingDebugSubscriber", move |_: Option<&ActorRef>, message: Message| {
-    if message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == source) {
-      panic!("the Debug subscriber fails");
-    }
+    assert!(
+      !message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == source),
+      "the Debug subscriber fails"
+    );
   })
 }
 

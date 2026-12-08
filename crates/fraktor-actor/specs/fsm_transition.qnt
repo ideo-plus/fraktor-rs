@@ -20,7 +20,7 @@
 module fsm_transition {
   type NextData = NoData | SomeData({ value: int })
   type Action = Init | Subscribe | Unsubscribe | StopListener | ProcessNotice
-    | Tick | Stay | StashWork | UnstashAndGoto | DeliverUnstashed
+    | Tick | GotoSameState | Stay | StashWork | UnstashAndGoto | DeliverUnstashed
 
   var state: int
   var stateData: int
@@ -119,7 +119,7 @@ module fsm_transition {
     lastTo' = lastTo,
     liveNotified' = liveNotified,
     sentToStopped' = sentToStopped,
-    currentSent' = currentSent,
+    currentSent' = currentSent.exclude(Set(l)),
     tickLast' = false,
     stayLast' = false,
     stash' = stash,
@@ -175,7 +175,7 @@ module fsm_transition {
     lastTo' = lastTo,
     liveNotified' = liveNotified,
     sentToStopped' = sentToStopped,
-    currentSent' = currentSent,
+    currentSent' = currentSent.exclude(pending),
     tickLast' = false,
     stayLast' = false,
     stash' = stash,
@@ -210,6 +210,32 @@ module fsm_transition {
     deliveredWork' = deliveredWork,
     deliveredInOldState' = deliveredInOldState,
     lastAction' = Tick,
+  }
+
+  // FSMTransitionSpec.scala:151, FSM.scala:893-899: goto(currentState) still
+  // runs onTransition and notifies live listeners with Transition(state, state).
+  action gotoSameState = all {
+    mailbox.length() == 0,
+    lastFrom' = state,
+    lastTo' = state,
+    state' = state,
+    transitionPrevData' = stateData,
+    transitionNextData' = 1 - stateData,
+    stateData' = 1 - stateData,
+    nextStateData' = NoData,
+    liveNotified' = listeners.exclude(pending),
+    sentToStopped' = listeners.intersect(pending),
+    listeners' = listeners,
+    pending' = pending,
+    gone' = gone,
+    currentSent' = currentSent,
+    tickLast' = true,
+    stayLast' = false,
+    stash' = stash,
+    mailbox' = mailbox,
+    deliveredWork' = deliveredWork,
+    deliveredInOldState' = deliveredInOldState,
+    lastAction' = GotoSameState,
   }
 
   // A stay: no notice is sent and onTransition does not run (F1).
@@ -417,6 +443,56 @@ module fsm_transition {
     lastAction' = UnstashAndGoto,
   }
 
+  // Defect 5 (#1857): re-subscribing after unsubscribe omits CurrentState.
+  action subscribeBugNoCurrent(l: int): bool = all {
+    mailbox.length() == 0,
+    listeners' = listeners.union(Set(l)),
+    pending' = if (gone.contains(l)) pending.union(Set(l)) else pending,
+    currentSent' = currentSent,
+    state' = state,
+    stateData' = stateData,
+    nextStateData' = nextStateData,
+    transitionPrevData' = transitionPrevData,
+    transitionNextData' = transitionNextData,
+    gone' = gone,
+    lastFrom' = lastFrom,
+    lastTo' = lastTo,
+    liveNotified' = liveNotified,
+    sentToStopped' = sentToStopped,
+    tickLast' = false,
+    stayLast' = false,
+    stash' = stash,
+    mailbox' = mailbox,
+    deliveredWork' = deliveredWork,
+    deliveredInOldState' = deliveredInOldState,
+    lastAction' = Subscribe,
+  }
+
+  // Defect 6 (#1856): goto(currentState) skips notifying listeners.
+  action gotoSameStateBugOmitsNotice = all {
+    mailbox.length() == 0,
+    lastFrom' = state,
+    lastTo' = state,
+    state' = state,
+    transitionPrevData' = stateData,
+    transitionNextData' = 1 - stateData,
+    stateData' = 1 - stateData,
+    nextStateData' = NoData,
+    liveNotified' = Set(),
+    sentToStopped' = Set(),
+    listeners' = listeners,
+    pending' = pending,
+    gone' = gone,
+    currentSent' = currentSent,
+    tickLast' = true,
+    stayLast' = false,
+    stash' = stash,
+    mailbox' = mailbox,
+    deliveredWork' = deliveredWork,
+    deliveredInOldState' = deliveredInOldState,
+    lastAction' = GotoSameState,
+  }
+
   // The listener is a nondet pick so that an `--mbt` trace names it
   // (`mbt::nondetPicks`).
   action step = {
@@ -428,6 +504,7 @@ module fsm_transition {
       stopListener(l),
       processNotice,
       tick,
+      gotoSameState,
       stay,
       stashWork,
       unstashAndGoto,
@@ -442,8 +519,10 @@ module fsm_transition {
   // is out of the set, and a stopped listener never counts as live.
   val stoppedAreOutAfterNotice = gone.intersect(listeners) == Set() or pending != Set()
   val noLiveDeliveryToStopped = tickLast implies liveNotified.intersect(gone) == Set()
-  // F4: a subscribe is answered with the current state.
-  val subscribeAnswersCurrent = listeners.intersect(currentSent) == listeners
+  // F4 (#1857): every live subscribe (including re-subscribe after unsubscribe)
+  // is answered with CurrentState.
+  val subscribeAnswersCurrent =
+    listeners.exclude(gone).exclude(pending).intersect(currentSent) == listeners.exclude(gone).exclude(pending)
   // #1546: nextStateData is cleared after every transition (FSMTransitionSpec.scala:180).
   val nextStateDataClearedAfterTransition = nextStateData == NoData
   // #1546: onTransition observed previous and next stateData (FSMTransitionSpec.scala:143).
@@ -470,6 +549,7 @@ module fsm_transition {
   val stoppedListener = lastAction == StopListener
   val processedNotice = lastAction == ProcessNotice
   val ticked = lastAction == Tick
+  val wentToSameState = lastAction == GotoSameState
   val stayed = lastAction == Stay
   val stashedWork = lastAction == StashWork
   val unstashedAndWent = lastAction == UnstashAndGoto
@@ -562,4 +642,31 @@ module fsm_transition {
       .then(stashWork)
       .then(unstashBugOldState)
       .expect(not(unstashedDeliveredInNewState) and not(invariant))
+
+  run resubscribeSendsCurrentStateTest =
+    init
+      .then(subscribe(1))
+      .then(unsubscribe(1))
+      .expect(listeners == Set() and currentSent == Set() and invariant)
+      .then(subscribe(1))
+      .expect(listeners == Set(1) and currentSent == Set(1) and invariant)
+
+  run gotoSameStateNotifiesListenersTest =
+    init
+      .then(subscribe(1))
+      .then(gotoSameState)
+      .expect(wentToSameState and lastFrom == 0 and lastTo == 0 and liveNotified == Set(1) and invariant)
+
+  run bugResubscribeOmitsCurrentStateTest =
+    init
+      .then(subscribe(1))
+      .then(unsubscribe(1))
+      .then(subscribeBugNoCurrent(1))
+      .expect(not(subscribeAnswersCurrent) and not(invariant))
+
+  run bugGotoSameStateOmitsNoticeTest =
+    init
+      .then(subscribe(1))
+      .then(gotoSameStateBugOmitsNotice)
+      .expect(not(notifiedAreLiveListeners) and not(invariant))
 }

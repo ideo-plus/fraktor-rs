@@ -589,9 +589,7 @@ where
     let view = self.view(context)?;
     let (state, data) = self.current.as_ref()?;
     let state = state.clone();
-    if !self.has_state(&state) {
-      panic!("key not found: {}", self.state_text(&state));
-    }
+    assert!(self.has_state(&state), "key not found: {}", self.state_text(&state));
     let mut result = None;
     for (_, function) in self.state_functions.iter_mut().filter(|(name, _)| name == &state) {
       if let Some(next) = function(context, &view, event, data) {

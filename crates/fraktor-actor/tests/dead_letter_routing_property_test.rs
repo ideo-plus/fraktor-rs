@@ -32,8 +32,6 @@
 
 use core::time::Duration;
 use std::string::String;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::vec::Vec;
@@ -511,30 +509,43 @@ fn listener_with_no_suspend_duration_stops_itself_when_a_stopped_actors_stash_re
   spec.terminate();
 }
 
-/// After the system terminates, the dead letters handle drops what it
-/// is told without publishing: the handle sits in the executor's
-/// function references, and closing them at the stop is what makes the
-/// post return before the handler runs.
+/// After the system terminates, the dead letters handle still publishes
+/// what it is told, as Pekko's `DeadLetterActorRef.!` publishes whatever the
+/// system's state (`ActorRef.scala:705-714`, #2017). The counter subscribes
+/// from another system: the terminated system's own function references are
+/// stopped with it and receive nothing.
 #[test]
-fn telling_the_dead_letters_handle_after_terminate_publishes_nothing() {
+fn telling_the_dead_letters_handle_after_terminate_publishes_a_dead_letter() {
   let mut spec = FraktorSpec::new("DeadLettersAfterTerminate");
+  let mut observer = FraktorSpec::new("DeadLettersAfterTerminateObserver");
   let sender = spec.test_actor();
-  let published = Arc::new(AtomicUsize::new(0));
-  let counter = spec.system_mut().function_ref("counter", {
+  let published = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+  let counter = observer.system_mut().function_ref("counter", {
     let published = Arc::clone(&published);
     move |_: Option<&ActorRef>, message: Message| {
-      if message.downcast_ref::<DeadLetter>().is_some() {
-        published.fetch_add(1, Ordering::SeqCst);
+      if let Some(text) =
+        message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<&'static str>())
+      {
+        published.lock().expect("the published log").push(*text);
       }
     }
   });
-  spec.system().event_stream().subscribe(Some(counter), EventClass::of::<DeadLetter>());
+  assert!(spec.system().event_stream().subscribe(Some(counter), EventClass::of::<DeadLetter>()));
 
   let dead_letters = spec.system().dead_letters();
   dead_letters.tell("before", sender.clone());
-  assert_eq!(published.load(Ordering::SeqCst), 1, "the tell before terminate must publish one dead letter");
+  assert_eq!(
+    *published.lock().expect("the published log"),
+    ["before"],
+    "the tell before terminate publishes one dead letter"
+  );
 
   spec.terminate();
-  dead_letters.tell("after", sender.clone());
-  assert_eq!(published.load(Ordering::SeqCst), 1, "the tell after terminate must publish nothing");
+  dead_letters.tell("after", sender);
+  assert_eq!(
+    *published.lock().expect("the published log"),
+    ["before", "after"],
+    "the tell after terminate publishes one dead letter, as Pekko's does"
+  );
+  observer.terminate();
 }

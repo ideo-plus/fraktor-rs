@@ -66,6 +66,11 @@ impl SelectionPathElement {
   }
 }
 
+/// The name under the root guardian of the container of temporary actors.
+///
+/// Mirrors `LocalActorRefProvider.tempNode` (`ActorRefProvider.scala:437`).
+const TEMP_CONTAINER: &str = "temp";
+
 fn parse_elements(path: &ActorPath) -> Vec<SelectionPathElement> {
   path
     .elements()
@@ -308,6 +313,10 @@ impl ActorSelection {
       self.post_unresolved(self.anchor().path(), Vec::new(), message, sender, false);
       return;
     }
+    if !self.anchor().has_cell() && !self.anchor().is_scatter_gather() {
+      Self::hand_over(self.anchor(), &self.inner.elements, message, sender, false);
+      return;
+    }
     let Some(actors) = self.inner.actors.upgrade() else {
       let root_path = ActorPath::from_root(self.inner.path.root().clone());
       self.post_unresolved(root_path, self.inner.elements.clone(), message, sender, false);
@@ -332,6 +341,10 @@ impl ActorSelection {
 
     let mut current = anchor.clone();
     for (index, element) in elements.iter().enumerate() {
+      if !current.has_cell() && !current.is_empty_local() {
+        Self::hand_over(&current, &elements[index..], message, sender, wildcard_fan_out);
+        return;
+      }
       let is_last = index + 1 == elements.len();
       match element {
         | SelectionPathElement::Parent => {
@@ -346,6 +359,10 @@ impl ActorSelection {
             return;
           }
           current = parent;
+        },
+        | SelectionPathElement::ChildName(element) if element == TEMP_CONTAINER && current.path().is_root() => {
+          self.deliver_to_temp(actors, &current, &elements[index + 1..], message, sender, wildcard_fan_out);
+          return;
         },
         | SelectionPathElement::ChildName(element) => {
           let (name, uid) = split_name_and_uid(element);
@@ -388,6 +405,65 @@ impl ActorSelection {
         },
       }
     }
+  }
+
+  /// Delivers the elements below `/temp` as Pekko's `VirtualPathContainer`
+  /// does (`ActorRef.scala:746-771`): only one child name, of a registered
+  /// temporary actor, reaches it, and any other element, a missing child or
+  /// a grandchild goes to an empty reference under `/temp`. The root
+  /// guardian hands the selection to the container at the name `temp`
+  /// (`ActorRefProvider.scala:554-555`) and the walk does not come back
+  /// (`ActorSelection.scala:264-266`). A selection of `/temp` itself is
+  /// dropped, as the container's `MinimalActorRef.!` drops it.
+  fn deliver_to_temp(
+    &self,
+    actors: &ActorTree,
+    root: &ActorRef,
+    elements: &[SelectionPathElement],
+    message: Message,
+    sender: ActorRef,
+    wildcard_fan_out: bool,
+  ) {
+    let Some(head) = elements.first() else {
+      return;
+    };
+    let child = match head {
+      | SelectionPathElement::ChildName(name) => actors.temp_actor(name),
+      | SelectionPathElement::Parent | SelectionPathElement::ChildPattern { .. } => None,
+    };
+    match child {
+      | Some(child) if elements.len() == 1 => child.send_message(message, sender),
+      | _ if wildcard_fan_out => {},
+      | _ => {
+        let container = root.path().with_child(TEMP_CONTAINER);
+        self.post_unresolved(container, elements.to_vec(), message, sender, false);
+      },
+    }
+  }
+
+  /// Sends the selection of the `remaining` elements to `target`, which has
+  /// no cell to walk from.
+  ///
+  /// Mirrors the `case _` of `ActorSelection.deliverSelection`
+  /// (`ActorSelection.scala:264-267`): a reference without a cell gets
+  /// `sel.copy(elements = iter.toVector)` and handles it as any message, so
+  /// an ask reply address completes with it and a function reference hands
+  /// it to its function.
+  fn hand_over(
+    target: &ActorRef,
+    remaining: &[SelectionPathElement],
+    message: Message,
+    sender: ActorRef,
+    wildcard_fan_out: bool,
+  ) {
+    let selection = ActorSelectionMessage {
+      anchor_path: target.path(),
+      elements: remaining.to_vec(),
+      message,
+      sender: sender.clone(),
+      wildcard_fan_out,
+    };
+    target.send_message(Message::new(selection), sender);
   }
 
   fn post_unresolved(

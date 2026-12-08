@@ -18,22 +18,25 @@
 //! stage 5a of #234).
 
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
-use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent};
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor_kernel::kernel::actor::logging::{Debug, EventSink, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::dispatch::DispatcherKind;
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::scheduler::{InlineTaskExecutor, TaskExecutor};
 use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, BootstrapSetup};
 use fraktor_actor_kernel::kernel::supervision::FailureCause;
+use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -249,9 +252,7 @@ struct PanicsOnce {
 
 impl TaskExecutor for PanicsOnce {
   fn execute(&self, task: Box<dyn FnOnce() + Send>) {
-    if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
-      panic!("the context refuses this task");
-    }
+    assert!(!self.armed.swap(false, std::sync::atomic::Ordering::SeqCst), "the context refuses this task");
     task();
   }
 }
@@ -373,4 +374,220 @@ fn the_guardian_on_an_inline_context_decides_on_a_failure_from_another_pool() {
     system.actor_of(Props::new(move || FailsOnce { restarts: Arc::clone(&restarts) }).with_dispatcher("worker"));
   actor.tell("fail", system.dead_letters());
   restarted.recv_timeout(WAIT).expect("the guardian restarted the actor");
+}
+
+/// The dispatch settings that make the default dispatcher an alias of
+/// `target`.
+fn default_aliased_to(target: &str) -> DispatchSettings {
+  let mut settings = DispatchSettings::new();
+  settings.alias_dispatcher(DEFAULT_DISPATCHER_ID, target);
+  settings
+}
+
+/// The default dispatcher is an alias of a dispatcher with no executor of
+/// its own: the `BootstrapSetup`'s execution context runs the actors that
+/// name no dispatcher, which run on that dispatcher (#1630).
+#[test]
+fn the_bootstrap_context_runs_the_dispatcher_the_default_one_leads_to() {
+  let dispatchers =
+    Dispatchers::new(vec![DispatcherConfig { id: "manual-target".into(), kind: DispatcherKind::ForkJoin }]);
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(default_aliased_to("manual-target"))
+    .with_setup(dispatchers)
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  let mut system = ActorSystem::with_setup("PoolAliasedBootstrap", Arc::new(ChannelBoundary::new()), setup);
+  let (names, named) = mpsc::channel();
+  let echo = system.actor_of(thread_name_echo(&names));
+  echo.tell("what's the name?", system.dead_letters());
+  assert_eq!(named.recv_timeout(WAIT).expect("the actor ran on the context"), "bootstrap-context");
+}
+
+/// The default dispatcher is an alias of a dispatcher with an executor: the
+/// user guardian's turn that starts a top-level actor runs on that executor
+/// too, with no caller driving the system by hand (#1630).
+#[test]
+fn the_guardian_runs_on_the_dispatcher_the_default_one_leads_to() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(default_aliased_to("worker"))
+    .with_setup(Dispatchers::with_defaults().with_executor("worker", two_threads(), Throughput::new(5)));
+  let mut system = ActorSystem::with_setup("PoolAliasedWorker", Arc::new(ChannelBoundary::new()), setup);
+  let (names, named) = mpsc::channel();
+  let echo = system.actor_of(thread_name_echo(&names));
+  echo.tell("what's the name?", system.dead_letters());
+  let name = named.recv_timeout(WAIT).expect("the actor started and ran on the worker's executor");
+  assert!(name.starts_with("PoolAliasedWorker-worker-"), "ran on {name:?}");
+}
+
+/// The default dispatcher cannot lead to a pinned dispatcher, as it cannot
+/// be pinned itself (#1566).
+#[test]
+#[should_panic(expected = "leads to the pinned dispatcher")]
+fn the_default_dispatcher_cannot_lead_to_a_pinned_one() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(default_aliased_to("pinned"))
+    .with_setup(Dispatchers::with_defaults().with_pinned("pinned", two_threads()));
+  drop(ActorSystem::with_setup("PoolAliasedPinned", Arc::new(ChannelBoundary::new()), setup));
+}
+
+/// The default dispatcher cannot lead to the empty name, which names no
+/// dispatcher: the system refuses to start, as Pekko's
+/// `defaultGlobalDispatcher` throws `ConfigurationException` (#1630).
+#[test]
+#[should_panic(expected = "leads to the empty dispatcher name")]
+fn the_default_dispatcher_cannot_lead_to_the_empty_name() {
+  let mut settings = default_aliased_to("");
+  settings.define_dispatcher("", MailboxDefinition::new(None, None));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(settings)
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  drop(ActorSystem::with_setup("PoolAliasedEmpty", Arc::new(ChannelBoundary::new()), setup));
+}
+
+/// The default dispatcher is an alias of a dispatcher with an executor of
+/// its own: that dispatcher keeps its executor, and the `BootstrapSetup`'s
+/// execution context does not take its place (#1630).
+#[test]
+fn a_dispatcher_with_its_own_executor_keeps_it_under_a_bootstrap_context() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(default_aliased_to("worker"))
+    .with_setup(Dispatchers::with_defaults().with_executor("worker", two_threads(), Throughput::new(5)))
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  let mut system = ActorSystem::with_setup("PoolAliasedOwnExecutor", Arc::new(ChannelBoundary::new()), setup);
+  let (names, named) = mpsc::channel();
+  let echo = system.actor_of(thread_name_echo(&names));
+  echo.tell("what's the name?", system.dead_letters());
+  let name = named.recv_timeout(WAIT).expect("the actor ran on the worker's executor");
+  assert!(name.starts_with("PoolAliasedOwnExecutor-worker-"), "ran on {name:?}");
+}
+
+/// With no alias, the `BootstrapSetup`'s execution context runs the default
+/// dispatcher even when `Dispatchers` registers an executor for it, as
+/// before #1630.
+#[test]
+fn the_bootstrap_context_takes_the_default_dispatcher_over_its_registered_executor() {
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5)))
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  let mut system = ActorSystem::with_setup("PoolBootstrapOverRegistered", Arc::new(ChannelBoundary::new()), setup);
+  let (names, named) = mpsc::channel();
+  let echo = system.actor_of(thread_name_echo(&names));
+  echo.tell("what's the name?", system.dead_letters());
+  assert_eq!(named.recv_timeout(WAIT).expect("the actor ran on the context"), "bootstrap-context");
+}
+
+/// An executor that refuses every ticket once `refuse` is set.
+struct Refusing {
+  inner: Box<dyn DispatcherExecutor>,
+  refuse: Arc<AtomicBool>,
+  refused: Arc<AtomicUsize>,
+}
+
+impl DispatcherExecutor for Refusing {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+    if self.refuse.load(Ordering::SeqCst) {
+      self.refused.fetch_add(1, Ordering::SeqCst);
+      return Err(RejectedExecution::new(task));
+    }
+    self.inner.execute(task)
+  }
+
+  fn shutdown(&self) {
+    self.inner.shutdown();
+  }
+}
+
+struct RefusingFactory {
+  refuse: Arc<AtomicBool>,
+  refused: Arc<AtomicUsize>,
+}
+
+impl DispatcherExecutorFactory for RefusingFactory {
+  fn create(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+    let inner = ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).unwrap()).create(name);
+    Box::new(Refusing { inner, refuse: Arc::clone(&self.refuse), refused: Arc::clone(&self.refused) })
+  }
+
+  fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+    self.create(name)
+  }
+}
+
+/// Counts the refusals it is told of, and holds the first until it is let
+/// go.
+struct HoldingSink {
+  refusals: AtomicUsize,
+  first: Mutex<mpsc::Sender<()>>,
+  release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl EventSink for HoldingSink {
+  fn publish(&self, event: &dyn LogEvent) {
+    if event.message() != "registerForExecution was rejected twice!" {
+      return;
+    }
+    if self.refusals.fetch_add(1, Ordering::SeqCst) == 0 {
+      self.first.lock().unwrap().send(()).unwrap();
+      self.release.lock().unwrap().recv_timeout(WAIT).expect("the test lets the first report go");
+    }
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
+    self
+  }
+}
+
+/// A refusal met on another thread while one is being reported is reported
+/// too, after it: only a refusal met while the report itself is delivered,
+/// on the same thread, is not reported again (#1564).
+#[test]
+fn a_refusal_on_another_thread_during_a_report_is_reported_too() {
+  let refuse = Arc::new(AtomicBool::new(false));
+  let refused = Arc::new(AtomicUsize::new(0));
+  let factory = RefusingFactory { refuse: Arc::clone(&refuse), refused: Arc::clone(&refused) };
+  let dispatchers = Dispatchers::with_defaults()
+    .with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5))
+    .with_executor("refusing", Arc::new(factory), Throughput::new(5));
+  let mut system = pooled_system("PoolRefusalReports", dispatchers);
+  let (first_tx, first) = mpsc::channel();
+  let (release, release_rx) = mpsc::channel();
+  let sink = Arc::new(HoldingSink {
+    refusals: AtomicUsize::new(0),
+    first: Mutex::new(first_tx),
+    release: Mutex::new(release_rx),
+  });
+  system.set_event_sink(sink.clone());
+  let (names, named) = mpsc::channel();
+  let one = system.actor_of(thread_name_echo(&names).with_dispatcher("refusing"));
+  let two = system.actor_of(thread_name_echo(&names).with_dispatcher("refusing"));
+  for actor in [&one, &two] {
+    actor.tell("started?", system.dead_letters());
+    named.recv_timeout(WAIT).expect("the actor runs before the executor refuses");
+  }
+  refuse.store(true, Ordering::SeqCst);
+  let sender = system.dead_letters();
+  let reporting = std::thread::spawn({
+    let sender = sender.clone();
+    move || one.tell("refused", sender)
+  });
+  first.recv_timeout(WAIT).expect("the first refusal is being reported");
+  let other = std::thread::spawn(move || two.tell("refused too", sender));
+  // The other thread's ticket is refused twice (the first thread's two are
+  // counted already) before the first report is let go, so its report comes
+  // while the first one is under way.
+  let deadline = std::time::Instant::now() + WAIT;
+  while refused.load(Ordering::SeqCst) < 4 {
+    assert!(std::time::Instant::now() < deadline, "the other thread's ticket is refused");
+    std::thread::yield_now();
+  }
+  std::thread::sleep(Duration::from_millis(100));
+  release.send(()).unwrap();
+  reporting.join().unwrap();
+  other.join().unwrap();
+  assert_eq!(sink.refusals.load(Ordering::SeqCst), 2, "both refusals are reported");
 }

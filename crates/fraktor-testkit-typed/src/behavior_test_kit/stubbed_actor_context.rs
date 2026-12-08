@@ -436,12 +436,11 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {
     self.push_effect(Effect::Stopped(child.path().name().to_owned()));
     let own = self.self_inbox.actor_ref();
-    if child.path().parent() != *own.path() {
-      panic!(
-        "Only direct children of an actor can be stopped through the actor context, but [{child:?}] is not a child \
+    assert!(
+      child.path().parent() == *own.path(),
+      "Only direct children of an actor can be stopped through the actor context, but [{child:?}] is not a child \
          of [{own:?}]. Stopping other actors has to be expressed as an explicit stop message that the actor accepts."
-      );
-    }
+    );
     self.children.remove(child.path().name());
   }
 
@@ -534,9 +533,11 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
   }
 
   fn ask_erased(&mut self, request: AskRequest<T>) {
-    if request.response_timeout().is_zero() {
-      panic!("Timeout length must be positive, question not sent to [{:?}]", request.target());
-    }
+    assert!(
+      !request.response_timeout().is_zero(),
+      "Timeout length must be positive, question not sent to [{:?}]",
+      request.target()
+    );
     let ignore_ref = ActorRef::new(Arc::new(IgnoreRef::new(Self::system_root().with_child("ignore"), next_uid())));
     let effect = AskInitiated::emitted(request, ignore_ref);
     self.push_effect(Effect::AskInitiated(effect));

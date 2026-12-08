@@ -907,9 +907,7 @@ fn all_for_one_uses_the_history_of_a_sibling_whose_cell_is_out() {
 
   impl Actor for DrivesSibling {
     fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-      if message.downcast_ref::<&str>() == Some(&"die") {
-        panic!("first failure uses the only restart");
-      }
+      assert!(message.downcast_ref::<&str>() != Some(&"die"), "first failure uses the only restart");
       let next = self.next.get().expect("the sibling is installed");
       let weak = context.system();
       next.tell("die", context.self_ref());

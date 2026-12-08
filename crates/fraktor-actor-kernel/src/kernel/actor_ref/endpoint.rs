@@ -41,6 +41,9 @@ pub(crate) struct RoutedBoundary {
   /// The tables of the system that created the handle, when it is a function
   /// reference of that system.
   pub(crate) owner: Option<Weak<SharedTables>>,
+  /// The key of the actor that created the handle, when it is a function
+  /// reference created under that actor.
+  pub(crate) parent_key: Option<(u64, u32)>,
 }
 
 impl RoutedBoundary {
@@ -167,6 +170,22 @@ impl WeakEndpoint {
       | Self::Routed(routed) => routed.upgrade().map(Endpoint::Routed),
       | Self::ScatterGather(routees) => routees.upgrade().map(Endpoint::ScatterGather),
     }
+  }
+
+  /// Returns whether no strong handle keeps the endpoint any more, without
+  /// making a strong one.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn is_gone(&self) -> bool {
+    let strong = match self {
+      | Self::Mailbox(mailbox) => mailbox.strong_count(),
+      | Self::Boundary(boundary) => boundary.strong_count(),
+      | Self::GatedBoundary(gated) => gated.strong_count(),
+      | Self::RoutedBoundary(routed) => routed.strong_count(),
+      | Self::DeadLetters(dead_letters) => dead_letters.strong_count(),
+      | Self::Routed(routed) => routed.strong_count(),
+      | Self::ScatterGather(routees) => routees.strong_count(),
+    };
+    strong == 0
   }
 }
 

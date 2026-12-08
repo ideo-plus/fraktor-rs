@@ -30,6 +30,8 @@ use crate::kernel::actor_ref::{ActorUid, DeadLettersEndpoint, Endpoint, GatedBou
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
+#[cfg(feature = "blocking-api")]
+use crate::kernel::executor::ActorTree;
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ExecutorId;
 use crate::kernel::executor::NoOpBoundary;
@@ -187,8 +189,13 @@ impl ActorRef {
   pub(crate) fn with_system_route(mut self, route: SystemRoute) -> Self {
     if let Some(boundary) = self.endpoint.boundary_ref().cloned() {
       let gate = self.endpoint.gate().cloned();
-      self.endpoint =
-        Endpoint::RoutedBoundary(Arc::new(RoutedBoundary { boundary, system_route: route, gate, owner: None }));
+      self.endpoint = Endpoint::RoutedBoundary(Arc::new(RoutedBoundary {
+        boundary,
+        system_route: route,
+        gate,
+        owner: None,
+        parent_key: None,
+      }));
     }
     self
   }
@@ -250,10 +257,53 @@ impl ActorRef {
         system_route: Arc::clone(&routed.system_route),
         gate: routed.gate.clone(),
         owner: Some(tables),
+        parent_key: routed.parent_key,
       };
       self.endpoint = Endpoint::RoutedBoundary(Arc::new(routed));
     }
     self
+  }
+
+  /// Returns this handle with `parent` recorded as the actor that created it.
+  ///
+  /// Mirrors the `parent` a Pekko `ActorCell` is constructed with and that
+  /// a `FunctionRef` is created with (`ActorRef.scala:387, 738`): the
+  /// creator stays the same for the life of the actor, so a stopped actor
+  /// still names the incarnation that created it and never a later one at
+  /// the same path. An actor with a cell records it on its mailbox, which
+  /// every clone of its handle shares; a function reference records it on
+  /// its route. Any other handle records nothing.
+  pub(crate) fn with_parent(mut self, parent: &ActorRef) -> Self {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.creator.record(parent.key()),
+      | Endpoint::Routed(routed) => routed.head_mailbox().creator.record(parent.key()),
+      | Endpoint::RoutedBoundary(routed) => {
+        let routed = RoutedBoundary {
+          boundary: Arc::clone(&routed.boundary),
+          system_route: Arc::clone(&routed.system_route),
+          gate: routed.gate.clone(),
+          owner: routed.owner.clone(),
+          parent_key: Some(parent.key()),
+        };
+        self.endpoint = Endpoint::RoutedBoundary(Arc::new(routed));
+      },
+      | Endpoint::Boundary(_) | Endpoint::GatedBoundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
+      },
+    }
+    self
+  }
+
+  /// Returns the key of the actor that created this one, when it was
+  /// recorded with [`with_parent`](Self::with_parent).
+  pub(crate) fn parent_key(&self) -> Option<(u64, u32)> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.creator.get(),
+      | Endpoint::Routed(routed) => routed.head_mailbox().creator.get(),
+      | Endpoint::RoutedBoundary(routed) => routed.parent_key,
+      | Endpoint::Boundary(_) | Endpoint::GatedBoundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
+        None
+      },
+    }
   }
 
   /// Returns this handle with `owner` recorded as the executor that created
@@ -315,6 +365,32 @@ impl ActorRef {
     matches!(self.kind, ActorRefKind::DeadLetters | ActorRefKind::Empty)
   }
 
+  /// Returns whether this handle stands for an actor with a cell.
+  ///
+  /// Mirrors Pekko's `ActorRefWithCell`, whose `LocalActorRef` and
+  /// `RepointableActorRef` cover an actor, a router and a guardian: the
+  /// handle posts to the actor's mailbox, to a router head, or, as a
+  /// guardian, to the system's boundary behind its gate. A function
+  /// reference, an ask reply address, a scatter-gather reply address, dead
+  /// letters, an empty reference and a handle a caller made with a boundary
+  /// of its own have no cell, as Pekko's `MinimalActorRef`s have none.
+  pub(crate) fn has_cell(&self) -> bool {
+    match &self.endpoint {
+      | Endpoint::Mailbox(_) | Endpoint::Routed(_) => true,
+      | Endpoint::RoutedBoundary(routed) => routed.gate.is_some(),
+      | Endpoint::Boundary(_) | Endpoint::GatedBoundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
+        false
+      },
+    }
+  }
+
+  /// Returns whether this handle stands for the routees of a scatter-gather
+  /// router, which Pekko's `ScatterGatherFirstCompletedRoutees` keeps as a
+  /// routee rather than a reference.
+  pub(crate) fn is_scatter_gather(&self) -> bool {
+    matches!(self.endpoint, Endpoint::ScatterGather(_))
+  }
+
   /// Returns whether this handle names no running actor: dead letters, a
   /// local path that resolved to no actor, an actor that has stopped, or a
   /// function reference that has stopped.
@@ -322,8 +398,7 @@ impl ActorRef {
   /// Mirrors `isTerminated` of Pekko's `DeadLetterActorRef`,
   /// `EmptyLocalActorRef`, `LocalActorRef` and `FunctionRef`. It takes no
   /// lock, so an ask made while the recipient's system runs can read it.
-  #[cfg(feature = "blocking-api")]
-  pub(crate) fn is_terminated(&self) -> bool {
+  pub fn is_terminated(&self) -> bool {
     matches!(self.kind, ActorRefKind::DeadLetters | ActorRefKind::Empty)
       || self.mailbox_is_closed()
       || self.boundary().is_some_and(|boundary| boundary.is_closed())
@@ -564,12 +639,6 @@ impl ActorRef {
     (self.id, self.generation)
   }
 
-  /// Returns whether this handle was created before `other`: handles draw
-  /// their identifiers in the order they are created.
-  pub(crate) fn created_before(&self, other: &ActorRef) -> bool {
-    self.id < other.id
-  }
-
   /// Returns the key of this actor as a watch target: its identity and the
   /// address of the place its messages go.
   ///
@@ -669,7 +738,6 @@ impl ActorRef {
   /// and a handle whose system is gone get a reference that drops whatever it
   /// is sent, which a function reference hands to its function as `None`, as
   /// Pekko's `FunctionRef.!` hands the `null` sender on as it is.
-  #[cfg(feature = "blocking-api")]
   pub(crate) fn no_sender(&self) -> ActorRef {
     let dead_letters = match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.executor().and_then(|executor| executor.dead_letters()),
@@ -680,7 +748,8 @@ impl ActorRef {
       | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
     };
     dead_letters.unwrap_or_else(|| {
-      self.replier("no-sender", |_sender: &ActorRef, _message: Message| {}).with_kind(ActorRefKind::NoSender)
+      let path = ActorPath::from_root(self.path().root().clone()).with_child("temp").with_child("no-sender");
+      next_actor_ref(path, Arc::new(NoOpBoundary)).with_kind(ActorRefKind::NoSender)
     })
   }
 
@@ -735,6 +804,17 @@ impl ActorRef {
       | Endpoint::Routed(routed) => routed.head_mailbox().executor().and_then(|executor| executor.wait_drivers()),
       | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
     }
+  }
+
+  /// Returns the actor tree of the system this handle sends into, where an
+  /// ask to it registers its reply address under `/temp`, as Pekko's
+  /// `PromiseActorRef` registers with the provider of the asked actor
+  /// (`pattern/AskSupport.scala` L598-599). A handle reaches it as it reaches
+  /// [`Self::system_tables`]; a handle to its own boundary, or to a mailbox
+  /// whose system is gone, has none.
+  #[cfg(feature = "blocking-api")]
+  pub(crate) fn actor_tree(&self) -> Option<Arc<ActorTree>> {
+    self.system_tables().map(|tables| tables.temp_container_tree())
   }
 
   /// Returns the shard key of the system this handle sends into: the

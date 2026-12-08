@@ -69,6 +69,12 @@ mod pre_restart_exception_tests;
 #[cfg(test)]
 mod unsubscriber_turn_order_mbt_test;
 
+/// The replay of `terminated_system_operations.qnt`: each operation on a
+/// running and on a terminated system, as Pekko v2.0.0 does it. The ask
+/// family is built with `blocking-api` only.
+#[cfg(all(test, feature = "blocking-api"))]
+mod terminated_system_operations_mbt_test;
+
 /// A logging filter factory that starts the unsubscriber during the system's
 /// start (#1219). It reads the executor through the private `executor` field.
 #[cfg(test)]
@@ -885,9 +891,7 @@ struct PanicsOnRestart;
 
 impl Actor for PanicsOnRestart {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
@@ -902,18 +906,14 @@ struct FailsFirstMessage;
 
 impl Actor for FailsFirstMessage {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure");
   }
 }
 
 fn fails_first_message_or_panics_on_recreation(creations: Arc<AtomicUsize>) -> Props {
   Props::new(move || {
     let created = creations.fetch_add(1, Ordering::SeqCst);
-    if created >= 1 {
-      panic!("simulated failure of the recipe");
-    }
+    assert!(created < 1, "simulated failure of the recipe");
     FailsFirstMessage
   })
 }
@@ -991,9 +991,7 @@ struct CountsPostStopOnRestartFailure {
 
 impl Actor for CountsPostStopOnRestartFailure {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure");
   }
 
   fn post_stop(&mut self) {
@@ -1007,9 +1005,7 @@ struct CountsPostStopAndPanicsOnRestart {
 
 impl Actor for CountsPostStopAndPanicsOnRestart {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
@@ -1043,9 +1039,7 @@ fn a_child_whose_factory_fails_stops_the_retained_instance_again() {
       let post_stops = Arc::clone(&post_stops);
       move || {
         let created = creations.fetch_add(1, Ordering::SeqCst);
-        if created >= 1 {
-          panic!("simulated failure of the recipe");
-        }
+        assert!(created < 1, "simulated failure of the recipe");
         CountsPostStopOnRestartFailure { post_stops: Arc::clone(&post_stops) }
       }
     }),
@@ -1249,9 +1243,7 @@ struct FailsStartUntil {
 impl Actor for FailsStartUntil {
   fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
     let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
-    if attempt < self.failures {
-      panic!("simulated failure of preStart");
-    }
+    assert!(attempt >= self.failures, "simulated failure of preStart");
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
@@ -1536,9 +1528,7 @@ impl Actor for StartsWorkerThenFailsOnce {
     if let Ok(worker) = worker {
       self.workers.lock().unwrap().push(worker);
     }
-    if attempt == 1 {
-      panic!("simulated initialization failure");
-    }
+    assert!(attempt != 1, "simulated initialization failure");
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
@@ -1633,9 +1623,7 @@ impl Actor for ReportsItsOwnLiveness {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     let me = context.self_ref();
     self.seen.lock().unwrap().push(("receive", context.is_terminated(&me)));
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure");
   }
 
   fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
@@ -1663,9 +1651,7 @@ impl Actor for StartsLiveChild {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     let me = context.self_ref();
     self.seen.lock().unwrap().push(("receive", context.is_terminated(&me)));
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure");
   }
 
   fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
@@ -1830,9 +1816,7 @@ fn strategy_with_a_panicking_decider(
   failure: crate::kernel::supervision::FailureKind,
 ) -> crate::kernel::supervision::SupervisorStrategy {
   crate::kernel::supervision::SupervisorStrategy::one_for_one(3).with_decider(move |_child, cause| {
-    if cause.kind() == failure {
-      panic!("{}", DECIDER_PANIC_MESSAGE);
-    }
+    assert!(cause.kind() != failure, "{}", DECIDER_PANIC_MESSAGE);
     crate::kernel::supervision::Directive::Restart
   })
 }
@@ -2308,9 +2292,7 @@ struct ChangesBehaviorBeforeRestart;
 
 impl Actor for ChangesBehaviorBeforeRestart {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("restart after installing a behavior in the hook");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "restart after installing a behavior in the hook");
     context.sender().tell("initial", context.self_ref());
   }
 
@@ -2487,9 +2469,7 @@ fn a_failed_parent_recreation_does_not_retry_its_uninitialized_child() {
     let received = Arc::clone(&received);
     let failed_child = Arc::clone(&failed_child);
     move || {
-      if creations.fetch_add(1, Ordering::SeqCst) > 0 {
-        panic!("the parent recipe fails on restart");
-      }
+      assert!(creations.fetch_add(1, Ordering::SeqCst) == 0, "the parent recipe fails on restart");
       KeepsChildrenOnRestart {
         restarts: Arc::clone(&restarts),
         attempts: Arc::clone(&attempts),
@@ -2631,9 +2611,7 @@ struct CountsRestarts {
 
 impl Actor for CountsRestarts {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("simulated failure of the child");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the child");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
@@ -2667,9 +2645,7 @@ impl Actor for ChangesStrategyOnRestart {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"panic") {
-      panic!("simulated failure of the parent");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"panic"), "simulated failure of the parent");
   }
 
   fn supervisor_strategy(&self) -> crate::kernel::supervision::SupervisorStrategy {
@@ -2829,9 +2805,7 @@ impl Actor for StartsVictimStopperThenFailsOnce {
       crate::kernel::supervision::SupervisorStrategy::default_strategy(),
     );
     self.children.lock().unwrap().push(child);
-    if attempt == 1 {
-      panic!("simulated initialization failure");
-    }
+    assert!(attempt != 1, "simulated initialization failure");
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
@@ -3228,9 +3202,7 @@ fn a_panic_on_one_held_death_leaves_the_later_held_deaths_for_the_next_driver() 
   let trigger = alloc::format!("unsubscribe {} ", first.path());
   let panicker = system.function_ref("panicker", move |_sender: Option<&ActorRef>, message: Message| {
     if let Some(debug) = message.downcast_ref::<crate::kernel::actor::logging::Debug>() {
-      if debug.message().starts_with(&trigger) {
-        panic!("debug recipient fails");
-      }
+      assert!(!debug.message().starts_with(&trigger), "debug recipient fails");
     }
   });
   let debug_channel = crate::kernel::event::EventClass::of::<crate::kernel::actor::logging::Debug>();

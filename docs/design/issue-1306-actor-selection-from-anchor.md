@@ -28,17 +28,17 @@
 
 ### 2.3 止まった anchor の `..`
 
-`ActorTree::parent_of` はパスで親を引くので、止まった anchor の親が作り直されていると、後の世代を返していた。原典の `getParent` は作った親を返し、それが止まっていれば dead letters に行く。親は子より先に作られ、参照の識別子は作った順に増えるので、anchor が今の木にいないときは、anchor より後に作られた親を親と認めない（`ActorRef::created_before`）。
+`ActorTree::parent_of` はパスで親を引くので、止まった anchor の親が作り直されていると、後の世代を返していた。原典の `getParent` は作った親を返し、それが止まっていれば dead letters に行く。参照は作られたときに作った親の鍵（識別子と世代）を持ち（`ActorRef::with_parent`）、`parent_of` はパスで引いた参照がその鍵と一致するときだけ親と認める（#1952）。
 
-識別子をパスの予約より前に割り当てるので、多スレッドで作成と停止が重なると、この判定をすり抜けうる。#1952 で直す。
+はじめは識別子の大小（親が子より先に作られる）で判定していたが、識別子はパスの予約より前に割り当てるので、多スレッドで作成と停止が重なるとすり抜けた。#1952 で作った親の鍵との一致に替えた。
 
 ### 2.4 何もいない anchor
 
 `resolve_actor_ref` が何もいないパスに返す空の参照と dead letters は、原典の `EmptyLocalActorRef`（`DeadLetterActorRef` もその子）に当たる。セルを持たないので walk せず、`specialHandle` が選択を DeadLetter にする（Identify なら `ActorIdentity(None)` を返す）。空でないパスの選択は、anchor のパスを受け手にした未解決として dead letters に送る（`ActorRef::is_empty_local`）。
 
-### 2.5 残る差
+### 2.5 セルを持たない参照
 
-- 表を持たない参照（ask の返信アドレス、ScatterGather の参照）を anchor にした、空でないパスの選択は落とす。原典は `ActorSelectionMessage` をその参照に渡す（`deliverSelection` の `case _`）。#1919 で直す。
+セルを持たない参照（ask の返信アドレス、function reference）を anchor にした、または途中でそれに当たった空でないパスの選択は、原典の `deliverSelection` の `case _` どおり、残りの要素を付けた `ActorSelectionMessage` をその参照に渡す（#1919。`ActorRef::has_cell` で分ける）。仕様は `crates/fraktor-actor/specs/selection_cellless_anchor.qnt`、再生は `selection_cellless_anchor_mbt_test.rs`。ScatterGather の参照は原典では参照でなく routee（`ScatterGatherFirstCompletedRoutees`）なので、この受け渡しに入れない。
 
 ## 3. 試験と仕様
 

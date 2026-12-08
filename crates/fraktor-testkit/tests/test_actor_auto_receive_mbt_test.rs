@@ -51,7 +51,7 @@
 use core::time::Duration;
 use std::{
   sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     Arc,
   },
   thread,
@@ -67,6 +67,7 @@ use fraktor_actor_kernel::kernel::{
   actor_system::{ActorSystem, WeakActorSystem},
   event::EventClass,
   message::Message,
+  supervision::{FailureCause, SupervisorStrategy},
 };
 use fraktor_testkit::test_kit::{AutoPilot, AutoPilotControl, ReceiveWhile, TestProbe};
 use serde::Deserialize;
@@ -85,6 +86,9 @@ struct Observed {
   sender_failed: bool,
   letters_before_terminated: u32,
   kill_errors: u32,
+  auto_pilot_handled: u32,
+  spawned_children: u32,
+  supervised_children: u32,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +121,7 @@ struct Replay {
   target_ref: ActorRef,
   relay: ActorRef,
   sender_failed: Arc<AtomicBool>,
+  auto_pilot_handled: Arc<AtomicU32>,
   observed: Observed,
   sent: u32,
 }
@@ -166,6 +171,35 @@ impl AutoPilot for StopWithAMessageBehind {
   }
 }
 
+struct CountingPilot {
+  handled: Arc<AtomicU32>,
+}
+
+impl AutoPilot for CountingPilot {
+  fn run(&mut self, _sender: &ActorRef, message: Message) -> AutoPilotControl {
+    self.handled.fetch_add(1, Ordering::SeqCst);
+    if message == "stop-pilot" {
+      AutoPilotControl::NoAutoPilot
+    } else {
+      AutoPilotControl::KeepRunning
+    }
+  }
+}
+
+struct FailingChild {
+  restarts: Arc<AtomicU32>,
+}
+
+impl Actor for FailingChild {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    assert!(message != "fail", "simulated child failure");
+  }
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+    self.restarts.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
 impl Replay {
   fn new() -> Self {
     let mut system = ActorSystem::new("TestActorAutoReceiveMbt", Arc::new(ChannelBoundary::new()));
@@ -180,6 +214,7 @@ impl Replay {
     }));
     system.run_until_idle();
     let target_ref = target.ref_handle();
+    let auto_pilot_handled = Arc::new(AtomicU32::new(0));
     let observed = Observed {
       running: true,
       watched: false,
@@ -190,8 +225,31 @@ impl Replay {
       sender_failed: false,
       letters_before_terminated: 0,
       kill_errors: 0,
+      auto_pilot_handled: 0,
+      spawned_children: 0,
+      supervised_children: 0,
     };
-    Self { system, observer, target, target_ref, relay, sender_failed, observed, sent: 0 }
+    Self { system, observer, target, target_ref, relay, sender_failed, auto_pilot_handled, observed, sent: 0 }
+  }
+
+  fn spawn_failing_child(&mut self, with_strategy: bool) {
+    let restarts = Arc::new(AtomicU32::new(0));
+    let props = Props::new({
+      let restarts = Arc::clone(&restarts);
+      move || FailingChild { restarts: Arc::clone(&restarts) }
+    });
+    let child = if with_strategy {
+      self.target.child_actor_of_with_supervisor(props, SupervisorStrategy::default_strategy())
+    } else {
+      self.target.child_actor_of(props)
+    };
+    assert_eq!(child.path().parent(), self.target_ref.path().clone());
+    self.observed.spawned_children += 1;
+    self.observer.send(&child, "fail");
+    self.system.run_until_idle();
+    if restarts.load(Ordering::SeqCst) > 0 {
+      self.observed.supervised_children += 1;
+    }
   }
 
   fn send_from_another_thread(&mut self, identify: bool) {
@@ -213,6 +271,12 @@ impl Replay {
         self.sent += 1;
         self.observer.send(&self.target_ref, Identify::new(self.sent));
       },
+      | "setAutoPilot" => {
+        self.target.set_auto_pilot(CountingPilot { handled: Arc::clone(&self.auto_pilot_handled) });
+      },
+      | "sendAutoPilotStop" => self.observer.send(&self.target_ref, "stop-pilot"),
+      | "spawnChild(true)" => self.spawn_failing_child(true),
+      | "spawnChild(false)" => self.spawn_failing_child(false),
       | "sendKill" => self.observer.send(&self.target_ref, Kill),
       | "sendPoisonPill" => self.observer.send(&self.target_ref, PoisonPill),
       | "stopTarget" => self.system.stop(&self.target_ref),
@@ -248,6 +312,7 @@ impl Replay {
     }
     self.observed.running = !self.system.is_actor_terminated(&self.target_ref);
     self.observed.sender_failed = self.sender_failed.load(Ordering::SeqCst);
+    self.observed.auto_pilot_handled = self.auto_pilot_handled.load(Ordering::SeqCst);
     self.observed
   }
 }
@@ -372,5 +437,23 @@ fn test_actor_auto_receive_rejects_the_silent_kill() {
     include_str!("test_actor_auto_receive_kill_is_silent_traces.json"),
     &["sendKill", "sendKillFromAnotherThread"],
     |model, probe| probe.kill_errors == model.kill_errors + 1,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_auto_pilot_continuing_after_stop() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_auto_pilot_continues_after_stop_traces.json"),
+    &["sendMessage"],
+    |model, probe| model.auto_pilot_handled == probe.auto_pilot_handled + 1,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_spawn_ignoring_strategy() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_spawn_ignores_strategy_traces.json"),
+    &["spawnChild(true)"],
+    |model, probe| probe.supervised_children == model.supervised_children + 1,
   );
 }

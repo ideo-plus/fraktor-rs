@@ -108,6 +108,16 @@ impl<T: 'static> AskRequest<T> {
     self.request_type_name
   }
 
+  /// Returns the response mapper.
+  pub fn map_response(&self) -> &ErasedAskResponseMapper<T> {
+    &self.map_response
+  }
+
+  /// Consumes this request without sending it and returns its response mapper.
+  pub fn into_map_response(self) -> ErasedAskResponseMapper<T> {
+    self.map_response
+  }
+
   /// Transforms the mapped target message type from `T` to `U`.
   pub fn map_target<U: 'static>(self, map: impl Fn(T) -> U + Send + Sync + 'static) -> AskRequest<U> {
     let prev = self.map_response;
