@@ -49,6 +49,8 @@ const SILENT_LOGGER: &str = "silentLoggerIsNotStartedTest";
 const WRONG_LOGGER: &str = "wrongLoggerIsNotStartedTest";
 const ANSWERING_LOGGER: &str = "answeringLoggerStartsTest";
 const START_LOGGERS_DEBUG: &str = "startLoggersPublishesDebugTest";
+const ANSWERING_STARTUP_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
+const SILENT_STARTUP_TIMEOUT: core::time::Duration = core::time::Duration::from_millis(20);
 
 struct Parent;
 struct Child;
@@ -171,6 +173,15 @@ enum Answer {
   SomethingElse,
 }
 
+impl Answer {
+  const fn startup_timeout(self) -> core::time::Duration {
+    match self {
+      | Self::LoggerInitialized | Self::SomethingElse => ANSWERING_STARTUP_TIMEOUT,
+      | Self::Nothing => SILENT_STARTUP_TIMEOUT,
+    }
+  }
+}
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag", content = "value")]
 enum LoggerLevel {
@@ -206,6 +217,7 @@ struct World {
   inbox: mpsc::Receiver<(Recipient, Option<ActorRef>)>,
   asks: mpsc::Receiver<Option<ActorRef>>,
   answer: Arc<spin::Mutex<Answer>>,
+  reply_delay: Arc<spin::Mutex<core::time::Duration>>,
   warnings: mpsc::Receiver<()>,
   debugs: mpsc::Receiver<StartDebug>,
   delivered: Vec<Recipient>,
@@ -220,17 +232,22 @@ impl World {
   fn new() -> Self {
     let mut system = ActorSystem::new("EventStreamSubscriptionsMbt", Arc::new(ChannelBoundary::new()));
     let stream = EventStream::new(system.downgrade(), false);
-    stream.set_logger_startup_timeout(core::time::Duration::from_millis(20));
     let (sender, inbox) = mpsc::channel();
     let (ask, asks) = mpsc::channel();
     let answer = Arc::new(spin::Mutex::new(Answer::LoggerInitialized));
+    let reply_delay = Arc::new(spin::Mutex::new(core::time::Duration::ZERO));
     let recipients = [Recipient::First, Recipient::Second, Recipient::Logger].map(|who| {
       let sender = sender.clone();
       let ask = ask.clone();
       let answer = Arc::clone(&answer);
+      let reply_delay = Arc::clone(&reply_delay);
       system.function_ref(&format!("{who:?}"), move |from: Option<&ActorRef>, message: Message| {
         if message.is::<InitializeLogger>() {
           ask.send(from.cloned()).expect("the replay is still recording asks");
+          let delay = *reply_delay.lock();
+          if !delay.is_zero() {
+            std::thread::sleep(delay);
+          }
           let reply = *answer.lock();
           if let Some(asker) = from {
             match reply {
@@ -276,6 +293,7 @@ impl World {
       inbox,
       asks,
       answer,
+      reply_delay,
       warnings,
       debugs,
       delivered: Vec::new(),
@@ -290,32 +308,21 @@ impl World {
   /// Starts the replay's logger at the step's level, answering as `answer`.
   fn start_logger(&mut self, step: &Step, answer: Answer) -> Result {
     let level: Level = pick_enum(step, "level")?;
-    *self.answer.lock() = answer;
-    let logger = &self.recipients[Recipient::Logger as usize];
-    let started = self.stream.start_default_loggers(core::slice::from_ref(logger), level.into());
-    self.start = if started.is_ok() { Outcome::Started } else { Outcome::NotStarted };
+    self.run_logger_start(level, answer);
     Ok(())
   }
 
-  fn step(&mut self, step: &Step) -> Result {
-    self.start = Outcome::NoStart;
-    match step.action_taken.as_str() {
-      | "Subscribe" => {
-        let who: Recipient = pick_enum(step, "who")?;
-        let channel: Channel = pick_enum(step, "channel")?;
-        self.stream.subscribe(Some(self.recipients[who as usize].clone()), channel.event_class());
-      },
-      | "Declare" => match pick_enum(step, "link")? {
-        | Link::ChildToParent => self.stream.declare_subclass::<Child, Parent>(),
-        | Link::LeafToChild => self.stream.declare_subclass::<Leaf, Child>(),
-      },
-      | "Publish" => pick_enum::<Channel>(step, "channel")?.publish(&self.stream),
-      | "StartLoggers" => self.start_logger(step, Answer::LoggerInitialized)?,
-      | "StartSilentLogger" => self.start_logger(step, Answer::Nothing)?,
-      | "StartWrongLogger" => self.start_logger(step, Answer::SomethingElse)?,
-      | "PublishLog" => pick_enum::<Level>(step, "level")?.publish(&self.stream),
-      | other => return Err(std::io::Error::other(format!("unexpected event stream action `{other}`")).into()),
-    }
+  /// Runs `start_default_loggers` for the replay's logger with `answer`.
+  fn run_logger_start(&mut self, level: Level, answer: Answer) {
+    *self.answer.lock() = answer;
+    self.stream.set_logger_startup_timeout(answer.startup_timeout());
+    let logger = &self.recipients[Recipient::Logger as usize];
+    let started = self.stream.start_default_loggers(core::slice::from_ref(logger), level.into());
+    self.start = if started.is_ok() { Outcome::Started } else { Outcome::NotStarted };
+  }
+
+  /// Drains system messages and updates the step observation fields.
+  fn collect_observations(&mut self) -> Result {
     self.system.run_until_idle();
     self.delivered.clear();
     self.senders.clear();
@@ -340,6 +347,28 @@ impl World {
       });
     }
     Ok(())
+  }
+
+  fn step(&mut self, step: &Step) -> Result {
+    self.start = Outcome::NoStart;
+    match step.action_taken.as_str() {
+      | "Subscribe" => {
+        let who: Recipient = pick_enum(step, "who")?;
+        let channel: Channel = pick_enum(step, "channel")?;
+        self.stream.subscribe(Some(self.recipients[who as usize].clone()), channel.event_class());
+      },
+      | "Declare" => match pick_enum(step, "link")? {
+        | Link::ChildToParent => self.stream.declare_subclass::<Child, Parent>(),
+        | Link::LeafToChild => self.stream.declare_subclass::<Leaf, Child>(),
+      },
+      | "Publish" => pick_enum::<Channel>(step, "channel")?.publish(&self.stream),
+      | "StartLoggers" => self.start_logger(step, Answer::LoggerInitialized)?,
+      | "StartSilentLogger" => self.start_logger(step, Answer::Nothing)?,
+      | "StartWrongLogger" => self.start_logger(step, Answer::SomethingElse)?,
+      | "PublishLog" => pick_enum::<Level>(step, "level")?.publish(&self.stream),
+      | other => return Err(std::io::Error::other(format!("unexpected event stream action `{other}`")).into()),
+    }
+    self.collect_observations()
   }
 }
 
@@ -393,6 +422,59 @@ fn replay(test: &str) {
     },
   };
   run_test(SubscriptionDriver::default(), config).unwrap();
+}
+
+#[test]
+fn answering_logger_starts_survive_scheduling_jitter_past_silent_timeout() {
+  let mut world = World::new();
+  world.run_logger_start(Level::Warning, Answer::LoggerInitialized);
+  world.collect_observations().unwrap();
+  assert_eq!(world.start, Outcome::Started);
+  assert!(!world.warned);
+
+  *world.reply_delay.lock() = core::time::Duration::from_millis(30);
+  world.run_logger_start(Level::Info, Answer::SomethingElse);
+  world.collect_observations().unwrap();
+  assert_eq!(world.start, Outcome::NotStarted);
+  assert!(!world.warned, "answering StartWrongLogger must not time out under 30ms jitter");
+  assert!(world.delivered.is_empty());
+  assert!(world.senders.is_empty());
+  assert_eq!(world.stream.log_level(), Some(LogLevel::Warning));
+
+  world.run_logger_start(Level::Debug, Answer::LoggerInitialized);
+  world.collect_observations().unwrap();
+  assert_eq!(world.start, Outcome::Started);
+  assert!(!world.warned, "answering StartLoggers must not time out under 30ms jitter");
+  assert_eq!(world.delivered, [Recipient::Logger, Recipient::Logger]);
+  assert_eq!(world.start_debugs, BTreeSet::from([StartDebug::LoggerStarted, StartDebug::DefaultLoggersStarted]));
+}
+
+#[test]
+fn silent_logger_still_times_out_and_warns_at_short_timeout() {
+  let mut world = World::new();
+  world.run_logger_start(Level::Warning, Answer::LoggerInitialized);
+  world.collect_observations().unwrap();
+
+  let started = std::time::Instant::now();
+  world.run_logger_start(Level::Info, Answer::Nothing);
+  world.collect_observations().unwrap();
+  assert_eq!(world.start, Outcome::NotStarted);
+  assert!(world.warned);
+  assert_eq!(world.delivered, [Recipient::Logger]);
+  assert_eq!(world.senders, BTreeSet::from([Sender::NoSender]));
+  assert!(started.elapsed() < core::time::Duration::from_secs(1));
+
+  // Negative control: when the configured timeout is shorter than the reply delay,
+  // even an answering logger times out and publishes the Warning.
+  *world.reply_delay.lock() = core::time::Duration::from_millis(30);
+  *world.answer.lock() = Answer::SomethingElse;
+  world.stream.set_logger_startup_timeout(core::time::Duration::from_millis(10));
+  let logger = world.recipients[Recipient::Logger as usize].clone();
+  let outcome = world.stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info);
+  world.collect_observations().unwrap();
+  assert!(outcome.is_err());
+  assert!(world.warned);
+  assert_eq!(world.delivered, [Recipient::Logger]);
 }
 
 #[test]

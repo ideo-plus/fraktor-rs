@@ -50,15 +50,13 @@ jobs:
     # Runs when CI fails too, but not in a run a newer push cancelled (#1249).
     if: ${{ !cancelled() }}
     permissions: {}
-    # Merge groups run on `fraktor`, same-repo PRs on `fraktor-pr` (#2043),
-    # and fork PRs fall back to `ubuntu-latest`.
+    # Merge groups run on `fraktor` (#1839, #2043); pull_request (and other
+    # events) run on `ubuntu-latest` so the gate does not compete for
+    # `fraktor-pr` slots (#2081).
     runs-on: >-
       ${{ github.event_name == 'merge_group'
         && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]')
-        || (github.event_name == 'pull_request'
-            && github.event.pull_request.head.repo.full_name == github.repository
-            && fromJSON('["self-hosted", "linux", "ARM64", "fraktor", "fraktor-pr"]')
-            || 'ubuntu-latest') }}
+        || 'ubuntu-latest' }}
     # The gate takes seconds; 5 minutes is a floor, not a measured multiple (#221).
     timeout-minutes: 5
     steps:
