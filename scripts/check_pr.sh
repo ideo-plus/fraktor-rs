@@ -52,11 +52,12 @@ run_formal_phases() {
   quint_lines="$(python3 "$selector" --kind quint "${pass_args[@]+"${pass_args[@]}"}" | python3 -c '
 import json, sys
 for t in json.load(sys.stdin).get("targets", []):
-    print("\t".join([
+    steps = t.get("full_max_steps") or t.get("max_steps", 5)
+    print("|".join([
         str(t.get("spec", "")),
         str(t.get("main", "")),
         str(t.get("invariant", "")),
-        str(t.get("max_steps", 5)),
+        str(steps),
     ]))
 ')"
   if [ -n "$quint_lines" ]; then
@@ -66,7 +67,7 @@ for t in json.load(sys.stdin).get("targets", []):
     fi
     echo "==> [formal 1/2] Quint Verify (Phase 2, host entrypoint)"
     local spec main inv max_steps
-    while IFS=$'\t' read -r spec main inv max_steps; do
+    while IFS='|' read -r spec main inv max_steps; do
       [ -n "$spec" ] || continue
       echo "  -> quint verify: $spec (main=$main, invariant=$inv, max_steps=$max_steps)"
       local qargs=()
@@ -81,7 +82,12 @@ for t in json.load(sys.stdin).get("targets", []):
   lean_lines="$(python3 "$selector" --kind lean "${pass_args[@]+"${pass_args[@]}"}" | python3 -c '
 import json, sys
 for t in json.load(sys.stdin).get("targets", []):
-    print("\t".join([str(t.get("lake_target", "")), str(t.get("axioms_file") or "")]))
+    print("|".join([
+        str(t.get("name", "")),
+        str(t.get("lake_target", "")),
+        str(t.get("axioms_file") or ""),
+        "1" if t.get("rust_changed") else "0",
+    ]))
 ')"
   if [ -n "$lean_lines" ]; then
     local lean_build="$repo_root/tools/lean/scripts/build.sh"
@@ -96,11 +102,16 @@ for t in json.load(sys.stdin).get("targets", []):
     echo "==> [formal 2/2] Lean Verify (Phase 3, host entrypoint)"
     local lake_targets=()
     local axiom_files=()
-    local target ax
-    while IFS=$'\t' read -r target ax; do
+    local regen_targets=()
+    local name target ax rust_changed
+    while IFS='|' read -r name target ax rust_changed; do
       [ -n "$target" ] && lake_targets+=("$target")
       [ -n "$ax" ] && axiom_files+=("$ax")
+      [ "$rust_changed" = "1" ] && [ -n "$name" ] && regen_targets+=("$name")
     done <<< "$lean_lines"
+    if [ "${#regen_targets[@]}" -gt 0 ]; then
+      python3 "$repo_root/scripts/lean_regenerate_check.py" --root "$repo_root" "${regen_targets[@]}"
+    fi
     local lean_log
     lean_log="$(mktemp)"
     if ! bash "$lean_build" lake build "${lake_targets[@]}" 2>&1 | tee "$lean_log"; then
@@ -126,8 +137,8 @@ text = open(sys.argv[1], encoding="utf-8").read()
 allowed = {"propext", "Classical.choice", "Quot.sound"}
 found = re.findall(r"'([^']+)' depends on axioms: \[([^\]]*)\]", text)
 bad = [(n, a.strip()) for n, ax in found for a in ax.split(",") if a.strip() and a.strip() not in allowed]
-if "sorryAx" in text or bad:
-    sys.stderr.write(f"error: Lean axioms check failed: {bad or 'sorryAx'}\n")
+if not found or "sorryAx" in text or bad:
+    sys.stderr.write(f"error: Lean axioms check failed: {bad or ('empty axioms output' if not found else 'sorryAx')}\n")
     sys.exit(1)
 PY
       then

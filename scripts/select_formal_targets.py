@@ -87,17 +87,21 @@ def select_lean_targets(root: Path, changed: set[str], *, run_all: bool) -> list
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     targets = data.get("targets", [])
     if run_all:
-        return targets
+        return [{**t, "rust_changed": bool(t.get("extract"))} for t in targets]
     if not changed:
         return []
     shared = data.get("shared_lean_paths", [])
-    if any(fnmatchcase(path, pattern) for path in changed for pattern in shared):
-        return targets
+    shared_hit = any(fnmatchcase(path, pattern) for path in changed for pattern in shared)
     selected = []
     for target in targets:
-        patterns = [*target.get("rust_paths", []), *target.get("lean_paths", [])]
-        if any(fnmatchcase(path, pattern) for path in changed for pattern in patterns):
-            selected.append(target)
+        rust_hit = any(
+            fnmatchcase(path, pattern) for path in changed for pattern in target.get("rust_paths", [])
+        )
+        lean_hit = any(
+            fnmatchcase(path, pattern) for path in changed for pattern in target.get("lean_paths", [])
+        )
+        if shared_hit or rust_hit or lean_hit:
+            selected.append({**target, "rust_changed": bool(rust_hit and target.get("extract"))})
     return selected
 
 
