@@ -556,5 +556,111 @@ class PatternTableTests(unittest.TestCase):
             self.assertEqual(matched, [pattern_id], text)
 
 
+class MultiSpecAndSyntaxTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.fx = Fixture(Path(self.tmp))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_and_chain_and_block_any_syntax_are_parsed(self):
+        from trace_quint import quint_symbols
+        qnt = """module m {
+  var x: int
+  action stepWith(flag: bool): bool = {
+    nondet k = Set(1, 2).oneOf()
+    any {
+      { nondet j = Set(1).oneOf() alpha(k, j) },
+      if (flag) bugBeta else gamma(k),
+    }
+  }
+  action step = stepWith(false)
+  val a = x >= 0
+  val b = x <= 10
+  val sub = a and b
+  val c = x != 5
+  val invariant = sub and c
+  run okTest = step
+}
+"""
+        sym = quint_symbols(qnt, "invariant", "step")
+        self.assertEqual(sym.missing_roots, [])
+        self.assertEqual(sym.invariants, {"a", "b", "c"})
+        self.assertEqual(sym.actions, {"alpha", "bugBeta", "gamma"})
+        self.assertEqual(sym.runs, {"okTest"})
+
+    def test_inline_only_and_block_falls_back_to_invariant_root(self):
+        from trace_quint import quint_symbols
+        qnt = """module m {
+  var x: int
+  action step = any { bump }
+  val invariant = and { x >= 0, x < 10 }
+  run okTest = bump
+}
+"""
+        sym = quint_symbols(qnt, "invariant", "step")
+        self.assertEqual(sym.invariants, {"invariant"})
+
+    def test_multi_spec_domain_qualifies_symbols_and_validates_mbt(self):
+        qnt2 = """module extra {
+  var y: int
+  action init = y' = 0
+  action inc = y' = y + 1
+  action step = {
+    any { inc }
+  }
+  val yPos = y >= 0
+  val invariant = yPos
+  run incTest = init.then(inc).expect(invariant)
+}
+"""
+        self.fx.write("crates/x/specs/extra.qnt", qnt2)
+        self.fx.write("mbt-replays/extra.json", '{"spec": "crates/x/specs/extra.qnt", "excluded_runs": []}')
+        self.fx.links["quint"] = {
+            "specs": [
+                {"spec": "crates/x/specs/mini.qnt", "model_internal": ["init", "step"]},
+                {"spec": "crates/x/specs/extra.qnt", "model_internal": ["init", "step"]},
+            ]
+        }
+        self.fx.links["scenarios"]["SCN-MN-001"].update({
+            "quint_runs": ["mini::bumpTest", "extra::incTest"],
+            "quint_invariants": ["mini::nonNegative", "extra::yPos"],
+            "quint_actions": ["mini::bump", "mini::reset", "extra::inc"],
+            "mbt_replays": ["mbt-replays/mini.json", "mbt-replays/extra.json"],
+        })
+        self.fx.links["negative_control_runs"] = {
+            "mini::brokenTest": {"ears_ids": ["EARS-MN-001"], "breaks": ["mini::nonNegative"],
+                                 "mbt_excluded_reason": "壊れたモード"}
+        }
+        self.fx.save()
+        self.assertEqual([f.render() for f in rt.findings(Tree(self.fx.root))], [])
+        self.fx.links["scenarios"]["SCN-MN-001"]["quint_runs"].remove("extra::incTest")
+        self.fx.save()
+        self.assertIn(("quint-untraced", "run.extra::incTest"),
+                      {(f.rule, f.key) for f in rt.findings(Tree(self.fx.root))})
+
+    def test_snapshot_expands_interpolated_and_abstract_subclass_cases(self):
+        scala = '''
+abstract class BaseSpec(name: String) {
+  name must {
+    "base one" in {}
+    "base two" in {}
+  }
+}
+class AlphaSpec extends BaseSpec("Alpha") {
+  "alpha only" in {}
+}
+class BetaSpec extends BaseSpec("Beta") {}
+'''
+        cases = [c["name"] for c in trace_snapshot.spec_cases(scala)]
+        self.assertEqual(cases, [
+            "Alpha: base one", "Alpha: base two", "Alpha: alpha only",
+            "Beta: base one", "Beta: base two",
+        ])
+        interp = 'class S {\n  s"interp ${x}" in {}\n}\n'
+        self.assertEqual([c["name"] for c in trace_snapshot.spec_cases(interp)], ["interp ${x}"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,9 @@ import json
 import re
 from collections.abc import Iterator
 
-from trace_model import Domain, Finding, Tree, parse_feature, quint_symbols
+from pathlib import Path
+from trace_model import Domain, Finding, Tree, parse_feature
+from trace_quint import QuintSymbols, quint_symbols
 
 STATUSES = {"reverse-draft", "reviewed"}
 REVIEW_FIELDS = ("status", "reviewed_by", "reviewed_at", "reviewed_hash")
@@ -26,6 +28,14 @@ def review_hash(item: dict) -> str:
     body = {k: v for k, v in item.items() if k not in REVIEW_FIELDS}
     canonical = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _quint_entries(quint: dict) -> tuple[bool, list[dict]]:
+    """`quint.specs`（複数仕様・`<stem>::<name>` 修飾）と従来の単一 `quint.spec` の両方を正規化する。"""
+    specs = quint.get("specs")
+    if isinstance(specs, list):
+        return True, [e for e in specs if isinstance(e, dict)]
+    return False, [quint]
 
 
 class Context:
@@ -43,11 +53,33 @@ class Context:
         self.scenario_links: dict = domain.links.get("scenarios") or {}
         self.negative_controls: dict = domain.links.get("negative_control_runs") or {}
         self.gaps = {g["id"]: g for g in domain.links.get("gaps") or [] if "id" in g}
-        quint = domain.quint
-        qnt = tree.read(quint.get("spec", "")) if quint.get("spec") else None
-        self.qnt_missing = qnt is None
-        self.symbols = quint_symbols(qnt or "", quint.get("invariant_root", "invariant"),
-                                     quint.get("step_action", "step"))
+        self.multi_spec, entries = _quint_entries(domain.quint)
+        self.spec_paths: set[str] = set()
+        self.missing_specs: list[str] = []
+        self.invalid_specs: list[str] = []
+        self.model_internal: set[str] = set()
+        self.symbols = QuintSymbols()
+        for entry in entries:
+            spec = str(entry.get("spec") or "")
+            qnt = tree.read(spec) if spec else None
+            if qnt is None:
+                self.missing_specs.append(spec)
+                continue
+            self.spec_paths.add(spec)
+            if not QUINT_SPECS.fullmatch(spec):
+                self.invalid_specs.append(spec)
+            parsed = quint_symbols(qnt, entry.get("invariant_root", "invariant"), entry.get("step_action", "step"))
+            prefix = f"{Path(spec).stem}::" if self.multi_spec else ""
+            self.symbols.runs |= {f"{prefix}{n}" for n in parsed.runs}
+            self.symbols.invariants |= {f"{prefix}{n}" for n in parsed.invariants}
+            self.symbols.actions |= {f"{prefix}{n}" for n in parsed.actions}
+            self.symbols.definitions |= {f"{prefix}{n}" for n in parsed.definitions}
+            self.symbols.missing_roots.extend(f"{prefix}{r}" if prefix else r for r in parsed.missing_roots)
+            for item in entry.get("model_internal") or []:
+                self.model_internal.add(item if (not prefix or "::" in item) else f"{prefix}{item}")
+        for item in domain.quint.get("model_internal") or []:
+            self.model_internal.add(item)
+        self.qnt_missing = bool(self.missing_specs) and not self.spec_paths
 
     def finding(self, rule: str, key: str, message: str) -> Finding:
         return Finding(rule, self.domain.name, key, message)
@@ -59,11 +91,12 @@ QUINT_SPECS = re.compile(r"crates/[^/]+/specs/[^/]+\.qnt")
 def check_load(ctx: Context) -> Iterator[Finding]:
     for error in ctx.domain.load_errors:
         yield ctx.finding("load", error.split(" ")[0], error)
-    spec = str(ctx.domain.quint.get("spec") or "")
-    if ctx.qnt_missing:
-        yield ctx.finding("quint-symbol", "spec", f"quint.spec {spec!r} が無い")
-    elif not QUINT_SPECS.fullmatch(spec):
-        yield ctx.finding("quint-symbol", "spec", f"quint.spec {spec!r} は scripts/quint-check-specs.sh が流す "
+    for spec in ctx.missing_specs:
+        key = f"spec.{spec}" if ctx.multi_spec else "spec"
+        yield ctx.finding("quint-symbol", key, f"quint.spec {spec!r} が無い")
+    for spec in ctx.invalid_specs:
+        key = f"spec.{spec}" if ctx.multi_spec else "spec"
+        yield ctx.finding("quint-symbol", key, f"quint.spec {spec!r} は scripts/quint-check-specs.sh が流す "
                           "crates/*/specs/*.qnt の外にあり、結んだ run を CI の quint test が見ない")
 
 
@@ -171,7 +204,7 @@ def check_quint(ctx: Context) -> Iterator[Finding]:
     for where, kind, name, known in _named(ctx):
         if name not in known:
             yield ctx.finding("quint-symbol", f"{where}.{name}", f"{kind} の {name} が .qnt に無い")
-    internal = set(ctx.domain.quint.get("model_internal") or [])
+    internal = ctx.model_internal
     traced = {(kind, name) for _, kind, name, _ in _named(ctx)}
     for kind, names, sources in (("run", ctx.symbols.runs, ("quint_runs", "run")),
                                  ("invariant", ctx.symbols.invariants, ("quint_invariants", "breaks")),

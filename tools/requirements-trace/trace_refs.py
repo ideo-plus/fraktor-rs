@@ -109,10 +109,10 @@ def check_other_domains(ctx: Context) -> Iterator[Finding]:
 
 
 def check_mbt_and_rust(ctx: Context) -> Iterator[Finding]:
-    spec = ctx.domain.quint.get("spec")
     replays: dict[str, dict | None] = {}
     for where, link in [*ctx.scenario_links.items(), *ctx.negative_controls.items()]:
         runs = link.get("quint_runs") or ([where] if where in ctx.negative_controls else [])
+        bare_runs = {r.split("::", 1)[-1] for r in runs}
         for path in link.get("mbt_replays") or []:
             if path not in replays:
                 text = ctx.tree.read(path)
@@ -120,11 +120,12 @@ def check_mbt_and_rust(ctx: Context) -> Iterator[Finding]:
             replay = replays[path]
             if replay is None:
                 yield ctx.finding("mbt", f"{where}.{path}", "MBT の再生の登録が無い")
-            elif replay.get("spec") != spec:
-                yield ctx.finding("mbt", f"{where}.{path}", f"再生の spec {replay.get('spec')!r} が {spec!r} でない")
+            elif replay.get("spec") not in ctx.spec_paths:
+                expected = ", ".join(sorted(ctx.spec_paths)) or repr(ctx.domain.quint.get("spec"))
+                yield ctx.finding("mbt", f"{where}.{path}", f"再生の spec {replay.get('spec')!r} が {expected} に無い")
             else:
                 reason = str(link.get("mbt_excluded_reason") or "")
-                for run in set(runs) & set(replay.get("excluded_runs") or []):
+                for run in bare_runs & set(replay.get("excluded_runs") or []):
                     if run in reason:
                         continue
                     yield ctx.finding("mbt", f"{where}.{run}", f"{run} は {path} の excluded_runs にあり再生されない")
