@@ -48,6 +48,267 @@ impl_def core.time.Duration.Insts.CoreCmpPartialOrdDuration :
     core.time.Duration.Insts.CoreCmpPartialOrdDuration
 }
 
+/-- [fraktor_actor_kernel_domain::pattern::ask_completion_action::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::ask_completion_action::AskCompletionAction}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_completion_action.rs', lines 20:9-20:14
+    Visibility: public -/
+def
+  pattern.ask_completion_action.AskCompletionAction.Insts.CoreCloneClone.clone
+  (self : pattern.ask_completion_action.AskCompletionAction) :
+  Result pattern.ask_completion_action.AskCompletionAction
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::ask_completion_action::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::ask_completion_action::AskCompletionAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_completion_action.rs', lines 20:9-20:14 -/
+@[reducible]
+def pattern.ask_completion_action.AskCompletionAction.Insts.CoreCloneClone :
+  core.clone.Clone pattern.ask_completion_action.AskCompletionAction := {
+  clone :=
+    pattern.ask_completion_action.AskCompletionAction.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::ask_completion_action::{impl core::marker::Copy for fraktor_actor_kernel_domain::pattern::ask_completion_action::AskCompletionAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_completion_action.rs', lines 20:16-20:20 -/
+@[reducible]
+def pattern.ask_completion_action.AskCompletionAction.Insts.CoreMarkerCopy :
+  core.marker.Copy pattern.ask_completion_action.AskCompletionAction := {
+  cloneInst :=
+    pattern.ask_completion_action.AskCompletionAction.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 35:9-35:14
+    Visibility: public -/
+def pattern.ask_lifecycle.AskLifecycle.Insts.CoreCloneClone.clone
+  (self : pattern.ask_lifecycle.AskLifecycle) :
+  Result pattern.ask_lifecycle.AskLifecycle
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 35:9-35:14 -/
+@[reducible]
+def pattern.ask_lifecycle.AskLifecycle.Insts.CoreCloneClone : core.clone.Clone
+  pattern.ask_lifecycle.AskLifecycle := {
+  clone := pattern.ask_lifecycle.AskLifecycle.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{impl core::marker::Copy for fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 35:16-35:20 -/
+@[reducible]
+def pattern.ask_lifecycle.AskLifecycle.Insts.CoreMarkerCopy : core.marker.Copy
+  pattern.ask_lifecycle.AskLifecycle := {
+  cloneInst := pattern.ask_lifecycle.AskLifecycle.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 44:2-46:3
+    Visibility: public -/
+def pattern.ask_lifecycle.AskLifecycle.new
+  : Result pattern.ask_lifecycle.AskLifecycle := do
+  ok
+    {
+      outcome := pattern.ask_outcome_kind.AskOutcomeKind.Pending,
+      system_terminated := false
+    }
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}::settled]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 49:2-51:3
+    Visibility: public -/
+def pattern.ask_lifecycle.AskLifecycle.settled
+  (outcome : pattern.ask_outcome_kind.AskOutcomeKind) :
+  Result pattern.ask_lifecycle.AskLifecycle
+  := do
+  ok { outcome, system_terminated := false }
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}::outcome]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 54:2-56:3
+    Visibility: public -/
+def pattern.ask_lifecycle.AskLifecycle.impl.outcome
+  (self : pattern.ask_lifecycle.AskLifecycle) :
+  Result pattern.ask_outcome_kind.AskOutcomeKind
+  := do
+  ok self.outcome
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}::is_completed]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 59:2-64:3
+    Visibility: public -/
+def pattern.ask_lifecycle.AskLifecycle.is_completed
+  (self : pattern.ask_lifecycle.AskLifecycle) : Result Bool := do
+  match self.outcome with
+  | pattern.ask_outcome_kind.AskOutcomeKind.Pending => ok false
+  | pattern.ask_outcome_kind.AskOutcomeKind.Replied => ok true
+  | pattern.ask_outcome_kind.AskOutcomeKind.TimedOut => ok true
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}::is_system_terminated]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 67:2-69:3
+    Visibility: public -/
+def pattern.ask_lifecycle.AskLifecycle.is_system_terminated
+  (self : pattern.ask_lifecycle.AskLifecycle) : Result Bool := do
+  ok self.system_terminated
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}::can_expire]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 75:2-83:3
+    Visibility: public -/
+def pattern.ask_lifecycle.AskLifecycle.can_expire
+  (self : pattern.ask_lifecycle.AskLifecycle) : Result Bool := do
+  if self.system_terminated
+  then ok false
+  else
+    match self.outcome with
+    | pattern.ask_outcome_kind.AskOutcomeKind.Pending => ok true
+    | pattern.ask_outcome_kind.AskOutcomeKind.Replied => ok false
+    | pattern.ask_outcome_kind.AskOutcomeKind.TimedOut => ok false
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}::pipe]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 86:2-92:3
+    Visibility: public -/
+def pattern.ask_lifecycle.AskLifecycle.pipe
+  (self : pattern.ask_lifecycle.AskLifecycle) :
+  Result pattern.ask_pipe_delivery.AskPipeDelivery
+  := do
+  match self.outcome with
+  | pattern.ask_outcome_kind.AskOutcomeKind.Pending =>
+    ok pattern.ask_pipe_delivery.AskPipeDelivery.Queue
+  | pattern.ask_outcome_kind.AskOutcomeKind.Replied =>
+    ok pattern.ask_pipe_delivery.AskPipeDelivery.DeliverReply
+  | pattern.ask_outcome_kind.AskOutcomeKind.TimedOut =>
+    ok pattern.ask_pipe_delivery.AskPipeDelivery.DeliverTimeout
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}::reply]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 98:2-106:3
+    Visibility: public -/
+def pattern.ask_lifecycle.AskLifecycle.reply
+  (self : pattern.ask_lifecycle.AskLifecycle) :
+  Result (pattern.ask_completion_action.AskCompletionAction ×
+    pattern.ask_lifecycle.AskLifecycle)
+  := do
+  match self.outcome with
+  | pattern.ask_outcome_kind.AskOutcomeKind.Pending =>
+    ok (pattern.ask_completion_action.AskCompletionAction.FlushReply,
+      { self with outcome := pattern.ask_outcome_kind.AskOutcomeKind.Replied })
+  | pattern.ask_outcome_kind.AskOutcomeKind.Replied =>
+    ok (pattern.ask_completion_action.AskCompletionAction.Ignored, self)
+  | pattern.ask_outcome_kind.AskOutcomeKind.TimedOut =>
+    ok (pattern.ask_completion_action.AskCompletionAction.Ignored, self)
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}::expire]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 113:2-124:3
+    Visibility: public -/
+def pattern.ask_lifecycle.AskLifecycle.expire
+  (self : pattern.ask_lifecycle.AskLifecycle) :
+  Result (pattern.ask_completion_action.AskCompletionAction ×
+    pattern.ask_lifecycle.AskLifecycle)
+  := do
+  if self.system_terminated
+  then ok (pattern.ask_completion_action.AskCompletionAction.Ignored, self)
+  else
+    match self.outcome with
+    | pattern.ask_outcome_kind.AskOutcomeKind.Pending =>
+      ok (pattern.ask_completion_action.AskCompletionAction.FlushTimeout,
+        { self with outcome := pattern.ask_outcome_kind.AskOutcomeKind.TimedOut
+        })
+    | pattern.ask_outcome_kind.AskOutcomeKind.Replied =>
+      ok (pattern.ask_completion_action.AskCompletionAction.Ignored, self)
+    | pattern.ask_outcome_kind.AskOutcomeKind.TimedOut =>
+      ok (pattern.ask_completion_action.AskCompletionAction.Ignored, self)
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}::terminate_system]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 129:2-138:3
+    Visibility: public -/
+def pattern.ask_lifecycle.AskLifecycle.terminate_system
+  (self : pattern.ask_lifecycle.AskLifecycle) :
+  Result (Bool × pattern.ask_lifecycle.AskLifecycle)
+  := do
+  if self.system_terminated
+  then ok (false, self)
+  else
+    match self.outcome with
+    | pattern.ask_outcome_kind.AskOutcomeKind.Pending =>
+      ok (true,
+        {
+          outcome := pattern.ask_outcome_kind.AskOutcomeKind.Pending,
+          system_terminated := true
+        })
+    | pattern.ask_outcome_kind.AskOutcomeKind.Replied =>
+      ok (false,
+        {
+          outcome := pattern.ask_outcome_kind.AskOutcomeKind.Replied,
+          system_terminated := true
+        })
+    | pattern.ask_outcome_kind.AskOutcomeKind.TimedOut =>
+      ok (false,
+        {
+          outcome := pattern.ask_outcome_kind.AskOutcomeKind.TimedOut,
+          system_terminated := true
+        })
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{impl core::default::Default for fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}::default]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 142:2-144:3
+    Visibility: public -/
+def pattern.ask_lifecycle.AskLifecycle.Insts.CoreDefaultDefault.default
+  : Result pattern.ask_lifecycle.AskLifecycle := do
+  pattern.ask_lifecycle.AskLifecycle.new
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::ask_lifecycle::{impl core::default::Default for fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 141:0-145:1 -/
+@[reducible]
+def pattern.ask_lifecycle.AskLifecycle.Insts.CoreDefaultDefault :
+  core.default.Default pattern.ask_lifecycle.AskLifecycle := {
+  default :=
+    pattern.ask_lifecycle.AskLifecycle.Insts.CoreDefaultDefault.default
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_outcome_kind::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::ask_outcome_kind::AskOutcomeKind}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_outcome_kind.rs', lines 21:9-21:14
+    Visibility: public -/
+def pattern.ask_outcome_kind.AskOutcomeKind.Insts.CoreCloneClone.clone
+  (self : pattern.ask_outcome_kind.AskOutcomeKind) :
+  Result pattern.ask_outcome_kind.AskOutcomeKind
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::ask_outcome_kind::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::ask_outcome_kind::AskOutcomeKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_outcome_kind.rs', lines 21:9-21:14 -/
+@[reducible]
+def pattern.ask_outcome_kind.AskOutcomeKind.Insts.CoreCloneClone :
+  core.clone.Clone pattern.ask_outcome_kind.AskOutcomeKind := {
+  clone := pattern.ask_outcome_kind.AskOutcomeKind.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::ask_outcome_kind::{impl core::marker::Copy for fraktor_actor_kernel_domain::pattern::ask_outcome_kind::AskOutcomeKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_outcome_kind.rs', lines 21:16-21:20 -/
+@[reducible]
+def pattern.ask_outcome_kind.AskOutcomeKind.Insts.CoreMarkerCopy :
+  core.marker.Copy pattern.ask_outcome_kind.AskOutcomeKind := {
+  cloneInst := pattern.ask_outcome_kind.AskOutcomeKind.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_pipe_delivery::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::ask_pipe_delivery::AskPipeDelivery}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_pipe_delivery.rs', lines 20:9-20:14
+    Visibility: public -/
+def pattern.ask_pipe_delivery.AskPipeDelivery.Insts.CoreCloneClone.clone
+  (self : pattern.ask_pipe_delivery.AskPipeDelivery) :
+  Result pattern.ask_pipe_delivery.AskPipeDelivery
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::ask_pipe_delivery::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::ask_pipe_delivery::AskPipeDelivery}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_pipe_delivery.rs', lines 20:9-20:14 -/
+@[reducible]
+def pattern.ask_pipe_delivery.AskPipeDelivery.Insts.CoreCloneClone :
+  core.clone.Clone pattern.ask_pipe_delivery.AskPipeDelivery := {
+  clone := pattern.ask_pipe_delivery.AskPipeDelivery.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::ask_pipe_delivery::{impl core::marker::Copy for fraktor_actor_kernel_domain::pattern::ask_pipe_delivery::AskPipeDelivery}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_pipe_delivery.rs', lines 20:16-20:20 -/
+@[reducible]
+def pattern.ask_pipe_delivery.AskPipeDelivery.Insts.CoreMarkerCopy :
+  core.marker.Copy pattern.ask_pipe_delivery.AskPipeDelivery := {
+  cloneInst := pattern.ask_pipe_delivery.AskPipeDelivery.Insts.CoreCloneClone
+}
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 36:9-36:14
     Visibility: public -/

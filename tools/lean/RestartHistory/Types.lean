@@ -21,6 +21,40 @@ set_option maxRecDepth 2048
 
 namespace fraktor_actor_kernel_domain
 
+/-- [fraktor_actor_kernel_domain::pattern::ask_completion_action::AskCompletionAction]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_completion_action.rs', lines 22:0-29:1
+    Visibility: public -/
+@[discriminant isize]
+inductive pattern.ask_completion_action.AskCompletionAction where
+| Ignored : pattern.ask_completion_action.AskCompletionAction
+| FlushReply : pattern.ask_completion_action.AskCompletionAction
+| FlushTimeout : pattern.ask_completion_action.AskCompletionAction
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_outcome_kind::AskOutcomeKind]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_outcome_kind.rs', lines 23:0-30:1
+    Visibility: public -/
+@[discriminant isize]
+inductive pattern.ask_outcome_kind.AskOutcomeKind where
+| Pending : pattern.ask_outcome_kind.AskOutcomeKind
+| Replied : pattern.ask_outcome_kind.AskOutcomeKind
+| TimedOut : pattern.ask_outcome_kind.AskOutcomeKind
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_lifecycle::AskLifecycle]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_lifecycle.rs', lines 37:0-40:1
+    Visibility: public -/
+structure pattern.ask_lifecycle.AskLifecycle where
+  outcome : pattern.ask_outcome_kind.AskOutcomeKind
+  system_terminated : Bool
+
+/-- [fraktor_actor_kernel_domain::pattern::ask_pipe_delivery::AskPipeDelivery]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/ask_pipe_delivery.rs', lines 22:0-29:1
+    Visibility: public -/
+@[discriminant isize]
+inductive pattern.ask_pipe_delivery.AskPipeDelivery where
+| Queue : pattern.ask_pipe_delivery.AskPipeDelivery
+| DeliverReply : pattern.ask_pipe_delivery.AskPipeDelivery
+| DeliverTimeout : pattern.ask_pipe_delivery.AskPipeDelivery
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory]
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 37:0-40:1
     Visibility: public -/

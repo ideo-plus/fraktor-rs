@@ -33,6 +33,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «RestartHistory» {}
 
+@[default_target] lean_lib «AskPipeTimeout» {}
+
 @[default_target] lean_lib «TimerIntercept» {}
 
 lean_lib «RoundUpModel» {}

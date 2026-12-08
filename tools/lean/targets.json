@@ -150,6 +150,29 @@
       }
     },
     {
+      "name": "AskPipeTimeout",
+      "lake_target": "AskPipeTimeout",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/pattern/*"
+      ],
+      "lean_paths": [
+        "tools/lean/AskPipeTimeout.lean",
+        "tools/lean/AskPipeTimeout/*"
+      ],
+      "axioms_file": "AskPipeTimeout/Axioms.lean",
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::pattern::ask_lifecycle::AskLifecycle::new,crate::pattern::ask_lifecycle::AskLifecycle::settled,crate::pattern::ask_lifecycle::AskLifecycle::outcome,crate::pattern::ask_lifecycle::AskLifecycle::is_completed,crate::pattern::ask_lifecycle::AskLifecycle::is_system_terminated,crate::pattern::ask_lifecycle::AskLifecycle::can_expire,crate::pattern::ask_lifecycle::AskLifecycle::pipe,crate::pattern::ask_lifecycle::AskLifecycle::reply,crate::pattern::ask_lifecycle::AskLifecycle::expire,crate::pattern::ask_lifecycle::AskLifecycle::terminate_system",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "AskPipeTimeout.llbc",
+        "aeneas_flags": ["-loops-to-rec"],
+        "generated_files": [
+          {"generated": "AskPipeTimeout.lean", "committed": "tools/lean/AskPipeTimeout/Generated.lean"}
+        ]
+      }
+    },
+    {
       "name": "SynCheck",
       "lake_target": "SynCheck",
       "rust_paths": [

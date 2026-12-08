@@ -33,6 +33,7 @@ use core::ops::ControlFlow;
 use core::task::Waker;
 use core::time::Duration;
 
+use fraktor_actor_kernel_domain::pattern::{AskCompletionAction, AskLifecycle, AskOutcomeKind, AskPipeDelivery};
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::{deadline_timer, execution_host, DeadlineDecision};
 use portable_atomic::{AtomicU64, Ordering};
@@ -138,6 +139,7 @@ type CompletedAsk = (Vec<PipedRecipient>, Message);
 /// except on a handle that is settled from the start.
 struct AskState {
   deadline: AskDeadline,
+  lifecycle: AskLifecycle,
   outcome: Option<AskOutcome>,
   pending: Vec<PipedRecipient>,
   /// The boundary of the reply address, closed once the ask ends.
@@ -202,6 +204,7 @@ impl AskState {
   fn new(deadline: AskDeadline, timer: AskTimer) -> Self {
     Self {
       deadline,
+      lifecycle: AskLifecycle::new(),
       outcome: None,
       pending: Vec::new(),
       boundary: None,
@@ -254,8 +257,11 @@ impl AskState {
   /// The failure the pending ask expires with, once its deadline has passed
   /// at `now`.
   fn due_at(&self, now: Duration) -> Option<AskTimeoutException> {
+    if !self.lifecycle.can_expire() {
+      return None;
+    }
     match &self.deadline {
-      | AskDeadline::At(deadline, cause) if self.outcome.is_none() && now >= *deadline => Some(cause.clone()),
+      | AskDeadline::At(deadline, cause) if now >= *deadline => Some(cause.clone()),
       | _ => None,
     }
   }
@@ -292,6 +298,9 @@ impl AskState {
   /// `Status::failure` completes it with the original cause, as
   /// `AskSupport.scala:621-629` does.
   fn complete(&mut self, message: Message, received_at: Duration) -> CompletedAsk {
+    if !matches!(self.lifecycle.reply(), AskCompletionAction::FlushReply) {
+      return (Vec::new(), message);
+    }
     let (outcome, forwarded) = match message.downcast_ref::<Status>() {
       | Some(status) => match status.result() {
         | Ok(inner) => (AskOutcome::Reply { message: inner.clone(), received_at }, inner),
@@ -308,6 +317,9 @@ impl AskState {
   /// `PipeToSupport.scala:32-35` sends a failed future's cause.
   fn time_out(&mut self, cause: AskTimeoutException) -> CompletedAsk {
     let failure = timed_out_failure(&cause);
+    if !matches!(self.lifecycle.expire(), AskCompletionAction::FlushTimeout) {
+      return (Vec::new(), failure);
+    }
     self.outcome = Some(AskOutcome::TimedOut(cause));
     (core::mem::take(&mut self.pending), failure)
   }
@@ -315,15 +327,21 @@ impl AskState {
   /// Returns the result to send if the ask has one, otherwise queues
   /// `recipient`.
   fn pipe(&mut self, recipient: ActorRef, sender: ActorRef) -> Piped {
-    match self.outcome.as_ref() {
-      | Some(AskOutcome::Reply { message, .. }) => Piped::Settled(message.clone()),
-      | Some(AskOutcome::Failed { cause, .. }) => {
-        Piped::Settled(Message::new(Status::from_cause_arc(Arc::clone(cause))))
-      },
-      | Some(AskOutcome::TimedOut(cause)) => Piped::Settled(timed_out_failure(cause)),
-      | None => {
+    match self.lifecycle.pipe() {
+      | AskPipeDelivery::Queue => {
         self.pending.push(PipedRecipient { recipient, sender });
         Piped::Queued
+      },
+      | AskPipeDelivery::DeliverReply | AskPipeDelivery::DeliverTimeout => match self.outcome.as_ref() {
+        | Some(AskOutcome::Reply { message, .. }) => Piped::Settled(message.clone()),
+        | Some(AskOutcome::Failed { cause, .. }) => {
+          Piped::Settled(Message::new(Status::from_cause_arc(Arc::clone(cause))))
+        },
+        | Some(AskOutcome::TimedOut(cause)) => Piped::Settled(timed_out_failure(cause)),
+        | None => {
+          self.pending.push(PipedRecipient { recipient, sender });
+          Piped::Queued
+        },
       },
     }
   }
@@ -429,14 +447,18 @@ fn expire_if_due(reply: &AskReply) {
 /// reply or a stop.
 fn end_deadline_with_system(reply: &AskReply) -> Option<AskTimeoutException> {
   let (due, armed) = reply.sink().slot.with(|state| {
-    if state.outcome.is_some() {
+    if state.lifecycle.is_completed() {
       return None;
     }
     Some(match state.due() {
       | Some(cause) => (Some(cause), None),
       | None => {
-        state.deadline = AskDeadline::Discarded;
-        (None, state.deadline_timer.take())
+        if state.lifecycle.terminate_system() {
+          state.deadline = AskDeadline::Discarded;
+          (None, state.deadline_timer.take())
+        } else {
+          (None, None)
+        }
       },
     })
   })?;
@@ -502,7 +524,7 @@ impl ArmedDeadline {
 /// or the ask has ended.
 fn arm_deadline(reply: &Arc<AskReply>, address: Option<&ActorRef>) {
   reply.sink().slot.with(|state| {
-    if state.outcome.is_none() && state.deadline_timer.is_none() {
+    if state.lifecycle.can_expire() && state.deadline_timer.is_none() {
       if let Some(deadline) = state.deadline.instant() {
         state.deadline_timer = Some(schedule_deadline(reply, address.cloned(), deadline, state.timer));
       }
@@ -529,7 +551,7 @@ fn schedule_deadline(
     let (due, previous) = reply.sink().slot.with(|state| {
       let due = state.due().is_some();
       // A deadline the asked actor's system discarded is not armed again.
-      let previous = if !due && state.outcome.is_none() && state.deadline.instant().is_some() {
+      let previous = if !due && state.lifecycle.can_expire() && state.deadline.instant().is_some() {
         state.deadline_timer.replace(schedule_deadline(&reply, address, deadline, timer))
       } else {
         None
@@ -590,6 +612,10 @@ impl AskHandle {
   /// and so no watcher.
   fn settled(outcome: AskOutcome) -> Self {
     let mut state = AskState::new(AskDeadline::Unspecified, AskTimer::LINKED);
+    state.lifecycle = AskLifecycle::settled(match &outcome {
+      | AskOutcome::Reply { .. } | AskOutcome::Failed { .. } => AskOutcomeKind::Replied,
+      | AskOutcome::TimedOut(_) => AskOutcomeKind::TimedOut,
+    });
     state.outcome = Some(outcome);
     Self { slot: Arc::new(new_slot(state)), reply: None, wait_drivers: None, address: None }
   }
@@ -604,7 +630,7 @@ impl AskHandle {
   /// timeout.
   pub(crate) fn is_completed(&self) -> bool {
     self.expire_if_due();
-    self.slot.with(|state| state.outcome.is_some())
+    self.slot.with(|state| state.lifecycle.is_completed())
   }
 
   /// Waits for a reply, at most `max`, and tells the ask's deadline from the
