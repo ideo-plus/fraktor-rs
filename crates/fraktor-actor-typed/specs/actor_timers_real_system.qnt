@@ -105,7 +105,7 @@ module actor_timers_real_system {
     all {
       mailbox' = mailbox.tail(),
       delivered' = if (current) delivered.append(entry) else delivered,
-      staleDelivered' = (staleDelivered or (current and cancelledGenerations.contains(entry.generation))),
+      staleDelivered' = (staleDelivered or (current and (active.get(entry.key) != entry.generation or cancelledGenerations.contains(entry.generation)))),
       active' = if (current and not(repeating.get(entry.key))) active.set(entry.key, 0) else active,
       reserved' = reserved,
       repeating' = repeating,

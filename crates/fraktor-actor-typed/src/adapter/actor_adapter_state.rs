@@ -39,3 +39,11 @@ impl<T: 'static> ActorAdapterState<T> {
     Self { message_adapters: Vec::new(), message_adapter_ref: None, timers: None }
   }
 }
+
+impl<T: 'static> Drop for ActorAdapterState<T> {
+  fn drop(&mut self) {
+    if let Some(timers) = self.timers.take() {
+      timers.cancel_every_timer();
+    }
+  }
+}

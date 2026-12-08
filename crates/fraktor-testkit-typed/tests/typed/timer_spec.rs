@@ -114,7 +114,7 @@ fn a_timer_must_schedule_repeated_ticks() {
   let probe = kit.create_test_probe::<Event>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |timer: TimerScheduler<Command>| {
-    timer.start_timer_with_fixed_delay("Tick(1)", Command::Tick(1), INTERVAL);
+    timer.start_timer_with_fixed_delay("T", Command::Tick(1), INTERVAL);
     target(monitor.clone(), timer, 1)
   }));
 
@@ -185,7 +185,7 @@ fn a_timer_must_cancel_timers_when_stopped_from_exception() {
   let probe = kit.create_test_probe::<Event>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |timer: TimerScheduler<Command>| {
-    timer.start_timer_with_fixed_delay("Tick(1)", Command::Tick(1), INTERVAL);
+    timer.start_timer_with_fixed_delay("T", Command::Tick(1), INTERVAL);
     target(monitor.clone(), timer, 1)
   }));
 
@@ -202,7 +202,7 @@ fn a_timer_must_cancel_timers_when_stopped_voluntarily() {
   let probe = kit.create_test_probe::<Event>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |timer: TimerScheduler<Command>| {
-    timer.start_timer_with_fixed_delay("Tick(1)", Command::Tick(1), INTERVAL);
+    timer.start_timer_with_fixed_delay("T", Command::Tick(1), INTERVAL);
     target(monitor.clone(), timer, 1)
   }));
 
@@ -272,10 +272,15 @@ fn a_timer_must_keep_timers_when_behavior_changes() {
   let probe = kit.create_test_probe::<String>();
   let actor = kit.spawn(new_behavior(probe.actor_ref().clone(), 1));
 
-  let mut seen = BTreeSet::new();
-  probe.fish_for_message(Duration::from_millis(500), "two timers", |message| {
-    seen.insert(message.clone());
-    if seen.len() == 2 {
+  let mut saw_message2 = false;
+  let mut saw_message1_after_change = false;
+  probe.fish_for_message(Duration::from_millis(500), "old timer after behavior change", |message| {
+    if message == "message2" {
+      saw_message2 = true;
+    } else if saw_message2 && message == "message1" {
+      saw_message1_after_change = true;
+    }
+    if saw_message1_after_change {
       FishingOutcome::Complete
     } else {
       FishingOutcome::Continue

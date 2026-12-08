@@ -31,5 +31,5 @@ pub(crate) struct ActorTimer<T> {
   pub(crate) msg: Arc<T>,
   pub(crate) repeat: bool,
   pub(crate) generation: u64,
-  pub(crate) task: Arc<dyn Cancellable>,
+  pub(crate) task: Option<Arc<dyn Cancellable>>,
 }

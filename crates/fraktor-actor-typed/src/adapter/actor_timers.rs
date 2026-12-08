@@ -85,13 +85,25 @@ impl<T: Clone + Send + Sync + 'static> ActorTimers<T> {
   }
 
   fn start_timer(&self, key: TimerKey, msg: T, delay: Duration, repeat: Repeat) {
-    self.cancel(&key);
-    let generation = {
+    let (generation, replaced) = {
       let mut timers = self.timers.lock();
+      let replaced = timers.1.iter().position(|timer| timer.key == key).map(|index| timers.1.remove(index));
       let (generation, next) = timers.0.allocate().expect("timer generation counter overflowed");
       timers.0 = next;
-      generation
+      timers.1.push(ActorTimer {
+        key: key.clone(),
+        msg: Arc::new(msg),
+        repeat: !matches!(repeat, Repeat::Once),
+        generation,
+        task: None,
+      });
+      (generation, replaced)
     };
+    if let Some(old_timer) = replaced {
+      if let Some(old_task) = old_timer.task {
+        old_task.cancel();
+      }
+    }
     let timer_msg = TimerMsg::new(key.clone(), generation, self.owner);
     let self_ref = self.self_ref.clone();
     let no_sender = self.no_sender.clone();
@@ -106,10 +118,31 @@ impl<T: Clone + Send + Sync + 'static> ActorTimers<T> {
     };
     let task = match scheduled {
       | Ok(task) => task,
-      | Err(error) => panic!("the timer {key:?} could not be scheduled: {error}"),
+      | Err(error) => {
+        let removed = {
+          let mut timers = self.timers.lock();
+          timers
+            .1
+            .iter()
+            .position(|timer| timer.key == key && timer.generation == generation)
+            .map(|index| timers.1.remove(index))
+        };
+        drop(removed);
+        panic!("the timer {key:?} could not be scheduled: {error}");
+      },
     };
-    let timer = ActorTimer { key, msg: Arc::new(msg), repeat: !matches!(repeat, Repeat::Once), generation, task };
-    self.timers.lock().1.push(timer);
+    let (previous, cancel_now) = {
+      let mut timers = self.timers.lock();
+      if let Some(entry) = timers.1.iter_mut().find(|timer| timer.key == key && timer.generation == generation) {
+        (entry.task.replace(task), None)
+      } else {
+        (None, Some(task))
+      }
+    };
+    drop(previous);
+    if let Some(task) = cancel_now {
+      task.cancel();
+    }
   }
 }
 
@@ -144,7 +177,9 @@ impl<T: Clone + Send + Sync + 'static> TimerSchedulerImpl<T> for ActorTimers<T> 
       timers.1.iter().position(|timer| timer.key == *key).map(|index| timers.1.remove(index))
     };
     if let Some(timer) = removed {
-      timer.task.cancel();
+      if let Some(task) = timer.task {
+        task.cancel();
+      }
     }
   }
 
@@ -175,7 +210,9 @@ impl<T: Clone + Send + Sync + 'static> ActorTimersHandle<T> for ActorTimers<T> {
   fn cancel_every_timer(&self) {
     let cancelled = mem::take(&mut self.timers.lock().1);
     for timer in cancelled {
-      timer.task.cancel();
+      if let Some(task) = timer.task {
+        task.cancel();
+      }
     }
   }
 

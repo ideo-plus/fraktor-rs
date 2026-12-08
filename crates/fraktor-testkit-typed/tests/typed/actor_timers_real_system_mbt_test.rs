@@ -27,16 +27,23 @@
 use std::{
   collections::BTreeMap,
   sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
     Arc, Mutex,
   },
   time::Duration,
 };
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::{actor::SchedulerSettings, setup::ActorSystemSetup};
+use fraktor_actor_kernel::kernel::{
+  actor::{DeadLetter, SchedulerSettings},
+  actor_ref::ActorRef as ClassicActorRef,
+  event::EventClass,
+  message::Message,
+  setup::ActorSystemSetup,
+};
 use fraktor_actor_port::{scheduler::TickOutcome, Clock};
 use fraktor_actor_typed::{
+  actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal},
   context::ActorContext,
   system::ActorSystem,
@@ -142,26 +149,43 @@ fn runs(fixture: &str) -> BTreeMap<String, Vec<Row>> {
 }
 
 struct World {
-  system: ActorSystem<Command>,
+  system: ActorSystem<()>,
+  target: ActorRef<Command>,
   clock: ControlledClock,
   observed: Arc<Mutex<Observed>>,
+  dead_letters: Arc<AtomicUsize>,
   pending_fire: bool,
 }
 
 impl World {
   fn new() -> Self {
     let observed = Arc::new(Mutex::new(Observed { alive: true, ..Observed::default() }));
+    let child_slot: Arc<Mutex<Option<ActorRef<Command>>>> = Arc::new(Mutex::new(None));
+    let child_slot_in_setup = Arc::clone(&child_slot);
+    let child_observed = Arc::clone(&observed);
+    let guardian: Behavior<()> = Behaviors::setup(move |ctx| {
+      let child = ctx.spawn(timer_actor(Arc::clone(&child_observed)), "timer-target");
+      *child_slot_in_setup.lock().unwrap() = Some(child);
+      Behaviors::ignore()
+    });
     let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32));
-    let system = ActorSystem::with_setup(
-      timer_actor(Arc::clone(&observed)),
-      "ActorTimersRealSystem",
-      Arc::new(ChannelBoundary::new()),
-      setup,
-    );
+    let system = ActorSystem::with_setup(guardian, "ActorTimersRealSystem", Arc::new(ChannelBoundary::new()), setup);
     let clock = ControlledClock::default();
     system.classic().set_clock(Arc::new(clock.clone()));
+
+    let dead_letters = Arc::new(AtomicUsize::new(0));
+    let dl_count = Arc::clone(&dead_letters);
+    let weak = system.classic().downgrade();
+    let dl_sub = weak.function_ref("timer-mbt-dl-sub", move |_: Option<&ClassicActorRef>, msg: Message| {
+      if msg.downcast_ref::<DeadLetter>().is_some() {
+        dl_count.fetch_add(1, Ordering::SeqCst);
+      }
+    });
+    system.classic().event_stream().subscribe(Some(dl_sub), EventClass::of::<DeadLetter>());
+
     system.classic().downgrade().run_until_idle();
-    Self { system, clock, observed, pending_fire: false }
+    let target = child_slot.lock().unwrap().take().expect("guardian spawned timer-target");
+    Self { system, target, clock, observed, dead_letters, pending_fire: false }
   }
 
   fn drain_ticks(&self) {
@@ -182,7 +206,7 @@ impl World {
   /// Puts `command` in the mailbox, fires a timer first when the model did,
   /// and has the actor handle the command.
   fn command(&mut self, command: Command) {
-    self.system.tell(command);
+    self.target.tell(command);
     if std::mem::take(&mut self.pending_fire) {
       self.elapse();
     }
@@ -217,6 +241,17 @@ impl World {
     } else if action == "stop" {
       self.command(Command::Stop);
       self.system.classic().downgrade().run_until_idle();
+      // Advance the clock while the parent system is still running: if stop
+      // only cleared the timer list without cancelling scheduler reservations,
+      // the reservation would fire and land in dead letters.
+      let before = self.dead_letters.load(Ordering::SeqCst);
+      self.elapse();
+      self.system.classic().downgrade().run_until_idle();
+      assert_eq!(
+        self.dead_letters.load(Ordering::SeqCst),
+        before,
+        "stopping a child must cancel its scheduler reservations, not leave live ticks firing"
+      );
     } else {
       panic!("unexpected action in trace: {action}");
     }
@@ -282,4 +317,73 @@ fn actor_timers_real_system_rejects_keeping_timers_after_stop() {
     "stop_keeps_timers",
     &[("stopCancelsEveryTimerTest", "stop")],
   );
+}
+
+#[test]
+fn zero_delay_single_timer_is_delivered_when_scheduled_inline() {
+  let delivered = Arc::new(AtomicUsize::new(0));
+  let delivered_in_actor = Arc::clone(&delivered);
+  let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32));
+  let mut system = ActorSystem::with_setup(
+    Behaviors::with_timers(move |timers: TimerScheduler<&'static str>| {
+      timers.start_single_timer("zero", "fired", Duration::ZERO);
+      let delivered_in_actor = Arc::clone(&delivered_in_actor);
+      Behaviors::receive_message(move |msg: &'static str| {
+        if msg == "fired" {
+          delivered_in_actor.fetch_add(1, Ordering::SeqCst);
+        }
+        Behaviors::same()
+      })
+    }),
+    "ActorTimersZeroDelay",
+    Arc::new(ChannelBoundary::new()),
+    setup,
+  );
+  system.classic().downgrade().run_until_idle();
+  assert_eq!(delivered.load(Ordering::SeqCst), 1, "zero-delay timer must be registered before scheduling");
+  let _terminated = system.terminate();
+}
+
+#[test]
+fn panicking_child_setup_cancels_repeating_timer_reservation() {
+  let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32));
+  let guardian: Behavior<()> = Behaviors::setup(|ctx| {
+    let _child = ctx.spawn(
+      Behaviors::with_timers(|timers: TimerScheduler<&'static str>| {
+        timers.start_timer_with_fixed_delay("leak", "tick", DELAY);
+        panic!("setup failure after starting repeating timer");
+      }),
+      "failing-child",
+    );
+    Behaviors::ignore()
+  });
+  let mut system = ActorSystem::with_setup(guardian, "ActorTimersSetupPanic", Arc::new(ChannelBoundary::new()), setup);
+  let clock = ControlledClock::default();
+  system.classic().set_clock(Arc::new(clock.clone()));
+
+  let dead_letters = Arc::new(AtomicUsize::new(0));
+  let dl_count = Arc::clone(&dead_letters);
+  let weak = system.classic().downgrade();
+  let dl_sub = weak.function_ref("setup-panic-dl-sub", move |_: Option<&ClassicActorRef>, msg: Message| {
+    if msg.downcast_ref::<DeadLetter>().is_some() {
+      dl_count.fetch_add(1, Ordering::SeqCst);
+    }
+  });
+  system.classic().event_stream().subscribe(Some(dl_sub), EventClass::of::<DeadLetter>());
+
+  system.classic().downgrade().run_until_idle();
+  let before = dead_letters.load(Ordering::SeqCst);
+  let mut left = DELAY * 2;
+  while !left.is_zero() {
+    clock.0.fetch_add(TICK.as_nanos() as u64, Ordering::SeqCst);
+    left -= TICK;
+    while let TickOutcome::Advanced = system.classic().advance_scheduler_tick() {}
+  }
+  system.classic().downgrade().run_until_idle();
+  assert_eq!(
+    dead_letters.load(Ordering::SeqCst),
+    before,
+    "timer started before setup panic must be cancelled on ActorAdapterState drop"
+  );
+  let _terminated = system.terminate();
 }
