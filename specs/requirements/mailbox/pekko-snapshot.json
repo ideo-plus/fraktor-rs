@@ -188,6 +188,14 @@
         {
           "line": 259,
           "name": "support custom mailboxType"
+        },
+        {
+          "line": 323,
+          "name": "support pathological ping-ponging for the unbounded case"
+        },
+        {
+          "line": 327,
+          "name": "support pathological ping-ponging for the bounded case"
         }
       ],
       "lines": 331

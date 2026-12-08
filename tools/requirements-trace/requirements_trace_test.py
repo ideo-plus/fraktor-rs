@@ -562,6 +562,10 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(trace_snapshot.spec_cases(intercept),
                          [{"line": 1, "name": "creating a top-level actor"}])
 
+    def test_within_case_is_read_with_its_line(self):
+        spec = 'class ResizerSpec {\n  "backoff" in within(10.seconds) {\n  }\n}\n'
+        self.assertEqual(trace_snapshot.spec_cases(spec), [{"line": 2, "name": "backoff"}])
+
     def test_cases_with_multiline_tagged_as_are_read(self):
         spec = 'class S {\n  "wrapped case" taggedAs\n  TimingTest in {\n  }\n}\n'
         self.assertEqual(trace_snapshot.spec_cases(spec), [{"line": 2, "name": "wrapped case"}])
@@ -831,6 +835,40 @@ class BetaSpec extends BaseSpec("Beta") {}
         interp = 'class S {\n  s"interp ${x}" in {}\n}\n'
         self.assertEqual([c["name"] for c in trace_snapshot.spec_cases(interp)], ["interp ${x}"])
 
+    def test_extra_invariants_are_registered_and_checked(self):
+        extra_spec = """module extra {
+  var ok: bool
+  action init = ok' = true
+  action create(flag: bool): bool = all { ok' = flag }
+  action step = create(true)
+  val extraInv = ok
+  val invariant = all { ok == true }
+  run incTest = init.then(step).expect(invariant and extraInv)
+}
+"""
+        self.fx.write("crates/x/specs/extra.qnt", extra_spec)
+        self.fx.write("mbt-replays/extra.json", '{"spec": "crates/x/specs/extra.qnt", "excluded_runs": []}')
+        self.fx.links["quint"] = {
+            "specs": [
+                {"spec": "crates/x/specs/mini.qnt", "model_internal": ["init", "step"]},
+                {"spec": "crates/x/specs/extra.qnt", "extra_invariants": ["extraInv"],
+                 "model_internal": ["init", "step"]},
+            ]
+        }
+        self.fx.links["scenarios"]["SCN-MN-001"].update({
+            "quint_runs": ["mini::bumpTest", "extra::incTest"],
+            "quint_invariants": ["mini::nonNegative", "extra::invariant", "extra::extraInv"],
+            "quint_actions": ["mini::bump", "mini::reset", "extra::create"],
+            "mbt_replays": ["mbt-replays/mini.json", "mbt-replays/extra.json"],
+        })
+        control = self.fx.links["negative_control_runs"].pop("brokenTest")
+        control["breaks"] = ["mini::nonNegative"]
+        self.fx.links["negative_control_runs"]["mini::brokenTest"] = control
+        self.fx.save()
+        self.assertEqual([f.render() for f in rt.findings(Tree(self.fx.root))], [])
+        self.fx.links["quint"]["specs"][1]["extra_invariants"].append("missingInv")
+        self.fx.save()
+        self.assertIn(("quint-symbol", "root"), {(f.rule, f.key) for f in rt.findings(Tree(self.fx.root))})
 
     def test_typed_invariant_and_single_action_step_are_parsed(self):
         from trace_quint import quint_symbols

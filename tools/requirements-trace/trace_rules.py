@@ -77,6 +77,12 @@ class Context:
                 self.symbols.runs.add(qualified)
                 self.run_specs[qualified] = spec
             self.symbols.invariants |= {f"{prefix}{n}" for n in parsed.invariants}
+            for extra in entry.get("extra_invariants") or []:
+                if extra in parsed.definitions:
+                    self.symbols.invariants.add(f"{prefix}{extra}")
+                else:
+                    msg = f"extra_invariants {extra}"
+                    self.symbols.missing_roots.append(f"{prefix}{msg}" if prefix else msg)
             self.symbols.actions |= {f"{prefix}{n}" for n in parsed.actions}
             self.symbols.definitions |= {f"{prefix}{n}" for n in parsed.definitions}
             self.symbols.missing_roots.extend(f"{prefix}{r}" if prefix else r for r in parsed.missing_roots)
