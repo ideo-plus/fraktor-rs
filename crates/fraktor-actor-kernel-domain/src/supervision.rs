@@ -16,8 +16,32 @@
 
 //! The judgments a parent makes about a child that fails.
 
+mod all_for_one_scope;
+mod escalated_cause_origin;
+mod failure_kind;
+mod failure_log_action;
+mod inline_panic_action;
+mod policy_kind;
 mod restart_history;
+mod restart_hook_plan;
+mod resume_action;
 mod retry_limit;
+mod strategy_profile;
+mod strategy_selection;
+mod strategy_source;
+mod supervision_directive;
 
+pub use all_for_one_scope::AllForOneScope;
+pub use escalated_cause_origin::EscalatedCauseOrigin;
+pub use failure_kind::FailureKind;
+pub use failure_log_action::FailureLogAction;
+pub use inline_panic_action::InlinePanicAction;
+pub use policy_kind::PolicyKind;
 pub use restart_history::RestartHistory;
+pub use restart_hook_plan::RestartHookPlan;
+pub use resume_action::ResumeAction;
 pub use retry_limit::RetryLimit;
+pub use strategy_profile::StrategyProfile;
+pub use strategy_selection::StrategySelection;
+pub use strategy_source::StrategySource;
+pub use supervision_directive::SupervisionDirective;

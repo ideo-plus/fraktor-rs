@@ -56,3 +56,17 @@ pub enum FailureKind {
   /// suspended (`dungeon/FaultHandling.scala:113`).
   NonException,
 }
+
+impl FailureKind {
+  /// Converts this failure kind into the pure domain judgment type.
+  pub(crate) const fn to_domain(self) -> fraktor_actor_kernel_domain::supervision::FailureKind {
+    match self {
+      | Self::Initialization => fraktor_actor_kernel_domain::supervision::FailureKind::Initialization,
+      | Self::Killed => fraktor_actor_kernel_domain::supervision::FailureKind::Killed,
+      | Self::DeathPact => fraktor_actor_kernel_domain::supervision::FailureKind::DeathPact,
+      | Self::MessageHandling => fraktor_actor_kernel_domain::supervision::FailureKind::MessageHandling,
+      | Self::PostRestart => fraktor_actor_kernel_domain::supervision::FailureKind::PostRestart,
+      | Self::NonException => fraktor_actor_kernel_domain::supervision::FailureKind::NonException,
+    }
+  }
+}

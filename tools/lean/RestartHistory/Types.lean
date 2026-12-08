@@ -41,6 +41,73 @@ inductive event.logger_init_verdict.LoggerInitVerdict where
 | FailUnexpected : event.logger_init_verdict.LoggerInitVerdict
 | FailAsk : event.logger_init_verdict.LoggerInitVerdict
 
+/-- [fraktor_actor_kernel_domain::supervision::all_for_one_scope::AllForOneScope]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/all_for_one_scope.rs', lines 21:0-28:1
+    Visibility: public -/
+@[discriminant isize]
+inductive supervision.all_for_one_scope.AllForOneScope where
+| None : supervision.all_for_one_scope.AllForOneScope
+| Governing : supervision.all_for_one_scope.AllForOneScope
+| Spawned : supervision.all_for_one_scope.AllForOneScope
+
+/-- [fraktor_actor_kernel_domain::supervision::escalated_cause_origin::EscalatedCauseOrigin]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/escalated_cause_origin.rs', lines 24:0-32:1
+    Visibility: public -/
+@[discriminant isize]
+inductive supervision.escalated_cause_origin.EscalatedCauseOrigin where
+| HandledLocally : supervision.escalated_cause_origin.EscalatedCauseOrigin
+| ChildOriginal : supervision.escalated_cause_origin.EscalatedCauseOrigin
+| DeciderPanic : supervision.escalated_cause_origin.EscalatedCauseOrigin
+
+/-- [fraktor_actor_kernel_domain::supervision::supervision_directive::SupervisionDirective]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/supervision_directive.rs', lines 25:0-34:1
+    Visibility: public -/
+@[discriminant isize]
+inductive supervision.supervision_directive.SupervisionDirective where
+| Resume : supervision.supervision_directive.SupervisionDirective
+| Restart : supervision.supervision_directive.SupervisionDirective
+| Stop : supervision.supervision_directive.SupervisionDirective
+| Escalate : supervision.supervision_directive.SupervisionDirective
+
+/-- [fraktor_actor_kernel_domain::supervision::failure_kind::FailureKind]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/failure_kind.rs', lines 24:0-37:1
+    Visibility: public -/
+@[discriminant isize]
+inductive supervision.failure_kind.FailureKind where
+| Initialization : supervision.failure_kind.FailureKind
+| Killed : supervision.failure_kind.FailureKind
+| DeathPact : supervision.failure_kind.FailureKind
+| MessageHandling : supervision.failure_kind.FailureKind
+| PostRestart : supervision.failure_kind.FailureKind
+| NonException : supervision.failure_kind.FailureKind
+
+/-- [fraktor_actor_kernel_domain::supervision::failure_log_action::FailureLogAction]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/failure_log_action.rs', lines 25:0-32:1
+    Visibility: public -/
+@[discriminant isize]
+inductive supervision.failure_log_action.FailureLogAction where
+| None : supervision.failure_log_action.FailureLogAction
+| Warning : supervision.failure_log_action.FailureLogAction
+| Error : supervision.failure_log_action.FailureLogAction
+
+/-- [fraktor_actor_kernel_domain::supervision::inline_panic_action::InlinePanicAction]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/inline_panic_action.rs', lines 26:0-31:1
+    Visibility: public -/
+@[discriminant isize]
+inductive supervision.inline_panic_action.InlinePanicAction where
+| ResumeWithChildCause : supervision.inline_panic_action.InlinePanicAction
+| LeaveSuspended : supervision.inline_panic_action.InlinePanicAction
+
+/-- [fraktor_actor_kernel_domain::supervision::policy_kind::PolicyKind]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/policy_kind.rs', lines 25:0-37:1
+    Visibility: public -/
+@[discriminant isize]
+inductive supervision.policy_kind.PolicyKind where
+| RestartAlways : supervision.policy_kind.PolicyKind
+| StopAlways : supervision.policy_kind.PolicyKind
+| OneForOne : Bool → supervision.policy_kind.PolicyKind
+| AllForOne : supervision.policy_kind.PolicyKind
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory]
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 37:0-40:1
     Visibility: public -/
@@ -53,5 +120,47 @@ structure supervision.restart_history.RestartHistory where
     Visibility: public -/
 @[reducible]
 def supervision.retry_limit.RetryLimit := Option Std.U32
+
+/-- [fraktor_actor_kernel_domain::supervision::restart_hook_plan::RestartHookPlan]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_hook_plan.rs', lines 29:0-38:1
+    Visibility: public -/
+structure supervision.restart_hook_plan.RestartHookPlan where
+  run_pre_restart : Bool
+  next_fatal : Bool
+  report_post_restart_failure : Bool
+  wraps_original_cause : Bool
+
+/-- [fraktor_actor_kernel_domain::supervision::resume_action::ResumeAction]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/resume_action.rs', lines 25:0-32:1
+    Visibility: public -/
+@[discriminant isize]
+inductive supervision.resume_action.ResumeAction where
+| Create : supervision.resume_action.ResumeAction
+| Recreate : supervision.resume_action.ResumeAction
+| Unsuspend : supervision.resume_action.ResumeAction
+
+/-- [fraktor_actor_kernel_domain::supervision::strategy_profile::StrategyProfile]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_profile.rs', lines 22:0-27:1
+    Visibility: public -/
+structure supervision.strategy_profile.StrategyProfile where
+  is_all_for_one : Bool
+  has_custom_decider : Bool
+
+/-- [fraktor_actor_kernel_domain::supervision::strategy_source::StrategySource]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_source.rs', lines 21:0-28:1
+    Visibility: public -/
+@[discriminant isize]
+inductive supervision.strategy_source.StrategySource where
+| Governing : supervision.strategy_source.StrategySource
+| Spawned : supervision.strategy_source.StrategySource
+| Default : supervision.strategy_source.StrategySource
+
+/-- [fraktor_actor_kernel_domain::supervision::strategy_selection::StrategySelection]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_selection.rs', lines 28:0-36:1
+    Visibility: public -/
+structure supervision.strategy_selection.StrategySelection where
+  source : supervision.strategy_source.StrategySource
+  invoke_decider : Bool
+  all_for_one : supervision.all_for_one_scope.AllForOneScope
 
 end fraktor_actor_kernel_domain

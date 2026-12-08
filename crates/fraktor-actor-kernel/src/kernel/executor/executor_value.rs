@@ -115,7 +115,10 @@ use crate::kernel::{
   supervision::{CauseLink, Directive, ErrorCause, FailureCause, FailureKind, SupervisorStrategy},
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
-use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
+use fraktor_actor_kernel_domain::supervision::{
+  AllForOneScope, FailureLogAction, InlinePanicAction, RestartHistory, RestartHookPlan, ResumeAction, RetryLimit,
+  StrategySelection, StrategySource, SupervisionDirective,
+};
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
@@ -10119,7 +10122,7 @@ impl SharedTables {
           message.as_deref(),
           payload.map(ErrorCause::from_payload),
         );
-        if cell.is_created() {
+        if matches!(InlinePanicAction::decide(cell.is_created()), InlinePanicAction::ResumeWithChildCause) {
           self.send_all(SupervisionSends::resume_failed(&failure.child, RestartCause::of(&failure)));
         }
       },
@@ -10147,52 +10150,32 @@ impl SharedTables {
   /// decider under the catcher when one is chosen.
   fn choose_decision(&self, failure: &Failure, inputs: &DecisionInputs) -> Decision {
     let (child, kind) = (&failure.child, failure.kind);
-    let cause = Self::failure_cause(failure);
-    let post_restart = kind == FailureKind::PostRestart;
-    let spawn_strategy = if post_restart { None } else { inputs.spawn_strategy.clone() };
-    if inputs.parent_not_top {
-      if let Some(spawn) = spawn_strategy.clone() {
-        return match self.decide_catching(spawn.clone(), child, &cause) {
-          | Ok(directive) => {
-            let all_for_one = if spawn.is_all_for_one() { AllForOne::Spawned } else { AllForOne::None };
-            Decision::Apply(directive, spawn, all_for_one)
-          },
-          | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
-        };
-      }
-    }
-    let governing_afo = inputs.governing.clone().filter(|strategy| strategy.is_all_for_one());
-    let all_for_one_origin = if governing_afo.is_some() { AllForOne::Governing } else { AllForOne::Spawned };
-    let all_for_one = governing_afo.or_else(|| spawn_strategy.clone().filter(|strategy| strategy.is_all_for_one()));
-    if let Some(strategy) = all_for_one {
-      return match self.decide_catching(strategy.clone(), child, &cause) {
-        | Ok(directive) => Decision::Apply(directive, strategy, all_for_one_origin),
+    let selection = StrategySelection::select(
+      kind.to_domain(),
+      inputs.governing.as_ref().map(SupervisorStrategy::profile),
+      inputs.spawn_strategy.as_ref().map(SupervisorStrategy::profile),
+      inputs.escalation,
+      inputs.parent_not_top,
+    );
+    let strategy = match selection.source {
+      | StrategySource::Governing => inputs.governing.clone().unwrap_or_else(SupervisorStrategy::default_strategy),
+      | StrategySource::Spawned => inputs.spawn_strategy.clone().unwrap_or_else(SupervisorStrategy::default_strategy),
+      | StrategySource::Default => SupervisorStrategy::default_strategy(),
+    };
+    let all_for_one = match selection.all_for_one {
+      | AllForOneScope::None => AllForOne::None,
+      | AllForOneScope::Governing => AllForOne::Governing,
+      | AllForOneScope::Spawned => AllForOne::Spawned,
+    };
+    if selection.invoke_decider {
+      let cause = Self::failure_cause(failure);
+      match self.decide_catching(strategy.clone(), child, &cause) {
+        | Ok(directive) => Decision::Apply(directive, strategy, all_for_one),
         | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
-      };
-    }
-    let mut decider: Option<SupervisorStrategy> = None;
-    if let Some(governing) = &inputs.governing {
-      if governing.has_custom_decider() {
-        decider = Some(governing.clone());
       }
+    } else {
+      Decision::Apply(strategy.decide(kind), strategy, all_for_one)
     }
-    if decider.is_none() {
-      if let Some(spawn) = &spawn_strategy {
-        let speaks = inputs.escalation || kind == FailureKind::Initialization;
-        if spawn.has_custom_decider() && speaks {
-          decider = Some(spawn.clone());
-        }
-      }
-    }
-    if let Some(strategy) = decider {
-      return match self.decide_catching(strategy.clone(), child, &cause) {
-        | Ok(directive) => Decision::Apply(directive, strategy, AllForOne::None),
-        | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
-      };
-    }
-    let strategy =
-      spawn_strategy.or_else(|| inputs.governing.clone()).unwrap_or_else(SupervisorStrategy::default_strategy);
-    Decision::Apply(strategy.decide(kind), strategy, AllForOne::None)
   }
 
   /// Applies a chosen directive for `failure`.
@@ -10421,16 +10404,19 @@ impl SharedTables {
 
   /// Handles `Resume` in the run of `cell` (Pekko's `faultResume`).
   fn fault_resume(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: Option<RestartCause>) {
-    if !cell.is_created() {
-      self.publish_create_conversion(cell, "Resume", cause.as_ref());
-      self.fault_create(cell, mailbox);
-      return;
-    }
-    if cell.is_failed_fatally() {
-      if let Some(cause) = cause {
-        self.fault_recreate(cell, mailbox, cause);
+    match ResumeAction::decide(cell.is_created(), cell.is_failed_fatally(), cause.is_some()) {
+      | ResumeAction::Create => {
+        self.publish_create_conversion(cell, "Resume", cause.as_ref());
+        self.fault_create(cell, mailbox);
         return;
-      }
+      },
+      | ResumeAction::Recreate => {
+        if let Some(cause) = cause {
+          self.fault_recreate(cell, mailbox, cause);
+          return;
+        }
+      },
+      | ResumeAction::Unsuspend => {},
     }
     let self_ref = cell.self_ref();
     mailbox.resume();
@@ -10519,7 +10505,7 @@ impl SharedTables {
     let frame = self.enter_frame(&target);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let failed_message = cell.failed_message();
-    let pre_restart_failed = if cell.is_failed_fatally() {
+    let pre_restart_failed = if !RestartHookPlan::should_run_pre_restart(cell.is_failed_fatally()) {
       RunOutcome::Completed
     } else {
       let mut context = ActorContext::new(&target, hook_sender, self, &mut old_stack, &mut local);
@@ -10769,12 +10755,18 @@ impl SharedTables {
   /// a restart and a stop carry the error level. Both go through
   /// `SupervisorStrategy.publish` (FaultHandling.scala:404-427).
   fn log_supervision_failure(&self, failure: &Failure, directive: LocalDirective) {
-    match directive {
-      | LocalDirective::Resume => {
+    let domain_directive = match directive {
+      | LocalDirective::Resume => SupervisionDirective::Resume,
+      | LocalDirective::Restart => SupervisionDirective::Restart,
+      | LocalDirective::Stop => SupervisionDirective::Stop,
+    };
+    match domain_directive.log_action(true) {
+      | FailureLogAction::None => {},
+      | FailureLogAction::Warning => {
         let text = Self::log_text(failure.message.as_deref());
         self.publish_as_cell(Warning::new(failure.child.path().to_string(), ACTOR_LOG_CLASS, text));
       },
-      | LocalDirective::Restart | LocalDirective::Stop => self.publish_supervision_failure(&failure.child, failure),
+      | FailureLogAction::Error => self.publish_supervision_failure(&failure.child, failure),
     }
   }
 

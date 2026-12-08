@@ -150,6 +150,29 @@
       }
     },
     {
+      "name": "SupervisionDecision",
+      "lake_target": "SupervisionDecision",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/*"
+      ],
+      "lean_paths": [
+        "tools/lean/SupervisionDecision.lean",
+        "tools/lean/SupervisionDecision/*"
+      ],
+      "axioms_file": "SupervisionDecision/Axioms.lean",
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::supervision::failure_kind::FailureKind::default_directive,crate::supervision::supervision_directive::SupervisionDirective::is_local,crate::supervision::supervision_directive::SupervisionDirective::log_action,crate::supervision::policy_kind::PolicyKind::decide,crate::supervision::strategy_profile::StrategyProfile::new,crate::supervision::strategy_selection::StrategySelection::select,crate::supervision::resume_action::ResumeAction::decide,crate::supervision::inline_panic_action::InlinePanicAction::decide,crate::supervision::escalated_cause_origin::EscalatedCauseOrigin::for_outcome,crate::supervision::restart_hook_plan::RestartHookPlan::should_run_pre_restart,crate::supervision::restart_hook_plan::RestartHookPlan::evaluate",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "SupervisionDecision.llbc",
+        "aeneas_flags": ["-loops-to-rec"],
+        "generated_files": [
+          {"generated": "SupervisionDecision.lean", "committed": "tools/lean/SupervisionDecision/Generated.lean"}
+        ]
+      }
+    },
+    {
       "name": "SynCheck",
       "lake_target": "SynCheck",
       "rust_paths": [

@@ -1,0 +1,26 @@
+import HeavyQueueGuard
+import SupervisionDecision
+#print axioms SupervisionDecision.Proofs.default_directive_refines
+#print axioms SupervisionDecision.Proofs.death_pact_default_stops
+#print axioms SupervisionDecision.Proofs.post_restart_default_stops
+#print axioms SupervisionDecision.Proofs.policy_decide_refines
+#print axioms SupervisionDecision.Proofs.all_builtin_policies_stop_post_restart
+#print axioms SupervisionDecision.Proofs.default_and_stopping_policies_stop_death_pact
+#print axioms SupervisionDecision.Proofs.log_action_refines
+#print axioms SupervisionDecision.Proofs.only_local_decisions_publish
+#print axioms SupervisionDecision.Proofs.resume_warns_and_restart_stop_error
+#print axioms SupervisionDecision.Proofs.is_local_iff_not_escalate
+#print axioms SupervisionDecision.Proofs.escalated_cause_origin_refines
+#print axioms SupervisionDecision.Proofs.escalate_preserves_child_cause
+#print axioms SupervisionDecision.Proofs.strategy_selection_refines
+#print axioms SupervisionDecision.Proofs.post_restart_ignores_spawn_strategy
+#print axioms SupervisionDecision.Proofs.pool_routee_always_uses_governing_strategy
+#print axioms SupervisionDecision.Proofs.all_for_one_scope_matches_source
+#print axioms SupervisionDecision.Proofs.resume_action_refines
+#print axioms SupervisionDecision.Proofs.resume_uncreated_retries_create
+#print axioms SupervisionDecision.Proofs.resume_fatal_with_cause_recreates
+#print axioms SupervisionDecision.Proofs.resume_causeless_or_nonfatal_only_unsuspends
+#print axioms SupervisionDecision.Proofs.inline_panic_action_refines
+#print axioms SupervisionDecision.Proofs.restart_hook_plan_refines
+#print axioms SupervisionDecision.Proofs.fatal_flag_sticky_and_skips_pre_restart
+#print axioms SupervisionDecision.Proofs.failed_post_restart_wraps_original_cause

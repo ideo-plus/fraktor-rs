@@ -40,3 +40,15 @@ pub enum Directive {
   /// decides for the deciding parent with the child's original cause.
   Escalate,
 }
+
+impl Directive {
+  /// Converts a pure domain supervision directive into the public `Directive`.
+  pub(crate) const fn from_domain(directive: fraktor_actor_kernel_domain::supervision::SupervisionDirective) -> Self {
+    match directive {
+      | fraktor_actor_kernel_domain::supervision::SupervisionDirective::Resume => Self::Resume,
+      | fraktor_actor_kernel_domain::supervision::SupervisionDirective::Restart => Self::Restart,
+      | fraktor_actor_kernel_domain::supervision::SupervisionDirective::Stop => Self::Stop,
+      | fraktor_actor_kernel_domain::supervision::SupervisionDirective::Escalate => Self::Escalate,
+    }
+  }
+}

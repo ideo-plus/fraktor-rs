@@ -138,6 +138,281 @@ def event.logger_init_verdict.LoggerInitVerdict.should_warn
   | event.logger_init_verdict.LoggerInitVerdict.FailUnexpected => ok false
   | event.logger_init_verdict.LoggerInitVerdict.FailAsk => ok false
 
+/-- [fraktor_actor_kernel_domain::supervision::all_for_one_scope::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::all_for_one_scope::AllForOneScope}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/all_for_one_scope.rs', lines 20:9-20:14
+    Visibility: public -/
+def supervision.all_for_one_scope.AllForOneScope.Insts.CoreCloneClone.clone
+  (self : supervision.all_for_one_scope.AllForOneScope) :
+  Result supervision.all_for_one_scope.AllForOneScope
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::all_for_one_scope::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::all_for_one_scope::AllForOneScope}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/all_for_one_scope.rs', lines 20:9-20:14 -/
+@[reducible]
+def supervision.all_for_one_scope.AllForOneScope.Insts.CoreCloneClone :
+  core.clone.Clone supervision.all_for_one_scope.AllForOneScope := {
+  clone :=
+    supervision.all_for_one_scope.AllForOneScope.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::all_for_one_scope::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::all_for_one_scope::AllForOneScope}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/all_for_one_scope.rs', lines 20:16-20:20 -/
+@[reducible]
+def supervision.all_for_one_scope.AllForOneScope.Insts.CoreMarkerCopy :
+  core.marker.Copy supervision.all_for_one_scope.AllForOneScope := {
+  cloneInst :=
+    supervision.all_for_one_scope.AllForOneScope.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::escalated_cause_origin::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::escalated_cause_origin::EscalatedCauseOrigin}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/escalated_cause_origin.rs', lines 23:9-23:14
+    Visibility: public -/
+def
+  supervision.escalated_cause_origin.EscalatedCauseOrigin.Insts.CoreCloneClone.clone
+  (self : supervision.escalated_cause_origin.EscalatedCauseOrigin) :
+  Result supervision.escalated_cause_origin.EscalatedCauseOrigin
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::escalated_cause_origin::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::escalated_cause_origin::EscalatedCauseOrigin}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/escalated_cause_origin.rs', lines 23:9-23:14 -/
+@[reducible]
+def
+  supervision.escalated_cause_origin.EscalatedCauseOrigin.Insts.CoreCloneClone
+  : core.clone.Clone supervision.escalated_cause_origin.EscalatedCauseOrigin
+  := {
+  clone :=
+    supervision.escalated_cause_origin.EscalatedCauseOrigin.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::escalated_cause_origin::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::escalated_cause_origin::EscalatedCauseOrigin}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/escalated_cause_origin.rs', lines 23:16-23:20 -/
+@[reducible]
+def
+  supervision.escalated_cause_origin.EscalatedCauseOrigin.Insts.CoreMarkerCopy
+  : core.marker.Copy supervision.escalated_cause_origin.EscalatedCauseOrigin
+  := {
+  cloneInst :=
+    supervision.escalated_cause_origin.EscalatedCauseOrigin.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::escalated_cause_origin::{fraktor_actor_kernel_domain::supervision::escalated_cause_origin::EscalatedCauseOrigin}::for_outcome]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/escalated_cause_origin.rs', lines 37:2-45:3
+    Visibility: public -/
+def supervision.escalated_cause_origin.EscalatedCauseOrigin.for_outcome
+  (directive : Option supervision.supervision_directive.SupervisionDirective) :
+  Result supervision.escalated_cause_origin.EscalatedCauseOrigin
+  := do
+  match directive with
+  | none =>
+    ok supervision.escalated_cause_origin.EscalatedCauseOrigin.DeciderPanic
+  | some sd =>
+    match sd with
+    | supervision.supervision_directive.SupervisionDirective.Resume =>
+      ok supervision.escalated_cause_origin.EscalatedCauseOrigin.HandledLocally
+    | supervision.supervision_directive.SupervisionDirective.Restart =>
+      ok supervision.escalated_cause_origin.EscalatedCauseOrigin.HandledLocally
+    | supervision.supervision_directive.SupervisionDirective.Stop =>
+      ok supervision.escalated_cause_origin.EscalatedCauseOrigin.HandledLocally
+    | supervision.supervision_directive.SupervisionDirective.Escalate =>
+      ok supervision.escalated_cause_origin.EscalatedCauseOrigin.ChildOriginal
+
+/-- [fraktor_actor_kernel_domain::supervision::failure_kind::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::failure_kind::FailureKind}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/failure_kind.rs', lines 23:9-23:14
+    Visibility: public -/
+def supervision.failure_kind.FailureKind.Insts.CoreCloneClone.clone
+  (self : supervision.failure_kind.FailureKind) :
+  Result supervision.failure_kind.FailureKind
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::failure_kind::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::failure_kind::FailureKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/failure_kind.rs', lines 23:9-23:14 -/
+@[reducible]
+def supervision.failure_kind.FailureKind.Insts.CoreCloneClone :
+  core.clone.Clone supervision.failure_kind.FailureKind := {
+  clone := supervision.failure_kind.FailureKind.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::failure_kind::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::failure_kind::FailureKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/failure_kind.rs', lines 23:16-23:20 -/
+@[reducible]
+def supervision.failure_kind.FailureKind.Insts.CoreMarkerCopy :
+  core.marker.Copy supervision.failure_kind.FailureKind := {
+  cloneInst := supervision.failure_kind.FailureKind.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::failure_kind::{fraktor_actor_kernel_domain::supervision::failure_kind::FailureKind}::default_directive]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/failure_kind.rs', lines 44:2-50:3
+    Visibility: public -/
+def supervision.failure_kind.FailureKind.default_directive
+  (self : supervision.failure_kind.FailureKind) :
+  Result supervision.supervision_directive.SupervisionDirective
+  := do
+  match self with
+  | supervision.failure_kind.FailureKind.Initialization =>
+    ok supervision.supervision_directive.SupervisionDirective.Stop
+  | supervision.failure_kind.FailureKind.Killed =>
+    ok supervision.supervision_directive.SupervisionDirective.Stop
+  | supervision.failure_kind.FailureKind.DeathPact =>
+    ok supervision.supervision_directive.SupervisionDirective.Stop
+  | supervision.failure_kind.FailureKind.MessageHandling =>
+    ok supervision.supervision_directive.SupervisionDirective.Restart
+  | supervision.failure_kind.FailureKind.PostRestart =>
+    ok supervision.supervision_directive.SupervisionDirective.Stop
+  | supervision.failure_kind.FailureKind.NonException =>
+    ok supervision.supervision_directive.SupervisionDirective.Escalate
+
+/-- [fraktor_actor_kernel_domain::supervision::failure_log_action::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::failure_log_action::FailureLogAction}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/failure_log_action.rs', lines 24:9-24:14
+    Visibility: public -/
+def supervision.failure_log_action.FailureLogAction.Insts.CoreCloneClone.clone
+  (self : supervision.failure_log_action.FailureLogAction) :
+  Result supervision.failure_log_action.FailureLogAction
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::failure_log_action::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::failure_log_action::FailureLogAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/failure_log_action.rs', lines 24:9-24:14 -/
+@[reducible]
+def supervision.failure_log_action.FailureLogAction.Insts.CoreCloneClone :
+  core.clone.Clone supervision.failure_log_action.FailureLogAction := {
+  clone :=
+    supervision.failure_log_action.FailureLogAction.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::failure_log_action::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::failure_log_action::FailureLogAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/failure_log_action.rs', lines 24:16-24:20 -/
+@[reducible]
+def supervision.failure_log_action.FailureLogAction.Insts.CoreMarkerCopy :
+  core.marker.Copy supervision.failure_log_action.FailureLogAction := {
+  cloneInst :=
+    supervision.failure_log_action.FailureLogAction.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::inline_panic_action::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::inline_panic_action::InlinePanicAction}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/inline_panic_action.rs', lines 25:9-25:14
+    Visibility: public -/
+def
+  supervision.inline_panic_action.InlinePanicAction.Insts.CoreCloneClone.clone
+  (self : supervision.inline_panic_action.InlinePanicAction) :
+  Result supervision.inline_panic_action.InlinePanicAction
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::inline_panic_action::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::inline_panic_action::InlinePanicAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/inline_panic_action.rs', lines 25:9-25:14 -/
+@[reducible]
+def supervision.inline_panic_action.InlinePanicAction.Insts.CoreCloneClone :
+  core.clone.Clone supervision.inline_panic_action.InlinePanicAction := {
+  clone :=
+    supervision.inline_panic_action.InlinePanicAction.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::inline_panic_action::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::inline_panic_action::InlinePanicAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/inline_panic_action.rs', lines 25:16-25:20 -/
+@[reducible]
+def supervision.inline_panic_action.InlinePanicAction.Insts.CoreMarkerCopy :
+  core.marker.Copy supervision.inline_panic_action.InlinePanicAction := {
+  cloneInst :=
+    supervision.inline_panic_action.InlinePanicAction.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::inline_panic_action::{fraktor_actor_kernel_domain::supervision::inline_panic_action::InlinePanicAction}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/inline_panic_action.rs', lines 35:2-41:3
+    Visibility: public -/
+def supervision.inline_panic_action.InlinePanicAction.decide
+  (is_created : Bool) :
+  Result supervision.inline_panic_action.InlinePanicAction
+  := do
+  if is_created
+  then
+    ok supervision.inline_panic_action.InlinePanicAction.ResumeWithChildCause
+  else ok supervision.inline_panic_action.InlinePanicAction.LeaveSuspended
+
+/-- [fraktor_actor_kernel_domain::supervision::policy_kind::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::policy_kind::PolicyKind}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/policy_kind.rs', lines 24:9-24:14
+    Visibility: public -/
+def supervision.policy_kind.PolicyKind.Insts.CoreCloneClone.clone
+  (self : supervision.policy_kind.PolicyKind) :
+  Result supervision.policy_kind.PolicyKind
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::policy_kind::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::policy_kind::PolicyKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/policy_kind.rs', lines 24:9-24:14 -/
+@[reducible]
+def supervision.policy_kind.PolicyKind.Insts.CoreCloneClone : core.clone.Clone
+  supervision.policy_kind.PolicyKind := {
+  clone := supervision.policy_kind.PolicyKind.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::policy_kind::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::policy_kind::PolicyKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/policy_kind.rs', lines 24:16-24:20 -/
+@[reducible]
+def supervision.policy_kind.PolicyKind.Insts.CoreMarkerCopy : core.marker.Copy
+  supervision.policy_kind.PolicyKind := {
+  cloneInst := supervision.policy_kind.PolicyKind.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::policy_kind::{fraktor_actor_kernel_domain::supervision::policy_kind::PolicyKind}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/policy_kind.rs', lines 41:2-73:3
+    Visibility: public -/
+def supervision.policy_kind.PolicyKind.decide
+  (self : supervision.policy_kind.PolicyKind)
+  (failure : supervision.failure_kind.FailureKind) :
+  Result supervision.supervision_directive.SupervisionDirective
+  := do
+  match self with
+  | supervision.policy_kind.PolicyKind.RestartAlways =>
+    supervision.failure_kind.FailureKind.default_directive failure
+  | supervision.policy_kind.PolicyKind.StopAlways =>
+    match failure with
+    | supervision.failure_kind.FailureKind.Initialization =>
+      ok supervision.supervision_directive.SupervisionDirective.Stop
+    | supervision.failure_kind.FailureKind.Killed =>
+      ok supervision.supervision_directive.SupervisionDirective.Stop
+    | supervision.failure_kind.FailureKind.DeathPact =>
+      ok supervision.supervision_directive.SupervisionDirective.Stop
+    | supervision.failure_kind.FailureKind.MessageHandling =>
+      ok supervision.supervision_directive.SupervisionDirective.Stop
+    | supervision.failure_kind.FailureKind.PostRestart =>
+      ok supervision.supervision_directive.SupervisionDirective.Stop
+    | supervision.failure_kind.FailureKind.NonException =>
+      ok supervision.supervision_directive.SupervisionDirective.Escalate
+  | supervision.policy_kind.PolicyKind.OneForOne
+    restart_initialization_failures =>
+    match failure with
+    | supervision.failure_kind.FailureKind.Initialization =>
+      if restart_initialization_failures
+      then ok supervision.supervision_directive.SupervisionDirective.Restart
+      else ok supervision.supervision_directive.SupervisionDirective.Stop
+    | supervision.failure_kind.FailureKind.Killed =>
+      ok supervision.supervision_directive.SupervisionDirective.Restart
+    | supervision.failure_kind.FailureKind.DeathPact =>
+      ok supervision.supervision_directive.SupervisionDirective.Restart
+    | supervision.failure_kind.FailureKind.MessageHandling =>
+      ok supervision.supervision_directive.SupervisionDirective.Restart
+    | supervision.failure_kind.FailureKind.PostRestart =>
+      ok supervision.supervision_directive.SupervisionDirective.Stop
+    | supervision.failure_kind.FailureKind.NonException =>
+      ok supervision.supervision_directive.SupervisionDirective.Restart
+  | supervision.policy_kind.PolicyKind.AllForOne =>
+    match failure with
+    | supervision.failure_kind.FailureKind.Initialization =>
+      ok supervision.supervision_directive.SupervisionDirective.Restart
+    | supervision.failure_kind.FailureKind.Killed =>
+      ok supervision.supervision_directive.SupervisionDirective.Restart
+    | supervision.failure_kind.FailureKind.DeathPact =>
+      ok supervision.supervision_directive.SupervisionDirective.Restart
+    | supervision.failure_kind.FailureKind.MessageHandling =>
+      ok supervision.supervision_directive.SupervisionDirective.Restart
+    | supervision.failure_kind.FailureKind.PostRestart =>
+      ok supervision.supervision_directive.SupervisionDirective.Stop
+    | supervision.failure_kind.FailureKind.NonException =>
+      ok supervision.supervision_directive.SupervisionDirective.Escalate
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 36:9-36:14
     Visibility: public -/
@@ -308,6 +583,130 @@ def supervision.restart_history.RestartHistory.Insts.CoreDefaultDefault :
     supervision.restart_history.RestartHistory.Insts.CoreDefaultDefault.default
 }
 
+/-- [fraktor_actor_kernel_domain::supervision::restart_hook_plan::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::restart_hook_plan::RestartHookPlan}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_hook_plan.rs', lines 28:9-28:14
+    Visibility: public -/
+def supervision.restart_hook_plan.RestartHookPlan.Insts.CoreCloneClone.clone
+  (self : supervision.restart_hook_plan.RestartHookPlan) :
+  Result supervision.restart_hook_plan.RestartHookPlan
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::restart_hook_plan::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::restart_hook_plan::RestartHookPlan}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_hook_plan.rs', lines 28:9-28:14 -/
+@[reducible]
+def supervision.restart_hook_plan.RestartHookPlan.Insts.CoreCloneClone :
+  core.clone.Clone supervision.restart_hook_plan.RestartHookPlan := {
+  clone :=
+    supervision.restart_hook_plan.RestartHookPlan.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::restart_hook_plan::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::restart_hook_plan::RestartHookPlan}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_hook_plan.rs', lines 28:16-28:20 -/
+@[reducible]
+def supervision.restart_hook_plan.RestartHookPlan.Insts.CoreMarkerCopy :
+  core.marker.Copy supervision.restart_hook_plan.RestartHookPlan := {
+  cloneInst :=
+    supervision.restart_hook_plan.RestartHookPlan.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::restart_hook_plan::{fraktor_actor_kernel_domain::supervision::restart_hook_plan::RestartHookPlan}::evaluate]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_hook_plan.rs', lines 47:2-68:3
+    Visibility: public -/
+def supervision.restart_hook_plan.RestartHookPlan.evaluate
+  (is_failed_fatally : Bool) (post_restart_ok : Bool) :
+  Result supervision.restart_hook_plan.RestartHookPlan
+  := do
+  if is_failed_fatally
+  then
+    if post_restart_ok
+    then
+      ok
+        {
+          run_pre_restart := false,
+          next_fatal := true,
+          report_post_restart_failure := false,
+          wraps_original_cause := false
+        }
+    else
+      ok
+        {
+          run_pre_restart := false,
+          next_fatal := true,
+          report_post_restart_failure := true,
+          wraps_original_cause := true
+        }
+  else
+    if post_restart_ok
+    then
+      ok
+        {
+          run_pre_restart := true,
+          next_fatal := false,
+          report_post_restart_failure := false,
+          wraps_original_cause := false
+        }
+    else
+      ok
+        {
+          run_pre_restart := true,
+          next_fatal := true,
+          report_post_restart_failure := true,
+          wraps_original_cause := true
+        }
+
+/-- [fraktor_actor_kernel_domain::supervision::restart_hook_plan::{fraktor_actor_kernel_domain::supervision::restart_hook_plan::RestartHookPlan}::should_run_pre_restart]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_hook_plan.rs', lines 42:2-44:3
+    Visibility: public -/
+def supervision.restart_hook_plan.RestartHookPlan.should_run_pre_restart
+  (is_failed_fatally : Bool) : Result Bool := do
+  let rhp ←
+    supervision.restart_hook_plan.RestartHookPlan.evaluate is_failed_fatally
+      true
+  ok rhp.run_pre_restart
+
+/-- [fraktor_actor_kernel_domain::supervision::resume_action::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::resume_action::ResumeAction}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/resume_action.rs', lines 24:9-24:14
+    Visibility: public -/
+def supervision.resume_action.ResumeAction.Insts.CoreCloneClone.clone
+  (self : supervision.resume_action.ResumeAction) :
+  Result supervision.resume_action.ResumeAction
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::resume_action::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::resume_action::ResumeAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/resume_action.rs', lines 24:9-24:14 -/
+@[reducible]
+def supervision.resume_action.ResumeAction.Insts.CoreCloneClone :
+  core.clone.Clone supervision.resume_action.ResumeAction := {
+  clone := supervision.resume_action.ResumeAction.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::resume_action::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::resume_action::ResumeAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/resume_action.rs', lines 24:16-24:20 -/
+@[reducible]
+def supervision.resume_action.ResumeAction.Insts.CoreMarkerCopy :
+  core.marker.Copy supervision.resume_action.ResumeAction := {
+  cloneInst := supervision.resume_action.ResumeAction.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::resume_action::{fraktor_actor_kernel_domain::supervision::resume_action::ResumeAction}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/resume_action.rs', lines 37:2-45:3
+    Visibility: public -/
+def supervision.resume_action.ResumeAction.decide
+  (is_created : Bool) (is_failed_fatally : Bool) (has_cause : Bool) :
+  Result supervision.resume_action.ResumeAction
+  := do
+  if is_created
+  then
+    if is_failed_fatally
+    then
+      if has_cause
+      then ok supervision.resume_action.ResumeAction.Recreate
+      else ok supervision.resume_action.ResumeAction.Unsuspend
+    else ok supervision.resume_action.ResumeAction.Unsuspend
+  else ok supervision.resume_action.ResumeAction.Create
+
 /-- [fraktor_actor_kernel_domain::supervision::retry_limit::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::retry_limit::RetryLimit}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 24:9-24:14
     Visibility: public -/
@@ -346,5 +745,394 @@ def supervision.retry_limit.RetryLimit.unlimited
 def supervision.retry_limit.RetryLimit.maximum
   (self : supervision.retry_limit.RetryLimit) : Result (Option Std.U32) := do
   ok self
+
+/-- [fraktor_actor_kernel_domain::supervision::strategy_profile::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::strategy_profile::StrategyProfile}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_profile.rs', lines 21:9-21:14
+    Visibility: public -/
+def supervision.strategy_profile.StrategyProfile.Insts.CoreCloneClone.clone
+  (self : supervision.strategy_profile.StrategyProfile) :
+  Result supervision.strategy_profile.StrategyProfile
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::strategy_profile::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::strategy_profile::StrategyProfile}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_profile.rs', lines 21:9-21:14 -/
+@[reducible]
+def supervision.strategy_profile.StrategyProfile.Insts.CoreCloneClone :
+  core.clone.Clone supervision.strategy_profile.StrategyProfile := {
+  clone :=
+    supervision.strategy_profile.StrategyProfile.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::strategy_profile::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::strategy_profile::StrategyProfile}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_profile.rs', lines 21:16-21:20 -/
+@[reducible]
+def supervision.strategy_profile.StrategyProfile.Insts.CoreMarkerCopy :
+  core.marker.Copy supervision.strategy_profile.StrategyProfile := {
+  cloneInst :=
+    supervision.strategy_profile.StrategyProfile.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::strategy_profile::{fraktor_actor_kernel_domain::supervision::strategy_profile::StrategyProfile}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_profile.rs', lines 31:2-33:3
+    Visibility: public -/
+def supervision.strategy_profile.StrategyProfile.new
+  (is_all_for_one : Bool) (has_custom_decider : Bool) :
+  Result supervision.strategy_profile.StrategyProfile
+  := do
+  ok { is_all_for_one, has_custom_decider }
+
+/-- [fraktor_actor_kernel_domain::supervision::strategy_selection::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::strategy_selection::StrategySelection}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_selection.rs', lines 27:9-27:14
+    Visibility: public -/
+def supervision.strategy_selection.StrategySelection.Insts.CoreCloneClone.clone
+  (self : supervision.strategy_selection.StrategySelection) :
+  Result supervision.strategy_selection.StrategySelection
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::strategy_selection::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::strategy_selection::StrategySelection}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_selection.rs', lines 27:9-27:14 -/
+@[reducible]
+def supervision.strategy_selection.StrategySelection.Insts.CoreCloneClone :
+  core.clone.Clone supervision.strategy_selection.StrategySelection := {
+  clone :=
+    supervision.strategy_selection.StrategySelection.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::strategy_selection::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::strategy_selection::StrategySelection}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_selection.rs', lines 27:16-27:20 -/
+@[reducible]
+def supervision.strategy_selection.StrategySelection.Insts.CoreMarkerCopy :
+  core.marker.Copy supervision.strategy_selection.StrategySelection := {
+  cloneInst :=
+    supervision.strategy_selection.StrategySelection.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::strategy_selection::{fraktor_actor_kernel_domain::supervision::strategy_selection::StrategySelection}::select]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_selection.rs', lines 45:2-100:3
+    Visibility: public -/
+def supervision.strategy_selection.StrategySelection.select
+  (kind : supervision.failure_kind.FailureKind)
+  (governing : Option supervision.strategy_profile.StrategyProfile)
+  (spawn_strategy : Option supervision.strategy_profile.StrategyProfile)
+  (escalation : Bool) (parent_not_top : Bool) :
+  Result supervision.strategy_selection.StrategySelection
+  := do
+  let effective_spawn ←
+    match kind with
+    | supervision.failure_kind.FailureKind.Initialization => ok spawn_strategy
+    | supervision.failure_kind.FailureKind.Killed => ok spawn_strategy
+    | supervision.failure_kind.FailureKind.DeathPact => ok spawn_strategy
+    | supervision.failure_kind.FailureKind.MessageHandling => ok spawn_strategy
+    | supervision.failure_kind.FailureKind.PostRestart => ok none
+    | supervision.failure_kind.FailureKind.NonException => ok spawn_strategy
+  if parent_not_top
+  then
+    match effective_spawn with
+    | none =>
+      match governing with
+      | none =>
+        ok
+          {
+            source := supervision.strategy_source.StrategySource.Default,
+            invoke_decider := false,
+            all_for_one := supervision.all_for_one_scope.AllForOneScope.None
+          }
+      | some gov =>
+        if gov.is_all_for_one
+        then
+          ok
+            {
+              source := supervision.strategy_source.StrategySource.Governing,
+              invoke_decider := true,
+              all_for_one :=
+                supervision.all_for_one_scope.AllForOneScope.Governing
+            }
+        else
+          if gov.has_custom_decider
+          then
+            ok
+              {
+                source := supervision.strategy_source.StrategySource.Governing,
+                invoke_decider := true,
+                all_for_one :=
+                  supervision.all_for_one_scope.AllForOneScope.None
+              }
+          else
+            ok
+              {
+                source := supervision.strategy_source.StrategySource.Governing,
+                invoke_decider := false,
+                all_for_one :=
+                  supervision.all_for_one_scope.AllForOneScope.None
+              }
+    | some spawn =>
+      if spawn.is_all_for_one
+      then
+        ok
+          {
+            source := supervision.strategy_source.StrategySource.Spawned,
+            invoke_decider := true,
+            all_for_one := supervision.all_for_one_scope.AllForOneScope.Spawned
+          }
+      else
+        ok
+          {
+            source := supervision.strategy_source.StrategySource.Spawned,
+            invoke_decider := true,
+            all_for_one := supervision.all_for_one_scope.AllForOneScope.None
+          }
+  else
+    match governing with
+    | none =>
+      match effective_spawn with
+      | none =>
+        ok
+          {
+            source := supervision.strategy_source.StrategySource.Default,
+            invoke_decider := false,
+            all_for_one := supervision.all_for_one_scope.AllForOneScope.None
+          }
+      | some spawn =>
+        if spawn.is_all_for_one
+        then
+          ok
+            {
+              source := supervision.strategy_source.StrategySource.Spawned,
+              invoke_decider := true,
+              all_for_one :=
+                supervision.all_for_one_scope.AllForOneScope.Spawned
+            }
+        else
+          let speaks ←
+            if escalation
+            then ok true
+            else
+              match kind with
+              | supervision.failure_kind.FailureKind.Initialization => ok true
+              | supervision.failure_kind.FailureKind.Killed => ok false
+              | supervision.failure_kind.FailureKind.DeathPact => ok false
+              | supervision.failure_kind.FailureKind.MessageHandling =>
+                ok false
+              | supervision.failure_kind.FailureKind.PostRestart => ok false
+              | supervision.failure_kind.FailureKind.NonException => ok false
+          if spawn.has_custom_decider
+          then
+            if speaks
+            then
+              ok
+                {
+                  source := supervision.strategy_source.StrategySource.Spawned,
+                  invoke_decider := true,
+                  all_for_one :=
+                    supervision.all_for_one_scope.AllForOneScope.None
+                }
+            else
+              ok
+                {
+                  source := supervision.strategy_source.StrategySource.Spawned,
+                  invoke_decider := false,
+                  all_for_one :=
+                    supervision.all_for_one_scope.AllForOneScope.None
+                }
+          else
+            ok
+              {
+                source := supervision.strategy_source.StrategySource.Spawned,
+                invoke_decider := false,
+                all_for_one :=
+                  supervision.all_for_one_scope.AllForOneScope.None
+              }
+    | some gov =>
+      if gov.is_all_for_one
+      then
+        ok
+          {
+            source := supervision.strategy_source.StrategySource.Governing,
+            invoke_decider := true,
+            all_for_one :=
+              supervision.all_for_one_scope.AllForOneScope.Governing
+          }
+      else
+        match effective_spawn with
+        | none =>
+          if gov.has_custom_decider
+          then
+            ok
+              {
+                source := supervision.strategy_source.StrategySource.Governing,
+                invoke_decider := true,
+                all_for_one :=
+                  supervision.all_for_one_scope.AllForOneScope.None
+              }
+          else
+            ok
+              {
+                source := supervision.strategy_source.StrategySource.Governing,
+                invoke_decider := false,
+                all_for_one :=
+                  supervision.all_for_one_scope.AllForOneScope.None
+              }
+        | some spawn =>
+          if spawn.is_all_for_one
+          then
+            ok
+              {
+                source := supervision.strategy_source.StrategySource.Spawned,
+                invoke_decider := true,
+                all_for_one :=
+                  supervision.all_for_one_scope.AllForOneScope.Spawned
+              }
+          else
+            if gov.has_custom_decider
+            then
+              ok
+                {
+                  source :=
+                    supervision.strategy_source.StrategySource.Governing,
+                  invoke_decider := true,
+                  all_for_one :=
+                    supervision.all_for_one_scope.AllForOneScope.None
+                }
+            else
+              let speaks ←
+                if escalation
+                then ok true
+                else
+                  match kind with
+                  | supervision.failure_kind.FailureKind.Initialization =>
+                    ok true
+                  | supervision.failure_kind.FailureKind.Killed => ok false
+                  | supervision.failure_kind.FailureKind.DeathPact => ok false
+                  | supervision.failure_kind.FailureKind.MessageHandling =>
+                    ok false
+                  | supervision.failure_kind.FailureKind.PostRestart =>
+                    ok false
+                  | supervision.failure_kind.FailureKind.NonException =>
+                    ok false
+              if spawn.has_custom_decider
+              then
+                if speaks
+                then
+                  ok
+                    {
+                      source :=
+                        supervision.strategy_source.StrategySource.Spawned,
+                      invoke_decider := true,
+                      all_for_one :=
+                        supervision.all_for_one_scope.AllForOneScope.None
+                    }
+                else
+                  ok
+                    {
+                      source :=
+                        supervision.strategy_source.StrategySource.Spawned,
+                      invoke_decider := false,
+                      all_for_one :=
+                        supervision.all_for_one_scope.AllForOneScope.None
+                    }
+              else
+                ok
+                  {
+                    source :=
+                      supervision.strategy_source.StrategySource.Spawned,
+                    invoke_decider := false,
+                    all_for_one :=
+                      supervision.all_for_one_scope.AllForOneScope.None
+                  }
+
+/-- [fraktor_actor_kernel_domain::supervision::strategy_source::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::strategy_source::StrategySource}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_source.rs', lines 20:9-20:14
+    Visibility: public -/
+def supervision.strategy_source.StrategySource.Insts.CoreCloneClone.clone
+  (self : supervision.strategy_source.StrategySource) :
+  Result supervision.strategy_source.StrategySource
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::strategy_source::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::strategy_source::StrategySource}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_source.rs', lines 20:9-20:14 -/
+@[reducible]
+def supervision.strategy_source.StrategySource.Insts.CoreCloneClone :
+  core.clone.Clone supervision.strategy_source.StrategySource := {
+  clone :=
+    supervision.strategy_source.StrategySource.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::strategy_source::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::strategy_source::StrategySource}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/strategy_source.rs', lines 20:16-20:20 -/
+@[reducible]
+def supervision.strategy_source.StrategySource.Insts.CoreMarkerCopy :
+  core.marker.Copy supervision.strategy_source.StrategySource := {
+  cloneInst := supervision.strategy_source.StrategySource.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::supervision_directive::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::supervision_directive::SupervisionDirective}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/supervision_directive.rs', lines 24:9-24:14
+    Visibility: public -/
+def
+  supervision.supervision_directive.SupervisionDirective.Insts.CoreCloneClone.clone
+  (self : supervision.supervision_directive.SupervisionDirective) :
+  Result supervision.supervision_directive.SupervisionDirective
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::supervision_directive::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::supervision_directive::SupervisionDirective}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/supervision_directive.rs', lines 24:9-24:14 -/
+@[reducible]
+def supervision.supervision_directive.SupervisionDirective.Insts.CoreCloneClone
+  : core.clone.Clone supervision.supervision_directive.SupervisionDirective
+  := {
+  clone :=
+    supervision.supervision_directive.SupervisionDirective.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::supervision_directive::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::supervision_directive::SupervisionDirective}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/supervision_directive.rs', lines 24:16-24:20 -/
+@[reducible]
+def supervision.supervision_directive.SupervisionDirective.Insts.CoreMarkerCopy
+  : core.marker.Copy supervision.supervision_directive.SupervisionDirective
+  := {
+  cloneInst :=
+    supervision.supervision_directive.SupervisionDirective.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::supervision_directive::{fraktor_actor_kernel_domain::supervision::supervision_directive::SupervisionDirective}::is_local]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/supervision_directive.rs', lines 38:2-43:3
+    Visibility: public -/
+def supervision.supervision_directive.SupervisionDirective.is_local
+  (self : supervision.supervision_directive.SupervisionDirective) :
+  Result Bool
+  := do
+  match self with
+  | supervision.supervision_directive.SupervisionDirective.Resume => ok true
+  | supervision.supervision_directive.SupervisionDirective.Restart => ok true
+  | supervision.supervision_directive.SupervisionDirective.Stop => ok true
+  | supervision.supervision_directive.SupervisionDirective.Escalate => ok false
+
+/-- [fraktor_actor_kernel_domain::supervision::supervision_directive::{fraktor_actor_kernel_domain::supervision::supervision_directive::SupervisionDirective}::log_action]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/supervision_directive.rs', lines 50:2-68:3
+    Visibility: public -/
+def supervision.supervision_directive.SupervisionDirective.log_action
+  (self : supervision.supervision_directive.SupervisionDirective)
+  (logging_enabled : Bool) :
+  Result supervision.failure_log_action.FailureLogAction
+  := do
+  match self with
+  | supervision.supervision_directive.SupervisionDirective.Resume =>
+    if logging_enabled
+    then ok supervision.failure_log_action.FailureLogAction.Warning
+    else ok supervision.failure_log_action.FailureLogAction.None
+  | supervision.supervision_directive.SupervisionDirective.Restart =>
+    if logging_enabled
+    then ok supervision.failure_log_action.FailureLogAction.Error
+    else ok supervision.failure_log_action.FailureLogAction.None
+  | supervision.supervision_directive.SupervisionDirective.Stop =>
+    if logging_enabled
+    then ok supervision.failure_log_action.FailureLogAction.Error
+    else ok supervision.failure_log_action.FailureLogAction.None
+  | supervision.supervision_directive.SupervisionDirective.Escalate =>
+    ok supervision.failure_log_action.FailureLogAction.None
 
 end fraktor_actor_kernel_domain
