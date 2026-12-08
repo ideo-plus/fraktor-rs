@@ -50,9 +50,15 @@ jobs:
     # Runs when CI fails too, but not in a run a newer push cancelled (#1249).
     if: ${{ !cancelled() }}
     permissions: {}
-    # The merge queue waits for this check, so in a merge group it takes a
-    # self-hosted runner instead of queueing behind GitHub's (#1839).
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]') || 'ubuntu-latest' }}
+    # Merge groups run on `fraktor`, same-repo PRs on `fraktor-pr` (#2043),
+    # and fork PRs fall back to `ubuntu-latest`.
+    runs-on: >-
+      ${{ github.event_name == 'merge_group'
+        && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]')
+        || (github.event_name == 'pull_request'
+            && github.event.pull_request.head.repo.full_name == github.repository
+            && fromJSON('["self-hosted", "linux", "ARM64", "fraktor", "fraktor-pr"]')
+            || 'ubuntu-latest') }}
     # The gate takes seconds; 5 minutes is a floor, not a measured multiple (#221).
     timeout-minutes: 5
     steps:
@@ -63,13 +69,12 @@ jobs:
           EVENT: ${{ github.event_name }}
           FULL_CHECK: ${{ needs.ci.outputs.full-check }}
           QUINT_SPECS: ${{ needs.ci.outputs.quint-specs }}
-        # A PR to main runs only fast static checks in `check` and skips the
-        # heavy secondary jobs (#1722). A merge group run must run the full
-        # check through syn_checker (#1722), and quint's spec and fixture parts
-        # unless the group's change has no Quint input (quint-specs=unchanged,
-        # #1786); the gate says so. CI_RESULT above requires every job that
-        # ran to pass before main moves (#1457). The push to main runs every
-        # part again as the net.
+        # Both pull_request and merge_group runs must complete the full check
+        # through syn_checker (#2043). A merge_group skips the 8 secondary
+        # matrix jobs (verified on PR and push to main) and requires quint
+        # specs and fixtures unless unchanged (#1786); a pull_request requires
+        # quint-parts to report true or false. CI_RESULT requires every job
+        # that ran to pass.
         run: |
           if [[ "$CI_RESULT" != success || "$CHECK_RESULT" != success ]]; then
             printf 'Required CI returned workflow=%s, check=%s\n' \
@@ -78,8 +83,9 @@ jobs:
           fi
           printf 'event=%s full-check=%s quint-specs=%s\n' \
             "$EVENT" "${FULL_CHECK:-<missing>}" "${QUINT_SPECS:-<missing>}"
-          if [[ "$EVENT" == merge_group && "$FULL_CHECK" != true ]]; then
-            printf 'A merge group run must run the full check: full-check=%s\n' "${FULL_CHECK:-<missing>}" >&2
+          if [[ "$FULL_CHECK" != true ]]; then
+            printf 'Both pull_request and merge_group runs must run the full check: event=%s full-check=%s\n' \
+              "$EVENT" "${FULL_CHECK:-<missing>}" >&2
             exit 1
           fi
           if [[ "$EVENT" == merge_group && "$QUINT_SPECS" == unchanged ]]; then
@@ -87,7 +93,11 @@ jobs:
             printf '::notice::%s\n' "$reason"
             if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$reason" >> "$GITHUB_STEP_SUMMARY"; fi
           elif [[ "$EVENT" == merge_group && "$QUINT_SPECS" != true ]]; then
-            printf 'A merge group run must run quint specs and fixtures: quint-specs=%s\n' \
+            printf 'A merge group run must run quint specs and fixtures (or report unchanged): quint-specs=%s\n' \
+              "${QUINT_SPECS:-<missing>}" >&2
+            exit 1
+          elif [[ "$EVENT" == pull_request && "$QUINT_SPECS" != true && "$QUINT_SPECS" != false ]]; then
+            printf 'A pull_request run must run quint-parts (true or false): quint-specs=%s\n' \
               "${QUINT_SPECS:-<missing>}" >&2
             exit 1
           fi

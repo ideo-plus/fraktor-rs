@@ -41,6 +41,12 @@
 // `queueDecision` and `receiveDecision` let the replay pause between the
 // parent's send and the machine's turn.
 // `childStops` is the end of the wait.
+// This model is the delivery of a `TestActorRef` or `TestFsmRef` whose recipe
+// names the hand-driven default dispatcher, as Pekko lets a recipe choose
+// (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
+// calling-thread dispatcher, handles a message on the sender's thread (#259,
+// `calling_thread_dispatch.qnt`); the same invariants of that default are not
+// yet modelled here, and #1972 rewrites them.
 module test_fsm_ref_decision {
   type Machine = {
     phase: str,

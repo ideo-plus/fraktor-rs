@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use fraktor_actor_port::Transport;
 
-use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_adaptor_std::{StdThreadFactory, UnwindCatcher};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::Envelope;
 use fraktor_actor_port::supervision::FailureCatcher;
-use fraktor_actor_port::WakeSignal;
+use fraktor_actor_port::{ThreadFactory, WakeSignal};
 
 /// Carries the messages that have no mailbox to go to over a
 /// standard-library channel.
@@ -44,6 +44,10 @@ impl ShardBoundary for ChannelBoundary {
 
   fn exit_on_fatal_error(&self) {
     self.transport.exit_on_fatal_error();
+  }
+
+  fn thread_factory(&self, system_name: &str) -> Option<Arc<dyn ThreadFactory>> {
+    Some(Arc::new(StdThreadFactory::new(system_name)))
   }
 
   fn user_name(&self) -> Option<String> {

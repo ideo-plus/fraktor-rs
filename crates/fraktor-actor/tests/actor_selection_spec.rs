@@ -26,8 +26,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::time::Instant;
 
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, ActorIdentity, ActorNotFound, ActorSelection, DeadLetter, Identify, PoisonPill, Props,
-  Terminated,
+  Actor, ActorContext, ActorIdentity, ActorSelection, DeadLetter, Identify, PoisonPill, Props, Terminated,
 };
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
@@ -561,7 +560,10 @@ fn an_actor_selection_resolves_non_existing_with_failure() {
   let mut f = Fixture::new();
   let s = f.selection(&f.user_path().with_child("none"));
   let resolved = s.resolve_one(Timeout::new(f.dilated(Duration::from_secs(1)))).try_await_result(f.timeout());
-  let _not_found: ActorNotFound = resolved.expect_err("resolving a missing actor fails with ActorNotFound");
+  assert!(
+    resolved.expect_err("resolving a missing actor fails").not_found().is_some(),
+    "resolving a missing actor fails with ActorNotFound"
+  );
   f.spec.terminate();
 }
 
