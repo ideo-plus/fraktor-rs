@@ -192,6 +192,65 @@ jobs:
           DECLINED_MARKS: *ignored_report_authors
         run: python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 decide --pr "$PR_NUMBER"
 
+  # Cancel in-flight attempt-1 heavy pull_request CI when unresolved review
+  # threads exist (even while waiting for the remaining review bots), and rerun
+  # those cancelled runs when all threads are resolved without a new push (#2082).
+  sync-pr-ci:
+    name: Sync PR CI with review threads
+    needs: [review-bots, refresh]
+    if: ${{ !cancelled() && needs.review-bots.result == 'success' && needs.review-bots.outputs.pr != '' }}
+    concurrency:
+      group: review-thread-ci-sync-pr-${{ needs.review-bots.outputs.pr }}
+      queue: max
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      pr: ${{ steps.sync.outputs.pr }}
+      reran: ${{ steps.sync.outputs.reran }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/review_ci_sync.py
+          sparse-checkout-cone-mode: false
+      - name: Cancel or rerun PR CI runs
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.review-bots.outputs.pr }}
+          EVALUATED: ${{ needs.review-bots.outputs.evaluate }}
+        run: |
+          args=(--pr "$PR_NUMBER")
+          if [[ "$EVALUATED" == "true" ]]; then
+            args+=(--allow-rerun)
+          fi
+          python3 scripts/review_ci_sync.py "${args[@]}"
+
+  # GITHUB_TOKEN reruns do not trigger check_run/workflow_run events; finalize
+  # Check unresolved comments with wait_for_other_checks="false" so a rerun
+  # cannot leave the required status pending indefinitely (#2082).
+  refresh-after-rerun:
+    name: Finalize status after CI rerun
+    needs: [sync-pr-ci]
+    if: ${{ !cancelled() && needs.sync-pr-ci.outputs.reran == 'true' }}
+    concurrency:
+      group: review-thread-writer-pr-${{ needs.sync-pr-ci.outputs.pr }}
+      queue: max
+    uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
+    permissions: *review_permissions
+    with:
+      pr_number: ${{ needs.sync-pr-ci.outputs.pr }}
+      wait_for_other_checks: "false"
+      base_branch: main
+      required_context: Check unresolved comments
+      skip_status_for_dependabot: "false"
+      extra_ignored_auto_report_author_patterns: *ignored_report_authors
+      ci_ref: v1
+
   select-prs:
     name: Select PRs to refresh
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
@@ -257,6 +316,54 @@ jobs:
     with:
       pr_number: ${{ matrix.number }}
       wait_for_other_checks: ${{ inputs.pr_number != '' && inputs.pr_number != 'null' && !inputs.wait_for_other_checks && 'false' || 'true' }}
+      base_branch: main
+      required_context: Check unresolved comments
+      skip_status_for_dependabot: "false"
+      extra_ignored_auto_report_author_patterns: *ignored_report_authors
+      ci_ref: v1
+
+  sync-selected-pr-ci:
+    name: Sync selected PR CI with review threads
+    needs: [select-prs, refresh-selected-pr]
+    if: ${{ !cancelled() && needs.select-prs.result == 'success' && needs.select-prs.outputs.numbers != '' && needs.select-prs.outputs.numbers != '[]' }}
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      reran_numbers: ${{ steps.sync.outputs.reran_numbers }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/review_ci_sync.py
+          sparse-checkout-cone-mode: false
+      - name: Cancel or rerun selected PR CI runs
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBERS: ${{ needs.select-prs.outputs.numbers }}
+        run: python3 scripts/review_ci_sync.py --prs-json "$PR_NUMBERS" --allow-rerun
+
+  refresh-selected-after-rerun:
+    name: Finalize selected PR status after CI rerun
+    needs: [sync-selected-pr-ci]
+    if: ${{ !cancelled() && needs.sync-selected-pr-ci.outputs.reran_numbers != '' && needs.sync-selected-pr-ci.outputs.reran_numbers != '[]' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        number: ${{ fromJSON(needs.sync-selected-pr-ci.outputs.reran_numbers) }}
+    concurrency:
+      group: review-thread-writer-pr-${{ matrix.number }}
+      queue: max
+    uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
+    permissions: *review_permissions
+    with:
+      pr_number: ${{ matrix.number }}
+      wait_for_other_checks: "false"
       base_branch: main
       required_context: Check unresolved comments
       skip_status_for_dependabot: "false"

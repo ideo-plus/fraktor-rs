@@ -1501,5 +1501,61 @@ class ExecutionHostLinkCheckRunners(unittest.TestCase):
         self.assertNotIn("macos-15", load("ci.yml")["jobs"]["execution-host-link-check"]["strategy"]["matrix"]["os"])
 
 
+def rerun_finalize_problems(workflow: dict) -> list[str]:
+    """Why a GITHUB_TOKEN rerun could leave Check unresolved comments pending (#2082)."""
+    found = []
+    for job_id, dep_id in (("refresh-after-rerun", "sync-pr-ci"), ("refresh-selected-after-rerun", "sync-selected-pr-ci")):
+        job = workflow["jobs"].get(job_id)
+        if not job:
+            found.append(f"{job_id}: missing")
+            continue
+        if job.get("needs") != [dep_id]:
+            found.append(f"{job_id}: does not depend on {dep_id}")
+        if str((job.get("with") or {}).get("wait_for_other_checks", "true")).lower() != "false":
+            found.append(f"{job_id}: wait_for_other_checks must be false")
+        group = str((job.get("concurrency") or {}).get("group", ""))
+        if "review-thread-writer-pr-" not in group:
+            found.append(f"{job_id}: missing PR writer concurrency queue")
+    return found
+
+
+class ReviewCiSyncWorkflow(unittest.TestCase):
+    """Cancel-on-unresolved and rerun-on-resolve wiring with deterministic status finalization (#2082)."""
+
+    def setUp(self):
+        self.workflow = load("review-thread-resolution.yml")
+
+    def test_minimal_actions_write_permissions_are_scoped_to_sync_jobs_only(self):
+        expected = {"actions": "write", "contents": "read", "pull-requests": "read"}
+        self.assertEqual(self.workflow["jobs"]["sync-pr-ci"]["permissions"], expected)
+        self.assertEqual(self.workflow["jobs"]["sync-selected-pr-ci"]["permissions"], expected)
+        for name, job in self.workflow["jobs"].items():
+            if name in ("sync-pr-ci", "sync-selected-pr-ci"):
+                continue
+            self.assertNotIn("actions", job.get("permissions") or {}, name)
+
+    def test_sync_jobs_never_run_on_merge_group(self):
+        for job_id in ("sync-pr-ci", "sync-selected-pr-ci"):
+            condition = str(self.workflow["jobs"][job_id]["if"]).replace("!cancelled()", "true")
+            ctx = {
+                "github": {"event_name": "merge_group", "event": {}},
+                "needs": {
+                    "review-bots": {"result": "skipped", "outputs": {"pr": ""}},
+                    "select-prs": {"result": "skipped", "outputs": {"numbers": ""}},
+                },
+            }
+            self.assertFalse(evaluate(condition, ctx), job_id)
+
+    def test_rerun_deterministically_finalizes_status_without_waiting_for_other_checks(self):
+        self.assertEqual(rerun_finalize_problems(self.workflow), [])
+        # Negative control: leaving wait_for_other_checks="true" is caught.
+        broken = load("review-thread-resolution.yml")
+        broken["jobs"]["refresh-after-rerun"]["with"]["wait_for_other_checks"] = "true"
+        self.assertEqual(
+            rerun_finalize_problems(broken),
+            ["refresh-after-rerun: wait_for_other_checks must be false"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
