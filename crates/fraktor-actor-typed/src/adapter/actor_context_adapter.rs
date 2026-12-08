@@ -36,11 +36,11 @@ use crate::{
   actor_ref::ActorRef,
   adapter::{
     AdaptMessage, AdaptWithRegisteredMessageAdapter, AskSlot, AskTimeoutTask, CarriedMessage, ClassicRef,
-    ErasedClassicRef,
+    ErasedClassicRef, KernelActorLogger,
   },
   behavior::Behavior,
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter},
-  logging::{ActorLogger, NoopActorLogger},
+  logging::ActorLogger,
   timer::TimerScheduler,
 };
 
@@ -60,19 +60,22 @@ pub(crate) struct ActorContextAdapter<'a, 'k, T: 'static> {
   on_failure: &'a mut Option<Behavior<T>>,
   message_adapters: &'a mut Vec<(TypeId, ErasedMessageAdapter<T>)>,
   message_adapter_ref: &'a mut Option<ActorRef<Box<dyn Any + Send>>>,
+  logger: &'a mut KernelActorLogger,
 }
 
 impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
   /// Wraps `classic` for an actor that runs `current`, keeps the behavior of a
-  /// failed unstash in `on_failure`, and owns the registered message adapters.
+  /// failed unstash in `on_failure`, owns the registered message adapters, and
+  /// borrows the actor's logger.
   pub(crate) fn new(
     classic: &'a mut ClassicActorContext<'k>,
     current: &'a Behavior<T>,
     on_failure: &'a mut Option<Behavior<T>>,
     message_adapters: &'a mut Vec<(TypeId, ErasedMessageAdapter<T>)>,
     message_adapter_ref: &'a mut Option<ActorRef<Box<dyn Any + Send>>>,
+    logger: &'a mut KernelActorLogger,
   ) -> Self {
-    Self { classic, current, on_failure, message_adapters, message_adapter_ref }
+    Self { classic, current, on_failure, message_adapters, message_adapter_ref, logger }
   }
 
   /// Returns the typed reference to the actor the kernel names `target`.
@@ -177,10 +180,12 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   }
 
   fn log(&self) -> &dyn ActorLogger {
-    NoopActorLogger::instance()
+    self.logger
   }
 
-  fn set_logger_name(&mut self, _name: &str) {}
+  fn set_logger_name(&mut self, name: &str) {
+    self.logger.set_logger_name(name);
+  }
 
   fn keep_behavior_on_failure(&mut self, behavior: &Behavior<T>) -> bool {
     if self.on_failure.is_some() {

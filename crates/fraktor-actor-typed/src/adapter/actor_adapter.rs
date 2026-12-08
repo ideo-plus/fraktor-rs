@@ -30,7 +30,9 @@ use fraktor_actor_kernel::kernel::{
 
 use crate::{
   actor_ref::ActorRef,
-  adapter::{ActorContextAdapter, AdaptMessage, AdaptWithRegisteredMessageAdapter, CarriedMessage, ClassicRef},
+  adapter::{
+    ActorContextAdapter, AdaptMessage, AdaptWithRegisteredMessageAdapter, CarriedMessage, ClassicRef, KernelActorLogger,
+  },
   behavior::{Behavior, Behaviors, Signal, Terminated},
   context::ErasedMessageAdapter,
 };
@@ -54,6 +56,7 @@ pub(crate) struct ActorAdapter<T: 'static> {
   on_failure: Option<Behavior<T>>,
   message_adapters: Vec<(TypeId, ErasedMessageAdapter<T>)>,
   message_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
+  logger: Option<KernelActorLogger>,
 }
 
 impl<T: Send + 'static> ActorAdapter<T> {
@@ -64,17 +67,20 @@ impl<T: Send + 'static> ActorAdapter<T> {
       on_failure: None,
       message_adapters: Vec::new(),
       message_adapter_ref: None,
+      logger: None,
     })
   }
 
   fn handle_message(&mut self, classic: &mut ClassicActorContext<'_>, message: T) {
     let current = self.behavior.clone();
+    let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
     let mut context = ActorContextAdapter::new(
       classic,
       &current,
       &mut self.on_failure,
       &mut self.message_adapters,
       &mut self.message_adapter_ref,
+      logger,
     );
     let next = current.interpret_message(&mut context, message);
     if next.is_unhandled() {
@@ -97,12 +103,14 @@ impl<T: Send + 'static> ActorAdapter<T> {
 
   fn handle_signal(&mut self, classic: &mut ClassicActorContext<'_>, signal: &Signal) {
     let current = self.behavior.clone();
+    let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
     let mut context = ActorContextAdapter::new(
       classic,
       &current,
       &mut self.on_failure,
       &mut self.message_adapters,
       &mut self.message_adapter_ref,
+      logger,
     );
     let next = current.interpret_signal(&mut context, signal);
     if next.is_unhandled() {
@@ -119,12 +127,14 @@ impl<T: Send + 'static> ActorAdapter<T> {
       classic.stop(&classic.self_ref());
       return;
     }
+    let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
     let mut context = ActorContextAdapter::new(
       classic,
       current,
       &mut self.on_failure,
       &mut self.message_adapters,
       &mut self.message_adapter_ref,
+      logger,
     );
     self.behavior = next.canonicalize(current, &mut context);
   }
@@ -149,12 +159,14 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
   fn pre_start(&mut self, classic: &mut ClassicActorContext<'_>) {
     if self.behavior.is_alive() {
       let initial = self.behavior.clone();
+      let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
       let mut context = ActorContextAdapter::new(
         classic,
         &initial,
         &mut self.on_failure,
         &mut self.message_adapters,
         &mut self.message_adapter_ref,
+        logger,
       );
       self.behavior = initial.clone().start(&mut context).validate_as_initial();
     }
@@ -202,12 +214,14 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
   ) {
     self.install_behavior_on_failure();
     let current = self.behavior.clone();
+    let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
     let mut context = ActorContextAdapter::new(
       classic,
       &current,
       &mut self.on_failure,
       &mut self.message_adapters,
       &mut self.message_adapter_ref,
+      logger,
     );
     current.interpret_signal(&mut context, &Signal::PreRestart);
     self.behavior = Behaviors::stopped();
@@ -217,12 +231,14 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     self.install_behavior_on_failure();
     if !self.behavior.is_deferred() {
       let current = self.behavior.clone();
+      let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
       let mut context = ActorContextAdapter::new(
         classic,
         &current,
         &mut self.on_failure,
         &mut self.message_adapters,
         &mut self.message_adapter_ref,
+        logger,
       );
       current.interpret_signal(&mut context, &Signal::PostStop);
     }

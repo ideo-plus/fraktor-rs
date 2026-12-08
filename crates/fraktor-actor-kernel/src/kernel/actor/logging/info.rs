@@ -39,6 +39,7 @@ pub struct Info {
   log_source: String,
   log_class: i32,
   actor_log_class: Option<ActorLogClass>,
+  logger_name: Option<String>,
   message: String,
   marker: Option<LogMarker>,
   mdc: Mdc,
@@ -54,6 +55,7 @@ impl Info {
       log_source,
       log_class,
       actor_log_class: None,
+      logger_name: None,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
@@ -64,7 +66,7 @@ impl Info {
   ///
   /// Mirrors `Info3`, the event Pekko publishes for `info(marker, message)`.
   #[must_use]
-  pub(crate) fn with_marker(mut self, marker: LogMarker) -> Self {
+  pub fn with_marker(mut self, marker: LogMarker) -> Self {
     self.marker = Some(marker);
     self
   }
@@ -78,9 +80,16 @@ impl Info {
 
   /// Attaches the publisher's diagnostic context and source actor type.
   #[must_use]
-  pub(crate) fn with_diagnostics(mut self, mdc: Mdc, actor_log_class: Option<ActorLogClass>) -> Self {
+  pub fn with_diagnostics(mut self, mdc: Mdc, actor_log_class: Option<ActorLogClass>) -> Self {
     self.mdc = mdc;
     self.actor_log_class = actor_log_class;
+    self
+  }
+
+  /// Attaches an explicit logger name to this event.
+  #[must_use]
+  pub fn with_logger_name(mut self, logger_name: String) -> Self {
+    self.logger_name = Some(logger_name);
     self
   }
 }
@@ -100,6 +109,10 @@ impl LogEvent for Info {
 
   fn actor_log_class(&self) -> Option<ActorLogClass> {
     self.actor_log_class
+  }
+
+  fn logger_name(&self) -> Option<&str> {
+    self.logger_name.as_deref()
   }
 
   fn message(&self) -> &str {
