@@ -177,7 +177,7 @@ def routing.resizer_bounds.ResizerBounds.impl.messages_per_resize
   ok self.messages_per_resize
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::is_time_for_resize]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 61:2-68:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 61:2-69:3
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.is_time_for_resize
   (self : routing.resizer_bounds.ResizerBounds) (message_counter : Std.U64) :
@@ -186,11 +186,11 @@ def routing.resizer_bounds.ResizerBounds.is_time_for_resize
   let interval ← lift (UScalar.cast .U64 self.messages_per_resize)
   if interval = 0#u64
   then ok false
-  else let i ← message_counter % interval
-       ok (i = 0#u64)
+  else let rem ← message_counter % interval
+       ok (rem = 0#u64)
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::bound_as_int]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 109:0-115:1 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 110:0-116:1 -/
 def routing.resizer_bounds.bound_as_int
   (bound : Std.U32) : Result Std.I32 := do
   let i ← lift (IScalar.hcast .U32 core.num.I32.MAX)
@@ -199,7 +199,7 @@ def routing.resizer_bounds.bound_as_int
   else ok (UScalar.hcast .I32 bound)
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clamp_size]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 74:2-84:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 75:2-85:3
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.clamp_size
   (self : routing.resizer_bounds.ResizerBounds) (proposed_size : Std.I32) :
@@ -214,7 +214,7 @@ def routing.resizer_bounds.ResizerBounds.clamp_size
        else ok proposed_size
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clamp_delta]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 94:2-105:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 95:2-106:3
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.clamp_delta
   (self : routing.resizer_bounds.ResizerBounds) (current_size : Std.I32)

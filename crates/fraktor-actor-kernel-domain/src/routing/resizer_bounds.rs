@@ -63,7 +63,8 @@ impl ResizerBounds {
     if interval == 0 {
       false
     } else {
-      message_counter % interval == 0
+      let rem = message_counter % interval;
+      rem == 0
     }
   }
 
