@@ -1,0 +1,11 @@
+{
+  "source": "crates/fraktor-actor/tests/coordinated_shutdown_dag_mbt_test.rs",
+  "package": "fraktor-actor",
+  "target": "coordinated_shutdown_dag_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "generator": "scripts/quint_run_fixtures.py",
+  "spec": "crates/fraktor-actor/specs/coordinated_shutdown_dag.qnt",
+  "test": "coordinated_shutdown_dag_replays_positive_runs",
+  "fixture": "crates/fraktor-actor/tests/coordinated_shutdown_dag_traces.json"
+}

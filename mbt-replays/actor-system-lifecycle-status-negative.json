@@ -1,0 +1,11 @@
+{
+  "source": "crates/fraktor-actor/tests/actor_system_lifecycle_status_mbt_test.rs",
+  "package": "fraktor-actor",
+  "target": "actor_system_lifecycle_status_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "generator": "scripts/quint_run_fixtures.py",
+  "spec": "crates/fraktor-actor/specs/actor_system_lifecycle_status.qnt",
+  "test": "actor_system_lifecycle_status_rejects_negative_controls",
+  "fixture": "crates/fraktor-actor/tests/actor_system_lifecycle_status_negative_traces.json"
+}

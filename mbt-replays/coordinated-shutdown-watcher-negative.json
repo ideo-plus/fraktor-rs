@@ -1,0 +1,11 @@
+{
+  "source": "crates/fraktor-actor/tests/coordinated_shutdown_watcher_mbt_test.rs",
+  "package": "fraktor-actor",
+  "target": "coordinated_shutdown_watcher_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "generator": "scripts/quint_run_fixtures.py",
+  "spec": "crates/fraktor-actor/specs/coordinated_shutdown_watcher.qnt",
+  "test": "coordinated_shutdown_watcher_rejects_negative_controls",
+  "fixture": "crates/fraktor-actor/tests/coordinated_shutdown_watcher_negative_traces.json"
+}
