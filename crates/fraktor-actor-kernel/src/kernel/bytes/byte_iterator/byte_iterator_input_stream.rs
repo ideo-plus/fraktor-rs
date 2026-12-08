@@ -17,7 +17,7 @@
 //! A stream that reads the bytes of a [`ByteIterator`], sharing its position.
 
 use super::ByteIterator;
-use crate::kernel::byte_string::IndexOutOfBoundsError;
+use crate::kernel::bytes::byte_string::IndexOutOfBoundsError;
 
 /// Reads the bytes of a [`ByteIterator`] as a stream. What the stream reads,
 /// the iterator no longer yields, so streams made one after another from the

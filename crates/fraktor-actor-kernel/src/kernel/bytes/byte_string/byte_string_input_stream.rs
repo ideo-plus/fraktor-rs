@@ -19,7 +19,7 @@
 use alloc::vec::Vec;
 
 use super::{EndOfStreamError, IndexOutOfBoundsError, MarkNotSupportedError};
-use crate::kernel::byte_iterator::ByteIterator;
+use crate::kernel::bytes::byte_iterator::ByteIterator;
 
 #[cfg(test)]
 #[path = "byte_string_input_stream_test.rs"]
@@ -219,7 +219,7 @@ impl ByteStringInputStream {
   /// `IllegalArgumentException`; it is not counted as one of the node's cases.
   ///
   /// ```compile_fail
-  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  /// use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   ///
   /// let mut stream = ByteString::from_string("abc").as_input_stream();
   /// stream.skip(-1);
@@ -229,7 +229,7 @@ impl ByteStringInputStream {
   /// fails only because the count is negative:
   ///
   /// ```
-  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  /// use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   ///
   /// let mut stream = ByteString::from_string("abc").as_input_stream();
   /// stream.skip(1);

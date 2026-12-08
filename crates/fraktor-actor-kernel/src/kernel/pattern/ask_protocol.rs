@@ -49,7 +49,7 @@ use crate::kernel::pattern::{ReplyOutcome, ReplySink, TemporaryReply};
 use crate::kernel::routing::AskTimeoutException;
 use crate::kernel::scheduler::ScheduleError;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
-use crate::kernel::timeout::Timeout;
+use crate::kernel::timing::timeout::Timeout;
 
 #[cfg(test)]
 #[path = "ask_protocol_test.rs"]

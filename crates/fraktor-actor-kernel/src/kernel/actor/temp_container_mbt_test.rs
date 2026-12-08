@@ -67,7 +67,7 @@ use crate::kernel::{
   pattern::AskFuture,
   sync::Arc,
   tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
-  timeout::Timeout,
+  timing::timeout::Timeout,
 };
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/temp_container.qnt";

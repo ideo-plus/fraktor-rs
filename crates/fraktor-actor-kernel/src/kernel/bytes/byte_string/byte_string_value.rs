@@ -20,7 +20,7 @@ use alloc::{string::String, vec::Vec};
 use core::hash::{Hash, Hasher};
 
 use super::{ByteStringBuilder, ByteStringInputStream};
-use crate::kernel::byte_iterator::ByteIterator;
+use crate::kernel::bytes::byte_iterator::ByteIterator;
 use crate::kernel::sync::Arc;
 
 #[cfg(test)]
@@ -602,21 +602,21 @@ impl ByteString {
   /// answers `0`:
   ///
   /// ```compile_fail
-  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  /// use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   ///
   /// let mut dest = [0_u8; 4];
   /// ByteString::from_string("abcd").copy_to_array_from(-1, &mut dest, 0, 4);
   /// ```
   ///
   /// ```compile_fail
-  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  /// use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   ///
   /// let mut dest = [0_u8; 4];
   /// ByteString::from_string("abcd").copy_to_array_from(0, &mut dest, -1, 4);
   /// ```
   ///
   /// ```compile_fail
-  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  /// use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   ///
   /// let mut dest = [0_u8; 4];
   /// ByteString::from_string("abcd").copy_to_array_from(0, &mut dest, 0, -1);
@@ -626,7 +626,7 @@ impl ByteString {
   /// example above fails only because one argument is negative:
   ///
   /// ```
-  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  /// use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   ///
   /// let mut dest = [0_u8; 4];
   /// assert_eq!(ByteString::from_string("abcd").copy_to_array_from(0, &mut dest, 0, 4), 4);

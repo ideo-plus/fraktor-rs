@@ -47,7 +47,7 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{AskError, AskFuture};
 use fraktor_actor_kernel::kernel::routing::{AddRoutee, AskTimeoutException, Routee};
-use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;

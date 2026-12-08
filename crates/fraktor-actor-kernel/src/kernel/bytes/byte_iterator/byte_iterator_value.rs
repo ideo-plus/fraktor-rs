@@ -20,7 +20,7 @@ use alloc::{vec, vec::Vec};
 
 use super::{ByteIteratorInputStream, ByteOrder};
 use crate::kernel::{
-  byte_string::{ByteChunk, ByteString},
+  bytes::byte_string::{ByteChunk, ByteString},
   sync::Arc,
 };
 

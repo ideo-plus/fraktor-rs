@@ -43,7 +43,7 @@ use crate::kernel::routing::AskTimeoutException;
 use crate::kernel::scheduler::{InlineTaskExecutor, ScheduleError};
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::{assert_rejects_run_mutants, ChannelBoundary, RunMutant};
-use crate::kernel::timeout::Timeout;
+use crate::kernel::timing::timeout::Timeout;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/terminated_system_operations.qnt";
 const SEED: &str = "0x1646";

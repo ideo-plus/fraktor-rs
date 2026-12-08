@@ -26,7 +26,7 @@ use core::time::Duration;
 use fraktor_actor_kernel::kernel::actor::actor_system::TerminationWaitError;
 use fraktor_actor_kernel::kernel::actor::{DeadLetterLogLimit, DeadLetterSettings, Identify, PoisonPill, Terminated};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
@@ -50,17 +50,17 @@ fn the_termination_wait_error_is_named_after_its_definition_in_the_kernel() {
 #[test]
 fn kernel_messages_are_named_after_their_definitions() {
   let identify = kernel_name("actor::identify::Identify");
-  let timeout = kernel_name("timeout::timeout_value::Timeout");
+  let timeout = kernel_name("timing::timeout::timeout_value::Timeout");
 
   assert_eq!(type_name::<Identify>(), identify);
   assert_eq!(Message::new(Identify::new(7_u32)).payload_type_name(), identify);
   assert_eq!(type_name::<Timeout>(), timeout);
   assert_eq!(Message::new(Timeout::new(Duration::from_millis(1))).payload_type_name(), timeout);
 
-  let byte_string = kernel_name("byte_string::byte_string_value::ByteString");
-  assert_eq!(type_name::<fraktor_actor_kernel::kernel::byte_string::ByteString>(), byte_string);
+  let byte_string = kernel_name("bytes::byte_string::byte_string_value::ByteString");
+  assert_eq!(type_name::<fraktor_actor_kernel::kernel::bytes::byte_string::ByteString>(), byte_string);
   assert_eq!(
-    Message::new(fraktor_actor_kernel::kernel::byte_string::ByteString::empty()).payload_type_name(),
+    Message::new(fraktor_actor_kernel::kernel::bytes::byte_string::ByteString::empty()).payload_type_name(),
     byte_string
   );
 }
@@ -77,7 +77,7 @@ fn a_dead_letter_line_names_a_kernel_payload_after_its_definition() {
   let terminated: Terminated = spec.expect_msg_type();
   assert_eq!(terminated.target(), &dead_actor);
 
-  let payload = kernel_name("timeout::timeout_value::Timeout");
+  let payload = kernel_name("timing::timeout::timeout_value::Timeout");
   let expected =
     format!("Message [{payload}] from {test_actor} to {dead_actor} was not delivered. [1] dead letters encountered");
   let system = spec.system_mut();

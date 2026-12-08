@@ -21,7 +21,7 @@ use core::time::Duration;
 
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
 struct JavaApiTestActor;

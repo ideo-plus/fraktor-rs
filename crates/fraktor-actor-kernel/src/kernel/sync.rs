@@ -33,6 +33,7 @@ mod owner_record;
 mod reentrant_cell;
 mod reentrant_monitor;
 mod spin_lock_factory;
+pub mod switch;
 
 pub(crate) use lock_cell::LockCell;
 pub(crate) use owner_record::OwnerRecord;

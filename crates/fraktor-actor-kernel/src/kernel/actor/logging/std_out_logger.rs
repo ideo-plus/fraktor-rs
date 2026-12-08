@@ -29,7 +29,7 @@
 use alloc::string::String;
 
 use crate::kernel::actor::logging::{Error, LogEvent, LogLevel, Mdc};
-use crate::kernel::helpers;
+use crate::kernel::text::helpers;
 
 /// Prints log events as lines in Pekko's standard output format.
 ///

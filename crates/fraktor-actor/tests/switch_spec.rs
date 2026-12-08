@@ -29,7 +29,7 @@
 
 use core::convert::Infallible;
 
-use fraktor_actor_kernel::kernel::switch::Switch;
+use fraktor_actor_kernel::kernel::sync::switch::Switch;
 // The switch names the caller's context through the execution host this
 // crate defines; the binary links it only when it names the crate.
 use fraktor_actor as _;

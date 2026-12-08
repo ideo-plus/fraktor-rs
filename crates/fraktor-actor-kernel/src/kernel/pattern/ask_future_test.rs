@@ -31,7 +31,7 @@ use crate::kernel::message::Message;
 use crate::kernel::pattern::AskError;
 use crate::kernel::pattern::NonPositiveAskTimeoutError;
 use crate::kernel::tests::ChannelBoundary;
-use crate::kernel::timeout::Timeout;
+use crate::kernel::timing::timeout::Timeout;
 
 use super::AskFuture;
 

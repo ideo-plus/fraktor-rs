@@ -20,10 +20,10 @@ use alloc::vec::Vec;
 
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::broadcast::Subscribe;
-use crate::kernel::broadcast::Unsubscribe;
-use crate::kernel::broadcast::WithSubscribers;
 use crate::kernel::message::Message;
+use crate::kernel::routing::broadcast::Subscribe;
+use crate::kernel::routing::broadcast::Unsubscribe;
+use crate::kernel::routing::broadcast::WithSubscribers;
 
 #[cfg(test)]
 #[path = "subscriber_registry_test.rs"]

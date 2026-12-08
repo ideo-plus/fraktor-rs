@@ -35,11 +35,11 @@ use crate::kernel::executor::ActorTree;
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::NoOpBoundary;
 use crate::kernel::executor::ShardBoundary;
-use crate::kernel::glob::GlobPattern;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
+use crate::kernel::text::glob::GlobPattern;
 
 #[cfg(test)]
 #[path = "actor_selection_test.rs"]
