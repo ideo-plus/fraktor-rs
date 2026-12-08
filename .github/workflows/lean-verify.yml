@@ -224,10 +224,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.LEAN_DIR }}/.lake/build
-          key: lean-self-${{ runner.arch }}-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-${{ github.sha }}
+          key: lean-self-v2-${{ runner.arch }}-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-${{ github.sha }}
           restore-keys: |
-            lean-self-${{ runner.arch }}-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-
+            lean-self-v2-${{ runner.arch }}-${{ env.AENEAS_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-
 
+      # Aeneas's lakefile.lean sets `precompileModules := (IO.getEnv "CI").isNone` on AeneasMeta.
+      # Unsetting CI matches the prebuilt Aeneas archive traces while keeping GITHUB_ACTIONS=true
+      # for heavyQueueGuard, avoiding a ~180s rebuild of all Aeneas modules on every run.
       - name: lake build (proofs against the regenerated Lean)
         working-directory: ${{ env.LEAN_DIR }}
         run: |
@@ -244,14 +247,14 @@ jobs:
           copy_if_changed "$GITHUB_WORKSPACE/out/gen_syn_check/Judge.lean" syn-check/SynCheck/Judge.lean
           copy_if_changed "$GITHUB_WORKSPACE/out/gen_ledger_domain/Types.lean" ledger-domain/LedgerDomain/Types.lean
           copy_if_changed "$GITHUB_WORKSPACE/out/gen_ledger_domain/Funs.lean" ledger-domain/LedgerDomain/Funs.lean
-          lake build 2>&1 | tee "$GITHUB_WORKSPACE/out/lake_build.log"
+          env -u CI lake build 2>&1 | tee "$GITHUB_WORKSPACE/out/lake_build.log"
           if grep -n "declaration uses .sorry." "$GITHUB_WORKSPACE/out/lake_build.log"; then exit 1; fi
 
       - name: Axioms of the syn-check judge's theorems
         working-directory: ${{ env.LEAN_DIR }}
         run: |
           set -euo pipefail
-          lake env lean syn-check/Axioms.lean | tee "$GITHUB_WORKSPACE/out/syn_check_axioms.txt"
+          env -u CI lake env lean syn-check/Axioms.lean | tee "$GITHUB_WORKSPACE/out/syn_check_axioms.txt"
           if grep -n "sorryAx" "$GITHUB_WORKSPACE/out/syn_check_axioms.txt"; then exit 1; fi
 
       # RestartHistory (#1687): the theorems may use only Lean's three standard axioms, so a
@@ -260,7 +263,7 @@ jobs:
         working-directory: ${{ env.LEAN_DIR }}
         run: |
           set -euo pipefail
-          lake env lean RestartHistory/Axioms.lean | tee "$GITHUB_WORKSPACE/out/restart_history_axioms.txt"
+          env -u CI lake env lean RestartHistory/Axioms.lean | tee "$GITHUB_WORKSPACE/out/restart_history_axioms.txt"
           python3 - "$GITHUB_WORKSPACE/out/restart_history_axioms.txt" <<'PY'
           import re, sys
           text = open(sys.argv[1]).read()
@@ -275,7 +278,7 @@ jobs:
         working-directory: ${{ env.LEAN_DIR }}
         run: |
           set -euo pipefail
-          lake env lean ledger-domain/LedgerDomain/Axioms.lean | tee "$GITHUB_WORKSPACE/out/ledger_domain_axioms.txt"
+          env -u CI lake env lean ledger-domain/LedgerDomain/Axioms.lean | tee "$GITHUB_WORKSPACE/out/ledger_domain_axioms.txt"
           if grep -v "depends on axioms: \[propext, Classical.choice, Quot.sound\]$" \
               "$GITHUB_WORKSPACE/out/ledger_domain_axioms.txt" | grep -q .; then exit 1; fi
 
@@ -284,8 +287,8 @@ jobs:
         working-directory: ${{ env.LEAN_DIR }}
         run: |
           set -euo pipefail
-          lake build round_up_cases
-          lake exe round_up_cases > "$GITHUB_WORKSPACE/out/round_up_cases.txt"
+          env -u CI lake build round_up_cases
+          env -u CI lake exe round_up_cases > "$GITHUB_WORKSPACE/out/round_up_cases.txt"
           cargo run --quiet --locked --release --manifest-path correspondence/Cargo.toml \
             < "$GITHUB_WORKSPACE/out/round_up_cases.txt" | tee "$GITHUB_WORKSPACE/out/correspondence.txt"
 
