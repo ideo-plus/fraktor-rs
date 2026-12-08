@@ -288,16 +288,16 @@ module system_termination {
     requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase, keepRegistrations, keepEnd,
     keepDeferred,
   }
-  // The drive takes the reserved end once the `receive` has returned.
   // `terminate()` from outside: the end starts, and nothing has ended yet.
   action terminateStarts = request(System)
   // The caller drives the system, and the end runs. The model takes the
   // end's own steps after it.
   action driveEnd = all {
     requested != Idle, region == "none",
-    requested' = requested, log' = log, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
+    requested' = requested, log' = log, keepLogMeta, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
     keepRegistrations, keepEnd, keepRegion, keepDeferred,
   }
+  // The drive takes the reserved end once the `receive` has returned.
   action settleReserved = all {
     region == "none", reserved, requested == Idle,
     requested' = System, reserved' = false, region' = region,
