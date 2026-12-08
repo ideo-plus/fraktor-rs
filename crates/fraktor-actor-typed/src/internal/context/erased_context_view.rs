@@ -29,10 +29,8 @@ use fraktor_actor_kernel::kernel::scheduler::Cancellable;
 use crate::{
   actor_ref::ActorRef,
   behavior::Behavior,
-  context::{
-    ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter, ErasedTimerSchedulerView,
-    ScheduleOncePayload,
-  },
+  context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
+  internal::context::{ErasedActorContext, ErasedTimerSchedulerView},
   logging::ActorLogger,
   timer::TimerScheduler,
 };

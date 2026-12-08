@@ -30,8 +30,10 @@ use fraktor_actor_kernel::kernel::{
 use spin::Mutex;
 
 use crate::{
-  internal::timer::{ActorTimer, ActorTimersHandle, TimerGeneration, TimerInterceptDecision, TimerMsg},
-  timer::{TimerKey, TimerSchedulerImpl},
+  internal::timer::{
+    ActorTimer, ActorTimersHandle, TimerGeneration, TimerInterceptDecision, TimerMsg, TimerSchedulerImpl,
+  },
+  timer::TimerKey,
 };
 
 /// Hands out a distinct owner to each set of timers.

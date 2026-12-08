@@ -24,11 +24,15 @@ mod actor_timers;
 mod actor_timers_handle;
 mod timer_generation;
 mod timer_intercept_decision;
+mod timer_key_inner;
 mod timer_msg;
+mod timer_scheduler_impl;
 
 pub(crate) use actor_timer::ActorTimer;
 pub(crate) use actor_timers::ActorTimers;
 pub(crate) use actor_timers_handle::ActorTimersHandle;
 pub(crate) use timer_generation::TimerGeneration;
 pub(crate) use timer_intercept_decision::TimerInterceptDecision;
+pub(crate) use timer_key_inner::TimerKeyInner;
 pub(crate) use timer_msg::TimerMsg;
+pub use timer_scheduler_impl::TimerSchedulerImpl;

@@ -17,7 +17,7 @@
 //! The reference a test probe hands out.
 
 use fraktor_actor_kernel::kernel::{actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
-use fraktor_actor_typed::actor_ref::{ActorRef, ActorRefImpl};
+use fraktor_actor_typed::{actor_ref::ActorRef, internal::actor_ref::ActorRefImpl};
 
 use crate::test_probe::probe_command::ProbeCommand;
 

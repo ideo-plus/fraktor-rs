@@ -26,8 +26,10 @@ use fraktor_actor_kernel::kernel::{actor::Props, actor_ref::ActorRef as ClassicA
 
 use crate::{
   behavior::Behavior,
-  context::{ErasedActorContext, ErasedContextView},
-  internal::adapter::{ActorAdapter, CarriedMessage},
+  internal::{
+    adapter::{ActorAdapter, CarriedMessage},
+    context::{ErasedActorContext, ErasedContextView},
+  },
 };
 
 /// The behavior of a child to spawn, with its message type erased.

@@ -27,9 +27,9 @@ use fraktor_actor_kernel::kernel::{actor_path::ActorPath, scheduler::Cancellable
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::Behavior,
-  context::{ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter, ScheduleOncePayload},
+  context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
+  internal::{context::ErasedActorContext, timer::TimerSchedulerImpl},
   logging::ActorLogger,
-  timer::TimerSchedulerImpl,
 };
 
 use crate::behavior_test_kit::{

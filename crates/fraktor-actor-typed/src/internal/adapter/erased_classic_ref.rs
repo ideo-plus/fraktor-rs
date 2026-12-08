@@ -21,7 +21,7 @@ use core::any::Any;
 
 use fraktor_actor_kernel::kernel::{actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
 
-use crate::actor_ref::ActorRefImpl;
+use crate::internal::actor_ref::ActorRefImpl;
 
 /// The reference a context gives back for a child it spawned, before the
 /// caller restores the child's message type.

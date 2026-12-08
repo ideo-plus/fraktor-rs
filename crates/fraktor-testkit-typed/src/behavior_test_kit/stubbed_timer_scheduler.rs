@@ -24,7 +24,8 @@ use std::{
 
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
-  timer::{TimerKey, TimerMode, TimerSchedulerImpl},
+  internal::timer::TimerSchedulerImpl,
+  timer::{TimerKey, TimerMode},
 };
 
 use crate::behavior_test_kit::{effect::Effect, effect_queue::EffectQueue, timer_scheduled::TimerScheduled};

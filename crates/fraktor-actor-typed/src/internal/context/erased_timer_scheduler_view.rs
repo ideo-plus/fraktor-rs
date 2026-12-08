@@ -19,9 +19,9 @@
 use alloc::{boxed::Box, sync::Arc};
 use core::{any::Any, marker::PhantomData, time::Duration};
 
-use crate::timer::{TimerKey, TimerSchedulerImpl};
+use crate::{internal::timer::TimerSchedulerImpl, timer::TimerKey};
 
-/// Shows the timer scheduler an [`ErasedActorContext`](crate::context::ErasedActorContext)
+/// Shows the timer scheduler an [`ErasedActorContext`](crate::internal::context::ErasedActorContext)
 /// returns to a behavior of `U` as its timer scheduler.
 pub(crate) struct ErasedTimerSchedulerView<U> {
   erased: Arc<dyn TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>>,

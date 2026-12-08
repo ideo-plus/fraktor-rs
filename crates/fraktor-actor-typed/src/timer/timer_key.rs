@@ -22,7 +22,7 @@ use core::{
   hash::{Hash, Hasher},
 };
 
-use crate::timer::timer_key_inner::TimerKeyInner;
+use crate::internal::timer::TimerKeyInner;
 
 /// Identifies a timer registered in a [`TimerScheduler`](crate::timer::TimerScheduler).
 ///

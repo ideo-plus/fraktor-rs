@@ -19,8 +19,9 @@
 use alloc::{boxed::Box, sync::Arc};
 
 use crate::{
-  behavior::{Behavior, BehaviorInterceptor, InterceptorBehavior, ReceiveBehavior, Signal},
+  behavior::{Behavior, BehaviorInterceptor, Signal},
   context::ActorContext,
+  internal::behavior::{InterceptorBehavior, ReceiveBehavior},
   stash::StashBuffer,
   timer::TimerScheduler,
 };
