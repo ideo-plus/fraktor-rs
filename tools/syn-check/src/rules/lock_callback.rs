@@ -196,7 +196,7 @@ impl<'ast> Visit<'ast> for FileFacts {
 
   fn visit_item_mod(&mut self, item: &'ast ItemMod) {
     let enclosing_blocks = core::mem::take(&mut self.block_shadows);
-    self.module.push(item.ident.to_string());
+    self.module.push(mod_segment(item, !enclosing_blocks.is_empty()));
     self.traits.add_module(&self.module);
     visit::visit_item_mod(self, item);
     self.module.pop();
@@ -216,12 +216,27 @@ impl<'ast> Visit<'ast> for FileFacts {
   }
 }
 
-/// The names bound by direct `use` items in `block`.
+/// The path segment for `item`. A `mod` declared inside a block gets a
+/// position-tagged segment so it cannot collide with an outer `use` or another
+/// block's `mod` of the same name.
+fn mod_segment(item: &ItemMod, in_block: bool) -> String {
+  if !in_block {
+    return item.ident.to_string();
+  }
+  let start = item.ident.span().start();
+  format!("{}#{}_{}", item.ident, start.line, start.column)
+}
+
+/// The names bound by direct `use` or `mod` items in `block`.
 fn block_use_names(block: &Block) -> BTreeSet<String> {
   let mut names = BTreeSet::new();
   for stmt in &block.stmts {
-    if let Stmt::Item(Item::Use(item_use)) = stmt {
-      names.extend(trait_paths::use_names(&item_use.tree));
+    match stmt {
+      | Stmt::Item(Item::Use(item_use)) => names.extend(trait_paths::use_names(&item_use.tree)),
+      | Stmt::Item(Item::Mod(item_mod)) => {
+        names.insert(item_mod.ident.to_string());
+      },
+      | _ => {},
     }
   }
   names
@@ -320,7 +335,7 @@ impl<'a> Visit<'a> for Items<'a, '_> {
 
   fn visit_item_mod(&mut self, item: &'a ItemMod) {
     let enclosing_blocks = core::mem::take(&mut self.block_shadows);
-    self.module.push(item.ident.to_string());
+    self.module.push(mod_segment(item, !enclosing_blocks.is_empty()));
     visit::visit_item_mod(self, item);
     self.module.pop();
     self.block_shadows = enclosing_blocks;

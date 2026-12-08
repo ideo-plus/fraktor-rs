@@ -185,10 +185,12 @@ fn a_use_in_a_function_body_stays_in_the_body() {
 }
 
 /// 関数本体の中のインライン `mod` 直下の `use` は、その `mod` の import として登録される。
-/// `local` 直下の `use self::defs::Callback` が `Fn()` を親に持つ trait を指すので、17 の代入を報告する。
+/// `local` 直下の `use self::defs::Callback`（19）と `api` 直下の `use self::Callback as Debug`（38）は
+/// `Fn()` を親に持つ trait を指すので報告する。一方、関数内の `mod api` は外側の `use std::fmt as api`
+/// を覆わないので、`OuterHolder<T: api::Debug>` の代入（50）は報告しない。
 #[test]
 fn an_inline_mod_inside_a_function_registers_its_own_uses() {
-  assert_eq!(lines("trait_identity_inline_mod.rs"), vec![17]);
+  assert_eq!(lines("trait_identity_inline_mod.rs"), vec![19, 38]);
 }
 
 /// 先頭に `::` を持つ `use` と経路は外部 crate を指すので、同名のローカル `mod`（`mod std`）へ
