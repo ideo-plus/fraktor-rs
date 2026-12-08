@@ -16,14 +16,17 @@
 
 //! The kernel actor that runs a typed behavior.
 
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
 use core::{
   any::{Any, TypeId},
   convert::Infallible,
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::{Actor, ActorContext as ClassicActorContext, Props, Terminated as ClassicTerminated},
+  actor::{
+    dispatch_settings::DispatchSettings, Actor, ActorContext as ClassicActorContext, Props,
+    Terminated as ClassicTerminated,
+  },
   message::Message,
   supervision::SupervisorStrategy,
 };
@@ -35,6 +38,7 @@ use crate::{
   },
   behavior::{Behavior, Behaviors, Signal, Terminated},
   context::ErasedMessageAdapter,
+  props::{MailboxSelector, Props as TypedProps},
 };
 
 /// A kernel actor that lets a typed behavior handle its messages and
@@ -69,6 +73,23 @@ impl<T: Send + 'static> ActorAdapter<T> {
       message_adapter_ref: None,
       logger: None,
     })
+  }
+
+  /// Returns the kernel recipe of an actor that runs `behavior` as `props`
+  /// choose.
+  ///
+  /// Mirrors `PropsAdapter.apply` (`PropsAdapter.scala:34-47`): a bounded
+  /// selector becomes the kernel mailbox id `bounded-capacity:<N>`, and a
+  /// selector from configuration names its id.
+  pub(crate) fn props_with(behavior: Behavior<T>, props: &TypedProps) -> Props {
+    let classic = Self::props(behavior);
+    match props.mailbox() {
+      | None => classic,
+      | Some(MailboxSelector::Bounded(capacity)) => {
+        classic.with_mailbox(&format!("{}{capacity}", DispatchSettings::BOUNDED_CAPACITY_PREFIX))
+      },
+      | Some(MailboxSelector::FromConfig(path)) => classic.with_mailbox(path),
+    }
   }
 
   fn handle_message(&mut self, classic: &mut ClassicActorContext<'_>, message: T) {
