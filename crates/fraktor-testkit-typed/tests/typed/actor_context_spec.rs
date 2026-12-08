@@ -421,3 +421,59 @@ fn an_actor_context_must_not_allow_null_messages() {
     assert_eq!(error.to_string(), "[null] is not an allowed message");
   }
 }
+
+// #1967 (1/2): Behaviors::with_timers must run on the real ActorSystem via
+// ActorContextAdapter (Pekko ActorContextImpl.scala:117-126, TimerSchedulerImpl.scala).
+#[test]
+fn an_actor_context_with_timers_delivers_single_timer_in_real_system() {
+  let kit = ActorTestKit::new("RealSystemTimersSpec");
+  let probe = kit.create_test_probe::<String>();
+  let reply = probe.actor_ref().clone();
+
+  let _actor = kit.spawn(Behaviors::with_timers(move |timers| {
+    timers.start_single_timer("k", String::from("tick"), std::time::Duration::from_millis(10));
+    let reply = reply.clone();
+    Behaviors::receive_message(move |msg: String| {
+      reply.tell(msg);
+      Behaviors::same()
+    })
+  }));
+
+  probe.expect_message(String::from("tick"));
+}
+
+// #1967 (2/2): ActorContext::schedule_once must schedule on the real
+// ActorSystem via ActorContextAdapter (Pekko ActorContextAdapter.scala:139).
+#[test]
+fn an_actor_context_schedule_once_delivers_message_in_real_system() {
+  let kit = ActorTestKit::new("RealSystemScheduleOnceSpec");
+  let probe = kit.create_test_probe::<String>();
+  let reply = probe.actor_ref().clone();
+
+  let _actor = kit.spawn(Behaviors::setup(move |context: &mut dyn ActorContext<String>| {
+    let _cancellable = context.schedule_once(std::time::Duration::from_millis(10), &reply, String::from("scheduled"));
+    Behaviors::empty()
+  }));
+
+  probe.expect_message(String::from("scheduled"));
+}
+
+// #1967: a cancelled `schedule_once` sends nothing, as the reservation of
+// Pekko's `ActorContextAdapter.scheduleOnce` (ActorContextAdapter.scala:139)
+// drops its message once cancelled.
+#[test]
+fn an_actor_context_schedule_once_cancelled_sends_nothing_in_real_system() {
+  let kit = ActorTestKit::new("RealSystemScheduleOnceCancelSpec");
+  let probe = kit.create_test_probe::<String>();
+  let reply = probe.actor_ref().clone();
+
+  let _actor = kit.spawn(Behaviors::setup(move |context: &mut dyn ActorContext<String>| {
+    let cancellable = context.schedule_once(std::time::Duration::from_millis(50), &reply, String::from("cancelled"));
+    assert!(cancellable.cancel());
+    context.schedule_once(std::time::Duration::from_millis(100), &reply, String::from("after"));
+    Behaviors::empty()
+  }));
+
+  probe.expect_message(String::from("after"));
+  probe.expect_no_message();
+}
