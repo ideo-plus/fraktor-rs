@@ -1,7 +1,7 @@
 import HeavyQueueGuard
 /-
 Proofs about `ReceiveTimeoutState`
-(`crates/fraktor-actor-kernel/src/kernel/actor/receive_timeout_state.rs`, #1704),
+(`crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs`, #1704),
 against the Spec translated from `crates/fraktor-actor/specs/receive_timeout.qnt`:
 
 | `receive_timeout.qnt`           | theorem                                          |
@@ -25,7 +25,9 @@ against the Spec translated from `crates/fraktor-actor/specs/receive_timeout.qnt
 
 Layer 1 proves each Aeneas-extracted `ReceiveTimeoutState` method against `Spec.checked`
 and version-advancement semantics (including `wrapping_add(1) ≠ self` for all `u32`).
-Layer 2 proves the composed actor-cell transitions driven by `Executor`.
+Layer 2 proves the composed actor-cell transitions driven by `Executor`
+(for `restart`, scoped to restarts whose `post_restart` hook does not change the receive timeout
+setting, matching `Spec.restart` in `receive_timeout.qnt`).
 Layer 3 proves all 7 pure state-machine invariants hold on `initState`, are preserved by
 every `Spec.Step`, and therefore hold on every `Spec.Reachable` state.
 -/
@@ -34,8 +36,10 @@ import ReceiveTimeout.Spec
 
 namespace ReceiveTimeout.Proofs
 
-open Aeneas Aeneas.Std Result fraktor_actor_kernel
-open kernel.actor.receive_timeout_setting kernel.actor.receive_timeout_state
+open Aeneas Aeneas.Std Result fraktor_actor_kernel_domain
+open receive_timeout.receive_timeout_setting
+open receive_timeout.receive_timeout_task
+open receive_timeout.receive_timeout_state
 
 /-! ## Abstraction maps from extracted Rust types to `ReceiveTimeout.Spec` -/
 
@@ -431,8 +435,10 @@ theorem rust_child_terminated_refines (s : ReceiveTimeoutState)
     obtain ⟨s', hset, hto, htask, _, _⟩ := set_receive_timeout_refines s hookSetting
     exact ⟨s', hset, hto, htask⟩
 
-/- Informal: `restart` runs the failed influencing message check (`cancel_task` then `check true`)
-and then `finishRecreate`'s `check true`; the setting survives and `task` matches `Spec.restart`. -/
+/- Informal: `restart` (scoped to restarts whose `post_restart` hook does not change the
+receive timeout setting, matching `Spec.restart`) runs the failed influencing message check
+(`cancel_task` then `check true`) and then `finishRecreate`'s `check true`; the setting survives
+and `task` matches `Spec.restart`. -/
 theorem rust_restart_refines (s : ReceiveTimeoutState) (d1 d2 : core.time.Duration) :
     ∃ s1 s2 s3,
       ReceiveTimeoutState.cancel_task s = ok s1 ∧

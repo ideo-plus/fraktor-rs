@@ -25,4 +25,5 @@
 
 #![no_std]
 
+pub mod receive_timeout;
 pub mod supervision;
