@@ -26,26 +26,27 @@
 // or waits on a condition, which is where the run's state has no woken
 // waiter. The conditions count their enrolled waiters for that.
 
-use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
-use std::fmt;
-use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::{
+  cell::Cell,
+  collections::{BTreeMap, VecDeque},
+  fmt,
+  panic::{self, AssertUnwindSafe},
+  sync::{Arc, Condvar, Mutex},
+  thread::{self, JoinHandle},
+  time::{Duration, Instant},
+};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_adaptor_std::CondvarQueueCondition;
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::bounded_blocking_queue::{
-  BackingQueue, BoundedBlockingQueue, PriorityBackingQueue, Tagged,
+use fraktor_actor_kernel::kernel::{
+  actor_path::ActorPath,
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  bounded_blocking_queue::{BackingQueue, BoundedBlockingQueue, PriorityBackingQueue, Tagged},
+  dispatch::{BoundedPriorityQueue, MessagePriority, MessageQueue},
+  executor::ShardBoundary,
+  message::{Envelope, Message},
+  sync::SpinLockFactory,
 };
-use fraktor_actor_kernel::kernel::dispatch::{BoundedPriorityQueue, MessagePriority, MessageQueue};
-use fraktor_actor_kernel::kernel::executor::ShardBoundary;
-use fraktor_actor_kernel::kernel::message::{Envelope, Message};
-use fraktor_actor_kernel::kernel::sync::SpinLockFactory;
 use fraktor_actor_port::{ConditionTicket, QueueCondition, QueueConditionFactory};
 use serde::Deserialize;
 
@@ -53,46 +54,107 @@ const CAPACITY: usize = 2;
 // How long the replay waits for the threads to settle.
 const SETTLE: Duration = Duration::from_secs(5);
 
-// A condition that counts the waiters a signal has not reached yet. The
-// count and the condition change under one lock, so a signal never falls
-// between them.
+#[derive(Default)]
+struct CountingWaiters {
+  next: u64,
+  enrolled: VecDeque<u64>,
+  timed: VecDeque<u64>,
+  signalled: Vec<u64>,
+  expired: Vec<u64>,
+}
+
+impl CountingWaiters {
+  fn take(list: &mut Vec<u64>, ticket: u64) -> bool {
+    let Some(at) = list.iter().position(|id| *id == ticket) else {
+      return false;
+    };
+    list.swap_remove(at);
+    true
+  }
+}
+
+// A condition that tracks enrolled waiters in FIFO order and lets the replay
+// expire a specific timed waiter (even behind an unbounded waiter) without
+// waking or removing earlier waiters.
 #[derive(Default)]
 struct CountingCondition {
-  enrolled: Mutex<usize>,
-  condition: CondvarQueueCondition,
+  waiters: Mutex<CountingWaiters>,
+  wakeup: Condvar,
 }
 
 impl CountingCondition {
   fn waiting(&self) -> usize {
-    *self.enrolled.lock().unwrap()
+    self.waiters.lock().unwrap().enrolled.len()
+  }
+
+  fn timed_waiting(&self) -> usize {
+    self.waiters.lock().unwrap().timed.len()
+  }
+
+  fn expire_timed(&self) {
+    let mut waiters = self.waiters.lock().unwrap();
+    let ticket = waiters.timed.pop_front().expect("a timed waiter is parked");
+    waiters.enrolled.retain(|id| *id != ticket);
+    waiters.expired.push(ticket);
+    drop(waiters);
+    self.wakeup.notify_all();
   }
 }
 
 impl QueueCondition for CountingCondition {
   fn enroll(&self) -> ConditionTicket {
-    let mut enrolled = self.enrolled.lock().unwrap();
-    *enrolled += 1;
-    self.condition.enroll()
+    let mut waiters = self.waiters.lock().unwrap();
+    let ticket = waiters.next;
+    waiters.next = ticket.wrapping_add(1);
+    waiters.enrolled.push_back(ticket);
+    ConditionTicket::new(ticket)
   }
 
   fn await_signal(&self, ticket: ConditionTicket) {
-    self.condition.await_signal(ticket);
+    let mut waiters = self.waiters.lock().unwrap();
+    while !CountingWaiters::take(&mut waiters.signalled, ticket.value()) {
+      waiters = self.wakeup.wait(waiters).unwrap();
+    }
   }
 
   fn await_signal_for(&self, ticket: ConditionTicket, timeout: Duration) -> Duration {
-    self.condition.await_signal_for(ticket, timeout)
+    let id = ticket.value();
+    let mut waiters = self.waiters.lock().unwrap();
+    if waiters.enrolled.contains(&id) && !waiters.timed.contains(&id) {
+      waiters.timed.push_back(id);
+    }
+    loop {
+      if CountingWaiters::take(&mut waiters.signalled, id) {
+        waiters.timed.retain(|timed| *timed != id);
+        return timeout;
+      }
+      if CountingWaiters::take(&mut waiters.expired, id) {
+        return Duration::ZERO;
+      }
+      waiters = self.wakeup.wait(waiters).unwrap();
+    }
   }
 
   fn signal(&self) {
-    let mut enrolled = self.enrolled.lock().unwrap();
-    *enrolled = enrolled.saturating_sub(1);
-    self.condition.signal();
+    let mut waiters = self.waiters.lock().unwrap();
+    if let Some(ticket) = waiters.enrolled.pop_front() {
+      waiters.timed.retain(|id| *id != ticket);
+      waiters.signalled.push(ticket);
+      drop(waiters);
+      self.wakeup.notify_all();
+    }
   }
 
   fn signal_all(&self) {
-    let mut enrolled = self.enrolled.lock().unwrap();
-    *enrolled = 0;
-    self.condition.signal_all();
+    let mut waiters = self.waiters.lock().unwrap();
+    if waiters.enrolled.is_empty() {
+      return;
+    }
+    let enrolled = std::mem::take(&mut waiters.enrolled);
+    waiters.timed.clear();
+    waiters.signalled.extend(enrolled);
+    drop(waiters);
+    self.wakeup.notify_all();
   }
 }
 
@@ -170,6 +232,9 @@ struct Row {
   received: Vec<(i64, i64)>,
   last_polled: i64,
   last_offer_accepted: bool,
+  last_removed: bool,
+  last_peeked: i64,
+  last_drained: Vec<i64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -180,6 +245,9 @@ struct Observed {
   received: BTreeMap<i64, i64>,
   last_polled: i64,
   last_offer_accepted: bool,
+  last_removed: bool,
+  last_peeked: i64,
+  last_drained: Vec<i64>,
 }
 
 impl Row {
@@ -199,6 +267,9 @@ impl Row {
       received: self.received.iter().copied().collect(),
       last_polled: self.last_polled,
       last_offer_accepted: self.last_offer_accepted,
+      last_removed: self.last_removed,
+      last_peeked: self.last_peeked,
+      last_drained: self.last_drained.clone(),
     }
   }
 }
@@ -220,17 +291,23 @@ impl fmt::Display for Departure {
   }
 }
 
+type PutterHandle = JoinHandle<Option<bool>>;
+type TakerHandle = JoinHandle<(bool, Option<i64>)>;
+
 struct World<B: Backing> {
   queue: Arc<BoundedBlockingQueue<Value, B>>,
   not_empty: Arc<CountingCondition>,
   not_full: Arc<CountingCondition>,
-  putters: Vec<(i64, JoinHandle<()>)>,
-  takers: Vec<(i64, JoinHandle<i64>)>,
+  putters: Vec<(i64, bool, PutterHandle)>,
+  takers: Vec<(i64, bool, TakerHandle)>,
   received: BTreeMap<i64, i64>,
   next_value: i64,
   next_taker: i64,
   last_polled: i64,
   last_offer_accepted: bool,
+  last_removed: bool,
+  last_peeked: i64,
+  last_drained: Vec<i64>,
 }
 
 impl<B: Backing> World<B> {
@@ -255,6 +332,9 @@ impl<B: Backing> World<B> {
       next_taker: 0,
       last_polled: -1,
       last_offer_accepted: false,
+      last_removed: false,
+      last_peeked: -1,
+      last_drained: Vec::new(),
     }
   }
 
@@ -265,14 +345,39 @@ impl<B: Backing> World<B> {
         let value = self.next_value;
         self.next_value += 1;
         let queue = Arc::clone(&self.queue);
-        self.putters.push((value, thread::spawn(move || queue.put(Value(value)))));
+        self.putters.push((
+          value,
+          false,
+          thread::spawn(move || {
+            queue.put(Value(value));
+            None
+          }),
+        ));
       },
+      | "offerTimeout" => {
+        let value = self.next_value;
+        self.next_value += 1;
+        let queue = Arc::clone(&self.queue);
+        self.putters.push((
+          value,
+          true,
+          thread::spawn(move || Some(queue.offer_timeout(Value(value), PUSH_TIME_OUT).is_ok())),
+        ));
+      },
+      | "offerTimeoutExpires" => self.not_full.expire_timed(),
       | "takeElement" => {
         let taker = self.next_taker;
         self.next_taker += 1;
         let queue = Arc::clone(&self.queue);
-        self.takers.push((taker, thread::spawn(move || queue.take().0)));
+        self.takers.push((taker, false, thread::spawn(move || (false, Some(queue.take().0)))));
       },
+      | "pollTimeout" => {
+        let taker = self.next_taker;
+        self.next_taker += 1;
+        let queue = Arc::clone(&self.queue);
+        self.takers.push((taker, true, thread::spawn(move || (true, queue.poll_timeout(PUSH_TIME_OUT).map(|v| v.0)))));
+      },
+      | "pollTimeoutExpires" => self.not_empty.expire_timed(),
       | "offer" => {
         let value = self.next_value;
         self.next_value += 1;
@@ -290,6 +395,15 @@ impl<B: Backing> World<B> {
         PANICKY.with(|panicky| panicky.set(false));
         assert!(removed.is_err(), "the element equality panics inside the removal");
       },
+      | "removeElement" => {
+        let target = self.queue.to_vec().last().copied().unwrap_or(Value(-1));
+        self.last_removed = self.queue.remove(&target);
+      },
+      | "removeMissing" => self.last_removed = self.queue.remove(&Value(-1)),
+      | "peekElement" => self.last_peeked = self.queue.peek().map_or(-1, |value| value.0),
+      | "drainAll" => self.drain_to(None),
+      | "drainOne" => self.drain_to(Some(1)),
+      | "drainZero" => self.drain_to(Some(0)),
       | "pollElement" => self.last_polled = self.queue.poll().map_or(-1, |value| value.0),
       | "clear" => self.queue.clear(),
       | "signalNotFullFromOutside" => self.not_full.signal(),
@@ -298,20 +412,46 @@ impl<B: Backing> World<B> {
     }
   }
 
+  fn drain_to(&mut self, max_elements: Option<usize>) {
+    let mut target = Vec::new();
+    match max_elements {
+      | Some(max) => {
+        let _count = self.queue.drain_to_max(Some(&mut target), max);
+      },
+      | None => {
+        let _count = self.queue.drain_to(Some(&mut target));
+      },
+    }
+    self.last_drained = target.into_iter().map(|value| value.0).collect();
+  }
+
   // Joins the threads that returned, and answers whether every other one
-  // waits on a condition.
+  // waits on a condition (with timed waiters registered in `timed`).
   fn settled(&mut self) -> bool {
-    let (done, waiting): (Vec<_>, Vec<_>) = self.putters.drain(..).partition(|(_, handle)| handle.is_finished());
+    let (done, waiting): (Vec<_>, Vec<_>) = self.putters.drain(..).partition(|(_, _, handle)| handle.is_finished());
     self.putters = waiting;
-    for (_, handle) in done {
-      handle.join().expect("a putter returned");
+    for (_, _, handle) in done {
+      if let Some(accepted) = handle.join().expect("a putter returned") {
+        self.last_offer_accepted = accepted;
+      }
     }
-    let (done, waiting): (Vec<_>, Vec<_>) = self.takers.drain(..).partition(|(_, handle)| handle.is_finished());
+    let (done, waiting): (Vec<_>, Vec<_>) = self.takers.drain(..).partition(|(_, _, handle)| handle.is_finished());
     self.takers = waiting;
-    for (taker, handle) in done {
-      self.received.insert(taker, handle.join().expect("a taker returned"));
+    for (taker, _, handle) in done {
+      let (timed, polled) = handle.join().expect("a taker returned");
+      if let Some(value) = polled {
+        self.received.insert(taker, value);
+      }
+      if timed {
+        self.last_polled = polled.unwrap_or(-1);
+      }
     }
-    self.putters.len() + self.takers.len() == self.not_full.waiting() + self.not_empty.waiting()
+    let timed_putters = self.putters.iter().filter(|(_, timed, _)| *timed).count();
+    let timed_takers = self.takers.iter().filter(|(_, timed, _)| *timed).count();
+    self.putters.len() == self.not_full.waiting()
+      && self.takers.len() == self.not_empty.waiting()
+      && timed_putters == self.not_full.timed_waiting()
+      && timed_takers == self.not_empty.timed_waiting()
   }
 
   fn settle(&mut self) -> bool {
@@ -326,9 +466,9 @@ impl<B: Backing> World<B> {
   }
 
   fn observe(&self) -> Observed {
-    let mut parked_putters: Vec<i64> = self.putters.iter().map(|(value, _)| *value).collect();
+    let mut parked_putters: Vec<i64> = self.putters.iter().map(|(value, _, _)| *value).collect();
     parked_putters.sort_unstable();
-    let mut parked_takers: Vec<i64> = self.takers.iter().map(|(taker, _)| *taker).collect();
+    let mut parked_takers: Vec<i64> = self.takers.iter().map(|(taker, _, _)| *taker).collect();
     parked_takers.sort_unstable();
     Observed {
       queue: self.queue.to_vec().into_iter().map(|value| value.0).collect(),
@@ -337,6 +477,9 @@ impl<B: Backing> World<B> {
       received: self.received.clone(),
       last_polled: self.last_polled,
       last_offer_accepted: self.last_offer_accepted,
+      last_removed: self.last_removed,
+      last_peeked: self.last_peeked,
+      last_drained: self.last_drained.clone(),
     }
   }
 }
@@ -612,6 +755,9 @@ impl Replayed for MailboxWorld {
       received: self.received.clone(),
       last_polled: self.last_polled,
       last_offer_accepted: self.last_offer_accepted,
+      last_removed: false,
+      last_peeked: -1,
+      last_drained: Vec::new(),
     }
   }
 }
@@ -650,6 +796,17 @@ struct Runs {
   late_retry_takes_room_test: Option<Vec<Row>>,
   late_retry_gives_up_when_full_test: Option<Vec<Row>>,
   panicking_remove_keeps_elements_test: Option<Vec<Row>>,
+  offer_timeout_accepts_and_wakes_taker_test: Option<Vec<Row>>,
+  offer_timeout_expires_when_full_test: Option<Vec<Row>>,
+  offer_timeout_expires_behind_put_test: Option<Vec<Row>>,
+  offer_timeout_wakes_on_room_test: Option<Vec<Row>>,
+  poll_timeout_takes_and_wakes_putter_test: Option<Vec<Row>>,
+  poll_timeout_expires_when_empty_test: Option<Vec<Row>>,
+  poll_timeout_expires_behind_take_test: Option<Vec<Row>>,
+  poll_timeout_wakes_on_put_test: Option<Vec<Row>>,
+  remove_wakes_putter_and_handles_missing_test: Option<Vec<Row>>,
+  peek_preserves_queue_test: Option<Vec<Row>>,
+  drain_to_moves_fifo_and_wakes_putter_test: Option<Vec<Row>>,
 }
 
 fn runs(json: &str) -> Vec<(&'static str, Vec<Row>)> {
@@ -668,6 +825,17 @@ fn runs(json: &str) -> Vec<(&'static str, Vec<Row>)> {
     ("lateRetryTakesRoomTest", runs.late_retry_takes_room_test),
     ("lateRetryGivesUpWhenFullTest", runs.late_retry_gives_up_when_full_test),
     ("panickingRemoveKeepsElementsTest", runs.panicking_remove_keeps_elements_test),
+    ("offerTimeoutAcceptsAndWakesTakerTest", runs.offer_timeout_accepts_and_wakes_taker_test),
+    ("offerTimeoutExpiresWhenFullTest", runs.offer_timeout_expires_when_full_test),
+    ("offerTimeoutExpiresBehindPutTest", runs.offer_timeout_expires_behind_put_test),
+    ("offerTimeoutWakesOnRoomTest", runs.offer_timeout_wakes_on_room_test),
+    ("pollTimeoutTakesAndWakesPutterTest", runs.poll_timeout_takes_and_wakes_putter_test),
+    ("pollTimeoutExpiresWhenEmptyTest", runs.poll_timeout_expires_when_empty_test),
+    ("pollTimeoutExpiresBehindTakeTest", runs.poll_timeout_expires_behind_take_test),
+    ("pollTimeoutWakesOnPutTest", runs.poll_timeout_wakes_on_put_test),
+    ("removeWakesPutterAndHandlesMissingTest", runs.remove_wakes_putter_and_handles_missing_test),
+    ("peekPreservesQueueTest", runs.peek_preserves_queue_test),
+    ("drainToMovesFifoAndWakesPutterTest", runs.drain_to_moves_fifo_and_wakes_putter_test),
   ]
   .into_iter()
   .filter_map(|(name, rows)| rows.map(|rows| (name, rows)))
@@ -677,7 +845,7 @@ fn runs(json: &str) -> Vec<(&'static str, Vec<Row>)> {
 #[test]
 fn bounded_blocking_queue_replays_the_runs() {
   let runs = runs(include_str!("bounded_blocking_queue_traces.json"));
-  assert_eq!(runs.len(), 13, "the fixture holds every positive run");
+  assert_eq!(runs.len(), 24, "the fixture holds every positive run");
   for (run, rows) in runs {
     if let Err(departure) = replay(&rows) {
       panic!("{run}: {departure}");
@@ -733,17 +901,24 @@ fn assert_departs_where_the_mutant_does(
   }
 }
 
+const MUTANT_FIXTURES: [(&str, &str); 11] = [
+  ("signal_dropped", include_str!("bounded_blocking_queue_signal_dropped_traces.json")),
+  ("poll_no_signal", include_str!("bounded_blocking_queue_poll_no_signal_traces.json")),
+  ("put_no_signal", include_str!("bounded_blocking_queue_put_no_signal_traces.json")),
+  ("no_recheck", include_str!("bounded_blocking_queue_no_recheck_traces.json")),
+  ("gives_up_at_deadline", include_str!("bounded_blocking_queue_gives_up_at_deadline_traces.json")),
+  ("panic_empties", include_str!("bounded_blocking_queue_panic_empties_traces.json")),
+  ("offer_timeout_no_signal", include_str!("bounded_blocking_queue_offer_timeout_no_signal_traces.json")),
+  ("poll_timeout_no_signal", include_str!("bounded_blocking_queue_poll_timeout_no_signal_traces.json")),
+  ("remove_no_signal", include_str!("bounded_blocking_queue_remove_no_signal_traces.json")),
+  ("peek_removes", include_str!("bounded_blocking_queue_peek_removes_traces.json")),
+  ("drain_no_signal", include_str!("bounded_blocking_queue_drain_no_signal_traces.json")),
+];
+
 #[test]
 fn bounded_blocking_queue_rejects_each_mutant() {
   let positive = runs(include_str!("bounded_blocking_queue_traces.json"));
-  for (mutant, json) in [
-    ("signal_dropped", include_str!("bounded_blocking_queue_signal_dropped_traces.json")),
-    ("poll_no_signal", include_str!("bounded_blocking_queue_poll_no_signal_traces.json")),
-    ("put_no_signal", include_str!("bounded_blocking_queue_put_no_signal_traces.json")),
-    ("no_recheck", include_str!("bounded_blocking_queue_no_recheck_traces.json")),
-    ("gives_up_at_deadline", include_str!("bounded_blocking_queue_gives_up_at_deadline_traces.json")),
-    ("panic_empties", include_str!("bounded_blocking_queue_panic_empties_traces.json")),
-  ] {
+  for (mutant, json) in MUTANT_FIXTURES {
     let runs = runs(json);
     assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
     for (run, rows) in runs {
@@ -789,7 +964,7 @@ fn bounded_priority_queue_rejects_each_mutant_through_the_mailbox_protocol() {
 #[test]
 fn bounded_blocking_queue_replays_the_runs_on_a_priority_backing_queue() {
   let runs = runs(include_str!("bounded_blocking_queue_traces.json"));
-  assert_eq!(runs.len(), 13, "the fixture holds every positive run");
+  assert_eq!(runs.len(), 24, "the fixture holds every positive run");
   for (run, rows) in runs {
     if let Err(departure) = replay_on_priority(&rows) {
       panic!("{run}: {departure}");
@@ -800,14 +975,7 @@ fn bounded_blocking_queue_replays_the_runs_on_a_priority_backing_queue() {
 #[test]
 fn bounded_blocking_queue_on_a_priority_backing_queue_rejects_each_mutant() {
   let positive = runs(include_str!("bounded_blocking_queue_traces.json"));
-  for (mutant, json) in [
-    ("signal_dropped", include_str!("bounded_blocking_queue_signal_dropped_traces.json")),
-    ("poll_no_signal", include_str!("bounded_blocking_queue_poll_no_signal_traces.json")),
-    ("put_no_signal", include_str!("bounded_blocking_queue_put_no_signal_traces.json")),
-    ("no_recheck", include_str!("bounded_blocking_queue_no_recheck_traces.json")),
-    ("gives_up_at_deadline", include_str!("bounded_blocking_queue_gives_up_at_deadline_traces.json")),
-    ("panic_empties", include_str!("bounded_blocking_queue_panic_empties_traces.json")),
-  ] {
+  for (mutant, json) in MUTANT_FIXTURES {
     let runs = runs(json);
     assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
     for (run, rows) in runs {
