@@ -1,0 +1,1018 @@
+# SPDX-License-Identifier: Apache-2.0
+# actor_lifecycle 領域の結び（#2096）。読むのは tools/requirements-trace/requirements_trace.py。
+# シナリオから EARS への結びは scenarios.feature のタグが正で、ここには書かない。
+domain: actor_lifecycle
+domain_code: LC
+quint:
+  specs:
+    - spec: crates/fraktor-actor/specs/actor_termination.qnt
+      invariant_root: invariant
+      step_action: step
+      model_internal: [init, step]
+    - spec: crates/fraktor-actor/specs/system_termination.qnt
+      invariant_root: invariant
+      step_action: step
+      model_internal: [init, step]
+    - spec: crates/fraktor-actor/specs/top_level_attach.qnt
+      invariant_root: invariant
+      step_action: step
+      model_internal: [init, step]
+    - spec: crates/fraktor-actor/specs/termination_callback_end.qnt
+      invariant_root: invariant
+      step_action: step
+      model_internal: [init, step]
+    - spec: crates/fraktor-actor/specs/actor_system_close.qnt
+      invariant_root: invariant
+      step_action: step
+      model_internal: [init, step, returned]
+    - spec: crates/fraktor-actor/specs/coordinated_shutdown_system.qnt
+      invariant_root: invariant
+      step_action: step
+      model_internal: [init, step, idle]
+    - spec: crates/fraktor-actor/specs/coordinated_shutdown_tasks.qnt
+      invariant_root: invariant
+      step_action: step
+      model_internal: [init, step]
+    - spec: crates/fraktor-actor/specs/constructor_children.qnt
+      invariant_root: invariant
+      step_action: step
+      model_internal: [init, step, idle]
+    - spec: crates/fraktor-actor/specs/child_terminated_siblings.qnt
+      invariant_root: invariant
+      step_action: step
+      model_internal: [init, step]
+pekko:
+  ref: v2.0.0
+  commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
+ledger:
+  nodes:
+    - actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
+    - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    - actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+
+scenarios:
+  SCN-LC-001:
+    quint_runs:
+      - top_level_attach::startsInTheGuardianTurnTest
+      - top_level_attach::queueIsBuiltInTheGuardianTurnTest
+      - top_level_attach::poolStartsInTheGuardianTurnTest
+      - top_level_attach::systemStartsInTheGuardianTurnTest
+    quint_invariants:
+      - top_level_attach::queueBuiltInTheGuardianTurn
+      - top_level_attach::waitsForTheGuardian
+      - top_level_attach::healthyActorStartsOnce
+      - top_level_attach::keepsTheOrder
+    quint_actions:
+      - top_level_attach::attach
+      - top_level_attach::tell
+      - top_level_attach::drive
+    mbt_replays: [mbt-replays/top-level-attach.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_system_spec.rs::reliably_creates_waves_of_actors
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:440-490
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:291-297
+  SCN-LC-002:
+    quint_runs:
+      - top_level_attach::queueFailureReturnsTheHandleTest
+      - top_level_attach::queueFailureFailsInitializationTest
+      - top_level_attach::routeeRefusalReturnsTheHandleTest
+      - top_level_attach::routeeRefusalFailsTheGuardianTest
+      - top_level_attach::systemQueueFailureReturnsTheHandleTest
+      - top_level_attach::systemQueueFailureFailsInitializationTest
+      - top_level_attach::systemRouteeRefusalFailsTheGuardianTest
+    quint_invariants:
+      - top_level_attach::queueFailureFailsInitialization
+      - top_level_attach::routeeRefusalFailsTheGuardian
+      - top_level_attach::onlyARefusedRouteeStopsTheSystem
+    quint_actions:
+      - top_level_attach::attach
+      - top_level_attach::drive
+    mbt_replays:
+      - mbt-replays/top-level-attach.json
+      - mbt-replays/top-level-attach-build-at-attach.json
+      - mbt-replays/top-level-attach-refuse-pool.json
+      - mbt-replays/top-level-attach-refuse-queue.json
+      - mbt-replays/top-level-attach-refuse-system-queue.json
+    rust_tests: []
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:440-520
+  SCN-LC-003:
+    quint_runs:
+      - constructor_children::childAvailableBeforePreStartTest
+      - constructor_children::retryAfterDuplicateThenRestartTest
+    quint_invariants:
+      - constructor_children::constructorCanRegisterChild
+      - constructor_children::stopsWithoutOrphan
+      - constructor_children::stopsBeforeReusingName
+    quint_actions:
+      - constructor_children::reserve
+      - constructor_children::complete
+      - constructor_children::ping
+      - constructor_children::crash
+      - constructor_children::stop
+    mbt_excluded_reason: constructor_children.qnt は quint test と Rust 単体試験で検証し、mbt-replays 登録は未作成
+    rust_tests: []
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/Children.scala:120-260
+  SCN-LC-004:
+    quint_runs:
+      - constructor_children::stopAfterDuplicateTest
+    quint_invariants:
+      - constructor_children::failedConstructorSkipsHooks
+    quint_actions:
+      - constructor_children::reserve
+      - constructor_children::complete
+      - constructor_children::stop
+    mbt_excluded_reason: constructor_children.qnt は quint test で検証し、mbt-replays 登録は未作成
+    rust_tests: []
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/Children.scala:160-240
+  SCN-LC-005:
+    quint_runs:
+      - actor_termination::guardianRestartBudgetTest
+      - actor_termination::parentRestartBudgetTest
+      - actor_termination::aFailedStartThatIsStoppedRunsNoPostStopTest
+      - actor_termination::aRetriedStartStopsTheAttemptsChildrenFirstTest
+      - actor_termination::aRestartWaitsForTheChildrenItStoppedTest
+      - actor_termination::anEscalatedStartFailureIsRetriedAfterTheParentRestartTest
+      - actor_termination::twoRecreatesBehindAFailedStartAreBalancedTest
+      - actor_termination::aRecreateWhileWaitingForChildrenRunsAfterTheWaitTest
+      - actor_termination::anAllForOneRestartRestartsASiblingThatHasNotStartedTest
+      - actor_termination::aParentsRestartRecreatesTheChildrenItKeepsTest
+      - actor_termination::aFailedFromAnOldChildIsDroppedTest
+      - actor_termination::aChildCreatedUnderASuspendedParentGetsItsSuspendsTest
+      - actor_termination::aChildCreatedWhileTheParentWaitsIsRecreatedSuspendedTest
+      - actor_termination::aResumeAnswersThePerpetratorsFailureTest
+      - actor_termination::aResumeAnswersOnlyTheFailedChildTest
+      - actor_termination::anAllForOneResumeAnswersOnlyTheFailedChildTest
+      - actor_termination::aTopLevelActorTellsTheGuardianWhenItsDeciderFailsTest
+      - actor_termination::aRecreateWhileWaitingInCreationIsKeptTest
+      - actor_termination::untoldEscalationStillTellsAnEscalatedFailureTest
+      - actor_termination::aFailedStartStoppedFromOutsideIsCreatedAgainTest
+      - actor_termination::aSurvivorThatFailedToStartIsStoppedByTheDecisionTest
+      - actor_termination::aSurvivorThatFailedToStartIsCreatedAgainAndRestartedTest
+      - actor_termination::aStoppingParentsResumeCreatesAFailedStartAgainTest
+      - actor_termination::aStaleFailedEnvelopeSkipsSuspendAndRecreatesUnsuspendedTest
+      - actor_termination::aNonExceptionFailureEscalatesByDefaultTest
+      - actor_termination::aStaleFailedEnvelopeSkipsTheOldChildsSuspendTest
+      - actor_termination::ignoreStaleFailedEnvelopeSuspendsTheOldChildTest
+      - actor_termination::staleFailedEnvelopeDoesNotSkipNewIncarnationTest
+      - actor_termination::threeLevelMiddleKillRestartsChildChainTest
+      - actor_termination::recreateSameNameChildInHandleChildTerminatedTest
+    quint_invariants:
+      - actor_termination::noReceiveWithoutInstance
+      - actor_termination::noReceiveWhileWaiting
+      - actor_termination::failedStartStaysSuspended
+      - actor_termination::retryWithoutTheAttemptsChildren
+      - actor_termination::restartAfterStoppedChildren
+      - actor_termination::recoveryNotNested
+      - actor_termination::noReceiveUnderAFailedParent
+      - actor_termination::decideWithInstance
+      - actor_termination::recreateWhileSuspended
+      - actor_termination::recreateReachesASuspendedActor
+      - actor_termination::settledMeansResumed
+      - actor_termination::stashOnlyWhileSuspended
+      - actor_termination::sysFailureReachesTheSupervisor
+      - actor_termination::fatalExcludesFailed
+    quint_actions:
+      - actor_termination::spawn
+      - actor_termination::send
+      - actor_termination::stop
+      - actor_termination::runSysWith
+      - actor_termination::receive
+      - actor_termination::tellRest
+      - actor_termination::unwind
+    mbt_replays: [mbt-replays/actor-termination.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_life_cycle_spec.rs::invoke_pre_restart_pre_start_post_restart_when_using_one_for_one_strategy
+      - crates/fraktor-actor/tests/actor_life_cycle_spec.rs::default_for_pre_restart_and_post_restart_calls_post_stop_and_pre_start
+      - crates/fraktor-actor/tests/actor_life_cycle_spec.rs::not_break_supervisor_strategy_due_to_unhandled_exception_in_pre_start
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:70-180
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala:49-115
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala:165-192
+  SCN-LC-006:
+    quint_runs:
+      - actor_termination::aFailedPostRestartLeavesKeptFailedSuspendedUntilParentsStopTest
+      - actor_termination::g2ParentsStopWaitsForTheSameSystemInvokeReplayTest
+      - actor_termination::g2ParentCanDecideAfterReplayTest
+      - actor_termination::postRestartFailureCanBeRetriedAndFatalSurvivesSuccessTest
+      - actor_termination::stalePostRestartUidTakesNoDecisionPermissionOrSendTest
+      - actor_termination::topLevelPostRestartFailureUsesTheGuardiansDefaultStopTest
+      - actor_termination::aPanickingPreRestartStillRestartsTest
+      - actor_termination::aPanickingPreRestartWaitsForTheChildrenItStoppedTest
+      - actor_termination::aPanickingPreRestartDoesNotSkipTheNextPreRestartTest
+    quint_invariants:
+      - actor_termination::postRestartStopFollowsReplay
+      - actor_termination::postRestartStopIsByParent
+      - actor_termination::postRestartStopReachesSiblings
+      - actor_termination::preRestartPanicIsNotFatal
+    quint_actions:
+      - actor_termination::runSysWith
+      - actor_termination::receive
+      - actor_termination::unwind
+    mbt_replays: [mbt-replays/actor-termination.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_life_cycle_spec.rs::invoke_pre_restart_pre_start_post_restart_when_using_one_for_one_strategy
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Actor.scala:615-650
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:90-175
+  SCN-LC-007:
+    quint_runs:
+      - actor_termination::aChildStoppedFromOutsideIsNotWaitedForTest
+      - actor_termination::aChildStoppedByADecisionIsWaitedForTest
+      - actor_termination::aChildStoppedFromOutsideDuringTheRestartWaitIsNotWaitedForTest
+      - actor_termination::childSuspendAndRecreateGoByNameTest
+      - actor_termination::childResumeGoesByNameTest
+      - actor_termination::childTerminateGoesByNameTest
+      - actor_termination::childTerminateOfARetriedStartGoesByNameTest
+    quint_invariants:
+      - actor_termination::restartWaitsForWhatTheParentStopped
+      - actor_termination::childSendsGoByName
+    quint_actions:
+      - actor_termination::spawn
+      - actor_termination::stop
+      - actor_termination::runSysWith
+    mbt_replays: [mbt-replays/actor-termination.json]
+    rust_tests: []
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:180-250
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/Children.scala:180-260
+  SCN-LC-008:
+    quint_runs:
+      - child_terminated_siblings::runningSiblingTest
+      - child_terminated_siblings::queuedSiblingTest
+    quint_invariants:
+      - child_terminated_siblings::invariant
+    quint_actions:
+      - child_terminated_siblings::beginReceive
+      - child_terminated_siblings::endReceive
+      - child_terminated_siblings::stop
+      - child_terminated_siblings::parentRun
+    mbt_excluded_reason: child_terminated_siblings.qnt の再生は child_terminated_siblings_test.rs で実行し、mbt-replays 登録は未作成
+    rust_tests: []
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:320-355
+  SCN-LC-009:
+    quint_runs:
+      - actor_termination::aStopBehindTheCreateRunsAfterPreStartTest
+      - actor_termination::aParentClosesInTheRunOfItsLastChildsNoticeTest
+      - actor_termination::theNameStaysTakenUntilTheParentLearnsTest
+      - actor_termination::aWatchingParentLearnsOfItsChildFirstTest
+    quint_invariants:
+      - actor_termination::noCloseBeforeChildren
+      - actor_termination::noLostChildTerminated
+      - actor_termination::namesHeldWhileLive
+      - actor_termination::heldNamesHaveActors
+      - actor_termination::noticesAfterTheEnd
+      - actor_termination::noticesOnce
+      - actor_termination::postStopOnce
+      - actor_termination::parentLearnsBeforeWatchers
+      - actor_termination::noTerminatedToAStoppingWatcher
+      - actor_termination::createBeforeTerminate
+      - actor_termination::waitsEnd
+    quint_actions:
+      - actor_termination::spawn
+      - actor_termination::stop
+      - actor_termination::runSysWith
+      - actor_termination::tellRest
+    mbt_replays: [mbt-replays/actor-termination.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_life_cycle_spec.rs::not_invoke_pre_restart_and_post_restart_when_never_restarted_using_one_for_one_strategy
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:180-280
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala:84-131
+  SCN-LC-010:
+    quint_runs:
+      - actor_termination::aStuckParentStoppedAgainEndsTest
+      - actor_termination::enteringTerminationSetsFailedSelfAndOverwritesPriorFailedRefTest
+      - actor_termination::enteringTerminationPreservesFailedFatallyTest
+    quint_invariants:
+      - actor_termination::noSpawnWhileTerminating
+      - actor_termination::noRestartWhileTerminating
+      - actor_termination::terminationKeepsOnlyFailed
+      - actor_termination::terminatingMarksSelfFailed
+      - actor_termination::aStopAfterAnUndoEnds
+      - actor_termination::undoneStopStaysSuspended
+    quint_actions:
+      - actor_termination::spawn
+      - actor_termination::stop
+      - actor_termination::runSysWith
+    mbt_replays: [mbt-replays/actor-termination.json]
+    rust_tests: []
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:180-245
+  SCN-LC-011:
+    quint_runs:
+      - actor_termination::postStopFailureLogsErrorAndCompletesTerminateTest
+    quint_invariants:
+      - actor_termination::postStopFailuresAreLogged
+      - actor_termination::postStopFailureStillTerminates
+    quint_actions:
+      - actor_termination::runSysPostStopFail
+    mbt_replays: [mbt-replays/actor-termination.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_life_cycle_spec.rs::log_failures_in_post_stop
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:247-276
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala:132-141
+  SCN-LC-012:
+    quint_runs:
+      - actor_termination::aKilledGuardianStopsEveryActorTest
+      - actor_termination::aFailingGuardianDeciderStopsTheGuardianTest
+      - actor_termination::aFailingGuardianDeciderOnAFailedStartStopsItTest
+      - actor_termination::aFailureUnderADownGuardianIsNotDecidedTest
+      - actor_termination::noTopLevelActorStartsUnderADownGuardianTest
+    quint_invariants:
+      - actor_termination::aDownGuardianLeavesNoActor
+      - actor_termination::guardianGoesDownOnce
+      - actor_termination::noDecisionUnderADownGuardian
+    quint_actions:
+      - actor_termination::killGuardian
+      - actor_termination::spawn
+      - actor_termination::runSysWith
+    mbt_replays: [mbt-replays/actor-termination.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_system_spec.rs::shuts_down_when_user_fails
+      - crates/fraktor-actor/tests/actor_system_spec.rs::shuts_down_when_user_escalates
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:305-325
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:331-338
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:376-393
+  SCN-LC-013:
+    quint_runs:
+      - system_termination::individualTest
+      - system_termination::ordinaryTest
+      - system_termination::terminationHooksTest
+      - system_termination::hookDiedBeforeUserTest
+      - system_termination::hookDiedWhileWaitingTest
+      - system_termination::duplicateHookRegistrationTest
+      - system_termination::stopChildWhileWaitingTest
+      - system_termination::systemFailureTest
+      - system_termination::rootFailureTest
+      - system_termination::terminateFromReceiveTest
+      - system_termination::deferredReplySenderTest
+    quint_invariants:
+      - system_termination::receiveReentryInvariant
+    quint_actions:
+      - system_termination::request
+      - system_termination::requestDeferredReply
+      - system_termination::flushDeferredReply
+      - system_termination::postStop
+      - system_termination::closeRef
+      - system_termination::enterSgTerminating
+      - system_termination::stopSystemChild
+      - system_termination::completeSgHooks
+      - system_termination::runCallbacks
+      - system_termination::callbacksReturn
+      - system_termination::completeWhenTerminated
+      - system_termination::drive
+      - system_termination::reenterTerminate
+      - system_termination::release
+      - system_termination::settleReserved
+      - system_termination::registerHook
+      - system_termination::hookDieBeforeUser
+      - system_termination::hookFinish
+      - system_termination::hookDieWhileWaiting
+      - system_termination::finish
+    mbt_replays: [mbt-replays/system-termination.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_system_spec.rs::runs_termination_callbacks_in_order
+      - crates/fraktor-actor/tests/actor_system_spec.rs::completes_termination_after_termination_callbacks
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/ActorSystem.scala:1100-1155
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:215-252
+  SCN-LC-014:
+    quint_runs: []
+    quint_excluded_reason: 正常経路の登録・コールバック実行は SCN-LC-013（system_termination）で検証し、コールバック中登録拒否とロック外破棄は負の対照 registerFromACallbackTest・refusedCallbackDroppedInTheLockTest と不変条件で見る
+    quint_invariants:
+      - system_termination::registrationClosedInCallbacks
+      - system_termination::refusedCallbackDropped
+    quint_actions:
+      - system_termination::registerCallback
+      - system_termination::reenterRegister
+      - system_termination::runCallbacks
+      - system_termination::callbacksReturn
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_system_spec.rs::rejects_termination_callback_when_already_terminated
+      - crates/fraktor-actor/tests/actor_system_spec.rs::runs_or_rejects_termination_callback_when_shutting_down
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/ActorSystem.scala:1100-1135
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:266-290
+  SCN-LC-015:
+    quint_runs:
+      - termination_callback_end::endFromACallbackTest
+      - termination_callback_end::endFromACallbackWithoutASiblingTest
+      - termination_callback_end::endOnTheNextDriveTest
+      - termination_callback_end::noEndTest
+      - termination_callback_end::terminateFromACallbackTest
+      - termination_callback_end::terminateFromACallbackWithoutASiblingTest
+      - termination_callback_end::terminateThenGoOnTest
+    quint_invariants:
+      - termination_callback_end::completedOnlyAfterTheCallbacks
+      - termination_callback_end::everyAcceptedNoticeRuns
+      - termination_callback_end::noticesRunOnce
+      - termination_callback_end::wokenOnce
+    quint_actions:
+      - termination_callback_end::stopFirst
+      - termination_callback_end::stopSecond
+      - termination_callback_end::stopUser
+      - termination_callback_end::nestedRun
+      - termination_callback_end::terminate
+      - termination_callback_end::callbackReturns
+      - termination_callback_end::drive
+    mbt_replays:
+      - mbt-replays/termination-callback-end.json
+      - mbt-replays/termination-callback-end-terminate.json
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_system_spec.rs::completes_termination_after_termination_callbacks
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/ActorSystem.scala:1110-1145
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:215-252
+  SCN-LC-016:
+    quint_runs:
+      - actor_system_close::closeDrivesToTheEndTest
+      - actor_system_close::closeTimesOutTest
+    quint_invariants:
+      - actor_system_close::invariant
+    quint_actions:
+      - actor_system_close::callClose
+      - actor_system_close::answer
+      - actor_system_close::closeLoop
+    mbt_excluded_reason: actor_system_close.qnt の再生は actor_system_close_replay_test.rs で実行し、mbt-replays 登録は未作成
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_system_spec.rs::close_method_terminates_actor_system
+      - crates/fraktor-actor/tests/actor_system_scala213_plus_spec.rs::leaving_scope_terminates_the_actor_system
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/ActorSystem.scala:1135-1145
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:339-352
+  SCN-LC-017:
+    quint_runs:
+      - coordinated_shutdown_system::terminateWaitsForTheActorTest
+      - coordinated_shutdown_system::terminateWithoutTasksTest
+      - coordinated_shutdown_system::runEndsTheSystemTest
+      - coordinated_shutdown_system::notRunByTerminateTest
+      - coordinated_shutdown_system::terminateDirectlyWhileARunWaitsTest
+    quint_invariants:
+      - coordinated_shutdown_system::invariant
+    quint_actions:
+      - coordinated_shutdown_system::terminate
+      - coordinated_shutdown_system::runCustom
+      - coordinated_shutdown_system::stopActor
+    mbt_replays: [mbt-replays/coordinated-shutdown-system.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_terminate_actor_system
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_be_run_by_actor_system_terminate
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_not_be_run_by_actor_system_terminate_when_run_by_actor_system_terminate_is_off
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_support_actor_termination_tasks_with_a_stop_message
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/CoordinatedShutdown.scala:500-650
+      - actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala:536-572
+      - actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala:696-707
+  SCN-LC-018:
+    quint_runs:
+      - coordinated_shutdown_tasks::runOrderedPhasesTest
+      - coordinated_shutdown_tasks::cancelShutdownTasksTest
+      - coordinated_shutdown_tasks::registerAndCancelWhileRunningTest
+      - coordinated_shutdown_tasks::runFromPhaseOnceTest
+      - coordinated_shutdown_tasks::startFromUnknownPhaseTest
+      - coordinated_shutdown_tasks::continueAfterTimeoutOrFailureTest
+      - coordinated_shutdown_tasks::abortAtDeadlineTest
+      - coordinated_shutdown_tasks::abortOnFailureTest
+      - coordinated_shutdown_tasks::lateStartTimesOutTest
+      - coordinated_shutdown_tasks::skipDisabledPhaseTest
+    quint_invariants:
+      - coordinated_shutdown_tasks::failsOnlyWithoutRecover
+      - coordinated_shutdown_tasks::reasonIsKept
+      - coordinated_shutdown_tasks::resultIsFinal
+      - coordinated_shutdown_tasks::runsOnlyWhenItsPhaseOpens
+      - coordinated_shutdown_tasks::cancelIsFinal
+      - coordinated_shutdown_tasks::phasesOpenInOrder
+      - coordinated_shutdown_tasks::phaseEndsWhenSettled
+    quint_actions:
+      - coordinated_shutdown_tasks::start
+      - coordinated_shutdown_tasks::register
+      - coordinated_shutdown_tasks::cancel
+      - coordinated_shutdown_tasks::complete
+      - coordinated_shutdown_tasks::tick
+    mbt_replays:
+      - mbt-replays/coordinated-shutdown-tasks-runs.json
+      - mbt-replays/coordinated-shutdown-tasks-mutants.json
+    rust_tests:
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_run_ordered_phases
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_cancel_shutdown_tasks
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_honor_registration_and_cancellation_in_later_phases
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_cancel_tasks_across_threads
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_run_from_a_given_phase
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_only_run_once
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_continue_after_timeout_or_failure
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_abort_if_recover_is_off
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_skip_tasks_in_disabled_phase
+      - crates/fraktor-actor/tests/coordinated_shutdown_spec.rs::coordinated_shutdown_must_be_possible_to_add_tasks_in_later_phase_from_task_in_earlier_phase
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/CoordinatedShutdown.scala:520-750
+      - actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala:142-499
+
+negative_control_runs:
+  constructor_children::rejectFirstChildBreaksInvariantTest:
+    ears_ids: [EARS-LC-003]
+    breaks: [constructor_children::constructorCanRegisterChild]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  constructor_children::skipStopCleanupBreaksInvariantTest:
+    ears_ids: [EARS-LC-003]
+    breaks: [constructor_children::stopsWithoutOrphan]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  constructor_children::retryBeforeCleanupBreaksInvariantTest:
+    ears_ids: [EARS-LC-003]
+    breaks: [constructor_children::stopsBeforeReusingName]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  actor_termination::g2NewStopInterruptingReplayIsDetectedTest:
+    ears_ids: [EARS-LC-006]
+    breaks: [actor_termination::postRestartStopFollowsReplay]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::g2AllForOneStopMissingSiblingIsDetectedTest:
+    ears_ids: [EARS-LC-006]
+    breaks: [actor_termination::postRestartStopReachesSiblings]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::directPostRestartStopIsDetectedTest:
+    ears_ids: [EARS-LC-006]
+    breaks: [actor_termination::postRestartStopIsByParent]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::postRestartSelfStopAtTheTailIsDetectedTest:
+    ears_ids: [EARS-LC-006]
+    breaks: [actor_termination::postRestartStopIsByParent]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::stalePostRestartUidWithoutAChildCheckConsumesPermissionTest:
+    ears_ids: [EARS-LC-006]
+    breaks: [actor_termination::recreateReachesASuspendedActor]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::closeWithChildrenLosesTheChildsNoticeTest:
+    ears_ids: [EARS-LC-009]
+    breaks: [actor_termination::noCloseBeforeChildren, actor_termination::noLostChildTerminated]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::notifyBeforePostStopTellsTheWatcherTooEarlyTest:
+    ears_ids: [EARS-LC-009]
+    breaks: [actor_termination::noticesAfterTheEnd]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::watchersFirstLetsTheParentSeeTerminatedFirstTest:
+    ears_ids: [EARS-LC-009]
+    breaks: [actor_termination::parentLearnsBeforeWatchers]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::earlyNameReleaseFreesTheNameOfALiveActorTest:
+    ears_ids: [EARS-LC-009]
+    breaks: [actor_termination::namesHeldWhileLive]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::syncStopClosesBeforeTheCreateTest:
+    ears_ids: [EARS-LC-009]
+    breaks: [actor_termination::createBeforeTerminate]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::keepWatchingSendsTerminatedToAStoppingActorTest:
+    ears_ids: [EARS-LC-009]
+    breaks: [actor_termination::noTerminatedToAStoppingWatcher]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::noCreationWaitKeepsTheAttemptsChildrenTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::retryWithoutTheAttemptsChildren]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::noRecreationWaitRestartsBeforeTheChildrenGoTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::restartAfterStoppedChildren]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::noTerminateToChildrenWaitsForeverTest:
+    ears_ids: [EARS-LC-009]
+    breaks: [actor_termination::waitsEnd]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::notifyTwiceTellsTheWatcherTwiceTest:
+    ears_ids: [EARS-LC-009]
+    breaks: [actor_termination::noticesOnce]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::keepSuspendedLeavesARestartedActorSuspendedTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::settledMeansResumed]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::noSuspendChildrenLetsAChildReceiveUnderAFailedParentTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::noReceiveUnderAFailedParent]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::noStashWhenFailedDecidesWithoutAnInstanceTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::decideWithInstance]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::noStashWhileWaitingNestsTheRestartTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::recoveryNotNested]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::dropRecreateWhileWaitingLeavesTheActorSuspendedTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::settledMeansResumed]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::ignoreUndecidedRecreateLeavesTheChildSuspendedTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::settledMeansResumed]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::noSurvivorRecreateLeavesTheChildSuspendedTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::settledMeansResumed]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::noChildCheckRecreatesAnUnsuspendedChildTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::recreateReachesASuspendedActor]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::noSuspendInheritanceLetsANewChildReceiveUnderAFailedParentTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::noReceiveUnderAFailedParent]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::resumeWithoutCauseLeavesThePerpetratorFailedTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::noReceiveUnderAFailedParent]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::noSuspendFirstRecreatesAnUnsuspendedSiblingTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::recreateReachesASuspendedActor]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::suspendThePerpetratorLeavesItSuspendedTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::settledMeansResumed]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::handleRecreateUnderCreationRunsInsideTheWaitTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::recoveryNotNested]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::untoldEscalationLeavesTheParentSuspendedTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::settledMeansResumed]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::guardianIgnoresFailureLeavesTheTopLevelActorTest:
+    ears_ids: [EARS-LC-012]
+    breaks: [actor_termination::aDownGuardianLeavesNoActor]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::guardianKeepsSpawningStartsATopLevelActorTest:
+    ears_ids: [EARS-LC-012]
+    breaks: [actor_termination::aDownGuardianLeavesNoActor]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::preRestartPanicAbortsLeavesTheActorSuspendedTest:
+    ears_ids: [EARS-LC-006]
+    breaks: [actor_termination::settledMeansResumed]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::preRestartPanicFatalRunsALaterRecreateTest:
+    ears_ids: [EARS-LC-006]
+    breaks: [actor_termination::preRestartPanicIsNotFatal]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::decideUnderADownGuardianGoesDownTwiceTest:
+    ears_ids: [EARS-LC-012]
+    breaks: [actor_termination::guardianGoesDownOnce, actor_termination::noDecisionUnderADownGuardian]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::markAnyStopWaitsForAChildStoppedFromOutsideTest:
+    ears_ids: [EARS-LC-007]
+    breaks: [actor_termination::restartWaitsForWhatTheParentStopped]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::markAnyStopWaitsForAChildStoppedDuringTheRestartWaitTest:
+    ears_ids: [EARS-LC-007]
+    breaks: [actor_termination::restartWaitsForWhatTheParentStopped]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::unmarkedStopDecisionRestartsBeforeTheStoppedChildHasGoneTest:
+    ears_ids: [EARS-LC-007]
+    breaks: [actor_termination::restartWaitsForWhatTheParentStopped]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::stashWhileTerminatingDropsTheRecreateTest:
+    ears_ids: [EARS-LC-010]
+    breaks: [actor_termination::terminationKeepsOnlyFailed]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::restartWhileTerminatingRestartsAStoppingChildTest:
+    ears_ids: [EARS-LC-010]
+    breaks: [actor_termination::noRestartWhileTerminating]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::noRestopWhileTerminatingLeavesTheStuckParentTest:
+    ears_ids: [EARS-LC-010]
+    breaks: [actor_termination::aStopAfterAnUndoEnds]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::assertBugGoesOnRestartingTest:
+    ears_ids: [EARS-LC-006]
+    breaks: [actor_termination::recreateWhileSuspended, actor_termination::sysFailureReachesTheSupervisor]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::unwindBugEndsTheProcessTest:
+    ears_ids: [EARS-LC-006]
+    breaks: [actor_termination::sysFailureReachesTheSupervisor]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::resumeSiblingsWakesASiblingThatWaitsForItsDecisionTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::recreateReachesASuspendedActor]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::noSetFailedOnTerminateLeavesFailedUnsetTest:
+    ears_ids: [EARS-LC-010]
+    breaks: [actor_termination::terminatingMarksSelfFailed]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::creationOrderChildrenSuspendsTheOlderChildFirstTest:
+    ears_ids: [EARS-LC-007]
+    breaks: [actor_termination::childSendsGoByName]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::creationOrderTerminateStopsTheOlderChildFirstTest:
+    ears_ids: [EARS-LC-007]
+    breaks: [actor_termination::childSendsGoByName]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::threeLevelMiddleKillNoSurvivorRecreateTest:
+    ears_ids: [EARS-LC-005]
+    breaks: [actor_termination::settledMeansResumed]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::spawnWhileTerminatingViolatesInvariantTest:
+    ears_ids: [EARS-LC-010]
+    breaks: [actor_termination::noSpawnWhileTerminating]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::postStopFailureUnloggedViolatesInvariantTest:
+    ears_ids: [EARS-LC-011]
+    breaks: [actor_termination::postStopFailuresAreLogged]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  actor_termination::postStopFailureAbortsTerminateViolatesInvariantTest:
+    ears_ids: [EARS-LC-011]
+    breaks: [actor_termination::postStopFailureStillTerminates]
+    mbt_replays: [mbt-replays/actor-termination-mutants.json]
+  system_termination::terminateAtOnceInTheReceiveTest:
+    ears_ids: [EARS-LC-013]
+    breaks: [system_termination::receiveReentryInvariant]
+    mbt_replays: [mbt-replays/system-termination-terminate-at-once.json]
+  system_termination::registerFromACallbackTest:
+    ears_ids: [EARS-LC-014]
+    breaks: [system_termination::registrationClosedInCallbacks]
+    mbt_replays: [mbt-replays/system-termination-register-from-a-callback.json]
+  system_termination::refusedCallbackDroppedInTheLockTest:
+    ears_ids: [EARS-LC-014]
+    breaks: [system_termination::refusedCallbackDropped]
+    mbt_replays: [mbt-replays/system-termination-refused-callback-dropped-in-the-lock.json]
+  system_termination::deferredReplyRecipientAsSenderTest:
+    ears_ids: [EARS-LC-013]
+    breaks: [system_termination::receiveReentryInvariant]
+    mbt_replays: [mbt-replays/system-termination-deferred-reply-recipient-as-sender.json]
+  termination_callback_end::bugEndsInsideTheCallbackTest:
+    ears_ids: [EARS-LC-015]
+    breaks:
+      - termination_callback_end::completedOnlyAfterTheCallbacks
+      - termination_callback_end::everyAcceptedNoticeRuns
+    mbt_replays: [mbt-replays/termination-callback-end-defects.json]
+  termination_callback_end::bugTerminateEndsInsideTheCallbackTest:
+    ears_ids: [EARS-LC-015]
+    breaks:
+      - termination_callback_end::completedOnlyAfterTheCallbacks
+      - termination_callback_end::everyAcceptedNoticeRuns
+    mbt_replays: [mbt-replays/termination-callback-end-defects.json]
+  coordinated_shutdown_system::unwiredTest:
+    ears_ids: [EARS-LC-017]
+    breaks: [coordinated_shutdown_system::invariant]
+    mbt_replays: [mbt-replays/coordinated-shutdown-system-unwired.json]
+
+source_cases:
+  # ActorLifeCycleSpec.scala (7 cases)
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
+    case: invoke preRestart, preStart, postRestart when using OneForOneStrategy
+    scenarios: [SCN-LC-005, SCN-LC-006]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
+    case: default for preRestart and postRestart is to call postStop and preStart respectively
+    scenarios: [SCN-LC-005, SCN-LC-009]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
+    case: not invoke preRestart and postRestart when never restarted using OneForOneStrategy
+    scenarios: [SCN-LC-009]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
+    case: log failures in postStop
+    scenarios: [SCN-LC-011]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
+    case: clear the behavior stack upon restart
+    other_domain:
+      domain: hot_swap
+      spec: crates/fraktor-actor/specs/hot_swap.qnt
+      reason: become/unbecome の振る舞いスタックと再起動時の初期化は hot_swap.qnt が持つ
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
+    case: not break supervisor strategy due to unhandled exception in preStart
+    scenarios: [SCN-LC-005]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala
+    case: have a non null context after termination
+    gaps: [GAP-LC-002]
+
+  # ActorSystemSpec.scala (20 cases)
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: reject common invalid names
+    gaps: [GAP-LC-003]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: reject all invalid names
+    gaps: [GAP-LC-003]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: allow valid names
+    gaps: [GAP-LC-003]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: log dead letters
+    other_domain:
+      domain: dead_letter_listener
+      spec: crates/fraktor-actor/specs/dead_letter_listener.qnt
+      reason: DeadLetter の記録は dead_letter_listener.qnt が持つ
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: log dead letters sent without sender reference
+    other_domain:
+      domain: dead_letter_listener
+      spec: crates/fraktor-actor/specs/dead_letter_listener.qnt
+      reason: sender なし DeadLetter の記録は dead_letter_listener.qnt が持つ
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: run termination callbacks in order
+    scenarios: [SCN-LC-013, SCN-LC-015]
+    gaps: [GAP-LC-004]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: awaitTermination after termination callbacks
+    scenarios: [SCN-LC-013, SCN-LC-015]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: return isTerminated status correctly
+    gaps: [GAP-LC-005]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: throw RejectedExecutionException when shutdown
+    scenarios: [SCN-LC-014]
+    gaps: [GAP-LC-004]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: throw RejectedExecutionException or run termination callback when shutting down
+    scenarios: [SCN-LC-014]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: reliably create waves of actors
+    scenarios: [SCN-LC-001]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: find actors that just have been created
+    other_domain:
+      domain: selection_incarnation
+      spec: crates/fraktor-actor/specs/selection_incarnation.qnt
+      reason: 生成直後のアクター検索（actorSelection / Identify）は selection_incarnation.qnt が持つ
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: reliable deny creation of actors while shutting down
+    other_domain:
+      domain: terminated_system_operations
+      spec: crates/fraktor-actor/specs/terminated_system_operations.qnt
+      reason: 終了中・終了後のシステムでのアクター生成拒否は terminated_system_operations.qnt が持つ
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: shut down when /user fails
+    scenarios: [SCN-LC-012, SCN-LC-013]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: close method terminates ActorSystem
+    scenarios: [SCN-LC-016]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: "Scala's Using automatically terminates ActorSystem"
+    scenarios: [SCN-LC-016]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: allow configuration of guardian supervisor strategy
+    other_domain:
+      domain: user_guardian_supervision
+      spec: crates/fraktor-actor/specs/user_guardian_supervision.qnt
+      reason: /user ガーディアンの監督戦略設定は user_guardian_supervision.qnt が持つ
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: shut down when /user escalates
+    scenarios: [SCN-LC-012, SCN-LC-013]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: not allow top-level actor creation with custom guardian
+    other_domain:
+      domain: custom_guardian
+      spec: crates/fraktor-actor/specs/custom_guardian.qnt
+      reason: カスタムガーディアン時のトップレベル生成拒否は custom_guardian.qnt が持つ
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala
+    case: not include username in toString
+    gaps: [GAP-LC-006]
+
+  # CoordinatedShutdownSpec.scala (31 cases)
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: sort phases in topological order
+    gaps: [GAP-LC-007]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: detect cycles in phases (non-DAG)
+    gaps: [GAP-LC-007]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: have pre-defined phases from config
+    gaps: [GAP-LC-007]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: run ordered phases
+    scenarios: [SCN-LC-018]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: cancel shutdown tasks
+    scenarios: [SCN-LC-018]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: re-register the same task if requested
+    gaps: [GAP-LC-008]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: honor registration and cancellation in later phases
+    scenarios: [SCN-LC-018]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: cancel tasks across threads
+    scenarios: [SCN-LC-018]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: run from a given phase
+    scenarios: [SCN-LC-018]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: only run once
+    scenarios: [SCN-LC-018]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: continue after timeout or failure
+    scenarios: [SCN-LC-018]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: abort if recover=off
+    scenarios: [SCN-LC-018]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: skip tasks in disabled phase
+    scenarios: [SCN-LC-018]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: be possible to add tasks in later phase from task in earlier phase
+    scenarios: [SCN-LC-018]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: parse phases from config
+    gaps: [GAP-LC-007]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: default exit code to 0
+    gaps: [GAP-LC-007]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: default exit code to -1 when the Reason is ClusterDowning
+    gaps: [GAP-LC-007]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: terminate ActorSystem
+    scenarios: [SCN-LC-017]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: be run by ActorSystem.terminate
+    scenarios: [SCN-LC-017]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: not be run by ActorSystem.terminate when run-by-actor-system-terminate=off
+    scenarios: [SCN-LC-017]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: not allow terminate-actor-system=off && run-by-actor-system-terminate=on
+    gaps: [GAP-LC-009]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: add and remove user JVM hooks with run-by-jvm-shutdown-hook = off, terminate-actor-system = off
+    gaps: [GAP-LC-009]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: add and remove user JVM hooks with run-by-jvm-shutdown-hook = on, terminate-actor-system = off
+    gaps: [GAP-LC-009]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: add and remove user JVM hooks with run-by-jvm-shutdown-hook = on, terminate-actor-system = on
+    gaps: [GAP-LC-009]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: add and remove user JVM hooks with run-by-jvm-shutdown-hook = on, pekko.jvm-shutdown-hooks = off
+    gaps: [GAP-LC-009]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: access extension after system termination
+    gaps: [GAP-LC-010]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: support actor termination tasks with a stop message
+    scenarios: [SCN-LC-017]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: support actor termination tasks without a stop message
+    gaps: [GAP-LC-010]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: support actor termination tasks for actors that are already shutdown
+    gaps: [GAP-LC-010]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: allow watching the same actor twice in the same phase
+    gaps: [GAP-LC-010]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala
+    case: allow watching the same actor twice in different phases
+    gaps: [GAP-LC-010]
+
+gaps:
+  - id: GAP-LC-001
+    ears_ids: [EARS-LC-001, EARS-LC-002]
+    kind: negative-control-gap
+    issue: "#1852"
+    note: top_level_attach.qnt に不変条件を破る負の対照 run が 0 本（RefuseQueue 等 4 モードが run で未検証）
+  - id: GAP-LC-002
+    kind: missing-in-quint
+    issue: "#2097"
+    note: 停止後も context が非 null であること（ActorLifeCycleSpec.scala:193）はどの .qnt にも無い
+  - id: GAP-LC-003
+    kind: missing-in-quint
+    issue: "#1853"
+    note: 不正アクター名・有効アクター名の検証（ActorSystemSpec.scala:138-166）が top_level_attach.qnt に書かれていない
+  - id: GAP-LC-004
+    kind: partial-in-quint
+    issue: "#1860"
+    note: registerOnTermination の複数コールバック順序と終了後登録拒否（ActorSystemSpec.scala:215-285）が termination_callback_end.qnt に書かれていない
+  - id: GAP-LC-005
+    kind: missing-in-quint
+    issue: "#2097"
+    note: isTerminated の状態問い合わせ遷移（ActorSystemSpec.scala:253）が system_termination.qnt に書かれていない
+  - id: GAP-LC-006
+    kind: missing-in-quint
+    issue: "#2097"
+    note: ActorSystem.toString に username を含めない仕様（ActorSystemSpec.scala:412）はどの .qnt にも無い
+  - id: GAP-LC-007
+    kind: missing-in-quint
+    issue: "#2097"
+    note: CoordinatedShutdown のフェーズ DAG トポロジカルソート・循環検出・設定からの既定フェーズ読み込み・終了コード既定値が coordinated_shutdown_tasks.qnt に無い
+  - id: GAP-LC-008
+    kind: missing-in-quint
+    issue: "#2097"
+    note: CoordinatedShutdown の同名タスク再登録（CoordinatedShutdownSpec.scala:206）が coordinated_shutdown_tasks.qnt に無い
+  - id: GAP-LC-009
+    kind: missing-in-quint
+    issue: "#1866"
+    note: terminate-actor-system = off の挙動・設定矛盾拒否・JVM シャットダウンフック連携（CoordinatedShutdownSpec.scala:573-650）が coordinated_shutdown_system.qnt に書かれていない
+  - id: GAP-LC-010
+    kind: missing-in-quint
+    issue: "#2097"
+    note: システム終了後の CoordinatedShutdown 拡張参照および停止メッセージ無し・既停止・重複監視のアクター終了タスク（CoordinatedShutdownSpec.scala:651,708-755）が .qnt に無い
+  - id: GAP-LC-011
+    ears_ids: [EARS-LC-016]
+    kind: negative-control-gap
+    issue: "#1862"
+    note: actor_system_close.qnt に不変条件を破る負の対照 run が 0 本で、close() の二重呼び出し冪等性も書かれていない
+  - id: GAP-LC-012
+    ears_ids: [EARS-LC-004, EARS-LC-008, EARS-LC-018]
+    kind: negative-control-gap
+    issue: "#2098"
+    note: constructor_children（failedConstructorSkipsHooks）・child_terminated_siblings・coordinated_shutdown_tasks の不変条件を破る負の対照 run が無い

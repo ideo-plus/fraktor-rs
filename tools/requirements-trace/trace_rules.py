@@ -11,8 +11,10 @@ import hashlib
 import json
 import re
 from collections.abc import Iterator
+from pathlib import Path
 
-from trace_model import Domain, Finding, Tree, parse_feature, quint_symbols
+from trace_model import Domain, Finding, Tree, parse_feature
+from trace_quint import QuintSymbols, quint_symbols
 
 STATUSES = {"reverse-draft", "reviewed"}
 REVIEW_FIELDS = ("status", "reviewed_by", "reviewed_at", "reviewed_hash")
@@ -44,10 +46,28 @@ class Context:
         self.negative_controls: dict = domain.links.get("negative_control_runs") or {}
         self.gaps = {g["id"]: g for g in domain.links.get("gaps") or [] if "id" in g}
         quint = domain.quint
-        qnt = tree.read(quint.get("spec", "")) if quint.get("spec") else None
-        self.qnt_missing = qnt is None
-        self.symbols = quint_symbols(qnt or "", quint.get("invariant_root", "invariant"),
-                                     quint.get("step_action", "step"))
+        specs_cfg = quint.get("specs")
+        self.multi_spec = isinstance(specs_cfg, list)
+        self.spec_entries: list[dict] = [e for e in specs_cfg if isinstance(e, dict)] if self.multi_spec else [quint]
+        self.spec_paths: list[str] = [str(e.get("spec") or "") for e in self.spec_entries]
+        self.missing_specs: list[str] = []
+        self.model_internal: set[str] = set(quint.get("model_internal") or [])
+        self.symbols = QuintSymbols()
+        for entry in self.spec_entries:
+            spec_path = str(entry.get("spec") or "")
+            qnt = tree.read(spec_path) if spec_path else None
+            if qnt is None:
+                self.missing_specs.append(spec_path)
+                continue
+            prefix = f"{Path(spec_path).stem}::" if self.multi_spec else ""
+            parsed = quint_symbols(qnt, entry.get("invariant_root", "invariant"), entry.get("step_action", "step"))
+            self.symbols.runs |= {f"{prefix}{name}" for name in parsed.runs}
+            self.symbols.invariants |= {f"{prefix}{name}" for name in parsed.invariants}
+            self.symbols.actions |= {f"{prefix}{name}" for name in parsed.actions}
+            self.symbols.definitions |= {f"{prefix}{name}" for name in parsed.definitions}
+            self.symbols.missing_roots += [f"{prefix}{root}" for root in parsed.missing_roots]
+            self.model_internal |= {f"{prefix}{name}" for name in entry.get("model_internal") or []}
+        self.qnt_missing = bool(self.missing_specs) or not self.spec_entries
 
     def finding(self, rule: str, key: str, message: str) -> Finding:
         return Finding(rule, self.domain.name, key, message)
@@ -59,12 +79,14 @@ QUINT_SPECS = re.compile(r"crates/[^/]+/specs/[^/]+\.qnt")
 def check_load(ctx: Context) -> Iterator[Finding]:
     for error in ctx.domain.load_errors:
         yield ctx.finding("load", error.split(" ")[0], error)
-    spec = str(ctx.domain.quint.get("spec") or "")
-    if ctx.qnt_missing:
-        yield ctx.finding("quint-symbol", "spec", f"quint.spec {spec!r} が無い")
-    elif not QUINT_SPECS.fullmatch(spec):
-        yield ctx.finding("quint-symbol", "spec", f"quint.spec {spec!r} は scripts/quint-check-specs.sh が流す "
-                          "crates/*/specs/*.qnt の外にあり、結んだ run を CI の quint test が見ない")
+    if not ctx.spec_entries:
+        yield ctx.finding("quint-symbol", "spec", "quint.specs が空")
+    for spec in ctx.spec_paths:
+        if spec in ctx.missing_specs:
+            yield ctx.finding("quint-symbol", "spec", f"quint.spec {spec!r} が無い")
+        elif not QUINT_SPECS.fullmatch(spec):
+            yield ctx.finding("quint-symbol", "spec", f"quint.spec {spec!r} は scripts/quint-check-specs.sh が流す "
+                              "crates/*/specs/*.qnt の外にあり、結んだ run を CI の quint test が見ない")
 
 
 def check_ids(ctx: Context) -> Iterator[Finding]:
@@ -171,7 +193,7 @@ def check_quint(ctx: Context) -> Iterator[Finding]:
     for where, kind, name, known in _named(ctx):
         if name not in known:
             yield ctx.finding("quint-symbol", f"{where}.{name}", f"{kind} の {name} が .qnt に無い")
-    internal = set(ctx.domain.quint.get("model_internal") or [])
+    internal = ctx.model_internal
     traced = {(kind, name) for _, kind, name, _ in _named(ctx)}
     for kind, names, sources in (("run", ctx.symbols.runs, ("quint_runs", "run")),
                                  ("invariant", ctx.symbols.invariants, ("quint_invariants", "breaks")),

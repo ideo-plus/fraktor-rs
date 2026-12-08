@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: actor_lifecycle
+domain_code: LC
+requirements:
+  - id: SRS-LC-000
+    parent: null
+    title: Pekko v2.0.0 とのアクターライフサイクル・システム終了・CoordinatedShutdown 互換
+    description: アクターの生成・再起動・停止、ActorSystem の終了と close、CoordinatedShutdown について、Apache Pekko v2.0.0 と外部から観察できる振る舞いが同じであること。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala:49-230
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:138-430
+      - actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala:72-760
+  - id: SRS-LC-001
+    parent: SRS-LC-000
+    title: トップレベル生成とコンストラクタ内での子アクター登録
+    description: トップレベルアクターのガーディアン接続とキュー構築、およびコンストラクタ内での子アクター予約・登録と失敗時の後片付けが原典どおりに行われること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:440-520
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/Children.scala:120-260
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:291-297
+  - id: SRS-LC-002
+    parent: SRS-LC-000
+    title: アクター再起動・ライフサイクルフック・兄弟終了通知
+    description: 再起動時の子待機・中断継承・preRestart / postRestart 失敗処理・名前順配送・子終了時の兄弟参照が原典どおりに保たれること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Actor.scala:615-650
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:70-260
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala:49-192
+  - id: SRS-LC-003
+    parent: SRS-LC-000
+    title: アクター停止・子待機・名前解放・postStop 失敗・ガーディアン停止
+    description: アクター停止時に全子終了を待ってから postStop を 1 回だけ実行し、postStop 失敗時もログ記録のうえ停止完了し、ガーディアン停止で配下全アクターを停止させること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:180-355
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala:116-141
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:331-338
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:376-393
+  - id: SRS-LC-004
+    parent: SRS-LC-000
+    title: ActorSystem の終了順序と終了コールバック制御
+    description: ActorSystem の終了要求でユーザー領域・終了フック・システム領域・終了コールバック・whenTerminated が順序を守って完了し、コールバック中の再入登録を安全に拒否すること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/ActorSystem.scala:1100-1155
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:215-290
+  - id: SRS-LC-005
+    parent: SRS-LC-000
+    title: ActorSystem.close の待機とタイムアウト
+    description: ActorSystem.close が終了を駆動して期限内の終了完了で正常復帰し、期限超過時はタイムアウトとして返ること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/ActorSystem.scala:1135-1145
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:339-352
+  - id: SRS-LC-006
+    parent: SRS-LC-000
+    title: CoordinatedShutdown のシステム連携とフェーズ・タスク実行
+    description: CoordinatedShutdown が ActorSystem.terminate と連携し、フェーズ順序・タスク登録と取消・タイムアウトや失敗時の recover 設定・無効フェーズスキップに従って実行されること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/CoordinatedShutdown.scala:500-750
+      - actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala:142-572
+      - actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala:696-707

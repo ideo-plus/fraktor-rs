@@ -10,9 +10,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import json
-import re
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -80,82 +79,6 @@ class Finding:
 
     def render(self) -> str:
         return f"[{self.rule}] {self.domain}: {self.key}: {self.message}"
-
-
-@dataclass
-class QuintSymbols:
-    runs: set[str] = field(default_factory=set)
-    invariants: set[str] = field(default_factory=set)
-    actions: set[str] = field(default_factory=set)
-    definitions: set[str] = field(default_factory=set)
-    missing_roots: list[str] = field(default_factory=list)
-
-
-_RUN = re.compile(r"^\s*run\s+(\w+)\s*=", re.M)
-_DEFINITION = re.compile(r"^\s*(?:pure\s+)?(?:val|def|action|run|temporal)\s+(\w+)", re.M)
-
-
-def _block_after(text: str, header: re.Pattern) -> str | None:
-    """`header` の直後の `{ ... }` の中身（入れ子の括弧を数える）。"""
-    found = header.search(text)
-    if not found:
-        return None
-    start = text.index("{", found.end() - 1)
-    depth = 0
-    for index in range(start, len(text)):
-        depth += {"{": 1, "}": -1}.get(text[index], 0)
-        if depth == 0:
-            return text[start + 1:index]
-    return None
-
-
-_COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
-
-
-def _strip_comments(text: str) -> str:
-    """`//` と `/* */` のコメントを外し、文字列を空の文字列にする。行の数は変えない。"""
-    def blank(match: re.Match) -> str:
-        found = match.group(0)
-        if found.startswith('"'):
-            return '""'  # 中の括弧とカンマを数えないよう、文字列は空にする
-        return "\n" * found.count("\n")
-    return _COMMENT_OR_STRING.sub(blank, text)
-
-
-def quint_symbols(text: str, invariant_root: str, step_action: str) -> QuintSymbols:
-    """.qnt から run・`invariant_root` の and の項・`step_action` の any の枝の action を拾う。"""
-    text = _strip_comments(text)
-    symbols = QuintSymbols(runs=set(_RUN.findall(text)), definitions=set(_DEFINITION.findall(text)))
-    invariant = _block_after(text, re.compile(rf"\bval\s+{re.escape(invariant_root)}\s*=\s*and\s*\{{"))
-    if invariant is not None:
-        symbols.invariants = set(_top_level_heads(invariant))
-    else:
-        symbols.missing_roots.append(f"val {invariant_root} = and {{ … }}")
-    step = _block_after(text, re.compile(rf"\baction\s+{re.escape(step_action)}\s*=\s*any\s*\{{"))
-    if step is not None:
-        symbols.actions = set(_top_level_heads(step))
-    else:
-        symbols.missing_roots.append(f"action {step_action} = any {{ … }}")
-    return symbols
-
-
-def _top_level_heads(body: str) -> list[str]:
-    """`and { }`・`any { }` の中身を最上位のカンマで項に分け、各項の頭の名前を返す。
-    括弧の中のカンマでは分けない。項の前の `nondet x = …` と `val x = …` の束縛は飛ばす。"""
-    terms, depth, start = [], 0, 0
-    for index, char in enumerate(body):
-        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(char, 0)
-        if char == "," and depth == 0:
-            terms.append(body[start:index])
-            start = index + 1
-    terms.append(body[start:])
-    heads = []
-    for term in terms:
-        lines = [line.strip() for line in term.splitlines() if line.strip()]
-        lines = [line for line in lines if not re.match(r"(?:nondet|val)\s", line)]
-        if lines and (head := re.match(r"(\w+)", lines[0])):
-            heads.append(head.group(1))
-    return heads
 
 
 @dataclass

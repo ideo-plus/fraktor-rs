@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
+from pathlib import Path
 
 from trace_rules import (ISSUE, PEKKO_REF, RUST_TEST, STATUSES, Context, review_hash)
 from trace_model import Finding, REQUIREMENTS
@@ -109,7 +110,7 @@ def check_other_domains(ctx: Context) -> Iterator[Finding]:
 
 
 def check_mbt_and_rust(ctx: Context) -> Iterator[Finding]:
-    spec = ctx.domain.quint.get("spec")
+    valid_specs = set(ctx.spec_paths)
     replays: dict[str, dict | None] = {}
     for where, link in [*ctx.scenario_links.items(), *ctx.negative_controls.items()]:
         runs = link.get("quint_runs") or ([where] if where in ctx.negative_controls else [])
@@ -120,14 +121,19 @@ def check_mbt_and_rust(ctx: Context) -> Iterator[Finding]:
             replay = replays[path]
             if replay is None:
                 yield ctx.finding("mbt", f"{where}.{path}", "MBT の再生の登録が無い")
-            elif replay.get("spec") != spec:
-                yield ctx.finding("mbt", f"{where}.{path}", f"再生の spec {replay.get('spec')!r} が {spec!r} でない")
+            elif replay.get("spec") not in valid_specs:
+                expected = ", ".join(sorted(valid_specs))
+                yield ctx.finding("mbt", f"{where}.{path}", f"再生の spec {replay.get('spec')!r} が {expected!r} でない")
             else:
                 reason = str(link.get("mbt_excluded_reason") or "")
-                for run in set(runs) & set(replay.get("excluded_runs") or []):
-                    if run in reason:
+                replay_stem = Path(str(replay.get("spec") or "")).stem
+                excluded = set(replay.get("excluded_runs") or [])
+                for run in runs:
+                    bare = run.split("::", 1)[1] if "::" in run else run
+                    if "::" in run and run.split("::", 1)[0] != replay_stem:
                         continue
-                    yield ctx.finding("mbt", f"{where}.{run}", f"{run} は {path} の excluded_runs にあり再生されない")
+                    if bare in excluded and run not in reason and bare not in reason:
+                        yield ctx.finding("mbt", f"{where}.{run}", f"{run} は {path} の excluded_runs にあり再生されない")
         if runs and not link.get("mbt_replays") and not link.get("mbt_excluded_reason"):
             yield ctx.finding("mbt", where, "mbt_replays も mbt_excluded_reason も無い")
         for test in link.get("rust_tests") or []:

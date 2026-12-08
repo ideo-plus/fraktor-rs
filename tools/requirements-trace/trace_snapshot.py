@@ -17,13 +17,24 @@ from trace_refs import _pekko_refs, source_case_files
 from trace_rules import PEKKO_REF, Context
 from trace_model import REQUIREMENTS
 
-CASE = re.compile(r'^\s*"((?:[^"\\]|\\.)*)"\s+(?:taggedAs\b[^{]*?)?in\s*\{')
+CASE = re.compile(r'^\s*"((?:[^"\\]|\\.)*)"\s+(?:taggedAs\b[^{]*?)?in(?:\s+new\b[^{]*)?\s*(\{)?\s*$')
 
 
 def spec_cases(text: str) -> list[dict]:
-    """ScalaTest の `"name" in {` のケースを行番号つきで拾う。"""
-    return [{"line": number, "name": m.group(1)} for number, line in enumerate(text.splitlines(), 1)
-            if (m := CASE.match(line))]
+    """ScalaTest の `"name" in {` や `"name" in new Fixture {` のケースを行番号つきで拾う。"""
+    lines = text.splitlines()
+    found = []
+    for index, line in enumerate(lines):
+        m = CASE.match(line)
+        if not m:
+            continue
+        if m.group(2) == "{":
+            found.append({"line": index + 1, "name": m.group(1)})
+            continue
+        next_line = next((l.strip() for l in lines[index + 1:] if l.strip()), "")
+        if next_line.startswith(("{", "new ")):
+            found.append({"line": index + 1, "name": m.group(1)})
+    return found
 
 
 def read_pekko(pekko: Path, commit: str, path: str) -> str | None:

@@ -556,5 +556,115 @@ class PatternTableTests(unittest.TestCase):
             self.assertEqual(matched, [pattern_id], text)
 
 
+class MultiSpecAndSyntaxTests(unittest.TestCase):
+    """複数 .qnt・all { }・and 連鎖・ブロック内 any・ScalaTest new Fixture の拡張テスト。"""
+
+    def test_quint_symbols_parses_and_chain_and_block_step(self):
+        from trace_quint import quint_symbols
+        qnt = """module chain {
+          var x: int
+          action init = x' = 0
+          action inc(n) = x' = x + n
+          action dec = x' = x - 1
+          action unwind = x' = 0
+          action step = {
+            nondet n = Set(1, 2).oneOf()
+            if (x < 0) unwind
+            else any {
+              inc(n),
+              all { x > 0, dec },
+            }
+          }
+          val invA = x >= 0
+          val invB = x < 10
+          val invariant = invA and invB
+          run okTest = init.then(inc(1)).expect(invariant)
+        }"""
+        sym = quint_symbols(qnt, "invariant", "step")
+        self.assertEqual(sym.missing_roots, [])
+        self.assertEqual(sym.invariants, {"invA", "invB"})
+        self.assertEqual(sym.actions, {"inc", "dec", "unwind"})
+        self.assertEqual(sym.runs, {"okTest"})
+
+    def test_quint_symbols_parses_all_inline_invariant_and_nested_any(self):
+        from trace_quint import quint_symbols
+        qnt = """module inline_inv {
+          var x: int
+          action init = x' = 0
+          action a(k) = x' = k
+          action b(k) = x' = k
+          action step = any {
+            nondet k = Set(1).oneOf()
+            any { a(k), b(k) },
+          }
+          val invariant = all {
+            x >= 0,
+            x < 10,
+          }
+          run t = init.expect(invariant)
+        }"""
+        sym = quint_symbols(qnt, "invariant", "step")
+        self.assertEqual(sym.missing_roots, [])
+        self.assertEqual(sym.invariants, {"invariant"})
+        self.assertEqual(sym.actions, {"a", "b"})
+        self.assertEqual(sym.runs, {"t"})
+
+    def test_multi_spec_domain_resolves_prefixed_symbols_and_replays(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            fx = Fixture(Path(tmp))
+            qnt_b = """module mini_b {
+              var y: int
+              action init = y' = 0
+              action flip = y' = 1 - y
+              action step = any { flip }
+              val invariant = all { y >= 0 }
+              run flipTest = init.then(flip).expect(invariant)
+            }"""
+            fx.write("crates/x/specs/mini_b.qnt", qnt_b)
+            fx.write("mbt-replays/mini_b.json", '{"spec": "crates/x/specs/mini_b.qnt", "excluded_runs": []}')
+            fx.links["quint"] = {
+                "specs": [
+                    {"spec": "crates/x/specs/mini.qnt", "invariant_root": "invariant", "step_action": "step",
+                     "model_internal": ["init", "step"]},
+                    {"spec": "crates/x/specs/mini_b.qnt", "invariant_root": "invariant", "step_action": "step",
+                     "model_internal": ["init", "step"]},
+                ],
+            }
+            fx.links["scenarios"]["SCN-MN-001"] = {
+                "quint_runs": ["mini::bumpTest", "mini_b::flipTest"],
+                "quint_invariants": ["mini::nonNegative", "mini_b::invariant"],
+                "quint_actions": ["mini::bump", "mini::reset", "mini_b::flip"],
+                "mbt_replays": ["mbt-replays/mini.json", "mbt-replays/mini_b.json"],
+                "rust_tests": ["crates/x/tests/mini_test.rs::bumps"],
+                "pekko_sources": [f"{SPEC_PATH}:3-5"],
+            }
+            fx.links["negative_control_runs"] = {
+                "mini::brokenTest": {"ears_ids": ["EARS-MN-001"], "breaks": ["mini::nonNegative"],
+                                     "mbt_excluded_reason": "壊れたモード"},
+            }
+            fx.save()
+            self.assertEqual(rt.findings(Tree(fx.root)), [])
+            fx.links["scenarios"]["SCN-MN-001"]["quint_runs"] = ["mini::bumpTest"]
+            fx.save()
+            self.assertIn("quint-untraced", fx.rules())
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_spec_cases_matches_inline_and_multiline_new_fixture(self):
+        scala = '''class CoordinatedSpec {
+  "normal case" in {
+  }
+  "inline fixture" in new Fixture {
+  }
+  "multiline fixture" in
+  new Fixture {
+  }
+}
+'''
+        names = [c["name"] for c in trace_snapshot.spec_cases(scala)]
+        self.assertEqual(names, ["normal case", "inline fixture", "multiline fixture"])
+
+
 if __name__ == "__main__":
     unittest.main()
