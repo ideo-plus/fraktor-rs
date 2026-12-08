@@ -411,7 +411,7 @@ class CheckPrJobsTest(unittest.TestCase):
                 "CHECK_PR_SCRIPT_LOG": str(root / "scripts.log"),
             }
             return subprocess.run(
-                ["bash", str(scripts / "check_pr.sh")], cwd=repo, env=env,
+                ["bash", str(scripts / "check_pr.sh"), "--core-only"], cwd=repo, env=env,
                 capture_output=True, text=True, timeout=60, check=False,
             )
 

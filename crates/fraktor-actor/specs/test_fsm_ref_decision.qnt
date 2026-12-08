@@ -41,12 +41,6 @@
 // `queueDecision` and `receiveDecision` let the replay pause between the
 // parent's send and the machine's turn.
 // `childStops` is the end of the wait.
-// This model is the delivery of a `TestActorRef` or `TestFsmRef` whose recipe
-// names the hand-driven default dispatcher, as Pekko lets a recipe choose
-// (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
-// calling-thread dispatcher, handles a message on the sender's thread (#259,
-// `calling_thread_dispatch.qnt`); the same invariants of that default are not
-// yet modelled here, and #1972 rewrites them.
 module test_fsm_ref_decision {
   type Machine = {
     phase: str,
@@ -263,15 +257,13 @@ module test_fsm_ref_decision {
 
   run queuedRestartLetsDirectCallsFinishTest =
     initWith("restart", "callingThread")
-      .then(queueDecision)
-      .expect(invariant)
       .then(setState(1))
-      .expect(machine.phase == "decisionQueued" and observed.state == 1 and observed.dataGen == 1 and invariant)
+      .expect(machine.phase == "held" and observed.state == 1 and observed.dataGen == 1 and invariant)
       .then(startTimer)
-      .expect(machine.phase == "decisionQueued" and observed.other and invariant)
+      .expect(machine.phase == "held" and observed.other and invariant)
       .then(cancelTimer)
-      .expect(machine.phase == "decisionQueued" and not(observed.named) and observed.other and invariant)
-      .then(receiveDecision)
+      .expect(machine.phase == "held" and not(observed.named) and observed.other and invariant)
+      .then(decide)
       .expect(machine.childStopped and observed == { readable: true, state: 1, dataGen: 2, named: false, other: false }
         and invariant)
 }

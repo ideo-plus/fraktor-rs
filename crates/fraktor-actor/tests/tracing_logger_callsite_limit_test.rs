@@ -49,7 +49,7 @@ fn events_past_the_callsite_limit_carry_the_logger_name_and_the_fields_as_text()
   let mut spec = FraktorSpec::new("TracingLoggerCallsiteLimit");
   let logger = spec.system_mut().actor_of(Props::new(TracingLogger::new));
   let stream = spec.system().event_stream();
-  stream.start_default_loggers(&[logger], LogLevel::Info);
+  stream.start_default_loggers(&[logger], LogLevel::Info).expect("the loggers start");
 
   let mut log = LogPublisher::new(&stream, SOURCE, LogClass::new(0));
   for index in 0..EVENTS {

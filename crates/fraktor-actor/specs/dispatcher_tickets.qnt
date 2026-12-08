@@ -34,12 +34,17 @@ module dispatcher_tickets {
 
   var queued: str -> int
   var sched: str -> bool
-  var work: str -> int
+  var workA: int
+  var workB: int
   // The reservations whose tickets callers are handing over, or 0. Two
-  // senders of one mailbox may hand over at once (`handing` the newer,
-  // `handingOlder` the older); `hand` and `refuse` decide the newer first.
-  var handing: str -> int
-  var handingOlder: str -> int
+  // senders of one mailbox may hand over at once (`handing*` the newer,
+  // `handingOlder*` the older); `hand` and `refuse` decide the newer first.
+  var handingA: int
+  var handingB: int
+  var handingG: int
+  var handingOlderA: int
+  var handingOlderB: int
+  var handingOlderG: int
   var tickets: int
   var parked: int
   var running: str
@@ -50,42 +55,68 @@ module dispatcher_tickets {
   // Ghosts: the mailbox's own refused reservation was taken back (Pekko's
   // idle mailbox), and a run was taken back while the termination drives the
   // work by hand.
-  var withdrawn: str -> bool
+  var withdrawnA: bool
+  var withdrawnB: bool
   var lostWhileTerminating: bool
 
-  def waiting: int = OWNERS.filter(m => queued.get(m) != 0).size()
+  def workOf(m: str): int = if (m == "a") workA else workB
+  def handingOf(m: str): int = if (m == "a") handingA else if (m == "b") handingB else handingG
+  def handingOlderOf(m: str): int = if (m == "a") handingOlderA else if (m == "b") handingOlderB else handingOlderG
+  def withdrawnOf(m: str): bool = if (m == "a") withdrawnA else withdrawnB
+
+  def waiting: int =
+    (if (queued.get("a") != 0) 1 else 0)
+      + (if (queued.get("b") != 0) 1 else 0)
+      + (if (queued.get("g") != 0) 1 else 0)
   def inFlight: int =
-    OWNERS.filter(m => handing.get(m) != 0).size() + OWNERS.filter(m => handingOlder.get(m) != 0).size()
+    (if (handingA != 0) 1 else 0)
+      + (if (handingB != 0) 1 else 0)
+      + (if (handingG != 0) 1 else 0)
+      + (if (handingOlderA != 0) 1 else 0)
+      + (if (handingOlderB != 0) 1 else 0)
+      + (if (handingOlderG != 0) 1 else 0)
   // The owner of the first task of the list: the smallest number waiting.
-  def first: str = OWNERS.filter(m => queued.get(m) != 0 and OWNERS.forall(o =>
-    queued.get(o) == 0 or queued.get(o) >= queued.get(m))).fold("", (_, m) => m)
+  def first: str = {
+    val qa = queued.get("a")
+    val qb = queued.get("b")
+    val qg = queued.get("g")
+    if (qa != 0 and (qb == 0 or qa <= qb) and (qg == 0 or qa <= qg)) "a"
+    else if (qb != 0 and (qg == 0 or qb <= qg)) "b"
+    else if (qg != 0) "g"
+    else ""
+  }
   // The refused reservation `id` of `m` is what waits for `m`.
   def stillWaits(m: str, id: int): bool = queued.get(m) == id
 
   action init = all {
-    queued' = OWNERS.mapBy(_ => 0), sched' = MAILBOXES.mapBy(_ => false), work' = MAILBOXES.mapBy(_ => 0),
-    handing' = OWNERS.mapBy(_ => 0), handingOlder' = OWNERS.mapBy(_ => 0), tickets' = 0, parked' = 0,
-    running' = "", open' = true, terminating' = false, nextId' = 1, reported' = 0,
-    withdrawn' = MAILBOXES.mapBy(_ => false), lostWhileTerminating' = false,
+    queued' = OWNERS.mapBy(_ => 0), sched' = MAILBOXES.mapBy(_ => false), workA' = 0, workB' = 0,
+    handingA' = 0, handingB' = 0, handingG' = 0, handingOlderA' = 0, handingOlderB' = 0, handingOlderG' = 0,
+    tickets' = 0, parked' = 0, running' = "", open' = true, terminating' = false, nextId' = 1, reported' = 0,
+    withdrawnA' = false, withdrawnB' = false, lostWhileTerminating' = false,
   }
 
   // A message to `m`; it reserves the mailbox when the scheduled bit is down.
-  action send(m: str): bool = all {
-    work.get(m) < MAX_WORK,
-    sched.get(m) or handingOlder.get(m) == 0,
-    work' = work.set(m, work.get(m) + 1),
-    withdrawn' = withdrawn.set(m, false),
-    if (not(sched.get(m))) all {
-      sched' = sched.set(m, true),
-      queued' = queued.set(m, nextId),
-      handing' = handing.set(m, nextId),
-      handingOlder' = handingOlder.set(m, handing.get(m)),
-      nextId' = nextId + 1,
-    } else all {
-      sched' = sched, queued' = queued, handing' = handing, handingOlder' = handingOlder, nextId' = nextId,
-    },
-    tickets' = tickets, parked' = parked, running' = running, open' = open, terminating' = terminating,
-    reported' = reported, lostWhileTerminating' = lostWhileTerminating,
+  action send(m: str): bool = {
+    val reserve = not(sched.get(m))
+    all {
+      workOf(m) < MAX_WORK,
+      sched.get(m) or handingOlderOf(m) == 0,
+      workA' = if (m == "a") workA + 1 else workA,
+      workB' = if (m == "b") workB + 1 else workB,
+      withdrawnA' = if (m == "a") false else withdrawnA,
+      withdrawnB' = if (m == "b") false else withdrawnB,
+      sched' = if (reserve) sched.set(m, true) else sched,
+      queued' = if (reserve) queued.set(m, nextId) else queued,
+      handingA' = if (reserve and m == "a") nextId else handingA,
+      handingB' = if (reserve and m == "b") nextId else handingB,
+      handingG' = handingG,
+      handingOlderA' = if (reserve and m == "a") handingA else handingOlderA,
+      handingOlderB' = if (reserve and m == "b") handingB else handingOlderB,
+      handingOlderG' = handingOlderG,
+      nextId' = if (reserve) nextId + 1 else nextId,
+      tickets' = tickets, parked' = parked, running' = running, open' = open, terminating' = terminating,
+      reported' = reported, lostWhileTerminating' = lostWhileTerminating,
+    }
   }
 
   action sendA = send("a")
@@ -93,23 +124,29 @@ module dispatcher_tickets {
 
   // A failed child's notice to its guardian: work of no mailbox.
   action notice = all {
-    queued.get("g") == 0, handing.get("g") == 0, running != "g",
+    queued.get("g") == 0, handingG == 0, running != "g",
     queued' = queued.set("g", nextId),
-    handing' = handing.set("g", nextId),
+    handingG' = nextId,
     nextId' = nextId + 1,
-    handingOlder' = handingOlder, sched' = sched, work' = work, tickets' = tickets, parked' = parked,
-    running' = running, open' = open, terminating' = terminating, reported' = reported, withdrawn' = withdrawn,
-    lostWhileTerminating' = lostWhileTerminating,
+    handingA' = handingA, handingB' = handingB, handingOlderA' = handingOlderA, handingOlderB' = handingOlderB,
+    handingOlderG' = handingOlderG, sched' = sched, workA' = workA, workB' = workB, tickets' = tickets,
+    parked' = parked, running' = running, open' = open, terminating' = terminating, reported' = reported,
+    withdrawnA' = withdrawnA, withdrawnB' = withdrawnB, lostWhileTerminating' = lostWhileTerminating,
   }
 
   // The executor takes the ticket.
   action hand(m: str): bool = all {
-    handing.get(m) != 0, open,
+    handingOf(m) != 0, open,
     tickets' = tickets + 1,
-    handing' = handing.set(m, handingOlder.get(m)), handingOlder' = handingOlder.set(m, 0),
-    queued' = queued, sched' = sched, work' = work, parked' = parked, running' = running, open' = open,
-    terminating' = terminating, nextId' = nextId, reported' = reported, withdrawn' = withdrawn,
-    lostWhileTerminating' = lostWhileTerminating,
+    handingA' = if (m == "a") handingOlderA else handingA,
+    handingB' = if (m == "b") handingOlderB else handingB,
+    handingG' = if (m == "g") handingOlderG else handingG,
+    handingOlderA' = if (m == "a") 0 else handingOlderA,
+    handingOlderB' = if (m == "b") 0 else handingOlderB,
+    handingOlderG' = if (m == "g") 0 else handingOlderG,
+    queued' = queued, sched' = sched, workA' = workA, workB' = workB, parked' = parked, running' = running,
+    open' = open, terminating' = terminating, nextId' = nextId, reported' = reported, withdrawnA' = withdrawnA,
+    withdrawnB' = withdrawnB, lostWhileTerminating' = lostWhileTerminating,
   }
 
   action handA = hand("a")
@@ -121,23 +158,25 @@ module dispatcher_tickets {
   // still waits and the termination does not drive the work by hand; else the
   // slot keeps the ticket it is owed.
   action refuse(m: str): bool = {
-    val id = handing.get(m)
+    val id = handingOf(m)
     val takeBack = m != "g" and not(terminating) and queued.get(m) == id
     all {
       id != 0, not(open),
-      if (takeBack) all {
-        queued' = queued.set(m, 0), sched' = sched.set(m, false),
-        parked' = parked,
-      } else all {
-        queued' = queued, sched' = sched,
-        parked' = parked + 1,
-      },
-      withdrawn' = if (takeBack) withdrawn.set(m, stillWaits(m, id)) else withdrawn,
+      queued' = if (takeBack) queued.set(m, 0) else queued,
+      sched' = if (takeBack) sched.set(m, false) else sched,
+      parked' = if (takeBack) parked else parked + 1,
+      withdrawnA' = if (takeBack and m == "a") stillWaits(m, id) else withdrawnA,
+      withdrawnB' = if (takeBack and m == "b") stillWaits(m, id) else withdrawnB,
       lostWhileTerminating' = (lostWhileTerminating or (terminating and takeBack)),
-      handing' = handing.set(m, handingOlder.get(m)), handingOlder' = handingOlder.set(m, 0),
+      handingA' = if (m == "a") handingOlderA else handingA,
+      handingB' = if (m == "b") handingOlderB else handingB,
+      handingG' = if (m == "g") handingOlderG else handingG,
+      handingOlderA' = if (m == "a") 0 else handingOlderA,
+      handingOlderB' = if (m == "b") 0 else handingOlderB,
+      handingOlderG' = if (m == "g") 0 else handingOlderG,
       reported' = reported + 1,
-      work' = work, tickets' = tickets, running' = running, open' = open, terminating' = terminating,
-      nextId' = nextId,
+      workA' = workA, workB' = workB, tickets' = tickets, running' = running, open' = open,
+      terminating' = terminating, nextId' = nextId,
     }
   }
 
@@ -153,11 +192,13 @@ module dispatcher_tickets {
       queued' = queued.set(m, 0),
       tickets' = tickets - 1,
       running' = m,
-      work' = if (m == "g") work else work.set(m, 0),
+      workA' = if (m == "a") 0 else workA,
+      workB' = if (m == "b") 0 else workB,
     },
-    sched' = sched, handing' = handing, handingOlder' = handingOlder, parked' = parked, open' = open,
-    terminating' = terminating, nextId' = nextId, reported' = reported, withdrawn' = withdrawn,
-    lostWhileTerminating' = lostWhileTerminating,
+    sched' = sched, handingA' = handingA, handingB' = handingB, handingG' = handingG,
+    handingOlderA' = handingOlderA, handingOlderB' = handingOlderB, handingOlderG' = handingOlderG,
+    parked' = parked, open' = open, terminating' = terminating, nextId' = nextId, reported' = reported,
+    withdrawnA' = withdrawnA, withdrawnB' = withdrawnB, lostWhileTerminating' = lostWhileTerminating,
   }
 
   // The run ends. A mailbox that got a message while it ran reserves again;
@@ -165,26 +206,24 @@ module dispatcher_tickets {
   action finish = all {
     running != "",
     val m = running
-    val again = m != "g" and work.get(m) > 0
+    val again = m != "g" and workOf(m) > 0
+    val requeue = again and (open or terminating)
+    val refuseNow = again and not(open)
+    val withdrawNow = refuseNow and not(terminating)
     all {
       running' = "",
-      if (again and open) all {
-        queued' = queued.set(m, nextId), tickets' = tickets + 1, nextId' = nextId + 1,
-        sched' = sched, parked' = parked, reported' = reported, withdrawn' = withdrawn,
-      } else if (again and terminating) all {
-        queued' = queued.set(m, nextId), tickets' = tickets, nextId' = nextId + 1,
-        sched' = sched, parked' = parked + 1, reported' = reported + 1, withdrawn' = withdrawn,
-      } else if (again) all {
-        queued' = queued, tickets' = tickets, nextId' = nextId + 1,
-        sched' = sched.set(m, false), parked' = parked, reported' = reported + 1, withdrawn' = withdrawn.set(m, true),
-      } else all {
-        queued' = queued, tickets' = tickets, nextId' = nextId,
-        sched' = if (m == "g") sched else sched.set(m, false), parked' = parked, reported' = reported,
-        withdrawn' = withdrawn,
-      },
+      queued' = if (requeue) queued.set(m, nextId) else queued,
+      tickets' = if (again and open) tickets + 1 else tickets,
+      nextId' = if (again) nextId + 1 else nextId,
+      sched' = if (withdrawNow or (not(again) and m != "g")) sched.set(m, false) else sched,
+      parked' = if (refuseNow and terminating) parked + 1 else parked,
+      reported' = if (refuseNow) reported + 1 else reported,
+      withdrawnA' = if (withdrawNow and m == "a") true else withdrawnA,
+      withdrawnB' = if (withdrawNow and m == "b") true else withdrawnB,
     },
-    work' = work, handing' = handing, handingOlder' = handingOlder, open' = open, terminating' = terminating,
-    lostWhileTerminating' = lostWhileTerminating,
+    workA' = workA, workB' = workB, handingA' = handingA, handingB' = handingB, handingG' = handingG,
+    handingOlderA' = handingOlderA, handingOlderB' = handingOlderB, handingOlderG' = handingOlderG,
+    open' = open, terminating' = terminating, lostWhileTerminating' = lostWhileTerminating,
   }
 
   // A kept ticket is handed over again once the list holds more tasks than
@@ -192,17 +231,22 @@ module dispatcher_tickets {
   action unpark = all {
     parked > 0, open, waiting > tickets,
     parked' = parked - 1, tickets' = tickets + 1,
-    queued' = queued, sched' = sched, work' = work, handing' = handing, handingOlder' = handingOlder,
+    queued' = queued, sched' = sched, workA' = workA, workB' = workB,
+    handingA' = handingA, handingB' = handingB, handingG' = handingG,
+    handingOlderA' = handingOlderA, handingOlderB' = handingOlderB, handingOlderG' = handingOlderG,
     running' = running, open' = open, terminating' = terminating, nextId' = nextId, reported' = reported,
-    withdrawn' = withdrawn, lostWhileTerminating' = lostWhileTerminating,
+    withdrawnA' = withdrawnA, withdrawnB' = withdrawnB, lostWhileTerminating' = lostWhileTerminating,
   }
 
   action setOpen(o: bool): bool = all {
     open != o,
     open' = o,
-    queued' = queued, sched' = sched, work' = work, handing' = handing, handingOlder' = handingOlder,
+    queued' = queued, sched' = sched, workA' = workA, workB' = workB,
+    handingA' = handingA, handingB' = handingB, handingG' = handingG,
+    handingOlderA' = handingOlderA, handingOlderB' = handingOlderB, handingOlderG' = handingOlderG,
     tickets' = tickets, parked' = parked, running' = running, terminating' = terminating, nextId' = nextId,
-    reported' = reported, withdrawn' = withdrawn, lostWhileTerminating' = lostWhileTerminating,
+    reported' = reported, withdrawnA' = withdrawnA, withdrawnB' = withdrawnB,
+    lostWhileTerminating' = lostWhileTerminating,
   }
 
   action closeExecutor = setOpen(false)
@@ -211,15 +255,21 @@ module dispatcher_tickets {
   action terminate = all {
     not(terminating),
     terminating' = true,
-    queued' = queued, sched' = sched, work' = work, handing' = handing, handingOlder' = handingOlder,
+    queued' = queued, sched' = sched, workA' = workA, workB' = workB,
+    handingA' = handingA, handingB' = handingB, handingG' = handingG,
+    handingOlderA' = handingOlderA, handingOlderB' = handingOlderB, handingOlderG' = handingOlderG,
     tickets' = tickets, parked' = parked, running' = running, open' = open, nextId' = nextId,
-    reported' = reported, withdrawn' = withdrawn, lostWhileTerminating' = lostWhileTerminating,
+    reported' = reported, withdrawnA' = withdrawnA, withdrawnB' = withdrawnB,
+    lostWhileTerminating' = lostWhileTerminating,
   }
 
   action idle = all {
-    queued' = queued, sched' = sched, work' = work, handing' = handing, handingOlder' = handingOlder,
+    queued' = queued, sched' = sched, workA' = workA, workB' = workB,
+    handingA' = handingA, handingB' = handingB, handingG' = handingG,
+    handingOlderA' = handingOlderA, handingOlderB' = handingOlderB, handingOlderG' = handingOlderG,
     tickets' = tickets, parked' = parked, running' = running, open' = open, terminating' = terminating,
-    nextId' = nextId, reported' = reported, withdrawn' = withdrawn, lostWhileTerminating' = lostWhileTerminating,
+    nextId' = nextId, reported' = reported, withdrawnA' = withdrawnA, withdrawnB' = withdrawnB,
+    lostWhileTerminating' = lostWhileTerminating,
   }
 
   // The notice's actions run only in refusedNoticeKeepsATicketTest: a
@@ -235,7 +285,7 @@ module dispatcher_tickets {
   val everyTaskHasATicket = waiting <= tickets + parked + inFlight
   // A mailbox with messages and its scheduled bit down is one whose own
   // refused reservation was taken back, as Pekko sets it idle (I15).
-  val noStrandedMessage = MAILBOXES.forall(m => (work.get(m) > 0 and not(sched.get(m))) implies withdrawn.get(m))
+  val noStrandedMessage = MAILBOXES.forall(m => (workOf(m) > 0 and not(sched.get(m))) implies withdrawnOf(m))
   // A scheduled mailbox has its run waiting or running.
   val scheduledHasItsRun = MAILBOXES.forall(m => sched.get(m) implies (queued.get(m) != 0 or running == m))
   // The termination of the system finds every run it drives by hand.

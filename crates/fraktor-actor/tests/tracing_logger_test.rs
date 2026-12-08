@@ -43,7 +43,7 @@ fn start(system_name: &str) -> (FraktorSpec, &'static TracingCapture) {
   let capture = TracingCapture::install();
   let mut spec = FraktorSpec::new(system_name);
   let logger = spec.system_mut().actor_of(Props::new(TracingLogger::new));
-  spec.system().event_stream().start_default_loggers(&[logger], LogLevel::Info);
+  spec.system().event_stream().start_default_loggers(&[logger], LogLevel::Info).expect("the loggers start");
   (spec, capture)
 }
 
@@ -60,7 +60,11 @@ fn a_message_that_is_not_a_log_event_is_unhandled() {
   });
   spec.system().event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>());
   let logger = spec.system_mut().actor_of(Props::new(TracingLogger::new));
-  spec.system().event_stream().start_default_loggers(std::slice::from_ref(&logger), LogLevel::Info);
+  spec
+    .system()
+    .event_stream()
+    .start_default_loggers(std::slice::from_ref(&logger), LogLevel::Info)
+    .expect("the loggers start");
 
   logger.tell(String::from("not a log event"), spec.system().dead_letters());
   logger.tell(LoggerInitialized, spec.system().dead_letters());

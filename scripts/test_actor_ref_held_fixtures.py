@@ -47,12 +47,13 @@ PER_CASE = 3
 # The bugs of the spec's negative controls, each in place of `read`:
 # (name, the read it takes, seed, initial action).
 READ = "action read = readWith(false, false)"
+SEND_USER = "action sendUser = sendUserWith(true)"
 MUTANTS = (
-    ("probe_drives_every_decision", "readWith(false, true)", "0x1737", "init"),
-    ("own_failure_only", "readWith(false, not(pending == \"C\" and not(cFatal)))", "0x1737", "init"),
-    ("parent_only", "readWith(false, not((pending == \"C\" and not(cFatal)) or pending == \"B\"))", "0x1737", "init"),
-    ("ancestor_perpetrator_only", "readWith(false, pending == \"B\" and bFatal and not(cFatal))", "0x1737", "initFatalB"),
-    ("direct_while_running", "readWith(true, false)", "0x1737", "init"),
+    ("probe_drives_every_decision", READ, "action read = readWith(false, true)", "0x1737", "init"),
+    ("own_failure_only", READ, "action read = readWith(false, not(pending == \"C\" and not(cFatal)))", "0x1737", "init"),
+    ("parent_only", READ, "action read = readWith(false, not((pending == \"C\" and not(cFatal)) or pending == \"B\"))", "0x1737", "init"),
+    ("ancestor_perpetrator_only", READ, "action read = readWith(false, pending == \"B\" and bFatal and not(cFatal))", "0x1737", "initFatalB"),
+    ("send_user_queues_while_running", SEND_USER, "action sendUser = sendUserWith(false)", "0x1737", "init"),
 )
 
 
@@ -126,18 +127,19 @@ def dumps(value) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
-def render(seed: str, init: str, mutant: tuple[str, str] | None = None) -> str:
-    """The fixture of `seed` and `init`; with `mutant`, (its name, the read it
-    takes), of the copy of the spec whose `read` is that one."""
+def render(seed: str, init: str, mutant: tuple[str, str, str] | None = None) -> str:
+    """The fixture of `seed` and `init`; with `mutant`, (its name, target line,
+    replacement line), of the copy of the spec with that substitution."""
     version = subprocess.run([str(QUINT), "--version"], check=True, capture_output=True, text=True).stdout.strip()
     with tempfile.TemporaryDirectory(prefix="test-actor-ref-held-") as tmp:
         spec = SPEC
         if mutant is not None:
+            name, target, replacement = mutant
             source = Path(SPEC).read_text(encoding="utf-8")
-            if source.count(READ) != 1:
-                sys.exit(f"mutant {mutant[0]}: `{READ}` must match {SPEC} exactly once")
+            if source.count(target) != 1:
+                sys.exit(f"mutant {name}: `{target}` must match {SPEC} exactly once")
             spec = f"{tmp}/{Path(SPEC).name}"
-            Path(spec).write_text(source.replace(READ, f"action read = {mutant[1]}", 1), encoding="utf-8")
+            Path(spec).write_text(source.replace(target, replacement, 1), encoding="utf-8")
         subprocess.run([str(QUINT), *quint_args(seed, init, f"{tmp}/run_{{seq}}.itf.json", spec)], check=True)
         runs = sorted(Path(tmp).glob("run_*.itf.json"), key=lambda path: int(re.findall(r"\d+", path.name)[0]))
         traces = [json.loads(path.read_text(encoding="utf-8"))["states"] for path in runs]
@@ -160,7 +162,7 @@ def render(seed: str, init: str, mutant: tuple[str, str] | None = None) -> str:
     per_case = PER_CASE
     if mutant is not None:
         per_case = 1
-        meta["mutant"] = f"{mutant[0]}: `{READ}` reads `{mutant[1]}`"
+        meta["mutant"] = f"{mutant[0]}: `{mutant[1]}` -> `{mutant[2]}`"
         meta["kept"] = meta["kept"].replace(f"fewer than {PER_CASE} kept traces read it in yet", "no kept trace reads it in yet")
     rendered = []
     for states in selected(traces, per_case):
@@ -175,7 +177,7 @@ def main() -> int:
     args = parser.parse_args()
     stale = []
     runs = [(seed, "init", seed, None) for seed in SEEDS] + [(*run, None) for run in OTHER_INITS]
-    runs += [(seed, init, f"mutant-{name}", (name, read)) for name, read, seed, init in MUTANTS]
+    runs += [(seed, init, f"mutant-{name}", (name, target, replacement)) for name, target, replacement, seed, init in MUTANTS]
     for seed, init, stem, mutant in runs:
         path = FIXTURES / f"{stem}.json"
         text = render(seed, init, mutant)
