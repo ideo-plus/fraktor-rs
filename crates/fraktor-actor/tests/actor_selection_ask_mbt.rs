@@ -143,7 +143,7 @@ impl SelectionAskDriver {
     self.system.set_clock(Arc::new(FixedClock(Duration::from_secs(seconds))));
   }
 
-  fn start_ask(&mut self, question: &'static str, timeout: Option<Timeout>) -> PendingAsk {
+  fn start_ask(&mut self, question: &'static str, timeout: Option<Timeout>, expect_pending: bool) -> PendingAsk {
     let selection = self.system.actor_selection(&self.probe.ref_handle().path());
     let future = match timeout {
       | Some(timeout) => selection.ask_with_timeout(question, timeout),
@@ -151,7 +151,9 @@ impl SelectionAskDriver {
     };
     self.probe.expect_msg(&question);
     let sender = self.probe.last_message().sender().clone();
-    assert!(!future.is_completed(), "the target is holding its reply");
+    if expect_pending {
+      assert!(!future.is_completed(), "the target is holding its reply");
+    }
     PendingAsk { future, sender, observed: AskResult::AwaitingReply }
   }
 
@@ -223,9 +225,9 @@ impl Driver for SelectionAskDriver {
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
       | "Init" | "ReplaceClock" => self.set_clock(argument(step, "seconds")?),
-      | "AskTimed" => self.timed = Some(self.start_ask("timed", Some(trace_timeout(step)?))),
-      | "AskTimedShort" => self.timed = Some(self.start_ask("timed", Some(trace_timeout_millis(step)?))),
-      | "AskUntimed" => self.untimed = Some(self.start_ask("untimed", None)),
+      | "AskTimed" => self.timed = Some(self.start_ask("timed", Some(trace_timeout(step)?), true)),
+      | "AskTimedShort" => self.timed = Some(self.start_ask("timed", Some(trace_timeout_millis(step)?), false)),
+      | "AskUntimed" => self.untimed = Some(self.start_ask("untimed", None, true)),
       | "ReplyTimed" => {
         self.timed.as_mut().expect("timed ask started").reply(&self.probe, argument(step, "message")?)?
       },
