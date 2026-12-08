@@ -61,6 +61,29 @@ fn a_named_context_sends_its_nested_report_to_the_standard_output() {
 }
 
 #[test]
+fn a_named_context_sends_two_consecutive_nested_reports_to_the_standard_output() {
+  let context = Some(13);
+  let mut system = ActorSystem::new("DispatchFailureReportingTwoNestedTest", Arc::new(ChannelBoundary::new()));
+  let stream = EventStream::new(system.downgrade(), false);
+  let deliveries = Arc::new(AtomicUsize::new(0));
+  let subscriber = {
+    let (deliveries, stream) = (Arc::clone(&deliveries), stream.clone());
+    system.function_ref("reentrant", move |_: Option<&ActorRef>, _: Message| {
+      if deliveries.fetch_add(1, Ordering::SeqCst) == 0 {
+        DispatchFailureReporting::report_from(context, &stream, Error::new(String::from("test"), 0, "nested-1"));
+        DispatchFailureReporting::report_from(context, &stream, Error::new(String::from("test"), 0, "nested-2"));
+      }
+    })
+  };
+  assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<Error>()), "the subscription is new");
+  DispatchFailureReporting::report_from(context, &stream, Error::new(String::from("test"), 0, "outer"));
+  assert_eq!(deliveries.load(Ordering::SeqCst), 1, "both nested reports are diverted to stdout");
+  DispatchFailureReporting::report_from(context, &stream, Error::new(String::from("test"), 0, "after"));
+  assert_eq!(deliveries.load(Ordering::SeqCst), 2, "the outer guard is released once outer returns");
+  assert!(stream.unsubscribe(Some(subscriber), EventClass::of::<Error>()), "the subscription is removed");
+}
+
+#[test]
 fn reentering_reporting_panics_with_the_name_and_both_places() {
   let (done_tx, done_rx) = mpsc::channel();
   thread::spawn(move || {

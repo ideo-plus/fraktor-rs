@@ -102,7 +102,7 @@ impl Publishing {
       reporting.push(context);
       true
     });
-    entered.then_some(Self { context })
+    entered.then(|| Self { context })
   }
 }
 

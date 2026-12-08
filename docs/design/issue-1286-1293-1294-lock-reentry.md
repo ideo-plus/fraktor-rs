@@ -105,7 +105,7 @@ pub unsafe trait RawLock: Send + Sync {
 
 §3.3 で「移さない」に入れた `wait_drivers`・`reservation_tracker` の `const fn` は、`static` や `const` の文脈で使う呼び手が無かったので、`const fn` をやめて移しました（#1970）。
 
-`REPORTING` と `WAITING_HOLDS` は、どちらも系や `EventStream` をまたいで同じ実行文脈の状態を共有するガードであるため、`static` のまま残します（`REPORTING` は別ストリームへの入れ子報告も標準出力へ逃がす、`WAITING_HOLDS` は異なる2つの系の間で待ちが循環するのを W1 で防ぐ）。`LockCell<T, L = Box<dyn RawLock>>` に `StaticLockCell<T> = LockCell<T, SpinRawLock>` と `const fn new_static` を足し、port の公開 API を変えずに既存の `LockCell::with`（`OwnerRecord` と `held_at` による名前・両方の場所つきの再入 panic）を2箇所へ届けました（#1962）。`SpinRawLock` は既存の `RawLock` 実装をそのまま使うため、`no_std`・`thumbv7em` 互換と `syn-check` の `lock-callback`（allow なし）を保ち、既存の `LockCell<T>` にも実行時の分岐や大きさの増加はありません。
+`REPORTING` と `WAITING_HOLDS` は、どちらも系や `EventStream` をまたいで同じ実行文脈の状態を共有するガードであるため、`static` のまま残します（`REPORTING` は `report_from` が同じ文脈番号を取得できる場合に別ストリームへの入れ子報告も標準出力へ逃がし、文脈番号が無い場合や境界ごとに別番号になる場合は最初の入れ子報告を publish する、`WAITING_HOLDS` は異なる2つの系の間で待ちが循環するのを W1 で防ぐ）。`LockCell<T, L = Box<dyn RawLock>>` に `StaticLockCell<T> = LockCell<T, SpinRawLock>` と `const fn new_static` を足し、port の公開 API を変えずに既存の `LockCell::with`（`OwnerRecord` と `held_at` による名前・両方の場所つきの再入 panic）を2箇所へ届けました（#1962）。`SpinRawLock` は既存の `RawLock` 実装をそのまま使うため、`no_std`・`thumbv7em` 互換と `syn-check` の `lock-callback`（allow なし）を保ち、既存の `LockCell<T>` にも実行時の分岐や大きさの増加はありません。
 
 まだ移していないのは `ask_protocol.rs` と `dispatcher_pool.rs` です。どちらも open の PR（`ask_protocol.rs` は #1721、`dispatcher_pool.rs` は #1843）が同じ行を書き換えているので、そのマージの後に移します。
 
