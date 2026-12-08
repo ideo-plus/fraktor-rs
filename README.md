@@ -4,7 +4,7 @@ A project that ports the design and semantics of [Apache Pekko](https://pekko.ap
 
 English | [日本語](README.ja.md)
 
-[![CI](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml)
+[![CI](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE-APACHE)
 [![Rust: stable](https://img.shields.io/badge/rust-stable-orange.svg)](rust-toolchain.toml)
 [![no_std](https://img.shields.io/badge/no__std-kernel-lightgrey.svg)](https://doc.rust-lang.org/reference/names/preludes.html#the-no_std-attribute)
@@ -88,11 +88,14 @@ The system is driven by the calling thread: `ActorSystem::new` builds it, `actor
 | Crate | Role | `std` |
 |:---|:---|:---|
 | `fraktor-actor-port` | The traits through which the kernel reaches its environment (execution host, clock, spawner, and so on). | `no_std` |
+| `fraktor-actor-kernel-domain` | Pure domain models and decision logic extracted from the kernel (targets for Lean 4 / Aeneas verification). | `no_std` |
 | `fraktor-actor-kernel` | The actor kernel itself, written against the port traits. | `no_std` |
 | `fraktor-actor-adaptor-std` | The port implementations on the standard library. | `std` |
 | `fraktor-actor-adaptor-tokio` | The port implementations on Tokio. | Tokio |
 | `fraktor-actor` | The bundle that assembles a system on `std`. It holds the `adaptor` module and provides the `std` and `tokio` features. | Optional |
-| `fraktor-testkit` | Test actors and probes for testing code built on the kernel. | `std` |
+| `fraktor-actor-typed` | Typed actor layer (`Behavior`, `Behaviors`, `ActorContext`, supervision, timers, stash) built on `fraktor-actor-kernel` and `fraktor-actor-port`. | `no_std` |
+| `fraktor-testkit` | Test actors and probes for testing code built on the classic kernel. | `std` |
+| `fraktor-testkit-typed` | `BehaviorTestKit`, `ActorTestKit`, `TestProbe`, and `LoggingTestKit` for testing typed actors. | `std` |
 
 **Port & Adaptor.** The kernel never calls the standard library or a runtime directly. It reaches the outside world only through the traits in `fraktor-actor-port`, and `fraktor-actor-adaptor-std` or `fraktor-actor-adaptor-tokio` supplies those traits for a concrete environment. The final binary links exactly one execution host. Because the kernel depends on the port alone, the same kernel code builds for a standard-library host and for an embedded target such as `thumbv7em-none-eabihf`. The execution host also supplies the randomness each actor system draws its uid from (`ExecutionHost::random_u64`), so an environment without `std` needs an adaptor that reads the platform's randomness. That adaptor is still to come: until then, the bundle built without `std` links a stand-in host that panics when a system is created.
 
@@ -100,9 +103,11 @@ The bundle `fraktor-actor` takes the `std` feature by default and also offers `t
 
 ## Documentation
 
+- Developer guides (porting, testing/Quint/MBT, Lean 4/Aeneas, GitHub workflow): [docs/guides/README.md](docs/guides/README.md)
 - Design decisions: [docs/decisions/](docs/decisions/)
 - Differences from Pekko v2.0.0: [docs/pekko-differences.md](docs/pekko-differences.md)
 - The actor-typed porting plan: [docs/design/actor-typed-plan.md](docs/design/actor-typed-plan.md)
+- The stream porting plan: [docs/design/stream-port-plan.md](docs/design/stream-port-plan.md)
 - The progress ledger: [ledger/README.md](ledger/README.md)
 - How this repository is built and checked: [AGENTS.md](AGENTS.md)
 

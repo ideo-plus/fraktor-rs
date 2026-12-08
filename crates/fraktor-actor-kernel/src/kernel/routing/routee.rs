@@ -63,4 +63,20 @@ impl Routee {
       | Self::NoRoutee => {},
     }
   }
+
+  /// Delivers `message` from `sender`, forwarding the router's `dead_letters`
+  /// to custom routees that need the routing system's clock or dead-letter sink.
+  pub(crate) fn send_with_dead_letters(&self, message: Message, sender: ActorRef, dead_letters: &ActorRef) {
+    match self {
+      | Self::ActorRef(actor_ref) => actor_ref.send_message(message, sender),
+      | Self::ActorSelection(selection) => selection.send_message(message, sender),
+      | Self::Several(routees) => {
+        for routee in routees {
+          routee.send_with_dead_letters(message.clone(), sender.clone(), dead_letters);
+        }
+      },
+      | Self::Custom(routee) => routee.send_with_dead_letters(message, sender, dead_letters),
+      | Self::NoRoutee => {},
+    }
+  }
 }

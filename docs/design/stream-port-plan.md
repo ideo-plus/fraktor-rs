@@ -424,7 +424,7 @@ Rust の形：島の actor は shell の `Vec` を持ち、子の shell は acto
 | 要求の鎖 | `tools/requirements-trace/requirements_trace.py`（#1826）の `Requirements trace (changed)` と毎日の定時 | EARS の定型、シナリオと EARS と Quint の記号の結び、原典のケースがどれかに結ばれていること、EARS ごとの負の対照 |
 | Quint | 必須の `Fraktor CI Gate` の `quint (specs)`（`scripts/quint-check-specs.sh`）と `Quint Verify Gate`（`quint-verify/<qnt 名>.json` の登録） | 型、run、不変条件 |
 | MBT | `check` の `cargo test`、`scripts/quint_run_fixtures.py --check` | 再生と負の対照 |
-| Lean | `.github/workflows/lean-verify.yml` の job「Lean proofs」（必須ではない。Charon・Aeneas で訳し、`tools/lean-verification/` の証明を `lake build` で流し、失敗と `sorry` の残りで落ちる）。stream の domain の crate を対象に足すのは段1 | domain の crate の定理。Quint の不変条件と Lean の定理の対応表はまだ無い（`docs/design/verification-chain.md` の表） |
+| Lean | `.github/workflows/lean-verify.yml` の job「Lean proofs」（必須ではない。Charon・Aeneas で訳し、`tools/lean/` の証明を `lake build` で流し、失敗と `sorry` の残りで落ちる）。stream の domain の crate を対象に足すのは段1 | domain の crate の定理。Quint の不変条件と Lean の定理の対応表はまだ無い（`docs/design/verification-chain.md` の表） |
 | 台帳 | `ledger/tools/ledger_node_check.py`、`report_ledger_1to1.py` | ケースの数と移植の状態 |
 | 依存の向き | `scripts/check_crate_dependencies.py`、#930 の ArchUnitRust | §1.5 |
 
