@@ -495,6 +495,7 @@ jobs:
 REQUIRED_CHECKS = {
     "Fraktor CI Gate": ("main-pr-ci.yml", "gate"),
     "Quint Verify Gate": ("quint-verify.yml", "gate"),
+    "Lean Verify Gate": ("lean-verify.yml", "gate"),
     "Check unresolved comments": ("review-thread-resolution.yml", "merge-group-status"),
 }
 MERGE_GROUP = {"github": {"event_name": "merge_group", "event": {"merge_group": {"head_sha": "abc"}}}, "inputs": {}}

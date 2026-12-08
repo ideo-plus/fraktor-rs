@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Drive .github/workflows/lean-verify.yml from tools/lean/targets.json (#2142).
+
+Subcommands:
+  changes        Detect changed Lean targets for pull_request/merge_group/push/schedule/workflow_dispatch.
+  extract        Run Charon and Aeneas for selected targets from targets.json.
+  diff           Compare committed Lean files with regenerated Lean files.
+  sync-generated Copy regenerated non-template Lean files into tools/lean/ if changed.
+  verify-proofs  Run `lake build` and axiom checks for selected targets.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TARGETS_PATH = Path("tools/lean/targets.json")
+LEAN_DIR = Path("tools/lean")
+WORKFLOW_SHARED_PATHS = (
+    ".github/workflows/lean-verify.yml",
+    "scripts/lean_verify_ci.py",
+    "tools/lean/targets.json",
+)
+ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
+CORRESPONDENCE_TARGETS = frozenset({"RoundUp", "RoundUpModel"})
+AXIOM_LINE_RE = re.compile(r"'([^']+)' depends on axioms: \[([^\]]*)\]")
+
+
+def load_manifest(root: Path) -> dict:
+    """Load and validate tools/lean/targets.json."""
+    path = root / TARGETS_PATH
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"failed to read {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: root must be a JSON object")
+    if data.get("schema_version") != 1:
+        raise ValueError(f"{path}: unsupported schema_version {data.get('schema_version')!r}")
+    shared = data.get("shared_lean_paths")
+    targets = data.get("targets")
+    if not isinstance(shared, list) or not all(isinstance(p, str) for p in shared):
+        raise ValueError(f"{path}: shared_lean_paths must be a list of strings")
+    if not isinstance(targets, list) or not targets:
+        raise ValueError(f"{path}: targets must be a non-empty list")
+    seen: set[str] = set()
+    for target in targets:
+        if not isinstance(target, dict):
+            raise ValueError(f"{path}: each target must be an object")
+        name = target.get("name")
+        if not isinstance(name, str) or not name or name in seen:
+            raise ValueError(f"{path}: invalid or duplicate target name {name!r}")
+        seen.add(name)
+        if not isinstance(target.get("lake_target"), str) or not target["lake_target"]:
+            raise ValueError(f"{path}: target {name!r} missing lake_target")
+        for key in ("rust_paths", "lean_paths"):
+            val = target.get(key)
+            if not isinstance(val, list) or not all(isinstance(p, str) for p in val):
+                raise ValueError(f"{path}: target {name!r} {key} must be a list of strings")
+    return data
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+def base_commit(root: Path, event: str, merge_group_base: str = "", push_before: str = "") -> str | None:
+    """Return the base commit to diff HEAD against, or None when all targets must run."""
+    if event in ("workflow_dispatch", "schedule"):
+        return None
+    if event == "merge_group":
+        if not merge_group_base:
+            raise SystemExit("merge_group.base_sha is empty")
+        probe = subprocess.run(
+            ["git", "-C", str(root), "cat-file", "-e", f"{merge_group_base}^{{commit}}"],
+            capture_output=True,
+            check=False,
+        )
+        if probe.returncode != 0:
+            git(root, "fetch", "--no-tags", "--depth=1", "origin", merge_group_base)
+        return merge_group_base
+    if event == "pull_request":
+        git(root, "rev-parse", "--verify", "HEAD^2")
+        return git(root, "rev-parse", "--verify", "HEAD^1").strip()
+    if event == "push":
+        if push_before and push_before != "0" * 40:
+            probe = subprocess.run(
+                ["git", "-C", str(root), "cat-file", "-e", f"{push_before}^{{commit}}"],
+                capture_output=True,
+                check=False,
+            )
+            if probe.returncode == 0:
+                return push_before
+        parent = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD^1"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return parent.stdout.strip() if parent.returncode == 0 else None
+    raise SystemExit(f"unsupported event: {event}")
+
+
+def changed_files(root: Path, base: str) -> set[str]:
+    listed = git(root, "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", "-z", base, "HEAD")
+    return {path for path in listed.split("\0") if path}
+
+
+def select_targets(manifest: dict, changed: set[str], *, run_all: bool) -> list[dict]:
+    """Select targets affected by `changed` paths (or all targets when `run_all` is True)."""
+    targets = manifest["targets"]
+    if run_all:
+        return list(targets)
+    if not changed:
+        return []
+    shared_patterns = (*WORKFLOW_SHARED_PATHS, *manifest["shared_lean_paths"])
+    if any(fnmatchcase(path, pattern) for path in changed for pattern in shared_patterns):
+        return list(targets)
+    selected: list[dict] = []
+    for target in targets:
+        patterns = (*target["rust_paths"], *target["lean_paths"])
+        if any(fnmatchcase(path, pattern) for path in changed for pattern in patterns):
+            selected.append(target)
+    return selected
+
+
+def resolve_targets(manifest: dict, names: list[str]) -> list[dict]:
+    by_name = {target["name"]: target for target in manifest["targets"]}
+    resolved: list[dict] = []
+    for name in names:
+        target = by_name.get(name)
+        if target is None:
+            raise ValueError(f"unknown Lean target {name!r} in {TARGETS_PATH}")
+        resolved.append(target)
+    return resolved
+
+
+def parse_target_names(targets_json: str) -> list[str]:
+    try:
+        names = json.loads(targets_json)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid --targets-json: {exc}") from exc
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise ValueError("--targets-json must be a JSON array of target names")
+    return names
+
+
+def build_charon_command(charon: Path, target: dict, llbc_path: Path) -> list[str]:
+    ext = target["extract"]
+    cmd = [str(charon), "cargo", "--preset=aeneas"]
+    if ext.get("start_from"):
+        cmd.append(f"--start-from={ext['start_from']}")
+    if ext.get("rustc_cap_lints"):
+        cmd.append("--rustc-arg=--cap-lints=warn")
+    cmd.extend(["--dest-file", str(llbc_path), "--", *ext.get("cargo_args", [])])
+    return cmd
+
+
+def build_aeneas_command(aeneas: Path, target: dict, llbc_path: Path, gen_dir: Path) -> list[str]:
+    ext = target["extract"]
+    return [
+        str(aeneas),
+        "-backend",
+        "lean",
+        "-no-progress-bar",
+        *ext.get("aeneas_flags", []),
+        "-dest",
+        str(gen_dir),
+        str(llbc_path),
+    ]
+
+
+def check_axioms_output(text: str) -> list[str]:
+    """Validate `lake env lean <Axioms.lean>` output against Lean's three standard axioms."""
+    errors: list[str] = []
+    if "sorryAx" in text:
+        errors.append("proof depends on sorryAx")
+    found = AXIOM_LINE_RE.findall(text)
+    if not found:
+        errors.append("no theorem axiom declarations found")
+        return errors
+    for name, raw_axioms in found:
+        for axiom in raw_axioms.split(","):
+            cleaned = axiom.strip()
+            if cleaned and cleaned not in ALLOWED_AXIOMS:
+                errors.append(f"{name}: non-standard axiom {cleaned}")
+    return errors
+
+
+def gen_dir_for(out_dir: Path, target: dict) -> Path:
+    return out_dir / f"gen_{target['name']}"
+
+
+def cmd_changes(args: argparse.Namespace) -> int:
+    manifest = load_manifest(args.root)
+    base = base_commit(args.root, args.event, args.merge_group_base, args.push_before)
+    run_all = base is None
+    changed = set() if run_all else changed_files(args.root, base)
+    selected = select_targets(manifest, changed, run_all=run_all)
+    names = [target["name"] for target in selected]
+    run_correspondence = run_all or any(name in CORRESPONDENCE_TARGETS for name in names)
+    lines = [
+        f"base={base or ''}",
+        f"should_run={str(bool(names)).lower()}",
+        f"targets={json.dumps(names, separators=(',', ':'))}",
+        f"run_correspondence={str(run_correspondence).lower()}",
+    ]
+    print("\n".join(lines))
+    if args.github_output:
+        with args.github_output.open("a", encoding="utf-8") as handle:
+            handle.write("".join(line + "\n" for line in lines))
+    return 0
+
+
+def cmd_extract(args: argparse.Namespace) -> int:
+    manifest = load_manifest(args.root)
+    targets = resolve_targets(manifest, parse_target_names(args.targets_json))
+    out_dir = args.out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    aeneas_dir = args.aeneas_dir.resolve()
+    charon = aeneas_dir / "charon"
+    aeneas = aeneas_dir / "aeneas"
+    for target in targets:
+        ext = target.get("extract")
+        if not ext:
+            continue
+        llbc_path = out_dir / ext["llbc_name"]
+        charon_cmd = build_charon_command(charon, target, llbc_path)
+        subprocess.run(charon_cmd, cwd=args.root / ext["crate_dir"], check=True)
+        gen_dir = gen_dir_for(out_dir, target)
+        aeneas_cmd = build_aeneas_command(aeneas, target, llbc_path, gen_dir)
+        subprocess.run(aeneas_cmd, cwd=out_dir, check=True)
+    return 0
+
+
+def diff_targets(root: Path, targets: list[dict], out_dir: Path, diff_file: Path) -> bool:
+    diffs: list[str] = []
+    has_drift = False
+    for target in targets:
+        ext = target.get("extract")
+        if not ext:
+            continue
+        gen_dir = gen_dir_for(out_dir, target)
+        for entry in ext.get("generated_files", []):
+            committed = root / entry["committed"]
+            generated = gen_dir / entry["generated"]
+            if not generated.is_file():
+                diffs.append(f"missing regenerated Lean file: {generated}\n")
+                has_drift = True
+                continue
+            if not committed.is_file():
+                diffs.append(f"missing committed Lean file: {committed}\n")
+                has_drift = True
+                continue
+            com_lines = committed.read_text(encoding="utf-8").splitlines(keepends=True)
+            gen_lines = generated.read_text(encoding="utf-8").splitlines(keepends=True)
+            delta = "".join(
+                difflib.unified_diff(com_lines, gen_lines, fromfile=entry["committed"], tofile=str(generated))
+            )
+            if delta:
+                diffs.append(delta)
+                has_drift = True
+    diff_file.parent.mkdir(parents=True, exist_ok=True)
+    content = "".join(diffs)
+    diff_file.write_text(content, encoding="utf-8")
+    if content:
+        sys.stdout.write(content)
+    return has_drift
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    manifest = load_manifest(args.root)
+    targets = resolve_targets(manifest, parse_target_names(args.targets_json))
+    has_drift = diff_targets(args.root, targets, args.out_dir.resolve(), args.diff_file.resolve())
+    return 1 if has_drift else 0
+
+
+def sync_generated(root: Path, targets: list[dict], out_dir: Path) -> list[str]:
+    copied: list[str] = []
+    for target in targets:
+        ext = target.get("extract")
+        if not ext:
+            continue
+        gen_dir = gen_dir_for(out_dir, target)
+        for entry in ext.get("generated_files", []):
+            if entry["generated"].endswith("_Template.lean"):
+                continue
+            src = gen_dir / entry["generated"]
+            dst = root / entry["committed"]
+            if not dst.is_file() or src.read_bytes() != dst.read_bytes():
+                shutil.copyfile(src, dst)
+                copied.append(entry["committed"])
+    return copied
+
+
+def cmd_sync_generated(args: argparse.Namespace) -> int:
+    manifest = load_manifest(args.root)
+    targets = resolve_targets(manifest, parse_target_names(args.targets_json))
+    sync_generated(args.root, targets, args.out_dir.resolve())
+    return 0
+
+
+def cmd_verify_proofs(args: argparse.Namespace) -> int:
+    manifest = load_manifest(args.root)
+    targets = resolve_targets(manifest, parse_target_names(args.targets_json))
+    if not targets:
+        return 0
+    out_dir = args.out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lean_dir = args.root / LEAN_DIR
+    env = {k: v for k, v in os.environ.items() if k != "CI"}
+
+    lake_targets = [target["lake_target"] for target in targets]
+    build_res = subprocess.run(
+        ["lake", "build", *lake_targets],
+        cwd=lean_dir,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    (out_dir / "lake_build.log").write_text(build_res.stdout, encoding="utf-8")
+    sys.stdout.write(build_res.stdout)
+    if build_res.returncode != 0:
+        return build_res.returncode
+    if re.search(r"declaration uses .sorry.", build_res.stdout):
+        sys.stderr.write("::error::Lean proof uses sorry\n")
+        return 1
+
+    for target in targets:
+        axioms_file = target.get("axioms_file")
+        if not axioms_file:
+            continue
+        ax_res = subprocess.run(
+            ["lake", "env", "lean", axioms_file],
+            cwd=lean_dir,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+        (out_dir / f"{target['name']}_axioms.txt").write_text(ax_res.stdout, encoding="utf-8")
+        sys.stdout.write(ax_res.stdout)
+        if ax_res.returncode != 0:
+            return ax_res.returncode
+        errors = check_axioms_output(ax_res.stdout)
+        if errors:
+            sys.stderr.write(f"::error::{target['name']} axioms check failed: {'; '.join(errors)}\n")
+            return 1
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python3 scripts/lean_verify_ci.py", allow_abbrev=False)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_changes = sub.add_parser("changes")
+    p_changes.add_argument(
+        "--event",
+        required=True,
+        choices=("pull_request", "merge_group", "push", "workflow_dispatch", "schedule"),
+    )
+    p_changes.add_argument("--merge-group-base", default="")
+    p_changes.add_argument("--push-before", default="")
+    p_changes.add_argument("--github-output", type=Path)
+    p_changes.set_defaults(func=cmd_changes)
+
+    p_extract = sub.add_parser("extract")
+    p_extract.add_argument("--targets-json", required=True)
+    p_extract.add_argument("--out-dir", type=Path, required=True)
+    p_extract.add_argument("--aeneas-dir", type=Path, required=True)
+    p_extract.set_defaults(func=cmd_extract)
+
+    p_diff = sub.add_parser("diff")
+    p_diff.add_argument("--targets-json", required=True)
+    p_diff.add_argument("--out-dir", type=Path, required=True)
+    p_diff.add_argument("--diff-file", type=Path, required=True)
+    p_diff.set_defaults(func=cmd_diff)
+
+    p_sync = sub.add_parser("sync-generated")
+    p_sync.add_argument("--targets-json", required=True)
+    p_sync.add_argument("--out-dir", type=Path, required=True)
+    p_sync.set_defaults(func=cmd_sync_generated)
+
+    p_verify = sub.add_parser("verify-proofs")
+    p_verify.add_argument("--targets-json", required=True)
+    p_verify.add_argument("--out-dir", type=Path, required=True)
+    p_verify.set_defaults(func=cmd_verify_proofs)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    args.root = args.root.resolve()
+    try:
+        return args.func(args)
+    except ValueError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -24,6 +24,7 @@ GATE_INPUTS = {
         "scripts/check_fast_gates_test.py", "scripts/select_fast_gates.py",
         "scripts/check_pr.sh", "scripts/check_pr_entry_test.py", "scripts/check_pr_formal_gate_test.py",
         "scripts/select_formal_targets.py", "scripts/lean_regenerate_check.py", "scripts/quint_full_frame.py",
+        "scripts/lean_verify_ci*.py", "scripts/check_lean_targets*.py",
         "scripts/select_rust_scope*.py",
         "scripts/select_check_pr_jobs*.py", "scripts/check_pr_scope_test.py",
         "scripts/check_pekko_differences*.py",
@@ -159,6 +160,9 @@ PYTHON_TESTS = (
     PythonTest("scripts/workflow_triggers_test.py", yaml=True),
     PythonTest("scripts/check_workflows_test.py", yaml=True),
     PythonTest("scripts/check_workflows.py", yaml=True),
+    PythonTest("scripts/check_lean_targets.py", yaml=True),
+    PythonTest("scripts/check_lean_targets_test.py", yaml=True),
+    PythonTest("scripts/lean_verify_ci_test.py", yaml=True),
     PythonTest("scripts/actor_internal_hook_test.py", yaml=False, inputs=(
         "scripts/actor_internal_hook_test.py", "crates/*", "Cargo.toml", "Cargo.lock",
     )),

@@ -1,27 +1,17 @@
 name: Lean Verify
 
-# Proves properties of functions in fraktor-actor-kernel with Lean, from
-# Lean generated out of the Rust code by Charon and Aeneas (#1148, #1198). It is
-# not a required check. Design and measurements: docs/design/lean-pilot.md.
-# The ledger's completion accounting (tools/ledger-domain, item 2292) is proved
-# here too; ledger-domain-differential.yml compares its Rust model with the
-# Python ledger tools. Design: docs/design/tools-domain-lean.md.
+# Proves properties of Rust functions with Lean 4, from Lean generated out of
+# Rust by Charon and Aeneas (#1148, #1198, #2142). The target list, source
+# paths, Charon/Aeneas options, generated files, and axiom checks are driven
+# from tools/lean/targets.json as the single source of truth via
+# scripts/lean_verify_ci.py.
+# Design: docs/design/formal-verification-mandatory-gate.md (item 2491, Phase 2a).
 on:
   pull_request:
-    paths:
-      - crates/fraktor-actor-kernel/src/kernel/actor/actor_ref/actor_uid.rs
-      - crates/fraktor-actor-kernel/src/kernel/actor/actor_ref/parent_cell.rs
-      - crates/fraktor-actor-kernel/src/kernel/actor/actor_ref/single_child.rs
-      - crates/fraktor-actor-kernel/src/kernel/actor/actor_ref/uid_selector.rs
-      - crates/fraktor-actor-kernel/src/kernel/collections/frequency_sketch/bits.rs
-      - crates/fraktor-actor-kernel/src/kernel/actor/scheduler/round_up.rs
-      - crates/fraktor-actor-kernel/src/kernel/timing/token_bucket/token_bucket_value.rs
-      - crates/fraktor-actor-kernel-domain/**
-      - crates/fraktor-actor-port/src/time.rs
-      - tools/lean/**
-      - tools/syn-check/judge/**
-      - tools/ledger-domain/**
-      - .github/workflows/lean-verify.yml
+  merge_group:
+    types: [checks_requested]
+  push:
+    branches: [main]
   workflow_dispatch:
   schedule:
     # Weekly, Monday 03:00 JST. The run on main also keeps the caches below
@@ -32,8 +22,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: lean-verify-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: >-
+    ${{ github.event_name == 'pull_request' && github.run_attempt == '1'
+      && format('lean-verify-pr-{0}', github.event.pull_request.number)
+      || (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'lean-verify-full'
+      || format('lean-verify-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 env:
   AENEAS_RELEASE_TAG: nightly-2026.12.04-bdd300b
@@ -42,13 +36,39 @@ env:
   AENEAS_SHA256_ARM64: 4eb4a3a79fb09be7754cd2f13e0c4acf76ed848c56b62de2b78bbb5316789685
   AENEAS_LEAN_BUILD_SHA256_ARM64: b6f406a39cd49e9e69c72cb789c324e801110131a7d60bad7a656a24f9f246bf
   LEAN_DIR: tools/lean
-  CHILD_SELECTION_START: crate::kernel::actor::actor_ref::single_child::SingleChild::pick_from,crate::kernel::actor::actor_ref::uid_selector::UidSelector::from_raw,crate::kernel::actor::actor_ref::uid_selector::UidSelector::ANY,crate::kernel::actor::actor_ref::actor_uid::ActorUid::new,crate::kernel::actor::actor_ref::actor_uid::ActorUid::UNDEFINED,crate::kernel::actor::actor_ref::parent_cell::ParentCell::from_current
-  BITS_START: crate::kernel::collections::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::collections::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::collections::frequency_sketch::bits::Bits::power_of_two_exponent
-  LEDGER_START: crate::domain::rollup_problems::is_done,crate::domain::rollup_problems::RollupProblems::of,crate::domain::count_problems::CountProblems::of,crate::domain::count_problems::CountProblems::green_counts_clean,crate::domain::goal_tally::GoalTally::start,crate::domain::goal_tally::GoalTally::add,crate::domain::goal_tally::GoalTally::is_complete
 
 jobs:
+  changes:
+    name: Detect Lean Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.filter.outputs.base }}
+      should_run: ${{ steps.filter.outputs.should_run }}
+      targets: ${{ steps.filter.outputs.targets }}
+      run_correspondence: ${{ steps.filter.outputs.run_correspondence }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Check Lean-related changes from tools/lean/targets.json
+        id: filter
+        shell: bash
+        env:
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: >-
+          python3 scripts/lean_verify_ci.py changes
+          --event "$GITHUB_EVENT_NAME"
+          --merge-group-base "$MERGE_GROUP_BASE"
+          --push-before "$PUSH_BEFORE"
+          --github-output "$GITHUB_OUTPUT"
+
   verify:
     name: Lean proofs
+    needs: changes
+    if: needs.changes.outputs.should_run == 'true'
     # Fork PRs always fall back to GitHub-hosted ubuntu-24.04 so untrusted PR
     # code never runs on self-hosted Spark runners.
     runs-on: >-
@@ -137,61 +157,14 @@ jobs:
           rustup toolchain install "$channel" --profile minimal -c rustc-dev,rust-src,llvm-tools
           { "$LEAN_DIR/.aeneas/charon" version; "$LEAN_DIR/.aeneas/aeneas" -version; } | tee out/versions.txt
 
-      - name: Charon
-        working-directory: crates/fraktor-actor-kernel
-        run: |
-          set -euo pipefail
-          charon="$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/charon"
-          out="$GITHUB_WORKSPACE/out"
-          "$charon" cargo --preset=aeneas --start-from="$BITS_START" --rustc-arg=--cap-lints=warn \
-            --dest-file "$out/Generated.llbc" -- -p fraktor-actor-kernel
-          "$charon" cargo --preset=aeneas --start-from=crate::kernel::actor::scheduler::round_up::round_up \
-            --rustc-arg=--cap-lints=warn --dest-file "$out/RoundUp.llbc" -- -p fraktor-actor-kernel
-          "$charon" cargo --preset=aeneas \
-            --start-from=crate::kernel::timing::token_bucket::token_bucket_value::TokenBucket::offer \
-            --rustc-arg=--cap-lints=warn --dest-file "$out/TokenBucket.llbc" -- -p fraktor-actor-kernel
-          "$charon" cargo --preset=aeneas --start-from="$CHILD_SELECTION_START" --rustc-arg=--cap-lints=warn \
-            --dest-file "$out/ChildSelection.llbc" -- -p fraktor-actor-kernel
-
-      # The kernel's domain crate (#1760), translated whole: a judgment that
-      # Aeneas cannot translate fails here, which keeps the crate's boundary.
-      - name: Charon (kernel domain)
-        working-directory: crates/fraktor-actor-kernel-domain
-        run: |
-          set -euo pipefail
-          "$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/charon" cargo --preset=aeneas --rustc-arg=--cap-lints=warn \
-            --dest-file "$GITHUB_WORKSPACE/out/RestartHistory.llbc" -- --lib
-
-      # The judge of syn-check's lock-callback (a) (#1591): rules as data and
-      # the engine that reads them, proved in tools/lean/syn-check.
-      - name: Charon (syn-check judge)
-        working-directory: tools/syn-check/judge
-        run: |
-          set -euo pipefail
-          "$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/charon" cargo --preset=aeneas \
-            --dest-file "$GITHUB_WORKSPACE/out/Judge.llbc" -- --lib
-
-      # The completion accounting of the ledger (item 2292), proved in tools/lean/ledger-domain.
-      - name: Charon (ledger domain)
-        working-directory: tools/ledger-domain
-        run: |
-          set -euo pipefail
-          "$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/charon" cargo --preset=aeneas --start-from="$LEDGER_START" \
-            --rustc-arg=--cap-lints=warn --dest-file "$GITHUB_WORKSPACE/out/LedgerDomain.llbc" -- --lib
-
-      - name: Aeneas
-        working-directory: out
-        run: |
-          set -euo pipefail
-          aeneas="$GITHUB_WORKSPACE/$LEAN_DIR/.aeneas/aeneas"
-          "$aeneas" -backend lean -no-progress-bar -dest gen Generated.llbc
-          "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_round_up RoundUp.llbc
-          "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_token_bucket TokenBucket.llbc
-          "$aeneas" -backend lean -no-progress-bar -split-files -dest gen_restart_history RestartHistory.llbc
-          "$aeneas" -backend lean -no-progress-bar -loops-to-rec -dest gen_child_selection ChildSelection.llbc
-          "$aeneas" -backend lean -no-progress-bar -all-computable -loops-to-rec -dest gen_syn_check Judge.llbc
-          "$aeneas" -backend lean -no-progress-bar -all-computable -loops-to-rec -split-files \
-            -dest gen_ledger_domain LedgerDomain.llbc
+      - name: Charon and Aeneas (from tools/lean/targets.json)
+        env:
+          SELECTED_TARGETS: ${{ needs.changes.outputs.targets }}
+        run: >-
+          python3 scripts/lean_verify_ci.py extract
+          --targets-json "$SELECTED_TARGETS"
+          --out-dir out
+          --aeneas-dir "$LEAN_DIR/.aeneas"
 
       # The committed Lean records what the proofs were written against. The
       # proofs are checked against the regenerated Lean below, so a change
@@ -199,23 +172,13 @@ jobs:
       - name: Compare the committed Lean with the regenerated Lean
         id: drift
         continue-on-error: true
-        run: |
-          set -euo pipefail
-          status=0
-          diff -u "$LEAN_DIR/FraktorBits/Generated.lean" out/gen/Generated.lean | tee out/generated.diff || status=1
-          diff -u "$LEAN_DIR/ChildSelection/Generated.lean" out/gen_child_selection/ChildSelection.lean \
-            | tee -a out/generated.diff || status=1
-          for f in Types Funs TypesExternal_Template FunsExternal_Template; do
-            diff -u "$LEAN_DIR/RoundUp/$f.lean" "out/gen_round_up/$f.lean" | tee -a out/generated.diff || status=1
-            diff -u "$LEAN_DIR/TokenBucket/$f.lean" "out/gen_token_bucket/$f.lean" | tee -a out/generated.diff || status=1
-            diff -u "$LEAN_DIR/RestartHistory/$f.lean" "out/gen_restart_history/$f.lean" | tee -a out/generated.diff || status=1
-          done
-          diff -u "$LEAN_DIR/syn-check/SynCheck/Judge.lean" out/gen_syn_check/Judge.lean | tee -a out/generated.diff || status=1
-          for f in Types Funs; do
-            diff -u "$LEAN_DIR/ledger-domain/LedgerDomain/$f.lean" "out/gen_ledger_domain/$f.lean" \
-              | tee -a out/generated.diff || status=1
-          done
-          exit $status
+        env:
+          SELECTED_TARGETS: ${{ needs.changes.outputs.targets }}
+        run: >-
+          python3 scripts/lean_verify_ci.py diff
+          --targets-json "$SELECTED_TARGETS"
+          --out-dir out
+          --diff-file out/generated.diff
 
       - name: Report a stale committed Lean
         if: steps.drift.outcome == 'failure'
@@ -256,61 +219,22 @@ jobs:
             lean-self-v2-${{ runner.arch }}-${{ env.AENEAS_RELEASE_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-
 
       # Aeneas's lakefile.lean sets `precompileModules := (IO.getEnv "CI").isNone` on AeneasMeta.
-      # Unsetting CI matches the prebuilt Aeneas archive traces while keeping GITHUB_ACTIONS=true
+      # scripts/lean_verify_ci.py verify-proofs unsets CI while keeping GITHUB_ACTIONS=true
       # for heavyQueueGuard, avoiding a ~180s rebuild of all Aeneas modules on every run.
-      - name: lake build (proofs against the regenerated Lean)
-        working-directory: ${{ env.LEAN_DIR }}
+      - name: lake build and axioms (proofs against the regenerated Lean)
+        env:
+          SELECTED_TARGETS: ${{ needs.changes.outputs.targets }}
         run: |
           set -euo pipefail
-          copy_if_changed() { cmp -s "$1" "$2" 2>/dev/null || cp "$1" "$2"; }
-          copy_if_changed "$GITHUB_WORKSPACE/out/gen/Generated.lean" FraktorBits/Generated.lean
-          copy_if_changed "$GITHUB_WORKSPACE/out/gen_child_selection/ChildSelection.lean" ChildSelection/Generated.lean
-          copy_if_changed "$GITHUB_WORKSPACE/out/gen_round_up/Types.lean" RoundUp/Types.lean
-          copy_if_changed "$GITHUB_WORKSPACE/out/gen_round_up/Funs.lean" RoundUp/Funs.lean
-          copy_if_changed "$GITHUB_WORKSPACE/out/gen_token_bucket/Types.lean" TokenBucket/Types.lean
-          copy_if_changed "$GITHUB_WORKSPACE/out/gen_token_bucket/Funs.lean" TokenBucket/Funs.lean
-          copy_if_changed "$GITHUB_WORKSPACE/out/gen_restart_history/Types.lean" RestartHistory/Types.lean
-          copy_if_changed "$GITHUB_WORKSPACE/out/gen_restart_history/Funs.lean" RestartHistory/Funs.lean
-          copy_if_changed "$GITHUB_WORKSPACE/out/gen_syn_check/Judge.lean" syn-check/SynCheck/Judge.lean
-          copy_if_changed "$GITHUB_WORKSPACE/out/gen_ledger_domain/Types.lean" ledger-domain/LedgerDomain/Types.lean
-          copy_if_changed "$GITHUB_WORKSPACE/out/gen_ledger_domain/Funs.lean" ledger-domain/LedgerDomain/Funs.lean
-          env -u CI lake build 2>&1 | tee "$GITHUB_WORKSPACE/out/lake_build.log"
-          if grep -n "declaration uses .sorry." "$GITHUB_WORKSPACE/out/lake_build.log"; then exit 1; fi
-
-      - name: Axioms of the syn-check judge's theorems
-        working-directory: ${{ env.LEAN_DIR }}
-        run: |
-          set -euo pipefail
-          env -u CI lake env lean syn-check/Axioms.lean | tee "$GITHUB_WORKSPACE/out/syn_check_axioms.txt"
-          if grep -n "sorryAx" "$GITHUB_WORKSPACE/out/syn_check_axioms.txt"; then exit 1; fi
-
-      # RestartHistory (#1687): the theorems may use only Lean's three standard axioms, so a
-      # Rust item that Aeneas leaves as an axiom cannot slip into a proof.
-      - name: Axioms of the RestartHistory theorems
-        working-directory: ${{ env.LEAN_DIR }}
-        run: |
-          set -euo pipefail
-          env -u CI lake env lean RestartHistory/Axioms.lean | tee "$GITHUB_WORKSPACE/out/restart_history_axioms.txt"
-          python3 - "$GITHUB_WORKSPACE/out/restart_history_axioms.txt" <<'PY'
-          import re, sys
-          text = open(sys.argv[1]).read()
-          allowed = {"propext", "Classical.choice", "Quot.sound"}
-          found = re.findall(r"'([^']+)' depends on axioms: \[([^\]]*)\]", text)
-          bad = [(name, a.strip()) for name, axioms in found for a in axioms.split(",") if a.strip() not in allowed]
-          if not found or bad or "sorryAx" in text:
-              sys.exit(f"::error::RestartHistory theorems use other axioms: {bad or text}")
-          PY
-
-      - name: Axioms of the ledger domain's theorems
-        working-directory: ${{ env.LEAN_DIR }}
-        run: |
-          set -euo pipefail
-          env -u CI lake env lean ledger-domain/LedgerDomain/Axioms.lean | tee "$GITHUB_WORKSPACE/out/ledger_domain_axioms.txt"
-          if grep -v "depends on axioms: \[propext, Classical.choice, Quot.sound\]$" \
-              "$GITHUB_WORKSPACE/out/ledger_domain_axioms.txt" | grep -q .; then exit 1; fi
+          python3 scripts/lean_verify_ci.py sync-generated \
+            --targets-json "$SELECTED_TARGETS" \
+            --out-dir out
+          python3 scripts/lean_verify_ci.py verify-proofs \
+            --targets-json "$SELECTED_TARGETS" \
+            --out-dir out
 
       - name: Hand-written model of round_up against the Rust code
-        if: ${{ !cancelled() && steps.drift.outcome != '' }}
+        if: ${{ !cancelled() && steps.drift.outcome != '' && needs.changes.outputs.run_correspondence == 'true' }}
         working-directory: ${{ env.LEAN_DIR }}
         run: |
           set -euo pipefail
@@ -324,3 +248,30 @@ jobs:
         with:
           name: lean-verify
           path: out
+
+  gate:
+    name: Lean Verify Gate
+    needs: [changes, verify]
+    if: ${{ always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require Lean Verify success
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          SHOULD_RUN: ${{ needs.changes.outputs.should_run }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != success ]]; then
+            printf 'Lean change detection returned %s\n' "${CHANGES_RESULT:-<missing>}" >&2
+            exit 1
+          fi
+          if [[ "$SHOULD_RUN" == true && "$VERIFY_RESULT" != success ]]; then
+            printf 'Lean proofs required but returned %s\n' "${VERIFY_RESULT:-<missing>}" >&2
+            exit 1
+          fi
+          if [[ "$VERIFY_RESULT" != success && "$VERIFY_RESULT" != skipped ]]; then
+            printf 'Lean proofs returned %s\n' "${VERIFY_RESULT:-<missing>}" >&2
+            exit 1
+          fi

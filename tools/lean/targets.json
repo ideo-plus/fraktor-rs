@@ -89,7 +89,8 @@
       "lake_target": "RoundUpModel",
       "rust_paths": [],
       "lean_paths": [
-        "tools/lean/RoundUpModel.lean"
+        "tools/lean/RoundUpModel.lean",
+        "tools/lean/correspondence/*"
       ],
       "axioms_file": null,
       "extract": null
@@ -283,6 +284,61 @@
           {"generated": "HookOutcomeResolution.lean", "committed": "tools/lean/HookOutcomeResolution/Generated.lean"}
         ]
       }
+    },
+    {
+      "name": "PermitAcquire",
+      "lake_target": "PermitAcquire",
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/PermitAcquire.lean",
+        "tools/lean/PermitAcquire/*"
+      ],
+      "axioms_file": "PermitAcquire/Axioms.lean",
+      "extract": null
+    },
+    {
+      "name": "StartWait",
+      "lake_target": "StartWait",
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/StartWait.lean",
+        "tools/lean/StartWait/*"
+      ],
+      "axioms_file": null,
+      "extract": null
+    },
+    {
+      "name": "TimerIntercept",
+      "lake_target": "TimerIntercept",
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/TimerIntercept.lean",
+        "tools/lean/TimerIntercept/*"
+      ],
+      "axioms_file": null,
+      "extract": null
+    },
+    {
+      "name": "ResizerBounds",
+      "lake_target": "ResizerBounds",
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/ResizerBounds.lean",
+        "tools/lean/ResizerBounds/*"
+      ],
+      "axioms_file": "ResizerBounds/Axioms.lean",
+      "extract": null
+    },
+    {
+      "name": "LoggerInit",
+      "lake_target": "LoggerInit",
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/LoggerInit.lean",
+        "tools/lean/LoggerInit/*"
+      ],
+      "axioms_file": "LoggerInit/Axioms.lean",
+      "extract": null
     },
     {
       "name": "SynCheck",
