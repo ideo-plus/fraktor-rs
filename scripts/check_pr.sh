@@ -389,7 +389,7 @@ fi
 
 syn_checker() {
   stage "[rust 7/7] syn checker"
-  for dir in "${crate_dirs[@]}"; do
+  for dir in "${crate_dirs[@]+"${crate_dirs[@]}"}"; do
     if ! output="$(cargo run -j "$jobs" --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --format json "${dir%/}" 2>&1)"; then
       printf '%s\n' "$output" >&2
       exit 1
@@ -437,8 +437,11 @@ else
   crate_dirs=()
   for package in $scope; do
     packages+=(-p "$package")
-    crate_dirs+=("crates/$package/")
   done
+  syn_dirs="$(python3 scripts/select_rust_scope.py --syn-check-dirs $scope)"
+  while IFS= read -r dir; do
+    [ -n "$dir" ] && crate_dirs+=("$dir")
+  done <<< "$syn_dirs"
 fi
 
 stage "[rust 2/7] cargo clippy"

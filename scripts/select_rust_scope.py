@@ -148,6 +148,22 @@ def changed_paths() -> set[str]:
     return paths | replay_sources(paths, read_worktree)
 
 
+def syn_check_dirs_for_packages(
+    packages: Iterable[str],
+    graph: dict[str, tuple[str, set[str]]],
+) -> list[str]:
+    """Resolve scoped workspace packages to their directories under crates/ for syn-check (#2110)."""
+    dirs: set[str] = set()
+    for package in packages:
+        entry = graph.get(package)
+        if entry is None:
+            raise ValueError(f"unknown workspace package: {package}")
+        directory, _ = entry
+        if PurePosixPath(directory).is_relative_to("crates"):
+            dirs.add(directory)
+    return sorted(dirs)
+
+
 def select_scope(run_all: bool) -> str:
     if run_all:
         return ALL
@@ -164,7 +180,17 @@ def select_scope(run_all: bool) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python3 scripts/select_rust_scope.py", allow_abbrev=False)
     parser.add_argument("--all", action="store_true")
+    parser.add_argument(
+        "--syn-check-dirs",
+        nargs="+",
+        metavar="PACKAGE",
+        help="print the crates/ directories for the given workspace packages, one per line",
+    )
     args = parser.parse_args()
+    if args.syn_check_dirs is not None:
+        for directory in syn_check_dirs_for_packages(args.syn_check_dirs, workspace_graph()):
+            print(directory)
+        return
     print(select_scope(args.all or os.environ.get("GITHUB_ACTIONS") == "true"))
 
 
