@@ -1842,6 +1842,30 @@ impl Executor {
     self.mailbox_of(target).map(|mailbox| mailbox.suspend_count())
   }
 
+  pub(crate) fn shared_arc(&self) -> Arc<SharedTables> {
+    Arc::clone(&self.shared)
+  }
+
+  pub(crate) fn new_with_scheduler(
+    root: ActorPath,
+    boundary: Arc<dyn ShardBoundary>,
+    scheduler_settings: SchedulerSettings,
+    failure_catcher: Option<Arc<dyn FailureCatcher>>,
+    fatal_error_settings: FatalErrorSettings,
+    _user_guardian_provided: bool,
+  ) -> Self {
+    Self::new_for_system(
+      root,
+      boundary,
+      scheduler_settings,
+      failure_catcher,
+      fatal_error_settings,
+      &crate::kernel::actor::setup::ActorSystemSetup::empty(),
+      None,
+      Weak::new(),
+    )
+  }
+
   pub(crate) fn new(root: ActorPath, boundary: Arc<dyn ShardBoundary>) -> Self {
     Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None, FatalErrorSettings::defaults(), false)
   }

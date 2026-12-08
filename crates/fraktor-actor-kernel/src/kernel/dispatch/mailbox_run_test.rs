@@ -61,7 +61,7 @@ struct Recorder {
 }
 
 impl MailboxCell for Recorder {
-  type Env = ();
+  type Env<'a> = ();
 
   fn invoke(&mut self, _env: &mut (), mailbox: &Mailbox<Self>, envelope: Envelope) -> Next {
     let value = *envelope.message().downcast_ref::<u32>().expect("a u32 message");
@@ -392,7 +392,7 @@ mod unwind {
   }
 
   impl MailboxCell for Fragile {
-    type Env = ();
+    type Env<'a> = ();
 
     fn invoke(&mut self, _env: &mut (), _mailbox: &Mailbox<Self>, envelope: Envelope) -> Next {
       let value = *envelope.message().downcast_ref::<u32>().expect("a u32 message");
@@ -623,14 +623,14 @@ mod single_system {
   struct CellUnderTest(DuringInvoke);
 
   impl MailboxCell for CellUnderTest {
-    type Env = Vec<&'static str>;
+    type Env<'a> = Vec<&'static str>;
 
-    fn invoke(&mut self, events: &mut Self::Env, _mailbox: &Mailbox<Self>, _envelope: Envelope) -> Next {
+    fn invoke(&mut self, events: &mut Self::Env<'_>, _mailbox: &Mailbox<Self>, _envelope: Envelope) -> Next {
       events.push("normal");
       Next::Continue
     }
 
-    fn system_invoke(&mut self, events: &mut Self::Env, mailbox: &Mailbox<Self>, message: SystemMessage) {
+    fn system_invoke(&mut self, events: &mut Self::Env<'_>, mailbox: &Mailbox<Self>, message: SystemMessage) {
       match message {
         | SystemMessage::Create => {
           events.push("attempt");
@@ -662,7 +662,7 @@ mod single_system {
 
     fn route_closed_system_message(
       &mut self,
-      events: &mut Self::Env,
+      events: &mut Self::Env<'_>,
       _mailbox: &Mailbox<Self>,
       _message: SystemMessage,
     ) {
@@ -857,13 +857,13 @@ mod single_system_allocation {
   }
 
   impl MailboxCell for SystemOnlyCell {
-    type Env = Invocations;
+    type Env<'a> = Invocations;
 
-    fn invoke(&mut self, _env: &mut Self::Env, _mailbox: &Mailbox<Self>, _envelope: Envelope) -> Next {
+    fn invoke(&mut self, _env: &mut Self::Env<'_>, _mailbox: &Mailbox<Self>, _envelope: Envelope) -> Next {
       panic!("only system messages are submitted");
     }
 
-    fn system_invoke(&mut self, env: &mut Self::Env, mailbox: &Mailbox<Self>, message: SystemMessage) {
+    fn system_invoke(&mut self, env: &mut Self::Env<'_>, mailbox: &Mailbox<Self>, message: SystemMessage) {
       match message {
         | SystemMessage::Suspend => {
           assert!(mailbox.suspend());
@@ -1031,7 +1031,7 @@ mod close_cell_race {
   }
 
   impl MailboxCell for TrackedCell {
-    type Env = ();
+    type Env<'a> = ();
 
     fn invoke(&mut self, _env: &mut (), _mailbox: &Mailbox<Self>, _envelope: Envelope) -> Next {
       if let Some(hook) = self.on_invoke.as_mut() {
@@ -1201,7 +1201,7 @@ mod std_locks {
     }
 
     impl MailboxCell for Counter {
-      type Env = ();
+      type Env<'a> = ();
 
       fn invoke(&mut self, _env: &mut (), _mailbox: &Mailbox<Self>, envelope: Envelope) -> Next {
         assert!(!self.running.swap(true, Ordering::SeqCst), "two runs of one mailbox overlap");

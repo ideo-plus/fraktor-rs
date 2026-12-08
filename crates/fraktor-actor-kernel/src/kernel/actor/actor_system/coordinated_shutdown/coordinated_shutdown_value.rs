@@ -92,6 +92,7 @@ impl CoordinatedShutdown {
     scheduler: Arc<dyn Scheduler>,
     executor: Arc<dyn TaskExecutor>,
     log: ShutdownLog,
+    system: WeakActorSystem,
     locks: &'static dyn LockFactory,
   ) -> Self {
     let shared = Arc::new_cyclic(|this| Shared {
@@ -106,8 +107,8 @@ impl CoordinatedShutdown {
       log,
       terminates_system: AtomicBool::new(false),
       termination_panic: LockCell::new(locks.new_lock(), "CoordinatedShutdown::termination_panic", None),
-      system: LockCell::new(locks.new_lock(), "CoordinatedShutdown::system", None),
-      termination_watcher: TerminationWatcher::new(locks),
+      system,
+      termination_watcher: Arc::new(TerminationWatcher::new(locks)),
     });
     Self { shared }
   }
@@ -135,9 +136,8 @@ impl CoordinatedShutdown {
   /// as usual, and the call that drove the run resumes the unwind once the
   /// run has taken its inputs, as the call that terminated the system did
   /// before the shutdown ran it.
-  pub(crate) fn init(&self, system: WeakActorSystem, when_terminated: TerminationFuture) {
-    let replaced = self.shared.system.with(|slot| slot.replace(system.clone()));
-    drop(replaced);
+  pub(crate) fn init(&self, when_terminated: TerminationFuture) {
+    let system = self.shared.system.clone();
     let shared = self.shared.this.clone();
     let added = self.add_task(PHASE_ACTOR_SYSTEM_TERMINATE, "terminate-system", move || {
       let terminating = shared.upgrade().is_some_and(|shared| {
@@ -231,13 +231,6 @@ impl CoordinatedShutdown {
   /// # Errors
   ///
   /// Returns the errors of [`add_cancellable_task`](Self::add_cancellable_task).
-  ///
-  /// # Panics
-  ///
-  /// The task panics when it runs in a shutdown that no system created, as
-  /// one made by
-  /// [`register_extension`](crate::kernel::actor::actor_system::ActorSystem::register_extension)
-  /// always is.
   pub fn add_actor_termination_task(
     &self,
     phase: &str,
@@ -245,17 +238,15 @@ impl CoordinatedShutdown {
     actor: &ActorRef,
     stop_message: Option<Message>,
   ) -> Result<(), CoordinatedShutdownError> {
-    let shared = self.shared.this.clone();
+    let system = self.shared.system.clone();
+    let watcher = Arc::clone(&self.shared.termination_watcher);
     let actor = actor.clone();
-    let phase_name = String::from(phase);
+    let timeout = self.shared.settings.phases().get(phase).map_or(Duration::ZERO, ShutdownPhase::timeout);
     self.add_task(phase, task_name, move || {
-      let shared = shared.upgrade().expect("the shutdown runs its own task");
-      let system = shared.system.with(|system| system.clone()).expect("the shutdown was created by its system");
       if let Some(message) = stop_message {
         actor.tell(message, system.dead_letters());
       }
-      let timeout = shared.settings.phases().get(&phase_name).map_or(Duration::ZERO, ShutdownPhase::timeout);
-      shared.termination_watcher.watch(&system, &actor, timeout)
+      watcher.watch(&system, &actor, timeout)
     })
   }
 
@@ -515,8 +506,8 @@ struct Shared {
   terminates_system: AtomicBool,
   /// The unwind of the system's end, kept for the call that drives the run.
   termination_panic: LockCell<Option<fraktor_actor_port::PanicPayload>>,
-  system: LockCell<Option<WeakActorSystem>>,
-  termination_watcher: TerminationWatcher,
+  system: WeakActorSystem,
+  termination_watcher: Arc<TerminationWatcher>,
 }
 
 impl Shared {
@@ -532,8 +523,7 @@ impl Shared {
   /// (as the system's internal dispatcher is, mirroring Pekko's
   /// `system.dispatchers.internalDispatcher`, `CoordinatedShutdown.scala:717`).
   fn submit(&self, input: Input) {
-    let closed = matches!(input, Input::Deadline { .. })
-      && self.system.with(|system| system.clone()).is_some_and(|system| system.scheduler_is_closed());
+    let closed = matches!(input, Input::Deadline { .. }) && self.system.scheduler_is_closed();
     let already_driving = self.driver.with(|driver| {
       if let Input::Deadline { epoch } = input {
         let early = closed

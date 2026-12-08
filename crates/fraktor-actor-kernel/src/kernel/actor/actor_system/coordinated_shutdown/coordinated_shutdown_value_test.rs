@@ -188,7 +188,10 @@ fn shutdown_with_executor(
   let recorded = Arc::clone(&lines);
   let log: ShutdownLog = Arc::new(move |level, message| recorded.lock().unwrap().push((level, message)));
   let scheduler: Arc<dyn Scheduler> = Arc::clone(scheduler) as Arc<dyn Scheduler>;
-  (CoordinatedShutdown::new(settings, scheduler, executor, log, &SpinLockFactory), lines)
+  let system =
+    crate::kernel::actor::actor_system::ActorSystem::new("test", Arc::new(crate::kernel::executor::NoOpBoundary))
+      .downgrade();
+  (CoordinatedShutdown::new(settings, scheduler, executor, log, system, &SpinLockFactory), lines)
 }
 
 fn shutdown_with(
@@ -458,11 +461,15 @@ fn a_panic_while_driving_leaves_the_run_drivable() {
   let log: ShutdownLog = Arc::new(move |level, _message| {
     assert!(level != LogLevel::Warning || flag.swap(true, Ordering::AcqRel), "the log panics");
   });
+  let system =
+    crate::kernel::actor::actor_system::ActorSystem::new("test", Arc::new(crate::kernel::executor::NoOpBoundary))
+      .downgrade();
   let shutdown = CoordinatedShutdown::new(
     settings(true, true, Duration::from_millis(200)),
     Arc::clone(&scheduler) as Arc<dyn Scheduler>,
     Arc::new(InlineTaskExecutor::new()),
     log,
+    system,
     &SpinLockFactory,
   );
   let held = Completion::default();

@@ -25,18 +25,12 @@ use crate::test_probe::probe_command::ProbeCommand;
 /// actor as a [`ProbeCommand::Message`].
 pub(crate) struct ProbeRef<M: 'static> {
   actor: ActorRef<ProbeCommand<M>>,
-  classic: ClassicActorRef,
 }
 
 impl<M: Send + 'static> ProbeRef<M> {
   /// Wraps `actor`, the probe's actor in the kernel system.
-  ///
-  /// # Panics
-  ///
-  /// Panics when no kernel actor is behind `actor`.
   pub(crate) fn new(actor: ActorRef<ProbeCommand<M>>) -> Self {
-    let classic = actor.classic_ref().expect("the actor of a test probe runs in a kernel system");
-    Self { actor, classic }
+    Self { actor }
   }
 }
 
@@ -50,10 +44,10 @@ impl<M: Send + 'static> ActorRefImpl<M> for ProbeRef<M> {
   }
 
   fn uid(&self) -> i32 {
-    self.classic.uid()
+    self.actor.uid()
   }
 
   fn classic_ref(&self) -> Option<ClassicActorRef> {
-    Some(self.classic.clone())
+    self.actor.classic_ref()
   }
 }

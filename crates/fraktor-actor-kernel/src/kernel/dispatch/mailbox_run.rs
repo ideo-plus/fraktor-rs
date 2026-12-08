@@ -17,6 +17,7 @@
 //! One run of a mailbox: the work the kernel hands to the adaptor.
 
 use alloc::boxed::Box;
+use core::mem::ManuallyDrop;
 
 use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::dispatch::Mailbox;
@@ -110,15 +111,14 @@ impl<C: MailboxCell> MailboxRun<C> {
   /// they do in the `finally` of Pekko's `Mailbox.run`: the system message
   /// flag is raised again while a message is left, and a run won in step 5
   /// goes to the dispatcher. The panic goes on to the caller.
-  pub(crate) fn run(self, env: &mut C::Env, budget: Option<Throughput>) -> RunReport<C> {
+  pub(crate) fn run(self, env: &mut C::Env<'_>, budget: Option<Throughput>) -> RunReport<C> {
     let mailbox = &*self.mailbox;
     let mut delivered = 0;
     match mailbox.acquire_cell_for_run() {
       | AcquireCell::Acquired(cell) => {
-        let mut guard = RunGuard { mailbox: &self.mailbox, cell: Some(cell), finished: false };
-        let cell = guard.cell.as_mut().expect("the guard holds the cell until it is dropped");
-        mailbox.process_all_system_messages(cell, env);
-        delivered = mailbox.process_mailbox(cell, env, budget);
+        let mut guard = RunGuard { mailbox: &self.mailbox, cell: ManuallyDrop::new(cell), finished: false };
+        mailbox.process_all_system_messages(&mut guard.cell, env);
+        delivered = mailbox.process_mailbox(&mut guard.cell, env, budget);
         guard.finished = true;
       },
       | AcquireCell::Closed => {},
@@ -142,15 +142,15 @@ impl<C> Drop for MailboxRun<C> {
 // behind a lowered flag.
 struct RunGuard<'a, C: MailboxCell> {
   mailbox: &'a Arc<Mailbox<C>>,
-  cell: Option<Box<C>>,
+  cell: ManuallyDrop<Box<C>>,
   finished: bool,
 }
 
 impl<C: MailboxCell> Drop for RunGuard<'_, C> {
   fn drop(&mut self) {
-    if let Some(cell) = self.cell.take() {
-      drop(self.mailbox.release_cell(cell));
-    }
+    // SAFETY: `drop` runs once and `self.cell` is never accessed after this take.
+    let cell = unsafe { ManuallyDrop::take(&mut self.cell) };
+    drop(self.mailbox.release_cell(cell));
     if !self.finished {
       self.mailbox.raise_system_flag_if_queued();
       self.mailbox.set_as_idle();
