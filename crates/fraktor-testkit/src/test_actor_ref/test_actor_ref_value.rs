@@ -30,7 +30,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::supervision::RunOutcome;
 
 use crate::default_timeout::DefaultTimeout;
-use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
+use crate::test_actor_ref::{StartWaitStep, CALLING_THREAD_DISPATCHER_ID};
 
 #[cfg(test)]
 #[path = "test_actor_ref_value_test.rs"]
@@ -365,14 +365,19 @@ impl TestActorRef {
   /// `timeout`.
   fn wait_for_start(&self, timeout: Duration) {
     let deadline = Instant::now() + timeout;
-    while !self.handle.has_started() && !self.actor_gone() {
-      assert!(Instant::now() < deadline, "the actor at {} did not start in time", self.actor_ref.path());
-      if !matches!(self.system.try_run_one(), Some(true)) {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        std::thread::sleep(remaining.min(Duration::from_millis(1)));
+    loop {
+      match StartWaitStep::decide(self.handle.has_started(), self.actor_gone(), Instant::now() < deadline, false) {
+        | StartWaitStep::Started => return,
+        | StartWaitStep::FailedToStart => panic!("the actor at {} failed to start", self.actor_ref.path()),
+        | StartWaitStep::TimedOut => panic!("the actor at {} did not start in time", self.actor_ref.path()),
+        | StartWaitStep::DriveNonBlocking => {
+          if StartWaitStep::should_sleep(self.system.try_run_one()) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(StartWaitStep::bounded_sleep(remaining, Duration::from_millis(1)));
+          }
+        },
       }
     }
-    assert!(!self.actor_gone() || self.handle.has_started(), "the actor at {} failed to start", self.actor_ref.path());
   }
 
   /// Returns the handle of the actor this reference wraps.
