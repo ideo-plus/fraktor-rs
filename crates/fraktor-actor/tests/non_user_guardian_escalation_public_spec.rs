@@ -105,7 +105,13 @@ fn escalate(trace: &Trace, stage: &'static str) -> SupervisorStrategy {
 }
 
 fn exercise(system_branch: bool, relay: bool, initialize: bool) {
-  let mut system = ActorSystem::new("NonUserEscalate", Arc::new(ChannelBoundary::new()));
+  let setup = ActorSystemSetup::empty()
+    .and(fraktor_actor_kernel::kernel::actor::LoggingSettings::defaults().with_stdout_log_level(LogLevel::Off))
+    .and(
+      fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+        .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+    );
+  let mut system = ActorSystem::with_setup("NonUserEscalate", Arc::new(ChannelBoundary::new()), setup);
   let root = ActorPath::from_string("pekko://NonUserEscalate").unwrap();
   let guardian = system.resolve_actor_ref(&if system_branch { root.with_child("system") } else { root });
   let trace = Trace::default();
@@ -276,7 +282,13 @@ impl Actor for FailsAfterRestart {
 }
 
 fn exercise_post_restart(system_branch: bool) {
-  let setup = ActorSystemSetup::empty().and(DeadLetterSettings::new(DeadLetterLogLimit::Off, None));
+  let setup = ActorSystemSetup::empty()
+    .and(DeadLetterSettings::new(DeadLetterLogLimit::Off, None))
+    .and(fraktor_actor_kernel::kernel::actor::LoggingSettings::defaults().with_stdout_log_level(LogLevel::Off))
+    .and(
+      fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+        .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+    );
   let mut system = ActorSystem::with_setup("PostRestartEscalate", Arc::new(ChannelBoundary::new()), setup);
   let root = ActorPath::from_string("pekko://PostRestartEscalate").unwrap();
   let guardian = system.resolve_actor_ref(&if system_branch { root.with_child("system") } else { root });

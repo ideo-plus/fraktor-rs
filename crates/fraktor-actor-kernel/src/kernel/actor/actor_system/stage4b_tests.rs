@@ -93,7 +93,16 @@ fn position(seen: &[String], text: &str) -> usize {
 }
 
 fn with_catcher(name: &str) -> ActorSystem {
-  ActorSystem::with_failure_catcher(name, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher))
+  let setup = crate::kernel::actor::setup::ActorSystemSetup::empty()
+    .with_setup(
+      crate::kernel::actor::LoggingSettings::defaults()
+        .with_stdout_log_level(crate::kernel::actor::logging::LogLevel::Off),
+    )
+    .with_setup(
+      crate::kernel::actor::logging::LoggersSetup::defaults()
+        .with_loggers(alloc::vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+    );
+  ActorSystem::with_setup_and_failure_catcher(name, Arc::new(ChannelBoundary::new()), setup, Arc::new(UnwindCatcher))
 }
 
 /// The suspend counts of the given actors, through the crate-internal mailbox

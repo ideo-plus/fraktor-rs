@@ -2306,7 +2306,16 @@ mod stage3 {
   }
 
   fn with_catcher(name: &str) -> ActorSystem {
-    ActorSystem::with_failure_catcher(name, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher))
+    let setup = crate::kernel::actor::setup::ActorSystemSetup::empty()
+      .with_setup(
+        crate::kernel::actor::LoggingSettings::defaults()
+          .with_stdout_log_level(crate::kernel::actor::logging::LogLevel::Off),
+      )
+      .with_setup(
+        crate::kernel::actor::logging::LoggersSetup::defaults()
+          .with_loggers(alloc::vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+      );
+    ActorSystem::with_setup_and_failure_catcher(name, Arc::new(ChannelBoundary::new()), setup, Arc::new(UnwindCatcher))
   }
 
   #[cfg(feature = "test-support")]
@@ -3160,7 +3169,16 @@ mod stage4a {
   type Hook = Arc<dyn Fn(&mut ActorContext<'_>) + Send + Sync>;
 
   fn with_catcher(name: &str) -> ActorSystem {
-    ActorSystem::with_failure_catcher(name, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher))
+    let setup = crate::kernel::actor::setup::ActorSystemSetup::empty()
+      .with_setup(
+        crate::kernel::actor::LoggingSettings::defaults()
+          .with_stdout_log_level(crate::kernel::actor::logging::LogLevel::Off),
+      )
+      .with_setup(
+        crate::kernel::actor::logging::LoggersSetup::defaults()
+          .with_loggers(alloc::vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+      );
+    ActorSystem::with_setup_and_failure_catcher(name, Arc::new(ChannelBoundary::new()), setup, Arc::new(UnwindCatcher))
   }
 
   fn new_log() -> Log {
@@ -7954,7 +7972,10 @@ mod actor_creation_configuration {
   }
 
   fn system_with_dispatch_settings(settings: DispatchSettings) -> ActorSystem {
-    let setup = ActorSystemSetup::empty().with_setup(settings);
+    let setup = ActorSystemSetup::empty().with_setup(settings).with_setup(
+      crate::kernel::actor::logging::LoggersSetup::defaults()
+        .with_loggers(alloc::vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+    );
     ActorSystem::with_setup("EmptyDispatcher", Arc::new(ChannelBoundary::new()), setup)
   }
 

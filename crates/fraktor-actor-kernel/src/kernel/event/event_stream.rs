@@ -20,60 +20,46 @@
 
 //! The stream that delivers events to their subscribers.
 
-use alloc::boxed::Box;
-use alloc::format;
-use alloc::string::String;
-use alloc::string::ToString;
-use alloc::vec::Vec;
-use core::any::Any;
-use core::sync::atomic::AtomicUsize;
-use core::sync::atomic::Ordering;
+use alloc::{
+  boxed::Box,
+  format,
+  string::{String, ToString},
+  vec::Vec,
+};
+use core::{
+  any::Any,
+  sync::atomic::{AtomicUsize, Ordering},
+};
 
-#[cfg(not(feature = "blocking-api"))]
-use crate::kernel::actor::actor_path::ActorPath;
-use crate::kernel::actor::actor_ref::ActorRef;
-#[cfg(not(feature = "blocking-api"))]
-use crate::kernel::actor::actor_ref::{next_actor_id, next_actor_ref};
-use crate::kernel::actor::actor_system::WeakActorSystem;
-use crate::kernel::actor::logging::Debug;
-use crate::kernel::actor::logging::DefaultLoggingFilter;
-use crate::kernel::actor::logging::Error;
-use crate::kernel::actor::logging::Info;
-use crate::kernel::actor::logging::InitializeLogger;
-use crate::kernel::actor::logging::LogEvent;
-use crate::kernel::actor::logging::LogLevel;
-use crate::kernel::actor::logging::LoggerInitializationException;
-use crate::kernel::actor::logging::LoggerInitialized;
-use crate::kernel::actor::logging::LoggingFilter;
-use crate::kernel::actor::logging::LoggingFilterSetup;
-use crate::kernel::actor::logging::StandardOutLogger;
-use crate::kernel::actor::logging::Warning;
-use crate::kernel::actor::setup::ActorSystemSetup;
-use crate::kernel::actor::supervision::ErrorCause;
-use crate::kernel::actor::ConfigurationException;
-use crate::kernel::actor::LoggingSettings;
-#[cfg(not(feature = "blocking-api"))]
-use crate::kernel::actor::Status;
-use crate::kernel::actor::Terminated;
-use crate::kernel::event::event_stream_bus::EventStreamBusWeak;
-use crate::kernel::event::reentrant_guard::ReentrantGuard;
-use crate::kernel::event::EventClass;
-use crate::kernel::event::EventStreamBus;
-use crate::kernel::execution_host;
-use crate::kernel::executor::BoundaryGate;
-#[cfg(not(feature = "blocking-api"))]
-use crate::kernel::executor::FunctionBoundary;
-use crate::kernel::executor::ShardBoundary;
-use crate::kernel::message::Envelope;
-use crate::kernel::message::Message;
-#[cfg(feature = "blocking-api")]
-use crate::kernel::pattern::AskError;
-use crate::kernel::sync::Arc;
-use crate::kernel::sync::{LockCell, SpinLockFactory};
-#[cfg(feature = "blocking-api")]
-use crate::kernel::timing::timeout::Timeout;
 use fraktor_actor_kernel_domain::event::{LoggerInitReply, LoggerInitVerdict};
 use fraktor_actor_port::sync::LockFactory;
+
+use crate::kernel::actor::actor_path::ActorPath;
+use crate::kernel::actor::actor_ref::{next_actor_id, next_actor_ref};
+use crate::kernel::actor::Status;
+use crate::kernel::executor::FunctionBoundary;
+#[cfg(feature = "blocking-api")]
+use crate::kernel::pattern::AskError;
+#[cfg(feature = "blocking-api")]
+use crate::kernel::timing::timeout::Timeout;
+use crate::kernel::{
+  actor::{
+    actor_ref::ActorRef,
+    actor_system::WeakActorSystem,
+    logging::{
+      Debug, DefaultLoggingFilter, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitializationException,
+      LoggerInitialized, LoggerSpec, LoggersSetup, LoggingFilter, LoggingFilterSetup, StandardOutLogger, Warning,
+    },
+    setup::ActorSystemSetup,
+    supervision::ErrorCause,
+    ConfigurationException, LoggingSettings, Terminated,
+  },
+  event::{event_stream_bus::EventStreamBusWeak, reentrant_guard::ReentrantGuard, EventClass, EventStreamBus},
+  execution_host,
+  executor::{BoundaryGate, ShardBoundary},
+  message::{Envelope, Message},
+  sync::{Arc, LockCell, SpinLockFactory},
+};
 
 #[cfg(test)]
 #[path = "event_stream_test.rs"]
@@ -465,6 +451,58 @@ impl EventStream {
         return Err(error);
       }
     }
+    self.finish_start_default_loggers(loggers, level, keeps_stdout);
+    Ok(())
+  }
+
+  /// Spawns and starts the loggers configured by `loggers_setup` at `level`,
+  /// mirroring `LoggingBus.startDefaultLoggers` (`event/Logging.scala:123-185`)
+  /// and `addLogger` (`event/Logging.scala:216-243`).
+  pub(crate) fn start_configured_loggers(
+    &self,
+    loggers_setup: &LoggersSetup,
+    level: LogLevel,
+  ) -> Result<(), ConfigurationException> {
+    let default_fallback = [LoggerSpec::default_logger()];
+    let configured =
+      if loggers_setup.loggers().is_empty() { default_fallback.as_slice() } else { loggers_setup.loggers() };
+    let dispatcher = loggers_setup.loggers_dispatcher();
+    let keeps_stdout = configured.iter().any(LoggerSpec::is_standard_out_logger);
+    let mut started = Vec::new();
+    for entry in configured {
+      let Some(props) = entry.props() else {
+        continue;
+      };
+      let id = self.setup.with(|setup| {
+        setup.next_logger_id += 1;
+        setup.next_logger_id
+      });
+      let name = format!("log{id}-{}", entry.name());
+      let actor = match self.system.system_actor_of(props.clone().with_dispatcher(dispatcher), name.as_str()) {
+        | Ok(actor) => actor,
+        | Err(error) => {
+          let detail = error.to_string();
+          execution_host::write_standard_err("error while starting up loggers");
+          execution_host::write_standard_err(&detail);
+          return Err(ConfigurationException::new(format!("Could not start logger due to [{detail}]")));
+        },
+      };
+      if let Err((detail, error)) = self.add_logger(&actor, level) {
+        execution_host::write_standard_err("error while starting up loggers");
+        execution_host::write_standard_err(&detail);
+        return Err(error);
+      }
+      started.push(actor);
+    }
+    self.finish_start_default_loggers(&started, level, keeps_stdout);
+    Ok(())
+  }
+
+  /// Saves `loggers` and `level` under the logging guard, publishes the
+  /// `"Default Loggers started"` debug record, and unsubscribes
+  /// `StandardOutLogger` unless `keeps_stdout` is set.
+  fn finish_start_default_loggers(&self, loggers: &[ActorRef], level: LogLevel, keeps_stdout: bool) {
+    let stdout = StandardOutLogger::actor_ref();
     let (reconciled_added, reconciled_removed, debug_notes) = {
       let _entered = self.logging_guard.enter(self.context());
       let reconciled = self.reconcile_loggers(loggers, level);
@@ -489,7 +527,6 @@ impl EventStream {
     if !keeps_stdout {
       self.unsubscribe_all(Some(stdout));
     }
-    Ok(())
   }
 
   /// Subscribes `logger` to `level` and every more severe level and
@@ -609,9 +646,11 @@ impl EventStream {
   /// `Err(Some(_))` with the text of the failure the ask completed with.
   #[cfg(feature = "blocking-api")]
   fn ask_logger(&self, logger: &ActorRef, timeout: core::time::Duration) -> Result<Message, Option<String>> {
-    let started = execution_host::wait_time();
+    let Some(started) = execution_host::wait_time() else {
+      return self.ask_logger_without_blocking(logger, timeout);
+    };
     let ask = logger.ask_with_timeout(InitializeLogger::new(self.bus.clone()), Timeout::new(timeout));
-    let remaining = self.drive_until(started, timeout, || ask.is_completed());
+    let remaining = self.drive_until(Some(started), timeout, || ask.is_completed());
     match ask.try_await_result(remaining) {
       | Ok(response) => Ok(response),
       | Err(AskError::WaitTimedOut | AskError::AskTimedOut(_)) => Err(None),
@@ -619,14 +658,23 @@ impl EventStream {
     }
   }
 
-  /// Without a blocking wait, sends `InitializeLogger` from a temporary
-  /// reply address below `/temp` that keeps the answer (unwrapping one level
-  /// of [`Status`] as `ask` does, and rejecting replies received at or after
-  /// `timeout` when the host has a wait clock), drives the system one step at
-  /// a time until the answer arrives, the system is idle, or `timeout`
-  /// elapses, and takes no answer by then as the timeout.
+  /// Without a blocking wait (or on a host without a wait clock), sends
+  /// `InitializeLogger` from a temporary reply address below `/temp` that
+  /// keeps the answer (unwrapping one level of [`Status`] as `ask` does, and
+  /// rejecting replies received at or after `timeout` when the host has a
+  /// wait clock), drives the system one step at a time until the answer
+  /// arrives, the system is idle, or `timeout` elapses, and takes no answer
+  /// by then as the timeout.
   #[cfg(not(feature = "blocking-api"))]
   fn ask_logger(&self, logger: &ActorRef, timeout: core::time::Duration) -> Result<Message, Option<String>> {
+    self.ask_logger_without_blocking(logger, timeout)
+  }
+
+  fn ask_logger_without_blocking(
+    &self,
+    logger: &ActorRef,
+    timeout: core::time::Duration,
+  ) -> Result<Message, Option<String>> {
     let started = execution_host::wait_time();
     let answer = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "EventStream::logger_answer", None));
     let slot = Arc::clone(&answer);
@@ -690,24 +738,6 @@ impl EventStream {
   pub(crate) fn start_stdout_logger(&self, level: LogLevel) {
     self.set_up_stdout_logger(level);
     self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, "StandardOutLogger started"));
-  }
-
-  /// Ends the start-up logging when the system has started, at the point
-  /// `LoggingBus.startDefaultLoggers` runs in Pekko
-  /// (`event/Logging.scala:120-178`): the stream's level becomes `level`
-  /// (`pekko.loglevel`), the standard out logger leaves its channels, and
-  /// no logger remains, since the port starts default loggers on request
-  /// ([`EventStream::start_default_loggers`]).
-  pub(crate) fn end_startup_logging(&self, level: LogLevel) {
-    {
-      let _entered = self.logging_guard.enter(self.context());
-      let replaced = self.setup.with(|setup| {
-        setup.log_level = Some(level);
-        core::mem::take(&mut setup.loggers)
-      });
-      drop(replaced);
-    }
-    self.unsubscribe_all(Some(StandardOutLogger::actor_ref()));
   }
 
   /// Mirrors `LoggingBus.setUpStdoutLogger` (`event/Logging.scala:92-110`).
@@ -947,6 +977,7 @@ struct StreamSetup {
   log_level: Option<LogLevel>,
   stdout_log_level: LogLevel,
   logger_startup_timeout: core::time::Duration,
+  next_logger_id: usize,
   forwarder_started: bool,
   logging_filter: Option<Arc<dyn LoggingFilter>>,
 }
@@ -959,6 +990,7 @@ impl StreamSetup {
       log_level: None,
       stdout_log_level: LoggingSettings::defaults().stdout_log_level(),
       logger_startup_timeout: LoggingSettings::defaults().logger_startup_timeout(),
+      next_logger_id: 0,
       forwarder_started: false,
       logging_filter: None,
     }

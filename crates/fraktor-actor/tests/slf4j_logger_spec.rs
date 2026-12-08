@@ -39,13 +39,14 @@
 // line a `Throwable` starts with.
 //
 // The other six are not ported here (docs/design/issue-1219-tracing-logger.md):
-//   * "log info with slf4j marker", "log info with slf4j marker and MDC":
-//     SLF4J's `Marker`, which holds child markers, has no counterpart.
-//   * The four cases on `Logging(system, ...)` and `Logging(eventStream, ...)`
-//     need the log source that `LogSource` derives, which the library lacks.
+//   * "log info with slf4j marker", "log info with slf4j marker and MDC": SLF4J's `Marker`, which
+//     holds child markers, has no counterpart.
+//   * The four cases on `Logging(system, ...)` and `Logging(eventStream, ...)` need the log source
+//     that `LogSource` derives, which the library lacks.
 //
 // The original names its loggers and level in configuration text; the port
-// passes the same choices to `start_default_loggers`.
+// passes the same choices in `LoggersSetup` and `LoggingSettings` on
+// `ActorSystemSetup`, which `ActorSystem` starts automatically on boot.
 
 mod support {
   mod captured_event;
@@ -55,21 +56,19 @@ mod support {
   pub(super) use tracing_capture::TracingCapture;
 }
 
-use std::any::type_name;
-use std::fmt;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{any::type_name, fmt, sync::Arc, time::Duration};
 
 use fraktor_actor::adaptor::TracingLogger;
-use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor::logging::{
-  LogClass, LogLevel, LogMarker, LogMarkerAdapter, LogPublisher, Mdc, MdcValue,
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    actor_ref::ActorRef,
+    logging::{LogClass, LogLevel, LogMarker, LogMarkerAdapter, LogPublisher, LoggerSpec, LoggersSetup, Mdc, MdcValue},
+    setup::ActorSystemSetup,
+    Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, DiagnosticActorLogging, LoggingSettings, Props,
+  },
+  event::EventStream,
+  message::Message,
 };
-use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, DiagnosticActorLogging, Props,
-};
-use fraktor_actor_kernel::kernel::event::EventStream;
-use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use support::{CapturedEvent, TracingCapture};
 use tracing_core::metadata::Level;
@@ -128,10 +127,11 @@ impl DiagnosticActorLogging for LogProducer {
 
 fn start(system_name: &str) -> (FraktorSpec, EventStream, &'static TracingCapture) {
   let capture = TracingCapture::install();
-  let mut spec = FraktorSpec::new(system_name);
-  let logger = spec.system_mut().actor_of(Props::new(TracingLogger::new));
+  let setup = ActorSystemSetup::empty().and(LoggingSettings::defaults().with_log_level(LogLevel::Info)).and(
+    LoggersSetup::defaults().with_loggers(vec![LoggerSpec::for_actor::<TracingLogger>(Props::new(TracingLogger::new))]),
+  );
+  let spec = FraktorSpec::with_setup(system_name, setup);
   let stream = spec.system().event_stream();
-  stream.start_default_loggers(&[logger], LogLevel::Info).expect("the loggers start");
   (spec, stream, capture)
 }
 
