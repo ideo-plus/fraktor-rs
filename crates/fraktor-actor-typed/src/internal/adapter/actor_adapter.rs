@@ -20,12 +20,12 @@ use alloc::{boxed::Box, format, sync::Arc};
 use core::{any::Any, convert::Infallible};
 
 use fraktor_actor_kernel::kernel::{
+  actor::supervision::SupervisorStrategy,
   actor::{
     dispatch_settings::DispatchSettings, Actor, ActorContext as ClassicActorContext, Props,
     Terminated as ClassicTerminated,
   },
   message::Message,
-  supervision::SupervisorStrategy,
 };
 
 use crate::{

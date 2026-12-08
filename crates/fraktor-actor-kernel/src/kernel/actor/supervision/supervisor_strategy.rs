@@ -23,9 +23,9 @@ use core::time::Duration;
 use fraktor_actor_kernel_domain::supervision::RetryLimit;
 
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
+  actor::supervision::{Directive, FailureCause, FailureKind, RestartLimit, RestartWindow},
   actor::ActorContext,
-  actor_ref::ActorRef,
-  supervision::{Directive, FailureCause, FailureKind, RestartLimit, RestartWindow},
   sync::Arc,
 };
 

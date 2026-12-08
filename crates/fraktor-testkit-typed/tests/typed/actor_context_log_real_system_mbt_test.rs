@@ -23,8 +23,8 @@ use std::{
 };
 
 use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::ActorRef as ClassicActorRef,
   actor::logging::{Debug, Error, Info, LogEvent, LogLevel as KernelLogLevel, Warning},
-  actor_ref::ActorRef as ClassicActorRef,
   event::EventClass,
   message::Message,
 };

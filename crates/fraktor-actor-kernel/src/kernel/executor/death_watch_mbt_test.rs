@@ -69,13 +69,13 @@ use serde::Deserialize;
 
 use super::death_watch_executor;
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
+  actor::supervision::SupervisorStrategy,
   actor::{Actor, ActorContext, AnyDeadLetter, DeadLetter, Props, SuppressedDeadLetter, Terminated},
-  actor_ref::ActorRef,
   dispatch::{Mailbox, SystemMessage},
   event::{EventClass, EventStreamBus},
   executor::Executor,
   message::Message,
-  supervision::SupervisorStrategy,
   sync::Arc,
   tests::{assert_all_rejected, UnwindCatcher},
 };

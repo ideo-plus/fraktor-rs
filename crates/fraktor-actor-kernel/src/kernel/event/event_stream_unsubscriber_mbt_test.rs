@@ -91,10 +91,10 @@ use spin::Mutex;
 use super::super::{EventStream, UnsubscriberNotice};
 use crate::kernel::{
   actor::actor_path::ActorPath,
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   actor::setup::ActorSystemSetup,
   actor::{DeadLetterLogLimit, DeadLetterSettings, Props},
-  actor_ref::ActorRef,
   event::EventClass,
   executor::ShardBoundary,
   message::{Envelope, Message},

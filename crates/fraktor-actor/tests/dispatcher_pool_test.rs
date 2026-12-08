@@ -31,12 +31,12 @@ use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, M
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, EventSink, LogEvent};
 use fraktor_actor_kernel::kernel::actor::scheduler::{InlineTaskExecutor, TaskExecutor};
 use fraktor_actor_kernel::kernel::actor::setup::{ActorSystemSetup, BootstrapSetup};
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -755,7 +755,7 @@ impl Actor for PermitHolder {
 
 /// Sends a message to `target` in another system and reports whether `tell` returned cleanly.
 struct CrossSystemSender {
-  target: fraktor_actor_kernel::kernel::actor_ref::ActorRef,
+  target: fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef,
   sent: Arc<Mutex<mpsc::Sender<Result<(), String>>>>,
 }
 

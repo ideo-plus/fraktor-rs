@@ -293,7 +293,7 @@ fn stopping_a_parent_drops_its_replaced_restart_wait_reason_outside_the_executor
     locks.of_cause(&cause);
     let failure = Failure {
       child: parent.clone(),
-      kind: crate::kernel::supervision::FailureKind::MessageHandling,
+      kind: crate::kernel::actor::supervision::FailureKind::MessageHandling,
       cause_name: "RuntimeException",
       message: Some(String::from("boom")),
       cause_type: core::any::type_name::<Box<dyn core::any::Any + Send>>(),

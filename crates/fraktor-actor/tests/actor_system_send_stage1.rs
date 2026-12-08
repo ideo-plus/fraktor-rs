@@ -48,8 +48,8 @@ fn actor_system_handles_are_send_and_sync() {
   assert_send_sync::<WeakActorSystem>();
   assert_send_sync::<EventStream>();
   // Kept from the design's prototype: these already passed before the stage.
-  assert_send::<fraktor_actor_kernel::kernel::actor_ref::ActorRef>();
-  assert_sync::<fraktor_actor_kernel::kernel::actor_ref::ActorRef>();
+  assert_send::<fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef>();
+  assert_sync::<fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef>();
   assert_send_sync::<Props>();
 }
 

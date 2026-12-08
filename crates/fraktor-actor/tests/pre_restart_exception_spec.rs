@@ -49,14 +49,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::logging::{Error, LogEvent};
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
+use fraktor_actor_kernel::kernel::actor::supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, Terminated};
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::supervision::FailureCause;
-use fraktor_actor_kernel::kernel::supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy};
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
@@ -837,7 +837,7 @@ fn issue301_user_guardian_default_stop_runs_the_installed_instances_hook() {
 
 #[test]
 fn issue301_initial_failure_and_failed_restart_reach_distinct_parent_decisions() {
-  use fraktor_actor_kernel::kernel::supervision::FailureKind;
+  use fraktor_actor_kernel::kernel::actor::supervision::FailureKind;
 
   let mut spec = FraktorSpec::new("DistinguishStartAndRestart");
   let attempts = AtomicUsize::new(0);

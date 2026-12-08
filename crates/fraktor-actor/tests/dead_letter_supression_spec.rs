@@ -30,10 +30,10 @@
 
 use core::time::Duration;
 
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::{
   DeadLetter, DeadLetterSuppression, PoisonPill, SuppressedDeadLetter, Terminated,
 };
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;

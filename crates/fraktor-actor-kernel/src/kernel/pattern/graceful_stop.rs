@@ -19,8 +19,8 @@
 use alloc::boxed::Box;
 use core::time::Duration;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::PoisonPill;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
 use crate::kernel::pattern::graceful_stop_future::stopped;

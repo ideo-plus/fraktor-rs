@@ -20,7 +20,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 use fraktor_actor_kernel::kernel::{
-  actor::ActorContext, actor::actor_path::ActorPath, actor_ref::ActorRef, actor::actor_system::WeakActorSystem,
+  actor::ActorContext, actor::actor_path::ActorPath, actor::actor_ref::ActorRef, actor::actor_system::WeakActorSystem,
 };
 
 /// R1: Verifies that `ActorContext::system`, `WeakActorSystem::dead_letters`,

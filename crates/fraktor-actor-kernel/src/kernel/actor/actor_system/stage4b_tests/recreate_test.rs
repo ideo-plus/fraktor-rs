@@ -18,7 +18,7 @@
 //! uses.
 
 use super::*;
-use crate::kernel::supervision::FailureCause;
+use crate::kernel::actor::supervision::FailureCause;
 use crate::kernel::{actor::actor_system::FatalErrorSettings, actor::setup::ActorSystemSetup};
 use alloc::{string::String, vec::Vec};
 

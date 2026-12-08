@@ -61,6 +61,7 @@
 use core::any::Any;
 use core::time::Duration;
 
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::logging::{
   Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized, Warning,
 };
@@ -68,7 +69,6 @@ use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, DebugSettings, PoisonPill, Props, UnhandledMessage,
 };
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;

@@ -31,9 +31,9 @@ use std::{
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
 use fraktor_actor_kernel::kernel::{
   actor::setup::ActorSystemSetup,
+  actor::supervision::FailureDescriptions,
   actor::{DeadLetter as ClassicDeadLetter, UnhandledMessage as ClassicUnhandledMessage},
   event::EventClass,
-  supervision::FailureDescriptions,
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,

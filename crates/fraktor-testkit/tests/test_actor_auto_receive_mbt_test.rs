@@ -59,15 +59,15 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::{ActorSystem, WeakActorSystem},
+  actor::supervision::{FailureCause, SupervisorStrategy},
   actor::{
     logging::{Error, LogEvent},
     Actor, ActorContext, ActorIdentity, DeadLetter, Identify, Kill, PoisonPill, Props, Terminated,
   },
-  actor_ref::ActorRef,
   event::EventClass,
   message::Message,
-  supervision::{FailureCause, SupervisorStrategy},
 };
 use fraktor_testkit::test_kit::{AutoPilot, AutoPilotControl, ReceiveWhile, TestProbe};
 use serde::Deserialize;

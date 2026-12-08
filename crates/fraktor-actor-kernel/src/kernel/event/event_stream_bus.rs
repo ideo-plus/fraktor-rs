@@ -25,7 +25,7 @@ use alloc::vec::Vec;
 use core::any::Any;
 use core::any::TypeId;
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;

@@ -29,6 +29,7 @@ use spin::Mutex;
 use super::{Actor, ActorContext, ActorRef, ActorSystem, ChannelBoundary, Executor, Message, Props};
 use crate::kernel::{
   actor::setup::ActorSystemSetup,
+  actor::supervision::{GuardianSupervisorStrategy, SupervisorStrategy},
   actor::{
     deploy::{Deployer, DeploymentSection, GroupKind},
     dispatch_settings::{
@@ -39,7 +40,6 @@ use crate::kernel::{
   dispatch::{MessageQueue, MessageQueueFactory},
   executor::CellLocalState,
   routing::{AdjustPoolSize, GetRoutees, Routees},
-  supervision::{GuardianSupervisorStrategy, SupervisorStrategy},
   sync::Arc,
 };
 

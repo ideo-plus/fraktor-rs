@@ -27,12 +27,12 @@ use std::{
 };
 
 use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::ActorRef as ClassicActorRef,
   actor::logging::{Error, LogEvent},
   actor::setup::ActorSystemSetup,
-  actor_ref::ActorRef as ClassicActorRef,
+  actor::supervision::FailureDescriptions,
   event::EventClass,
   message::Message,
-  supervision::FailureDescriptions,
 };
 
 use fraktor_actor_typed::{

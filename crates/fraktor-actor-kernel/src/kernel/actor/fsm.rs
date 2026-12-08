@@ -33,6 +33,7 @@ use crate::kernel::actor::fsm_view::FsmTimerState;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::scheduler_settings::check_max_delay;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::FsmControl;
 #[cfg(feature = "test-support")]
@@ -58,7 +59,6 @@ use crate::kernel::actor::FsmView;
 use crate::kernel::actor::StateTimeout;
 use crate::kernel::actor::SubscribeTransitionCallBack;
 use crate::kernel::actor::UnsubscribeTransitionCallBack;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;

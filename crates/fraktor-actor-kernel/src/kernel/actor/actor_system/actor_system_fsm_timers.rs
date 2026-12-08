@@ -19,8 +19,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::actor_system_value::ActorSystem;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::executor::Executor;
 
 impl ActorSystem {

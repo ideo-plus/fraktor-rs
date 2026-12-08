@@ -71,6 +71,7 @@ use spin::Mutex;
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::CurrentState;
@@ -82,7 +83,6 @@ use crate::kernel::actor::Props;
 use crate::kernel::actor::SubscribeTransitionCallBack;
 use crate::kernel::actor::Transition;
 use crate::kernel::actor::UnsubscribeTransitionCallBack;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;

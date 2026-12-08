@@ -21,22 +21,20 @@ use core::{mem, time::Duration};
 
 use portable_atomic::{AtomicBool, Ordering};
 
-use crate::kernel::dispatch::AcquireCell;
-use crate::kernel::dispatch::ClassifiedEnvelope;
-use crate::kernel::dispatch::CloseDrain;
-use crate::kernel::dispatch::SystemBatch;
-use crate::kernel::dispatch::UnstartedQueue;
-#[cfg(feature = "test-support")]
-use crate::kernel::{actor::test_support::ActorHandle, dispatch::DispatcherKind, supervision::SupervisorStrategy};
 use crate::kernel::{
-  actor_ref::{ActorRef, CreatorKey},
+  actor::actor_ref::{ActorRef, CreatorKey},
   dispatch::{
-    MailboxCell, MailboxRun, MailboxStatus, ManualExecutor, ManualTask, MessageQueue, Next, ReservationTracker,
-    RunLimits, SystemMessage, Throughput,
+    AcquireCell, ClassifiedEnvelope, CloseDrain, MailboxCell, MailboxRun, MailboxStatus, ManualExecutor, ManualTask,
+    MessageQueue, Next, ReservationTracker, RunLimits, SystemBatch, SystemMessage, Throughput, UnstartedQueue,
   },
   executor::{ActorCell, TerminatedNotice, WatchKey},
   message::{Envelope, Message},
   sync::{Arc, LockCell, Weak},
+};
+#[cfg(feature = "test-support")]
+use crate::kernel::{
+  actor::{supervision::SupervisorStrategy, test_support::ActorHandle},
+  dispatch::DispatcherKind,
 };
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::PanicPayload;

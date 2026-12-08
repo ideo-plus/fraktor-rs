@@ -18,7 +18,7 @@
 
 use core::fmt;
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 
 /// A destination a user's routing logic selects, beyond the built-in

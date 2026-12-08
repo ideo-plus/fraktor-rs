@@ -32,6 +32,7 @@ use core::time::Duration;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::test_support::{FsmHandle, FsmSyncProbe, SyncSetState, SyncSetStateReply};
 use crate::kernel::actor::Actor;
@@ -42,7 +43,6 @@ use crate::kernel::actor::FsmTimeout;
 use crate::kernel::actor::FsmView;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::StateTimeout;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;

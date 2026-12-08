@@ -20,14 +20,14 @@ use alloc::format;
 use alloc::sync::Arc;
 
 use crate::kernel::actor::actor_path::ActorPath;
-use crate::kernel::actor_ref::next_actor_ref;
-use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::supervision::Directive;
-use crate::kernel::supervision::FailureCause;
-use crate::kernel::supervision::FailureKind;
-use crate::kernel::supervision::RestartLimit;
-use crate::kernel::supervision::RestartWindow;
-use crate::kernel::supervision::SupervisorStrategy;
+use crate::kernel::actor::actor_ref::next_actor_ref;
+use crate::kernel::actor::actor_ref::ActorRef;
+use crate::kernel::actor::supervision::Directive;
+use crate::kernel::actor::supervision::FailureCause;
+use crate::kernel::actor::supervision::FailureKind;
+use crate::kernel::actor::supervision::RestartLimit;
+use crate::kernel::actor::supervision::RestartWindow;
+use crate::kernel::actor::supervision::SupervisorStrategy;
 use crate::kernel::tests::ChannelBoundary;
 use fraktor_actor_kernel_domain::supervision::RestartHistory;
 

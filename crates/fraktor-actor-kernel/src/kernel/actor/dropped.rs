@@ -19,7 +19,7 @@
 use alloc::string::String;
 use core::any::Any;
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 
 /// The event that reports a message an actor dropped on purpose.

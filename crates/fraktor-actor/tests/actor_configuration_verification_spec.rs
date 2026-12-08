@@ -60,7 +60,7 @@ fn router(pool: PoolKind, router_dispatcher: Option<&str>) -> RouterConfig {
 }
 
 fn expect_configuration_error(
-  result: Result<fraktor_actor_kernel::kernel::actor_ref::ActorRef, ActorCreationError>,
+  result: Result<fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef, ActorCreationError>,
 ) -> ConfigurationException {
   match result {
     | Err(ActorCreationError::Configuration(error)) => error,

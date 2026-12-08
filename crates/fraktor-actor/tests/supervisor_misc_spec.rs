@@ -53,13 +53,13 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
+use fraktor_actor_kernel::kernel::actor::supervision::{Directive, SupervisorStrategy};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props};
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::supervision::FailureCause;
-use fraktor_actor_kernel::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;

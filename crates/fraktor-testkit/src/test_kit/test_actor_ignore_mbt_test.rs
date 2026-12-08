@@ -32,8 +32,8 @@ use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::{ActorRef, WeakActorRef},
   actor::actor_system::ActorSystem,
-  actor_ref::{ActorRef, WeakActorRef},
   message::Message,
 };
 use quint_connect::{Driver, Result, State, Step};

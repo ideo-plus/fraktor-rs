@@ -35,9 +35,9 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::ActorRef as ClassicActorRef,
   actor::setup::ActorSystemSetup,
   actor::{DeadLetter, SchedulerSettings},
-  actor_ref::ActorRef as ClassicActorRef,
   event::EventClass,
   message::Message,
 };

@@ -19,7 +19,7 @@
 use core::time::Duration;
 
 use super::{Cancellable, FnSchedulerTask, RepeatingMessageTask, ScheduleError, SchedulerTask, TaskExecutor};
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 

@@ -18,7 +18,7 @@
 
 use core::fmt;
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 
 #[cfg(test)]
 #[path = "terminated_test.rs"]

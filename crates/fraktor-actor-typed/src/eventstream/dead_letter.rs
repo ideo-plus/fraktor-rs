@@ -18,7 +18,9 @@
 
 use core::fmt;
 
-use fraktor_actor_kernel::kernel::{actor::DeadLetter as ClassicDeadLetter, actor_ref::ActorRef as ClassicActorRef};
+use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::ActorRef as ClassicActorRef, actor::DeadLetter as ClassicDeadLetter,
+};
 
 use crate::internal::adapter::{CarriedMessage, LentMessage};
 

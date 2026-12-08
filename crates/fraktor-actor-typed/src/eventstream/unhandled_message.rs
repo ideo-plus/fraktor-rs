@@ -19,7 +19,7 @@
 use core::fmt;
 
 use fraktor_actor_kernel::kernel::{
-  actor::UnhandledMessage as ClassicUnhandledMessage, actor_ref::ActorRef as ClassicActorRef,
+  actor::actor_ref::ActorRef as ClassicActorRef, actor::UnhandledMessage as ClassicUnhandledMessage,
 };
 
 use crate::internal::adapter::{CarriedMessage, LentMessage};

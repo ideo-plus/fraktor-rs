@@ -18,7 +18,7 @@
 
 use alloc::vec::Vec;
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 
 /// The normal messages sent to a pool while it starts its routees and runs

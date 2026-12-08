@@ -16,7 +16,7 @@
 
 //! Unit tests for [`RestartLimit`](super::RestartLimit).
 
-use crate::kernel::supervision::RestartLimit;
+use crate::kernel::actor::supervision::RestartLimit;
 
 mod restart_permission_mbt_test;
 mod restart_window_mbt_test;

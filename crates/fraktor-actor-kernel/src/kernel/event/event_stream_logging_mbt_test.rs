@@ -57,12 +57,12 @@ use serde::Deserialize;
 
 use super::super::{level_changes, EventStream};
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   actor::{
     logging::{Debug, Error, Info, InitializeLogger, LogLevel, LoggerInitialized, Warning},
     UnhandledMessage,
   },
-  actor_ref::ActorRef,
   event::{
     reentrant_guard::{Entered, ReentrantGuard},
     EventClass,

@@ -19,14 +19,14 @@ use std::thread;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::spawn_system;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::scheduler::FnSchedulerTask;
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::actor::supervision::SupervisorStrategy;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
 };
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
 use tokio::runtime::Builder;
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant};

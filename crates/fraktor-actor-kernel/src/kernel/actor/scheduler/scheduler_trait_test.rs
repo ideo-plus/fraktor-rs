@@ -20,12 +20,12 @@ use core::time::Duration;
 use portable_atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::scheduler::{
   Cancellable, InlineTaskExecutor, RepeatControl, ScheduleError, Scheduler, SchedulerTask, TaskExecutor, TaskHolder,
 };
 use crate::kernel::actor::{Actor, ActorContext, DeadLetter, Props};
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::sync::{Arc, Weak};

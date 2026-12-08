@@ -16,7 +16,7 @@
 
 //! A report of one transition of a state machine.
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 
 /// A report of one transition, sent to every listener.
 ///

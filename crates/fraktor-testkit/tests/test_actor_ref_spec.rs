@@ -59,15 +59,15 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
 use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::supervision::{
+  Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy,
+};
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorKilledException, Kill, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting, Terminated,
 };
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::supervision::{
-  Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy,
-};
 use fraktor_testkit::default_timeout::DefaultTimeout;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;

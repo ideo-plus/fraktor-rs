@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::actor_path::ActorPath,
+  actor::actor_ref::ActorRef,
   actor::actor_system::{ActorSystem, WeakActorSystem},
   actor::setup::ActorSystemSetup,
   actor::{
@@ -39,7 +40,6 @@ use fraktor_actor_kernel::kernel::{
     dispatch_settings::{DispatchSettings, MailboxDefinition},
     Actor, ActorContext, FromConfig, PoolKind, Props, RouterConfig, Terminated,
   },
-  actor_ref::ActorRef,
   message::Message,
   routing::{AdjustPoolSize, GetRoutees, Resizer, Routee, Routees},
 };

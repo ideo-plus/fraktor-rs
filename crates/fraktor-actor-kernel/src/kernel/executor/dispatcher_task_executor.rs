@@ -23,9 +23,9 @@ use core::any::Any;
 use super::executor_value::ACTOR_LOG_CLASS;
 use crate::kernel::actor::logging::{Error, EventSink};
 use crate::kernel::actor::scheduler::TaskExecutor;
+use crate::kernel::actor::supervision::ErrorCause;
 use crate::kernel::dispatch::{DispatchFailureReporting, DEFAULT_DISPATCHER_ID};
 use crate::kernel::event::EventStream;
-use crate::kernel::supervision::ErrorCause;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
 

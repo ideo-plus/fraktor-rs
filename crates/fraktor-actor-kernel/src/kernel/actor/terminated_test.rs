@@ -3,7 +3,7 @@
 use alloc::sync::Arc;
 
 use crate::kernel::actor::actor_path::ActorPath;
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::tests::ChannelBoundary;
 
 use super::Terminated;

@@ -62,17 +62,17 @@ use quint_connect::{
 use serde::Deserialize;
 use spin::Mutex;
 
-use crate::kernel::supervision::FailureCause;
+use crate::kernel::actor::supervision::FailureCause;
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
+  actor::supervision::{Directive, FailureKind, SupervisorStrategy},
   actor::{
     logging::{Error, LogEvent},
     Actor, ActorContext, Props, Terminated, UnhandledMessage,
   },
-  actor_ref::ActorRef,
   event::EventClass,
   message::Message,
-  supervision::{Directive, FailureKind, SupervisorStrategy},
   sync::Arc,
   tests::{assert_all_rejected, pick_enum, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
 };

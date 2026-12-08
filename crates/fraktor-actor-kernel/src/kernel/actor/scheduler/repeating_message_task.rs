@@ -17,7 +17,7 @@
 //! Body of a repeating message reservation.
 
 use super::{RepeatControl, SchedulerTask};
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 
 /// Sends `message` to `receiver` each round and stops the repetition once

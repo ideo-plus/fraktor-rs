@@ -20,12 +20,12 @@ use alloc::vec::Vec;
 
 use portable_atomic::AtomicBool;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::ActorSelectionMessage;
 use crate::kernel::actor::Identify;
 use crate::kernel::actor::Kill;
 use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor::Terminated;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::executor::ActorCell;
 use crate::kernel::message::Envelope;

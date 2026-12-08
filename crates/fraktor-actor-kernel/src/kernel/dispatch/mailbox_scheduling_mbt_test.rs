@@ -73,8 +73,8 @@ use serde::{Deserialize, Deserializer};
 
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
+  actor::actor_ref::next_actor_ref,
   actor::address::Address,
-  actor_ref::next_actor_ref,
   dispatch::{
     AcquireCell, DispatcherPool, Mailbox, MailboxCell, MailboxRun, MailboxStatus, ManualExecutor, ManualTask, Next,
     RunLimits, SystemMessage, Throughput, UnboundedQueue,

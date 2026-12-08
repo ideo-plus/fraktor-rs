@@ -28,7 +28,7 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::{Actor, ActorContext, Props},
   actor::actor_path::ActorPath,
-  actor_ref::ActorRef,
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   message::Message,
 };

@@ -57,13 +57,13 @@ class Site:
 
 
 SITES = [
-    Site("paths", KERNEL / "actor_ref/actor_ref_value.rs", "impl Clone for ActorRef", "path: Arc::clone(&self.path)"),
-    Site("mailbox_endpoints", KERNEL / "actor_ref/endpoint.rs", "impl Clone for Endpoint", "Self::Mailbox(Arc::clone(mailbox))"),
-    Site("boundary_endpoints", KERNEL / "actor_ref/endpoint.rs", "impl Clone for Endpoint", "Self::Boundary(Arc::clone(boundary))"),
-    Site("boundary_endpoints", KERNEL / "actor_ref/endpoint.rs", "impl Clone for Endpoint", "Self::GatedBoundary(Arc::clone(gated))"),
-    Site("boundary_endpoints", KERNEL / "actor_ref/endpoint.rs", "impl Clone for Endpoint", "Self::RoutedBoundary(Arc::clone(routed))"),
-    Site("boundary_endpoints", KERNEL / "actor_ref/endpoint.rs", "impl Clone for Endpoint", "Self::DeadLetters(Arc::clone(dead_letters))"),
-    Site("routed_endpoints", KERNEL / "actor_ref/endpoint.rs", "impl Clone for Endpoint", "Self::Routed(Arc::clone(routed))"),
+    Site("paths", KERNEL / "actor/actor_ref/actor_ref_value.rs", "impl Clone for ActorRef", "path: Arc::clone(&self.path)"),
+    Site("mailbox_endpoints", KERNEL / "actor/actor_ref/endpoint.rs", "impl Clone for Endpoint", "Self::Mailbox(Arc::clone(mailbox))"),
+    Site("boundary_endpoints", KERNEL / "actor/actor_ref/endpoint.rs", "impl Clone for Endpoint", "Self::Boundary(Arc::clone(boundary))"),
+    Site("boundary_endpoints", KERNEL / "actor/actor_ref/endpoint.rs", "impl Clone for Endpoint", "Self::GatedBoundary(Arc::clone(gated))"),
+    Site("boundary_endpoints", KERNEL / "actor/actor_ref/endpoint.rs", "impl Clone for Endpoint", "Self::RoutedBoundary(Arc::clone(routed))"),
+    Site("boundary_endpoints", KERNEL / "actor/actor_ref/endpoint.rs", "impl Clone for Endpoint", "Self::DeadLetters(Arc::clone(dead_letters))"),
+    Site("routed_endpoints", KERNEL / "actor/actor_ref/endpoint.rs", "impl Clone for Endpoint", "Self::Routed(Arc::clone(routed))"),
     Site("runs", KERNEL / "dispatch/mailbox.rs", "fn try_schedule", "MailboxRun::new(Arc::clone(mailbox))"),
     Site("upgrades", KERNEL / "dispatch/mailbox.rs", "pub(crate) fn executor(&self)", "self.executor.upgrade()"),
     Site("locks", KERNEL / "sync/lock_cell.rs", "pub(crate) fn with<R>", "let mut f = Some(f);"),

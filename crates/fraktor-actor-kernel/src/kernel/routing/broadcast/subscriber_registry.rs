@@ -18,8 +18,8 @@
 
 use alloc::vec::Vec;
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::ActorContext;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::routing::broadcast::Subscribe;
 use crate::kernel::routing::broadcast::Unsubscribe;

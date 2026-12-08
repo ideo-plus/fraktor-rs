@@ -29,7 +29,7 @@ use crate::kernel::actor::logging::log_level::LogLevel;
 use crate::kernel::actor::logging::ActorLogClass;
 use crate::kernel::actor::logging::LogMarker;
 use crate::kernel::actor::logging::Mdc;
-use crate::kernel::supervision::{CauseReadBusy, ErrorCause};
+use crate::kernel::actor::supervision::{CauseReadBusy, ErrorCause};
 use crate::kernel::sync::Arc;
 
 /// An error event.

@@ -30,6 +30,7 @@ use std::sync::{mpsc, Barrier};
 use std::time::Duration;
 
 use super::EventStream;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::logging::{
   Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitializationException, LoggerInitialized,
@@ -39,7 +40,6 @@ use crate::kernel::actor::setup::ActorSystemSetup;
 use crate::kernel::actor::DebugSettings;
 use crate::kernel::actor::UnhandledMessage;
 use crate::kernel::actor::{Actor, ActorContext, Props};
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;

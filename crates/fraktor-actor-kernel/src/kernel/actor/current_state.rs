@@ -16,7 +16,7 @@
 
 //! The first report a new transition listener receives.
 
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 
 /// The first report a new listener receives: the state the machine is in.
 ///

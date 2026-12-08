@@ -45,8 +45,8 @@
 // The test calls the production `Fsm` and `FsmState`. Until they exist the
 // file does not compile: that compile error is the intended red for this node.
 
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::{ActorContext, Fsm, FsmState, Props};
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;

@@ -22,9 +22,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::actor_ref::WeakActorRef;
 use fraktor_actor_kernel::kernel::actor::DeadLetter;
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_ref::WeakActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
 
 use crate::test_kit::ReceivedMessage;

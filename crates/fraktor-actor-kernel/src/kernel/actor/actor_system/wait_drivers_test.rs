@@ -20,9 +20,9 @@ use core::time::Duration;
 
 use portable_atomic::{AtomicUsize, Ordering};
 
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::{ActorSystem, WaitDeadline};
 use crate::kernel::actor::{Actor, ActorContext, Props};
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;

@@ -37,7 +37,7 @@ use std::{
 use fraktor_actor_kernel::kernel::{
   actor::{ActorContext, Props},
   actor::actor_system::ActorSystem,
-  supervision::SupervisorStrategy,
+  actor::supervision::SupervisorStrategy,
 };
 #[cfg(not(feature = "std"))]
 use no_std_reentry_verify::system;

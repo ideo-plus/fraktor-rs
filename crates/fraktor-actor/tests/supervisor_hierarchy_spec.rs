@@ -25,12 +25,12 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
-use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::supervision::{
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::supervision::{
   Directive, FailureCause, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
 };
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
+use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestLatch;

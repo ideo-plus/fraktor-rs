@@ -25,11 +25,11 @@ use alloc::vec::Vec;
 
 use super::fsm::Fsm;
 use super::fsm::TransitionHandler;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::FsmStopReason;
 use crate::kernel::actor::FsmView;
 use crate::kernel::actor::Transition;
-use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 
 /// A termination handler: hears why the machine stopped, with the state

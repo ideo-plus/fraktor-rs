@@ -36,10 +36,10 @@ use std::{
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   actor::setup::ActorSystemSetup,
   actor::{Actor, ActorContext, PoisonPill, Props, SchedulerSettings},
-  actor_ref::ActorRef,
   message::Message,
 };
 use fraktor_actor_port::{scheduler::TickOutcome, Clock};

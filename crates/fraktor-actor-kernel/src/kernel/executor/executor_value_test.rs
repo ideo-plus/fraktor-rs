@@ -20,10 +20,10 @@ use alloc::{format, vec};
 use std::sync::Mutex;
 
 use crate::kernel::actor::actor_system::ActorSystem;
+use crate::kernel::actor::supervision::FailureCause;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::StashOverflowException;
 use crate::kernel::dispatch::AcquireCell;
-use crate::kernel::supervision::FailureCause;
 use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::UnwindCatcher;
 
@@ -570,7 +570,7 @@ fn stopping_a_gather_reply_address_fails_the_ask_as_stopped_once() {
 
 mod initialization_restart_window {
   use super::*;
-  use crate::kernel::supervision::{RestartLimit, RestartWindow};
+  use crate::kernel::actor::supervision::{RestartLimit, RestartWindow};
 
   struct Worker {
     clock: Arc<ControlledClock>,
@@ -1892,21 +1892,21 @@ mod uid_clash_restart {
   //! `crates/fraktor-actor/tests/uid_clash_test.rs`: the ported case owns the
   //! "no bogus Terminated" contract, and these read the individual steps it
   //! rests on so a partial implementation shows up as a focused failure.
-  use crate::kernel::supervision::FailureCause;
+  use crate::kernel::actor::supervision::FailureCause;
 
   use std::sync::Mutex;
 
   use alloc::{sync::Arc, vec::Vec};
 
+  use crate::kernel::actor::actor_ref::ActorRef;
   use crate::kernel::actor::actor_system::ActorSystem;
+  use crate::kernel::actor::supervision::SupervisorStrategy;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::Props;
   use crate::kernel::actor::Terminated;
-  use crate::kernel::actor_ref::ActorRef;
   use crate::kernel::executor::ShardBoundary;
   use crate::kernel::message::Message;
-  use crate::kernel::supervision::SupervisorStrategy;
   use crate::kernel::tests::ChannelBoundary;
   use crate::kernel::tests::UnwindCatcher;
 
@@ -2250,7 +2250,7 @@ fn stashing_the_newest_stashed_delivery_again_is_refused_and_another_delivery_is
 // work a run leaves, the stop of a running actor, and a panic that no
 // catcher catches.
 mod stage3 {
-  use crate::kernel::supervision::FailureCause;
+  use crate::kernel::actor::supervision::FailureCause;
   use std::panic;
   use std::string::String;
   use std::sync::atomic::AtomicUsize;
@@ -2261,6 +2261,7 @@ mod stage3 {
   use std::time::Instant;
   use std::vec::Vec;
 
+  use crate::kernel::actor::actor_ref::ActorRef;
   use crate::kernel::actor::actor_system::ActorSystem;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
@@ -2268,7 +2269,6 @@ mod stage3 {
   use crate::kernel::actor::Kill;
   use crate::kernel::actor::PoisonPill;
   use crate::kernel::actor::Props;
-  use crate::kernel::actor_ref::ActorRef;
   use crate::kernel::dispatch::ManualTask;
   use crate::kernel::event::EventClass;
   use crate::kernel::executor::Executor;
@@ -2907,8 +2907,8 @@ mod stage3 {
       context.actor_of(Props::new(|| Sink), "child").expect("the child starts");
     }
 
-    fn supervisor_strategy(&self) -> crate::kernel::supervision::SupervisorStrategy {
-      crate::kernel::supervision::SupervisorStrategy::default_strategy().with_child_terminated(
+    fn supervisor_strategy(&self) -> crate::kernel::actor::supervision::SupervisorStrategy {
+      crate::kernel::actor::supervision::SupervisorStrategy::default_strategy().with_child_terminated(
         |context: &mut ActorContext<'_>, _child: &ActorRef, _siblings: &[ActorRef]| {
           let me = context.self_ref();
           context.stop(&me);
@@ -3066,7 +3066,7 @@ mod stage3 {
         &guardian,
         Props::new(|| Sink),
         Some("y"),
-        crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+        crate::kernel::actor::supervision::SupervisorStrategy::default_strategy(),
       )
       .expect("y is free");
 
@@ -3074,7 +3074,7 @@ mod stage3 {
       &guardian,
       Props::new(|| Sink),
       Some("x"),
-      crate::kernel::supervision::SupervisorStrategy::default_strategy(),
+      crate::kernel::actor::supervision::SupervisorStrategy::default_strategy(),
     );
 
     assert!(again.is_err(), "a second top-level actor named x started");
@@ -3088,7 +3088,7 @@ mod stage3 {
 // suspended.
 mod stage4a {
   use super::{arm_observation, observed_run_one, observed_run_task, observed_run_until_idle, take_observation};
-  use crate::kernel::supervision::FailureCause;
+  use crate::kernel::actor::supervision::FailureCause;
   use alloc::boxed::Box;
   use core::time::Duration;
   use std::string::String;
@@ -3098,7 +3098,12 @@ mod stage4a {
   use std::vec::Vec;
 
   use crate::kernel::actor::actor_path::ActorPath;
+  use crate::kernel::actor::actor_ref::ActorRef;
   use crate::kernel::actor::actor_system::ActorSystem;
+  use crate::kernel::actor::supervision::Directive;
+  use crate::kernel::actor::supervision::RestartLimit;
+  use crate::kernel::actor::supervision::RestartWindow;
+  use crate::kernel::actor::supervision::SupervisorStrategy;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::ActorCreationError;
@@ -3109,15 +3114,10 @@ mod stage4a {
   use crate::kernel::actor::Props;
   use crate::kernel::actor::SuppressedDeadLetter;
   use crate::kernel::actor::Terminated;
-  use crate::kernel::actor_ref::ActorRef;
   use crate::kernel::dispatch::SystemMessage;
   use crate::kernel::event::EventClass;
   use crate::kernel::executor::Executor;
   use crate::kernel::message::Message;
-  use crate::kernel::supervision::Directive;
-  use crate::kernel::supervision::RestartLimit;
-  use crate::kernel::supervision::RestartWindow;
-  use crate::kernel::supervision::SupervisorStrategy;
   use crate::kernel::sync::Arc;
   use crate::kernel::sync::Weak;
   use crate::kernel::tests::ChannelBoundary;
@@ -6744,7 +6744,10 @@ mod closed_mailbox_system_messages {
 
   use super::{ActorCell, RecoveryEventSink, RecoveryObservations};
   use crate::kernel::actor::actor_path::ActorPath;
+  use crate::kernel::actor::actor_ref::ActorRef;
   use crate::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+  use crate::kernel::actor::supervision::FailureKind;
+  use crate::kernel::actor::supervision::SupervisorStrategy;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::AllDeadLetters;
@@ -6754,7 +6757,6 @@ mod closed_mailbox_system_messages {
   use crate::kernel::actor::Props;
   use crate::kernel::actor::SuppressedDeadLetter;
   use crate::kernel::actor::Terminated;
-  use crate::kernel::actor_ref::ActorRef;
   use crate::kernel::dispatch::Failure;
   use crate::kernel::dispatch::Mailbox;
   use crate::kernel::dispatch::ManualTask;
@@ -6766,8 +6768,6 @@ mod closed_mailbox_system_messages {
   use crate::kernel::executor::Executor;
   use crate::kernel::message::Envelope;
   use crate::kernel::message::Message;
-  use crate::kernel::supervision::FailureKind;
-  use crate::kernel::supervision::SupervisorStrategy;
   use crate::kernel::sync::{Arc, Weak};
   use crate::kernel::tests::ChannelBoundary;
   use crate::kernel::tests::UnwindCatcher;
@@ -7487,10 +7487,10 @@ mod full_bounded_mailbox {
 
   use crate::kernel::actor::actor_path::ActorPath;
   use crate::kernel::actor::actor_path::RootActorPath;
+  use crate::kernel::actor::actor_ref::ActorRef;
   use crate::kernel::actor::address::Address;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::SuppressedDeadLetter;
-  use crate::kernel::actor_ref::ActorRef;
   use crate::kernel::dispatch::BoundedQueue;
   use crate::kernel::dispatch::Mailbox;
   use crate::kernel::dispatch::MessageQueue;
@@ -8525,20 +8525,20 @@ mod issue_444_stop_closed_child {
   use std::vec::Vec;
 
   use crate::kernel::actor::actor_path::ActorPath;
+  use crate::kernel::actor::actor_ref::ActorRef;
   use crate::kernel::actor::actor_system::ActorSystem;
+  use crate::kernel::actor::supervision::SupervisorStrategy;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::AllDeadLetters;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::Props;
   use crate::kernel::actor::SuppressedDeadLetter;
-  use crate::kernel::actor_ref::ActorRef;
   use crate::kernel::dispatch::ManualTask;
   use crate::kernel::dispatch::SystemMessage;
   use crate::kernel::event::EventClass;
   use crate::kernel::executor::Executor;
   use crate::kernel::message::Message;
-  use crate::kernel::supervision::SupervisorStrategy;
   use crate::kernel::sync::Arc;
   use crate::kernel::tests::ChannelBoundary;
 
@@ -8858,11 +8858,11 @@ mod stage4c2_tests {
     assert_eq!(tree.child_of(&parent.path(), "beta"), Some(cell_b.clone()));
     assert_eq!(tree.child_of(&parent.path(), &fn_name), None);
     assert_eq!(
-      tree.get_single_child(&parent, "alpha", crate::kernel::actor_ref::UidSelector::ANY),
+      tree.get_single_child(&parent, "alpha", crate::kernel::actor::actor_ref::UidSelector::ANY),
       Some(cell_a.clone())
     );
     assert_eq!(
-      tree.get_single_child(&parent, &fn_name, crate::kernel::actor_ref::UidSelector::ANY),
+      tree.get_single_child(&parent, &fn_name, crate::kernel::actor::actor_ref::UidSelector::ANY),
       Some(fn_ref.as_actor_ref())
     );
 
@@ -8876,7 +8876,7 @@ mod stage4c2_tests {
         for _ in 0..64 {
           assert_eq!(tree_for_thread.children_of(&parent_path), expected_children);
           assert_eq!(
-            tree_for_thread.get_single_child(&parent_ref, &fn_name, crate::kernel::actor_ref::UidSelector::ANY),
+            tree_for_thread.get_single_child(&parent_ref, &fn_name, crate::kernel::actor::actor_ref::UidSelector::ANY),
             Some(expected_fn.clone())
           );
         }
@@ -8884,7 +8884,10 @@ mod stage4c2_tests {
     });
 
     executor.remove_function_ref(&parent, &fn_ref);
-    assert_eq!(tree.get_single_child(&parent, fn_ref.path().name(), crate::kernel::actor_ref::UidSelector::ANY), None);
+    assert_eq!(
+      tree.get_single_child(&parent, fn_ref.path().name(), crate::kernel::actor::actor_ref::UidSelector::ANY),
+      None
+    );
   }
 
   #[test]
@@ -8973,7 +8976,7 @@ mod stage4c2_tests {
     let shared_name = fn_ref.path().name().to_string();
     let tree = executor.actor_tree();
     assert_eq!(
-      tree.get_single_child(&parent, &shared_name, crate::kernel::actor_ref::UidSelector::ANY),
+      tree.get_single_child(&parent, &shared_name, crate::kernel::actor::actor_ref::UidSelector::ANY),
       Some(fn_ref.as_actor_ref())
     );
 
@@ -8982,7 +8985,7 @@ mod stage4c2_tests {
     let cell_child =
       executor.spawn_child(&parent, Props::empty(), Some(&shared_name), SupervisorStrategy::default_strategy());
     assert_eq!(
-      tree.get_single_child(&parent, &shared_name, crate::kernel::actor_ref::UidSelector::ANY),
+      tree.get_single_child(&parent, &shared_name, crate::kernel::actor::actor_ref::UidSelector::ANY),
       Some(cell_child)
     );
   }

@@ -58,13 +58,13 @@ use quint_connect::{
 use serde::Deserialize;
 
 use crate::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
   actor::setup::ActorSystemSetup,
   actor::{
     logging::{Debug, LogEvent},
     DebugSettings,
   },
-  actor_ref::ActorRef,
   event::{EventClass, EventStream},
   executor::Executor,
   message::Message,

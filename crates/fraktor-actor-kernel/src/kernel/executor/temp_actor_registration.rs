@@ -18,7 +18,7 @@
 
 use alloc::string::String;
 
-use crate::kernel::actor_ref::{ActorRef, WeakActorRef};
+use crate::kernel::actor::actor_ref::{ActorRef, WeakActorRef};
 use crate::kernel::executor::ActorTree;
 use crate::kernel::sync::{Arc, Weak};
 

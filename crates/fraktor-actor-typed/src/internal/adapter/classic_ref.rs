@@ -18,7 +18,7 @@
 
 use core::marker::PhantomData;
 
-use fraktor_actor_kernel::kernel::{actor::actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
+use fraktor_actor_kernel::kernel::{actor::actor_path::ActorPath, actor::actor_ref::ActorRef as ClassicActorRef};
 
 use crate::internal::{actor_ref::ActorRefImpl, adapter::CarriedMessage};
 

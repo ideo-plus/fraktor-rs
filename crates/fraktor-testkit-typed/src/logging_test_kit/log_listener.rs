@@ -23,9 +23,9 @@ use std::sync::{
 };
 
 use fraktor_actor_kernel::kernel::{
+  actor::actor_ref::ActorRef,
   actor::actor_system::{ActorSystem, WeakActorSystem},
   actor::logging::{Debug, Error, Info, Warning},
-  actor_ref::ActorRef,
   event::{EventClass, EventStream},
   message::Message,
 };

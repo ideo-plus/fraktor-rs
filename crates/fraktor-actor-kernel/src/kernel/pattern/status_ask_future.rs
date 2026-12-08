@@ -6,7 +6,7 @@ use core::time::Duration;
 use super::AskFuture;
 use super::StatusAskError;
 use super::StatusReply;
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::timing::timeout::Timeout;
 

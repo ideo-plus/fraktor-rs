@@ -22,7 +22,7 @@ use core::fmt;
 
 use crate::kernel::{
   actor::actor_path::ActorPath,
-  supervision::{CauseReadBusy, ErrorCause, FailureKind},
+  actor::supervision::{CauseReadBusy, ErrorCause, FailureKind},
   sync::Arc,
 };
 
