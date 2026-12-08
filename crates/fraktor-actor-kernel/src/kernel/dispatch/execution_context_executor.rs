@@ -21,8 +21,9 @@ use alloc::collections::VecDeque;
 
 use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
 
-use portable_atomic::{AtomicBool, Ordering};
+use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use crate::kernel::execution_host::context_id;
 use crate::kernel::scheduler::TaskExecutor;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
@@ -46,11 +47,14 @@ pub(crate) struct ExecutionContextExecutor {
   handing: Arc<Handing>,
 }
 
+const NO_CONTEXT: usize = usize::MAX;
+
 /// The tasks waiting to be handed to the context, and whether a caller is
 /// handing them over.
 struct Handing {
   tasks: LockCell<VecDeque<Box<dyn FnOnce() + Send>>>,
   active: AtomicBool,
+  context: AtomicUsize,
 }
 
 impl Handing {
@@ -58,6 +62,7 @@ impl Handing {
     Self {
       tasks: LockCell::new(SpinLockFactory.new_lock(), "ExecutionContextExecutor::tasks", VecDeque::new()),
       active: AtomicBool::new(false),
+      context: AtomicUsize::new(NO_CONTEXT),
     }
   }
 }
@@ -65,11 +70,12 @@ impl Handing {
 /// Lets the next caller hand the tasks over once this one stops, also when
 /// the context unwinds out of `execute`: the tasks left in the list then
 /// go with the next task submitted.
-struct HandingOver<'a>(&'a AtomicBool);
+struct HandingOver<'a>(&'a Handing);
 
 impl Drop for HandingOver<'_> {
   fn drop(&mut self) {
-    self.0.store(false, Ordering::Release);
+    self.0.context.store(NO_CONTEXT, Ordering::Release);
+    self.0.active.store(false, Ordering::Release);
   }
 }
 
@@ -77,13 +83,27 @@ impl ExecutionContextExecutor {
   pub(crate) fn new(context: Arc<dyn TaskExecutor>) -> Self {
     Self { context, handing: Arc::new(Handing::new()) }
   }
+
+  /// Returns whether the current execution context is actively inside this
+  /// executor's outer `execute` handing loop (including synchronous nested
+  /// executions on `InlineTaskExecutor`, #1229).
+  pub(crate) fn is_handing_on_current_context(&self) -> bool {
+    if !self.handing.active.load(Ordering::Acquire) {
+      return false;
+    }
+    match context_id() {
+      | Some(ctx) => self.handing.context.load(Ordering::Acquire) == ctx,
+      | None => true,
+    }
+  }
 }
 
 impl DispatcherExecutor for ExecutionContextExecutor {
   fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
     self.handing.tasks.with(|tasks| tasks.push_back(task));
     while !self.handing.active.swap(true, Ordering::AcqRel) {
-      let handing_over = HandingOver(&self.handing.active);
+      self.handing.context.store(context_id().unwrap_or(NO_CONTEXT), Ordering::Release);
+      let handing_over = HandingOver(&self.handing);
       loop {
         let next = self.handing.tasks.with(VecDeque::pop_front);
         match next {

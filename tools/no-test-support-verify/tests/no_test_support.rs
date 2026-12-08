@@ -184,6 +184,7 @@ fn post_stop_with_context_register_on_termination_runs_in_reverse_order() {
   system.run_until_idle();
 
   system.terminate();
+  system.run_until_idle();
 
   assert!(registration_ok.load(Ordering::SeqCst), "registration during post_stop must succeed");
   assert_eq!(log.entries(), ["post_stop:cleanup", "cb:from_post_stop:cleanup", "cb:before"]);
@@ -227,6 +228,7 @@ fn behavior_parity_across_test_support_feature_toggle() {
   parity.tell("inspect", system.dead_letters());
   system.run_until_idle();
   system.terminate();
+  system.run_until_idle();
 
   assert!(registration_ok.load(Ordering::SeqCst), "registration during post_stop must succeed");
   assert_eq!(

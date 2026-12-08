@@ -461,13 +461,13 @@ impl WeakActorSystem {
     self.scheduler.upgrade().is_none_or(|scheduler| scheduler.is_closed())
   }
 
-  /// Terminates the system without running its coordinated shutdown.
+  /// Starts the end of the system without running its coordinated shutdown.
   ///
   /// Mirrors `ActorSystemImpl.finalTerminate` (`ActorSystem.scala:1143-1148`),
-  /// which the coordinated shutdown calls in its last phase. Calling it again
-  /// changes nothing.
+  /// which the coordinated shutdown calls in its last phase and which only
+  /// asks the guardian to stop. Calling it again changes nothing.
   pub(crate) fn final_terminate(&self) {
-    Executor::lend(&self.upgrade(), |executor| executor.terminate_system());
+    Executor::lend(&self.upgrade(), |executor| executor.begin_termination());
   }
 
   /// Asks the guardian of `target` to stop it, from any thread, when `target`
@@ -524,12 +524,19 @@ impl WeakActorSystem {
       executor.run_until_idle();
       executor.take_unsubscriber_debug()
     };
-    let mut pending = Executor::lend(&executor, drain);
-    while let Some(publication) = pending {
-      if !publication.publish(Some(&executor)) {
+    loop {
+      executor.executor().drain_internal_tasks();
+      let mut pending = Executor::lend(&executor, drain);
+      while let Some(publication) = pending {
+        if !publication.publish(Some(&executor)) {
+          executor.executor().drain_internal_tasks();
+          return;
+        }
+        pending = Executor::try_lend(&executor, drain).flatten();
+      }
+      if !executor.executor().has_internal_tasks() {
         return;
       }
-      pending = Executor::try_lend(&executor, drain).flatten();
     }
   }
 
@@ -578,6 +585,7 @@ impl WeakActorSystem {
     // `run_until_idle`: the publication of a held debug event can
     // outlive the strong system handle.
     let executor = self.upgrade();
+    executor.executor().drain_internal_tasks();
     Self::drive_one(&executor, true).unwrap_or(false)
   }
 

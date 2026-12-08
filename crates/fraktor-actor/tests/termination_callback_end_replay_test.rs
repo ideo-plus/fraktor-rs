@@ -267,12 +267,18 @@ fn replay(steps: Vec<Step>, expected_inputs: &[&str]) {
 
 #[test]
 fn termination_callback_end_replay_end_from_a_callback() {
-  replay(traces().end_from_a_callback_test, &["ready", "stop_first", "stop_second", "stop_user", "run", "return"]);
+  replay(
+    traces().end_from_a_callback_test,
+    &["ready", "stop_first", "stop_second", "stop_user", "run", "return", "drive"],
+  );
 }
 
 #[test]
 fn termination_callback_end_replay_end_from_a_callback_without_a_sibling() {
-  replay(traces().end_from_a_callback_without_a_sibling_test, &["ready", "stop_first", "stop_user", "run", "return"]);
+  replay(
+    traces().end_from_a_callback_without_a_sibling_test,
+    &["ready", "stop_first", "stop_user", "run", "return", "drive"],
+  );
 }
 
 #[test]
@@ -287,17 +293,26 @@ fn termination_callback_end_replay_no_end() {
 
 #[test]
 fn termination_callback_end_replay_terminate_from_a_callback() {
-  replay(traces().terminate_from_a_callback_test, &["ready", "stop_first", "stop_second", "terminate", "return"]);
+  replay(
+    traces().terminate_from_a_callback_test,
+    &["ready", "stop_first", "stop_second", "terminate", "return", "drive"],
+  );
 }
 
 #[test]
 fn termination_callback_end_replay_terminate_from_a_callback_without_a_sibling() {
-  replay(traces().terminate_from_a_callback_without_a_sibling_test, &["ready", "stop_first", "terminate", "return"]);
+  replay(
+    traces().terminate_from_a_callback_without_a_sibling_test,
+    &["ready", "stop_first", "terminate", "return", "drive"],
+  );
 }
 
 #[test]
 fn termination_callback_end_replay_terminate_then_go_on() {
-  replay(traces().terminate_then_go_on_test, &["ready", "stop_first", "terminate", "stop_second", "run", "return"]);
+  replay(
+    traces().terminate_then_go_on_test,
+    &["ready", "stop_first", "terminate", "stop_second", "run", "return", "drive"],
+  );
 }
 
 #[test]

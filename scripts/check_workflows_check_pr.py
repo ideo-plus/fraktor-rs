@@ -168,6 +168,8 @@ RECORD = (
     "#!/usr/bin/env python3\nimport os, sys\n"
     "open(os.environ['CHECK_PR_SCRIPT_LOG'], 'a').write(os.path.relpath(sys.argv[0]) + '\\n')\n"
 )
+# A stubbed shell script records its path and its arguments.
+RECORD_SHELL = '#!/bin/sh\necho "${0#./} $*" >> "$CHECK_PR_SCRIPT_LOG"\n'
 # `--merge-group-only` answers "not listed", so the run goes on as on a machine whose entry is gone.
 NOT_LISTED = "#!/usr/bin/env python3\nimport sys\nsys.exit(1)\n"
 # The machine has the armv5te linker and qemu-user, so check_pr.sh takes the same path on every
@@ -324,7 +326,7 @@ def check_pr_run(check_pr: Path, *args: str, scope: str = "", jobs: str = "") ->
         scripts.mkdir(parents=True)
         shutil.copy(check_pr, scripts / "check_pr.sh")
         stubs = {
-            **{name: RECORD if name.endswith(".py") else "" for name in STUBBED_SCRIPTS},
+            **{name: RECORD if name.endswith(".py") else RECORD_SHELL for name in STUBBED_SCRIPTS},
             "scripts/select_rust_scope.py": SCOPE,
             "scripts/select_check_pr_jobs.py": JOB_SELECTION, "scripts/mbt_test_selection.py": MBT_SELECTION,
             "scripts/check_workflows_check_pr.py": NOT_LISTED,

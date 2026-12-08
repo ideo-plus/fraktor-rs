@@ -163,7 +163,7 @@ impl Fixture {
 fn terminating_only_the_gathering_system_leaves_the_ask_to_its_deadline() {
   let mut fixture = start();
 
-  drop(fixture.gather_system.terminate());
+  drop(fixture.gather_system.terminate_and_run());
   fixture.routee_system.run_until_idle();
   fixture.assert_pending();
 
@@ -176,13 +176,13 @@ fn terminating_only_the_gathering_system_leaves_the_ask_to_its_deadline() {
 
   fixture.move_clock_to(WITHIN + Duration::from_secs(1));
   fixture.assert_pending();
-  drop(fixture.routee_system.terminate());
+  drop(fixture.routee_system.terminate_and_run());
 }
 
 #[test]
 fn an_answer_after_the_gathering_system_terminated_completes_the_ask() {
   let mut fixture = start();
-  drop(fixture.gather_system.terminate());
+  drop(fixture.gather_system.terminate_and_run());
   fixture.routee_system.run_until_idle();
 
   fixture.replier.tell("answer", fixture.routee.clone());
@@ -195,13 +195,13 @@ fn an_answer_after_the_gathering_system_terminated_completes_the_ask() {
 
   fixture.move_clock_to(WITHIN + Duration::from_secs(1));
   fixture.assert_pending();
-  drop(fixture.routee_system.terminate());
+  drop(fixture.routee_system.terminate_and_run());
 }
 
 #[test]
 fn the_ended_reply_address_does_not_notify_again_and_answers_a_new_watch_at_once() {
   let mut fixture = start();
-  drop(fixture.gather_system.terminate());
+  drop(fixture.gather_system.terminate_and_run());
   fixture.move_clock_to(WITHIN);
   assert_timed_out_once(&fixture.replies);
   assert_terminated_once(&fixture.notices, &fixture.replier);
@@ -214,5 +214,5 @@ fn the_ended_reply_address_does_not_notify_again_and_answers_a_new_watch_at_once
   fixture.routee.tell(WatchAgain::Watch(fixture.replier.clone()), fixture.routee_system.dead_letters());
   fixture.routee_system.run_until_idle();
   assert_terminated_once(&fixture.notices, &fixture.replier);
-  drop(fixture.routee_system.terminate());
+  drop(fixture.routee_system.terminate_and_run());
 }
