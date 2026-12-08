@@ -927,3 +927,51 @@ fn start_default_loggers_rejects_a_reply_that_arrives_after_the_timeout() {
   );
   assert!(!world.subscribed(&slow, LogLevel::Info));
 }
+
+/// With `debug = true`, a function-ref subscriber to `Debug` that calls
+/// `set_log_level(Error)` reentrantly during startup notifications must leave
+/// the saved level and every started logger's subscriptions consistent (#1925).
+#[test]
+fn start_default_loggers_keeps_subscriptions_consistent_when_debug_callback_reenters_set_log_level() {
+  let mut system = ActorSystem::new("DebugReentrantSetLogLevel", Arc::new(ChannelBoundary::new()));
+  let stream = EventStream::new(system.downgrade(), true);
+  stream.set_logger_startup_timeout(STARTUP_TIMEOUT);
+  let first = system.actor_of(Props::new(|| ScriptedLogger { answer: Some("LoggerInitialized") }));
+  let second = system.actor_of(Props::new(|| ScriptedLogger { answer: Some("LoggerInitialized") }));
+  stream.start_default_loggers(core::slice::from_ref(&first), LogLevel::Debug).expect("first starts");
+
+  let trigger_stream = stream.clone();
+  let second_path = second.path().to_string();
+  let fired = Arc::new(spin::Mutex::new(false));
+  let fired_slot = Arc::clone(&fired);
+  let watcher = system.function_ref("debug_watcher", move |_: Option<&ActorRef>, message: Message| {
+    if let Some(debug) = message.downcast_ref::<Debug>() {
+      if debug.message().contains(&second_path) {
+        let mut already = fired_slot.lock();
+        if !*already {
+          *already = true;
+          drop(already);
+          trigger_stream.set_log_level(LogLevel::Error);
+        }
+      }
+    }
+  });
+  stream.subscribe(Some(watcher), LogLevel::Debug.event_class());
+
+  stream.start_default_loggers(&[first.clone(), second.clone()], LogLevel::Debug).expect("both start");
+
+  assert!(*fired.lock(), "reentrant set_log_level callback must have fired");
+  let saved = stream.log_level().expect("log level is saved");
+  for logger in [&first, &second] {
+    for candidate in [LogLevel::Error, LogLevel::Warning, LogLevel::Info, LogLevel::Debug] {
+      assert_eq!(
+        stream.bus.recipients(candidate.event_class()).contains(logger),
+        candidate <= saved,
+        "logger {} subscription for {:?} must match saved level {:?}",
+        logger.path(),
+        candidate,
+        saved,
+      );
+    }
+  }
+}

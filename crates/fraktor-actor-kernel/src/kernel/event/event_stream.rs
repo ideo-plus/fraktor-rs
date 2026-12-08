@@ -465,17 +465,25 @@ impl EventStream {
         return Err(error);
       }
     }
-    {
+    let (reconciled_added, reconciled_removed, debug_notes) = {
       let _entered = self.logging_guard.enter(self.context());
-      for logger in loggers {
-        self.apply_logger_level(logger, level);
-      }
+      let reconciled = self.reconcile_loggers(loggers, level);
       let loggers = loggers.to_vec();
       let replaced = self.setup.with(|setup| {
         setup.log_level = Some(level);
         core::mem::replace(&mut setup.loggers, loggers)
       });
       drop(replaced);
+      reconciled
+    };
+    for logger in &reconciled_added {
+      self.register_with_unsubscriber(logger);
+    }
+    for logger in &reconciled_removed {
+      self.unregister_if_no_more_subscribed_channels(logger);
+    }
+    for note in debug_notes {
+      self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, &note));
     }
     self.publish(Debug::new(self.log_name(), DEBUG_LOG_CLASS, "Default Loggers started"));
     if !keeps_stdout {
@@ -494,6 +502,33 @@ impl EventStream {
         self.unsubscribe(Some(logger.clone()), candidate.event_class());
       }
     }
+  }
+
+  /// Reconciles every logger's bus subscriptions to `level` without running
+  /// synchronous callbacks before the saved logger list and level are updated.
+  fn reconcile_loggers(&self, loggers: &[ActorRef], level: LogLevel) -> (Vec<ActorRef>, Vec<ActorRef>, Vec<String>) {
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut notes = Vec::new();
+    for logger in loggers {
+      for candidate in LOG_LEVELS {
+        let class = candidate.event_class();
+        if candidate <= level {
+          if self.bus.subscribe(Some(logger.clone()), class) {
+            added.push(logger.clone());
+            if self.debug {
+              notes.push(format!("subscribing {} to channel {}", logger.path(), class));
+            }
+          }
+        } else if self.bus.unsubscribe(logger, class) {
+          removed.push(logger.clone());
+          if self.debug {
+            notes.push(format!("unsubscribing {} from channel {}", logger.path(), class));
+          }
+        }
+      }
+    }
+    (added, removed, notes)
   }
 
   /// Asks `logger` to initialize and subscribes it to `level` and every more
