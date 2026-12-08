@@ -399,18 +399,32 @@ impl Clone for BlockingCloneMsg {
   }
 }
 
+fn signal_flag(flag: &(Mutex<bool>, Condvar)) {
+  let mut guard = flag.0.lock().unwrap();
+  *guard = true;
+  flag.1.notify_all();
+}
+
 #[test]
 fn completed_cancel_on_start_scheduler_is_not_overtaken_by_following_context_effect() {
+  let cancel_entered = Arc::new((Mutex::new(false), Condvar::new()));
+  let unwatch_done = Arc::new((Mutex::new(false), Condvar::new()));
   let timers_slot: Arc<Mutex<Option<TimerScheduler<BlockingCloneMsg>>>> = Arc::new(Mutex::new(None));
   let timers_in = Arc::clone(&timers_slot);
+  let cancel_entered_in = Arc::clone(&cancel_entered);
+  let unwatch_done_in = Arc::clone(&unwatch_done);
   let child = Behaviors::setup(move |context| {
     let timers = context.timer_scheduler();
     *timers_in.lock().unwrap() = Some(timers.clone());
+    let cancel_entered_cb = Arc::clone(&cancel_entered_in);
+    let unwatch_done_cb = Arc::clone(&unwatch_done_in);
     Behaviors::receive(move |context, msg: BlockingCloneMsg| {
       if msg.label == "cancel_and_unwatch" {
+        signal_flag(&cancel_entered_cb);
         timers.cancel("k");
         let watched = context.self_ref();
         context.unwatch(&watched);
+        signal_flag(&unwatch_done_cb);
       }
       Behaviors::same()
     })
@@ -424,6 +438,7 @@ fn completed_cancel_on_start_scheduler_is_not_overtaken_by_following_context_eff
   let mut testkit = BehaviorTestKit::new(parent);
   let child_ref = child_slot.lock().unwrap().clone().expect("the child was spawned");
   let timers = timers_slot.lock().unwrap().take().expect("the child took a timer scheduler");
+  let timers_for_releaser = timers.clone();
   let child_kit = testkit.child_test_kit(&child_ref);
 
   let entered = Arc::new((Mutex::new(false), Condvar::new()));
@@ -434,19 +449,30 @@ fn completed_cancel_on_start_scheduler_is_not_overtaken_by_following_context_eff
     timers.start_single_timer("k", bg_msg, Duration::from_secs(1));
   });
 
-  {
-    let mut is_entered = entered.0.lock().unwrap();
-    while !*is_entered {
-      is_entered = entered.1.wait(is_entered).unwrap();
-    }
+  let entered_ok = {
+    let is_entered = entered.0.lock().unwrap();
+    let (guard, _) = entered.1.wait_timeout_while(is_entered, Duration::from_secs(5), |flag| !*flag).unwrap();
+    *guard
+  };
+  if !entered_ok {
+    signal_flag(&release);
+    bg_handle.join().expect("background scheduler thread did not panic");
+    panic!("timed out waiting for BlockingCloneMsg::clone to start");
   }
 
   let release_clone = Arc::clone(&release);
+  let cancel_entered_wait = Arc::clone(&cancel_entered);
+  let unwatch_done_wait = Arc::clone(&unwatch_done);
   let releaser = thread::spawn(move || {
-    thread::sleep(Duration::from_millis(30));
-    let mut allowed = release_clone.0.lock().unwrap();
-    *allowed = true;
-    release_clone.1.notify_all();
+    let entered_cancel = cancel_entered_wait.0.lock().unwrap();
+    drop(cancel_entered_wait.1.wait_timeout_while(entered_cancel, Duration::from_secs(5), |flag| !*flag).unwrap());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while timers_for_releaser.is_timer_active("k") && std::time::Instant::now() < deadline {
+      thread::yield_now();
+    }
+    let done = unwatch_done_wait.0.lock().unwrap();
+    drop(unwatch_done_wait.1.wait_timeout_while(done, Duration::from_millis(50), |flag| !*flag).unwrap());
+    signal_flag(&release_clone);
   });
 
   child_kit.run(BlockingCloneMsg { label: "cancel_and_unwatch", entered: None, release: None });
@@ -464,4 +490,65 @@ fn completed_cancel_on_start_scheduler_is_not_overtaken_by_following_context_eff
     })
     .collect();
   assert_eq!(order, ["scheduled", "cancelled", "unwatched"]);
+}
+
+struct ReentrantCloneMsg {
+  cancel_on_clone: Option<Arc<Mutex<Option<TimerScheduler<ReentrantCloneMsg>>>>>,
+}
+
+impl std::fmt::Debug for ReentrantCloneMsg {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("ReentrantCloneMsg").finish()
+  }
+}
+
+impl Clone for ReentrantCloneMsg {
+  fn clone(&self) -> Self {
+    if let Some(slot) = &self.cancel_on_clone {
+      if let Some(timers) = slot.lock().unwrap().take() {
+        timers.cancel("other");
+      }
+    }
+    Self { cancel_on_clone: None }
+  }
+}
+
+#[test]
+fn reentrant_cancel_during_message_clone_does_not_deadlock() {
+  let timers_slot: Arc<Mutex<Option<TimerScheduler<ReentrantCloneMsg>>>> = Arc::new(Mutex::new(None));
+  let timers_in = Arc::clone(&timers_slot);
+  let child = Behaviors::setup(move |context| {
+    let timers = context.timer_scheduler();
+    timers.start_single_timer("other", ReentrantCloneMsg { cancel_on_clone: None }, Duration::from_secs(1));
+    *timers_in.lock().unwrap() = Some(timers);
+    Behaviors::ignore::<ReentrantCloneMsg>()
+  });
+  let child_slot: Arc<Mutex<Option<ActorRef<ReentrantCloneMsg>>>> = Arc::new(Mutex::new(None));
+  let child_in = Arc::clone(&child_slot);
+  let parent = Behaviors::setup(move |context| {
+    *child_in.lock().unwrap() = Some(context.spawn(child.clone(), "child"));
+    Behaviors::ignore::<()>()
+  });
+  let mut testkit = BehaviorTestKit::new(parent);
+  let child_ref = child_slot.lock().unwrap().clone().expect("the child was spawned");
+  let timers = timers_slot.lock().unwrap().take().expect("the child took a timer scheduler");
+  let child_kit = testkit.child_test_kit(&child_ref);
+
+  let cancel_slot = Arc::new(Mutex::new(Some(timers.clone())));
+  timers.start_single_timer(
+    "trigger",
+    ReentrantCloneMsg { cancel_on_clone: Some(cancel_slot) },
+    Duration::from_secs(1),
+  );
+
+  let order: Vec<&str> = child_kit
+    .retrieve_all_effects()
+    .iter()
+    .map(|effect| match effect {
+      | Effect::TimerScheduled(_) => "scheduled",
+      | Effect::TimerCancelled(_) => "cancelled",
+      | other => panic!("unexpected effect {other:?}"),
+    })
+    .collect();
+  assert_eq!(order, ["scheduled", "scheduled", "cancelled"]);
 }

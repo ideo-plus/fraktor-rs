@@ -21,6 +21,7 @@ use std::{
   collections::VecDeque,
   panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
   sync::{Arc, Condvar, Mutex, PoisonError},
+  thread::{self, ThreadId},
 };
 
 use crate::behavior_test_kit::effect::Effect;
@@ -29,13 +30,16 @@ use crate::behavior_test_kit::effect::Effect;
 type Forward<T> = Arc<dyn Fn(Effect<T>) + Send + Sync>;
 
 /// The buffered `(sequence, effect)` entries, optional forwarding target,
-/// whether a drainer is active, the next sequence number to assign, and the
-/// count of forwarded entries whose forwarding has completed.
+/// the thread currently draining buffered entries (if any), the next sequence
+/// number to assign, and the count of forwarded entries whose forwarding has
+/// completed.
 ///
 /// Guarded by one lock paired with a condition variable so concurrent `push`
-/// and `forward_into` preserve FIFO order, lose no effects, and never return
-/// from a forwarded `push` before its effect is recorded in the target queue.
-type QueueState<T> = (VecDeque<(u64, Effect<T>)>, Option<Forward<T>>, bool, u64, u64);
+/// and `forward_into` preserve FIFO order, lose no effects, never deadlock on
+/// same-thread reentrant pushes during draining, and never return from a
+/// cross-thread forwarded `push` before its effect is recorded in the target
+/// queue.
+type QueueState<T> = (VecDeque<(u64, Effect<T>)>, Option<Forward<T>>, Option<ThreadId>, u64, u64);
 
 /// The effects an actor recorded, oldest first.
 ///
@@ -52,33 +56,35 @@ pub(crate) struct EffectQueue<T: 'static> {
 impl<T: 'static> EffectQueue<T> {
   /// Creates an empty queue.
   pub(crate) fn new() -> Self {
-    Self { shared: Arc::new((Mutex::new((VecDeque::new(), None, false, 0, 0)), Condvar::new())) }
+    Self { shared: Arc::new((Mutex::new((VecDeque::new(), None, None, 0, 0)), Condvar::new())) }
   }
 
   /// Records `effect`, after the ones recorded before it.
   ///
   /// When this queue forwards to another queue, this call does not return until
   /// `effect` (and every earlier buffered effect) has been recorded in the
-  /// target queue, so a later direct push on the target queue cannot overtake
-  /// a completed push here.
+  /// target queue, unless the current thread is already draining this queue
+  /// (reentrant push during message mapping, which the outer drain forwards in
+  /// order without waiting on itself).
   pub(crate) fn push(&self, effect: Effect<T>) {
-    let target_seq = {
+    let current = thread::current().id();
+    let action = {
       let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-      let (effects, forward, draining, next_seq, _) = &mut *state;
+      let (effects, forward, drainer, next_seq, _) = &mut *state;
       let seq = *next_seq;
       *next_seq += 1;
       effects.push_back((seq, effect));
-      if forward.is_none() {
+      if forward.is_none() || *drainer == Some(current) {
         return;
       }
-      if !*draining {
-        *draining = true;
+      if drainer.is_none() {
+        *drainer = Some(current);
         None
       } else {
         Some(seq)
       }
     };
-    match target_seq {
+    match action {
       | None => self.drain_forwarded(),
       | Some(seq) => self.wait_until_forwarded(seq),
     }
@@ -102,15 +108,16 @@ impl<T: 'static> EffectQueue<T> {
     target: EffectQueue<U>,
     map: impl Fn(T) -> U + Clone + Send + Sync + 'static,
   ) {
+    let current = thread::current().id();
     let forward: Forward<T> = Arc::new(move |effect: Effect<T>| target.push(effect.map_message(map.clone())));
     let (previous, action) = {
       let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-      let (effects, forward_slot, draining, _, _) = &mut *state;
+      let (effects, forward_slot, drainer, _, _) = &mut *state;
       let previous = forward_slot.replace(forward);
-      let action = if effects.is_empty() {
+      let action = if effects.is_empty() || *drainer == Some(current) {
         None
-      } else if !*draining {
-        *draining = true;
+      } else if drainer.is_none() {
+        *drainer = Some(current);
         Some(None)
       } else {
         effects.back().map(|(seq, _)| Some(*seq))
@@ -126,15 +133,16 @@ impl<T: 'static> EffectQueue<T> {
   }
 
   fn wait_until_forwarded(&self, seq: u64) {
+    let current = thread::current().id();
     let should_drain = {
       let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
       loop {
-        if state.4 > seq {
+        if state.4 > seq || state.2 == Some(current) {
           break false;
         }
-        if !state.2 {
-          let (_, _, draining, _, _) = &mut *state;
-          *draining = true;
+        if state.2.is_none() {
+          let (_, _, drainer, _, _) = &mut *state;
+          *drainer = Some(current);
           break true;
         }
         state = self.shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
@@ -149,17 +157,17 @@ impl<T: 'static> EffectQueue<T> {
     loop {
       let next = {
         let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (effects, forward, draining, _, _) = &mut *state;
+        let (effects, forward, drainer, _, _) = &mut *state;
         match forward {
           | Some(forward) => match effects.pop_front() {
             | Some((seq, effect)) => Some((Arc::clone(forward), seq, effect)),
             | None => {
-              *draining = false;
+              *drainer = None;
               None
             },
           },
           | None => {
-            *draining = false;
+            *drainer = None;
             None
           },
         }
@@ -180,9 +188,9 @@ impl<T: 'static> EffectQueue<T> {
         | Err(payload) => {
           {
             let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-            let (_, _, draining, _, drained_seq) = &mut *state;
+            let (_, _, drainer, _, drained_seq) = &mut *state;
             *drained_seq = seq + 1;
-            *draining = false;
+            *drainer = None;
           }
           self.shared.1.notify_all();
           resume_unwind(payload);
