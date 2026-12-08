@@ -18,10 +18,9 @@
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
-use alloc::vec::Vec;
 use core::any::Any;
 
-use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
+use portable_atomic::{AtomicBool, Ordering};
 
 use super::actor_cell::ActorCell;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
@@ -30,27 +29,6 @@ use crate::kernel::execution_host::{catch_unwind, context_id};
 use crate::kernel::scheduler::TaskExecutor;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
 use fraktor_actor_port::sync::LockFactory;
-
-/// Decrements `InternalTaskExecutor::active` and removes the context entry
-/// when a popped task returns or unwinds.
-struct ActiveGuard<'a> {
-  active: &'a AtomicUsize,
-  active_contexts: &'a LockCell<Vec<usize>>,
-  context: Option<usize>,
-}
-
-impl Drop for ActiveGuard<'_> {
-  fn drop(&mut self) {
-    if let Some(ctx) = self.context {
-      self.active_contexts.with(|contexts| {
-        if let Some(pos) = contexts.iter().position(|id| *id == ctx) {
-          contexts.swap_remove(pos);
-        }
-      });
-    }
-    self.active.fetch_sub(1, Ordering::AcqRel);
-  }
-}
 
 /// Clears the inline-execution flag when `pool.execute_default` returns or
 /// unwinds.
@@ -74,8 +52,6 @@ impl Drop for ExecuteGuard<'_> {
 pub(crate) struct InternalTaskExecutor {
   this: Weak<Self>,
   tasks: LockCell<VecDeque<Box<dyn FnOnce() + Send>>>,
-  active: AtomicUsize,
-  active_contexts: LockCell<Vec<usize>>,
   manual: Weak<ManualExecutor<ActorCell>>,
   failures: Weak<DispatcherTaskExecutor>,
 }
@@ -86,9 +62,7 @@ impl InternalTaskExecutor {
   pub(crate) fn new(manual: Weak<ManualExecutor<ActorCell>>, failures: Weak<DispatcherTaskExecutor>) -> Arc<Self> {
     Arc::new_cyclic(|this| {
       let tasks = LockCell::new(SpinLockFactory.new_lock(), "InternalTaskExecutor::tasks", VecDeque::new());
-      let active_contexts =
-        LockCell::new(SpinLockFactory.new_lock(), "InternalTaskExecutor::active_contexts", Vec::new());
-      Self { this: this.clone(), tasks, active: AtomicUsize::new(0), active_contexts, manual, failures }
+      Self { this: this.clone(), tasks, manual, failures }
     })
   }
 
@@ -100,43 +74,18 @@ impl InternalTaskExecutor {
   /// Runs every queued task in FIFO order, outside any lock.
   pub(crate) fn drain(&self) {
     loop {
-      let task = self.tasks.with(|tasks| {
-        let task = tasks.pop_front();
-        if task.is_some() {
-          self.active.fetch_add(1, Ordering::AcqRel);
-        }
-        task
-      });
+      let task = self.tasks.with(VecDeque::pop_front);
       let Some(task) = task else {
         return;
       };
-      let ctx = context_id();
-      if let Some(id) = ctx {
-        self.active_contexts.with(|contexts| contexts.push(id));
-      }
-      let _guard = ActiveGuard { active: &self.active, active_contexts: &self.active_contexts, context: ctx };
       task();
     }
   }
 
-  /// Drains queued tasks and waits for any internal task currently running on
-  /// another thread to finish, without spinning on tasks active on the current
-  /// execution context (for `Drop`).
-  pub(crate) fn drain_and_wait(&self) {
-    loop {
-      self.drain();
-      let (pending, active) = self.tasks.with(|tasks| (!tasks.is_empty(), self.active.load(Ordering::Acquire)));
-      if !pending {
-        let self_active = match context_id() {
-          | Some(ctx) => self.active_contexts.with(|contexts| contexts.iter().filter(|id| **id == ctx).count()),
-          | None => active,
-        };
-        if active <= self_active {
-          return;
-        }
-      }
-      core::hint::spin_loop();
-    }
+  /// Drops queued tasks that have not started yet, outside the queue lock.
+  pub(crate) fn clear_pending(&self) {
+    let pending = self.tasks.with(core::mem::take);
+    drop(pending);
   }
 }
 

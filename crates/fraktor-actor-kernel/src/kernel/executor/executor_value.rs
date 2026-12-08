@@ -4250,10 +4250,10 @@ impl SharedTables {
     self.internal_task_executor.drain();
   }
 
-  /// Drains queued internal tasks and waits for any in-flight pool internal
-  /// task to finish, outside the system's permit.
-  pub(crate) fn drain_internal_tasks_and_wait(&self) {
-    self.internal_task_executor.drain_and_wait();
+  /// Drops queued internal tasks that have not started yet, without waiting
+  /// for tasks already running on another thread (for `Drop`).
+  pub(crate) fn clear_pending_internal_tasks(&self) {
+    self.internal_task_executor.clear_pending();
   }
 
   /// Returns whether queued internal tasks await draining.

@@ -81,11 +81,11 @@ FIXTURE = actor_fixture("coordinated_shutdown_tasks",
         ), ("runFromPhaseOnceTest",)),
         # wakeDoesNotPoll (#1229): waking a task polls and advances the phase inline.
         Mutant("wake_polls_inline", (
-            ("transition({\n"
+            ("transitionComplete({\n"
              "        ...state,\n"
              "        pendingOutcomes: state.pendingOutcomes.set(id, if (succeeded) Succeeded else Failed),\n"
              "      }),",
-             "transition({\n"
+             "transitionComplete({\n"
              "        val recorded = { ...state, tasks: state.tasks.set(id, { ...task, outcome: if (succeeded) Succeeded else Failed }) }\n"
              "        val counts = state.result == Open and state.active == phaseOf(id) and state.batch.contains(id)\n"
              "        val settled = recorded.batch.forall(other => recorded.tasks.get(other).outcome != Incomplete)\n"

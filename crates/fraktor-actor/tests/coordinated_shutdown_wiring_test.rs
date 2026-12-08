@@ -18,7 +18,7 @@
 //! system (#1261; `CoordinatedShutdown.scala:238-276`, `:745-747`).
 
 use std::future::ready;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -266,57 +266,66 @@ fn coordinated_shutdown_waker_runs_continuation_on_pool_thread_without_deadlocki
     }
   }
 
-  let pool = Arc::new(ThreadPoolExecutorFactory::new(std::num::NonZeroUsize::new(2).unwrap()));
-  let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5));
-  let setup = ActorSystemSetup::empty()
-    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
-    .with_setup(dispatchers);
-  let mut system = ActorSystem::with_setup("CoordinatedShutdownPool", Arc::new(ChannelBoundary::new()), setup);
-  let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+  let (done_tx, done_rx) = std::sync::mpsc::channel();
+  let worker = std::thread::spawn(move || {
+    let pool = Arc::new(ThreadPoolExecutorFactory::new(std::num::NonZeroUsize::new(2).unwrap()));
+    let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5));
+    let setup = ActorSystemSetup::empty()
+      .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+      .with_setup(dispatchers);
+    let mut system = ActorSystem::with_setup("CoordinatedShutdownPool", Arc::new(ChannelBoundary::new()), setup);
+    let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
 
-  let state = Arc::new(std::sync::Mutex::new(PoolWakeState::default()));
-  let (polled_tx, polled_rx) = std::sync::mpsc::channel();
-  let task_state = Arc::clone(&state);
-  co.add_task("service-stop", "pool-lock-held-wake", move || {
-    Box::pin(PoolLockHeldWakeFuture { state: Arc::clone(&task_state), ready_tx: Some(polled_tx) })
-  })
-  .unwrap();
+    let state = Arc::new(std::sync::Mutex::new(PoolWakeState::default()));
+    let (polled_tx, polled_rx) = std::sync::mpsc::channel();
+    let task_state = Arc::clone(&state);
+    co.add_task("service-stop", "pool-lock-held-wake", move || {
+      Box::pin(PoolLockHeldWakeFuture { state: Arc::clone(&task_state), ready_tx: Some(polled_tx) })
+    })
+    .unwrap();
 
-  let result = co.run(UnknownReason);
-  polled_rx.recv_timeout(Duration::from_secs(5)).expect("first poll ran on the pool");
-  assert!(!result.is_completed(), "task must still be pending before wake");
+    let result = co.run(UnknownReason);
+    polled_rx.recv_timeout(Duration::from_secs(5)).expect("first poll ran on the pool");
+    assert!(!result.is_completed(), "task must still be pending before wake");
 
-  let (tx, rx) = std::sync::mpsc::channel();
-  let notifier_state = Arc::clone(&state);
-  std::thread::spawn(move || {
-    let notifier_thread = std::thread::current().id();
-    let mut guard = notifier_state.lock().unwrap();
-    guard.ready = true;
-    let waker = guard.waker.take().expect("first poll registered a waker");
-    waker.wake();
-    drop(guard);
-    let _ = tx.send(notifier_thread);
-  });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let notifier_state = Arc::clone(&state);
+    std::thread::spawn(move || {
+      let notifier_thread = std::thread::current().id();
+      let mut guard = notifier_state.lock().unwrap();
+      guard.ready = true;
+      let waker = guard.waker.take().expect("first poll registered a waker");
+      waker.wake();
+      drop(guard);
+      let _ = tx.send(notifier_thread);
+    });
 
-  let notifier_thread =
-    rx.recv_timeout(Duration::from_secs(5)).expect("waking a CoordinatedShutdown task under its own lock timed out");
+    let notifier_thread =
+      rx.recv_timeout(Duration::from_secs(5)).expect("waking a CoordinatedShutdown task under its own lock timed out");
 
-  let deadline = std::time::Instant::now() + Duration::from_secs(5);
-  let polled_thread = loop {
-    if let Some(id) = state.lock().unwrap().polled_on {
-      break id;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let polled_thread = loop {
+      if let Some(id) = state.lock().unwrap().polled_on {
+        break id;
+      }
+      assert!(std::time::Instant::now() < deadline, "pooled CoordinatedShutdown did not poll continuation after wake");
+      std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_ne!(polled_thread, notifier_thread, "continuation ran off the notifying thread");
+    while !result.is_completed() || !system.when_terminated().is_completed() {
+      assert!(std::time::Instant::now() < deadline, "pooled CoordinatedShutdown did not finish after wake");
+      system.run_until_idle();
+      std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(std::time::Instant::now() < deadline, "pooled CoordinatedShutdown did not poll continuation after wake");
-    std::thread::sleep(Duration::from_millis(10));
-  };
-  assert_ne!(polled_thread, notifier_thread, "continuation ran off the notifying thread");
-  while !result.is_completed() || !system.when_terminated().is_completed() {
-    assert!(std::time::Instant::now() < deadline, "pooled CoordinatedShutdown did not finish after wake");
-    system.run_until_idle();
-    std::thread::sleep(Duration::from_millis(5));
-  }
-  assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
-  assert!(system.when_terminated().is_completed());
+    assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
+    assert!(system.when_terminated().is_completed());
+    drop(system);
+    let _ = done_tx.send(());
+  });
+  done_rx
+    .recv_timeout(Duration::from_secs(10))
+    .expect("pooled CoordinatedShutdown wake under lock timed out (deadlocked)");
+  worker.join().expect("worker thread panicked");
 }
 
 // #1229: Even when `BootstrapSetup::with_default_execution_context` installs
@@ -657,15 +666,33 @@ fn coordinated_shutdown_nested_tell_wake_does_not_deadlock_with_inline_bootstrap
 // `CoordinatedShutdown` schedule a duplicate concurrent driver.
 #[test]
 fn coordinated_shutdown_panicking_default_executor_falls_back_to_manual_drive() {
+  struct ActiveDrop(Arc<AtomicUsize>);
+
+  impl Drop for ActiveDrop {
+    fn drop(&mut self) {
+      self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+  }
+
   struct PanickingExecutor {
     panic_on_execute: Arc<AtomicBool>,
+    panicked: Arc<AtomicBool>,
+    active_tasks: Arc<AtomicUsize>,
     inner: Box<dyn DispatcherExecutor>,
   }
 
   impl DispatcherExecutor for PanickingExecutor {
     fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
-      assert!(!self.panic_on_execute.load(Ordering::Acquire), "simulated default executor panic");
-      self.inner.execute(task)
+      if self.panic_on_execute.load(Ordering::Acquire) {
+        self.panicked.store(true, Ordering::Release);
+        panic!("simulated default executor panic");
+      }
+      self.active_tasks.fetch_add(1, Ordering::AcqRel);
+      let active = Arc::clone(&self.active_tasks);
+      self.inner.execute(Box::new(move || {
+        let _guard = ActiveDrop(active);
+        task();
+      }))
     }
 
     fn shutdown(&self) {
@@ -675,6 +702,8 @@ fn coordinated_shutdown_panicking_default_executor_falls_back_to_manual_drive() 
 
   struct PanickingExecutorFactory {
     panic_on_execute: Arc<AtomicBool>,
+    panicked: Arc<AtomicBool>,
+    active_tasks: Arc<AtomicUsize>,
     inner: ThreadPoolExecutorFactory,
   }
 
@@ -682,6 +711,8 @@ fn coordinated_shutdown_panicking_default_executor_falls_back_to_manual_drive() 
     fn create(&self, name: &str) -> Box<dyn DispatcherExecutor> {
       Box::new(PanickingExecutor {
         panic_on_execute: Arc::clone(&self.panic_on_execute),
+        panicked: Arc::clone(&self.panicked),
+        active_tasks: Arc::clone(&self.active_tasks),
         inner: self.inner.create(name),
       })
     }
@@ -694,8 +725,12 @@ fn coordinated_shutdown_panicking_default_executor_falls_back_to_manual_drive() 
   let (done_tx, done_rx) = std::sync::mpsc::channel();
   let worker = std::thread::spawn(move || {
     let panic_on_execute = Arc::new(AtomicBool::new(false));
+    let panicked = Arc::new(AtomicBool::new(false));
+    let active_tasks = Arc::new(AtomicUsize::new(0));
     let factory = Arc::new(PanickingExecutorFactory {
       panic_on_execute: Arc::clone(&panic_on_execute),
+      panicked: Arc::clone(&panicked),
+      active_tasks: Arc::clone(&active_tasks),
       inner: ThreadPoolExecutorFactory::new(std::num::NonZeroUsize::new(1).unwrap()),
     });
     let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, factory, Throughput::new(5));
@@ -736,6 +771,12 @@ fn coordinated_shutdown_panicking_default_executor_falls_back_to_manual_drive() 
       system.run_until_idle();
       std::thread::sleep(Duration::from_millis(5));
     };
+    // Wait for the initial pool drive to return so `wake()` must schedule a
+    // new drive through `PanickingExecutor::execute`.
+    while active_tasks.load(Ordering::Acquire) > 0 {
+      assert!(std::time::Instant::now() < deadline, "initial pool drive did not finish");
+      std::thread::sleep(Duration::from_millis(2));
+    }
     assert!(!result.is_completed(), "task must be pending before wake");
 
     // Arm the panic only for the wake's `execute_default` dispatch; must not
@@ -743,6 +784,7 @@ fn coordinated_shutdown_panicking_default_executor_falls_back_to_manual_drive() 
     panic_on_execute.store(true, Ordering::Release);
     waker.wake();
     panic_on_execute.store(false, Ordering::Release);
+    assert!(panicked.load(Ordering::Acquire), "wake() must have reached the panicking executor branch");
 
     while !result.is_completed() || !system.when_terminated().is_completed() {
       assert!(std::time::Instant::now() < deadline, "CoordinatedShutdown did not finish after manual fallback");
@@ -755,5 +797,95 @@ fn coordinated_shutdown_panicking_default_executor_falls_back_to_manual_drive() 
     let _ = done_tx.send(());
   });
   done_rx.recv_timeout(Duration::from_secs(10)).expect("panicking default executor prevented manual fallback");
+  worker.join().expect("worker thread panicked");
+}
+
+// #1229: A second `ActorSystem::terminate()` call after shutdown has already
+// started must return the existing `TerminationFuture` without polling queued
+// continuations inline on the calling thread.
+#[test]
+fn coordinated_shutdown_second_terminate_under_future_lock_does_not_poll_or_deadlock() {
+  let (done_tx, done_rx) = std::sync::mpsc::channel();
+  let worker = std::thread::spawn(move || {
+    let mut system = new_system(CoordinatedShutdownConfig::default());
+    let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+    let state = Arc::new(std::sync::Mutex::new((false, None::<core::task::Waker>)));
+    let task_state = Arc::clone(&state);
+    co.add_task("service-stop", "second-terminate-lock", move || {
+      let state = Arc::clone(&task_state);
+      Box::pin(core::future::poll_fn(move |cx| {
+        let mut guard = state.lock().unwrap();
+        if guard.0 {
+          core::task::Poll::Ready(Ok(()))
+        } else {
+          guard.1 = Some(cx.waker().clone());
+          core::task::Poll::Pending
+        }
+      }))
+    })
+    .unwrap();
+
+    let first = system.terminate();
+    assert!(!first.is_completed(), "task must still be pending after first terminate");
+
+    {
+      let mut guard = state.lock().unwrap();
+      guard.0 = true;
+      let waker = guard.1.take().expect("first poll registered a waker");
+      waker.wake();
+      // Holding the future's mutex across a second `terminate()` must not poll
+      // the queued continuation inline.
+      let second = system.terminate();
+      assert!(!second.is_completed(), "second terminate must not poll under caller's mutex");
+    }
+
+    system.run_until_idle();
+    assert!(first.is_completed());
+    assert!(system.when_terminated().is_completed());
+    drop(system);
+    let _ = done_tx.send(());
+  });
+  done_rx.recv_timeout(Duration::from_secs(5)).expect("second terminate() under future lock deadlocked");
+  worker.join().expect("worker thread panicked");
+}
+
+// #1229: Dropping `ActorSystem` while holding an application mutex that an
+// in-flight pooled shutdown task is waiting to acquire must not spin waiting
+// for that task after `final_terminate()`.
+#[test]
+fn coordinated_shutdown_drop_under_future_lock_does_not_wait_for_active_pool_task() {
+  let (done_tx, done_rx) = std::sync::mpsc::channel();
+  let worker = std::thread::spawn(move || {
+    let pool = Arc::new(ThreadPoolExecutorFactory::new(std::num::NonZeroUsize::new(2).unwrap()));
+    let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5));
+    let setup = ActorSystemSetup::empty()
+      .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+      .with_setup(dispatchers);
+    let mut system =
+      ActorSystem::with_setup("CoordinatedShutdownDropUnderLock", Arc::new(ChannelBoundary::new()), setup);
+    let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
+
+    let app_lock = Arc::new(std::sync::Mutex::new(()));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let task_lock = Arc::clone(&app_lock);
+    co.add_task("service-stop", "waits-on-app-lock", move || {
+      let _ = started_tx.send(());
+      let _guard = task_lock.lock().unwrap();
+      ready(Ok(()))
+    })
+    .unwrap();
+
+    let held = app_lock.lock().unwrap();
+    let _run = co.run(UnknownReason);
+    started_rx.recv_timeout(Duration::from_secs(5)).expect("shutdown task started on pool");
+    // Drop `system` while still holding `app_lock`; must not spin waiting for
+    // the pool worker blocked on `app_lock`.
+    drop(system);
+    drop(held);
+    let _ = done_tx.send(());
+  });
+  done_rx
+    .recv_timeout(Duration::from_secs(5))
+    .expect("ActorSystem::drop() spun waiting for pooled shutdown task blocked on caller's mutex");
   worker.join().expect("worker thread panicked");
 }

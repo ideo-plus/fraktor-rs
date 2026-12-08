@@ -872,26 +872,16 @@ impl ActorSystem {
       let coordinated = if run_by_terminate { self.register_extension(&CoordinatedShutdownId).ok() } else { None };
       match coordinated.filter(|coordinated| coordinated.terminates_system()) {
         | Some(coordinated) => {
+          let already_started = coordinated.shutdown_reason().is_some();
           drop(coordinated.run(ActorSystemTerminateReason));
-          self.executor.executor().drain_internal_tasks();
+          if !already_started {
+            self.executor.executor().drain_internal_tasks();
+          }
         },
         | None => self.final_terminate(),
       }
     }
     self.when_terminated.clone()
-  }
-
-  /// Drains internal shutdown tasks after `terminate` or `Drop`.
-  ///
-  /// When the current context already holds the system's execution permit
-  /// (e.g. inside an actor's `receive`), spinning for other threads' active
-  /// internal tasks would deadlock if one of them is waiting for that permit.
-  fn drain_internal_tasks_after_terminate(&self) {
-    if self.executor.is_held_by(self.executor.declared_context()) {
-      self.executor.executor().drain_internal_tasks();
-    } else {
-      self.executor.executor().drain_internal_tasks_and_wait();
-    }
   }
 
   /// Terminates the system without running its coordinated shutdown.
@@ -957,7 +947,7 @@ impl Drop for ActorSystem {
       || {
         self.terminate();
         self.final_terminate();
-        self.drain_internal_tasks_after_terminate();
+        self.executor.executor().clear_pending_internal_tasks();
       },
       || {
         let _settled = Executor::try_lend(&executor, |_| ());

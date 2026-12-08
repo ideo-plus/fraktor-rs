@@ -37,6 +37,7 @@ module coordinated_shutdown_tasks {
 
   var state: Shutdown
   var before: Shutdown
+  var lastWasComplete: bool
 
   pure val ids = Set(1, 2, 3, 4, 5, 6)
   pure val phases = List(1, 2, 3)
@@ -56,7 +57,7 @@ module coordinated_shutdown_tasks {
       enabledB: enabledB, recoverB: recoverB, from: 0, next: 0, batch: Set(), deadline: 0, opened: Set(),
       pendingOpen: false, pendingDeadline: false, pendingOutcomes: noPendingOutcomes,
     }
-    all { state' = initial, before' = initial }
+    all { state' = initial, before' = initial, lastWasComplete' = false }
   }
 
   action init = {
@@ -65,7 +66,8 @@ module coordinated_shutdown_tasks {
     initWith(enabledB, recoverB)
   }
 
-  action transition(updated: Shutdown): bool = all { state' = updated, before' = state }
+  action transition(updated: Shutdown): bool = all { state' = updated, before' = state, lastWasComplete' = false }
+  action transitionComplete(updated: Shutdown): bool = all { state' = updated, before' = state, lastWasComplete' = true }
 
   // Opens the phases from `next` in order until one has a task to wait for:
   // a disabled phase is skipped, and a phase without a pending task ends at
@@ -117,7 +119,7 @@ module coordinated_shutdown_tasks {
     val task = state.tasks.get(id)
     all {
       task.status == Running and task.outcome == Incomplete and state.pendingOutcomes.get(id) == Incomplete,
-      transition({
+      transitionComplete({
         ...state,
         pendingOutcomes: state.pendingOutcomes.set(id, if (succeeded) Succeeded else Failed),
       }),
@@ -174,13 +176,12 @@ module coordinated_shutdown_tasks {
 
   // Notification (`complete`) never polls the future or advances a phase inline.
   val wakeDoesNotPoll =
-    ids.exists(id => before.pendingOutcomes.get(id) == Incomplete and state.pendingOutcomes.get(id) != Incomplete)
-      implies all {
-        state.tasks == before.tasks,
-        state.active == before.active,
-        state.result == before.result,
-        state.opened == before.opened,
-      }
+    lastWasComplete implies all {
+      state.tasks == before.tasks,
+      state.active == before.active,
+      state.result == before.result,
+      state.opened == before.opened,
+    }
 
   val runsOnlyWhenItsPhaseOpens = ids.forall(id => {
     val phase = phaseOf(id)
