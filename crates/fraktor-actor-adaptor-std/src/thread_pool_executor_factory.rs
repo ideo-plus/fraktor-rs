@@ -21,6 +21,7 @@ use core::num::NonZeroUsize;
 
 use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory};
 
+use crate::thread_pool_config::scaled_pool_size;
 use crate::thread_pool_executor::ThreadPoolExecutor;
 
 #[cfg(test)]
@@ -43,6 +44,21 @@ impl ThreadPoolExecutorFactory {
   #[must_use]
   pub const fn new(threads: NonZeroUsize) -> Self {
     Self { threads }
+  }
+
+  /// A factory sized by Pekko v2.0.0's `default-dispatcher`
+  /// `fork-join-executor` defaults (`reference.conf`: `parallelism-min = 8`,
+  /// `parallelism-factor = 1.0`, `parallelism-max = 64`).
+  #[must_use]
+  pub fn default_dispatcher() -> Self {
+    let size = scaled_pool_size(8, 1.0, 64);
+    Self::new(NonZeroUsize::new(size).unwrap_or(NonZeroUsize::MIN))
+  }
+
+  /// Returns the number of threads each pool this factory creates starts.
+  #[must_use]
+  pub const fn threads(&self) -> NonZeroUsize {
+    self.threads
   }
 }
 

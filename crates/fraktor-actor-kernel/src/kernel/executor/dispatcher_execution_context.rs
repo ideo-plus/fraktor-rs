@@ -20,6 +20,8 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use core::any::Any;
 
+use portable_atomic::{AtomicBool, Ordering};
+
 use super::actor_cell::ActorCell;
 use super::executor_value::ACTOR_LOG_CLASS;
 use crate::kernel::actor::logging::{Error, EventSink};
@@ -81,6 +83,7 @@ pub(crate) struct DispatcherExecutionContext {
   event_sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>,
   boundary_factory: Option<Arc<dyn DispatcherExecutorFactory>>,
   boundary_executor: LockCell<BoundaryExecutorState>,
+  pool_backed: AtomicBool,
 }
 
 impl DispatcherExecutionContext {
@@ -99,7 +102,22 @@ impl DispatcherExecutionContext {
       "DispatcherExecutionContext::boundary_executor",
       BoundaryExecutorState::Uncreated,
     );
-    Self { pool_name, manual, event_stream, event_sink, boundary_factory, boundary_executor }
+    Self {
+      pool_name,
+      manual,
+      event_stream,
+      event_sink,
+      boundary_factory,
+      boundary_executor,
+      pool_backed: AtomicBool::new(false),
+    }
+  }
+
+  /// Records that the system installed a default dispatcher pool executor, so
+  /// submissions after the system shuts down or is dropped are rejected rather
+  /// than falling back to inline execution.
+  pub(crate) fn mark_pool_backed(&self) {
+    self.pool_backed.store(true, Ordering::Release);
   }
 
   /// Installs the event stream failures are published to.
@@ -124,7 +142,11 @@ impl DispatcherExecutionContext {
     if let Some(executor) =
       self.manual.upgrade().and_then(|manual| manual.pool().and_then(DispatcherPool::default_executor))
     {
+      self.pool_backed.store(true, Ordering::Release);
       return ResolvedExecutor::Pool(executor);
+    }
+    if self.pool_backed.load(Ordering::Acquire) {
+      return ResolvedExecutor::Shutdown;
     }
     let Some(factory) = self.boundary_factory.as_ref() else {
       return ResolvedExecutor::Inline;

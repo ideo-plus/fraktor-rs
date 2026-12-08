@@ -1,6 +1,5 @@
 //! The standard shard boundary of the actor system.
 
-use core::num::NonZeroUsize;
 use core::time::Duration;
 use std::sync::Arc;
 
@@ -52,9 +51,7 @@ impl ShardBoundary for ChannelBoundary {
   }
 
   fn default_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
-    Some(Arc::new(ThreadPoolExecutorFactory::new(
-      NonZeroUsize::new(2).expect("default dispatcher pool size is non-zero"),
-    )))
+    Some(Arc::new(ThreadPoolExecutorFactory::default_dispatcher()))
   }
 
   fn user_name(&self) -> Option<String> {

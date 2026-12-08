@@ -18,12 +18,12 @@ use core::time::Duration;
 use std::io::{self, Write};
 use std::sync::Arc;
 
-use fraktor_actor_adaptor_std::{StdThreadFactory, SystemClock, UnwindCatcher};
+use fraktor_actor_adaptor_std::{StdThreadFactory, SystemClock, ThreadPoolExecutorFactory, UnwindCatcher};
 use fraktor_actor_adaptor_tokio::{TokioChannel, TokioSignal};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::Envelope;
 use fraktor_actor_port::supervision::FailureCatcher;
-use fraktor_actor_port::{Clock, ThreadFactory, Transport, WakeSignal};
+use fraktor_actor_port::{Clock, DispatcherExecutorFactory, ThreadFactory, Transport, WakeSignal};
 
 pub(super) struct TokioBoundary {
   transport: TokioChannel<Envelope>,
@@ -54,6 +54,10 @@ impl ShardBoundary for TokioBoundary {
 
   fn thread_factory(&self, system_name: &str) -> Option<Arc<dyn ThreadFactory>> {
     Some(Arc::new(StdThreadFactory::new(system_name)))
+  }
+
+  fn default_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
+    Some(Arc::new(ThreadPoolExecutorFactory::default_dispatcher()))
   }
 
   fn user_name(&self) -> Option<String> {

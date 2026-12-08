@@ -3788,6 +3788,9 @@ impl SharedTables {
         )
       });
       drop(previous);
+      if pool.default_executor().is_some() {
+        self.dispatcher_execution_context.mark_pool_backed();
+      }
       self.manual.install_pool(pool);
     }
   }

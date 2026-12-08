@@ -345,3 +345,73 @@ fn dispatcher_execution_context_rejects_each_mutant() {
     assert!(rejected, "mutant {name} was not rejected by the replay");
   }
 }
+
+#[test]
+fn pool_backed_system_without_boundary_factory_rejects_after_drop() {
+  let factory = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).unwrap()));
+  let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, factory, Throughput::new(5));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(dispatchers);
+  let (tx, rx) = mpsc::channel();
+  let exec = {
+    let mut system = ActorSystem::with_setup(
+      "pool-backed-drop",
+      Arc::new(InlineOnlyBoundary { inner: ChannelBoundary::new() }),
+      setup,
+    );
+    system.set_event_sink(Arc::new(ErrorChannelSink { tx }));
+    let exec = system.execution_context();
+    let ended = system.terminate_and_run();
+    assert!(ended.is_completed(), "system terminated");
+    exec
+  };
+
+  let ran = Arc::new(AtomicUsize::new(0));
+  let flag = Arc::clone(&ran);
+  let result = panic::catch_unwind(AssertUnwindSafe(move || {
+    exec.execute(Box::new(move || {
+      flag.fetch_add(1, Ordering::Relaxed);
+    }));
+  }));
+  assert!(result.is_err(), "execution_context must reject after pooled system is dropped");
+  assert_eq!(ran.load(Ordering::Relaxed), 0, "task must not fall back to inline execution");
+  let (source, message) = rx.recv_timeout(WAIT).expect("double rejection emits Error");
+  assert_eq!(source, "org.apache.pekko.dispatch.Dispatcher");
+  assert_eq!(message, "executeTask was rejected twice!");
+}
+
+#[cfg(feature = "tokio")]
+#[test]
+fn tokio_spawn_system_with_empty_setup_runs_execution_context_off_caller() {
+  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("build tokio runtime");
+  runtime.block_on(async {
+    let handle = tokio::runtime::Handle::current();
+    let (spawned, exec) =
+      fraktor_actor::adaptor::spawn_system(&handle, "tokio-ec-default", ActorSystemSetup::empty(), |system| {
+        system.execution_context()
+      });
+    let caller = thread::current().id();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel();
+
+    exec.execute(Box::new(move || {
+      let worker = thread::current().id();
+      let name = thread::current().name().unwrap_or("").to_string();
+      started_tx.send((worker, name)).expect("send worker info");
+      release_rx.recv_timeout(WAIT).expect("caller releases gate");
+      done_tx.send(()).expect("send completion");
+    }));
+
+    let (worker, name) = started_rx.recv_timeout(WAIT).expect("task started off caller thread");
+    assert_ne!(worker, caller, "TokioBoundary execution_context must not run on caller thread");
+    assert!(
+      name.starts_with("tokio-ec-default-pekko.actor.default-dispatcher-"),
+      "unexpected worker thread name: {name:?}"
+    );
+    release_tx.send(()).expect("release worker");
+    done_rx.recv_timeout(WAIT).expect("task finished");
+    spawned.shutdown().await.expect("driver joined").expect("system terminated");
+  });
+}

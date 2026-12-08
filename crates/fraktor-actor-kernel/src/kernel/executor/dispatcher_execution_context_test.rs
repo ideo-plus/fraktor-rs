@@ -227,3 +227,23 @@ fn context_releases_without_arc_cycles() {
   drop(ctx);
   assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn pool_backed_context_without_boundary_factory_rejects_after_manual_is_gone() {
+  let (ctx, sink) = context_with_sink(None);
+  ctx.mark_pool_backed();
+  let ran = Arc::new(Mutex::new(false));
+  let flag = Arc::clone(&ran);
+
+  let result = crate::kernel::execution_host::catch_unwind(|| {
+    ctx.execute(Box::new(move || *flag.lock() = true));
+  });
+  assert!(result.is_err(), "pool-backed context must reject rather than fall back to inline after drop");
+  assert!(!*ran.lock(), "task must not run inline when manual is gone");
+
+  let events = sink.events.lock();
+  assert_eq!(events.len(), 1);
+  assert_eq!(events[0].level, LogLevel::Error);
+  assert_eq!(events[0].source, DISPATCHER_LOG_SOURCE);
+  assert_eq!(events[0].message, EXECUTE_TASK_REJECTED_TWICE);
+}
