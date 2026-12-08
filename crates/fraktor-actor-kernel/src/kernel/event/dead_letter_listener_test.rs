@@ -22,6 +22,7 @@ use alloc::{
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
+use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::logging::{Info, LogEvent, LogLevel, MdcValue};
 use crate::kernel::actor::AnyDeadLetter;
 use crate::kernel::actor::DeadLetter;
@@ -32,7 +33,6 @@ use crate::kernel::actor::Props;
 use crate::kernel::actor::UnhandledMessage;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{ActorRef, ActorRefKind};
-use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::event::dead_letter_listener::dead_letter_info;
 use crate::kernel::event::{DeadLetterListener, EventClass};

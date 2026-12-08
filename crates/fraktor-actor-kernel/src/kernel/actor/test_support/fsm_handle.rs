@@ -24,6 +24,7 @@ use core::time::Duration;
 
 use portable_atomic::AtomicBool;
 
+use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::test_support::FsmControl;
 use crate::kernel::actor::test_support::FsmStateTimerRecord;
 use crate::kernel::actor::test_support::FsmSyncProbe;
@@ -32,7 +33,6 @@ use crate::kernel::actor::test_support::SyncSetState;
 use crate::kernel::actor::test_support::SyncSetStateReply;
 use crate::kernel::actor::FsmStopReason;
 use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::message::Message;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;

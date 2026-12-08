@@ -23,8 +23,8 @@ use core::any::type_name;
 use core::num::NonZeroU32;
 use core::time::Duration;
 
+use fraktor_actor_kernel::kernel::actor::actor_system::TerminationWaitError;
 use fraktor_actor_kernel::kernel::actor::{DeadLetterLogLimit, DeadLetterSettings, Identify, PoisonPill, Terminated};
-use fraktor_actor_kernel::kernel::actor_system::TerminationWaitError;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::timeout::Timeout;
 use fraktor_testkit::event_filter::EventFilter;
@@ -41,7 +41,7 @@ fn kernel_name(path: &str) -> String {
 
 #[test]
 fn the_termination_wait_error_is_named_after_its_definition_in_the_kernel() {
-  let expected = kernel_name("actor_system::termination_wait_error::TerminationWaitError");
+  let expected = kernel_name("actor::actor_system::termination_wait_error::TerminationWaitError");
 
   assert_eq!(type_name::<TerminationWaitError>(), expected);
   assert_eq!(Message::new(TerminationWaitError::WaitTimedOut).payload_type_name(), expected);

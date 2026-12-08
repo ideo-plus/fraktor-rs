@@ -19,9 +19,9 @@ use alloc::{format, vec};
 
 use std::sync::Mutex;
 
+use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::StashOverflowException;
-use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::supervision::FailureCause;
 use crate::kernel::tests::ChannelBoundary;
@@ -887,7 +887,7 @@ mod death_watch_delivery_order {
   #[cfg(feature = "test-support")]
   use super::*;
   #[cfg(feature = "test-support")]
-  use crate::kernel::actor_system::WeakActorSystem;
+  use crate::kernel::actor::actor_system::WeakActorSystem;
   #[cfg(feature = "test-support")]
   use fraktor_actor_port::WakeSignal;
 
@@ -1898,12 +1898,12 @@ mod uid_clash_restart {
 
   use alloc::{sync::Arc, vec::Vec};
 
+  use crate::kernel::actor::actor_system::ActorSystem;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::Props;
   use crate::kernel::actor::Terminated;
   use crate::kernel::actor_ref::ActorRef;
-  use crate::kernel::actor_system::ActorSystem;
   use crate::kernel::executor::ShardBoundary;
   use crate::kernel::message::Message;
   use crate::kernel::supervision::SupervisorStrategy;
@@ -2261,6 +2261,7 @@ mod stage3 {
   use std::time::Instant;
   use std::vec::Vec;
 
+  use crate::kernel::actor::actor_system::ActorSystem;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::DeadLetter;
@@ -2268,7 +2269,6 @@ mod stage3 {
   use crate::kernel::actor::PoisonPill;
   use crate::kernel::actor::Props;
   use crate::kernel::actor_ref::ActorRef;
-  use crate::kernel::actor_system::ActorSystem;
   use crate::kernel::dispatch::ManualTask;
   use crate::kernel::event::EventClass;
   use crate::kernel::executor::Executor;
@@ -3097,6 +3097,7 @@ mod stage4a {
   use std::sync::Mutex;
   use std::vec::Vec;
 
+  use crate::kernel::actor::actor_system::ActorSystem;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::ActorCreationError;
@@ -3109,7 +3110,6 @@ mod stage4a {
   use crate::kernel::actor::Terminated;
   use crate::kernel::actor_path::ActorPath;
   use crate::kernel::actor_ref::ActorRef;
-  use crate::kernel::actor_system::ActorSystem;
   use crate::kernel::dispatch::SystemMessage;
   use crate::kernel::event::EventClass;
   use crate::kernel::executor::Executor;
@@ -8524,6 +8524,7 @@ mod issue_444_stop_closed_child {
   use std::sync::Mutex;
   use std::vec::Vec;
 
+  use crate::kernel::actor::actor_system::ActorSystem;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::AllDeadLetters;
@@ -8532,7 +8533,6 @@ mod issue_444_stop_closed_child {
   use crate::kernel::actor::SuppressedDeadLetter;
   use crate::kernel::actor_path::ActorPath;
   use crate::kernel::actor_ref::ActorRef;
-  use crate::kernel::actor_system::ActorSystem;
   use crate::kernel::dispatch::ManualTask;
   use crate::kernel::dispatch::SystemMessage;
   use crate::kernel::event::EventClass;
@@ -9917,7 +9917,7 @@ mod stage4c2_tests {
   }
 
   struct RegistersOnStop {
-    system: crate::kernel::actor_system::WeakActorSystem,
+    system: crate::kernel::actor::actor_system::WeakActorSystem,
     log: Arc<Mutex<Vec<String>>>,
   }
 

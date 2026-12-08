@@ -73,13 +73,13 @@ use alloc::{
 use serde::Deserialize;
 
 use crate::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{
     logging::{Error, LogEvent},
     Actor, ActorContext, Kill, Props, Terminated,
   },
   actor_path::ActorPath,
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   dispatch::ManualTask,
   event::EventClass,
   executor::{ActorCell, Executor},

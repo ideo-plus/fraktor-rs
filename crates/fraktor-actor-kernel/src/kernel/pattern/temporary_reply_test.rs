@@ -21,10 +21,10 @@ use alloc::vec::Vec;
 use std::sync::Mutex;
 
 use super::TemporaryReply;
+use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef, SystemRoute};
-use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::FunctionBoundary;
 use crate::kernel::message::Message;

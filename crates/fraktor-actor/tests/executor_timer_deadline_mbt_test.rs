@@ -46,12 +46,12 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::logging::{Error as LogError, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, Fsm, FsmState, FsmView, Props, ReceiveTimeout, ReceiveTimeoutSetting, SchedulerSettings,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::scheduler::{Cancellable, FnSchedulerTask, ScheduleError};

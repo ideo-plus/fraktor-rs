@@ -25,9 +25,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use fraktor_actor_kernel::kernel::actor::actor_system::FatalErrorSettings;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxKind, MailboxSemantics};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor_kernel::kernel::actor_system::FatalErrorSettings;
 use fraktor_actor_kernel::kernel::dispatch::{
   ClassifiedEnvelope, DispatcherConfig, DispatcherKind, Dispatchers, MessageQueue, MessageQueueFactory, UnboundedQueue,
 };

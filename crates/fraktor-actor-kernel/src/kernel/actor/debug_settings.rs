@@ -23,7 +23,7 @@
 /// `pekko.actor.debug.event-stream` in `reference.conf`). The port has no
 /// configuration layer for them, so the values are handed in as a typed
 /// setup value and placed in the system's setup, where
-/// [`ActorSystem::with_setup`](crate::kernel::actor_system::ActorSystem::with_setup)
+/// [`ActorSystem::with_setup`](crate::kernel::actor::actor_system::ActorSystem::with_setup)
 /// reads them before any actor starts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DebugSettings {

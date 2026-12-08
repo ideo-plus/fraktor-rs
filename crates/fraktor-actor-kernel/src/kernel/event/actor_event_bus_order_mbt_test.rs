@@ -65,8 +65,8 @@ use spin::Mutex;
 
 use super::super::ActorEventBus;
 use crate::kernel::{
+  actor::actor_system::ActorSystem,
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   message::Message,
   sync::Arc,
   tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},

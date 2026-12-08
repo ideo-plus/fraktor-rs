@@ -27,9 +27,9 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
+use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::{ActorNotFound, ResolveOneError, ResolveOneFuture};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{
   AskError, AskFuture, ErrorMessage, StatusAskError, StatusAskFuture, StatusReply, StatusReplyAck,

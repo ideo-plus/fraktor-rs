@@ -10,7 +10,7 @@ pub use fraktor_actor_adaptor_std::{
 };
 pub use fraktor_actor_kernel::kernel::actor::ActorNotFound;
 pub use fraktor_actor_kernel::kernel::actor::ResolveOneFuture;
-pub use fraktor_actor_kernel::kernel::actor_system::TerminationWaitError;
+pub use fraktor_actor_kernel::kernel::actor::actor_system::TerminationWaitError;
 pub use fraktor_actor_kernel::kernel::pattern::AskError;
 pub use fraktor_actor_kernel::kernel::pattern::AskFuture;
 pub use fraktor_actor_kernel::kernel::pattern::ErrorMessage;

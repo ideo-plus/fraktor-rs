@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The entries of an actor system that look up its dispatchers.
+
+use crate::kernel::actor::actor_system::actor_system_value::ActorSystem;
+use crate::kernel::actor::ConfigurationException;
+use crate::kernel::dispatch::MessageDispatcher;
+use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
+use crate::kernel::executor::Executor;
+use crate::kernel::scheduler::TaskExecutor;
+use crate::kernel::sync::Arc;
+
+impl ActorSystem {
+  /// Returns the default dispatcher of the system.
+  ///
+  /// Mirrors `ActorSystem.dispatcher` and `Dispatchers.defaultGlobalDispatcher`
+  /// (`ActorSystem.scala:1005`, `Dispatchers.scala:139`).
+  ///
+  /// # Panics
+  ///
+  /// Panics when the default dispatcher's id is an alias that leads nowhere,
+  /// as Pekko's `defaultGlobalDispatcher` throws `ConfigurationException`
+  /// (`Dispatchers.scala:129`, `Dispatchers.scala:149`).
+  pub fn dispatcher(&self) -> MessageDispatcher {
+    self.lookup_dispatcher(DEFAULT_DISPATCHER_ID).unwrap_or_else(|error| panic!("{error}"))
+  }
+
+  /// Returns the dispatcher `id` names, following aliases.
+  ///
+  /// Mirrors `Dispatchers.lookup` (`Dispatchers.scala:149`).
+  ///
+  /// # Errors
+  ///
+  /// Returns a [`ConfigurationException`] when no dispatcher of the system
+  /// has the id, or an alias leads nowhere.
+  pub fn lookup_dispatcher(&self, id: &str) -> Result<MessageDispatcher, ConfigurationException> {
+    Executor::lend(&self.executor, |executor| executor.lookup_dispatcher(id)).map_err(ConfigurationException::new)
+  }
+
+  /// Returns the system's internal task executor for non-reentrant
+  /// continuations such as `CoordinatedShutdown`.
+  pub(crate) fn internal_task_executor(&self) -> Arc<dyn TaskExecutor> {
+    self.executor.executor().internal_task_executor()
+  }
+
+  /// Runs the executor with `run` until idle, draining queued internal tasks
+  /// and publishing each unsubscriber debug event outside the system's permit.
+  pub(super) fn drain_executor(&self, run: fn(&Executor)) {
+    let drain = |executor: &Executor| {
+      run(executor);
+      executor.take_unsubscriber_debug()
+    };
+    loop {
+      self.executor.executor().drain_internal_tasks();
+      let mut pending = Executor::lend(&self.executor, drain);
+      while let Some(publication) = pending {
+        if !publication.publish(Some(&self.executor)) {
+          self.executor.executor().drain_internal_tasks();
+          return;
+        }
+        pending = Executor::try_lend(&self.executor, drain).flatten();
+      }
+      if !self.executor.executor().has_internal_tasks() {
+        return;
+      }
+    }
+  }
+}

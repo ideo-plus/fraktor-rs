@@ -1,8 +1,8 @@
 use alloc::vec;
 use std::sync::{mpsc, Arc};
 
+use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventStream;
 use crate::kernel::message::Message;
 use crate::kernel::tests::ChannelBoundary;

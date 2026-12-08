@@ -28,9 +28,9 @@ use serde::Deserialize;
 use super::super::{ActorEventBus, SharedSubscriptions};
 use super::mpsc;
 use crate::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{logging::Debug, UnhandledMessage},
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   event::{EventClass, EventStream},
   sync::{Arc, LockCell, Weak},
   tests::{assert_rejects_run_mutants, run_mbt, ChannelBoundary, RunMutant},

@@ -27,9 +27,9 @@ use crate::kernel::actor::DeadLetterLogLimit;
 /// `pekko.log-dead-letters` and `pekko.log-dead-letters-suspend-duration`.
 /// The port has no configuration layer for them, so the values are handed
 /// in as a value: placed in the system's setup, where
-/// [`ActorSystem::with_setup`](crate::kernel::actor_system::ActorSystem::with_setup)
+/// [`ActorSystem::with_setup`](crate::kernel::actor::actor_system::ActorSystem::with_setup)
 /// reads them when it starts the listener, or passed to
-/// [`ActorSystem::start_dead_letter_listener`](crate::kernel::actor_system::ActorSystem::start_dead_letter_listener)
+/// [`ActorSystem::start_dead_letter_listener`](crate::kernel::actor::actor_system::ActorSystem::start_dead_letter_listener)
 /// to replace the running listener. Pekko's default suspend duration is
 /// 5 minutes; the default here states it.
 ///

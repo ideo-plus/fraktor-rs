@@ -58,7 +58,7 @@ pub trait ShardBoundary: Send + Sync {
   /// [`Settings`], so the text can go to a log. A boundary without a
   /// process user returns `None`, and the text is not redacted.
   ///
-  /// [`Settings`]: crate::kernel::actor_system::Settings
+  /// [`Settings`]: crate::kernel::actor::actor_system::Settings
   fn user_name(&self) -> Option<String> {
     None
   }
@@ -95,7 +95,7 @@ pub trait ShardBoundary: Send + Sync {
   /// requests the system's termination as with the setting off. A build
   /// without `std` cannot catch the escaping panic at the driver.
   ///
-  /// [`FatalErrorSettings`]: crate::kernel::actor_system::FatalErrorSettings
+  /// [`FatalErrorSettings`]: crate::kernel::actor::actor_system::FatalErrorSettings
   fn exit_on_fatal_error(&self) {}
 
   /// Names the execution context the caller runs on, so that a `no_std`

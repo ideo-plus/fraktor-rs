@@ -17,8 +17,8 @@
 use spin::Mutex;
 
 use super::DefaultResizer;
+use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::{Actor, ActorContext, Props};
-use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::message::Message;
 use crate::kernel::routing::{Resizer, Routee};
 use crate::kernel::sync::Arc;

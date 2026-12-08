@@ -32,8 +32,8 @@ use crate::kernel::actor::UnsupportedOperationException;
 /// `ConfigurationException`, and a system created with a guardian of its own
 /// raises `UnsupportedOperationException` for a top-level actor created from
 /// outside. The port's combined entry points
-/// ([`ActorSystem::try_actor_of`](crate::kernel::actor_system::ActorSystem::try_actor_of)
-/// and [`ActorSystem::actor_of_named`](crate::kernel::actor_system::ActorSystem::actor_of_named))
+/// ([`ActorSystem::try_actor_of`](crate::kernel::actor::actor_system::ActorSystem::try_actor_of)
+/// and [`ActorSystem::actor_of_named`](crate::kernel::actor::actor_system::ActorSystem::actor_of_named))
 /// return this one error so a caller matches a single value.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ActorCreationError {

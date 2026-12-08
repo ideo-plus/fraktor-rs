@@ -28,7 +28,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use super::{
   LibraryExtension, RegisterFn, EXPECTED_FROM_FRAKTOR, FRAKTOR_MARK, LIBRARY_EXTENSIONS, LIBRARY_MARK, SENTINEL,
 };
-use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::extension::ExtensionError;
 use crate::kernel::tests::ChannelBoundary;
 

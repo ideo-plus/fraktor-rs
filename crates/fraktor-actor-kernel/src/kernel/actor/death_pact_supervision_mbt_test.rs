@@ -64,12 +64,12 @@ use spin::Mutex;
 
 use crate::kernel::supervision::FailureCause;
 use crate::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{
     logging::{Error, LogEvent},
     Actor, ActorContext, Props, Terminated, UnhandledMessage,
   },
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   event::EventClass,
   message::Message,
   supervision::{Directive, FailureKind, SupervisorStrategy},

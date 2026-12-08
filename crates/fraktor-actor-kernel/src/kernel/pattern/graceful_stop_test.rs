@@ -140,8 +140,8 @@ fn a_stop_answered_by_another_message_unwatches_the_target_at_once() {
 // `deadLetters` as its sender (`ActorCell.scala:615-619`, `Envelope.apply`).
 #[test]
 fn the_stop_message_reaches_the_target_from_dead_letters() {
+  use crate::kernel::actor::actor_system::ActorSystem;
   use crate::kernel::actor::{Actor, ActorContext, Props};
-  use crate::kernel::actor_system::ActorSystem;
 
   struct StopsOnRecord(Arc<Mutex<Vec<ActorRef>>>);
 
@@ -171,7 +171,7 @@ fn the_stop_message_reaches_the_target_from_dead_letters() {
 // (`ActorRef.scala:868-873`).
 #[test]
 fn the_stop_message_reaches_a_function_reference_from_no_sender() {
-  use crate::kernel::actor_system::ActorSystem;
+  use crate::kernel::actor::actor_system::ActorSystem;
 
   let mut system = ActorSystem::new("GracefulStopFunctionSender", Arc::new(ChannelBoundary::new()));
   let senders = Arc::new(Mutex::new(Vec::new()));

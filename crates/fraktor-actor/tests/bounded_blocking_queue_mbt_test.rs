@@ -38,9 +38,9 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_system::ActorSystem,
   actor_path::ActorPath,
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   bounded_blocking_queue::{BackingQueue, BoundedBlockingQueue, PriorityBackingQueue, Tagged},
   dispatch::{BoundedPriorityQueue, MessagePriority, MessageQueue},
   executor::ShardBoundary,

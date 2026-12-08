@@ -31,12 +31,7 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
-  actor::{
-    logging::{Info, LogEvent, Warning},
-    PoisonPill, SchedulerSettings, Terminated,
-  },
-  actor_ref::ActorRef,
-  actor_system::{
+  actor::actor_system::{
     coordinated_shutdown::{
       ActorSystemTerminateReason, ClusterDowningReason, CoordinatedShutdown, CoordinatedShutdownConfig,
       CoordinatedShutdownFuture, CoordinatedShutdownId, CoordinatedShutdownSettings, CoordinatedShutdownSettingsError,
@@ -44,6 +39,11 @@ use fraktor_actor_kernel::kernel::{
     },
     ActorSystem,
   },
+  actor::{
+    logging::{Info, LogEvent, Warning},
+    PoisonPill, SchedulerSettings, Terminated,
+  },
+  actor_ref::ActorRef,
   event::EventClass,
   message::Message,
   routing::TimeoutException,

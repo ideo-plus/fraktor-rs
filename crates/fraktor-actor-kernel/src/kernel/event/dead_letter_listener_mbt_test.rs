@@ -38,12 +38,12 @@ use super::{
   DeadLetterLogLimit, DeadLetterSettings, Dropped, Message, UnhandledMessage,
 };
 use crate::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{
     logging::{Info, LogEvent},
     Actor, ActorContext, Props, SuppressedDeadLetter,
   },
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   dispatch::SystemMessage,
   event::EventClass,
   setup::ActorSystemSetup,

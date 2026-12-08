@@ -28,7 +28,7 @@ mod tests;
 /// Mirrors the scheduler section of Pekko's configuration: the port has
 /// no configuration layer, so the tick duration is handed in as a value
 /// and placed in the system's setup, where
-/// [`ActorSystem::with_setup`](crate::kernel::actor_system::ActorSystem::with_setup)
+/// [`ActorSystem::with_setup`](crate::kernel::actor::actor_system::ActorSystem::with_setup)
 /// reads it before any actor starts.
 ///
 /// The tick duration bounds every timer the system arms. Pekko's

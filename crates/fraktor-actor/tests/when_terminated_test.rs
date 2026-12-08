@@ -32,11 +32,11 @@ use std::task::{Wake, Waker};
 use std::thread;
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props, Terminated};
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
-use fraktor_actor_kernel::kernel::actor_system::{
+use fraktor_actor_kernel::kernel::actor::actor_system::{
   ActorSystem, FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationWaitError, WeakActorSystem,
 };
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props, Terminated};
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;

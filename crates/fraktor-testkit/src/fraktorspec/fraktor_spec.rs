@@ -25,9 +25,9 @@ use std::time::Instant;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{SenderThreadTrampoline, UnwindCatcher};
+use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::DeadLetter;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
@@ -270,7 +270,7 @@ impl FraktorSpec {
   ///
   /// The system keeps running between evaluations, also after `terminate`,
   /// where a condition such as "every actor is terminated" reads the system
-  /// through a [`WeakActorSystem`](fraktor_actor_kernel::kernel::actor_system::WeakActorSystem)
+  /// through a [`WeakActorSystem`](fraktor_actor_kernel::kernel::actor::actor_system::WeakActorSystem)
   /// taken before the call.
   pub fn await_cond(&mut self, condition: impl FnMut() -> bool, max: Duration) {
     self.test_kit.await_cond(condition, max);
