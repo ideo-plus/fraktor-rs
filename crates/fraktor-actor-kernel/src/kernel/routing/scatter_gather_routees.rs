@@ -52,8 +52,8 @@ impl ScatterGatherRoutees {
     })
   }
 
-  fn send_with_dead_letters(&self, message: Message, sender: ActorRef, dead_letters: &ActorRef) {
-    if self.routees.iter().all(|routee| matches!(routee, Routee::Several(_) | Routee::NoRoutee)) {
+  fn deliver(&self, message: Message, sender: ActorRef, dead_letters: &ActorRef) {
+    if self.routees.iter().all(|routee| matches!(routee, Routee::Several(_) | Routee::Custom(_) | Routee::NoRoutee)) {
       sender.tell(Status::failure(TimeoutException::new("Timeout due to no routees")), dead_letters.clone());
       return;
     }
@@ -119,6 +119,10 @@ impl CustomRoutee for ScatterGatherRoutees {
   fn send(&self, message: Message, sender: ActorRef) {
     let system = self.system().or_else(|| sender.system_tables());
     let dead_letters = system.map_or_else(|| sender.no_sender(), |system| system.dead_letters());
-    self.send_with_dead_letters(message, sender, &dead_letters);
+    self.deliver(message, sender, &dead_letters);
+  }
+
+  fn send_with_dead_letters(&self, message: Message, sender: ActorRef, dead_letters: &ActorRef) {
+    self.deliver(message, sender, dead_letters);
   }
 }
