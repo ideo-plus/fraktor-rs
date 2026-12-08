@@ -23,6 +23,7 @@ import argparse
 import re
 import subprocess
 import sys
+import time
 import traceback
 from collections import Counter
 from dataclasses import dataclass
@@ -35,9 +36,9 @@ from bug_pr_mbt_github import BUG_LABEL, Indeterminate, fetch_pull_request, fetc
 from bug_pr_mbt_routes import base_route_of, catalog_routes, collect_claim_matches, replay_key, route_evidence, rust_test_path  # noqa: E402
 
 LIST_MARKER = r"^ {0,3}(?:[-*+]\s+|\d+\.\s+)?"
-EXEMPTION = re.compile(LIST_MARKER + r"MBT\s*対象外\s*#(\d+)\b\s*[:：]?\s*(.*)$")
-UNNUMBERED_EXEMPTION = re.compile(LIST_MARKER + r"MBT\s*対象外(?!\s*#\d)")
-CLAIM = re.compile(LIST_MARKER + r"MBT\s*#(\d+)\b\s*[:：]?\s*(.*)$")
+EXEMPTION = re.compile(LIST_MARKER + r"(`?)MBT\s*対象外\s*#(\d+)\b(?:\1\s*[:：]?|\s*[:：]\1)\s*(.*)$")
+UNNUMBERED_EXEMPTION = re.compile(LIST_MARKER + r"`?MBT\s*対象外(?!\s*#\d)")
+CLAIM = re.compile(LIST_MARKER + r"(`?)MBT\s*#(\d+)\b(?:\1\s*[:：]?|\s*[:：]\1)\s*(.*)$")
 HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
 OPENING_FENCE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 CLOSING_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
@@ -70,15 +71,14 @@ def parse_body(body):
     claims, exemptions, problems = {}, {}, []
     for line in body_lines(body):
         if match := EXEMPTION.match(line):
-            issue, reason = int(match[1]), match[2].strip()
+            issue, reason = int(match[2]), match[3].strip()
             exemptions.setdefault(issue, []).append(reason)
         elif UNNUMBERED_EXEMPTION.match(line):
             problems.append(f"issue の参照がない `MBT 対象外` の行: {line.strip()}")
         elif match := CLAIM.match(line):
-            names = [name.strip("`'\"。.：:") for name in NAME_SEPARATORS.split(match[2].strip())]
-            claims.setdefault(int(match[1]), []).extend(name for name in names if name)
+            names = [name.strip("`'\"。.：:") for name in NAME_SEPARATORS.split(match[3].strip())]
+            claims.setdefault(int(match[2]), []).extend(name for name in names if name)
     return Declarations(claims, exemptions, tuple(problems))
-
 
 
 @dataclass(frozen=True)
@@ -202,7 +202,6 @@ def judge(number, bug_issues, body, base, head):
     return PullRequestVerdict(number, tuple(bug_issues), tuple(verdicts), tuple(notes))
 
 
-
 def git(root, *args):
     result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
     if result.returncode != 0:
@@ -229,25 +228,28 @@ def commit_id(root, ref):
     return git(root, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").strip()
 
 
-def group_pull_requests(root, entries, base, head, last_number):
+def group_pull_requests(root, entries, base, head, last_number, allow_last_fallback=False):
     """Map each first-parent commit of the merge group to the queued PR it applies."""
     commits = git(root, "rev-list", "--first-parent", "--reverse", f"{base}..{head}").split()
     if not commits:
         raise Indeterminate(f"{base}..{head} にコミットがない")
     by_head = {entry["headCommit"]["oid"]: entry for entry in entries if entry.get("headCommit")}
     group, parent = [], commit_id(root, base)
-    for commit in commits:
-        entry = by_head.get(commit)
-        if entry is None:
-            raise Indeterminate(f"マージキューの項目に {commit} がない")
+    for index, commit in enumerate(commits):
         if commit_id(root, f"{commit}^") != parent:
             raise Indeterminate(f"{commit} の親が {parent} ではない")
-        group.append((entry["pullRequest"]["number"], parent, commit))
+        entry = by_head.get(commit)
+        if entry is not None:
+            number = entry["pullRequest"]["number"]
+        elif allow_last_fallback and index == len(commits) - 1 and all(pr != last_number for pr, _, _ in group):
+            number = last_number
+        else:
+            raise Indeterminate(f"マージキューの項目に {commit} がない")
+        group.append((number, parent, commit))
         parent = commit
     if group[-1][0] != last_number:
         raise Indeterminate(f"ref の PR #{last_number} とグループの最後の PR #{group[-1][0]} が合わない")
     return group
-
 
 
 def semantic_facts(facts):
@@ -271,8 +273,6 @@ def evaluate(root, graphql, repository, number, base_commit, head_commit, pr_hea
             return PullRequestVerdict(number, (), (), ("デフォルトブランチ向けではない",))
         verdict = judge(number, facts.bug_issues, facts.body, Snapshot(root, base_commit), Snapshot(root, head_commit))
         after = fetch_pull_request(graphql, repository, number)
-        if pr_head is not None and after.head != pr_head:
-            raise Indeterminate(f"PR #{number} の head が {after.head} に変わった。新しい head の実行が判定する")
         if after.head != facts.head:
             raise Indeterminate(f"PR #{number} の head が {after.head} に変わった。新しい head の実行が判定する")
         if semantic_facts(after) == semantic_facts(facts):
@@ -290,10 +290,25 @@ def evaluate_pull_request(root, graphql, repository, number, base, expected_head
         return [PullRequestVerdict(number, (), indeterminate=str(error))]
 
 
+def resolve_merge_group(root, graphql, repository, base, head, head_ref):
+    branch, last_number = parse_queue_ref(head_ref)
+    entries = None
+    for delay in (1.0, 2.0, None):
+        try:
+            entries = fetch_queue_entries(graphql, repository, branch)
+            return group_pull_requests(root, entries, base, head, last_number)
+        except Indeterminate:
+            if delay is not None:
+                time.sleep(delay)
+            elif entries is not None:
+                return group_pull_requests(root, entries, base, head, last_number, allow_last_fallback=True)
+            else:
+                raise
+
+
 def evaluate_merge_group(root, graphql, repository, base, head, head_ref):
     try:
-        branch, last_number = parse_queue_ref(head_ref)
-        group = group_pull_requests(root, fetch_queue_entries(graphql, repository, branch), base, head, last_number)
+        group = resolve_merge_group(root, graphql, repository, base, head, head_ref)
     except Indeterminate as error:
         return [PullRequestVerdict(0, (), indeterminate=str(error))]
     verdicts = []

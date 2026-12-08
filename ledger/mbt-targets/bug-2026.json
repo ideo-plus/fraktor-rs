@@ -11,7 +11,8 @@
     "pending": {
       "quint": "bugStartWithoutDebugBreaksTheInvariantTest で not(invariant) を手元の quint test で確かめた。CI の記録はまだない",
       "rust": "再生 event-stream-subscriptions-mutants が変異 start-without-debug を StartLoggers の段の start_debugs の食い違いで退けることを手元で確かめた。CI の記録はまだない",
-      "before_fix": "Debug 発行と write_standard_err 実装前の状態で startup_stdout_logger_test の 2 件と event_stream_test の 2 件が落ちることを手元で確かめた。CI の記録はまだない"
+      "before_fix": "Debug 発行と write_standard_err 実装前の状態で startup_stdout_logger_test の 2 件と event_stream_test の 2 件が落ちることを手元で確かめた。CI の記録はまだない",
+      "reach": "正の再生（event-stream-subscriptions-start-debug）の通過はマージ後の CI の URL で埋める（docs/design/qnt-gap-check.md）"
     }
   }
 }

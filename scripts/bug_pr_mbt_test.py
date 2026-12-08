@@ -496,6 +496,31 @@ class BugPullRequestTests(unittest.TestCase):
         self.assertIn("issue の参照がない", verdict.notes[0])
         self.assert_missing(self.verdict("MBT #1: bug-1\nMBT 対象外 #1: 理由"), "両方がある")
 
+    def test_backtick_wrapped_exemption_and_claim_are_accepted(self):
+        pr2047 = "- `MBT 対象外 #2042`：CI 用 Shell/Python スクリプトの終了コード緩和のみであり、製品の状態遷移を含まないため（代替：`scripts/check_workflows_test.py` 負の対照試験）。"
+        verdict = self.verdict(pr2047, issues=(2042,))
+        self.assertTrue(verdict.passed, verdict)
+        self.assertEqual(verdict.issues[0].status, "exempt")
+        self.assertIn("`scripts/check_workflows_test.py`", verdict.issues[0].details[0])
+
+        colon_inside = self.verdict("- `MBT 対象外 #1:` `scripts/foo.py` のみ")
+        self.assertTrue(colon_inside.passed, colon_inside)
+        self.assertEqual(colon_inside.issues[0].details[0], "理由: `scripts/foo.py` のみ")
+
+        self.assert_missing(self.verdict("- `MBT 対象外 #1`："), "理由がない")
+        unnumbered = self.verdict("- `MBT 対象外`：理由")
+        self.assertFalse(unnumbered.passed)
+        self.assertIn("issue の参照がない", unnumbered.notes[0])
+
+        self.repo.write(FIXTURE, {**FIXTURES, "aTest": [0, 1, 1]})
+        for body in (
+            "- `MBT #1`：`aTest`（負の対照 3 件）",
+            "- `MBT #1:` `bug-1`",
+        ):
+            with self.subTest(body=body):
+                self.assertTrue(self.verdict(body).passed, body)
+        self.assert_missing(self.verdict("- `MBT #1`：`unknown_target`"), "対象一覧にない")
+
     def test_examples_in_comments_and_code_blocks_are_ignored(self):
         self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
         body = "<!-- MBT 対象外 #1: 例 -->\n```\nMBT 対象外 #1: 例\n```\nMBT #1: bug-1"
@@ -716,6 +741,49 @@ class BugPullRequestTests(unittest.TestCase):
         verdicts = self.merge_group([(21, lambda: None)], self.chained, head_ref_number=99)
         self.assertIn("ref の PR #99", verdicts[0].indeterminate)
 
+    def test_merge_group_retries_transient_missing_queue_entry(self):
+        self.bodies = {21: ("MBT 対象外 #2: 理由", (2,)), 22: ("MBT 対象外 #1: 理由", (1,))}
+        commits = []
+        parent = self.base
+        for number in (21, 22):
+            commit = self.repo.commit(f"#{number}")
+            commits.append((number, parent, commit))
+            parent = commit
+        pulls = {number: pull_request(number, body, [issue(n) for n in issues], f"pr{number}") for number, (body, issues) in self.bodies.items()}
+        github = FakeGitHub(pulls, queue=[])
+
+        def populate_on_retry(fake):
+            if fake.calls == 2:
+                fake.queue = self.chained(commits)
+
+        github.on_call = populate_on_retry
+        head_ref = f"refs/heads/gh-readonly-queue/main/pr-22-{self.base}"
+        with mock.patch("time.sleep"):
+            verdicts = bug_pr_mbt.evaluate_merge_group(self.repo.root, github, REPO, self.base, parent, head_ref)
+        self.assertEqual([(v.number, v.passed, v.indeterminate) for v in verdicts], [(21, True, None), (22, True, None)])
+        self.assertEqual(bug_pr_mbt.exit_code(verdicts, enforce=True), 0)
+
+    def test_merge_group_falls_back_to_head_ref_when_single_commit_entry_is_missing(self):
+        self.bodies = {21: ("MBT 対象外 #1: 理由", (1,))}
+        with mock.patch("time.sleep"):
+            verdicts = self.merge_group([(21, lambda: None)], lambda _commits: [])
+        self.assertEqual([(v.number, v.passed, v.indeterminate) for v in verdicts], [(21, True, None)])
+        self.assertEqual(bug_pr_mbt.exit_code(verdicts, enforce=True), 0)
+
+        self.repo.checkout(self.base)
+        self.bodies = {22: ("", (1,))}
+        with mock.patch("time.sleep"):
+            verdicts = self.merge_group([(22, lambda: None)], lambda _commits: [])
+        self.assertIsNone(verdicts[0].indeterminate)
+        self.assertEqual(bug_pr_mbt.exit_code(verdicts, enforce=True), 1)
+
+    def test_merge_group_falls_back_to_head_ref_for_last_commit_of_multi_commit_group(self):
+        self.bodies = {21: ("MBT 対象外 #2: 理由", (2,)), 22: ("MBT 対象外 #1: 理由", (1,))}
+        with mock.patch("time.sleep"):
+            verdicts = self.merge_group([(21, lambda: None), (22, lambda: None)], lambda commits: self.chained(commits[:1]))
+        self.assertEqual([(v.number, v.passed, v.indeterminate) for v in verdicts], [(21, True, None), (22, True, None)])
+        self.assertEqual(bug_pr_mbt.exit_code(verdicts, enforce=True), 0)
+
 
 class TriageTests(unittest.TestCase):
     """The triage before the full checkout: only a PR with no bug label, no bug issue and no MBT line skips the judgement (#1453)."""
@@ -740,7 +808,7 @@ class TriageTests(unittest.TestCase):
         self.assertEqual(self.triage(labels=("bug",))[1], "judge=true\n")
 
     def test_an_mbt_line_for_an_issue_without_the_label_is_judged(self):
-        for body in ("MBT #1: aTest", "MBT 対象外 #1: 文面だけ", "MBT 対象外: 番号なし"):
+        for body in ("MBT #1: aTest", "MBT 対象外 #1: 文面だけ", "MBT 対象外: 番号なし", "- `MBT #1`：aTest", "- `MBT 対象外 #1`：文面だけ"):
             with self.subTest(body=body):
                 self.assertEqual(self.triage(body=body, issues=[issue(1, labels=())])[1], "judge=true\n")
 

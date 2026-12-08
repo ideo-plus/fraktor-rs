@@ -11,7 +11,8 @@
     "pending": {
       "quint": "bugStartWithoutWaitingBreaksTheInvariantTest で not(invariant) を手元の quint test で確かめた。CI の記録はまだない",
       "rust": "再生 event-stream-subscriptions-mutants が変異 start-without-waiting を StartSilentLogger の段の start の食い違いで退けることを手元で確かめた。CI の記録はまだない",
-      "before_fix": "add_logger を返事を待たずに購読させる形に戻すと、event_stream_test の返事をしない・違う返事・途中で失敗の3件と #1844 の試験が blocking-api の有無の両方で落ちることを手元で確かめた。CI の記録はまだない"
+      "before_fix": "add_logger を返事を待たずに購読させる形に戻すと、event_stream_test の返事をしない・違う返事・途中で失敗の3件と #1844 の試験が blocking-api の有無の両方で落ちることを手元で確かめた。CI の記録はまだない",
+      "reach": "正の再生（event-stream-subscriptions-silent-logger）の通過はマージ後の CI の URL で埋める（docs/design/qnt-gap-check.md）"
     }
   }
 }
