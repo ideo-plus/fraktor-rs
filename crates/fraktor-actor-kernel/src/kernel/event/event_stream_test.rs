@@ -891,3 +891,39 @@ fn start_default_loggers_fails_on_status_failure_without_warning() {
   assert_eq!(world.warnings(), vec![]);
   assert!(!world.subscribed(&logger, LogLevel::Info));
 }
+
+/// A logger whose `InitializeLogger` handler exceeds `logger-startup-timeout`
+/// before replying is rejected as timed out with the timeout Warning in both
+/// `blocking-api` and `not(blocking-api)` builds (#1925).
+#[test]
+fn start_default_loggers_rejects_a_reply_that_arrives_after_the_timeout() {
+  struct SlowLogger {
+    delay: Duration,
+  }
+  impl Actor for SlowLogger {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if message.is::<InitializeLogger>() {
+        std::thread::sleep(self.delay);
+        context.tell(&context.sender(), LoggerInitialized);
+      }
+    }
+  }
+
+  let mut world = LoggerStartWorld::new("SlowLoggerStart");
+  world.stream.set_logger_startup_timeout(Duration::from_millis(20));
+  let slow = world.system.actor_of(Props::new(|| SlowLogger { delay: Duration::from_millis(50) }));
+  let name = String::from(slow.path().name());
+
+  let failure =
+    world.stream.start_default_loggers(core::slice::from_ref(&slow), LogLevel::Info).expect_err("must time out");
+
+  assert_eq!(failure.to_string(), not_started(&name, "[TIMEOUT]"));
+  assert_eq!(
+    world.warnings(),
+    vec![(
+      world.log_source(),
+      format!("Logger {name} did not respond within Timeout(20 milliseconds) to InitializeLogger(bus)")
+    )]
+  );
+  assert!(!world.subscribed(&slow, LogLevel::Info));
+}

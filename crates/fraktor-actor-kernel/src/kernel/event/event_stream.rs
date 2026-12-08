@@ -541,10 +541,14 @@ impl EventStream {
   }
 
   /// Drives the system one step at a time until `done` holds, the system is
-  /// idle, or `timeout` elapses on the host's wait clock. Returns the time
-  /// still left before `timeout`.
-  fn drive_until(&self, timeout: core::time::Duration, done: impl Fn() -> bool) -> core::time::Duration {
-    let started = execution_host::wait_time();
+  /// idle, or `timeout` elapses on the host's wait clock since `started`.
+  /// Returns the time still left before `timeout`.
+  fn drive_until(
+    &self,
+    started: Option<core::time::Duration>,
+    timeout: core::time::Duration,
+    done: impl Fn() -> bool,
+  ) -> core::time::Duration {
     while !done() {
       if let (Some(start), Some(now)) = (started, execution_host::wait_time()) {
         if now.saturating_sub(start) >= timeout {
@@ -570,8 +574,9 @@ impl EventStream {
   /// `Err(Some(_))` with the text of the failure the ask completed with.
   #[cfg(feature = "blocking-api")]
   fn ask_logger(&self, logger: &ActorRef, timeout: core::time::Duration) -> Result<Message, Option<String>> {
+    let started = execution_host::wait_time();
     let ask = logger.ask_with_timeout(InitializeLogger::new(self.bus.clone()), Timeout::new(timeout));
-    let remaining = self.drive_until(timeout, || ask.is_completed());
+    let remaining = self.drive_until(started, timeout, || ask.is_completed());
     match ask.try_await_result(remaining) {
       | Ok(response) => Ok(response),
       | Err(AskError::WaitTimedOut | AskError::AskTimedOut(_)) => Err(None),
@@ -581,18 +586,26 @@ impl EventStream {
 
   /// Without a blocking wait, sends `InitializeLogger` from a temporary
   /// reply address below `/temp` that keeps the answer (unwrapping one level
-  /// of [`Status`] as `ask` does), drives the system one step at a time until
-  /// the answer arrives, the system is idle, or `timeout` elapses, and takes
-  /// no answer by then as the timeout.
+  /// of [`Status`] as `ask` does, and rejecting replies received at or after
+  /// `timeout` when the host has a wait clock), drives the system one step at
+  /// a time until the answer arrives, the system is idle, or `timeout`
+  /// elapses, and takes no answer by then as the timeout.
   #[cfg(not(feature = "blocking-api"))]
   fn ask_logger(&self, logger: &ActorRef, timeout: core::time::Duration) -> Result<Message, Option<String>> {
+    let started = execution_host::wait_time();
     let answer = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "EventStream::logger_answer", None));
     let slot = Arc::clone(&answer);
     let name = format!("${}", next_actor_id());
     let path = ActorPath::from_root(logger.path().root().clone()).with_child("temp").with_child(&name);
-    // The first answer completes the ask, as the promise of Pekko's ask does;
-    // a later one is handed back and dropped outside the lock.
+    // The first answer received before the deadline completes the ask, as the
+    // promise of Pekko's ask does; a later one is handed back and dropped
+    // outside the lock.
     let keep = move |_: &ActorRef, message: Message| {
+      if let (Some(start), Some(now)) = (started, execution_host::wait_time()) {
+        if now.saturating_sub(start) >= timeout {
+          return;
+        }
+      }
       let decoded = match message.downcast_ref::<Status>() {
         | Some(status) => match (status.value(), status.cause()) {
           | (Some(inner), _) => Ok(inner.clone()),
@@ -609,7 +622,7 @@ impl EventStream {
     };
     let asker = next_actor_ref(path, Arc::new(FunctionBoundary::new(Arc::new(keep))));
     logger.tell(InitializeLogger::new(self.bus.clone()), asker);
-    let _remaining = self.drive_until(timeout, || answer.with(|slot| slot.is_some()));
+    let _remaining = self.drive_until(started, timeout, || answer.with(|slot| slot.is_some()));
     match answer.with(Option::take) {
       | Some(Ok(response)) => Ok(response),
       | Some(Err(cause)) => Err(Some(cause)),
