@@ -68,17 +68,51 @@ module failure_catcher_replacement {
     slot' = slot,
   }
 
+  // Broken transitions for negative control runs only; never wired into `step`.
+  // Before #1433: replaces the slot while keeping the lock held during drop.
+  action installBugKeepsLockHeld = all {
+    phase == "idle", slot < maxCatchers,
+    slot' = slot + 1, retired' = slot, held' = true,
+    phase' = if (slot == NONE) "returning" else "dropping",
+    log' = log.append(INSTALL.get(slot + 1)),
+  }
+
+  // Drops the retired catcher after clearing the slot, before storing the new
+  // catcher.
+  action installBugDropsBeforeUpdatingSlot = all {
+    phase == "idle", slot > NONE, slot < maxCatchers,
+    held' = false, slot' = NONE, retired' = slot,
+    phase' = "dropping",
+    log' = log.append(INSTALL.get(slot + 1)),
+  }
+
   action step = any { install, dropRetired, reenter, finish }
 
   def seen(e: str): bool = log.indices().exists(i => log[i] == e)
 
+  val neverBlocked = not(seen("blocked"))
+  val lockReleasedBeforeRead = phase == "reading" implies not(held)
+  val slotUpdatedBeforeRead = phase == "reading" implies slot == retired + 1
+
   val invariant = all {
-    not(seen("blocked")),
-    phase == "reading" implies not(held),
-    phase == "reading" implies slot == retired + 1,
+    neverBlocked,
+    lockReleasedBeforeRead,
+    slotUpdatedBeforeRead,
   }
 
   run replaceAReenteringCatcherTest = init.then(install).then(finish).then(install).then(dropRetired).then(reenter)
     .then(finish)
     .expect(log == ["install:1", "return", "install:2", "drop:1", "reads:2", "return"] and invariant)
+
+  run bugDropUnderLockHoldsLockDuringReadTest = init.then(install).then(finish).then(installBugKeepsLockHeld)
+    .then(dropRetired)
+    .expect(phase == "reading" and held and not(lockReleasedBeforeRead) and not(invariant))
+
+  run bugDropUnderLockBlocksReentryTest = init.then(install).then(finish).then(installBugKeepsLockHeld)
+    .then(dropRetired).then(reenter)
+    .expect(log == ["install:1", "return", "install:2", "drop:1", "blocked"] and not(neverBlocked) and not(invariant))
+
+  run bugDropBeforeSlotUpdateReadsStaleSlotTest = init.then(install).then(finish).then(installBugDropsBeforeUpdatingSlot)
+    .then(dropRetired)
+    .expect(phase == "reading" and slot == NONE and not(slotUpdatedBeforeRead) and not(invariant))
 }
