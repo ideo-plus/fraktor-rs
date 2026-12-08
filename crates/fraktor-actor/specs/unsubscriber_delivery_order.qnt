@@ -29,7 +29,14 @@ module unsubscriber_delivery_order {
     publishing' = publishing,
   }
 
-  action step = any { finishPublication, takeNext }
+  action idle = all {
+    not(publishing) and first != "none",
+    publishing' = publishing,
+    pending' = pending,
+    first' = first,
+  }
+
+  action step = any { finishPublication, takeNext, idle }
 
   val invariant = first == "none" or first == "register"
 

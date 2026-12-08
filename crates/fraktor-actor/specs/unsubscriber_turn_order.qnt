@@ -127,7 +127,21 @@ module unsubscriber_turn_order {
     startWatch' = startWatch,
   }
 
-  action step = any { registerAgain, take, targetDies, publish }
+  action idle = all {
+    dead,
+    not(inFlight),
+    not(laneOpen),
+    startWatch' = startWatch,
+    inFlight' = inFlight,
+    laneOpen' = laneOpen,
+    heldDeath' = heldDeath,
+    dead' = dead,
+    registered' = registered,
+    log' = log,
+    lastAction' = lastAction,
+  }
+
+  action step = any { registerAgain, take, targetDies, publish, idle }
 
   action stepBugImmediateTerminated = any { registerAgain, take, bugTargetDies, publish }
 

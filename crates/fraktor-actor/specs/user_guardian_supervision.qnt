@@ -48,7 +48,12 @@ module user_guardian_supervision {
     state' = { ...receiveFailed(state), input: "receive_kill", killPending: false, userStopping: true },
   }
 
-  action step = any { failChild, queueKill, drainRestart, receiveKill }
+  action idle = all {
+    state.decided,
+    state' = state,
+  }
+
+  action step = any { failChild, queueKill, drainRestart, receiveKill, idle }
 
   val invariant = all {
     state.failedPending implies not(state.decided),
