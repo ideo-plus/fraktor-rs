@@ -5303,6 +5303,12 @@ nodes:
     - test: a_child_pool_whose_resizer_throws_while_draining_a_held_message_is_refused
       kind: auxiliary
       reason: "#1357 で追加した、初期の resize 中に保留したメッセージの配送で resizer の is_time_for_resize が投げた場合も、保留と routee と head を後始末して ConfigurationException で生成を断ることを確かめる補助試験（ActorRefProvider.scala:745-762）。"
+    - test: an_attached_pool_does_not_call_is_time_for_resize_before_start
+      kind: auxiliary
+      reason: "#1357 で追加した、Attach 経路で生成した Pool が起動（Supervise による開始）前には is_time_for_resize(0) を呼ばないことを確かめる補助試験（RepointableActorRef.scala:95-133）。"
+    - test: a_deferred_pool_retried_under_restart_reinitializes_its_routees
+      kind: auxiliary
+      reason: "#1357 で追加した、遅延生成 Pool の初期 resize が失敗して親の Restart 監督戦略で再試行されたときに、Pool の初期化と初期 resize もやり直されて routee が揃うことを確かめる補助試験。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/ResolvConfParserSpec.scala
   name: actor-tests:ResolvConfParserSpec

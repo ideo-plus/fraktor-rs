@@ -47,6 +47,7 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
   routing::{AdjustPoolSize, GetRoutees, Resizer, Routee, Routees},
   setup::ActorSystemSetup,
+  supervision::{Directive, SupervisorStrategy},
 };
 
 /// The original's `TestLatch`, counted up instead of down.
@@ -453,13 +454,17 @@ impl Resizer for ThrowingResizer {
 #[test]
 fn a_pool_whose_resizer_throws_in_the_initial_resize_is_refused() {
   let mut system = system();
-  let time_check = system.try_actor_of(
-    Props::new(|| TestActor)
-      .with_router(RouterConfig::new(PoolKind::RoundRobin, 1).with_resizer(ThrowingResizer { on_time_check: true })),
-    Some("time-check"),
-  );
-  assert!(matches!(time_check, Err(ActorCreationError::Configuration(_))), "{time_check:?}");
+  let time_check = system
+    .try_actor_of(
+      Props::new(|| TestActor)
+        .with_router(RouterConfig::new(PoolKind::RoundRobin, 1).with_resizer(ThrowingResizer { on_time_check: true })),
+      Some("time-check"),
+    )
+    .unwrap();
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&time_check), "the attached pool whose time check threw does not run");
 
+  let mut system = self::system();
   let top_level = system
     .actor_of_named(
       Props::new(|| TestActor)
@@ -470,8 +475,14 @@ fn a_pool_whose_resizer_throws_in_the_initial_resize_is_refused() {
   system.run_until_idle();
   assert!(system.is_actor_terminated(&top_level), "the refused pool does not run");
 
-  // The refused top-level pool fails the user guardian, so the child pool
-  // is made in a system of its own.
+  // The refused top-level pool fails the user guardian, so the child pools
+  // are made in a system of their own.
+  let mut system = self::system();
+  let time_outcome = child_pool_outcome(&mut system, || {
+    RouterConfig::new(PoolKind::RoundRobin, 1).with_resizer(ThrowingResizer { on_time_check: true })
+  });
+  assert!(time_outcome.contains("configuration problem while creating"), "{time_outcome}");
+
   let mut system = self::system();
   let outcome = child_pool_outcome(&mut system, || {
     RouterConfig::new(PoolKind::RoundRobin, 1).with_resizer(ThrowingResizer { on_time_check: false })
@@ -599,4 +610,69 @@ fn a_child_pool_whose_resizer_throws_while_draining_a_held_message_is_refused() 
   let outcome = outcome.lock().unwrap().clone().expect("parent recorded the creation error");
   assert!(outcome.contains("configuration problem while creating"), "{outcome}");
   assert_eq!(latch.count(), 0, "no routee received the held message after start failed");
+}
+
+struct CountingResizer {
+  time_checks: Arc<AtomicUsize>,
+}
+
+impl Resizer for CountingResizer {
+  fn is_time_for_resize(&self, message_counter: u64) -> bool {
+    self.time_checks.fetch_add(1, Ordering::AcqRel);
+    message_counter == 0
+  }
+
+  fn resize(&self, current_routees: &[Routee]) -> i32 {
+    2 - i32::try_from(current_routees.len()).expect("a small pool")
+  }
+}
+
+#[test]
+fn an_attached_pool_does_not_call_is_time_for_resize_before_start() {
+  let mut system = system();
+  let time_checks = Arc::new(AtomicUsize::new(0));
+  let pool =
+    RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(CountingResizer { time_checks: Arc::clone(&time_checks) });
+  let router = system.actor_of_named(Props::new(|| TestActor).with_router(pool), "attached").unwrap();
+  assert_eq!(time_checks.load(Ordering::Acquire), 0, "Attach defers is_time_for_resize(0) until start");
+  system.run_until_idle();
+  assert_eq!(time_checks.load(Ordering::Acquire), 1, "start runs is_time_for_resize(0) once");
+  assert_eq!(routee_size(&mut system, &router), 2);
+}
+
+struct FlakyInitialResizer {
+  attempts: Arc<AtomicUsize>,
+}
+
+impl Resizer for FlakyInitialResizer {
+  fn is_time_for_resize(&self, message_counter: u64) -> bool {
+    message_counter == 0
+  }
+
+  fn resize(&self, current_routees: &[Routee]) -> i32 {
+    let attempt = self.attempts.fetch_add(1, Ordering::AcqRel);
+    assert!(attempt > 0, "first initial resize fails");
+    2 - i32::try_from(current_routees.len()).expect("a small pool")
+  }
+}
+
+#[test]
+fn a_deferred_pool_retried_under_restart_reinitializes_its_routees() {
+  let mut system = system();
+  let parent = system.actor_of_named(Props::new(|| TestActor), "supervisor").unwrap();
+  system.run_until_idle();
+
+  let attempts = Arc::new(AtomicUsize::new(0));
+  let pool =
+    RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(FlakyInitialResizer { attempts: Arc::clone(&attempts) });
+  let restart = SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Restart);
+  let router = system
+    .downgrade()
+    .try_spawn_child(&parent, Props::new(|| TestActor).with_router(pool), Some("pool"), restart)
+    .unwrap();
+  system.run_until_idle();
+
+  assert_eq!(attempts.load(Ordering::Acquire), 2, "Restart retries the initial resize");
+  assert!(!system.is_actor_terminated(&router));
+  assert_eq!(routee_size(&mut system, &router), 2, "retried deferred pool starts with its routees");
 }

@@ -736,16 +736,21 @@ struct PoolRoutees {
 /// The first routees of a pool whose head waits for its parent's `Supervise`.
 enum DeferredPool {
   /// Prepared before the head was registered, as for a child the
-  /// parent's `context.actorOf` creates.
-  Prepared(PoolRoutees),
+  /// parent's `context.actorOf` creates, with a plan to retry on `Restart`.
+  Prepared(PoolRoutees, Box<PoolPlan>),
   /// Prepared when the user guardian starts the head, as Pekko's
   /// `RoutedActorCell.start` creates them inside `point`
   /// (`routing/RoutedActorCell.scala:114-128`).
   OnSupervise(Box<PoolPlan>),
+  /// Kept after a deferred pool's initial resize failed so that a parent's
+  /// `Restart` decision retries pool initialization after the failed attempt's
+  /// children have stopped.
+  Retry(Box<PoolPlan>),
 }
 
 /// What the user guardian needs to prepare the first routees of an
 /// attached pool.
+#[derive(Clone)]
 struct PoolPlan {
   /// The guardian that starts the head, which a refused routee fails.
   guardian: ActorRef,
@@ -4845,25 +4850,12 @@ impl SharedTables {
       }
     };
     let problem = Self::router_queue_problem(&path, &props);
-    let plan_props = (origin == SpawnOrigin::Attach).then(|| (props.clone(), routee_props.clone()));
+    let plan_props = deferred.then(|| (props.clone(), routee_props.clone()));
     let prepared_routee_props = routee_props.clone();
     let parent_for_plan = parent.clone();
     let endpoint = RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters());
-    // The original asks the resizer for the initial resize in `start`, inside
-    // the `try` of `ActorRefProvider.scala:745-762`.
     let routed = match router_config.shared_resizer() {
-      | Some(resizer) => {
-        match crate::kernel::execution_host::catch_unwind(|| endpoint.with_resizer(Arc::clone(resizer))) {
-          | Ok(routed) => routed,
-          | Err(payload) => {
-            for routee in routees {
-              drop(routee.mailbox.1.close());
-            }
-            drop(mailbox.close());
-            return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into());
-          },
-        }
-      },
+      | Some(resizer) => endpoint.with_resizer(Arc::clone(resizer)),
       | None => endpoint,
     };
     let routed = Arc::new(routed);
@@ -4881,7 +4873,7 @@ impl SharedTables {
     // The head's entry takes these numbers when it is registered, so a
     // routee it adds later goes on after the first ones, including those an
     // attached pool creates in the user guardian's turn.
-    let first_routees = if plan_props.is_some() { router_config.nr_of_instances } else { routees.len() };
+    let first_routees = if origin == SpawnOrigin::Attach { router_config.nr_of_instances } else { routees.len() };
     self.inner.with(|s| s.entryless_child_names.insert(head_key, ChildNames::after(first_routees)));
     let installed = self.install_actor(
       head_ref,
@@ -4902,29 +4894,31 @@ impl SharedTables {
         return Err(error);
       },
     };
-    let pool = match plan_props {
-      | Some((props, routee_props)) => DeferredPool::OnSupervise(Box::new(PoolPlan {
+    if deferred {
+      let (props, routee_props) = plan_props.expect("deferred router keeps its plan props");
+      let plan = Box::new(PoolPlan {
         guardian: parent_for_plan.unwrap_or_else(|| self.user_guardian().clone()),
-        endpoint: routed,
+        endpoint: Arc::clone(&routed),
         props,
         head_dispatcher: head_dispatcher.to_string(),
         routee_props,
         count: router_config.nr_of_instances,
-      })),
-      | None => DeferredPool::Prepared(PoolRoutees {
-        endpoint: routed,
-        routees,
-        routee_props: Box::new(prepared_routee_props),
-        problem,
-      }),
-    };
-    if deferred {
+      });
+      let pool = if origin == SpawnOrigin::Attach {
+        DeferredPool::OnSupervise(plan)
+      } else {
+        DeferredPool::Prepared(
+          PoolRoutees { endpoint: routed, routees, routee_props: Box::new(prepared_routee_props), problem },
+          plan,
+        )
+      };
       let displaced = self.inner.with(|s| match s.actors.get_mut(&head_ref.key()) {
         | Some(entry) => entry.deferred_pool.replace(pool),
         | None => Some(pool),
       });
       drop(displaced);
-    } else if let DeferredPool::Prepared(pool) = pool {
+    } else {
+      let pool = PoolRoutees { endpoint: routed, routees, routee_props: Box::new(prepared_routee_props), problem };
       if let Err(error) = self.start_pool_routees(&head_ref, pool) {
         self.stop(&head_ref);
         return Err(error.into());
@@ -5057,10 +5051,21 @@ impl SharedTables {
     if !pool.take_initial_resize() {
       return Ok(());
     }
-    let current = endpoint.routees();
     // The original's `start` runs `preSuperStart` inside the `try` of
-    // `ActorRefProvider.scala:745-762`, so a resizer that throws, or a routee
-    // it asks for that is refused, refuses the router.
+    // `ActorRefProvider.scala:745-762`, so a resizer that throws in
+    // `isTimeForResize(0)` or `resize`, or a routee it asks for that is
+    // refused, refuses the router.
+    let due = match crate::kernel::execution_host::catch_unwind(|| pool.resizer().is_time_for_resize(0)) {
+      | Ok(due) => due,
+      | Err(payload) => {
+        self.abandon_initial_routees(head, endpoint);
+        return Err(Self::refuse_queue(problem, payload));
+      },
+    };
+    if !due {
+      return Ok(());
+    }
+    let current = endpoint.routees();
     let requested = match crate::kernel::execution_host::catch_unwind(|| pool.resizer().resize(&current)) {
       | Ok(requested) => requested,
       | Err(payload) => {
@@ -6308,12 +6313,19 @@ impl SharedTables {
         return;
       }
       match pool {
-        | Some(DeferredPool::Prepared(pool)) => {
+        | Some(DeferredPool::Prepared(pool, retry)) => {
           // A routee that the initial resize cannot create fails the head's
-          // creation, as a queue that throws does.
+          // creation, as a queue that throws does. Keep the plan so a parent's
+          // `Restart` retries pool initialization once the failed attempt's
+          // children have stopped.
           if let Err(error) = self.start_pool_routees(&child, pool) {
             Self::hold_creation_failure(&mailbox, Some(Box::new(error)));
             child.clear_routed_routees();
+            let displaced = self.inner.with(|s| match s.actors.get_mut(&child.key()) {
+              | Some(entry) => entry.deferred_pool.replace(DeferredPool::Retry(retry)),
+              | None => Some(DeferredPool::Retry(retry)),
+            });
+            drop(displaced);
             Mailbox::point_and_enqueue_create(&mailbox);
             return;
           }
@@ -6324,6 +6336,13 @@ impl SharedTables {
             self.fail_guardian_for_routees(&guardian, &child, error);
             return;
           }
+        },
+        | Some(DeferredPool::Retry(plan)) => {
+          let displaced = self.inner.with(|s| match s.actors.get_mut(&child.key()) {
+            | Some(entry) => entry.deferred_pool.replace(DeferredPool::Retry(plan)),
+            | None => Some(DeferredPool::Retry(plan)),
+          });
+          drop(displaced);
         },
         | None => {},
       }
@@ -6363,7 +6382,7 @@ impl SharedTables {
     let Some(mut entry) = entry else {
       return;
     };
-    if let Some(DeferredPool::Prepared(pool)) = entry.deferred_pool.take() {
+    if let Some(DeferredPool::Prepared(pool, _)) = entry.deferred_pool.take() {
       for routee in pool.routees {
         drop(routee.mailbox.1.close());
       }
@@ -10051,6 +10070,28 @@ impl SharedTables {
 
   /// Runs the start of `cell` whose children of the failed attempt have gone.
   fn finish_create(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
+    let self_ref = cell.self_ref();
+    let retry = self.inner.with(|s| match s.actors.get_mut(&self_ref.key()) {
+      | Some(entry) if matches!(entry.deferred_pool, Some(DeferredPool::Retry(_))) => entry.deferred_pool.take(),
+      | _ => None,
+    });
+    if let Some(DeferredPool::Retry(plan)) = retry {
+      if let Some(resizable) = plan.endpoint.resizable() {
+        resizable.reset_initial_resize();
+      }
+      let retry_plan = plan.clone();
+      if let Err(error) = self.start_planned_pool(&self_ref, *plan) {
+        cell.fail_creation(Box::new(error));
+        self_ref.clear_routed_routees();
+        let displaced = self.inner.with(|s| match s.actors.get_mut(&self_ref.key()) {
+          | Some(entry) => entry.deferred_pool.replace(DeferredPool::Retry(retry_plan)),
+          | None => Some(DeferredPool::Retry(retry_plan)),
+        });
+        drop(displaced);
+      } else {
+        self_ref.open_routing_if_empty();
+      }
+    }
     cell.take_start_failure();
     mailbox.resume();
     cell.set_perpetrator(None);
