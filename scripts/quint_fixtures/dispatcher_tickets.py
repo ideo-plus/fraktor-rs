@@ -5,8 +5,8 @@ from __future__ import annotations
 from quint_fixtures import Mutant, actor_fixture
 
 FIXED_TAKE_BACK = 'val takeBack = m != "g" and not(terminating) and queued.get(m) == id'
-KEEP_NO_TICKET = ("queued' = queued, sched' = sched,\n        parked' = parked + 1,",
-                  "queued' = queued, sched' = sched,\n        parked' = parked,")
+KEEP_NO_TICKET = ("parked' = if (takeBack) parked else parked + 1,",
+                  "parked' = parked,")
 
 FIXTURE = actor_fixture("dispatcher_tickets",
     runs=("takenReservationKeepsATicketTest", "refusedReservationIsTakenBackTest", "refusedNoticeKeepsATicketTest",
