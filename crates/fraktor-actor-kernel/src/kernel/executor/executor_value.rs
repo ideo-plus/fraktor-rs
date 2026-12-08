@@ -969,9 +969,13 @@ type DebugRecipients = Arc<LockCell<alloc::vec::IntoIter<ActorRef>>>;
 /// The mailbox and stash capacities an actor's mailbox was built with, and the mailbox.
 type BuiltMailbox = ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>);
 
-/// The default executor factory and throughput inherited by configured
-/// dispatchers that do not register an executor of their own (#1753, #1754).
-type DefaultExecutorFallback = (Arc<dyn DispatcherExecutorFactory>, Throughput);
+/// The default executor factory, throughput, and optional pinned-capable
+/// factory inherited by configured dispatchers that do not register an
+/// executor of their own (#1753, #1754). The third element is `None` when the
+/// default executor is a `BootstrapSetup` `ExecutionContextExecutor`, which
+/// cannot guarantee a dedicated single thread per pinned actor.
+type DefaultExecutorFallback =
+  (Arc<dyn DispatcherExecutorFactory>, Throughput, Option<Arc<dyn DispatcherExecutorFactory>>);
 
 /// The pool of a system's dispatchers, the slot and throughput of each
 /// dispatcher with an executor of its own, how to make the executor of each
@@ -3617,11 +3621,18 @@ impl SharedTables {
       .get::<crate::kernel::setup::BootstrapSetup>()
       .and_then(|bootstrap| bootstrap.default_execution_context())
       .filter(|_| !has_executor);
+    let prior_default_factory = dispatchers
+      .executor_registrations()
+      .iter()
+      .find(|registration| !registration.pinned && registration.id == default)
+      .map(|registration| Arc::clone(&registration.factory));
+    let mut bootstrap_context = false;
     if let Some(context) = context {
       let executor = Arc::new(ExecutionContextExecutor::new(Arc::clone(context)));
       dispatchers = dispatchers.with_executor(&default, executor, Throughput::new(DEFAULT_THROUGHPUT));
+      bootstrap_context = true;
     }
-    self.set_dispatchers(dispatchers);
+    self.install_dispatchers(dispatchers, bootstrap_context, prior_default_factory);
   }
 
   /// Returns the dispatcher an actor that names none runs on when the system
@@ -3654,12 +3665,13 @@ impl SharedTables {
           .map(|(_, throughput)| *throughput)
           .or_else(|| {
             (s.pinned_factories.contains_key(terminal)
-              || (s.default_executor_factory.is_some() && kind == Some(DispatcherKind::Pinned)))
+              || (s.default_executor_factory.as_ref().is_some_and(|(_, _, pinned)| pinned.is_some())
+                && kind == Some(DispatcherKind::Pinned)))
             .then(|| Throughput::new(u32::MAX))
           })
           .or_else(|| {
             Self::inherits_default_executor(kind)
-              .then(|| s.default_executor_factory.as_ref().map(|(_, throughput)| *throughput))
+              .then(|| s.default_executor_factory.as_ref().map(|(_, throughput, _)| *throughput))
               .flatten()
           })
           .unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
@@ -3671,8 +3683,13 @@ impl SharedTables {
   }
 
   /// Installs the dispatcher registry that creation verifies against.
-  pub(crate) fn set_dispatchers(&self, dispatchers: Dispatchers) {
-    let pool = self.make_pool(&dispatchers);
+  fn install_dispatchers(
+    &self,
+    dispatchers: Dispatchers,
+    bootstrap_context: bool,
+    prior_default_factory: Option<Arc<dyn DispatcherExecutorFactory>>,
+  ) {
+    let pool = self.make_pool(&dispatchers, bootstrap_context, prior_default_factory);
     let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
     drop(previous);
     if let Some((pool, slots, pinned, default_fallback)) = pool {
@@ -3697,7 +3714,12 @@ impl SharedTables {
   ///
   /// Panics when the system's setup does not hold `DispatcherPrerequisites`:
   /// a pool thread that runs a mailbox must be able to wait for the permit.
-  fn make_pool(&self, dispatchers: &Dispatchers) -> Option<MadePool> {
+  fn make_pool(
+    &self,
+    dispatchers: &Dispatchers,
+    bootstrap_context: bool,
+    prior_default_factory: Option<Arc<dyn DispatcherExecutorFactory>>,
+  ) -> Option<MadePool> {
     let registrations = dispatchers.executor_registrations();
     if registrations.is_empty() {
       return None;
@@ -3726,7 +3748,11 @@ impl SharedTables {
     let default_fallback = registrations
       .iter()
       .find(|registration| !registration.pinned && registration.id == default_id)
-      .map(|registration| (Arc::clone(&registration.factory), registration.throughput));
+      .map(|registration| {
+        let pinned_factory =
+          if bootstrap_context { prior_default_factory.clone() } else { Some(Arc::clone(&registration.factory)) };
+        (Arc::clone(&registration.factory), registration.throughput, pinned_factory)
+      });
     let ticket_gate = gate.clone();
     let ticket = Box::new(move |slot: usize| -> Ticket {
       let gate = ticket_gate.clone();
@@ -3785,10 +3811,11 @@ impl SharedTables {
     }
   }
 
-  /// Returns whether a dispatcher of `kind` inherits the system's default
-  /// executor fallback. `Manual` and `CallingThread` dispatchers stay manual.
+  /// Returns whether a dispatcher of `kind` inherits the system's shared
+  /// default executor fallback. `Manual`, `CallingThread`, and `Pinned`
+  /// dispatchers never fall back to a shared pool.
   fn inherits_default_executor(kind: Option<DispatcherKind>) -> bool {
-    !matches!(kind, Some(DispatcherKind::Manual | DispatcherKind::CallingThread))
+    !matches!(kind, Some(DispatcherKind::Manual | DispatcherKind::CallingThread | DispatcherKind::Pinned))
   }
 
   /// Returns whether `id` is configured either in `Dispatchers` or as a
@@ -5290,14 +5317,18 @@ impl SharedTables {
             .cloned()
             .or_else(|| {
               (pool.is_none() && kind == Some(DispatcherKind::Pinned))
-                .then(|| s.default_executor_factory.as_ref().map(|(factory, _)| Arc::clone(factory)))
+                .then(|| {
+                  s.default_executor_factory
+                    .as_ref()
+                    .and_then(|(_, _, pinned_factory)| pinned_factory.as_ref().map(Arc::clone))
+                })
                 .flatten()
             })
             .map(|factory| (terminal.to_string(), factory));
           let fallback = if pool.is_none() && pinned.is_none() && Self::inherits_default_executor(kind) {
             s.default_executor_factory
               .as_ref()
-              .map(|(factory, throughput)| (terminal.to_string(), Arc::clone(factory), *throughput))
+              .map(|(factory, throughput, _)| (terminal.to_string(), Arc::clone(factory), *throughput))
           } else {
             None
           };

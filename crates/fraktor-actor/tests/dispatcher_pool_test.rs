@@ -707,3 +707,38 @@ fn a_refusal_on_another_thread_during_a_report_is_reported_too() {
   other.join().unwrap();
   assert_eq!(sink.refusals.load(Ordering::SeqCst), 2, "both refusals are reported");
 }
+
+/// A config-only `Pinned` dispatcher does not inherit a `BootstrapSetup`
+/// execution context, which cannot guarantee a dedicated thread per actor.
+/// When the default dispatcher also has a `ThreadPoolExecutorFactory`, the
+/// config-only `Pinned` dispatcher inherits that factory instead.
+#[test]
+fn pinned_dispatcher_does_not_inherit_bootstrap_execution_context() {
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig { id: "my-pinned".into(), kind: DispatcherKind::Pinned }]);
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(dispatchers)
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  let mut system = ActorSystem::with_setup("PinnedNoBootstrap", Arc::new(ChannelBoundary::new()), setup);
+  assert_eq!(system.lookup_dispatcher("my-pinned").expect("pinned is configured").throughput(), Throughput::new(5));
+  let (names, named) = mpsc::channel();
+  let actor = system.actor_of(thread_name_echo(&names).with_dispatcher("my-pinned"));
+  actor.tell("ping", system.dead_letters());
+  assert!(
+    named.recv_timeout(Duration::from_millis(50)).is_err(),
+    "config-only pinned dispatcher must not run on BootstrapSetup execution context"
+  );
+  let deadline = std::time::Instant::now() + WAIT;
+  let thread_name = loop {
+    system.run_until_idle();
+    match named.try_recv() {
+      | Ok(name) => break name,
+      | Err(mpsc::TryRecvError::Empty) => {
+        assert!(std::time::Instant::now() < deadline, "manual pinned actor ran when driven");
+        std::thread::sleep(Duration::from_millis(5));
+      },
+      | Err(mpsc::TryRecvError::Disconnected) => panic!("pinned sender disconnected"),
+    }
+  };
+  assert_ne!(thread_name, "bootstrap-context");
+}
