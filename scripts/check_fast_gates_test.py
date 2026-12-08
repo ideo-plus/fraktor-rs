@@ -117,6 +117,8 @@ class FastGatesTest(unittest.TestCase):
             "scripts/src-hygiene-allow-baseline.json": ("hygiene",),
             "scripts/check_ignored_tests.py": ("python", "hygiene", "aislop"),
             "scripts/check_ignored_tests_test.py": ("python", "aislop"),
+            "scripts/check_typed_actor_context_tests.py": ("python", "hygiene", "aislop"),
+            "scripts/check_typed_actor_context_tests_test.py": ("python", "aislop"),
             "tools/kernel-source-tests/src/lib.rs": ("hygiene", "aislop"),
             "examples/demo/main.rs": ("hygiene", "aislop"),
             "scripts/aislop-accepted.json": ("aislop",),

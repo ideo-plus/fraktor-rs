@@ -92,6 +92,7 @@ if selected hygiene; then
   echo "==> [4/5] src hygiene"
   uv run python3 scripts/check_src_hygiene.py
   uv run python3 scripts/check_ignored_tests.py
+  uv run python3 scripts/check_typed_actor_context_tests.py
 fi
 
 if selected aislop; then
