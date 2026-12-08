@@ -23,7 +23,7 @@ use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::executor::SharedTables;
 use crate::kernel::message::Envelope;
-use crate::kernel::routing::{RoutedEndpoint, ScatterGatherRoutees};
+use crate::kernel::routing::RoutedEndpoint;
 use crate::kernel::sync::{Arc, Weak};
 
 /// System-message handler attached to a boundary-backed handle (function
@@ -90,8 +90,6 @@ pub(crate) enum Endpoint {
   /// A pool router endpoint: management messages go to the head mailbox and
   /// normal messages route directly to routees.
   Routed(Arc<RoutedEndpoint>),
-  /// A selected scatter-gather delivery, carried by a routee handle.
-  ScatterGather(Arc<ScatterGatherRoutees>),
 }
 
 impl Endpoint {
@@ -102,7 +100,7 @@ impl Endpoint {
       | Self::GatedBoundary(gated) => Some(&gated.boundary),
       | Self::RoutedBoundary(routed) => Some(&routed.boundary),
       | Self::DeadLetters(dead_letters) => Some(&dead_letters.boundary),
-      | Self::Mailbox(_) | Self::Routed(_) | Self::ScatterGather(_) => None,
+      | Self::Mailbox(_) | Self::Routed(_) => None,
     }
   }
 
@@ -111,7 +109,7 @@ impl Endpoint {
     match self {
       | Self::GatedBoundary(gated) => Some(&gated.gate),
       | Self::RoutedBoundary(routed) => routed.gate.as_ref(),
-      | Self::Mailbox(_) | Self::Boundary(_) | Self::DeadLetters(_) | Self::Routed(_) | Self::ScatterGather(_) => None,
+      | Self::Mailbox(_) | Self::Boundary(_) | Self::DeadLetters(_) | Self::Routed(_) => None,
     }
   }
 
@@ -120,7 +118,6 @@ impl Endpoint {
     match (self, other) {
       | (Self::Mailbox(mine), Self::Mailbox(theirs)) => Arc::ptr_eq(mine, theirs),
       | (Self::Routed(mine), Self::Routed(theirs)) => Arc::ptr_eq(mine, theirs),
-      | (Self::ScatterGather(mine), Self::ScatterGather(theirs)) => Arc::ptr_eq(mine, theirs),
       | _ => match (self.boundary_ref(), other.boundary_ref()) {
         | (Some(mine), Some(theirs)) => Arc::ptr_eq(mine, theirs),
         | _ => false,
@@ -140,7 +137,6 @@ impl Endpoint {
       | Self::RoutedBoundary(routed) => WeakEndpoint::RoutedBoundary(Arc::downgrade(routed)),
       | Self::DeadLetters(dead_letters) => WeakEndpoint::DeadLetters(Arc::downgrade(dead_letters)),
       | Self::Routed(routed) => WeakEndpoint::Routed(Arc::downgrade(routed)),
-      | Self::ScatterGather(routees) => WeakEndpoint::ScatterGather(Arc::downgrade(routees)),
     }
   }
 }
@@ -155,7 +151,6 @@ pub(crate) enum WeakEndpoint {
   RoutedBoundary(Weak<RoutedBoundary>),
   DeadLetters(Weak<DeadLettersEndpoint>),
   Routed(Weak<RoutedEndpoint>),
-  ScatterGather(Weak<ScatterGatherRoutees>),
 }
 
 impl WeakEndpoint {
@@ -168,7 +163,6 @@ impl WeakEndpoint {
       | Self::RoutedBoundary(routed) => routed.upgrade().map(Endpoint::RoutedBoundary),
       | Self::DeadLetters(dead_letters) => dead_letters.upgrade().map(Endpoint::DeadLetters),
       | Self::Routed(routed) => routed.upgrade().map(Endpoint::Routed),
-      | Self::ScatterGather(routees) => routees.upgrade().map(Endpoint::ScatterGather),
     }
   }
 
@@ -183,7 +177,6 @@ impl WeakEndpoint {
       | Self::RoutedBoundary(routed) => routed.strong_count(),
       | Self::DeadLetters(dead_letters) => dead_letters.strong_count(),
       | Self::Routed(routed) => routed.strong_count(),
-      | Self::ScatterGather(routees) => routees.strong_count(),
     };
     strong == 0
   }
@@ -200,7 +193,6 @@ impl Clone for Endpoint {
       | Self::RoutedBoundary(routed) => Self::RoutedBoundary(Arc::clone(routed)),
       | Self::DeadLetters(dead_letters) => Self::DeadLetters(Arc::clone(dead_letters)),
       | Self::Routed(routed) => Self::Routed(Arc::clone(routed)),
-      | Self::ScatterGather(routees) => Self::ScatterGather(Arc::clone(routees)),
     }
   }
 }
