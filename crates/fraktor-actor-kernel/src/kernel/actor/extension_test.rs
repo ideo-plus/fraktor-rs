@@ -26,10 +26,10 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::kernel::actor::actor_system::ActorSystem;
+use crate::kernel::actor::extension::{Extension, ExtensionError, ExtensionId};
 use crate::kernel::actor::{
   ActorCreationError, ConfigurationException, IllegalStateException, InvalidActorNameException, Props,
 };
-use crate::kernel::extension::{Extension, ExtensionError, ExtensionId};
 use crate::kernel::tests::ChannelBoundary;
 
 fn new_system() -> ActorSystem {

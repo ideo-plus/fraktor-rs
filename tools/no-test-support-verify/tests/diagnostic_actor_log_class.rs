@@ -13,7 +13,7 @@ use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 
 struct First;
 struct Second;

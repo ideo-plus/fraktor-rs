@@ -68,13 +68,13 @@ use std::sync::{mpsc, Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::test_support::FsmControl;
 use fraktor_actor_kernel::kernel::actor::{
   ActorContext, Fsm, FsmState, FsmTimeout, FsmView, SchedulerSettings, StateTimeout, FSM_TIMER_MAX_DELAY,
 };
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_actor_port::Clock;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;

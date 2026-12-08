@@ -14,9 +14,9 @@ use fraktor_actor_kernel::kernel::actor::actor_system::{
   ActorSystem, DriveControl, TerminationFailure, TerminationFuture,
 };
 #[cfg(feature = "tokio")]
-use fraktor_actor_kernel::kernel::actor::Terminated;
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 #[cfg(feature = "tokio")]
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::actor::Terminated;
 #[cfg(feature = "tokio")]
 use fraktor_actor_port::TaskSpawner;
 #[cfg(feature = "tokio")]

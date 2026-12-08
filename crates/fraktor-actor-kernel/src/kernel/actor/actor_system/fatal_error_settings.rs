@@ -16,7 +16,7 @@
 
 //! Configuration for fatal actor system failures.
 
-use crate::kernel::setup::Setup;
+use crate::kernel::actor::setup::Setup;
 
 /// Decides whether a fatal actor system failure exits the process.
 ///

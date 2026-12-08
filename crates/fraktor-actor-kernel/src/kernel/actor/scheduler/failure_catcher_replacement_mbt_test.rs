@@ -34,8 +34,8 @@ use spin::Mutex;
 
 use super::{super::SchedulerInner, ManualClock};
 use crate::kernel::{
+  actor::scheduler::LightArrayRevolverScheduler,
   actor::SchedulerSettings,
-  scheduler::LightArrayRevolverScheduler,
   sync::{Arc, Weak},
 };
 use fraktor_actor_port::{
@@ -150,9 +150,10 @@ fn difference(seen: &[String], states: &[State]) -> Option<String> {
 #[test]
 fn failure_catcher_replacement_replay() {
   let seen = observe();
-  if let Some(difference) =
-    difference(&seen, &states(include_str!("../../../../fraktor-actor/tests/failure_catcher_replacement_traces.json")))
-  {
+  if let Some(difference) = difference(
+    &seen,
+    &states(include_str!("../../../../../fraktor-actor/tests/failure_catcher_replacement_traces.json")),
+  ) {
     panic!("{difference}");
   }
 }
@@ -166,7 +167,7 @@ fn failure_catcher_replacement_replay_rejects_the_drops_under_the_lock_mutant() 
   let difference = difference(
     &seen,
     &states(include_str!(
-      "../../../../fraktor-actor/tests/failure_catcher_replacement_drops_under_the_lock_traces.json"
+      "../../../../../fraktor-actor/tests/failure_catcher_replacement_drops_under_the_lock_traces.json"
     )),
   );
   assert!(difference.as_deref().is_some_and(|text| text.starts_with("the trace state")), "{difference:?}");

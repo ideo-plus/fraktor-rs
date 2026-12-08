@@ -26,9 +26,9 @@ use core::time::Duration;
 use std::{cell::RefCell, io, rc::Rc, sync::Arc};
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::ResolveOneFuture;
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::pattern::{AskError, AskFuture};
 use fraktor_actor_kernel::kernel::timing::timeout::Timeout;

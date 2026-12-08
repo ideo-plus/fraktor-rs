@@ -35,7 +35,7 @@ use std::io;
 use std::path::PathBuf;
 
 /// The source file that declares the slice of link-time registrations.
-const SLICE_SOURCE: &str = "src/kernel/extension/library_extension.rs";
+const SLICE_SOURCE: &str = "src/kernel/actor/extension/library_extension.rs";
 
 /// The declaration whose name the sections take, up to the name.
 const SLICE_PREFIX: &str = "pub static ";

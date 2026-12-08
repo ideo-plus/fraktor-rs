@@ -19,7 +19,7 @@
 
 use alloc::sync::Arc;
 
-use fraktor_actor_kernel::kernel::{actor::FunctionRef, scheduler::Cancellable};
+use fraktor_actor_kernel::kernel::{actor::scheduler::Cancellable, actor::FunctionRef};
 
 use crate::internal::adapter::AskCompletion;
 

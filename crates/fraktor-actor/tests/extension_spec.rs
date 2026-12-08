@@ -75,8 +75,8 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::extension::{Extension, ExtensionError, ExtensionId, ExtensionStartup};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor_kernel::kernel::extension::{Extension, ExtensionError, ExtensionId, ExtensionStartup};
 use fraktor_actor_kernel::kernel::message::Message;
 
 /// The original's `TestExtension`: an extension that keeps the system it was

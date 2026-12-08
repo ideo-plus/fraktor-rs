@@ -21,8 +21,6 @@ const TESTKIT_TYPED: &str = "fraktor-testkit-typed";
 const ACTOR_CRATES: &[&str] = &[PORT, KERNEL, STD, TOKIO, BUNDLE, TYPED, TESTKIT_TYPED];
 
 const FOUNDATIONS: &[&str] = &[
-  "actor_path",
-  "address",
   "bytes",
   "collections",
   "id_allocator",

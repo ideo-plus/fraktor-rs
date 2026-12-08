@@ -22,7 +22,7 @@ use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use portable_atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
 
-use crate::kernel::scheduler::{Cancellable, FnSchedulerTask, InlineTaskExecutor, TaskExecutor, TaskHolder};
+use crate::kernel::actor::scheduler::{Cancellable, FnSchedulerTask, InlineTaskExecutor, TaskExecutor, TaskHolder};
 use crate::kernel::sync::Arc;
 
 struct RecordingExecutor {

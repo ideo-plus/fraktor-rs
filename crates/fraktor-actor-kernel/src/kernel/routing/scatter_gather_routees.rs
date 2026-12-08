@@ -17,6 +17,7 @@
 use alloc::{format, string::String, vec::Vec};
 use core::time::Duration;
 
+use crate::kernel::actor::scheduler::ScheduleError;
 use crate::kernel::actor::{IllegalStateException, Status};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::executor::SharedTables;
@@ -24,7 +25,6 @@ use crate::kernel::message::Message;
 use crate::kernel::routing::{
   AskTimeoutException, CustomRoutee, Routee, ScatterGatherReply, ScatterGatherRequest, TimeoutException,
 };
-use crate::kernel::scheduler::ScheduleError;
 use crate::kernel::sync::{Arc, Weak};
 
 /// The routees selected for one scatter-gather delivery.

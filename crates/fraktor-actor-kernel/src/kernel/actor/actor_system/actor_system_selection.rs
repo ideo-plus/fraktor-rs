@@ -16,9 +16,9 @@
 
 //! The entries of an actor system that select actors by path.
 
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::actor_system::actor_system_value::ActorSystem;
 use crate::kernel::actor::ActorSelection;
-use crate::kernel::actor_path::ActorPath;
 use crate::kernel::executor::Executor;
 
 impl ActorSystem {

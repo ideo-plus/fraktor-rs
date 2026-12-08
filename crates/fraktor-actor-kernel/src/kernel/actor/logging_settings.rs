@@ -36,7 +36,7 @@ pub struct LoggingSettings {
   logger_startup_timeout: Duration,
 }
 
-impl crate::kernel::setup::Setup for LoggingSettings {}
+impl crate::kernel::actor::setup::Setup for LoggingSettings {}
 
 impl Default for LoggingSettings {
   fn default() -> Self {

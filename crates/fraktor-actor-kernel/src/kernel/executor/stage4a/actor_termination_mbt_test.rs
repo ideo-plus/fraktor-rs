@@ -73,18 +73,18 @@ use alloc::{
 use serde::Deserialize;
 
 use crate::kernel::{
+  actor::actor_path::ActorPath,
   actor::actor_system::ActorSystem,
+  actor::setup::ActorSystemSetup,
   actor::{
     logging::{Error, LogEvent},
     Actor, ActorContext, Kill, Props, Terminated,
   },
-  actor_path::ActorPath,
   actor_ref::ActorRef,
   dispatch::ManualTask,
   event::EventClass,
   executor::{ActorCell, Executor},
   message::Message,
-  setup::ActorSystemSetup,
   supervision::{Directive, FailureCause, GuardianSupervisorStrategy, SupervisorStrategy},
   sync::Arc,
   tests::{ChannelBoundary, UnwindCatcher},

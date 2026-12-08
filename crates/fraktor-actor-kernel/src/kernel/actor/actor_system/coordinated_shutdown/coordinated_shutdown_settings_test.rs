@@ -25,7 +25,7 @@ use crate::kernel::{
     ClusterDowningReason, ClusterJoinUnsuccessfulReason, CoordinatedShutdownConfig, Reason, ShutdownPhaseConfig,
     ShutdownReasonOverride,
   },
-  setup::ActorSystemSetup,
+  actor::setup::ActorSystemSetup,
 };
 
 #[derive(Debug)]

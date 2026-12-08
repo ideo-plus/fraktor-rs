@@ -16,8 +16,8 @@
 
 //! Parses addresses from their `protocol://system@host:port` string form.
 
-use crate::kernel::address::address_value::Address;
-use crate::kernel::address::uri_parts::UriParts;
+use crate::kernel::actor::address::address_value::Address;
+use crate::kernel::actor::address::uri_parts::UriParts;
 
 /// Entry point for parsing an [`Address`] from a URI string.
 #[derive(Clone, Copy, Debug, Default)]

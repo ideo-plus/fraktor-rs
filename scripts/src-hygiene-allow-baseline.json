@@ -9,7 +9,7 @@
       "max_count": 1,
       "reason": "Existing cfg_attr(not(test), allow(dead_code)) on owner() accessor; reduce when touched."
     },
-    "crates/fraktor-actor-kernel/src/kernel/scheduler/task_holder.rs": {
+    "crates/fraktor-actor-kernel/src/kernel/actor/scheduler/task_holder.rs": {
       "max_count": 5,
       "reason": "Used by std/test-support WheelState; inactive under no_std."
     }

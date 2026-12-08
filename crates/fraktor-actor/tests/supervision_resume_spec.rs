@@ -24,12 +24,12 @@ use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
 use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::logging::{Error, EventSink, LogEvent, LogLevel};
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{
   Directive, FailureKind, GuardianSupervisorStrategy, RestartLimit, RestartWindow, SupervisorStrategy,

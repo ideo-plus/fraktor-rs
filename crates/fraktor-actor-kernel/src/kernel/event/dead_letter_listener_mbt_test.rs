@@ -39,6 +39,7 @@ use super::{
 };
 use crate::kernel::{
   actor::actor_system::ActorSystem,
+  actor::setup::ActorSystemSetup,
   actor::{
     logging::{Info, LogEvent},
     Actor, ActorContext, Props, SuppressedDeadLetter,
@@ -46,7 +47,6 @@ use crate::kernel::{
   actor_ref::ActorRef,
   dispatch::SystemMessage,
   event::EventClass,
-  setup::ActorSystemSetup,
   sync::Arc,
   tests::{assert_rejects_run_mutants, pick_bool, pick_i64, run_mbt, ChannelBoundary, RunMutant},
 };

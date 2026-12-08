@@ -16,7 +16,7 @@
 
 //! The delivering side of a typed actor reference.
 
-use fraktor_actor_kernel::kernel::{actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
+use fraktor_actor_kernel::kernel::{actor::actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
 
 /// The side of a typed actor reference that delivers its messages.
 ///

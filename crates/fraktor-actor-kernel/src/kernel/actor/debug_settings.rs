@@ -34,7 +34,7 @@ pub struct DebugSettings {
   fsm: bool,
 }
 
-impl crate::kernel::setup::Setup for DebugSettings {}
+impl crate::kernel::actor::setup::Setup for DebugSettings {}
 
 impl DebugSettings {
   /// Returns the settings Pekko's `reference.conf` gives by default:

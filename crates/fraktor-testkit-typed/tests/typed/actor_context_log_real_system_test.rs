@@ -29,10 +29,10 @@ use fraktor_actor_kernel::kernel::{
   actor::logging::{
     ActorLogClass, Debug, Error, Info, LogEvent, LogLevel as KernelLogLevel, LoggingFilter, LoggingFilterSetup, Warning,
   },
+  actor::setup::ActorSystemSetup,
   actor_ref::ActorRef as ClassicActorRef,
   event::EventClass,
   message::Message,
-  setup::ActorSystemSetup,
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,

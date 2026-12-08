@@ -39,10 +39,10 @@ use core::time::Duration;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
+use fraktor_actor_kernel::kernel::actor::scheduler::ScheduleError;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{after, graceful_stop, timeout, AskError};
-use fraktor_actor_kernel::kernel::scheduler::ScheduleError;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
 const SPEC_SYSTEM_NAME: &str = "PatternSpec";

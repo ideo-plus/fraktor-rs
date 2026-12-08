@@ -16,7 +16,7 @@
 
 //! Extracts the path elements of a relative actor path.
 
-use crate::kernel::address::uri_parts::RelativeUriParts;
+use crate::kernel::actor::address::uri_parts::RelativeUriParts;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;

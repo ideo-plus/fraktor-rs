@@ -27,6 +27,7 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::{
   actor::actor_system::ActorSystem,
+  actor::setup::ActorSystemSetup,
   actor::{
     deploy::{
       CustomRouterRegistry, DefaultResizer, DeployError, Deployer, DeploymentSection, NumberOfInstances,
@@ -38,7 +39,6 @@ use fraktor_actor_kernel::kernel::{
   dispatch::{DispatcherConfig, DispatcherKind, Dispatchers},
   message::Message,
   routing::{CustomRoutee, GetRoutees, Routee, Routees, Router, RoutingLogic},
-  setup::ActorSystemSetup,
   supervision::{Directive, SupervisorStrategy},
 };
 

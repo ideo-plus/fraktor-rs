@@ -37,8 +37,8 @@ impl EventSink for WarningSink {
 }
 
 fn executor_with(settings: SchedulerSettings) -> Executor {
-  let address = crate::kernel::address::Address::new("pekko", "TickDuration");
-  let root = crate::kernel::actor_path::RootActorPath::new(address);
+  let address = crate::kernel::actor::address::Address::new("pekko", "TickDuration");
+  let root = crate::kernel::actor::actor_path::RootActorPath::new(address);
   Executor::new_with_scheduler(
     ActorPath::from_root(root),
     Arc::new(ChannelBoundary::new()),

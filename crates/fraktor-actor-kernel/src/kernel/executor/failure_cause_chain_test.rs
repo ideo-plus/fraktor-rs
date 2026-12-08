@@ -19,7 +19,7 @@
 use alloc::{boxed::Box, format, string::String, sync::Arc};
 
 use super::super::SharedTables;
-use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_ref, ActorRef};
 use crate::kernel::dispatch::{Failure, RestartCause, SystemMessage};
 use crate::kernel::supervision::{ErrorCause, FailureCause, FailureKind};

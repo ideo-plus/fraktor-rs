@@ -18,15 +18,15 @@
 
 use core::time::Duration;
 
+use crate::kernel::actor::actor_path::ActorPath;
+use crate::kernel::actor::scheduler::ScheduleError;
 use crate::kernel::actor::ActorIdentity;
 use crate::kernel::actor::ActorNotFound;
 use crate::kernel::actor::ActorSelection;
 use crate::kernel::actor::Identify;
 use crate::kernel::actor::ResolveOneError;
-use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::pattern::{AskError, AskFuture};
-use crate::kernel::scheduler::ScheduleError;
 use crate::kernel::timing::timeout::Timeout;
 
 /// The pending result of [`ActorSelection::resolve_one`].

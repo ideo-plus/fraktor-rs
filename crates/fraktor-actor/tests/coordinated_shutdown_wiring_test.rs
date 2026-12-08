@@ -28,11 +28,11 @@ use fraktor_actor_kernel::kernel::actor::actor_system::coordinated_shutdown::{
   CoordinatedShutdownConfig, CoordinatedShutdownId, CoordinatedShutdownSettings, ShutdownPhaseConfig, UnknownReason,
 };
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::scheduler::{InlineTaskExecutor, TaskExecutor};
+use fraktor_actor_kernel::kernel::actor::setup::{ActorSystemSetup, BootstrapSetup};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::scheduler::{InlineTaskExecutor, TaskExecutor};
-use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, BootstrapSetup};
 use fraktor_actor_port::{
   DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution, WakeSignal, WakeSignalFactory,
 };

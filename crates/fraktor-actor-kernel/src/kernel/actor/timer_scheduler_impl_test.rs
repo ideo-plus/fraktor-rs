@@ -21,14 +21,14 @@ use spin::Mutex;
 
 use super::TimerSchedulerImpl;
 use crate::kernel::actor::actor_system::ActorSystem;
+use crate::kernel::actor::scheduler::{
+  Cancellable, InlineTaskExecutor, ScheduleError, Scheduler, SchedulerTask, TaskExecutor, TaskHolder,
+};
 use crate::kernel::actor::{
   InfluenceReceiveTimeoutTimerMsg, NotInfluenceReceiveTimeout, NotInfluenceReceiveTimeoutTimerMsg, TimerScheduler,
 };
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
-use crate::kernel::scheduler::{
-  Cancellable, InlineTaskExecutor, ScheduleError, Scheduler, SchedulerTask, TaskExecutor, TaskHolder,
-};
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
@@ -79,7 +79,7 @@ impl MockScheduler {
     let receiver_for_task = receiver.clone();
     let message_for_task = message.clone();
     let sender_for_task = sender.clone();
-    let task: Arc<dyn SchedulerTask> = Arc::new(crate::kernel::scheduler::FnSchedulerTask::new(move || {
+    let task: Arc<dyn SchedulerTask> = Arc::new(crate::kernel::actor::scheduler::FnSchedulerTask::new(move || {
       receiver_for_task.send_message(message_for_task.clone(), sender_for_task.clone());
     }));
     let handle = Arc::new(TaskHolder::new(task, 1, executor));

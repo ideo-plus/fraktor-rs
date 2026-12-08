@@ -90,14 +90,14 @@ use spin::Mutex;
 
 use super::super::{EventStream, UnsubscriberNotice};
 use crate::kernel::{
+  actor::actor_path::ActorPath,
   actor::actor_system::ActorSystem,
+  actor::setup::ActorSystemSetup,
   actor::{DeadLetterLogLimit, DeadLetterSettings, Props},
-  actor_path::ActorPath,
   actor_ref::ActorRef,
   event::EventClass,
   executor::ShardBoundary,
   message::{Envelope, Message},
-  setup::ActorSystemSetup,
   sync::Arc,
   tests::{assert_all_rejected, pick_bool, pick_i64, rejected_as_named, run_mbt, run_mbt_with_step, ChannelBoundary},
 };

@@ -31,10 +31,10 @@ use spin::Mutex;
 
 use super::*;
 use crate::kernel::{
+  actor::actor_path::RootActorPath,
   actor::actor_system::WeakActorSystem,
+  actor::address::Address,
   actor::dispatch_settings::{DispatchSettings, MailboxDefinition},
-  actor_path::RootActorPath,
-  address::Address,
   dispatch::Mailbox,
   executor::{ActorCell, SharedTables},
   sync::{LockCell, Weak},

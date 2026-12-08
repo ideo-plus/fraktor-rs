@@ -21,7 +21,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::kernel::actor::actor_system::ActorSystem;
-use crate::kernel::extension::{ExtensionError, ExtensionId};
+use crate::kernel::actor::extension::{ExtensionError, ExtensionId};
 
 /// One erased registration step of [`ExtensionStartup`].
 type RegisterStep = Box<dyn FnOnce(&mut ActorSystem) -> Result<(), ExtensionError>>;
@@ -37,7 +37,7 @@ type RegisterStep = Box<dyn FnOnce(&mut ActorSystem) -> Result<(), ExtensionErro
 /// example for the two ExtensionSpec cases proposed as not built:
 ///
 /// ```compile_fail
-/// use fraktor_actor_kernel::kernel::extension::ExtensionStartup;
+/// use fraktor_actor_kernel::kernel::actor::extension::ExtensionStartup;
 ///
 /// struct NotAnExtensionId;
 ///

@@ -27,8 +27,8 @@ use std::{
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor_path::{ActorPath, RootActorPath},
-  address::Address,
+  actor::actor_path::{ActorPath, RootActorPath},
+  actor::address::Address,
 };
 use fraktor_actor_typed::actor_ref::ActorRef;
 

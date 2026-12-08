@@ -20,8 +20,8 @@ use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use crate::kernel::address::Address;
-use crate::kernel::address::UriParts;
+use crate::kernel::actor::address::Address;
+use crate::kernel::actor::address::UriParts;
 
 /// Entry point for splitting an absolute actor path into its address and its
 /// name elements.

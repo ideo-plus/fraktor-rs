@@ -47,7 +47,7 @@
 // exist the file does not compile: that compile error is the intended red for
 // this node.
 
-use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, Setup};
+use fraktor_actor_kernel::kernel::actor::setup::{ActorSystemSetup, Setup};
 
 #[derive(Debug)]
 struct JavaSetup {

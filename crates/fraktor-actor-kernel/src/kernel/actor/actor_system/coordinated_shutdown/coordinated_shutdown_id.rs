@@ -21,8 +21,8 @@ use alloc::string::String;
 use crate::kernel::actor::actor_system::coordinated_shutdown::coordinated_shutdown_value::ShutdownLog;
 use crate::kernel::actor::actor_system::coordinated_shutdown::{CoordinatedShutdown, CoordinatedShutdownSettings};
 use crate::kernel::actor::actor_system::ActorSystem;
+use crate::kernel::actor::extension::{ExtensionError, ExtensionId};
 use crate::kernel::actor::logging::{Info, LogLevel, Warning};
-use crate::kernel::extension::{ExtensionError, ExtensionId};
 use crate::kernel::sync::{Arc, SpinLockFactory};
 
 /// The source the log lines of the coordinated shutdown name.

@@ -21,7 +21,7 @@ use alloc::format;
 use alloc::string::String;
 
 use super::TempActorRegistration;
-use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_ref, ActorRef};
 use crate::kernel::executor::{ActorTree, FunctionBoundary, ShardBoundary};
 use crate::kernel::message::Message;

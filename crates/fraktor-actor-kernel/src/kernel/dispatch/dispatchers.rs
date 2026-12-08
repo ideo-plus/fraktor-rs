@@ -21,11 +21,11 @@ use alloc::vec::Vec;
 
 use fraktor_actor_port::DispatcherExecutorFactory;
 
+use crate::kernel::actor::setup::Setup;
 use crate::kernel::dispatch::DispatcherConfig;
 use crate::kernel::dispatch::DispatcherExecutorRegistration;
 use crate::kernel::dispatch::DispatcherKind;
 use crate::kernel::dispatch::Throughput;
-use crate::kernel::setup::Setup;
 use crate::kernel::sync::Arc;
 
 /// The id of the dispatcher Pekko uses when none is named.
@@ -38,7 +38,7 @@ pub const DEFAULT_DISPATCHER_ID: &str = "pekko.actor.default-dispatcher";
 /// Mirrors `org.apache.pekko.dispatch.Dispatchers`: the lookup side
 /// only. Registering a definition makes its id known; the default id
 /// is always known. The table travels into a system through
-/// [`ActorSystemSetup`](crate::kernel::setup::ActorSystemSetup), as a
+/// [`ActorSystemSetup`](crate::kernel::actor::setup::ActorSystemSetup), as a
 /// `Setup`, and stage 5 of #234 extends this same type with aliases
 /// and execution instead of replacing it.
 ///

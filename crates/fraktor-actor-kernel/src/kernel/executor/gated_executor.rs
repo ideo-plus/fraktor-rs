@@ -26,9 +26,9 @@ use fraktor_actor_port::{WakeSignal, WakeSignalFactory};
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::kernel::{
+  actor::setup::ActorSystemSetup,
   dispatch::DispatcherPrerequisites,
   executor::Executor,
-  setup::ActorSystemSetup,
   sync::{lock, Arc},
 };
 

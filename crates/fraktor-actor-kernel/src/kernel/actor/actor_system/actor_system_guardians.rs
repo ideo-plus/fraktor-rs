@@ -20,13 +20,13 @@
 
 use crate::kernel::actor::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor::actor_system::actor_system_value::ActorSystem;
+use crate::kernel::actor::setup::ActorSystemSetup;
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::InvalidActorNameException;
 use crate::kernel::actor::Props;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::executor::Executor;
 use crate::kernel::executor::ShardBoundary;
-use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::sync::Arc;
 
 impl ActorSystem {

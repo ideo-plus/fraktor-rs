@@ -26,11 +26,11 @@ use core::task::{Poll, Waker};
 use core::time::Duration;
 
 use crate::kernel::actor::actor_system::WeakActorSystem;
+use crate::kernel::actor::scheduler::{Cancellable, FnSchedulerTask};
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::routing::TimeoutException;
-use crate::kernel::scheduler::{Cancellable, FnSchedulerTask};
 use crate::kernel::sync::{Arc, LockCell};
 use fraktor_actor_port::sync::LockFactory;
 

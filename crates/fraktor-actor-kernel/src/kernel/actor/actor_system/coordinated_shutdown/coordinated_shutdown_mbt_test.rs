@@ -46,8 +46,8 @@ use serde::Deserialize;
 use super::super::CoordinatedShutdown;
 use super::{settings, shutdown_with_executor, Completion, QueuedTaskExecutor, TestScheduler};
 use crate::kernel::actor::actor_system::coordinated_shutdown::{CoordinatedShutdownFuture, Reason};
+use crate::kernel::actor::scheduler::{Cancellable, TaskExecutor};
 use crate::kernel::routing::TimeoutException;
-use crate::kernel::scheduler::{Cancellable, TaskExecutor};
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::{pick_bool, pick_i64, run_mbt};
 

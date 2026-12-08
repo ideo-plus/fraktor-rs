@@ -18,7 +18,7 @@
 
 use core::fmt;
 
-use fraktor_actor_kernel::kernel::{actor::actor_system::Settings as ClassicSettings, setup::ActorSystemSetup};
+use fraktor_actor_kernel::kernel::{actor::actor_system::Settings as ClassicSettings, actor::setup::ActorSystemSetup};
 
 /// The settings a typed actor system was created with.
 ///

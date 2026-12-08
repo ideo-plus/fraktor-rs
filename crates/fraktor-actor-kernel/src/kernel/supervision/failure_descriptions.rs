@@ -23,7 +23,7 @@ use core::any::Any;
 use core::error::Error;
 use core::fmt;
 
-use crate::kernel::setup::Setup;
+use crate::kernel::actor::setup::Setup;
 
 #[cfg(test)]
 #[path = "failure_descriptions_test.rs"]

@@ -35,13 +35,13 @@ use crate::kernel::actor::logging::{
   Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitializationException, LoggerInitialized,
   StandardOutLogger, Warning,
 };
+use crate::kernel::actor::setup::ActorSystemSetup;
 use crate::kernel::actor::DebugSettings;
 use crate::kernel::actor::UnhandledMessage;
 use crate::kernel::actor::{Actor, ActorContext, Props};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
-use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 

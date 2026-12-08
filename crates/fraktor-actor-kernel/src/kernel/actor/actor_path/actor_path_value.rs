@@ -24,9 +24,9 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt;
 
-use crate::kernel::actor_path::root_actor_path::RootActorPath;
-use crate::kernel::address::Address;
-use crate::kernel::address::UriParts;
+use crate::kernel::actor::actor_path::root_actor_path::RootActorPath;
+use crate::kernel::actor::address::Address;
+use crate::kernel::actor::address::UriParts;
 
 /// The special symbols that may appear inside an actor path element.
 const VALID_SYMBOLS: &str = "-_.*$+:@&=,!~';";

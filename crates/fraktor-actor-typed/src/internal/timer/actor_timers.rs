@@ -24,8 +24,8 @@ use core::{
 };
 
 use fraktor_actor_kernel::kernel::{
+  actor::scheduler::{FnSchedulerTask, Scheduler, TaskExecutor},
   actor_ref::ActorRef as ClassicActorRef,
-  scheduler::{FnSchedulerTask, Scheduler, TaskExecutor},
 };
 use spin::Mutex;
 

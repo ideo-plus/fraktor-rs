@@ -20,7 +20,7 @@ use alloc::collections::BTreeMap;
 use core::any::{Any, TypeId};
 use core::fmt;
 
-use crate::kernel::setup::Setup;
+use crate::kernel::actor::setup::Setup;
 use crate::kernel::sync::Arc;
 
 #[cfg(test)]

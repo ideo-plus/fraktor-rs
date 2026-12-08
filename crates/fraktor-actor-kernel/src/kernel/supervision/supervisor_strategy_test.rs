@@ -19,7 +19,7 @@
 use alloc::format;
 use alloc::sync::Arc;
 
-use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor_ref::next_actor_ref;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::supervision::Directive;

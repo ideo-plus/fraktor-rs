@@ -56,6 +56,8 @@ use crate::kernel::actor::actor_system::{
   FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome,
 };
 use crate::kernel::actor::check_max_delay;
+#[cfg(feature = "blocking-api")]
+use crate::kernel::actor::scheduler::ScheduleError;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorControl;
 #[cfg(feature = "test-support")]
@@ -72,10 +74,13 @@ use crate::kernel::dispatch::UnstartedQueue;
 use crate::kernel::executor::SystemBoundDeadline;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::id_allocator::IdAllocator;
-#[cfg(feature = "blocking-api")]
-use crate::kernel::scheduler::ScheduleError;
 use crate::kernel::{
+  actor::actor_path::{ActorPath, RootActorPath},
   actor::actor_system::RejectedExecutionException,
+  actor::address::{ActorPathExtractor, RelativeActorPath},
+  actor::scheduler::{
+    fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor,
+  },
   actor::{
     deploy::{Deployer, GroupKind},
     dispatch_settings::{
@@ -91,11 +96,9 @@ use crate::kernel::{
     Terminated, TerminationHook, TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
     UnsupportedOperationException, WatchNotice,
   },
-  actor_path::{ActorPath, RootActorPath},
   actor_ref::{
     next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
   },
-  address::{ActorPathExtractor, RelativeActorPath},
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
     DispatcherPool, Dispatchers, ExecutionContextExecutor, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun,
@@ -114,7 +117,6 @@ use crate::kernel::{
     RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic,
     ScatterGatherFirstCompletedRoutingLogic, SmallestMailboxRoutingLogic,
   },
-  scheduler::{fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   supervision::{CauseLink, Directive, ErrorCause, FailureCause, FailureKind, SupervisorStrategy},
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
@@ -3672,7 +3674,7 @@ impl SharedTables {
   /// an alias of the default dispatcher leads to the empty name, which names
   /// no dispatcher: Pekko's `defaultGlobalDispatcher` throws
   /// `ConfigurationException` when the system starts.
-  pub(crate) fn apply_dispatch_setup(&self, setup: &crate::kernel::setup::ActorSystemSetup) {
+  pub(crate) fn apply_dispatch_setup(&self, setup: &crate::kernel::actor::setup::ActorSystemSetup) {
     let mut dispatchers = setup.get::<Dispatchers>().cloned().unwrap_or_default();
     let default = self.default_dispatcher_under(&dispatchers);
     assert!(!default.is_empty(), "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the empty dispatcher name");
@@ -3687,7 +3689,7 @@ impl SharedTables {
     let has_executor = default != DEFAULT_DISPATCHER_ID
       && dispatchers.executor_registrations().iter().any(|registration| registration.id == default);
     let context = setup
-      .get::<crate::kernel::setup::BootstrapSetup>()
+      .get::<crate::kernel::actor::setup::BootstrapSetup>()
       .and_then(|bootstrap| bootstrap.default_execution_context())
       .filter(|_| !has_executor);
     let prior_default_factory = dispatchers

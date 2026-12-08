@@ -36,11 +36,11 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_system::{ActorSystem, TerminationFuture};
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, PoisonPill, Props, UnsupportedOperationException,
 };
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
 /// One state of a run, with the action that led to it.
 #[derive(Debug, serde::Deserialize)]

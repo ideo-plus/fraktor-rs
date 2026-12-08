@@ -48,7 +48,7 @@ const WINDOWS_TICK_REQUIREMENT: &str =
   "requirement failed: minimum supported pekko.scheduler.tick-duration on Windows is 10ms";
 const TICK_REQUIREMENT: &str = "requirement failed: minimum supported pekko.scheduler.tick-duration is 1ms";
 
-impl crate::kernel::setup::Setup for SchedulerSettings {}
+impl crate::kernel::actor::setup::Setup for SchedulerSettings {}
 
 impl SchedulerSettings {
   /// The tick duration Pekko's `reference.conf` gives by default: 10 ms.

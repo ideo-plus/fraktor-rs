@@ -21,9 +21,9 @@ use fraktor_actor_port::{ConditionTicket, QueueCondition, QueueConditionFactory}
 
 use super::BoundedPriorityQueue;
 use crate::kernel::{
-  actor_path::{ActorPath, RootActorPath},
+  actor::actor_path::{ActorPath, RootActorPath},
+  actor::address::Address,
   actor_ref::next_actor_ref,
-  address::Address,
   dispatch::{MessagePriority, MessageQueue},
   executor::NoOpBoundary,
   message::{Envelope, Message},

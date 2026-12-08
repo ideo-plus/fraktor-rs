@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::extension::{Extension, ExtensionError, ExtensionId, ExtensionStartup};
+use fraktor_actor_kernel::kernel::actor::extension::{Extension, ExtensionError, ExtensionId, ExtensionStartup};
 
 struct SplitMix64 {
   state: u64,

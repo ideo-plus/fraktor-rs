@@ -20,8 +20,8 @@
 use core::error::Error;
 use core::fmt;
 
+use crate::kernel::actor::scheduler::ScheduleError;
 use crate::kernel::actor::ActorNotFound;
-use crate::kernel::scheduler::ScheduleError;
 
 /// Why [`ResolveOneFuture::try_await_result`](crate::kernel::actor::ResolveOneFuture::try_await_result)
 /// yields no actor.

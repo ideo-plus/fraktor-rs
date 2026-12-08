@@ -29,7 +29,7 @@ use super::{
   LibraryExtension, RegisterFn, EXPECTED_FROM_FRAKTOR, FRAKTOR_MARK, LIBRARY_EXTENSIONS, LIBRARY_MARK, SENTINEL,
 };
 use crate::kernel::actor::actor_system::ActorSystem;
-use crate::kernel::extension::ExtensionError;
+use crate::kernel::actor::extension::ExtensionError;
 use crate::kernel::tests::ChannelBoundary;
 
 /// The steps the counting step of `entries_that_pass_the_check_all_run`

@@ -17,7 +17,7 @@
 //! Unit tests for the name check of [`RootActorPath`](super::RootActorPath).
 
 use super::RootActorPath;
-use crate::kernel::address::Address;
+use crate::kernel::actor::address::Address;
 
 fn address() -> Address {
   Address::new("pekko", "mysys")

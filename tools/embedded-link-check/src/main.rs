@@ -24,7 +24,7 @@ use cortex_m as _;
 use cortex_m_rt::entry;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
-use fraktor_actor_kernel::kernel::extension::{Extension, ExtensionError, ExtensionId};
+use fraktor_actor_kernel::kernel::actor::extension::{Extension, ExtensionError, ExtensionId};
 use fraktor_actor_kernel::kernel::message::Envelope;
 
 /// An extension this binary registers at link time.

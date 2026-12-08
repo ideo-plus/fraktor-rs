@@ -3,9 +3,9 @@ use super::*;
 use alloc::{format, string::ToString, sync::Arc};
 use core::cmp::Ordering;
 
-use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_path::RootActorPath;
-use crate::kernel::address::Address;
+use crate::kernel::actor::actor_path::ActorPath;
+use crate::kernel::actor::actor_path::RootActorPath;
+use crate::kernel::actor::address::Address;
 
 struct SilentBoundary;
 

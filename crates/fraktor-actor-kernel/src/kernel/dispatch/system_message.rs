@@ -23,7 +23,7 @@ use core::fmt;
 use crate::kernel::dispatch::CauseOrigin;
 use crate::kernel::dispatch::InitializationWrapper;
 use crate::kernel::{
-  actor_path::ActorPath, actor_ref::ActorRef, supervision::ErrorCause, supervision::FailureKind, sync::Arc,
+  actor::actor_path::ActorPath, actor_ref::ActorRef, supervision::ErrorCause, supervision::FailureKind, sync::Arc,
 };
 
 /// A failure of one actor, which the `Failed` system message carries to

@@ -36,9 +36,9 @@ use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{ActorCreationError, ConfigurationException, PoolKind, Props, RouterConfig};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
-use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
 const SPEC_SYSTEM_NAME: &str = "ActorConfigurationVerificationSpec";
 

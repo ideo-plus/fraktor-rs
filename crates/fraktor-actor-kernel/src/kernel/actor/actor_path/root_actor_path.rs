@@ -22,8 +22,8 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::kernel::actor_path::actor_path_value::ActorPath;
-use crate::kernel::address::Address;
+use crate::kernel::actor::actor_path::actor_path_value::ActorPath;
+use crate::kernel::actor::address::Address;
 
 #[cfg(test)]
 #[path = "root_actor_path_test.rs"]

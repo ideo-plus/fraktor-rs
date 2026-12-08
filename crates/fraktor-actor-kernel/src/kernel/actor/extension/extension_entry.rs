@@ -18,7 +18,7 @@
 
 use core::any::Any;
 
-use crate::kernel::extension::ExtensionError;
+use crate::kernel::actor::extension::ExtensionError;
 use crate::kernel::sync::Arc;
 
 /// The state of one extension id in one system.

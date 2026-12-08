@@ -25,6 +25,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::actor_system::ActorSystem,
+  actor::setup::ActorSystemSetup,
   actor::{
     deploy::{Deployer, DeploymentSection, GroupKind, NumberOfInstances, RouterSelection},
     dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind},
@@ -33,7 +34,6 @@ use fraktor_actor_kernel::kernel::{
   actor_ref::ActorRef,
   message::Message,
   routing::{AdjustPoolSize, GetRoutees, Routees},
-  setup::ActorSystemSetup,
   supervision::SupervisorStrategy,
 };
 

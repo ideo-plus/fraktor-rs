@@ -23,7 +23,7 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::{routing::TimeoutException, scheduler::Cancellable};
+use fraktor_actor_kernel::kernel::{actor::scheduler::Cancellable, routing::TimeoutException};
 
 use crate::{
   actor_ref::ActorRef,

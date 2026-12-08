@@ -24,11 +24,11 @@ use std::collections::VecDeque;
 use std::vec::Vec;
 
 use super::MessageQueue;
+use crate::kernel::actor::actor_path::ActorPath;
+use crate::kernel::actor::actor_path::RootActorPath;
+use crate::kernel::actor::address::Address;
 use crate::kernel::actor::logging::{Debug, Error, EventSink, Info, LogEvent, LogLevel, Warning};
-use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_path::RootActorPath;
 use crate::kernel::actor_ref::next_actor_ref;
-use crate::kernel::address::Address;
 use crate::kernel::dispatch::BoundedControlAwareQueue;
 use crate::kernel::dispatch::BoundedQueue;
 use crate::kernel::dispatch::ControlAwareQueue;

@@ -24,10 +24,10 @@ use core::{
 };
 
 use fraktor_actor_kernel::kernel::{
+  actor::scheduler::{Cancellable, FnSchedulerTask},
   actor::{ActorContext as ClassicActorContext, DeadLetter},
   actor_ref::ActorRef as ClassicActorRef,
   routing::TimeoutException,
-  scheduler::{Cancellable, FnSchedulerTask},
   supervision::SupervisorStrategy,
 };
 use spin::Mutex;

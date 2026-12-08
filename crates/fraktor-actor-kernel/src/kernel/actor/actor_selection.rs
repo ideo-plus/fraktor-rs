@@ -26,8 +26,8 @@ use core::fmt;
 use core::hash::Hash;
 use core::hash::Hasher;
 
+use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::ActorContext;
-use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_ref::UidSelector;
 use crate::kernel::actor_ref::UNDEFINED_UID;

@@ -20,10 +20,10 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorIdentity, DeadLetter, FunctionRef, Identify, PoisonPill, Props,
 };
-use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;

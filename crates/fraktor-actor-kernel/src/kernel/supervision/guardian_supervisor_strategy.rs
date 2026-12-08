@@ -18,7 +18,7 @@
 
 use core::fmt;
 
-use crate::kernel::{setup::Setup, supervision::SupervisorStrategy, sync::Arc};
+use crate::kernel::{actor::setup::Setup, supervision::SupervisorStrategy, sync::Arc};
 
 /// Creates the strategy the user guardian applies to the top-level actors.
 ///
