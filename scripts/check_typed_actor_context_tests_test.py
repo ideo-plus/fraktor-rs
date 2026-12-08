@@ -277,6 +277,31 @@ fn spawns_via_function_value() {
         self.assertIn("ActorContext::self_ref", stderr_unref)
         self.assertIn("ActorContext::spawn", stderr_unref)
 
+    def test_local_variable_with_same_name_as_unused_helper_does_not_count(self) -> None:
+        local_var_same_name = """\
+use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
+
+fn build_behavior(ctx: &mut dyn ActorContext<()>) -> Behavior<()> {
+  let _ = ctx.self_ref();
+  let _ = ctx.spawn();
+  Behaviors::same()
+}
+
+#[test]
+fn binds_local_variable_with_same_name() {
+  let kit = ActorTestKit::new("LocalVar");
+  let build_behavior = 1;
+  let _ = build_behavior;
+  let _ = kit.spawn(Behaviors::ignore());
+  let _ = Option::Some(build_behavior);
+}
+"""
+        root = self.make_workspace(tests={"typed/real_system_test.rs": local_var_same_name})
+        code, _stdout, stderr = self.run_cli(root)
+        self.assertEqual(code, 1)
+        self.assertIn("ActorContext::self_ref", stderr)
+        self.assertIn("ActorContext::spawn", stderr)
+
     def test_mixed_file_counts_helper_called_by_actor_test_kit_and_excludes_stub_helper(self) -> None:
         mixed_helpers = """\
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, behavior_test_kit::BehaviorTestKit};

@@ -43,7 +43,9 @@ TEST_ENTRY_PATH = re.compile(r'^\s*path\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
 ATTR_TEST = re.compile(r"#\[\s*(?:core::prelude::v\d::|std::prelude::v\d::)?test\s*\]")
 FN_START = re.compile(r"\b(?:async\s+)?fn\s+[A-Za-z_]\w*\s*(?:<|\()")
 FN_NAMED = re.compile(r"\b(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<|\()")
-HELPER_REF = re.compile(r"(?<!\.)\b([A-Za-z_]\w*)\b|\b([A-Za-z_]\w*)\s*(?:::<|\()")
+CALL_REF = re.compile(r"\b([A-Za-z_]\w*)\s*(?:::<|\()")
+FN_ARG_REF = re.compile(r"[(,]\s*(?:[A-Za-z_]\w*::)*([A-Za-z_]\w*)\s*(?=[,)])")
+LOCAL_BINDING = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\b")
 ACTOR_TEST_KIT = re.compile(r"\bActorTestKit\s*::")
 BEHAVIOR_TEST_KIT = re.compile(r"\bBehaviorTestKit\b")
 
@@ -258,15 +260,22 @@ def _extract_helper_functions(masked: str, test_spans: list[tuple[int, int]]) ->
     return helpers
 
 
+def _referenced_helpers(chunk: str) -> list[str]:
+    """Return helper names called directly or passed as unshadowed function-value arguments in `chunk`."""
+    shadowed = set(LOCAL_BINDING.findall(chunk))
+    refs = list(CALL_REF.findall(chunk))
+    refs.extend(name for name in FN_ARG_REF.findall(chunk) if name not in shadowed)
+    return refs
+
+
 def _reachable_code(seed_body: str, helpers: dict[str, list[str]]) -> str:
-    """Return `seed_body` plus every helper body transitively called or referenced as a function value."""
+    """Return `seed_body` plus every helper body transitively called or passed as a function value."""
     visited: set[str] = set()
     chunks = [seed_body]
     queue = [seed_body]
     while queue:
         chunk = queue.pop()
-        for bare_ident, call_ident in HELPER_REF.findall(chunk):
-            name = bare_ident or call_ident
+        for name in _referenced_helpers(chunk):
             if name not in helpers or name in visited:
                 continue
             visited.add(name)
