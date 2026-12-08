@@ -48,6 +48,102 @@ impl_def core.time.Duration.Insts.CoreCmpPartialOrdDuration :
     core.time.Duration.Insts.CoreCmpPartialOrdDuration
 }
 
+/-- [fraktor_actor_kernel_domain::executor::permit_acquire_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 20:9-20:14
+    Visibility: public -/
+def
+  executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreCloneClone.clone
+  (self : executor.permit_acquire_decision.PermitAcquireDecision) :
+  Result executor.permit_acquire_decision.PermitAcquireDecision
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::permit_acquire_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 20:9-20:14 -/
+@[reducible]
+def executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreCloneClone
+  : core.clone.Clone executor.permit_acquire_decision.PermitAcquireDecision
+  := {
+  clone :=
+    executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::permit_acquire_decision::{impl core::marker::Copy for fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 20:16-20:20 -/
+@[reducible]
+def executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreMarkerCopy
+  : core.marker.Copy executor.permit_acquire_decision.PermitAcquireDecision
+  := {
+  cloneInst :=
+    executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::executor::permit_acquire_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision> for fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 20:22-20:31
+    Visibility: public -/
+def
+  executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreCmpPartialEqPermitAcquireDecision.eq
+  (self : executor.permit_acquire_decision.PermitAcquireDecision)
+  (other : executor.permit_acquire_decision.PermitAcquireDecision) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::permit_acquire_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision> for fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 20:22-20:31 -/
+@[reducible]
+def
+  executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreCmpPartialEqPermitAcquireDecision
+  : core.cmp.PartialEq executor.permit_acquire_decision.PermitAcquireDecision
+  executor.permit_acquire_decision.PermitAcquireDecision := {
+  eq :=
+    executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreCmpPartialEqPermitAcquireDecision.eq
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::permit_acquire_decision::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 20:22-20:31 -/
+@[reducible]
+def
+  executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  executor.permit_acquire_decision.PermitAcquireDecision := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::permit_acquire_decision::{impl core::cmp::Eq for fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 20:33-20:35 -/
+@[reducible]
+def executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreCmpEq :
+  core.cmp.Eq executor.permit_acquire_decision.PermitAcquireDecision := {
+  partialEqInst :=
+    executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreCmpPartialEqPermitAcquireDecision
+}
+
+/-- [fraktor_actor_kernel_domain::executor::permit_acquire_decision::{fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 50:2-72:3
+    Visibility: public -/
+def executor.permit_acquire_decision.PermitAcquireDecision.decide
+  (same_context_holds : Bool) (permit_free : Bool) (system_waits : Bool)
+  (caller_can_wait : Bool) (may_defer : Bool) :
+  Result executor.permit_acquire_decision.PermitAcquireDecision
+  := do
+  if same_context_holds
+  then ok executor.permit_acquire_decision.PermitAcquireDecision.Reuse
+  else
+    if permit_free
+    then ok executor.permit_acquire_decision.PermitAcquireDecision.Take
+    else
+      if system_waits
+      then
+        if caller_can_wait
+        then ok executor.permit_acquire_decision.PermitAcquireDecision.Wait
+        else
+          if may_defer
+          then ok executor.permit_acquire_decision.PermitAcquireDecision.Defer
+          else ok executor.permit_acquire_decision.PermitAcquireDecision.Refuse
+      else ok executor.permit_acquire_decision.PermitAcquireDecision.Refuse
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 36:9-36:14
     Visibility: public -/

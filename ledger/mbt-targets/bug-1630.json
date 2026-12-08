@@ -1,0 +1,24 @@
+{
+  "issue": 1630,
+  "behavior": "呼び手のスレッドで仕事を走らせる既定の実行の場所（InlineTaskExecutor）を持つ系 B の permit が別 dispatcher に保持されている間に、系 A のアクターから B のアクターへ tell しても panic せず、切符を退避して B の permit 解放後に配送する",
+  "spec": "crates/fraktor-actor/specs/inline_ticket_permit.qnt",
+  "module": "inline_ticket_permit",
+  "run": "crossSystemInlineTicketDefersAndDeliversTest",
+  "replay": "inline-ticket-permit",
+  "evidence": {
+    "operation": "系 A のアクターが A の permit を保持し、系 B の別 dispatcher が B の permit を保持している状態で、系 A から B の InlineTaskExecutor 既定 dispatcher のアクターへ tell し、その後 B の permit を解放する",
+    "observation": "tell は panic せず DEFER となり切符が退避され、B の permit 解放後に切符が再投入されてメッセージが配送される",
+    "quint": {
+      "target": "bug-1630",
+      "run": "bugCrossSystemWithoutDeferRefusesTest",
+      "invariant": "pooledTicketNeverRefused",
+      "detail": "mayDefer=false の旧仕様では ticketCallUsing(1, 2, false) が REFUSE になり pooledTicketNeverRefused が破れる"
+    },
+    "rust": {
+      "target": "bug-1630",
+      "replay": "inline-ticket-permit-no-defer",
+      "fixture_key": "crossSystemInlineTicketDefersAndDeliversTest",
+      "detail": "no_defer 変異トレースは ticketCall(1, 2) で refuse を期待するが、修正後の実装は defer して解放後に配送するため inline_ticket_permit_rejects_no_defer_mutant が変異を退ける"
+    }
+  }
+}

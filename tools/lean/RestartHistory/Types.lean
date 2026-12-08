@@ -21,6 +21,17 @@ set_option maxRecDepth 2048
 
 namespace fraktor_actor_kernel_domain
 
+/-- [fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 21:0-34:1
+    Visibility: public -/
+@[discriminant isize]
+inductive executor.permit_acquire_decision.PermitAcquireDecision where
+| Reuse : executor.permit_acquire_decision.PermitAcquireDecision
+| Take : executor.permit_acquire_decision.PermitAcquireDecision
+| Wait : executor.permit_acquire_decision.PermitAcquireDecision
+| Defer : executor.permit_acquire_decision.PermitAcquireDecision
+| Refuse : executor.permit_acquire_decision.PermitAcquireDecision
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory]
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 37:0-40:1
     Visibility: public -/

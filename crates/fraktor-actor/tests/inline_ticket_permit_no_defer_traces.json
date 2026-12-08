@@ -1,0 +1,3 @@
+{
+"crossSystemInlineTicketDefersAndDeliversTest":[{"action":"init","obs":"init","last":{"#bigint":"0"},"delivered":{"#bigint":"0"},"ticketRefused":false},{"action":"acquire(1, 1)","obs":"acquire","last":{"#bigint":"2"},"delivered":{"#bigint":"0"},"ticketRefused":false},{"action":"acquire(2, 2)","obs":"acquire","last":{"#bigint":"2"},"delivered":{"#bigint":"0"},"ticketRefused":false},{"action":"ticketCall(1, 2)","obs":"refuse","last":{"#bigint":"5"},"delivered":{"#bigint":"0"},"ticketRefused":true},{"action":"release(2, 2)","obs":"release","last":{"#bigint":"0"},"delivered":{"#bigint":"0"},"ticketRefused":true},{"action":"drainDeferred(2, 2)","obs":"release","last":{"#bigint":"0"},"delivered":{"#bigint":"0"},"ticketRefused":true}]
+}
