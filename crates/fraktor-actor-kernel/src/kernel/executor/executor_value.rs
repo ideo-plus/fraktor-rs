@@ -3830,13 +3830,7 @@ impl SharedTables {
       let gate = ticket_gate.clone();
       Box::new(move || {
         if let Some(gate) = gate.upgrade() {
-          let pending = Executor::lend(&gate, |executor| {
-            executor.run_ticket(slot);
-            executor.take_unsubscriber_debug()
-          });
-          if let Some(publication) = pending {
-            publication.publish(Some(&gate));
-          }
+          Executor::run_pooled_ticket(&gate, slot);
         }
       })
     });
@@ -11253,6 +11247,47 @@ impl Executor {
     Some(Self::with_permit(gate, permit, declared, work))
   }
 
+  /// Hands any parked dispatcher tickets over to their executors once the
+  /// permit has been released (#1630).
+  pub(super) fn hand_parked_tickets_over(&self) {
+    self.manual.hand_parked_tickets_over();
+  }
+
+  /// Runs one pooled ticket for `slot`. When the caller holds another
+  /// system's waiting permit and cannot wait for this system's permit (W1),
+  /// parks the ticket on the pool instead of panicking; once this system's
+  /// permit is released, the holder hands the parked ticket over (#1630).
+  fn run_pooled_ticket(gate: &GatedExecutor, slot: usize) {
+    let declared = gate.declared_context();
+    let run = |executor: &Executor| {
+      executor.run_ticket(slot);
+      executor.take_unsubscriber_debug()
+    };
+    let pending = if gate.is_held_by(declared) {
+      Self::with_reused_permit(gate, run)
+    } else if let Some(permit) = gate.acquire_permit(true) {
+      Self::with_permit(gate, permit, declared, run)
+    } else {
+      let Some(pool) = gate.executor().manual.pool() else {
+        return;
+      };
+      pool.park(slot);
+      portable_atomic::fence(Ordering::SeqCst);
+      let Some(permit) = gate.try_take_permit() else {
+        return;
+      };
+      if !pool.unpark(slot) {
+        drop(permit);
+        portable_atomic::fence(Ordering::SeqCst);
+        gate.executor().manual.hand_parked_tickets_over();
+        return;
+      }
+      Self::with_permit(gate, permit, declared, run)
+    };
+    if let Some(publication) = pending {
+      publication.publish(Some(gate));
+    }
+  }
   /// Runs `work` on the executor behind `gate` when no other thread holds
   /// its permit.
   pub(crate) fn try_lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> Option<R> {
@@ -11322,6 +11357,7 @@ impl Executor {
       None
     };
     drop(permit);
+    portable_atomic::fence(Ordering::SeqCst);
     let finish_on_drop = FinishOnDrop { pending: pending_completion };
     let run_callbacks = || Self::run_system_termination_callbacks(callbacks, catcher);
     let result = match result {
@@ -11333,10 +11369,12 @@ impl Executor {
         crate::kernel::execution_host::ignore_unwind(run_callbacks);
         crate::kernel::execution_host::ignore_unwind(|| drop(finish_on_drop));
         crate::kernel::execution_host::ignore_unwind(|| drop(callback_failure));
+        crate::kernel::execution_host::ignore_unwind(|| executor.manual.hand_parked_tickets_over());
         crate::kernel::execution_host::resume_panic(payload);
       },
     };
     drop(finish_on_drop);
+    executor.manual.hand_parked_tickets_over();
     if let Some(payload) = callback_failure {
       crate::kernel::execution_host::resume_panic(payload);
     }

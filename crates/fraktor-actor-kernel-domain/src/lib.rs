@@ -26,5 +26,6 @@
 #![no_std]
 
 pub mod event;
+pub mod executor;
 pub mod routing;
 pub mod supervision;

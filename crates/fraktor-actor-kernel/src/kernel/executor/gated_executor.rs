@@ -16,16 +16,21 @@
 
 //! The executor of one system behind the permit to drive it.
 
-use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::{
+  boxed::Box,
+  collections::{BTreeMap, VecDeque},
+};
 
+use fraktor_actor_kernel_domain::executor::PermitAcquireDecision;
 use fraktor_actor_port::{WakeSignal, WakeSignalFactory};
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::kernel::dispatch::DispatcherPrerequisites;
-use crate::kernel::executor::Executor;
-use crate::kernel::setup::ActorSystemSetup;
-use crate::kernel::sync::{lock, Arc};
+use crate::kernel::{
+  dispatch::DispatcherPrerequisites,
+  executor::Executor,
+  setup::ActorSystemSetup,
+  sync::{lock, Arc},
+};
 
 #[cfg(test)]
 #[path = "gated_executor_test.rs"]
@@ -292,18 +297,34 @@ impl GatedExecutor {
   /// calling-thread run holds the permit, unless the caller holds a permit
   /// others may wait for (W1) or no context can be named for it.
   pub(crate) fn take_permit(&self) -> Permit<'_> {
+    self.acquire_permit(false).expect("take_permit without deferral never defers")
+  }
+
+  /// Takes the permit, or returns `None` when `may_defer` is `true`, the
+  /// system has waiters, the permit is currently held, and W1 forbids the
+  /// caller from waiting (#1630).
+  pub(crate) fn acquire_permit(&self, may_defer: bool) -> Option<Permit<'_>> {
     let Some(waiting) = &self.waiting else {
-      return self.take_refusing_permit();
+      return Some(self.take_refusing_permit());
     };
     let context = self.declared_context();
-    if waiting.try_take() {
-      take_hold(context);
-      return Permit::Waiting { gate: self, context };
+    let permit_free = waiting.try_take();
+    let caller_can_wait = !context.is_none_or(holds_waiting_permit);
+    match PermitAcquireDecision::decide(false, permit_free, true, caller_can_wait, may_defer) {
+      | PermitAcquireDecision::Take => {
+        take_hold(context);
+        Some(Permit::Waiting { gate: self, context })
+      },
+      | PermitAcquireDecision::Wait => {
+        waiting.wait_for_hand_over();
+        take_hold(context);
+        Some(Permit::Waiting { gate: self, context })
+      },
+      | PermitAcquireDecision::Defer => None,
+      | PermitAcquireDecision::Refuse | PermitAcquireDecision::Reuse => {
+        panic!("already borrowed: re-entrant or concurrent use");
+      },
     }
-    assert!(!context.is_none_or(holds_waiting_permit), "already borrowed: re-entrant or concurrent use");
-    waiting.wait_for_hand_over();
-    take_hold(context);
-    Permit::Waiting { gate: self, context }
   }
 
   /// Takes the permit of a system without waiters, waiting while a
@@ -403,6 +424,8 @@ impl GatedExecutor {
     self.holder.store(NO_HOLDER, Ordering::Release);
     release_hold(context);
     waiting.give_back();
+    portable_atomic::fence(Ordering::SeqCst);
+    self.executor.hand_parked_tickets_over();
     sleep()
   }
 

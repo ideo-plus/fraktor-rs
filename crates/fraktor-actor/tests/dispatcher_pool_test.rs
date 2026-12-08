@@ -740,6 +740,111 @@ fn a_refusal_on_another_thread_during_a_report_is_reported_too() {
   assert_eq!(sink.refusals.load(Ordering::SeqCst), 2, "both refusals are reported");
 }
 
+/// Holds its system's permit while waiting on `release`.
+struct PermitHolder {
+  holding: Arc<Mutex<mpsc::Sender<()>>>,
+  release: Arc<Mutex<mpsc::Receiver<()>>>,
+}
+
+impl Actor for PermitHolder {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    self.holding.lock().unwrap().send(()).unwrap();
+    self.release.lock().unwrap().recv_timeout(WAIT).expect("test releases permit holder");
+  }
+}
+
+/// Sends a message to `target` in another system and reports whether `tell` returned cleanly.
+struct CrossSystemSender {
+  target: fraktor_actor_kernel::kernel::actor_ref::ActorRef,
+  sent: Arc<Mutex<mpsc::Sender<Result<(), String>>>>,
+}
+
+impl Actor for CrossSystemSender {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    let target = self.target.clone();
+    let sender = context.self_ref();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      target.tell("from-a", sender);
+    }))
+    .map_err(|payload| {
+      payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string panic")
+        .to_string()
+    });
+    self.sent.lock().unwrap().send(outcome).unwrap();
+  }
+}
+
+/// Records when a message arrives.
+struct DeliveryProbe {
+  delivered: Arc<Mutex<mpsc::Sender<String>>>,
+}
+
+impl Actor for DeliveryProbe {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(text) = message.downcast_ref::<&str>() {
+      self.delivered.lock().unwrap().send((*text).to_string()).unwrap();
+    }
+  }
+}
+
+/// Sending from an actor of system A to an actor of system B whose default
+/// dispatcher runs on an inline execution context does not panic or block
+/// while another dispatcher of B holds B's permit, and delivers once B's
+/// permit is free (#1630).
+#[test]
+fn telling_an_inline_default_dispatcher_from_another_system_does_not_panic_while_permit_is_held() {
+  let dispatchers_a =
+    Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
+  let mut system_a = pooled_system("PoolCrossA", dispatchers_a);
+
+  let setup_b = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(InlineTaskExecutor)))
+    .with_setup(Dispatchers::with_defaults().with_executor("worker", two_threads(), Throughput::new(5)));
+  let mut system_b = ActorSystem::with_setup("PoolCrossB", Arc::new(ChannelBoundary::new()), setup_b);
+
+  let (holding_tx, holding_rx) = mpsc::channel();
+  let (release_tx, release_rx) = mpsc::channel();
+  let holding_tx = Arc::new(Mutex::new(holding_tx));
+  let release_rx = Arc::new(Mutex::new(release_rx));
+  let holder = system_b.actor_of(
+    Props::new(move || PermitHolder { holding: Arc::clone(&holding_tx), release: Arc::clone(&release_rx) })
+      .with_dispatcher("worker"),
+  );
+
+  let (delivered_tx, delivered_rx) = mpsc::channel();
+  let delivered_tx = Arc::new(Mutex::new(delivered_tx));
+  let target = system_b.actor_of(Props::new(move || DeliveryProbe { delivered: Arc::clone(&delivered_tx) }));
+
+  let (sent_tx, sent_rx) = mpsc::channel();
+  let sent_tx = Arc::new(Mutex::new(sent_tx));
+  let target_for_a = target.clone();
+  let sender_actor = system_a
+    .actor_of(Props::new(move || CrossSystemSender { target: target_for_a.clone(), sent: Arc::clone(&sent_tx) }));
+
+  // Ensure target is started before holding B's permit.
+  target.tell("warmup", system_b.dead_letters());
+  assert_eq!(delivered_rx.recv_timeout(WAIT).expect("warmup delivered"), "warmup");
+
+  // Hold B's permit on B's worker dispatcher.
+  holder.tell("hold", system_b.dead_letters());
+  holding_rx.recv_timeout(WAIT).expect("worker holds B's permit");
+
+  // Tell target in B from an actor running in A (holding A's permit).
+  sender_actor.tell("go", system_a.dead_letters());
+  let tell_result = sent_rx.recv_timeout(WAIT).expect("sender in A completed without blocking on B");
+  assert_eq!(tell_result, Ok(()), "cross-system tell must not panic while B's permit is held");
+  assert!(delivered_rx.try_recv().is_err(), "target must wait until B's permit is free");
+
+  // Release B's permit and verify the deferred ticket runs and delivers the message.
+  release_tx.send(()).unwrap();
+  assert_eq!(delivered_rx.recv_timeout(WAIT).expect("deferred message delivered after B's permit freed"), "from-a");
+}
+
 /// A config-only `Pinned` dispatcher does not inherit a `BootstrapSetup`
 /// execution context, which cannot guarantee a dedicated thread per actor.
 /// When the default dispatcher also has a `ThreadPoolExecutorFactory`, the
