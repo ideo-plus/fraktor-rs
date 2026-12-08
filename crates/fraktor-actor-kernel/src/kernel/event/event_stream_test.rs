@@ -773,3 +773,121 @@ fn start_default_loggers_does_not_publish_default_loggers_started_on_failure() {
   let seen: Vec<(String, String)> = debugs.try_iter().collect();
   assert_eq!(seen, vec![(source, format!("logger {first_name} started"))]);
 }
+
+/// If a logger's `InitializeLogger` handler calls `set_log_level` while
+/// `start_default_loggers` is starting `[A, B]`, `start_default_loggers`
+/// reconciles every started logger's subscriptions with the saved level
+/// before returning (#1925).
+#[test]
+fn start_default_loggers_reconciles_subscriptions_when_set_log_level_runs_during_startup() {
+  struct ReentrantLevelLogger {
+    stream: EventStream,
+  }
+  impl Actor for ReentrantLevelLogger {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if message.is::<InitializeLogger>() {
+        self.stream.set_log_level(LogLevel::Error);
+        context.tell(&context.sender(), LoggerInitialized);
+      }
+    }
+  }
+
+  let mut world = LoggerStartWorld::new("ReentrantLevelLoggerStart");
+  let first = world.logger(Some("LoggerInitialized"));
+  world.stream.start_default_loggers(core::slice::from_ref(&first), LogLevel::Debug).expect("first starts");
+  let stream_for_second = world.stream.clone();
+  let second = world.system.actor_of(Props::new(move || ReentrantLevelLogger { stream: stream_for_second.clone() }));
+
+  world.stream.start_default_loggers(&[first.clone(), second.clone()], LogLevel::Debug).expect("both start");
+
+  assert_eq!(world.stream.log_level(), Some(LogLevel::Debug));
+  assert!(world.subscribed(&first, LogLevel::Debug), "first keeps Debug subscription");
+  assert!(world.subscribed(&first, LogLevel::Info), "first keeps Info subscription");
+  assert!(world.subscribed(&second, LogLevel::Debug), "second has Debug subscription");
+  assert!(world.subscribed(&second, LogLevel::Info), "second has Info subscription");
+}
+
+/// A self-sending actor cannot prevent `start_default_loggers` from reaching
+/// `logger-startup-timeout` for a silent logger (#1925).
+#[test]
+fn start_default_loggers_times_out_even_when_another_actor_keeps_sending_to_itself() {
+  struct SelfSender;
+  impl Actor for SelfSender {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+      let me = context.self_ref();
+      context.tell(&me, "tick");
+    }
+  }
+
+  let mut world = LoggerStartWorld::new("BusySystemLoggerStart");
+  world.stream.set_logger_startup_timeout(Duration::from_millis(50));
+  let busy = world.system.actor_of(Props::new(|| SelfSender));
+  busy.tell("tick", busy.no_sender());
+  let silent = world.logger(None);
+  let name = String::from(silent.path().name());
+
+  let failure =
+    world.stream.start_default_loggers(core::slice::from_ref(&silent), LogLevel::Info).expect_err("must time out");
+
+  assert_eq!(failure.to_string(), not_started(&name, "[TIMEOUT]"));
+  let warnings: Vec<(String, String)> = world.warnings.try_iter().collect();
+  assert_eq!(
+    warnings,
+    vec![(
+      world.log_source(),
+      format!("Logger {name} did not respond within Timeout(50 milliseconds) to InitializeLogger(bus)")
+    )]
+  );
+}
+
+/// A logger that replies with `Status::success(LoggerInitialized)` starts in
+/// both `blocking-api` and `not(blocking-api)` builds (#1925).
+#[test]
+fn start_default_loggers_accepts_status_success_logger_initialized() {
+  struct StatusSuccessLogger;
+  impl Actor for StatusSuccessLogger {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if message.is::<InitializeLogger>() {
+        context.tell(&context.sender(), crate::kernel::actor::Status::success(LoggerInitialized));
+      }
+    }
+  }
+
+  let mut world = LoggerStartWorld::new("StatusSuccessLoggerStart");
+  let logger = world.system.actor_of(Props::new(|| StatusSuccessLogger));
+
+  world.stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info).expect("the logger starts");
+
+  assert!(world.subscribed(&logger, LogLevel::Info));
+  assert_eq!(world.stream.log_level(), Some(LogLevel::Info));
+  assert_eq!(world.warnings(), vec![]);
+}
+
+/// A logger that replies with `Status::failure(...)` fails the start with the
+/// original cause and without publishing a timeout Warning (#1925).
+#[test]
+fn start_default_loggers_fails_on_status_failure_without_warning() {
+  struct StatusFailureLogger;
+  impl Actor for StatusFailureLogger {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if message.is::<InitializeLogger>() {
+        context.tell(
+          &context.sender(),
+          crate::kernel::actor::Status::failure(crate::kernel::actor::ConfigurationException::new(String::from(
+            "boom",
+          ))),
+        );
+      }
+    }
+  }
+
+  let mut world = LoggerStartWorld::new("StatusFailureLoggerStart");
+  let logger = world.system.actor_of(Props::new(|| StatusFailureLogger));
+
+  let failure =
+    world.stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info).expect_err("must fail");
+
+  assert!(failure.to_string().contains("boom"), "expected cause in failure: {failure}");
+  assert_eq!(world.warnings(), vec![]);
+  assert!(!world.subscribed(&logger, LogLevel::Info));
+}

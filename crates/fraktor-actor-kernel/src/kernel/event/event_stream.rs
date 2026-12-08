@@ -44,6 +44,8 @@ use crate::kernel::actor::logging::StandardOutLogger;
 use crate::kernel::actor::logging::Warning;
 use crate::kernel::actor::ConfigurationException;
 use crate::kernel::actor::LoggingSettings;
+#[cfg(not(feature = "blocking-api"))]
+use crate::kernel::actor::Status;
 use crate::kernel::actor::Terminated;
 #[cfg(not(feature = "blocking-api"))]
 use crate::kernel::actor_path::ActorPath;
@@ -465,6 +467,9 @@ impl EventStream {
     }
     {
       let _entered = self.logging_guard.enter(self.context());
+      for logger in loggers {
+        self.apply_logger_level(logger, level);
+      }
       let loggers = loggers.to_vec();
       let replaced = self.setup.with(|setup| {
         setup.log_level = Some(level);
@@ -477,6 +482,18 @@ impl EventStream {
       self.unsubscribe_all(Some(stdout));
     }
     Ok(())
+  }
+
+  /// Subscribes `logger` to `level` and every more severe level and
+  /// unsubscribes it from every less severe level.
+  fn apply_logger_level(&self, logger: &ActorRef, level: LogLevel) {
+    for candidate in LOG_LEVELS {
+      if candidate <= level {
+        self.subscribe(Some(logger.clone()), candidate.event_class());
+      } else {
+        self.unsubscribe(Some(logger.clone()), candidate.event_class());
+      }
+    }
   }
 
   /// Asks `logger` to initialize and subscribes it to `level` and every more
@@ -518,28 +535,44 @@ impl EventStream {
         return Err((failure, error));
       },
     }
-    for candidate in LOG_LEVELS {
-      if candidate <= level {
-        self.subscribe(Some(logger.clone()), candidate.event_class());
-      } else {
-        self.unsubscribe(Some(logger.clone()), candidate.event_class());
-      }
-    }
+    self.apply_logger_level(logger, level);
     self.publish(Debug::new(self.log_name(), DEBUG_LOG_CLASS, &format!("logger {name} started")));
     Ok(())
   }
 
+  /// Drives the system one step at a time until `done` holds, the system is
+  /// idle, or `timeout` elapses on the host's wait clock. Returns the time
+  /// still left before `timeout`.
+  fn drive_until(&self, timeout: core::time::Duration, done: impl Fn() -> bool) -> core::time::Duration {
+    let started = execution_host::wait_time();
+    while !done() {
+      if let (Some(start), Some(now)) = (started, execution_host::wait_time()) {
+        if now.saturating_sub(start) >= timeout {
+          return core::time::Duration::ZERO;
+        }
+      }
+      if !self.system.run_one() {
+        break;
+      }
+    }
+    match (started, execution_host::wait_time()) {
+      | (Some(start), Some(now)) => timeout.saturating_sub(now.saturating_sub(start)),
+      | _ => timeout,
+    }
+  }
+
   /// Asks `logger` with `InitializeLogger` and waits up to `timeout` for the
   /// answer, as `actor ? InitializeLogger(this)` with `Await.result` does.
-  /// The system is driven until it is idle first, so a logger the calling
-  /// context runs answers without a wait driver. Returns `Err(None)` when no
-  /// answer came in time and `Err(Some(_))` with the text of the failure the
-  /// ask completed with.
+  /// The system is driven one step at a time until the ask completes, the
+  /// system is idle, or `timeout` elapses, so a logger the calling context
+  /// runs answers without a wait driver and a busy actor cannot starve the
+  /// deadline. Returns `Err(None)` when no answer came in time and
+  /// `Err(Some(_))` with the text of the failure the ask completed with.
   #[cfg(feature = "blocking-api")]
   fn ask_logger(&self, logger: &ActorRef, timeout: core::time::Duration) -> Result<Message, Option<String>> {
     let ask = logger.ask_with_timeout(InitializeLogger::new(self.bus.clone()), Timeout::new(timeout));
-    self.system.run_until_idle();
-    match ask.try_await_result(timeout) {
+    let remaining = self.drive_until(timeout, || ask.is_completed());
+    match ask.try_await_result(remaining) {
       | Ok(response) => Ok(response),
       | Err(AskError::WaitTimedOut | AskError::AskTimedOut(_)) => Err(None),
       | Err(AskError::Failed(cause)) => Err(Some(cause.to_string())),
@@ -547,10 +580,12 @@ impl EventStream {
   }
 
   /// Without a blocking wait, sends `InitializeLogger` from a temporary
-  /// reply address below `/temp` that keeps the answer, drives the system
-  /// until it is idle, and takes no answer by then as the timeout.
+  /// reply address below `/temp` that keeps the answer (unwrapping one level
+  /// of [`Status`] as `ask` does), drives the system one step at a time until
+  /// the answer arrives, the system is idle, or `timeout` elapses, and takes
+  /// no answer by then as the timeout.
   #[cfg(not(feature = "blocking-api"))]
-  fn ask_logger(&self, logger: &ActorRef, _timeout: core::time::Duration) -> Result<Message, Option<String>> {
+  fn ask_logger(&self, logger: &ActorRef, timeout: core::time::Duration) -> Result<Message, Option<String>> {
     let answer = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "EventStream::logger_answer", None));
     let slot = Arc::clone(&answer);
     let name = format!("${}", next_actor_id());
@@ -558,16 +593,28 @@ impl EventStream {
     // The first answer completes the ask, as the promise of Pekko's ask does;
     // a later one is handed back and dropped outside the lock.
     let keep = move |_: &ActorRef, message: Message| {
-      let late = slot.with(|answer: &mut Option<Message>| match answer {
-        | Some(_) => Some(message),
-        | None => answer.replace(message),
+      let decoded = match message.downcast_ref::<Status>() {
+        | Some(status) => match (status.value(), status.cause()) {
+          | (Some(inner), _) => Ok(inner.clone()),
+          | (_, Some(cause)) => Err(cause.to_string()),
+          | (None, None) => Ok(message),
+        },
+        | None => Ok(message),
+      };
+      let late = slot.with(|answer: &mut Option<Result<Message, String>>| match answer {
+        | Some(_) => Some(decoded),
+        | None => answer.replace(decoded),
       });
       drop(late);
     };
     let asker = next_actor_ref(path, Arc::new(FunctionBoundary::new(Arc::new(keep))));
     logger.tell(InitializeLogger::new(self.bus.clone()), asker);
-    self.system.run_until_idle();
-    answer.with(Option::take).ok_or(None)
+    let _remaining = self.drive_until(timeout, || answer.with(|slot| slot.is_some()));
+    match answer.with(Option::take) {
+      | Some(Ok(response)) => Ok(response),
+      | Some(Err(cause)) => Err(Some(cause)),
+      | None => Err(None),
+    }
   }
 
   /// Returns the log source of what the stream logs while it starts its
