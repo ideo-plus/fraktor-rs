@@ -884,15 +884,20 @@ fn a_refused_termination_notice_is_counted_only_after_acceptance() {
 }
 
 mod death_watch_delivery_order {
+  #[cfg(feature = "test-support")]
   use super::*;
+  #[cfg(feature = "test-support")]
   use crate::kernel::actor_system::WeakActorSystem;
+  #[cfg(feature = "test-support")]
   use fraktor_actor_port::WakeSignal;
 
+  #[cfg(feature = "test-support")]
   struct ReenterOnNotify {
     inner: Arc<dyn WakeSignal>,
     next: Mutex<Option<WeakActorSystem>>,
   }
 
+  #[cfg(feature = "test-support")]
   impl WakeSignal for ReenterOnNotify {
     fn notify(&self) {
       self.inner.notify();
@@ -907,12 +912,14 @@ mod death_watch_delivery_order {
     }
   }
 
+  #[cfg(feature = "test-support")]
   pub(super) struct ObservedBoundary {
     channel: ChannelBoundary,
     polls: AtomicUsize,
     signal: Arc<ReenterOnNotify>,
   }
 
+  #[cfg(feature = "test-support")]
   impl ObservedBoundary {
     pub(super) fn new() -> Self {
       let channel = ChannelBoundary::new();
@@ -920,12 +927,12 @@ mod death_watch_delivery_order {
       Self { channel, polls: AtomicUsize::new(0), signal }
     }
 
-    #[cfg(feature = "test-support")]
     pub(super) fn reenter_on_next_schedule(&self, system: WeakActorSystem) {
       *self.signal.next.lock().unwrap() = Some(system);
     }
   }
 
+  #[cfg(feature = "test-support")]
   impl ShardBoundary for ObservedBoundary {
     fn post(&self, envelope: Envelope) {
       self.channel.post(envelope);
