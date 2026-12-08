@@ -218,7 +218,7 @@ fn only_kit_spawn_and_commented_self_ref() {
         self.assertIn("ActorContext::self_ref", stderr)
         self.assertIn("ActorContext::spawn", stderr)
 
-    def test_helper_function_in_pure_actor_test_kit_file_counts(self) -> None:
+    def test_helper_function_counts_only_when_reachable_from_active_actor_test_kit_test(self) -> None:
         with_helper = """\
 use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
 
@@ -240,6 +240,154 @@ fn runs_helper() {
         root = self.make_workspace(tests={"typed/real_system_test.rs": with_helper})
         code, _stdout, stderr = self.run_cli(root)
         self.assertEqual(code, 0, stderr)
+
+        # Negative control: removing the helper call leaves the helper unused and must fail.
+        without_call = with_helper.replace("  helper_behavior();\n", "")
+        root_unused = self.make_workspace(tests={"typed/real_system_test.rs": without_call})
+        code_unused, _stdout_unused, stderr_unused = self.run_cli(root_unused)
+        self.assertEqual(code_unused, 1)
+        self.assertIn("ActorContext::self_ref", stderr_unused)
+        self.assertIn("ActorContext::spawn", stderr_unused)
+
+    def test_mixed_file_counts_helper_called_by_actor_test_kit_and_excludes_stub_helper(self) -> None:
+        mixed_helpers = """\
+use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, behavior_test_kit::BehaviorTestKit};
+
+fn real_helper() {
+  let kit = ActorTestKit::new("MixedHelper");
+  let _ = kit.spawn(Behaviors::receive(|ctx, _: ()| {
+    let _ = ctx.self_ref();
+    Behaviors::same()
+  }));
+}
+
+fn stub_helper() {
+  let mut kit = BehaviorTestKit::new(Behaviors::receive(|ctx, _: ()| {
+    let _ = ctx.spawn();
+    Behaviors::same()
+  }));
+  kit.run(());
+}
+
+#[test]
+fn real_test_calls_real_helper() {
+  real_helper();
+}
+
+#[test]
+fn stub_test_calls_stub_helper() {
+  stub_helper();
+}
+"""
+        root = self.make_workspace(tests={"typed/real_system_test.rs": mixed_helpers})
+        code, _stdout, stderr = self.run_cli(root)
+        self.assertEqual(code, 1)
+        self.assertNotIn("ActorContext::self_ref", stderr)
+        self.assertIn("ActorContext::spawn", stderr)
+
+    def test_nested_cfg_attr_same_line_and_multiline_ignore_do_not_count(self) -> None:
+        cases = {
+            "nested_cfg_attr_after_test": """\
+use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
+
+#[test]
+fn active_self_ref() {
+  let kit = ActorTestKit::new("Active");
+  let _ = kit.spawn(Behaviors::receive(|ctx, _: ()| {
+    let _ = ctx.self_ref();
+    Behaviors::same()
+  }));
+}
+
+#[test]
+#[cfg_attr(not(feature = "foo"), ignore = "nested predicate")]
+fn ignored_nested_after() {
+  let kit = ActorTestKit::new("Ignored");
+  let _ = kit.spawn(Behaviors::receive(|ctx, _: ()| {
+    let _ = ctx.spawn();
+    Behaviors::same()
+  }));
+}
+""",
+            "same_line_ignore_before_test": """\
+use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
+
+#[test]
+fn active_self_ref() {
+  let kit = ActorTestKit::new("Active");
+  let _ = kit.spawn(Behaviors::receive(|ctx, _: ()| {
+    let _ = ctx.self_ref();
+    Behaviors::same()
+  }));
+}
+
+#[ignore = "same line"] #[test]
+fn ignored_same_line() {
+  let kit = ActorTestKit::new("Ignored");
+  let _ = kit.spawn(Behaviors::receive(|ctx, _: ()| {
+    let _ = ctx.spawn();
+    Behaviors::same()
+  }));
+}
+""",
+            "multiline_nested_cfg_attr_before_test": """\
+use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
+
+#[test]
+fn active_self_ref() {
+  let kit = ActorTestKit::new("Active");
+  let _ = kit.spawn(Behaviors::receive(|ctx, _: ()| {
+    let _ = ctx.self_ref();
+    Behaviors::same()
+  }));
+}
+
+#[cfg_attr(
+  all(unix, not(miri)),
+  ignore = "multiline nested"
+)]
+#[test]
+fn ignored_multiline_before() {
+  let kit = ActorTestKit::new("Ignored");
+  let _ = kit.spawn(Behaviors::receive(|ctx, _: ()| {
+    let _ = ctx.spawn();
+    Behaviors::same()
+  }));
+}
+""",
+        }
+        for name, body in cases.items():
+            with self.subTest(case=name):
+                root = self.make_workspace(tests={"typed/real_system_test.rs": body})
+                code, _stdout, stderr = self.run_cli(root)
+                self.assertEqual(code, 1)
+                self.assertNotIn("ActorContext::self_ref", stderr)
+                self.assertIn("ActorContext::spawn", stderr)
+
+    def test_actor_test_kit_only_in_ignored_test_does_not_qualify_other_tests(self) -> None:
+        only_in_ignored = """\
+use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
+
+#[test]
+#[ignore = "not ready"]
+fn ignored_real_system_test() {
+  let _kit = ActorTestKit::new("IgnoredOnly");
+}
+
+#[test]
+fn non_actor_test_kit_test() {
+  let _ = Behaviors::receive(|ctx, _: ()| {
+    let _ = ctx.self_ref();
+    let _ = ctx.spawn();
+    Behaviors::same()
+  });
+}
+"""
+        root = self.make_workspace(tests={"typed/real_system_test.rs": only_in_ignored})
+        code, _stdout, stderr = self.run_cli(root)
+        self.assertEqual(code, 1)
+        self.assertIn("ActorContext::self_ref", stderr)
+        self.assertIn("ActorContext::spawn", stderr)
 
 
 if __name__ == "__main__":

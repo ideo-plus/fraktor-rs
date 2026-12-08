@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ignored_tests_scan import mask  # noqa: E402
+from ignored_tests_scan import mask, scan_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 ACTOR_CONTEXT_REL = Path("crates/fraktor-actor-typed/src/context/actor_context.rs")
@@ -41,9 +41,10 @@ PUB_FN_DECL = re.compile(r"\bpub\s+(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*
 SELF_CALL = re.compile(r"\bself\s*\.\s*([A-Za-z_]\w*)\s*(?:::<|\()")
 TEST_ENTRY_PATH = re.compile(r'^\s*path\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
 ATTR_TEST = re.compile(r"#\[\s*(?:core::prelude::v\d::|std::prelude::v\d::)?test\s*\]")
-ATTR_IGNORE = re.compile(r"#\[\s*(?:ignore\b|cfg_attr\s*\([^)]*\bignore\b)")
 FN_START = re.compile(r"\b(?:async\s+)?fn\s+[A-Za-z_]\w*\s*(?:<|\()")
-ACTOR_TEST_KIT = re.compile(r"\bActorTestKit\b")
+FN_NAMED = re.compile(r"\b(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<|\()")
+CALL_IDENT = re.compile(r"\b([A-Za-z_]\w*)\s*(?:::<|\()")
+ACTOR_TEST_KIT = re.compile(r"\bActorTestKit\s*::")
 BEHAVIOR_TEST_KIT = re.compile(r"\bBehaviorTestKit\b")
 
 
@@ -167,7 +168,44 @@ class TestFunction:
     body: str
 
 
-def extract_test_functions(masked: str) -> list[TestFunction]:
+def _matching_open_bracket(text: str, close_pos: int) -> int | None:
+    depth = 0
+    for index in range(close_pos, -1, -1):
+        char = text[index]
+        if char == "]":
+            depth += 1
+        elif char == "[":
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _preceding_attributes_start(masked: str, pos: int) -> int:
+    """Walk backwards across contiguous `#[...]` attributes before `#[test]` (same-line or multi-line)."""
+    start = pos
+    cursor = pos - 1
+    while cursor >= 0:
+        while cursor >= 0 and masked[cursor].isspace():
+            cursor -= 1
+        if cursor < 0 or masked[cursor] != "]":
+            break
+        open_bracket = _matching_open_bracket(masked, cursor)
+        if open_bracket is None:
+            break
+        hash_pos = open_bracket - 1
+        while hash_pos >= 0 and masked[hash_pos].isspace():
+            hash_pos -= 1
+        if hash_pos < 0 or masked[hash_pos] != "#":
+            break
+        if masked[hash_pos + 1:open_bracket].strip() == "!":
+            break
+        start = hash_pos
+        cursor = hash_pos - 1
+    return start
+
+
+def extract_test_functions(source: str, masked: str) -> list[TestFunction]:
     """Locate `#[test]` functions (including leading attributes and body) in masked Rust code."""
     functions: list[TestFunction] = []
     pos = 0
@@ -175,19 +213,7 @@ def extract_test_functions(masked: str) -> list[TestFunction]:
         match = ATTR_TEST.search(masked, pos)
         if not match:
             break
-        # Walk backwards over contiguous attribute lines before `#[test]`.
-        block_start = match.start()
-        line_start = masked.rfind("\n", 0, block_start) + 1
-        while line_start > 0:
-            prev_end = line_start - 1
-            prev_start = masked.rfind("\n", 0, prev_end) + 1
-            prev_line = masked[prev_start:prev_end].strip()
-            if prev_line.startswith("#[") or prev_line == "":
-                if prev_line.startswith("#["):
-                    block_start = prev_start
-                line_start = prev_start
-            else:
-                break
+        block_start = _preceding_attributes_start(masked, match.start())
         fn_match = FN_START.search(masked, match.end())
         if not fn_match:
             break
@@ -195,8 +221,7 @@ def extract_test_functions(masked: str) -> list[TestFunction]:
         if brace_open < 0:
             break
         brace_close = matching_brace(masked, brace_open)
-        attrs_text = masked[block_start:fn_match.start()]
-        ignored = bool(ATTR_IGNORE.search(attrs_text))
+        ignored = bool(scan_text("", source[block_start:fn_match.start()]))
         functions.append(TestFunction(
             start=block_start,
             end=brace_close + 1,
@@ -207,35 +232,66 @@ def extract_test_functions(masked: str) -> list[TestFunction]:
     return functions
 
 
+def _extract_helper_functions(masked: str, test_spans: list[tuple[int, int]]) -> dict[str, list[str]]:
+    """Extract non-test function/method bodies keyed by name."""
+    chars = list(masked)
+    for start, end in test_spans:
+        for index in range(start, end):
+            if chars[index] != "\n":
+                chars[index] = " "
+    non_test = "".join(chars)
+
+    helpers: dict[str, list[str]] = {}
+    pos = 0
+    while True:
+        match = FN_NAMED.search(non_test, pos)
+        if not match:
+            break
+        brace_open = non_test.find("{", match.end())
+        semicolon = non_test.find(";", match.end())
+        if brace_open < 0 or (0 <= semicolon < brace_open):
+            pos = (semicolon + 1) if semicolon >= 0 else match.end()
+            continue
+        brace_close = matching_brace(non_test, brace_open)
+        helpers.setdefault(match.group(1), []).append(non_test[brace_open:brace_close + 1])
+        pos = brace_close + 1
+    return helpers
+
+
+def _reachable_code(seed_body: str, helpers: dict[str, list[str]]) -> str:
+    """Return `seed_body` plus every helper body transitively called from it."""
+    visited: set[str] = set()
+    chunks = [seed_body]
+    queue = [seed_body]
+    while queue:
+        chunk = queue.pop()
+        for name in CALL_IDENT.findall(chunk):
+            if name not in helpers or name in visited:
+                continue
+            visited.add(name)
+            for helper_body in helpers[name]:
+                chunks.append(helper_body)
+                queue.append(helper_body)
+    return "\n".join(chunks)
+
+
 def actor_test_kit_code(source: str) -> str:
-    """Return the masked Rust source that runs under ActorTestKit (excluding ignored / BehaviorTestKit tests)."""
+    """Return the masked Rust source reachable from active ActorTestKit tests (excluding ignored/BehaviorTestKit tests)."""
     masked = mask(source)
     if not ACTOR_TEST_KIT.search(masked):
         return ""
 
-    tests = extract_test_functions(masked)
+    tests = extract_test_functions(source, masked)
     active_tests = [fn for fn in tests if not fn.ignored]
     if not active_tests:
         return ""
 
-    # Blank out every ignored #[test] function so ignored tests never count as coverage.
-    chars = list(masked)
-    for fn in tests:
-        if fn.ignored:
-            for index in range(fn.start, fn.end):
-                if chars[index] != "\n":
-                    chars[index] = " "
-    without_ignored = "".join(chars)
-
-    if not BEHAVIOR_TEST_KIT.search(without_ignored):
-        return without_ignored
-
-    # Mixed file containing both ActorTestKit and BehaviorTestKit:
-    # only count non-ignored #[test] bodies that use ActorTestKit and not BehaviorTestKit.
-    parts = [
-        fn.body for fn in active_tests
-        if ACTOR_TEST_KIT.search(fn.body) and not BEHAVIOR_TEST_KIT.search(fn.body)
-    ]
+    helpers = _extract_helper_functions(masked, [(fn.start, fn.end) for fn in tests])
+    parts: list[str] = []
+    for fn in active_tests:
+        combined = _reachable_code(fn.body, helpers)
+        if ACTOR_TEST_KIT.search(combined) and not BEHAVIOR_TEST_KIT.search(combined):
+            parts.append(combined)
     return "\n".join(parts)
 
 
