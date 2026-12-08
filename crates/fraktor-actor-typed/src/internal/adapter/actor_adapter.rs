@@ -30,11 +30,14 @@ use fraktor_actor_kernel::kernel::{
 
 use crate::{
   actor_ref::ActorRef,
-  adapter::{
-    ActorAdapterState, ActorContextAdapter, AdaptMessage, AdaptWithRegisteredMessageAdapter, CarriedMessage,
-    ClassicRef, KernelActorLogger, TimerMsg,
-  },
   behavior::{Behavior, Behaviors, Signal, Terminated},
+  internal::{
+    adapter::{
+      ActorAdapterState, ActorContextAdapter, AdaptMessage, AdaptWithRegisteredMessageAdapter, CarriedMessage,
+      ClassicRef, KernelActorLogger,
+    },
+    timer::TimerMsg,
+  },
   props::{MailboxSelector, Props as TypedProps},
 };
 

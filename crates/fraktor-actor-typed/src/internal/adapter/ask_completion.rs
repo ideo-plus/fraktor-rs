@@ -20,7 +20,7 @@ use alloc::sync::Arc;
 
 use fraktor_actor_kernel::kernel::{actor::FunctionRef, scheduler::Cancellable};
 
-/// The outcome of [`AskSlot::complete`](crate::adapter::AskSlot::complete).
+/// The outcome of [`AskSlot::complete`](crate::internal::adapter::AskSlot::complete).
 pub(crate) struct AskCompletion {
   /// Whether this call completed the ask; a later call loses.
   pub(crate) won: bool,

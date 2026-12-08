@@ -34,12 +34,15 @@ use spin::Mutex;
 
 use crate::{
   actor_ref::ActorRef,
-  adapter::{
-    ActorAdapterState, ActorTimers, ActorTimersHandle, AdaptMessage, AdaptWithRegisteredMessageAdapter, AskSlot,
-    AskTimeoutTask, CarriedMessage, ClassicRef, ErasedClassicRef, KernelActorLogger,
-  },
   behavior::Behavior,
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
+  internal::{
+    adapter::{
+      ActorAdapterState, AdaptMessage, AdaptWithRegisteredMessageAdapter, AskSlot, AskTimeoutTask, CarriedMessage,
+      ClassicRef, ErasedClassicRef, KernelActorLogger,
+    },
+    timer::{ActorTimers, ActorTimersHandle},
+  },
   logging::ActorLogger,
   timer::TimerScheduler,
 };

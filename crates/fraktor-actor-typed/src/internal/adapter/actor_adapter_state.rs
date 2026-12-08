@@ -19,7 +19,7 @@
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::any::{Any, TypeId};
 
-use crate::{actor_ref::ActorRef, adapter::ActorTimersHandle, context::ErasedMessageAdapter};
+use crate::{actor_ref::ActorRef, context::ErasedMessageAdapter, internal::timer::ActorTimersHandle};
 
 /// The registered message adapters, their shared reference, and the timers
 /// of one typed actor.

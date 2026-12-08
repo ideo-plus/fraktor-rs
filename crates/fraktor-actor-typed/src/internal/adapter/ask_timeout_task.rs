@@ -21,7 +21,7 @@ use alloc::{boxed::Box, sync::Arc};
 use fraktor_actor_kernel::kernel::{actor::FunctionRef, scheduler::SchedulerTask};
 use spin::Mutex;
 
-use crate::adapter::AskSlot;
+use crate::internal::adapter::AskSlot;
 
 /// What the task runs once it completes the ask, given the reply reference to
 /// remove.

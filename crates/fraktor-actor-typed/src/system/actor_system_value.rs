@@ -32,8 +32,8 @@ use fraktor_actor_port::ThreadFactory;
 
 use crate::{
   actor_ref::ActorRef,
-  adapter::{ActorAdapter, ClassicRef},
   behavior::Behavior,
+  internal::adapter::{ActorAdapter, ClassicRef},
   props::Props,
   system::Settings,
 };

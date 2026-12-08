@@ -26,10 +26,10 @@
 extern crate alloc;
 
 pub mod actor_ref;
-mod adapter;
 pub mod behavior;
 pub mod context;
 pub mod event;
+pub mod internal;
 pub mod logging;
 pub mod props;
 pub mod stash;

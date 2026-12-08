@@ -30,7 +30,7 @@ use fraktor_actor_kernel::kernel::{
 use spin::Mutex;
 
 use crate::{
-  adapter::{ActorTimer, ActorTimersHandle, TimerGeneration, TimerInterceptDecision, TimerMsg},
+  internal::timer::{ActorTimer, ActorTimersHandle, TimerGeneration, TimerInterceptDecision, TimerMsg},
   timer::{TimerKey, TimerSchedulerImpl},
 };
 

@@ -2,8 +2,8 @@ import HeavyQueueGuard
 import TimerIntercept.Generated
 
 /-! Proofs of the real-system typed timer intercept and generation counter in
-`crates/fraktor-actor-typed/src/adapter/timer_intercept_decision.rs` and
-`crates/fraktor-actor-typed/src/adapter/timer_generation.rs` (#1967).
+`crates/fraktor-actor-typed/src/internal/timer/timer_intercept_decision.rs` and
+`crates/fraktor-actor-typed/src/internal/timer/timer_generation.rs` (#1967).
 
 Source of specification (Quint master):
 `crates/fraktor-actor-typed/specs/actor_timers_real_system.qnt`:
@@ -70,7 +70,7 @@ end TimerIntercept.Spec
 namespace TimerIntercept.Proofs
 
 open Aeneas Aeneas.Std Result fraktor_actor_typed TimerIntercept.Spec
-open adapter.timer_intercept_decision adapter.timer_generation
+open internal.timer.timer_intercept_decision internal.timer.timer_generation
 
 /-- Maps the Quint-derived specification outcome to the extracted Rust enum. -/
 def toRust : Out → TimerInterceptDecision
