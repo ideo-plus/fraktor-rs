@@ -27,7 +27,7 @@ use fraktor_actor_kernel::kernel::{actor_path::ActorPath, scheduler::Cancellable
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::Behavior,
-  context::{ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter},
+  context::{ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter, ScheduleOncePayload},
   logging::ActorLogger,
 };
 
@@ -147,9 +147,9 @@ impl ErasedActorContext for StartingChild {
     &mut self,
     delay: Duration,
     target: &ActorRef<Infallible>,
-    message: Arc<dyn Any + Send + Sync>,
+    payload: Box<dyn ScheduleOncePayload>,
   ) -> Arc<dyn Cancellable> {
-    self.context.schedule_once_erased(delay, target, message)
+    self.context.schedule_once_erased(delay, target, payload)
   }
 
   fn spawn_message_adapter_erased(
