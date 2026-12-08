@@ -69,7 +69,7 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
-use fraktor_actor_kernel::kernel::actor::test_support::FsmControl;
+use fraktor_actor_kernel::kernel::actor::test_support::{FsmControl, FsmDataSlot};
 use fraktor_actor_kernel::kernel::actor::{
   ActorContext, Fsm, FsmState, FsmTimeout, FsmView, SchedulerSettings, StateTimeout, FSM_TIMER_MAX_DELAY,
 };
@@ -301,12 +301,8 @@ impl World {
         // Number 0 leaves the handle's processed number where it is: a higher
         // number would pass the sentinels `TestFsmRef` numbers from the same
         // count, and its later calls would stop waiting for them.
-        let control = FsmControl::SetState {
-          sequence: 0,
-          state,
-          data: data.map(|data| Arc::new(spin::Mutex::new(Some(data)))),
-          timeout: Self::timeout(step)?,
-        };
+        let control =
+          FsmControl::SetState { sequence: 0, state, data: data.map(FsmDataSlot::new), timeout: Self::timeout(step)? };
         let sender = self.system.dead_letters();
         if step.step == "publicDirect" {
           let _outcome = self.system.downgrade().receive_directly(&self.fsm.actor_ref(), Message::new(control), sender);

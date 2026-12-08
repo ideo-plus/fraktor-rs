@@ -37,6 +37,8 @@ use crate::kernel::actor::actor_ref::ActorRef;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::FsmControl;
 #[cfg(feature = "test-support")]
+use crate::kernel::actor::test_support::FsmDataSlot;
+#[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::FsmHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::FsmStateTimerRecord;
@@ -707,7 +709,7 @@ where
         // the old timer armed, which the port does not copy.
         self.cancel_state_timer_with_context(context);
         let target = state.clone().or_else(|| self.current.as_ref().map(|(name, _)| name.clone()));
-        let data = data.as_ref().and_then(|slot| slot.lock().take());
+        let data = data.as_ref().and_then(FsmDataSlot::take);
         let missing_reason = target.as_ref().map(|target| self.missing_state_reason(target));
         let mut applied = false;
         let mut had_target = false;
