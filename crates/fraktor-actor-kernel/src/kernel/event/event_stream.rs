@@ -69,6 +69,7 @@ use crate::kernel::sync::Arc;
 use crate::kernel::sync::{LockCell, SpinLockFactory};
 #[cfg(feature = "blocking-api")]
 use crate::kernel::timeout::Timeout;
+use fraktor_actor_kernel_domain::event::{LoggerInitReply, LoggerInitVerdict};
 use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
@@ -478,30 +479,37 @@ impl EventStream {
     let timeout = self.setup.with(|setup| setup.logger_startup_timeout);
     let path = logger.path();
     let name = path.name();
-    let response = match self.ask_logger(logger, timeout) {
-      | Ok(response) => response,
-      | Err(None) => {
+    let asked = self.ask_logger(logger, timeout);
+    let reply = match &asked {
+      | Ok(response) if response.is::<LoggerInitialized>() => LoggerInitReply::LoggerInitialized,
+      | Ok(_) => LoggerInitReply::Unexpected,
+      | Err(None) => LoggerInitReply::TimedOut,
+      | Err(Some(_)) => LoggerInitReply::AskFailed,
+    };
+    match LoggerInitVerdict::decide(reply) {
+      | LoggerInitVerdict::Start => {},
+      | LoggerInitVerdict::FailWithWarning => {
         let text = format!(
           "Logger {name} did not respond within Timeout({}) to InitializeLogger(bus)",
           finite_duration(timeout)
         );
         self.publish(Warning::new(self.log_name(), DEBUG_LOG_CLASS, &text));
-        Message::new("[TIMEOUT]")
+        return Err(logger_init_failure(name, "[TIMEOUT]"));
       },
-      | Err(Some(failure)) => {
+      | LoggerInitVerdict::FailUnexpected => {
+        let sent = match asked {
+          | Ok(response) => response.display_text(),
+          | Err(_) => String::from("[TIMEOUT]"),
+        };
+        return Err(logger_init_failure(name, &sent));
+      },
+      | LoggerInitVerdict::FailAsk => {
+        let failure = match asked {
+          | Err(Some(failure)) => failure,
+          | _ => String::from("[TIMEOUT]"),
+        };
         return Err(ConfigurationException::new(format!("Could not start logger due to [{failure}]")));
       },
-    };
-    if !response.is::<LoggerInitialized>() {
-      let failure = LoggerInitializationException::new(format!(
-        "Logger {name} did not respond with LoggerInitialized, sent instead {}",
-        response.display_text()
-      ));
-      // Pekko writes `e.toString`, the class name before the message
-      // (`event/Logging.scala:183`), so only this text carries the name.
-      let message =
-        format!("Could not start logger due to [{}: {failure}]", LoggerInitializationException::PEKKO_CLASS_NAME);
-      return Err(ConfigurationException::with_thrown(message, ErrorCause::Shared(Arc::new(failure))));
     }
     for candidate in LOG_LEVELS {
       if candidate <= level {
@@ -879,4 +887,15 @@ fn finite_duration(duration: core::time::Duration) -> String {
     | 1 => String::from("1 millisecond"),
     | millis => format!("{millis} milliseconds"),
   }
+}
+
+/// Builds the `ConfigurationException` wrapping a `LoggerInitializationException`
+/// when `name` did not answer `LoggerInitialized` (`event/Logging.scala:183, 236-238`).
+fn logger_init_failure(name: &str, sent: &str) -> ConfigurationException {
+  let failure = LoggerInitializationException::new(format!(
+    "Logger {name} did not respond with LoggerInitialized, sent instead {sent}"
+  ));
+  let message =
+    format!("Could not start logger due to [{}: {failure}]", LoggerInitializationException::PEKKO_CLASS_NAME);
+  ConfigurationException::with_thrown(message, ErrorCause::Shared(Arc::new(failure)))
 }
