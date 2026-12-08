@@ -52,7 +52,7 @@ use std::{
 use fraktor_actor_kernel::kernel::{
   actor::{Actor, ActorContext, Props},
   actor_ref::ActorRef,
-  actor_system::{ActorSystem, WeakActorSystem},
+  actor::actor_system::{ActorSystem, WeakActorSystem},
   message::Message,
 };
 use no_std_reentry_verify::system_declaring;

@@ -468,7 +468,7 @@ impl LightArrayRevolverScheduler {
 
   /// Creates a new revolving-wheel scheduler with an optional [`FailureCatcher`]
   /// whose wheel origin is captured lazily on first use, avoiding eager clock
-  /// reads during [`ActorSystem`](crate::kernel::actor_system::ActorSystem)
+  /// reads during [`ActorSystem`](crate::kernel::actor::actor_system::ActorSystem)
   /// construction.
   pub(crate) fn new_with_catcher(
     settings: SchedulerSettings,

@@ -31,9 +31,9 @@ use spin::Mutex;
 
 use super::*;
 use crate::kernel::{
+  actor::actor_system::WeakActorSystem,
   actor::dispatch_settings::{DispatchSettings, MailboxDefinition},
   actor_path::RootActorPath,
-  actor_system::WeakActorSystem,
   address::Address,
   dispatch::Mailbox,
   executor::{ActorCell, SharedTables},

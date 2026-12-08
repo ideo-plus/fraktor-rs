@@ -37,9 +37,9 @@ use core::time::Duration;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
+use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;

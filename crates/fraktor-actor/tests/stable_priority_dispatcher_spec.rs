@@ -22,11 +22,11 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::CondvarQueueConditionFactory;
+use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
   DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics,
 };
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{
   BoundedPriorityQueue, MessagePriority, MessageQueue, MessageQueueFactory, PriorityQueue,
 };

@@ -46,7 +46,7 @@ impl Drop for ExecuteGuard<'_> {
 /// outside the system's permit otherwise.
 ///
 /// Plays the part of `system.dispatchers.internalDispatcher` for
-/// [`CoordinatedShutdown`](crate::kernel::actor_system::coordinated_shutdown::CoordinatedShutdown)
+/// [`CoordinatedShutdown`](crate::kernel::actor::actor_system::coordinated_shutdown::CoordinatedShutdown)
 /// (`CoordinatedShutdown.scala:717`), so a waker never polls a shutdown task
 /// synchronously on the waking thread or while the system's permit is held.
 pub(crate) struct InternalTaskExecutor {

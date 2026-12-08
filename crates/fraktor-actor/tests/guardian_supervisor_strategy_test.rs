@@ -42,12 +42,12 @@ use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
 use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;

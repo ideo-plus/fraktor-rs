@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 
 const TIMER: Duration = Duration::from_millis(50);

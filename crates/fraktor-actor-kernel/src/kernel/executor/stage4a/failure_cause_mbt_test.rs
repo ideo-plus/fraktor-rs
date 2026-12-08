@@ -50,9 +50,9 @@ use serde::Deserialize;
 
 use super::with_catcher;
 use crate::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{Actor, ActorContext, Props},
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   message::Message,
   supervision::{Directive, FailureCause, FailureKind, SupervisorStrategy},
   sync::Arc,

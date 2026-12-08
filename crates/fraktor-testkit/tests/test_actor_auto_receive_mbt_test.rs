@@ -59,12 +59,12 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_system::{ActorSystem, WeakActorSystem},
   actor::{
     logging::{Error, LogEvent},
     Actor, ActorContext, ActorIdentity, DeadLetter, Identify, Kill, PoisonPill, Props, Terminated,
   },
   actor_ref::ActorRef,
-  actor_system::{ActorSystem, WeakActorSystem},
   event::EventClass,
   message::Message,
   supervision::{FailureCause, SupervisorStrategy},

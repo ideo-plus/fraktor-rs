@@ -24,10 +24,10 @@ use core::fmt;
 use std::sync::Mutex;
 
 use super::FailureDescriptions;
+use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::logging::{Error, LogEvent};
 use crate::kernel::actor::{Actor, ActorContext, Props};
 use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::setup::ActorSystemSetup;

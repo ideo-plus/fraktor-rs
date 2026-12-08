@@ -32,8 +32,8 @@ use serde::Deserialize;
 
 use super::super::EventStream;
 use crate::kernel::{
+  actor::actor_system::ActorSystem,
   actor::logging::{LogLevel, StandardOutLogger},
-  actor_system::ActorSystem,
   sync::Arc,
   tests::ChannelBoundary,
 };

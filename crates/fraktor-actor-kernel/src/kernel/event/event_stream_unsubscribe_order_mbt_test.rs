@@ -57,12 +57,12 @@ use serde::Deserialize;
 
 use super::super::EventStream;
 use crate::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{
     logging::{Debug, LogEvent},
     DebugSettings,
   },
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   event::EventClass,
   message::Message,
   setup::ActorSystemSetup,

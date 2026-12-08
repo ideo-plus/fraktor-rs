@@ -23,7 +23,7 @@ use std::thread;
 use std::time::Duration;
 
 use fraktor_actor_adaptor_tokio::{TokioSpawner, TokioTickDriver};
-use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, DriveControl};
+use fraktor_actor_kernel::kernel::actor::actor_system::{ActorSystem, DriveControl};
 use fraktor_actor_port::scheduler::{SchedulerTick, TickOutcome};
 use serde::Deserialize;
 use tokio::runtime::Builder;

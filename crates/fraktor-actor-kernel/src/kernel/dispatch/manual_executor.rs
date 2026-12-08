@@ -21,9 +21,9 @@ use alloc::vec::Vec;
 
 use portable_atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use crate::kernel::actor_ref::ActorRef;
 #[cfg(feature = "blocking-api")]
-use crate::kernel::actor_system::WaitDrivers;
+use crate::kernel::actor::actor_system::WaitDrivers;
+use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::CallingThreadRunner;
 use crate::kernel::dispatch::DispatcherPool;
 use crate::kernel::dispatch::Mailbox;

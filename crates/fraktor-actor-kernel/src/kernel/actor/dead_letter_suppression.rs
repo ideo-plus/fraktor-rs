@@ -24,7 +24,7 @@
 /// marker with `isInstanceOf` at run time; Rust cannot test trait
 /// membership at run time, so a type that implements this trait must also
 /// be registered with
-/// [`ActorSystem::register_dead_letter_suppression`](crate::kernel::actor_system::ActorSystem::register_dead_letter_suppression),
+/// [`ActorSystem::register_dead_letter_suppression`](crate::kernel::actor::actor_system::ActorSystem::register_dead_letter_suppression),
 /// which records its `TypeId` in the table the routing rules read. The
 /// trait itself carries no behaviour; it exists so the intent is visible at
 /// the type, as in Pekko.

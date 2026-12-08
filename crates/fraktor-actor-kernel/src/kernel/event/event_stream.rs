@@ -29,6 +29,7 @@ use core::any::Any;
 use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering;
 
+use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::Debug;
 use crate::kernel::actor::logging::DefaultLoggingFilter;
 use crate::kernel::actor::logging::Error;
@@ -52,7 +53,6 @@ use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 #[cfg(not(feature = "blocking-api"))]
 use crate::kernel::actor_ref::{next_actor_id, next_actor_ref};
-use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::event::event_stream_bus::EventStreamBusWeak;
 use crate::kernel::event::reentrant_guard::ReentrantGuard;
 use crate::kernel::event::EventClass;

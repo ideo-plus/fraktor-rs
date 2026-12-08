@@ -27,7 +27,7 @@ use crate::kernel::actor::logging::LogLevel;
 /// applies to the system's event stream at start (`event/Logging.scala`). The
 /// port has no configuration layer, so the value is handed in as a typed setup
 /// value, which
-/// [`ActorSystem::with_setup`](crate::kernel::actor_system::ActorSystem::with_setup)
+/// [`ActorSystem::with_setup`](crate::kernel::actor::actor_system::ActorSystem::with_setup)
 /// reads before any actor starts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LoggingSettings {

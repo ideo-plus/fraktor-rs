@@ -22,6 +22,7 @@
 
 //! The view an actor gets while it handles one message.
 
+use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::{ActorLogClass, Mdc};
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
@@ -43,7 +44,6 @@ use crate::kernel::actor::TimerSchedulerImpl;
 use crate::kernel::actor::WatchNotice;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::event::EventStream;
 use crate::kernel::executor::{CellLocalState, DeferredReply, SharedTables};

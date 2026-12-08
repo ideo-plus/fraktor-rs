@@ -25,9 +25,9 @@ use std::sync::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
+  actor::actor_system::ActorSystem,
   actor::{Actor, ActorContext, PoolKind, Props, RouterConfig, Terminated},
   actor_ref::ActorRef,
-  actor_system::ActorSystem,
   message::Message,
   routing::{AdjustPoolSize, GetRoutees, Routee, Routees},
   supervision::{Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy},

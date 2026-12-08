@@ -21,7 +21,7 @@ use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use fraktor_actor_adaptor_tokio::{TokioChannel, TokioSpawner};
-use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, DriveControl};
+use fraktor_actor_kernel::kernel::actor::actor_system::{ActorSystem, DriveControl};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::Envelope;
 use fraktor_actor_port::{AsyncWakeSignal, Transport, WakeSignal};

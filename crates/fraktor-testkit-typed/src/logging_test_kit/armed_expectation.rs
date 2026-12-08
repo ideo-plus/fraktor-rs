@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 
 use crate::logging_test_kit::{armed_filter::ArmedFilter, log_listener::LogListener};
 

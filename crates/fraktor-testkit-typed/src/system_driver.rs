@@ -18,7 +18,7 @@
 
 use std::time::{Duration, Instant};
 
-use fraktor_actor_kernel::kernel::actor_system::WeakActorSystem;
+use fraktor_actor_kernel::kernel::actor::actor_system::WeakActorSystem;
 
 /// The longest a wait sleeps at the boundary before it checks again.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);

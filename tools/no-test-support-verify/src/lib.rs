@@ -20,7 +20,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 use fraktor_actor_kernel::kernel::{
-  actor::ActorContext, actor_path::ActorPath, actor_ref::ActorRef, actor_system::WeakActorSystem,
+  actor::ActorContext, actor_path::ActorPath, actor_ref::ActorRef, actor::actor_system::WeakActorSystem,
 };
 
 /// R1: Verifies that `ActorContext::system`, `WeakActorSystem::dead_letters`,
@@ -40,13 +40,13 @@ pub fn exercise_public_system_api(
 /// as before #931 S7 (#947, #730): not its error,
 ///
 /// ```compile_fail,E0432
-/// use fraktor_actor_kernel::kernel::actor_system::TerminationWaitError;
+/// use fraktor_actor_kernel::kernel::actor::actor_system::TerminationWaitError;
 /// ```
 ///
 /// and not `ActorSystem::close`.
 ///
 /// ```compile_fail,E0599
-/// fn close(system: &mut fraktor_actor_kernel::kernel::actor_system::ActorSystem) {
+/// fn close(system: &mut fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem) {
 ///   let _ = system.close();
 /// }
 /// ```
