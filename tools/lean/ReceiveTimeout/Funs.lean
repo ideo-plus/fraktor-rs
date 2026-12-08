@@ -96,7 +96,7 @@ def
   ok { self with timeout, version := i }
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask> for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}::eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:33-26:42
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:26-26:35
     Visibility: public -/
 def
   receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask.eq
@@ -131,7 +131,7 @@ def
   else ok false
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask> for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:33-26:42 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:26-26:35 -/
 @[reducible]
 impl_def
   receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask

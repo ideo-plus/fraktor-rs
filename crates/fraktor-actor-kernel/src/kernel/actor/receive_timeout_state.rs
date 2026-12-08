@@ -23,7 +23,7 @@ use fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutState as DomainR
 use crate::kernel::actor::ReceiveTimeoutSetting;
 
 /// Kernel adapter around the pure domain [`DomainReceiveTimeoutState`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(crate) struct ReceiveTimeoutState(DomainReceiveTimeoutState);
 
 impl ReceiveTimeoutState {

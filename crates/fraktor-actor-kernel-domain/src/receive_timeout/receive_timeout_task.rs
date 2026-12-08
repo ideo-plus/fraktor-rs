@@ -23,7 +23,7 @@ use core::time::Duration;
 /// Mirrors the `task` of Pekko's `dungeon.ReceiveTimeout.State`: a
 /// `Cancellable` that is empty, that is still to run, or that has run and
 /// put its `ReceiveTimeout` in the mailbox.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum ReceiveTimeoutTask {
   /// No firing is scheduled.
   Empty,

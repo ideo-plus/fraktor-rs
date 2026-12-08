@@ -28,7 +28,7 @@ use crate::receive_timeout::{ReceiveTimeoutSetting, ReceiveTimeoutTask};
 /// Pekko. The version is compared only across one handling, as in the
 /// original; it never suppresses a `ReceiveTimeout` that already reached
 /// the mailbox, which is always delivered.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct ReceiveTimeoutState {
   timeout: ReceiveTimeoutSetting,
   task: ReceiveTimeoutTask,

@@ -34,10 +34,9 @@
 //! context has a log (#1336).
 //!
 //! "signal PostStop to the latest unstashed behavior on failure" expects the
-//! failure's error through `LoggingTestKit` (#1395); it is written and ignored
-//! while the `ActorTestKit` cannot pass the setup that gives the error of a
-//! `TestException` panic its text (#1796). The other eight cases wait for
-//! supervision (#1397).
+//! failure's error through `LoggingTestKit` (#1395); the `ActorTestKit`'s
+//! system gives the error of a `TestException` panic its text (#1796). The
+//! other eight cases wait for supervision (#1397).
 
 use std::{panic::panic_any, sync::Mutex};
 
@@ -580,7 +579,6 @@ fn test_post_stop(
 }
 
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1796"]
 fn unstashing_must_signal_post_stop_to_the_latest_unstashed_behavior_on_failure() {
   let kit = ActorTestKit::new("StashSpec");
   let probe = kit.create_test_probe::<String>();

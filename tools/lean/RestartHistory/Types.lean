@@ -21,6 +21,57 @@ set_option maxRecDepth 2048
 
 namespace fraktor_actor_kernel_domain
 
+/-- [fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 22:0-31:1
+    Visibility: public -/
+@[discriminant isize]
+inductive event.logger_init_reply.LoggerInitReply where
+| LoggerInitialized : event.logger_init_reply.LoggerInitReply
+| Unexpected : event.logger_init_reply.LoggerInitReply
+| TimedOut : event.logger_init_reply.LoggerInitReply
+| AskFailed : event.logger_init_reply.LoggerInitReply
+
+/-- [fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 24:0-33:1
+    Visibility: public -/
+@[discriminant isize]
+inductive event.logger_init_verdict.LoggerInitVerdict where
+| Start : event.logger_init_verdict.LoggerInitVerdict
+| FailWithWarning : event.logger_init_verdict.LoggerInitVerdict
+| FailUnexpected : event.logger_init_verdict.LoggerInitVerdict
+| FailAsk : event.logger_init_verdict.LoggerInitVerdict
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 27:0-34:1
+    Visibility: public -/
+@[discriminant isize]
+inductive receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting where
+| Undefined : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting
+| Infinite : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting
+| Finite :
+  core.time.Duration →
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 27:0-39:1
+    Visibility: public -/
+@[discriminant isize]
+inductive receive_timeout.receive_timeout_task.ReceiveTimeoutTask where
+| Empty : receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+| Scheduled :
+  core.time.Duration →
+  core.time.Duration →
+  receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+| Fired : receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 32:0-36:1
+    Visibility: public -/
+structure receive_timeout.receive_timeout_state.ReceiveTimeoutState where
+  timeout : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting
+  task : receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+  version : Std.U32
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory]
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 37:0-40:1
     Visibility: public -/

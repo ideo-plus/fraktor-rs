@@ -33,7 +33,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::supervision::RunOutcome;
 
 use crate::default_timeout::DefaultTimeout;
-use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
+use crate::test_actor_ref::{StartWaitStep, CALLING_THREAD_DISPATCHER_ID};
 
 #[cfg(test)]
 #[path = "test_fsm_ref_value_test.rs"]
@@ -261,30 +261,38 @@ where
       | Some(_) => props,
       | None => props.with_dispatcher(CALLING_THREAD_DISPATCHER_ID),
     };
+    // Resolve the supervisor before spawning so a pooled factory that blocks
+    // while holding the system's permit cannot stall a post-spawn permit lend.
+    let supervisor_ref = match supervisor {
+      | Some(parent) => parent.clone(),
+      | None => system.guardian(),
+    };
     let actor_handle = ActorHandle::new();
     let actor_ref = weak_system.try_spawn_test_actor(supervisor, props, name, actor_handle)?;
-    let supervisor = match supervisor {
-      | Some(parent) => parent.clone(),
-      | None => weak_system.resolve_actor_ref(&actor_ref.path().parent()),
-    };
-    // A machine on the calling-thread dispatcher has started or stopped by
-    // now: its spawn ran it on this thread. One on a dispatcher the caller
-    // named starts in its own run, here or on the dispatcher's threads, so
-    // the system is driven until the machine has started or stopped, and
-    // otherwise waited for up to the default timeout, as Pekko's
-    // `underlyingActor` asks the actor with `TestKitExtension.DefaultTimeout`
-    // while it has not started (`TestActorRef.scala:124-133`). A machine the
-    // supervisor stopped during its start fails the constructor instead of
-    // handing out a reference whose reads would keep answering with the
-    // starting state.
+    let supervisor = supervisor_ref;
+    // The wait checks startup and termination without taking the system's
+    // permit (mirroring Pekko's `isTerminated` = `mailbox.isClosed` and
+    // `DefaultTimeout` ask in `TestActorRef.scala:124-133`) and drives the
+    // system with `try_run_one`, so a pooled factory that blocks while
+    // holding the permit never prevents the deadline check from firing.
     let deadline = Instant::now() + DefaultTimeout::timeout(system).duration();
-    while !handle.has_started() && !system.is_actor_terminated(&actor_ref) {
-      assert!(Instant::now() < deadline, "the machine at {} did not start in time", actor_ref.path());
-      if !system.run_one() {
-        std::thread::sleep(Duration::from_millis(1));
+    loop {
+      // Read `actor_gone` before `has_started` so startup observed before
+      // termination is never inverted by a worker completing both in between.
+      let actor_gone = actor_ref.is_mailbox_closed();
+      let has_started = handle.has_started();
+      match StartWaitStep::decide(has_started, actor_gone, Instant::now() < deadline, true) {
+        | StartWaitStep::Started => break,
+        | StartWaitStep::FailedToStart => panic!("the machine at {} failed to start", actor_ref.path()),
+        | StartWaitStep::TimedOut => panic!("the machine at {} did not start in time", actor_ref.path()),
+        | StartWaitStep::DriveNonBlocking => {
+          if StartWaitStep::should_sleep(system.try_run_one()) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(StartWaitStep::bounded_sleep(remaining, Duration::from_millis(1)));
+          }
+        },
       }
     }
-    assert!(!system.is_actor_terminated(&actor_ref), "the machine at {} failed to start", actor_ref.path());
     handle.set_actor_ref(actor_ref.clone());
     let name = actor_ref.path().name().to_string();
     let stop_driver = Arc::new(AtomicBool::new(false));

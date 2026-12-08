@@ -16,6 +16,8 @@
 
 //! The logging settings of an actor system.
 
+use core::time::Duration;
+
 use crate::kernel::actor::logging::LogLevel;
 
 /// The `pekko.loglevel` that an actor system sets on its event stream when it
@@ -31,6 +33,7 @@ use crate::kernel::actor::logging::LogLevel;
 pub struct LoggingSettings {
   log_level: LogLevel,
   stdout_log_level: LogLevel,
+  logger_startup_timeout: Duration,
 }
 
 impl crate::kernel::setup::Setup for LoggingSettings {}
@@ -43,9 +46,14 @@ impl Default for LoggingSettings {
 
 impl LoggingSettings {
   /// Returns the settings Pekko's `reference.conf` gives by default:
-  /// `pekko.loglevel = "INFO"` and `pekko.stdout-loglevel = "WARNING"`.
+  /// `pekko.loglevel = "INFO"`, `pekko.stdout-loglevel = "WARNING"` and
+  /// `pekko.logger-startup-timeout = 5s` (`reference.conf:36`).
   pub const fn defaults() -> Self {
-    Self { log_level: LogLevel::Info, stdout_log_level: LogLevel::Warning }
+    Self {
+      log_level: LogLevel::Info,
+      stdout_log_level: LogLevel::Warning,
+      logger_startup_timeout: Duration::from_secs(5),
+    }
   }
 
   /// Returns a copy of these settings with `pekko.loglevel` set to `level`.
@@ -76,5 +84,21 @@ impl LoggingSettings {
   /// Returns `pekko.stdout-loglevel`.
   pub const fn stdout_log_level(&self) -> LogLevel {
     self.stdout_log_level
+  }
+
+  /// Returns a copy of these settings with `pekko.logger-startup-timeout` set
+  /// to `timeout`: how long
+  /// [`EventStream::start_default_loggers`](crate::kernel::event::EventStream::start_default_loggers)
+  /// waits for each logger to answer `InitializeLogger`, as Pekko's
+  /// `Settings.LoggerStartTimeout` (`ActorSystem.scala:438`).
+  #[must_use]
+  pub const fn with_logger_startup_timeout(mut self, timeout: Duration) -> Self {
+    self.logger_startup_timeout = timeout;
+    self
+  }
+
+  /// Returns `pekko.logger-startup-timeout`.
+  pub const fn logger_startup_timeout(&self) -> Duration {
+    self.logger_startup_timeout
   }
 }

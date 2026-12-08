@@ -23,7 +23,7 @@ use core::time::Duration;
 /// Mirrors the `scala.concurrent.duration.Duration` values that
 /// `ActorContext.setReceiveTimeout` accepts: `Undefined` and `Infinite` turn
 /// the timeout off, and `Finite` turns it on.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum ReceiveTimeoutSetting {
   /// `Duration.Undefined`: no receive timeout is in effect.
   Undefined,

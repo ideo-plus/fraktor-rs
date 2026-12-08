@@ -36,6 +36,10 @@ class CheckPrEntryTest(unittest.TestCase):
         (self.repo / "scripts").mkdir(parents=True)
         shutil.copy(SCRIPTS / "check_pr.sh", self.repo / "scripts" / "check_pr.sh")
         self.write(self.repo / "scripts" / "local_rust_pause_guard.py", RECORD_PY)
+        self.write(
+            self.repo / "scripts" / "select_formal_targets.py",
+            'import json; print(json.dumps({"kind": "none", "targets": []}))\n',
+        )
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.write(self.bin / "cargo", RECORD)
@@ -64,7 +68,10 @@ class CheckPrEntryTest(unittest.TestCase):
     def test_the_machine_heavy_queue_runs_the_check_when_it_is_on_path(self) -> None:
         self.write(self.bin / "heavy-queue", RECORD)
         calls = self.run_entry()
-        self.assertEqual(calls[-1], f"heavy-queue run -- bash {self.repo.resolve()}/scripts/check_pr.sh")
+        self.assertEqual(
+            calls[-1],
+            f"heavy-queue run -- env FRAKTOR_CHECK_PR_QUEUED=1 bash {self.repo.resolve()}/scripts/check_pr.sh --core-only",
+        )
 
     def test_without_heavy_queue_the_check_stops_and_says_where_to_get_it(self) -> None:
         calls = self.run_entry(code=2)
@@ -76,7 +83,7 @@ class CheckPrEntryTest(unittest.TestCase):
         self.write(self.bin / "heavy-queue", RECORD)
         self.write(self.bin / "heavy-queue-remote-check", RECORD)
         calls = self.run_entry("--all")
-        self.assertEqual(calls[-1], f"heavy-queue-remote-check --repo {self.repo.resolve()} --all")
+        self.assertEqual(calls[-1], f"heavy-queue-remote-check --repo {self.repo.resolve()} --core-only --all")
         self.assertNotIn("heavy-queue run", "\n".join(calls))
         self.assertNotIn("cargo", "\n".join(calls))
 
@@ -84,7 +91,10 @@ class CheckPrEntryTest(unittest.TestCase):
         self.write(self.bin / "heavy-queue", RECORD)
         self.write(self.bin / "heavy-queue-remote-check", RECORD)
         calls = self.run_entry(FRAKTOR_CHECK_PR_LOCAL="1")
-        self.assertEqual(calls[-1], f"heavy-queue run -- bash {self.repo.resolve()}/scripts/check_pr.sh")
+        self.assertEqual(
+            calls[-1],
+            f"heavy-queue run -- env FRAKTOR_CHECK_PR_QUEUED=1 bash {self.repo.resolve()}/scripts/check_pr.sh --core-only",
+        )
         self.assertNotIn("heavy-queue-remote-check", "\n".join(calls))
 
 

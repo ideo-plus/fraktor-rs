@@ -34,14 +34,8 @@
 //   receive, the queued messages are echoed in the order they were sent, and
 //   the actor handled exactly one more message than it was queued.
 
-// The replay runs the actor on a dispatcher the recipe names, the hand-driven
-// default one, whose mailbox runs when the test drives the system: Pekko keeps
-// a dispatcher a `TestActorRef` or `TestFSMRef` recipe names
-// (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
-// calling-thread dispatcher, handles a message on the sender's thread (#259);
-// the same invariants of that default are not yet modelled or replayed here,
-// and #1972 rewrites them.
-//
+// The default CallingThread dispatcher delivers `tell` synchronously on the
+// caller's thread (`CallingThreadDispatcher.scala:232-246`, #259, #1972).
 
 use core::any::Any;
 use std::panic::{self, AssertUnwindSafe};
@@ -107,15 +101,6 @@ impl SplitMix64 {
 
 // ---------------------------------------------------------------------------
 // Helpers
-
-/// Names the hand-driven default dispatcher, so the actor keeps the delivery
-/// the I3, I12 and P5 properties were written for: a `tell` waits until the
-/// test drives the system. The default of `TestActorRef`, the calling-thread
-/// dispatcher, runs it on the sender's thread (#259); those properties of the
-/// default are not yet written (see the module comment).
-fn hand_driven(props: Props) -> Props {
-  props.with_dispatcher(DEFAULT_DISPATCHER_ID)
-}
 
 fn user_guardian_path() -> ActorPath {
   ActorPath::from_string(&format!("pekko://{SPEC_SYSTEM_NAME}")).expect("the root path parses").with_child("user")
@@ -694,8 +679,7 @@ fn p5_a_read_after_the_stop_ends_at_once() {
     let sink = dead.clone();
     let subscriber = spec.system_mut().actor_of(Props::new(move || DeadLetterSink { dead: sink.clone() }));
     spec.system().event_stream().subscribe(Some(subscriber), EventClass::of::<DeadLetter>());
-    let reference =
-      TestActorRef::from_props(spec.system_mut(), hand_driven(Props::new(|| P5Actor { restarted: false })));
+    let reference = TestActorRef::from_props(spec.system_mut(), Props::new(|| P5Actor { restarted: false }));
     let target = reference.actor_ref();
     match stop {
       | P5Stop::PoisonPill => reference.tell(PoisonPill, sender.clone()),
@@ -703,10 +687,10 @@ fn p5_a_read_after_the_stop_ends_at_once() {
         reference.tell(Kill, sender.clone());
       }),
       | P5Stop::DuringRead => {
-        // The stop request is ahead of the snapshot probe in the mailbox.
-        // The read drives the handler, which asks to stop before the probe runs.
+        // On CallingThread, `"stop"` runs synchronously inside `tell` and
+        // closes the mailbox before the subsequent snapshot read.
         reference.tell("stop", sender.clone());
-        assert!(!reference.is_terminated(), "seed {SEED:#x} case {case}: the read must start before the stop");
+        assert!(reference.is_terminated(), "seed {SEED:#x} case {case}: synchronous stop terminates before read");
         assert_snapshot_ends_at_stop(&reference, &spec, case);
       },
       | P5Stop::AfterRestart => {
@@ -956,7 +940,6 @@ impl ReadDeadlines {
       assert!(failing_attempt != Some(attempt), "expected");
       TimeoutCounter { clock: clock.clone(), starts: starts.clone(), deliveries: deliveries.clone(), initial }
     })
-    .with_dispatcher(DEFAULT_DISPATCHER_ID)
   }
 
   fn restarting_parent(&mut self) -> ActorRef {
@@ -991,9 +974,11 @@ impl ReadDeadlines {
     self.spec.terminate();
   }
 
-  fn queue_start_and_clock_advance(&self) -> TestActorRef {
+  fn queue_start_and_clock_advance(&mut self) -> TestActorRef {
+    let parent = self.restarting_parent();
     self.spec.system().register_not_influence_receive_timeout::<AdvanceClock>();
-    let reference = TestActorRef::from_props(self.spec.system().downgrade(), self.props(TEN_SECONDS));
+    let props = self.props_failing_on(TEN_SECONDS, Some(1));
+    let reference = TestActorRef::from_props_with_supervisor(self.spec.system().downgrade(), props, &parent);
     reference.tell(AdvanceClock, self.spec.system().dead_letters());
     assert_eq!(self.starts.load(Ordering::Relaxed), 0);
     assert_eq!(self.clock.monotonic(), Duration::ZERO);
@@ -1058,7 +1043,7 @@ fn i3_explicit_probe_rearms_the_deadline() {
 fn i3_clock_advance_without_read_keeps_the_deadline() {
   let mut world = ReadDeadlines::new();
   let _reference = world.queue_start_and_clock_advance();
-  world.spec.system_mut().run_until_idle();
+  ReadDeadlines::expected_failures().intercept_any(world.spec.system_mut(), || {});
   assert_eq!(world.clock.monotonic(), Duration::from_secs(5));
   world.assert_deliveries([0, 1, 1, 1]);
 }
@@ -1067,7 +1052,9 @@ fn i3_clock_advance_without_read_keeps_the_deadline() {
 fn i3_unstarted_receive_timeout_read_rearms_the_deadline() {
   let mut world = ReadDeadlines::new();
   let reference = world.queue_start_and_clock_advance();
-  assert_eq!(reference.receive_timeout(), TEN_SECONDS);
+  let setting =
+    ReadDeadlines::expected_failures().intercept_any(world.spec.system_mut(), || reference.receive_timeout());
+  assert_eq!(setting, TEN_SECONDS);
   assert_eq!(world.starts.load(Ordering::Relaxed), 1);
   assert_eq!(world.clock.monotonic(), Duration::from_secs(5));
   world.assert_deliveries([0, 0, 0, 1]);
@@ -1077,7 +1064,9 @@ fn i3_unstarted_receive_timeout_read_rearms_the_deadline() {
 fn i3_unstarted_underlying_snapshot_read_rearms_the_deadline() {
   let mut world = ReadDeadlines::new();
   let reference = world.queue_start_and_clock_advance();
-  assert_eq!(reference.underlying_snapshot::<u32>(), 73);
+  let snapshot = ReadDeadlines::expected_failures()
+    .intercept_any(world.spec.system_mut(), || reference.underlying_snapshot::<u32>());
+  assert_eq!(snapshot, 73);
   assert_eq!(world.starts.load(Ordering::Relaxed), 1);
   assert_eq!(world.clock.monotonic(), Duration::from_secs(5));
   world.assert_deliveries([0, 0, 0, 1]);
@@ -1110,17 +1099,12 @@ fn i3_started_read_after_a_failed_restart_keeps_the_deadline() {
 #[test]
 fn i3_read_queued_after_a_failed_start_rearms_the_deadline() {
   let mut world = ReadDeadlines::new();
-  let step_boundary = world.spec.system_mut().actor_of(Props::new(|| Idle));
   let parent = world.restarting_parent();
   world.spec.system().register_not_influence_receive_timeout::<AdvanceClock>();
   let props = world.props_failing_on(TEN_SECONDS, Some(1));
   let reference = TestActorRef::from_props_with_supervisor(world.spec.system().downgrade(), props, &parent);
   let sender = world.spec.system().dead_letters();
-  reference.tell(AdvanceClock, sender.clone());
-  // run_one skips system-only turns. Give it a message after the child's
-  // Create and before the parent's Failed so the read begins before the retry.
-  step_boundary.tell((), sender);
-  assert!(world.spec.system_mut().run_one());
+  reference.tell(AdvanceClock, sender);
   assert_eq!(world.constructions.load(Ordering::Relaxed), 1);
   assert_eq!(world.starts.load(Ordering::Relaxed), 0);
   let setting =
@@ -1136,11 +1120,11 @@ fn i3_read_queued_after_a_failed_start_rearms_the_deadline() {
 fn i3_started_read_preserves_one_already_queued_timeout() {
   let mut world = ReadDeadlines::new();
   let reference = world.started(ReceiveTimeoutSetting::Undefined);
-  let setting = ReceiveTimeoutSetting::Finite(Duration::ZERO);
-  // The earlier command queues the immediate notification behind the getter's probe.
-  reference.tell(setting, world.spec.system().dead_letters());
-  assert_eq!(reference.receive_timeout(), setting);
-  assert_eq!(world.deliveries.load(Ordering::Relaxed), 0);
+  reference.tell(TEN_SECONDS, world.spec.system().dead_letters());
+  // Advance past the deadline; reading `receive_timeout` must not cancel or
+  // swallow the already-due `ReceiveTimeout`.
+  world.advance_to(10);
+  assert_eq!(reference.receive_timeout(), TEN_SECONDS);
   world.spec.system_mut().run_until_idle();
   assert_eq!(world.deliveries.load(Ordering::Relaxed), 1);
   world.spec.terminate();
@@ -1252,11 +1236,10 @@ impl HeldDecision {
       instance: Instance { generation: generations.fetch_add(1, Ordering::Relaxed) + 1, failures: 0 },
       raised: child_raised.clone(),
     });
-    let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), hand_driven(props), &parent);
+    let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &parent);
     assert_eq!(child.underlying_snapshot::<Instance>(), Instance { generation: 1, failures: 0 });
     spec.system_mut().run_until_idle();
     child.tell(Fail, spec.system().dead_letters());
-    assert!(spec.system_mut().run_one(), "the child handles its failing message");
     assert_eq!(raised.load(Ordering::Relaxed), 1, "fixed input: the child has failed");
     assert_eq!(decisions.load(Ordering::Relaxed), 0, "fixed input: the parent's decision is still pending");
     assert!(!child.is_terminated(), "fixed input: the failed child is suspended, not stopped");
@@ -1454,7 +1437,7 @@ impl WaitingForGrandchild {
       pre_restarts: child_pre_restarts.clone(),
       grandchild_stopped: child_grandchild_stopped.clone(),
     });
-    let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), hand_driven(props), &parent);
+    let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &parent);
     spec.system_mut().run_until_idle();
     Self { spec, decisions, pre_restarts, grandchild_stopped, step_boundary, child }
   }
@@ -1497,7 +1480,7 @@ fn i12_read_of_a_child_suspended_by_its_failed_parent_returns_the_instance() {
     instance: Instance { generation: 7, failures: 0 },
     raised: child_raised.clone(),
   });
-  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), hand_driven(props), &parent);
+  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &parent);
   spec.system_mut().run_until_idle();
   parent.tell(Fail, spec.system().dead_letters());
   assert!(spec.system_mut().run_one(), "the parent handles its failing message");
@@ -1586,7 +1569,7 @@ fn i12_read_of_a_grandchild_suspended_through_its_parent_returns_the_instance() 
     instance: Instance { generation: 9, failures: 0 },
     raised: child_raised.clone(),
   });
-  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), hand_driven(props), &middle);
+  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &middle);
   spec.system_mut().run_until_idle();
   failing.tell(Fail, spec.system().dead_letters());
   assert!(spec.system_mut().run_one(), "the failing actor handles its failing message");
@@ -1612,6 +1595,14 @@ struct PostRestartFailsOnce {
 }
 
 impl Actor for PostRestartFailsOnce {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    // A plain hand-driven grandchild defers `finishRecreate` until its own
+    // termination turn, so the failing `post_restart` runs outside the
+    // parent's system-message drain and leaves the parent's second decision
+    // pending for observation.
+    let _ = context.actor_of(Props::new(|| Idle), "grandchild").expect("the grandchild starts");
+  }
+
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     self.failing.receive(context, message);
   }
@@ -1650,13 +1641,15 @@ fn i12_read_after_a_failed_post_restart_returns_the_fresh_instance() {
     },
     post_restarts: child_post_restarts.clone(),
   });
-  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), hand_driven(props), &parent);
+  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &parent);
   spec.system_mut().run_until_idle();
   let sender = spec.system().dead_letters();
   child.tell(Fail, sender.clone());
-  assert!(spec.system_mut().run_one(), "the child handles its failing message");
-  // run_one skips system-only turns. The idle actor's message stops it after
-  // the parent's first decision, and again after the child's restart.
+  // First step runs the parent's Restart decision, which synchronously runs
+  // `pre_restart` on the CallingThread child and asks the plain grandchild to
+  // stop. Second step stops the grandchild, whose termination notice runs
+  // `finishRecreate` and the failing `post_restart` synchronously, queuing the
+  // second `Failed` on the parent without running it yet.
   step_boundary.tell((), sender.clone());
   assert!(spec.system_mut().run_one(), "the idle actor takes the first step message");
   assert_eq!(decisions.load(Ordering::Relaxed), 1, "fixed input: the parent has decided on a restart");
@@ -1680,10 +1673,8 @@ fn i12_read_after_a_failed_post_restart_returns_the_fresh_instance() {
 fn i12_read_while_a_restart_waits_for_children_returns_the_retained_instance() {
   let mut world = WaitingForGrandchild::new();
   world.child.tell(Fail, world.spec.system().dead_letters());
-  assert!(world.spec.system_mut().run_one(), "the child handles its failing message");
   world.step();
   assert_eq!(world.decisions.load(Ordering::Relaxed), 1, "fixed input: the parent has decided on a restart");
-  world.step();
   assert_eq!(world.pre_restarts.load(Ordering::Relaxed), 1, "fixed input: pre_restart has run on the old instance");
   assert!(!world.grandchild_stopped(), "fixed input: the restart waits for the grandchild");
 
@@ -1710,7 +1701,6 @@ fn i12_read_while_a_stop_waits_for_children_returns_the_retained_instance() {
   let mut world = WaitingForGrandchild::new();
   let child = world.child.actor_ref();
   world.spec.system_mut().stop(&child);
-  world.step();
   assert!(!world.grandchild_stopped(), "fixed input: the stop waits for the grandchild");
   assert!(!world.child.is_terminated(), "fixed input: the child has not finished its stop");
 
