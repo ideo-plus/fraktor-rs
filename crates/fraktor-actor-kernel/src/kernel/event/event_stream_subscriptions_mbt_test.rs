@@ -49,6 +49,8 @@ const SILENT_LOGGER: &str = "silentLoggerIsNotStartedTest";
 const WRONG_LOGGER: &str = "wrongLoggerIsNotStartedTest";
 const ANSWERING_LOGGER: &str = "answeringLoggerStartsTest";
 const START_LOGGERS_DEBUG: &str = "startLoggersPublishesDebugTest";
+const ANSWERING_STARTUP_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
+const SILENT_STARTUP_TIMEOUT: core::time::Duration = core::time::Duration::from_millis(20);
 
 struct Parent;
 struct Child;
@@ -171,6 +173,15 @@ enum Answer {
   SomethingElse,
 }
 
+impl Answer {
+  const fn startup_timeout(self) -> core::time::Duration {
+    match self {
+      | Self::LoggerInitialized | Self::SomethingElse => ANSWERING_STARTUP_TIMEOUT,
+      | Self::Nothing => SILENT_STARTUP_TIMEOUT,
+    }
+  }
+}
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag", content = "value")]
 enum LoggerLevel {
@@ -221,7 +232,6 @@ impl World {
   fn new() -> Self {
     let mut system = ActorSystem::new("EventStreamSubscriptionsMbt", Arc::new(ChannelBoundary::new()));
     let stream = EventStream::new(system.downgrade(), false);
-    stream.set_logger_startup_timeout(core::time::Duration::from_millis(20));
     let (sender, inbox) = mpsc::channel();
     let (ask, asks) = mpsc::channel();
     let answer = Arc::new(spin::Mutex::new(Answer::LoggerInitialized));
@@ -305,6 +315,7 @@ impl World {
   /// Runs `start_default_loggers` for the replay's logger with `answer`.
   fn run_logger_start(&mut self, level: Level, answer: Answer) {
     *self.answer.lock() = answer;
+    self.stream.set_logger_startup_timeout(answer.startup_timeout());
     let logger = &self.recipients[Recipient::Logger as usize];
     let started = self.stream.start_default_loggers(core::slice::from_ref(logger), level.into());
     self.start = if started.is_ok() { Outcome::Started } else { Outcome::NotStarted };
