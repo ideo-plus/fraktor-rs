@@ -123,6 +123,8 @@ class FastGatesTest(unittest.TestCase):
             "scripts/check_direct_spin_mutex_test.py": ("python", "aislop"),
             "scripts/direct-spin-mutex-baseline.json": ("hygiene",),
             "scripts/direct-spin-mutex-exclusions.json": ("hygiene",),
+            "scripts/quint_lean_inventory.py": ("python", "aislop"),
+            "docs/design/quint-lean-coverage.md": ("python",),
             "tools/kernel-source-tests/src/lib.rs": ("hygiene", "aislop"),
             "examples/demo/main.rs": ("hygiene", "aislop"),
             "scripts/aislop-accepted.json": ("aislop",),
