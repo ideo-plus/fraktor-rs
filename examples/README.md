@@ -40,6 +40,8 @@ uv run python3 scripts/check_examples_output.py
 | 08 | `classic_event_bus` | `EventBus` 4 分類器（`LookupEventBus`・`SubchannelClassification`・`ScanningEventBus`・`ActorEventBus`） | 中級 | classic | `docs/src/test/scala/docs/event/EventBusDocSpec.scala` |
 | 09 | `classic_event_stream_dead_letter` | `EventStream` 親クラス購読・`DeadLetter` 購読と `DeadLetterSuppression` 抑制 | 中級 | classic | `docs/src/test/scala/docs/event/LoggingDocSpec.scala` |
 | 10 | `classic_testkit_guide`（結合試験） | classic TestKit（`FraktorSpec`・`TestProbe`・`within`・`TestActorRef`・`TestFsmRef`・`EventFilter`・親子試験） | 中級 | classic | `docs/src/test/scala/docs/testkit/TestkitDocSpec.scala`, `docs/src/test/scala/docs/testkit/ParentChildSpec.scala` |
+| 11 | `classic_timers` | アクター `Timers`（単発・キー置換・固定遅延周期・キャンセル） | 中級 | classic | `docs/src/test/scala/docs/actor/TimerDocSpec.scala`（`#timers`） |
+| 12 | `classic_scheduler` | `ActorSystem::scheduler()`（単発メッセージ・クロージャ・固定遅延/固定レート周期・キャンセル） | 中級 | classic | `docs/src/test/scala/docs/actor/SchedulerDocSpec.scala`（`#schedule-one-off-message`・`#schedule-one-off-thunk`・`#schedule-recurring`） |
 
 結合試験形式のサンプルは `cargo test -p fraktor-examples --test classic_testkit_guide` で個別に実行できます。
 後続のサンプル追加 PR では、`01` 以降の番号を順に追記してください。

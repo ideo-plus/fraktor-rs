@@ -11,4 +11,5 @@ workspace = true
 [dev-dependencies]
 fraktor-actor = { path = "../crates/fraktor-actor" }
 fraktor-actor-kernel = { path = "../crates/fraktor-actor-kernel" }
+fraktor-actor-port = { path = "../crates/fraktor-actor-port" }
 fraktor-testkit = { path = "../crates/fraktor-testkit" }
