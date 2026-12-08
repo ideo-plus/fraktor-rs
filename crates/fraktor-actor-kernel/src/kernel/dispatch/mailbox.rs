@@ -31,8 +31,8 @@ use crate::kernel::{actor::test_support::ActorHandle, dispatch::DispatcherKind, 
 use crate::kernel::{
   actor_ref::{ActorRef, CreatorKey},
   dispatch::{
-    mailbox_status::MailboxStatus, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue, Next,
-    ReservationTracker, RunLimits, SystemMessage, Throughput,
+    MailboxCell, MailboxRun, MailboxStatus, ManualExecutor, ManualTask, MessageQueue, Next, ReservationTracker,
+    RunLimits, SystemMessage, Throughput,
   },
   executor::{ActorCell, TerminatedNotice, WatchKey},
   message::{Envelope, Message},

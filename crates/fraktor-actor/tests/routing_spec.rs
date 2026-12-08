@@ -22,18 +22,21 @@
 
 use core::error::Error;
 use core::time::Duration;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+  atomic::{AtomicUsize, Ordering},
+  Arc, Mutex,
+};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::{
     deploy::{Deployer, DeploymentSection, NumberOfInstances, RouterSelection},
-    Actor, ActorContext, ActorCreationError, FromConfig, PoolKind, Props, RouterConfig, Terminated,
+    Actor, ActorContext, ActorCreationError, FromConfig, PoisonPill, PoolKind, Props, RouterConfig, Terminated,
   },
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   message::Message,
-  routing::{GetRoutees, Routees},
+  routing::{GetRoutees, Resizer, Routee, Routees},
   setup::ActorSystemSetup,
   supervision::{Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy},
 };
@@ -383,4 +386,59 @@ fn send_message_to_connection() {
   routed_actor.tell("end", test_actor);
   system.run_until_idle();
   assert_eq!(take(&received), [Received::Text("hello".to_string()), Received::Text("end".to_string())]);
+}
+
+/// The original's anonymous `Resizer`: resizes once, before the first
+/// message, by `size` routees, and counts down `latch`.
+struct InitialResize {
+  size: i32,
+  latch: Arc<AtomicUsize>,
+}
+
+impl Resizer for InitialResize {
+  fn is_time_for_resize(&self, message_counter: u64) -> bool {
+    message_counter == 0
+  }
+
+  fn resize(&self, _current_routees: &[Routee]) -> i32 {
+    self.latch.fetch_add(1, Ordering::SeqCst);
+    self.size
+  }
+}
+
+fn resized_pool(size: i32, latch: &Arc<AtomicUsize>) -> RouterConfig {
+  RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(InitialResize { size, latch: Arc::clone(latch) })
+}
+
+#[test]
+fn not_terminate_when_resizer_is_used() {
+  let mut system = system();
+  let latch = Arc::new(AtomicUsize::new(0));
+  let router = system.actor_of(test_actor().with_router(resized_pool(2, &latch)));
+  let (probe, received) = probe(&mut system, vec![router.clone()]);
+  assert_eq!(latch.load(Ordering::SeqCst), 1);
+  let reply = router.ask(GetRoutees);
+  system.run_until_idle();
+  let reply = reply.try_await_result(Duration::from_secs(1)).expect("the router answers");
+  let routees = reply.downcast_ref::<Routees>().expect("the reply is Routees").routees().to_vec();
+  assert_eq!(routees.len(), 2);
+  for routee in &routees {
+    routee.send(Message::new(PoisonPill), probe.clone());
+  }
+  system.run_until_idle();
+  // expect no Terminated
+  assert_eq!(take(&received), Vec::new());
+  assert_eq!(routee_count(&mut system, &router), 0);
+}
+
+#[test]
+fn use_specified_resizer_when_resizer_not_configured() {
+  let mut system = system();
+  let latch = Arc::new(AtomicUsize::new(0));
+  let router = system.actor_of_named(test_actor().with_router(resized_pool(3, &latch)), "router3").unwrap();
+  system.run_until_idle();
+  assert_eq!(latch.load(Ordering::SeqCst), 1);
+  assert_eq!(routee_count(&mut system, &router), 3);
+  system.stop(&router);
+  system.run_until_idle();
 }

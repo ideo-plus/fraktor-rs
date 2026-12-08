@@ -33,7 +33,7 @@ use fraktor_actor_kernel::kernel::{
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors},
-  context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter},
+  context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
   logging::ActorLogger,
   timer::TimerScheduler,
 };
@@ -488,9 +488,12 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
     &mut self,
     delay: Duration,
     target: &ActorRef<Infallible>,
-    message: Arc<dyn Any + Send + Sync>,
+    payload: Box<dyn ScheduleOncePayload>,
   ) -> Arc<dyn Cancellable> {
-    self.push_effect(Effect::Scheduled(Scheduled::new(delay, target.clone(), message)));
+    // Pekko's `EffectfulActorContext.scheduleOnce` records the message and
+    // sends nothing (`StubbedActorContext.scheduleOnce` only makes a
+    // `Cancellable`).
+    self.push_effect(Effect::Scheduled(Scheduled::new(delay, target.clone(), payload.into_any())));
     Arc::new(StubbedCancellable::new())
   }
 

@@ -25,7 +25,8 @@ use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::AskError;
 use fraktor_actor_kernel::kernel::routing::{
-  AskTimeoutException, Broadcast, Routee, Router, ScatterGatherFirstCompletedRoutingLogic, TimeoutException,
+  AskTimeoutException, Broadcast, Routee, Router, RoutingLogic, ScatterGatherFirstCompletedRoutingLogic,
+  TimeoutException,
 };
 use fraktor_actor_port::Clock;
 
@@ -145,4 +146,77 @@ fn timeout_releases_the_original_sender_and_permits_drop_to_reenter_routing() {
   routing.run_until_idle();
   assert!(entered.load(Ordering::Acquire));
   assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn router_uses_supplied_dead_letters_for_cellless_routee_and_sender() {
+  use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext};
+  use std::sync::mpsc;
+
+  struct CaptureSender(mpsc::Sender<ActorRef>);
+  impl Actor for CaptureSender {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+      self.0.send(context.sender()).ok();
+    }
+  }
+
+  let mut routing = system("RoutingDeadLetters");
+  let clock = Arc::new(ManualClock::default());
+  routing.set_clock(clock.clone());
+  let dead_letters = routing.dead_letters();
+
+  let mut external = system("ExternalAskee");
+  let (tx, rx) = mpsc::channel();
+  let askee = external.actor_of(Props::new(move || CaptureSender(tx.clone())));
+  external.run_until_idle();
+
+  let pending_routee = askee.ask("make-routee");
+  external.run_until_idle();
+  let routee_reply_addr = rx.try_recv().expect("routee temporary reply address");
+
+  let pending_sender = askee.ask("make-sender");
+  external.run_until_idle();
+  let sender_reply_addr = rx.try_recv().expect("sender temporary reply address");
+
+  let logic = Arc::new(ScatterGatherFirstCompletedRoutingLogic::new(WITHIN));
+  let router = Router::new(logic, vec![Routee::ActorRef(routee_reply_addr)]);
+  router.route(Message::new("question"), sender_reply_addr, &dead_letters);
+  routing.run_until_idle();
+  external.run_until_idle();
+
+  // The question reached the temporary reply routee using the router's dead
+  // letters instead of failing immediately with IllegalStateException.
+  assert!(pending_routee.is_completed(), "question must reach the cellless routee");
+  assert!(!pending_sender.is_completed(), "sender must wait on the router's clock");
+
+  *clock.0.lock().unwrap() = WITHIN;
+  routing.run_until_idle();
+  assert!(
+    matches!(pending_sender.try_await_result(Duration::ZERO), Err(AskError::Failed(cause)) if cause.is::<AskTimeoutException>()),
+    "router's clock must drive the ask timeout"
+  );
+}
+
+#[test]
+fn nested_custom_scatter_gather_routee_fails_with_no_routees_timeout() {
+  let mut routing = system("NestedCustomScatterGather");
+  let dead_letters = routing.dead_letters();
+  let replies = Arc::new(Mutex::new(Vec::new()));
+  let probe = routing.function_ref("probe", {
+    let replies = replies.clone();
+    move |_, message| replies.lock().unwrap().push(message)
+  });
+
+  let inner_logic = ScatterGatherFirstCompletedRoutingLogic::new(WITHIN);
+  let nested_custom = inner_logic.select(&Message::new("inner"), &[Routee::NoRoutee]);
+  assert!(matches!(nested_custom, Routee::Custom(_)));
+
+  let outer_logic = Arc::new(ScatterGatherFirstCompletedRoutingLogic::new(WITHIN));
+  let outer_router = Router::new(outer_logic, vec![nested_custom]);
+  outer_router.route(Message::new("outer"), probe, &dead_letters);
+
+  let replies = replies.lock().unwrap();
+  assert_eq!(replies.len(), 1, "sender must receive a failure immediately instead of hanging");
+  let cause = replies[0].downcast_ref::<Status>().and_then(Status::cause).unwrap();
+  assert_eq!(cause.downcast_ref::<TimeoutException>().unwrap().message(), "Timeout due to no routees");
 }

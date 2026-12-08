@@ -1,0 +1,50 @@
+"""The fixture of crates/fraktor-actor-typed/specs/actor_timers_real_system.qnt (#1967).
+
+Integers as numbers, a map of key to value as its `[key, value]` pairs in key
+order, and each delivered entry as its `[key, generation]` pair.
+"""
+
+from __future__ import annotations
+
+from quint_fixtures import Fixture, Mutant
+
+
+def project(field: str, value: object) -> object:
+    if isinstance(value, dict) and "#bigint" in value:
+        return int(value["#bigint"])
+    if isinstance(value, dict) and "#map" in value:
+        return sorted([project(field, key), project(field, item)] for key, item in value["#map"])
+    if isinstance(value, dict) and set(value) == {"key", "generation"}:
+        return [value["key"], project(field, value["generation"])]
+    if isinstance(value, list):
+        return [project(field, item) for item in value]
+    return value
+
+
+FIXTURE = Fixture(
+    spec="crates/fraktor-actor-typed/specs/actor_timers_real_system.qnt",
+    out="crates/fraktor-testkit-typed/tests/typed/actor_timers_real_system_traces.json",
+    runs=(
+        "singleFiresOnceTest",
+        "replaceDiscardsStaleTest",
+        "cancelDiscardsEnqueuedTest",
+        "stopCancelsEveryTimerTest",
+    ),
+    fields=("active", "delivered", "alive"),
+    project=project,
+    mutants=(
+        # The actor hands over every TimerMsg without asking for its generation,
+        # as a timer that sends its message straight to the actor would.
+        Mutant(
+            "no_generation_check",
+            (("val current = active.get(entry.key) == entry.generation", "val current = active.get(entry.key) != 0 or true"),),
+            runs=("replaceDiscardsStaleTest", "cancelDiscardsEnqueuedTest"),
+        ),
+        # The actor stops without cancelling its timers.
+        Mutant(
+            "stop_keeps_timers",
+            (("    alive' = false,\n    active' = Keys.mapBy(_ => 0),", "    alive' = false,\n    active' = active,"),),
+            runs=("stopCancelsEveryTimerTest",),
+        ),
+    ),
+)
