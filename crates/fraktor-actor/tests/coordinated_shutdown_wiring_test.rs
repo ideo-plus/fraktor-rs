@@ -335,7 +335,7 @@ fn coordinated_shutdown_waker_does_not_deadlock_with_inline_bootstrap_execution_
 
   let setup = ActorSystemSetup::empty()
     .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
-    .with_setup(BootstrapSetup::empty().with_default_execution_context(Arc::new(InlineTaskExecutor::new())));
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(InlineTaskExecutor::new())));
   let mut system =
     ActorSystem::with_setup("CoordinatedShutdownInlineBootstrap", Arc::new(ChannelBoundary::new()), setup);
   let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
@@ -373,7 +373,7 @@ fn coordinated_shutdown_waker_does_not_deadlock_with_inline_bootstrap_execution_
 // must not spin waiting for its own active `InternalTaskExecutor::drain` frame.
 #[test]
 fn coordinated_shutdown_task_calling_terminate_does_not_spin_on_itself() {
-  let system = new_system(CoordinatedShutdownConfig::default());
+  let mut system = new_system(CoordinatedShutdownConfig::default());
   let weak = system.downgrade();
   let co = system.register_extension(&CoordinatedShutdownId).expect("the extension is created");
   let slot: Arc<std::sync::Mutex<Option<ActorSystem>>> = Arc::new(std::sync::Mutex::new(Some(system)));
@@ -383,7 +383,7 @@ fn coordinated_shutdown_task_calling_terminate_does_not_spin_on_itself() {
   let (tx, rx) = std::sync::mpsc::channel();
   co.add_task("service-stop", "reentrant-terminate", move || {
     let mut sys = task_slot.lock().unwrap().take().expect("system is available inside shutdown task");
-    let _ = sys.terminate();
+    drop(sys.terminate());
     task_called.store(true, Ordering::SeqCst);
     *task_slot.lock().unwrap() = Some(sys);
     let _ = tx.send(());
