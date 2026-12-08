@@ -24,6 +24,7 @@ use fraktor_actor_port::{DispatcherExecutor, RejectedExecution};
 
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::execution_context_executor::ExecutionContextExecutor;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
 
@@ -102,11 +103,11 @@ pub(crate) struct DispatcherPool {
   /// published is not published again.
   reporting: AtomicBool,
   default_slot: Option<usize>,
-  /// Whether `default_slot` may be used for off-thread internal tasks
-  /// (`CoordinatedShutdown` continuations). Disabled when `default_slot` wraps
-  /// a `BootstrapSetup` execution context that does not guarantee off-thread
-  /// execution (#1229).
-  default_internal_dispatch: AtomicBool,
+  /// Set when `default_slot` is backed by a `BootstrapSetup`
+  /// [`ExecutionContextExecutor`], so internal tasks can detect whether they
+  /// are running inline inside its outer `execute` loop on the calling thread
+  /// while still allowing async execution contexts to run off-thread (#1229).
+  default_execution_context: LockCell<Option<Arc<ExecutionContextExecutor>>>,
   ticket: Box<dyn Fn(usize) -> Ticket + Send + Sync>,
   rejected: Box<dyn Fn() + Send + Sync>,
 }
@@ -129,7 +130,11 @@ impl DispatcherPool {
       parked_total: AtomicUsize::new(0),
       reporting: AtomicBool::new(false),
       default_slot,
-      default_internal_dispatch: AtomicBool::new(true),
+      default_execution_context: LockCell::new(
+        SpinLockFactory.new_lock(),
+        "DispatcherPool::default_execution_context",
+        None,
+      ),
       ticket,
       rejected,
     }
@@ -240,16 +245,22 @@ impl DispatcherPool {
     accepted
   }
 
-  /// Disables dispatching internal tasks onto `default_slot`, leaving them in
-  /// the manual queue when `default_slot` is backed by a `BootstrapSetup`
-  /// execution context that may execute inline on the calling thread (#1229).
-  pub(crate) fn disable_default_internal_dispatch(&self) {
-    self.default_internal_dispatch.store(false, Ordering::Release);
+  /// Records the `BootstrapSetup` [`ExecutionContextExecutor`] backing
+  /// `default_slot` so internal tasks can tell an inline nested execution on
+  /// the caller's thread apart from an off-thread async execution (#1229).
+  pub(crate) fn set_default_execution_context(&self, context: Arc<ExecutionContextExecutor>) {
+    let previous = self.default_execution_context.with(|slot| slot.replace(context));
+    drop(previous);
   }
 
-  /// Returns whether `default_slot` is allowed to run internal tasks.
-  pub(crate) fn allows_default_internal_dispatch(&self) -> bool {
-    self.default_internal_dispatch.load(Ordering::Acquire)
+  /// Returns whether the current execution context is inside the
+  /// `BootstrapSetup` [`ExecutionContextExecutor`]'s outer handing loop.
+  pub(crate) fn is_default_handing_on_current_context(&self) -> bool {
+    let context = self.default_execution_context.with(|slot| match slot {
+      | Some(ctx) => Some(Arc::clone(ctx)),
+      | None => None,
+    });
+    context.is_some_and(|context| context.is_handing_on_current_context())
   }
 
   /// Hands `task` directly to the executor of `default_slot`, without taking
@@ -259,12 +270,8 @@ impl DispatcherPool {
   /// # Errors
   ///
   /// Returns `task` inside [`RejectedExecution`] when no default pool
-  /// executor exists, off-thread dispatch is disabled for `default_slot`, or
-  /// the executor has shut down.
+  /// executor exists or the executor has shut down.
   pub(crate) fn execute_default(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
-    if !self.allows_default_internal_dispatch() {
-      return Err(RejectedExecution::new(task));
-    }
     let Some(slot) = self.default_slot else {
       return Err(RejectedExecution::new(task));
     };

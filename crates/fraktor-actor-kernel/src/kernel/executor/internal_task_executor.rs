@@ -105,18 +105,26 @@ impl TaskExecutor for InternalTaskExecutor {
       let ticket_manual = self.manual.clone();
       let this = self.this.clone();
       let ticket: Box<dyn FnOnce() + Send> = Box::new(move || {
-        let same_call = ticket_in_execute.load(Ordering::Acquire) && (submitter.is_none() || context_id() == submitter);
+        let manual = ticket_manual.upgrade();
+        let same_call = (ticket_in_execute.load(Ordering::Acquire)
+          && (submitter.is_none() || context_id() == submitter))
+          || manual
+            .as_ref()
+            .and_then(|manual| manual.pool())
+            .is_some_and(|pool| pool.is_default_handing_on_current_context());
         if same_call {
           // The default executor ran this ticket synchronously on the
-          // submitting thread (e.g. `InlineTaskExecutor` via
-          // `BootstrapSetup`). Leave the task queued for manual driving
+          // submitting thread (either directly or inside a nested
+          // `ExecutionContextExecutor` handing loop, e.g. `InlineTaskExecutor`
+          // via `BootstrapSetup`). Leave the task queued for manual driving
           // instead of polling inline on the waking thread (#1229).
           ticket_ran_inline.store(true, Ordering::Release);
-          if let Some(manual) = ticket_manual.upgrade() {
+          if let Some(manual) = manual {
             manual.notify();
           }
           return;
         }
+        drop(manual);
         if let Some(executor) = this.upgrade() {
           executor.drain();
         }

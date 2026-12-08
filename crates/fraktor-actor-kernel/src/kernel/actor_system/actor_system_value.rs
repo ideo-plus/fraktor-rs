@@ -872,9 +872,8 @@ impl ActorSystem {
       let coordinated = if run_by_terminate { self.register_extension(&CoordinatedShutdownId).ok() } else { None };
       match coordinated.filter(|coordinated| coordinated.terminates_system()) {
         | Some(coordinated) => {
-          let already_started = coordinated.shutdown_reason().is_some();
-          drop(coordinated.run(ActorSystemTerminateReason));
-          if !already_started {
+          let (_future, started) = coordinated.run_from_reporting_start(ActorSystemTerminateReason, None);
+          if started {
             self.executor.executor().drain_internal_tasks();
           }
         },

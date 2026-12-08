@@ -3693,16 +3693,16 @@ impl SharedTables {
       .iter()
       .find(|registration| !registration.pinned && registration.id == default)
       .map(|registration| Arc::clone(&registration.factory));
-    let mut bootstrap_context = false;
+    let mut bootstrap_executor = None;
     if let Some(context) = context {
       let executor = Arc::new(ExecutionContextExecutor::new(Arc::clone(context)));
+      bootstrap_executor = Some(Arc::clone(&executor));
       dispatchers = dispatchers.with_executor(&default, executor, Throughput::new(DEFAULT_THROUGHPUT));
-      bootstrap_context = true;
     }
-    self.install_dispatchers(dispatchers, bootstrap_context, prior_default_factory);
-    if bootstrap_context {
+    self.install_dispatchers(dispatchers, bootstrap_executor.is_some(), prior_default_factory);
+    if let Some(executor) = bootstrap_executor {
       if let Some(pool) = self.manual.pool() {
-        pool.disable_default_internal_dispatch();
+        pool.set_default_execution_context(executor);
       }
     }
   }
@@ -3836,9 +3836,6 @@ impl SharedTables {
           });
           if let Some(publication) = pending {
             publication.publish(Some(&gate));
-          }
-          if gate.executor().manual.pool().is_some_and(|pool| pool.allows_default_internal_dispatch()) {
-            gate.executor().drain_internal_tasks();
           }
         }
       })

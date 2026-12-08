@@ -289,6 +289,17 @@ impl CoordinatedShutdown {
   /// shutdown weakly: the extension lives as long as its system, and a run
   /// whose shutdown is dropped before it ends does not complete.
   pub fn run_from<R: Reason>(&self, reason: R, from_phase: Option<&str>) -> CoordinatedShutdownFuture {
+    self.run_from_reporting_start(reason, from_phase).0
+  }
+
+  /// Like [`run_from`](Self::run_from), also returning whether this call was
+  /// the first to start the shutdown run (`true`) or observed an already
+  /// started run (`false`).
+  pub(crate) fn run_from_reporting_start<R: Reason>(
+    &self,
+    reason: R,
+    from_phase: Option<&str>,
+  ) -> (CoordinatedShutdownFuture, bool) {
     let reason: Arc<dyn Reason> = Arc::new(reason);
     let (first, replaced) = self.shared.reason.with(|started| {
       if started.is_none() {
@@ -308,7 +319,7 @@ impl CoordinatedShutdown {
       self.shared.driver.with(|driver| driver.remaining = remaining);
       self.shared.submit(Input::Open);
     }
-    self.shared.completion.clone()
+    (self.shared.completion.clone(), first)
   }
 
   /// Returns the timeout of `phase`.
