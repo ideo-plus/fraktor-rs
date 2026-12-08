@@ -1,7 +1,7 @@
 # fraktor-examples
 
 `fraktor-examples` は、`crates/` の外に独立して配置したサンプル専用ワークスペースクレートです。
-各サンプルは再エクスポートに頼らず、型を定義元のクレートパス（`fraktor_actor_kernel::...`・`fraktor_actor_adaptor_std::...`・`fraktor_actor_typed::...` 等）から直接 import します。
+各サンプルは再エクスポートに頼らず、型を定義元のクレートパス（`fraktor_actor_port::...`・`fraktor_actor_kernel::...`・`fraktor_actor_adaptor_std::...`・`fraktor_actor_typed::...` 等）から直接 import します。
 
 ## 実行方法
 
@@ -21,6 +21,27 @@ cargo run -p fraktor-examples --example smoke_hello
 cargo run -p fraktor-examples --example adaptor_std_hello
 cargo run -p fraktor-examples --example adaptor_tokio_hello --features tokio
 ```
+
+`fraktor-actor-port` 自前実装サンプル:
+
+```sh
+cargo run -p fraktor-examples --example custom_port_minimal
+```
+
+## `no_std`・組込みビルドの検証
+
+`examples/src/no_std_minimal.rs` は `std` と `fraktor-actor-adaptor-std` を使わず、`alloc` だけで `fraktor-actor-kernel` を駆動する最小例です。
+実行ファイルは持たず、ライブラリのモジュールと結合試験（`examples/tests/no_std_minimal_test.rs`）で構成します。
+`fraktor-examples` の既定の feature `std` を外すと、クレートは `no_std` でビルドされ、`no_std_minimal` だけが残ります。
+組込みターゲット（`thumbv7em-none-eabihf`）向けのビルド確認とホスト側テストは以下で実行します。
+
+```sh
+cargo check -p fraktor-examples --no-default-features --target thumbv7em-none-eabihf
+cargo test -p fraktor-examples --test no_std_minimal_test
+```
+
+組込みターゲット向けのビルド確認は CI では流れません（CI の `thumbv7em-none-eabihf` の検査は `crates/` の actor 系クレートだけを対象にしています）。
+`no_std_minimal` を変えたときは、上の `cargo check` を手元で流してください。
 
 ## 出力照合の検証
 
@@ -72,6 +93,8 @@ uv run python3 scripts/check_examples_output.py --all-features
 | 33 | `typed_mini_chatroom` | ミニアプリ：チャットルーム（`ChatRoom`・`Session`・`Gabbler`・`Main`） | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/IntroSpec.scala`（`#chatroom-protocol`, `#chatroom-behavior`, `#chatroom-gabbler`, `#chatroom-main`） |
 | 34 | `typed_mini_bank_account` | ミニアプリ：銀行口座（永続化なし・開設・入金・出金・残高不足拒否・照会・閉鎖） | 中級 | typed | Pekko 原典なし（fraktor の拡張） |
 | 35 | `typed_iot_tutorial` | IoT チュートリアル（階層・`IotSupervisor`・`Device`・`DeviceGroup`・`DeviceManager`・`DeviceGroupQuery`） | 応用 | typed | `docs/src/test/scala/typed/tutorial_1/`〜`tutorial_5/` |
+| 36 | `custom_port_minimal` | `fraktor-actor-port` 自前実装（仮想時計・手動駆動ループ） | 中級 | port / extension | Pekko 原典なし（fraktor の拡張） |
+| 37 | `no_std_minimal`（結合試験） | `std` なし・`alloc` だけの組込みビルド（`thumbv7em-none-eabihf`） | 中級 | no_std / extension | Pekko 原典なし（fraktor の拡張） |
 
 ### テスト例（`examples/tests/`）
 
@@ -79,5 +102,5 @@ uv run python3 scripts/check_examples_output.py --all-features
 - `typed_async_testing`: `ActorTestKit` / `TestProbe` による非同期テスト例（原典: `actor-testkit-typed/src/test/scala/docs/org/apache/pekko/actor/testkit/typed/scaladsl/AsyncTestingExampleSpec.scala`）
 
 結合試験形式のサンプルは `cargo test -p fraktor-examples --test classic_testkit_guide` で個別に実行できます。
-後続のサンプル追加 PR では、`01` 以降の番号を順に追記してください。
+後続のサンプル追加 PR では、末尾の番号の次から順に追記してください。
 原典が存在しないサンプルには「Pekko 原典なし（fraktor の拡張）」と記載します。

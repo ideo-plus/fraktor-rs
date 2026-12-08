@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Minimal custom `fraktor-actor-port` implementation driving `fraktor-actor-kernel`.
+//!
+//! No Pekko counterpart (fraktor extension).
+//!
+//! Teaches:
+//! - Implementing `Clock`, `DeadlineTimer`, `ExecutionHost`, `TaskSpawner`, `Transport`,
+//!   `WakeSignal`, and `WakeSignalFactory` without `fraktor-actor-adaptor-std`
+//! - Wiring a custom `ShardBoundary` and virtual `Clock` into `ActorSystem`
+//! - Driving actors in a deterministic single-threaded loop
+//!
+//! Run:
+//! `cargo run -p fraktor-examples --example custom_port_minimal`
+
+use std::{
+  collections::VecDeque,
+  convert::Infallible,
+  future::{self, Future, Ready},
+  io::{self, Write},
+  panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
+  pin::Pin,
+  sync::{
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    Arc, Mutex,
+  },
+  task::{Context, Poll, Waker},
+  time::Duration,
+};
+
+use fraktor_actor_kernel::kernel::{
+  actor::{actor_system::ActorSystem, supervision::ActorError, Actor, ActorContext, Props},
+  executor::ShardBoundary,
+  message::{Envelope, Message},
+};
+use fraktor_actor_port::{
+  define_execution_host,
+  supervision::{FailureCatcher, RunOutcome},
+  Clock, DeadlineDecision, DeadlineJob, DeadlineTimer, ExecutionHost, PanicPayload, TaskSpawner, Transport, WakeSignal,
+  WakeSignalFactory,
+};
+use fraktor_examples::run_example;
+
+struct VirtualClock {
+  elapsed_nanos: AtomicU64,
+}
+
+impl VirtualClock {
+  const fn new() -> Self {
+    Self { elapsed_nanos: AtomicU64::new(0) }
+  }
+
+  fn advance(&self, delta: Duration) {
+    let delta_nanos = u64::try_from(delta.as_nanos()).unwrap_or(u64::MAX);
+    self.elapsed_nanos.fetch_add(delta_nanos, Ordering::AcqRel);
+  }
+}
+
+impl Clock for VirtualClock {
+  fn monotonic(&self) -> Duration {
+    Duration::from_nanos(self.elapsed_nanos.load(Ordering::Acquire))
+  }
+}
+
+struct ManualWakeSignal {
+  raised: AtomicBool,
+  notify_count: AtomicUsize,
+}
+
+impl ManualWakeSignal {
+  const fn new() -> Self {
+    Self { raised: AtomicBool::new(false), notify_count: AtomicUsize::new(0) }
+  }
+
+  fn notify_count(&self) -> usize {
+    self.notify_count.load(Ordering::Acquire)
+  }
+}
+
+impl WakeSignal for ManualWakeSignal {
+  fn notify(&self) {
+    self.notify_count.fetch_add(1, Ordering::AcqRel);
+    self.raised.store(true, Ordering::Release);
+  }
+
+  fn wait(&self, _max: Duration) -> bool {
+    self.raised.swap(false, Ordering::AcqRel)
+  }
+}
+
+struct ManualWakeSignalFactory;
+
+impl WakeSignalFactory for ManualWakeSignalFactory {
+  fn new_signal(&self) -> Box<dyn WakeSignal> {
+    Box::new(ManualWakeSignal::new())
+  }
+}
+
+struct QueueState<E> {
+  items: VecDeque<E>,
+  closed: bool,
+}
+
+struct QueueTransport<E> {
+  state: Mutex<QueueState<E>>,
+  signal: Arc<ManualWakeSignal>,
+}
+
+impl<E> QueueTransport<E> {
+  fn new(signal: Arc<ManualWakeSignal>) -> Self {
+    Self { state: Mutex::new(QueueState { items: VecDeque::new(), closed: false }), signal }
+  }
+
+  fn is_closed(&self) -> bool {
+    self.state.lock().map_or(true, |guard| guard.closed)
+  }
+}
+
+impl<E: Send> Transport<E> for QueueTransport<E> {
+  fn post(&self, item: E) {
+    if let Ok(mut guard) = self.state.lock() {
+      if guard.closed {
+        return;
+      }
+      guard.items.push_back(item);
+    }
+    self.signal.notify();
+  }
+
+  fn poll(&self) -> Option<E> {
+    self.state.lock().ok()?.items.pop_front()
+  }
+
+  fn poll_within(&self, _max: Duration) -> Option<E> {
+    self.poll()
+  }
+
+  fn has_pending(&self) -> bool {
+    self.state.lock().is_ok_and(|guard| !guard.items.is_empty())
+  }
+
+  fn close(&self) {
+    if let Ok(mut guard) = self.state.lock() {
+      guard.closed = true;
+    }
+    self.signal.notify();
+  }
+}
+
+struct InlineFailureCatcher;
+
+impl FailureCatcher for InlineFailureCatcher {
+  fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
+    match catch_unwind(AssertUnwindSafe(body)) {
+      | Ok(()) => RunOutcome::Completed,
+      | Err(payload) => RunOutcome::Failed {
+        message: payload.downcast_ref::<&str>().map(|text| (*text).to_string()),
+        cause_type: "panic",
+        payload: Some(payload),
+      },
+    }
+  }
+}
+
+struct CustomExecutionHost;
+
+static NEXT_UID: AtomicU64 = AtomicU64::new(0x1533_0001);
+
+impl ExecutionHost for CustomExecutionHost {
+  fn catch(&self, body: &mut dyn FnMut()) -> Result<(), PanicPayload> {
+    catch_unwind(AssertUnwindSafe(body))
+  }
+
+  fn resume(&self, payload: PanicPayload) -> ! {
+    resume_unwind(payload)
+  }
+
+  fn context_id(&self) -> Option<usize> {
+    Some(0)
+  }
+
+  fn random_u64(&self) -> u64 {
+    NEXT_UID.fetch_add(1, Ordering::AcqRel)
+  }
+}
+
+impl DeadlineTimer for CustomExecutionHost {
+  fn schedule_after(&self, _delay: Duration, decide: DeadlineDecision) -> DeadlineJob {
+    let pending = Arc::new(Mutex::new(Some(decide)));
+    Box::new(move || {
+      if let Ok(mut guard) = pending.lock() {
+        let _cancelled = guard.take();
+      }
+    })
+  }
+}
+
+define_execution_host!(CustomExecutionHost, deadlines);
+
+struct InlineTaskSpawner;
+
+fn poll_once<F: Future>(future: F) -> F::Output {
+  let mut cx = Context::from_waker(Waker::noop());
+  let mut pinned = Box::pin(future);
+  match Pin::as_mut(&mut pinned).poll(&mut cx) {
+    | Poll::Ready(value) => value,
+    | Poll::Pending => panic!("InlineTaskSpawner only polls immediately ready futures"),
+  }
+}
+
+impl TaskSpawner for InlineTaskSpawner {
+  type Error = Infallible;
+  type Join<T: Send + 'static> = Ready<Result<T, Self::Error>>;
+
+  fn spawn<T: Send + 'static>(&self, task: impl Future<Output = T> + Send + 'static) -> Self::Join<T> {
+    future::ready(Ok(poll_once(task)))
+  }
+
+  fn spawn_blocking<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Self::Join<T> {
+    future::ready(Ok(work()))
+  }
+
+  fn detached_dropper<T: Send + 'static>(&self) -> impl FnOnce(T) + Send + 'static + use<T> {
+    drop
+  }
+}
+
+struct CustomPortBoundary {
+  transport: QueueTransport<Envelope>,
+  signal: Arc<ManualWakeSignal>,
+}
+
+impl CustomPortBoundary {
+  fn new(signal: Arc<ManualWakeSignal>) -> Self {
+    Self { transport: QueueTransport::new(Arc::clone(&signal)), signal }
+  }
+}
+
+impl ShardBoundary for CustomPortBoundary {
+  fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
+    Some(Arc::new(InlineFailureCatcher))
+  }
+
+  fn reentry_context_id(&self) -> Option<usize> {
+    Some(0)
+  }
+
+  fn post(&self, envelope: Envelope) {
+    self.transport.post(envelope);
+  }
+
+  fn poll(&self) -> Option<Envelope> {
+    self.transport.poll()
+  }
+
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    self.transport.poll_within(max)
+  }
+
+  fn has_pending(&self) -> bool {
+    self.transport.has_pending()
+  }
+
+  fn wake_signal(&self) -> Option<Arc<dyn WakeSignal>> {
+    Some(Arc::clone(&self.signal) as Arc<dyn WakeSignal>)
+  }
+
+  fn close(&self) {
+    self.transport.close();
+  }
+
+  fn is_closed(&self) -> bool {
+    self.transport.is_closed()
+  }
+}
+
+struct RecorderActor {
+  clock: Arc<VirtualClock>,
+  lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl Actor for RecorderActor {
+  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
+    if let Some(event) = message.downcast_ref::<String>() {
+      let elapsed_ms = self.clock.monotonic().as_millis();
+      if let Ok(mut guard) = self.lines.lock() {
+        guard.push(format!("event={event} t={elapsed_ms}ms"));
+      }
+    }
+    Ok(())
+  }
+}
+
+fn run(out: &mut dyn Write) -> io::Result<()> {
+  let clock = Arc::new(VirtualClock::new());
+  let wake_signal = Arc::new(ManualWakeSignal::new());
+  let factory = ManualWakeSignalFactory;
+  let probe_signal = factory.new_signal();
+  probe_signal.notify();
+  let probe_woke = probe_signal.wait(Duration::ZERO);
+
+  let spawner = InlineTaskSpawner;
+  let spawned_label = match poll_once(spawner.spawn_blocking(|| "inline-spawner-ready")) {
+    | Ok(label) => label,
+  };
+
+  let boundary = Arc::new(CustomPortBoundary::new(Arc::clone(&wake_signal)));
+  let lines = Arc::new(Mutex::new(Vec::new()));
+
+  let mut system = ActorSystem::new("custom-port", boundary);
+  system.set_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+
+  let actor_clock = Arc::clone(&clock);
+  let actor_lines = Arc::clone(&lines);
+  let recorder = system
+    .actor_of(Props::new(move || RecorderActor { clock: Arc::clone(&actor_clock), lines: Arc::clone(&actor_lines) }));
+
+  recorder.tell("boot".to_string(), system.dead_letters());
+  system.run_until_idle();
+
+  clock.advance(Duration::from_millis(50));
+  recorder.tell("tick".to_string(), system.dead_letters());
+  system.run_until_idle();
+
+  let terminated = system.terminate();
+  system.run_until_idle();
+
+  writeln!(out, "spawner={spawned_label} factory_wake={probe_woke}")?;
+  if let Ok(guard) = lines.lock() {
+    for line in guard.iter() {
+      writeln!(out, "{line}")?;
+    }
+  }
+  writeln!(out, "boundary_wakes>0={} terminated={}", wake_signal.notify_count() > 0, terminated.is_completed())?;
+  Ok(())
+}
+
+fn main() -> io::Result<()> {
+  run_example(run)
+}
