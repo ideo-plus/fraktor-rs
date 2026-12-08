@@ -36,27 +36,43 @@ use crate::kernel::actor::logging::Info;
 use crate::kernel::actor::logging::InitializeLogger;
 use crate::kernel::actor::logging::LogEvent;
 use crate::kernel::actor::logging::LogLevel;
+use crate::kernel::actor::logging::LoggerInitializationException;
+use crate::kernel::actor::logging::LoggerInitialized;
 use crate::kernel::actor::logging::LoggingFilter;
 use crate::kernel::actor::logging::LoggingFilterSetup;
 use crate::kernel::actor::logging::StandardOutLogger;
 use crate::kernel::actor::logging::Warning;
+use crate::kernel::actor::ConfigurationException;
 use crate::kernel::actor::LoggingSettings;
+#[cfg(not(feature = "blocking-api"))]
+use crate::kernel::actor::Status;
 use crate::kernel::actor::Terminated;
+#[cfg(not(feature = "blocking-api"))]
 use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef};
+use crate::kernel::actor_ref::ActorRef;
+#[cfg(not(feature = "blocking-api"))]
+use crate::kernel::actor_ref::{next_actor_id, next_actor_ref};
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::event::event_stream_bus::EventStreamBusWeak;
 use crate::kernel::event::reentrant_guard::ReentrantGuard;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStreamBus;
+use crate::kernel::execution_host;
 use crate::kernel::executor::BoundaryGate;
+#[cfg(not(feature = "blocking-api"))]
 use crate::kernel::executor::FunctionBoundary;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
+#[cfg(feature = "blocking-api")]
+use crate::kernel::pattern::AskError;
 use crate::kernel::setup::ActorSystemSetup;
+use crate::kernel::supervision::ErrorCause;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::{LockCell, SpinLockFactory};
+#[cfg(feature = "blocking-api")]
+use crate::kernel::timeout::Timeout;
+use fraktor_actor_kernel_domain::event::{LoggerInitReply, LoggerInitVerdict};
 use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
@@ -417,7 +433,24 @@ impl EventStream {
   /// As in Pekko, the loggers and the level are saved together under the
   /// logging guard after the subscriptions are made, so a concurrent
   /// [`EventStream::set_log_level`] sees either the old pair or the new one.
-  pub fn start_default_loggers(&self, loggers: &[ActorRef], level: LogLevel) {
+  ///
+  /// Each logger is asked and subscribed in turn, as `addLogger` does
+  /// (`event/Logging.scala:216-243`): the stream waits
+  /// [`LoggingSettings::logger_startup_timeout`] for the answer, publishes
+  /// the Warning Pekko publishes when none comes, and stops at the first
+  /// logger that does not answer [`LoggerInitialized`]. A build without the
+  /// `blocking-api` feature cannot wait: it drives the system until it is
+  /// idle and takes no answer by then as the timeout.
+  ///
+  /// # Errors
+  ///
+  /// Returns the [`ConfigurationException`] Pekko's `startDefaultLoggers`
+  /// throws (`event/Logging.scala:179-184`), with the
+  /// [`LoggerInitializationException`] as its cause, when a logger does not
+  /// answer `LoggerInitialized`. The loggers started before it stay
+  /// subscribed, and the saved loggers, the level and the standard out
+  /// logger are left as they were.
+  pub fn start_default_loggers(&self, loggers: &[ActorRef], level: LogLevel) -> Result<(), ConfigurationException> {
     // The standard out logger named among `loggers` is not started as a
     // logger: it keeps the channels it has and only escapes the unsubscribe
     // below (`event/Logging.scala:135-136・173-175`).
@@ -426,42 +459,223 @@ impl EventStream {
     let loggers: Vec<ActorRef> = loggers.iter().filter(|logger| **logger != stdout).cloned().collect();
     let loggers = loggers.as_slice();
     for logger in loggers {
-      logger.tell(InitializeLogger::new(self.bus.clone()), Self::asker_of(logger));
-    }
-    self.system.run_until_idle();
-    for candidate in LOG_LEVELS {
-      let class = candidate.event_class();
-      if candidate <= level {
-        for logger in loggers {
-          self.subscribe(Some(logger.clone()), class);
-        }
-      } else {
-        for logger in loggers {
-          self.unsubscribe(Some(logger.clone()), class);
-        }
+      if let Err((detail, error)) = self.add_logger(logger, level) {
+        execution_host::write_standard_err("error while starting up loggers");
+        execution_host::write_standard_err(&detail);
+        return Err(error);
       }
     }
-    {
+    let (reconciled_added, reconciled_removed, debug_notes) = {
       let _entered = self.logging_guard.enter(self.context());
+      let reconciled = self.reconcile_loggers(loggers, level);
       let loggers = loggers.to_vec();
       let replaced = self.setup.with(|setup| {
         setup.log_level = Some(level);
         core::mem::replace(&mut setup.loggers, loggers)
       });
       drop(replaced);
+      reconciled
+    };
+    for logger in &reconciled_added {
+      self.register_with_unsubscriber(logger);
     }
+    for logger in &reconciled_removed {
+      self.unregister_if_no_more_subscribed_channels(logger);
+    }
+    for note in debug_notes {
+      self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, &note));
+    }
+    self.publish(Debug::new(self.log_name(), DEBUG_LOG_CLASS, "Default Loggers started"));
     if !keeps_stdout {
       self.unsubscribe_all(Some(stdout));
     }
+    Ok(())
   }
 
-  /// Returns the temporary reply address below `/temp` that asks `logger`
-  /// to initialize, as the `PromiseActorRef` of Pekko's ask does, and takes
-  /// its answer.
-  fn asker_of(logger: &ActorRef) -> ActorRef {
+  /// Subscribes `logger` to `level` and every more severe level and
+  /// unsubscribes it from every less severe level.
+  fn apply_logger_level(&self, logger: &ActorRef, level: LogLevel) {
+    for candidate in LOG_LEVELS {
+      if candidate <= level {
+        self.subscribe(Some(logger.clone()), candidate.event_class());
+      } else {
+        self.unsubscribe(Some(logger.clone()), candidate.event_class());
+      }
+    }
+  }
+
+  /// Reconciles every logger's bus subscriptions to `level` without running
+  /// synchronous callbacks before the saved logger list and level are updated.
+  fn reconcile_loggers(&self, loggers: &[ActorRef], level: LogLevel) -> (Vec<ActorRef>, Vec<ActorRef>, Vec<String>) {
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut notes = Vec::new();
+    for logger in loggers {
+      for candidate in LOG_LEVELS {
+        let class = candidate.event_class();
+        if candidate <= level {
+          if self.bus.subscribe(Some(logger.clone()), class) {
+            added.push(logger.clone());
+            if self.debug {
+              notes.push(format!("subscribing {} to channel {}", logger.path(), class));
+            }
+          }
+        } else if self.bus.unsubscribe(logger, class) {
+          removed.push(logger.clone());
+          if self.debug {
+            notes.push(format!("unsubscribing {} from channel {}", logger.path(), class));
+          }
+        }
+      }
+    }
+    (added, removed, notes)
+  }
+
+  /// Asks `logger` to initialize and subscribes it to `level` and every more
+  /// severe level, as Pekko's `addLogger` does (`event/Logging.scala:216-243`).
+  fn add_logger(&self, logger: &ActorRef, level: LogLevel) -> Result<(), (String, ConfigurationException)> {
+    let timeout = self.setup.with(|setup| setup.logger_startup_timeout);
+    let path = logger.path();
+    let name = path.name();
+    let asked = self.ask_logger(logger, timeout);
+    let reply = match &asked {
+      | Ok(response) if response.is::<LoggerInitialized>() => LoggerInitReply::LoggerInitialized,
+      | Ok(_) => LoggerInitReply::Unexpected,
+      | Err(None) => LoggerInitReply::TimedOut,
+      | Err(Some(_)) => LoggerInitReply::AskFailed,
+    };
+    match LoggerInitVerdict::decide(reply) {
+      | LoggerInitVerdict::Start => {},
+      | LoggerInitVerdict::FailWithWarning => {
+        let text = format!(
+          "Logger {name} did not respond within Timeout({}) to InitializeLogger(bus)",
+          finite_duration(timeout)
+        );
+        self.publish(Warning::new(self.log_name(), DEBUG_LOG_CLASS, &text));
+        return Err(logger_init_failure(name, "[TIMEOUT]"));
+      },
+      | LoggerInitVerdict::FailUnexpected => {
+        let sent = match asked {
+          | Ok(response) => response.display_text(),
+          | Err(_) => String::from("[TIMEOUT]"),
+        };
+        return Err(logger_init_failure(name, &sent));
+      },
+      | LoggerInitVerdict::FailAsk => {
+        let failure = match asked {
+          | Err(Some(failure)) => failure,
+          | _ => String::from("[TIMEOUT]"),
+        };
+        let error = ConfigurationException::new(format!("Could not start logger due to [{failure}]"));
+        return Err((failure, error));
+      },
+    }
+    self.apply_logger_level(logger, level);
+    self.publish(Debug::new(self.log_name(), DEBUG_LOG_CLASS, &format!("logger {name} started")));
+    Ok(())
+  }
+
+  /// Drives the system one step at a time until `done` holds, the system is
+  /// idle, or `timeout` elapses on the host's wait clock since `started`.
+  /// Returns the time still left before `timeout`.
+  fn drive_until(
+    &self,
+    started: Option<core::time::Duration>,
+    timeout: core::time::Duration,
+    done: impl Fn() -> bool,
+  ) -> core::time::Duration {
+    while !done() {
+      if let (Some(start), Some(now)) = (started, execution_host::wait_time()) {
+        if now.saturating_sub(start) >= timeout {
+          return core::time::Duration::ZERO;
+        }
+      }
+      if !self.system.run_one() {
+        break;
+      }
+    }
+    match (started, execution_host::wait_time()) {
+      | (Some(start), Some(now)) => timeout.saturating_sub(now.saturating_sub(start)),
+      | _ => timeout,
+    }
+  }
+
+  /// Asks `logger` with `InitializeLogger` and waits up to `timeout` for the
+  /// answer, as `actor ? InitializeLogger(this)` with `Await.result` does.
+  /// The system is driven one step at a time until the ask completes, the
+  /// system is idle, or `timeout` elapses, so a logger the calling context
+  /// runs answers without a wait driver and a busy actor cannot starve the
+  /// deadline. Returns `Err(None)` when no answer came in time and
+  /// `Err(Some(_))` with the text of the failure the ask completed with.
+  #[cfg(feature = "blocking-api")]
+  fn ask_logger(&self, logger: &ActorRef, timeout: core::time::Duration) -> Result<Message, Option<String>> {
+    let started = execution_host::wait_time();
+    let ask = logger.ask_with_timeout(InitializeLogger::new(self.bus.clone()), Timeout::new(timeout));
+    let remaining = self.drive_until(started, timeout, || ask.is_completed());
+    match ask.try_await_result(remaining) {
+      | Ok(response) => Ok(response),
+      | Err(AskError::WaitTimedOut | AskError::AskTimedOut(_)) => Err(None),
+      | Err(AskError::Failed(cause)) => Err(Some(cause.to_string())),
+    }
+  }
+
+  /// Without a blocking wait, sends `InitializeLogger` from a temporary
+  /// reply address below `/temp` that keeps the answer (unwrapping one level
+  /// of [`Status`] as `ask` does, and rejecting replies received at or after
+  /// `timeout` when the host has a wait clock), drives the system one step at
+  /// a time until the answer arrives, the system is idle, or `timeout`
+  /// elapses, and takes no answer by then as the timeout.
+  #[cfg(not(feature = "blocking-api"))]
+  fn ask_logger(&self, logger: &ActorRef, timeout: core::time::Duration) -> Result<Message, Option<String>> {
+    let started = execution_host::wait_time();
+    let answer = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "EventStream::logger_answer", None));
+    let slot = Arc::clone(&answer);
     let name = format!("${}", next_actor_id());
     let path = ActorPath::from_root(logger.path().root().clone()).with_child("temp").with_child(&name);
-    next_actor_ref(path, Arc::new(FunctionBoundary::new(Arc::new(|_: &ActorRef, _: Message| {}))))
+    // The first answer received before the deadline completes the ask, as the
+    // promise of Pekko's ask does; a later one is handed back and dropped
+    // outside the lock.
+    let keep = move |_: &ActorRef, message: Message| {
+      if let (Some(start), Some(now)) = (started, execution_host::wait_time()) {
+        if now.saturating_sub(start) >= timeout {
+          return;
+        }
+      }
+      let decoded = match message.downcast_ref::<Status>() {
+        | Some(status) => match (status.value(), status.cause()) {
+          | (Some(inner), _) => Ok(inner.clone()),
+          | (_, Some(cause)) => Err(cause.to_string()),
+          | (None, None) => Ok(message),
+        },
+        | None => Ok(message),
+      };
+      let late = slot.with(|answer: &mut Option<Result<Message, String>>| match answer {
+        | Some(_) => Some(decoded),
+        | None => answer.replace(decoded),
+      });
+      drop(late);
+    };
+    let asker = next_actor_ref(path, Arc::new(FunctionBoundary::new(Arc::new(keep))));
+    logger.tell(InitializeLogger::new(self.bus.clone()), asker);
+    let _remaining = self.drive_until(started, timeout, || answer.with(|slot| slot.is_some()));
+    match answer.with(Option::take) {
+      | Some(Ok(response)) => Ok(response),
+      | Some(Err(cause)) => Err(Some(cause)),
+      | None => Err(None),
+    }
+  }
+
+  /// Returns the log source of what the stream logs while it starts its
+  /// loggers: `simpleName(this) + "(" + system + ")"`
+  /// (`event/Logging.scala:124`).
+  fn log_name(&self) -> String {
+    format!("{LOG_SOURCE}({})", self.system.dead_letters().path().root().address())
+  }
+
+  /// Sets how long [`EventStream::start_default_loggers`] waits for each
+  /// logger to answer (`pekko.logger-startup-timeout`).
+  pub(crate) fn set_logger_startup_timeout(&self, timeout: core::time::Duration) {
+    self.setup.with(|setup| setup.logger_startup_timeout = timeout);
   }
 
   /// Subscribes the standard out logger to the levels `level` accepts and
@@ -732,6 +946,7 @@ struct StreamSetup {
   loggers: Vec<ActorRef>,
   log_level: Option<LogLevel>,
   stdout_log_level: LogLevel,
+  logger_startup_timeout: core::time::Duration,
   forwarder_started: bool,
   logging_filter: Option<Arc<dyn LoggingFilter>>,
 }
@@ -743,6 +958,7 @@ impl StreamSetup {
       loggers: Vec::new(),
       log_level: None,
       stdout_log_level: LoggingSettings::defaults().stdout_log_level(),
+      logger_startup_timeout: LoggingSettings::defaults().logger_startup_timeout(),
       forwarder_started: false,
       logging_filter: None,
     }
@@ -765,4 +981,25 @@ fn level_changes(previous: Option<LogLevel>, level: LogLevel) -> Vec<(LogLevel, 
     .filter(|candidate| previous.is_some_and(|old| *candidate <= old) && *candidate > level)
     .map(|candidate| (candidate, false));
   added.chain(dropped).collect()
+}
+
+/// Writes `duration` as Scala's `FiniteDuration.toString` writes the
+/// millisecond durations `Settings` reads (`ActorSystem.scala:438`).
+fn finite_duration(duration: core::time::Duration) -> String {
+  match duration.as_millis() {
+    | 1 => String::from("1 millisecond"),
+    | millis => format!("{millis} milliseconds"),
+  }
+}
+
+/// Builds the stderr detail line and `ConfigurationException` wrapping a
+/// `LoggerInitializationException` when `name` did not answer
+/// `LoggerInitialized` (`event/Logging.scala:183-185, 236-238`).
+fn logger_init_failure(name: &str, sent: &str) -> (String, ConfigurationException) {
+  let failure = LoggerInitializationException::new(format!(
+    "Logger {name} did not respond with LoggerInitialized, sent instead {sent}"
+  ));
+  let detail = format!("{}: {failure}", LoggerInitializationException::PEKKO_CLASS_NAME);
+  let message = format!("Could not start logger due to [{detail}]");
+  (detail, ConfigurationException::with_thrown(message, ErrorCause::Shared(Arc::new(failure))))
 }
