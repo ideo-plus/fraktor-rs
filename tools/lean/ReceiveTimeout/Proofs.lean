@@ -14,7 +14,7 @@ against the Spec translated from `crates/fraktor-actor/specs/receive_timeout.qnt
 | `deadlineComes`                 | `rust_deadline_comes_refines`, `mark_fired_refines` |
 | `childTerminated(change, s)`    | `rust_child_terminated_refines`, `set_receive_timeout_refines` |
 | `restart`                       | `rust_restart_refines`                           |
-| `stop`                          | `rust_stop_refines`, `cancel_task_refines`       |
+| `stop`                          | `rust_stop_clears_entry_refines`, `rust_stop_refines`, `cancel_task_refines` |
 | `scheduledOnlyWhenFinite` (I1)  | `reachable_scheduled_only_when_finite`           |
 | `oneMessagePerFiring` (I4)      | `reachable_one_message_per_firing`               |
 | `notInfluencingKeepsDeadline` (I2) | `reachable_not_influencing_keeps_deadline`    |
@@ -25,9 +25,12 @@ against the Spec translated from `crates/fraktor-actor/specs/receive_timeout.qnt
 
 Layer 1 proves each Aeneas-extracted `ReceiveTimeoutState` method against `Spec.checked`
 and version-advancement semantics (including `wrapping_add(1) ≠ self` for all `u32`).
-Layer 2 proves the composed actor-cell transitions driven by `Executor`
-(for `restart`, scoped to restarts whose `post_restart` hook does not change the receive timeout
-setting, matching `Spec.restart` in `receive_timeout.qnt`).
+Layer 2 proves the composed actor-cell transitions driven by `Executor`, scoped to paths
+where any required scheduling has a positive finite timeout accepted by the scheduler with a
+computable deadline (excluding the zero-timeout immediate-firing branch and the `i32::MAX`-tick
+rejection / uncomputable-deadline error paths that return before `check`; for `restart`, further
+scoped to restarts whose `post_restart` hook does not change the receive timeout setting,
+matching `Spec.restart` in `receive_timeout.qnt`).
 Layer 3 proves all 7 pure state-machine invariants hold on `initState`, are preserved by
 every `Spec.Step`, and therefore hold on every `Spec.Reachable` state.
 -/
@@ -463,6 +466,35 @@ theorem rust_stop_refines (s : ReceiveTimeoutState) :
       ReceiveTimeoutState.scheduled s' = ok none := by
   obtain ⟨s', hcan, _, htask, _, _⟩ := cancel_task_refines s
   refine ⟨s', hcan, by simp [htask, absTask], by simp [ReceiveTimeoutState.scheduled, htask]⟩
+
+/-- Reads the actor's receive timeout setting from `Executor`'s optional state map entry,
+defaulting to `Undefined` when absent (`Executor::receive_timeout_setting`). -/
+def entrySetting : Option ReceiveTimeoutState → ReceiveTimeoutSetting
+  | some s => s.timeout
+  | none => .Undefined
+
+/-- Reads the actor's receive timeout task from `Executor`'s optional state map entry,
+defaulting to `Empty` when absent. -/
+def entryTask : Option ReceiveTimeoutState → ReceiveTimeoutTask
+  | some s => s.task
+  | none => .Empty
+
+/-- Models `Executor::clear_receive_timeout`, which removes the actor's entry from
+`receive_timeouts` on stop. -/
+def clearReceiveTimeoutEntry (_ : Option ReceiveTimeoutState) : Option ReceiveTimeoutState :=
+  none
+
+/- Informal: `stop` (`Executor::clear_receive_timeout`) removes the actor's `ReceiveTimeoutState`
+entry, clearing any scheduled deadline (`task = Empty`) and resetting the observed setting to
+`Undefined` (`Executor::receive_timeout_setting`), matching `Spec.stop`. -/
+theorem rust_stop_clears_entry_refines (entry : Option ReceiveTimeoutState) (st : Spec.State) :
+    let entry' := clearReceiveTimeoutEntry entry
+    entry' = none ∧
+    absSetting (entrySetting entry') = (Spec.stop st).setting ∧
+    absTask (entryTask entry') = (Spec.stop st).task ∧
+    entrySetting entry' = .Undefined ∧
+    entryTask entry' = .Empty := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## Layer 3: Inductive invariants of `ReceiveTimeout.Spec` (all 7 pure invariants) -/
 

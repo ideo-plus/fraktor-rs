@@ -21,6 +21,7 @@ import ReceiveTimeout
 #print axioms ReceiveTimeout.Proofs.rust_child_terminated_refines
 #print axioms ReceiveTimeout.Proofs.rust_restart_refines
 #print axioms ReceiveTimeout.Proofs.rust_stop_refines
+#print axioms ReceiveTimeout.Proofs.rust_stop_clears_entry_refines
 #print axioms ReceiveTimeout.Proofs.init_satisfies_invariant
 #print axioms ReceiveTimeout.Proofs.step_preserves_invariant
 #print axioms ReceiveTimeout.Proofs.reachable_invariant

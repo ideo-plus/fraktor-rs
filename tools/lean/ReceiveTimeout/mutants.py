@@ -14,9 +14,11 @@ STATE = "src/receive_timeout/receive_timeout_state.rs"
 SPEC = "Spec"
 
 MUTANTS = {
-    # The control: nothing changes, so it must survive.
+    # The control (Rust re-extraction path): nothing changes, so it must survive.
     "control": (STATE, "    self.task = ReceiveTimeoutTask::Fired;\n  }\n}",
                 "    self.task = ReceiveTimeoutTask::Fired;\n  }\n}"),
+    # The Spec control (committed path): nothing changes, so it must survive.
+    "spec-control": (SPEC, "def initState : State :=", "def initState : State :="),
     # I5: set_receive_timeout cancels the task immediately instead of leaving it for the next check.
     "set-cancels-task": (STATE, "    self.timeout = timeout;\n    self.version = self.version.wrapping_add(1);",
                          "    self.timeout = timeout;\n    self.task = ReceiveTimeoutTask::Empty;\n"
@@ -115,8 +117,11 @@ def run(name, target, old, new):
         return "KILLED " + next(l for l in proof if "heartbeats" not in l)
 
 
+CONTROLS = {STATE: "control", SPEC: "spec-control"}
+
+
 def is_expected(name, result):
-    if name == "control":
+    if name in CONTROLS.values():
         return result == "SURVIVED"
     return result.startswith("KILLED ")
 
@@ -125,8 +130,21 @@ if __name__ == "__main__":
     build = os.path.join(LEAN, "scripts", "build.sh")
     if subprocess.run([build, "in-ticket"]).returncode != 0:
         os.execv(build, [build, "run", sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
+    selected = sys.argv[1:] or list(MUTANTS)
+    required_controls = []
+    for name in selected:
+        ctrl = CONTROLS[MUTANTS[name][0]]
+        if ctrl not in required_controls:
+            required_controls.append(ctrl)
+    for ctrl in required_controls:
+        result = run(ctrl, *MUTANTS[ctrl])
+        print(f"{ctrl}: {result}", flush=True)
+        if not is_expected(ctrl, result):
+            sys.exit(1)
     ok = True
-    for name in sys.argv[1:] or list(MUTANTS):
+    for name in selected:
+        if name in required_controls:
+            continue
         result = run(name, *MUTANTS[name])
         print(f"{name}: {result}", flush=True)
         if not is_expected(name, result):
