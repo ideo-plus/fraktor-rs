@@ -18,8 +18,6 @@
 // A failure is "described" when its Error carries the value's own text and
 // names the value's own type.
 module failure_description {
-  pure val MaxFailures = 4
-
   // The values an actor can panic with: text (&str or String), the test
   // kit's TestException, a boxed error, a type the given setup lists, and a
   // type no setup lists.
@@ -55,7 +53,6 @@ module failure_description {
   // publishes the Error of the failure.
   action panicWith(kind: str): bool = all {
     started,
-    kinds.length() < MaxFailures,
     started' = started,
     setupLists' = setupLists,
     kinds' = kinds.append(kind),
@@ -66,7 +63,6 @@ module failure_description {
   // no type, and a TestException kept no text.
   action panicWithBugListsNoTestException(kind: str): bool = all {
     started,
-    kinds.length() < MaxFailures,
     started' = started,
     setupLists' = setupLists,
     kinds' = kinds.append(kind),
