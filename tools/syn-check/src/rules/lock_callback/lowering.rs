@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use syn::{
-  Expr, Member, PathArguments, Type, TypeParamBound, UnOp,
+  Expr, Member, Path, Type, TypeParamBound, UnOp,
   visit::{self, Visit},
 };
 use syn_check_judge::replaced_drop::{
@@ -10,7 +10,7 @@ use syn_check_judge::replaced_drop::{
 };
 
 use super::{
-  Alias,
+  Alias, ResolveScope,
   fn_context::FnContext,
   positional_args,
   user_call::{FieldUse, strip_parens},
@@ -18,8 +18,8 @@ use super::{
 
 /// A `let` binding of the scan, as the judge reads it.
 pub(super) struct ScopeBinding<'b> {
-  pub(super) name: Option<&'b str>,
-  pub(super) kind: BindingKind,
+  pub(super) name:   Option<&'b str>,
+  pub(super) kind:   BindingKind,
   pub(super) fields: &'b [FieldUse],
 }
 
@@ -36,22 +36,22 @@ pub(super) fn replaced_drop(
   let mut aliases = AliasParts::default();
   let self_struct = cx.self_struct().map(|name| names.id(name));
   let context = Context {
-    fields: cx
+    fields:   cx
       .owned_fields()
       .iter()
       .map(|field| FieldDecl {
-        owner: names.id(&field.owner),
-        name: names.id(&field.name),
+        owner:    names.id(&field.owner),
+        name:     names.id(&field.name),
         generics: generics(&cx.struct_generics(&field.owner), cx, &mut names),
-        ty: type_nodes(&field.ty, &field.owner, cx, &mut aliases, &mut names),
+        ty:       type_nodes(&field.ty, &field.owner, cx, &mut aliases, &mut names),
       })
       .collect(),
     generics: generics(cx.generics(), cx, &mut names),
     bindings: bindings
       .iter()
       .map(|binding| Binding {
-        name: binding.name.map(|name| names.id(name)),
-        kind: binding.kind,
+        name:   binding.name.map(|name| names.id(name)),
+        kind:   binding.kind,
         fields: binding.fields.iter().filter_map(|field| field_ref(field, self_struct, &mut names)).collect(),
       })
       .collect(),
@@ -63,7 +63,10 @@ pub(super) fn replaced_drop(
 fn generics(by_param: &BTreeMap<String, BTreeSet<String>>, cx: &FnContext<'_>, names: &mut Names) -> Vec<Generic> {
   by_param
     .iter()
-    .map(|(name, bounds)| Generic { name: names.id(name), bounds: bounds.iter().map(|bound| trait_of(bound, cx)).collect() })
+    .map(|(name, bounds)| Generic {
+      name:   names.id(name),
+      bounds: bounds.iter().map(|bound| trait_of(bound, cx)).collect(),
+    })
     .collect()
 }
 
@@ -79,7 +82,7 @@ fn field_ref(field: &FieldUse, self_struct: Option<Name>, names: &mut Names) -> 
 
 #[derive(Default)]
 struct Names {
-  ids: BTreeMap<String, Name>,
+  ids:   BTreeMap<String, Name>,
   names: Vec<String>,
 }
 
@@ -188,7 +191,8 @@ fn place(expr: &Expr, self_struct: Option<Name>, names: &mut Names) -> Place {
 /// struct that declares the field hides an alias of the same name.
 fn type_nodes(ty: &Type, owner: &str, cx: &FnContext<'_>, aliases: &mut AliasParts, names: &mut Names) -> Vec<TyNode> {
   let hidden: BTreeSet<String> = cx.struct_params(owner).into_iter().collect();
-  parts(ty, &[], &hidden, cx, aliases, names)
+  let scope = cx.struct_scope(owner);
+  parts(ty, scope, &[], &hidden, cx, aliases, names)
     .into_iter()
     .filter_map(|part| match part {
       | Part::Node(node) => Some(node),
@@ -237,7 +241,10 @@ fn same_part(a: Part, b: Part) -> bool {
 fn same_trait(a: Trait, b: Trait) -> bool {
   matches!(
     (a, b),
-    (Trait::Fn, Trait::Fn) | (Trait::FnMut, Trait::FnMut) | (Trait::FnOnce, Trait::FnOnce) | (Trait::Other, Trait::Other)
+    (Trait::Fn, Trait::Fn)
+      | (Trait::FnMut, Trait::FnMut)
+      | (Trait::FnOnce, Trait::FnOnce)
+      | (Trait::Other, Trait::Other)
   )
 }
 
@@ -245,19 +252,20 @@ fn same_trait(a: Trait, b: Trait) -> bool {
 /// alias that is being expanded maps to `None`, so that a cycle stops.
 #[derive(Default)]
 struct AliasParts {
-  parts: BTreeMap<String, Option<Vec<Part>>>,
+  parts:      BTreeMap<String, Option<Vec<Part>>>,
   /// The parameters, by alias and position, whose omitted arguments are being
   /// read from their defaults.
   defaulting: BTreeSet<(String, usize)>,
   /// The parts of the defaults read so far, by alias and position.
-  defaults: BTreeMap<(String, usize), Vec<Part>>,
+  defaults:   BTreeMap<(String, usize), Vec<Part>>,
 }
 
-/// The parts of `ty`. `params` are the type parameters of the alias whose body
-/// `ty` is, `hidden` the names that are type parameters there and so not
-/// aliases.
+/// The parts of `ty`, written in `scope`. `params` are the type parameters of
+/// the alias whose body `ty` is, `hidden` the names that are type parameters
+/// there and so not aliases.
 fn parts(
   ty: &Type,
+  scope: &ResolveScope,
   params: &[String],
   hidden: &BTreeSet<String>,
   cx: &FnContext<'_>,
@@ -265,41 +273,42 @@ fn parts(
   names: &mut Names,
 ) -> Vec<Part> {
   struct Collector<'n, 'c, 'p> {
-    names: &'n mut Names,
-    cx: &'c FnContext<'c>,
-    aliases: &'n mut AliasParts,
-    params: &'p [String],
-    hidden: &'p BTreeSet<String>,
-    parts: Vec<Part>,
+    names:           &'n mut Names,
+    cx:              &'c FnContext<'c>,
+    aliases:         &'n mut AliasParts,
+    scope:           &'p ResolveScope,
+    params:          &'p [String],
+    hidden:          &'p BTreeSet<String>,
+    parts:           Vec<Part>,
     in_trait_object: usize,
   }
   impl Collector<'_, '_, '_> {
-    /// The parts of the alias `name` with `arguments` in place of its type
-    /// parameters, or `None` when `name` is not an alias to expand here.
-    fn expand(&mut self, name: &str, arguments: &PathArguments) -> Option<Vec<Part>> {
-      if self.hidden.contains(name) {
-        return None;
-      }
-      let alias = self.cx.alias(name)?;
-      let body = match self.aliases.parts.get(name) {
+    /// The parts of the alias `path` with its type arguments in place of its
+    /// type parameters, or `None` when `path` is not an alias to expand here.
+    fn expand(&mut self, path: &Path) -> Option<Vec<Part>> {
+      let (id, alias) = self.cx.resolve_alias(self.scope, path)?;
+      let body = match self.aliases.parts.get(&id) {
         | Some(Some(body)) => body.clone(),
         | Some(None) => Vec::new(),
         | None => {
-          self.aliases.parts.insert(name.to_string(), None);
-          let body = parts(&alias.ty, &param_names(alias), &param_set(alias), self.cx, self.aliases, self.names);
-          self.aliases.parts.insert(name.to_string(), Some(body.clone()));
+          self.aliases.parts.insert(id.clone(), None);
+          let body =
+            parts(&alias.ty, &alias.scope, &param_names(alias), &param_set(alias), self.cx, self.aliases, self.names);
+          self.aliases.parts.insert(id.clone(), Some(body.clone()));
           body
         },
       };
-      let given = positional_args(arguments);
+      let given = positional_args(&path.segments.last()?.arguments);
       let mut arguments: Vec<Vec<Part>> = Vec::new();
       for (index, param) in alias.params.iter().enumerate() {
         let filled = match (given.get(index), &param.default) {
-          | (Some(Some(argument)), _) => parts(argument, self.params, self.hidden, self.cx, self.aliases, self.names),
+          | (Some(Some(argument)), _) => {
+            parts(argument, self.scope, self.params, self.hidden, self.cx, self.aliases, self.names)
+          },
           // A default is written in the alias, where earlier parameters are in
           // scope; their arguments take their places.
           | (None, Some(default)) => {
-            let Some(written) = self.default_parts(name, index, alias, default) else {
+            let Some(written) = self.default_parts(&id, index, alias, default) else {
               arguments.push(Vec::new());
               continue;
             };
@@ -335,21 +344,22 @@ fn parts(
     }
 
     /// The parts of the default of the `index`-th parameter of the alias
-    /// `name`, as written in the alias: they do not depend on the use, so they
+    /// `id`, as written in the alias: they do not depend on the use, so they
     /// are read once per parameter. A default that leads back to the same
     /// parameter of the same alias (`type R<T = R> = T`) stops there with
     /// `None`. Only such a cycle stops: the other parameters still read their
     /// defaults, so an expansion met inside a default is complete unless it is
     /// on that cycle, and a type on a cycle of defaults is not a valid type.
-    fn default_parts(&mut self, name: &str, index: usize, alias: &Alias, default: &Type) -> Option<Vec<Part>> {
-      let key = (name.to_string(), index);
+    fn default_parts(&mut self, id: &str, index: usize, alias: &Alias, default: &Type) -> Option<Vec<Part>> {
+      let key = (id.to_string(), index);
       if let Some(known) = self.aliases.defaults.get(&key) {
         return Some(known.clone());
       }
       if !self.aliases.defaulting.insert(key.clone()) {
         return None;
       }
-      let written = parts(default, &param_names(alias), &param_set(alias), self.cx, self.aliases, self.names);
+      let written =
+        parts(default, &alias.scope, &param_names(alias), &param_set(alias), self.cx, self.aliases, self.names);
       self.aliases.defaulting.remove(&key);
       self.aliases.defaults.insert(key, written.clone());
       Some(written)
@@ -363,25 +373,29 @@ fn parts(
     fn visit_type(&mut self, ty: &'ast Type) {
       if let Type::Path(path) = ty
         && path.qself.is_none()
-        && let [segment] = path.path.segments.iter().collect::<Vec<_>>().as_slice()
       {
-        let name = segment.ident.to_string();
-        if segment.arguments.is_none()
-          && let Some(index) = self.params.iter().position(|param| param == &name)
-        {
-          if self.in_trait_object == 0 {
-            self.push(Part::Param(index));
+        if let Some(ident) = path.path.get_ident() {
+          let name = ident.to_string();
+          if let Some(index) = self.params.iter().position(|param| param == &name) {
+            if self.in_trait_object == 0 {
+              self.push(Part::Param(index));
+            }
+            return;
           }
-          return;
         }
-        if let Some(expanded) = self.expand(&name, &segment.arguments) {
+        let is_single_hidden = path.path.leading_colon.is_none()
+          && path.path.segments.len() == 1
+          && path.path.segments.first().is_some_and(|segment| self.hidden.contains(&segment.ident.to_string()));
+        if !is_single_hidden && let Some(expanded) = self.expand(&path.path) {
           for part in expanded {
             self.push(part);
           }
           return;
         }
-        if self.in_trait_object == 0 && segment.arguments.is_none() {
-          let id = self.names.id(&name);
+        if self.in_trait_object == 0
+          && let Some(ident) = path.path.get_ident()
+        {
+          let id = self.names.id(&ident.to_string());
           self.push(Part::Node(TyNode::Ident(id)));
         }
       }
@@ -404,7 +418,7 @@ fn parts(
       visit::visit_type_param_bound(self, bound);
     }
   }
-  let mut collector = Collector { names, cx, aliases, params, hidden, parts: Vec::new(), in_trait_object: 0 };
+  let mut collector = Collector { names, cx, aliases, scope, params, hidden, parts: Vec::new(), in_trait_object: 0 };
   collector.visit_type(ty);
   collector.parts
 }

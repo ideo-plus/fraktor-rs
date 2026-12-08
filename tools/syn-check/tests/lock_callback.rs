@@ -241,3 +241,25 @@ fn values_dropped_or_closures_called_under_the_lock_are_reported() {
   assert!(found[5].1.contains("クロージャ `count`（引数に渡した先で呼ばれる）"), "{}", found[5].1);
   assert!(found[8].1.contains("クロージャ `count` を呼んでいます"), "{}", found[8].1);
 }
+
+/// #2014：構造体と型の別名を、書いた所の mod から mod の道・`self`・`super`・`use` で
+/// たどって指す宣言で引く。19：道で書いた別名 `sinks::Shared`。34：`use super::sinks::Shared`
+/// で取り込んだ `Shared`（後の `counts::Shared = u32` に上書きされない）。48：`with_sink::Holder`
+/// の `dyn` の欄。62：`with_count::Holder` の `u32` の欄は報告しない。宣言の並びを入れ替えても同じ。
+#[test]
+fn structs_and_aliases_resolve_by_module_path() {
+  assert_eq!(lines("struct_and_alias_identity.rs"), vec![19, 34, 48]);
+  assert_eq!(lines("struct_and_alias_identity_reversed.rs"), vec![36, 52, 63]);
+}
+
+/// #2014 境界ケース：
+/// - 34：`fn_holder::Boxed<T: Fn()>` のみ報告し、同名の `plain_holder::Boxed<T>`（48）は報告しない。
+/// - 71：道付き `impl with_sink::Holder` は報告し、`impl with_count::Holder`（77）は報告しない。
+/// - 87：`sinks::Slot<sinks::Wrapped>` で `Wrapped` が宣言元の `sinks::Inner`（root の `u32` でない）を読む。
+/// - 102：`use super::sinks::{self, Wrapped as SinkAlias}` の別名 import と group `self`。
+/// - 118・141：`vec_alias::Items<T>` の `clone`（欄・引数）は報告し、`arc_alias::Items<T>`（135・146）は報告しない。
+/// - 先頭 `::`（`::external::Shared`、158）とブロック内 `use` 隠蔽（166）は報告しない。
+#[test]
+fn struct_and_alias_identity_edge_cases() {
+  assert_eq!(lines("struct_and_alias_identity_edges.rs"), vec![34, 71, 87, 102, 118, 141]);
+}

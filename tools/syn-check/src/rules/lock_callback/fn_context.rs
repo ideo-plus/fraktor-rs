@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use quote::ToTokens;
 use syn::{
-  Block, FnArg, GenericArgument, GenericParam, Generics, Pat, PatIdent, PathArguments, ReturnType, Signature, Type,
-  TypeParamBound, WherePredicate,
+  Block, FnArg, GenericArgument, GenericParam, Generics, Pat, PatIdent, Path, PathArguments, ReturnType, Signature,
+  Type, TypeParamBound, WherePredicate,
   visit::{self, Visit},
 };
 
-use super::{Alias, FileFacts, ImplTarget, OwnedField, positional_args, positional_params, user_call::FieldUse};
+use super::{
+  Alias, FileFacts, ImplTarget, OwnedField, ResolveScope, positional_args, positional_params, user_call::FieldUse,
+};
 
 /// What the scan of one function body knows besides the body: the trait
 /// bounds of the generics in scope, what the file declares (the functions that
@@ -16,24 +18,24 @@ use super::{Alias, FileFacts, ImplTarget, OwnedField, positional_args, positiona
 pub(super) struct FnContext<'a> {
   /// Per generic parameter in scope, its trait bounds with the traits each
   /// implies (`Ord` brings `PartialOrd`, `Eq` and `PartialEq`).
-  by_param: BTreeMap<String, BTreeSet<String>>,
+  by_param:       BTreeMap<String, BTreeSet<String>>,
   /// Per parameter, the traits that bound the generics its declared type holds
   /// by value. `message: &T` with `T: PartialEq` maps `message` to
   /// `PartialEq`.
-  param_traits: BTreeMap<String, BTreeSet<String>>,
+  param_traits:   BTreeMap<String, BTreeSet<String>>,
   /// The traits that bound the generics the return type holds by value.
-  return_traits: BTreeSet<String>,
-  facts: &'a FileFacts,
+  return_traits:  BTreeSet<String>,
+  facts:          &'a FileFacts,
   /// Names bound by a parameter or a pattern in the body. Calling one calls a
   /// closure or a function value. The scan leaves out a name whose binding in
   /// scope is a closure literal, which is written right there.
-  callables: BTreeSet<String>,
+  callables:      BTreeSet<String>,
   /// Parameters whose type is a closure: `impl FnMut(..)`, `&dyn Fn(..)`,
   /// `Box<dyn FnOnce(..)>` or a generic bounded by one of them.
   closure_params: BTreeSet<String>,
   /// The struct of the file that the enclosing `impl` is for, which owns the
   /// fields read right on `self`.
-  target: Option<ImplTarget>,
+  target:         Option<ImplTarget>,
 }
 
 impl<'a> FnContext<'a> {
@@ -43,6 +45,7 @@ impl<'a> FnContext<'a> {
     body: &Block,
     facts: &'a FileFacts,
     target: Option<ImplTarget>,
+    scope: &ResolveScope,
   ) -> Self {
     let by_param = with_supertraits(bounds_by_param(generics), facts);
     let mut param_traits = BTreeMap::new();
@@ -56,12 +59,12 @@ impl<'a> FnContext<'a> {
           if is_closure_type(&typed.ty, &by_param) {
             closure_params.insert(name.clone());
           }
-          param_traits.insert(name, carried_traits(&typed.ty, &by_param, &facts.aliases, 0));
+          param_traits.insert(name, carried_traits(&typed.ty, scope, &by_param, facts, 0));
         }
       }
     }
     let return_traits = match &signature.output {
-      | ReturnType::Type(_, output) => carried_traits(output, &by_param, &facts.aliases, 0),
+      | ReturnType::Type(_, output) => carried_traits(output, scope, &by_param, facts, 0),
       | ReturnType::Default => BTreeSet::new(),
     };
     bindings.visit_block(body);
@@ -100,7 +103,8 @@ impl<'a> FnContext<'a> {
       for (param, bounds) in self.struct_generics(&decl.owner) {
         by_param.entry(param).or_default().extend(bounds);
       }
-      let holds = carried_traits(&decl.ty, &by_param, &self.facts.aliases, 0).contains(trait_name);
+      let field_scope = self.struct_scope(&decl.owner);
+      let holds = carried_traits(&decl.ty, field_scope, &by_param, self.facts, 0).contains(trait_name);
       found = Some(found.unwrap_or(false) || holds);
     }
     found
@@ -125,12 +129,12 @@ impl<'a> FnContext<'a> {
   /// of the type the `impl` gives each parameter (`F` takes the bounds of `G`
   /// in `impl<G: Fn()> Renamed<G>`).
   pub(super) fn struct_generics(&self, owner: &str) -> BTreeMap<String, BTreeSet<String>> {
-    let Some(generics) = self.facts.struct_generics.get(owner) else {
+    let Some(decl) = self.facts.struct_generics.get(owner) else {
       return BTreeMap::new();
     };
-    let mut by_param = with_supertraits(bounds_by_param(&[generics]), self.facts);
+    let mut by_param = with_supertraits(bounds_by_param(&[&decl.generics]), self.facts);
     if let Some(target) = self.target.as_ref().filter(|target| target.name == owner) {
-      for (param, arg) in positional_params(generics).into_iter().zip(&target.args) {
+      for (param, arg) in positional_params(&decl.generics).into_iter().zip(&target.args) {
         let Some(Type::Path(path)) = arg else {
           continue;
         };
@@ -148,12 +152,18 @@ impl<'a> FnContext<'a> {
       .facts
       .struct_generics
       .get(owner)
-      .map_or_else(Vec::new, |generics| positional_params(generics).into_iter().map(|param| param.name).collect())
+      .map_or_else(Vec::new, |decl| positional_params(&decl.generics).into_iter().map(|param| param.name).collect())
   }
 
-  /// The same-file alias named `name`.
-  pub(super) fn alias(&self, name: &str) -> Option<&Alias> {
-    self.facts.aliases.get(name)
+  /// The scope where the struct `owner` is declared.
+  pub(super) fn struct_scope(&self, owner: &str) -> &ResolveScope {
+    static EMPTY: ResolveScope = ResolveScope { module: Vec::new(), shadowed: BTreeSet::new() };
+    self.facts.struct_generics.get(owner).map_or(&EMPTY, |decl| &decl.scope)
+  }
+
+  /// The same-file alias that `path`, written in `scope`, resolves to.
+  pub(super) fn resolve_alias(&self, scope: &ResolveScope, path: &Path) -> Option<(String, &Alias)> {
+    self.facts.resolve_alias(scope, path)
   }
 
   /// The supertraits of a same-file trait named `name`.
@@ -205,8 +215,9 @@ const BY_VALUE_CONTAINERS: [&str; 16] = [
 /// (`Items<M>` with `type Items<T> = VecDeque<T>` carries the bounds of `M`).
 fn carried_traits(
   ty: &Type,
+  scope: &ResolveScope,
   by_param: &BTreeMap<String, BTreeSet<String>>,
-  aliases: &BTreeMap<String, Alias>,
+  facts: &FileFacts,
   depth: usize,
 ) -> BTreeSet<String> {
   match ty {
@@ -219,30 +230,27 @@ fn carried_traits(
       let Some(last) = path.path.segments.last() else {
         return BTreeSet::new();
       };
-      if path.path.segments.len() == 1
-        && depth < MAX_ALIAS_DEPTH
-        && let Some(alias) = aliases.get(&last.ident.to_string())
-      {
+      if let Some((_, alias)) = facts.resolve_alias(scope, &path.path) {
+        if depth >= MAX_ALIAS_DEPTH {
+          // An alias left unexpanded at the depth limit is not the container
+          // its name may spell (`type Vec<T> = Arc<T>`).
+          return BTreeSet::new();
+        }
         let arguments = positional_args(&last.arguments);
         let mut in_alias: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (index, param) in alias.params.iter().enumerate() {
           let carried = match (arguments.get(index), &param.default) {
-            | (Some(Some(argument)), _) => carried_traits(argument, by_param, aliases, depth),
+            | (Some(Some(argument)), _) => carried_traits(argument, scope, by_param, facts, depth),
             // A default is read in the alias, where only earlier parameters are
             // in scope, and without expanding aliases in it: defaults that name
             // aliases with defaults of their own would otherwise branch at
             // every level (`type R<A = R, B = R> = (A, B)`).
-            | (None, Some(default)) => carried_traits(default, &in_alias, aliases, MAX_ALIAS_DEPTH),
+            | (None, Some(default)) => carried_traits(default, &alias.scope, &in_alias, facts, MAX_ALIAS_DEPTH),
             | _ => BTreeSet::new(),
           };
           in_alias.insert(param.name.clone(), carried);
         }
-        return carried_traits(&alias.ty, &in_alias, aliases, depth + 1);
-      }
-      // An alias left unexpanded at the depth limit is not the container its
-      // name may spell (`type Vec<T> = Arc<T>`).
-      if path.path.segments.len() == 1 && aliases.contains_key(&last.ident.to_string()) {
-        return BTreeSet::new();
+        return carried_traits(&alias.ty, &alias.scope, &in_alias, facts, depth + 1);
       }
       if !BY_VALUE_CONTAINERS.contains(&last.ident.to_string().as_str()) {
         return BTreeSet::new();
@@ -254,18 +262,20 @@ fn carried_traits(
         .args
         .iter()
         .filter_map(|argument| match argument {
-          | GenericArgument::Type(inner) => Some(carried_traits(inner, by_param, aliases, depth)),
+          | GenericArgument::Type(inner) => Some(carried_traits(inner, scope, by_param, facts, depth)),
           | _ => None,
         })
         .flatten()
         .collect()
     },
-    | Type::Reference(reference) => carried_traits(&reference.elem, by_param, aliases, depth),
-    | Type::Slice(slice) => carried_traits(&slice.elem, by_param, aliases, depth),
-    | Type::Array(array) => carried_traits(&array.elem, by_param, aliases, depth),
-    | Type::Paren(paren) => carried_traits(&paren.elem, by_param, aliases, depth),
-    | Type::Group(group) => carried_traits(&group.elem, by_param, aliases, depth),
-    | Type::Tuple(tuple) => tuple.elems.iter().flat_map(|elem| carried_traits(elem, by_param, aliases, depth)).collect(),
+    | Type::Reference(reference) => carried_traits(&reference.elem, scope, by_param, facts, depth),
+    | Type::Slice(slice) => carried_traits(&slice.elem, scope, by_param, facts, depth),
+    | Type::Array(array) => carried_traits(&array.elem, scope, by_param, facts, depth),
+    | Type::Paren(paren) => carried_traits(&paren.elem, scope, by_param, facts, depth),
+    | Type::Group(group) => carried_traits(&group.elem, scope, by_param, facts, depth),
+    | Type::Tuple(tuple) => {
+      tuple.elems.iter().flat_map(|elem| carried_traits(elem, scope, by_param, facts, depth)).collect()
+    },
     | _ => BTreeSet::new(),
   }
 }
