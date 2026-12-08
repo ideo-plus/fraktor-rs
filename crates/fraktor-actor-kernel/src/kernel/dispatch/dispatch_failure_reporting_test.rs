@@ -16,8 +16,12 @@
 
 use alloc::string::String;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use std::panic;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
-use super::DispatchFailureReporting;
+use super::{DispatchFailureReporting, REPORTING};
 use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::logging::Error;
@@ -54,4 +58,29 @@ fn a_context_named_usize_max_is_no_context_and_publishes_every_report() {
 #[test]
 fn a_named_context_sends_its_nested_report_to_the_standard_output() {
   assert_eq!(deliveries_of_a_nested_report_on(Some(7)), 1);
+}
+
+#[test]
+fn reentering_reporting_panics_with_the_name_and_both_places() {
+  let (done_tx, done_rx) = mpsc::channel();
+  thread::spawn(move || {
+    let outer_line = line!() + 1;
+    let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| REPORTING.with(|_| REPORTING.with(|e| e.len()))));
+    let message = unwound.map_err(|payload| {
+      payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|text| String::from(*text)))
+        .unwrap_or_default()
+    });
+    done_tx.send((message, outer_line)).expect("report the outcome");
+  });
+
+  let (message, line) =
+    done_rx.recv_timeout(Duration::from_secs(10)).expect("the re-entry returned instead of hanging");
+  let message = message.expect_err("the re-entry panicked");
+  assert!(message.contains("lock `DispatchFailureReporting::reporting` taken again at"), "{message}");
+  assert!(message.contains(&std::format!("dispatch_failure_reporting_test.rs:{line}:")), "{message}");
+  assert_eq!(message.matches("dispatch_failure_reporting_test.rs:").count(), 2, "both places are named: {message}");
+  assert_eq!(deliveries_of_a_nested_report_on(Some(11)), 1, "the unwind freed REPORTING");
 }

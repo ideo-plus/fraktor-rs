@@ -21,6 +21,7 @@ use core::any::Any;
 
 use crate::kernel::actor::logging::{LogEvent, StandardOutLogger, StdOutLogger};
 use crate::kernel::event::EventStream;
+use crate::kernel::sync::StaticLockCell;
 
 #[cfg(test)]
 #[path = "dispatch_failure_reporting_test.rs"]
@@ -31,7 +32,8 @@ mod tests;
 const NO_CONTEXT: usize = usize::MAX;
 
 /// The execution contexts publishing a report right now.
-static REPORTING: spin::Mutex<Vec<usize>> = spin::Mutex::new(Vec::new());
+static REPORTING: StaticLockCell<Vec<usize>> =
+  StaticLockCell::new_static("DispatchFailureReporting::reporting", Vec::new());
 
 /// Reports dispatch failures without re-entering dispatch.
 ///
@@ -93,20 +95,23 @@ struct Publishing {
 
 impl Publishing {
   fn enter(context: usize) -> Option<Self> {
-    let mut reporting = REPORTING.lock();
-    if reporting.contains(&context) {
-      return None;
-    }
-    reporting.push(context);
-    Some(Self { context })
+    let entered = REPORTING.with(|reporting| {
+      if reporting.contains(&context) {
+        return false;
+      }
+      reporting.push(context);
+      true
+    });
+    entered.then_some(Self { context })
   }
 }
 
 impl Drop for Publishing {
   fn drop(&mut self) {
-    let mut reporting = REPORTING.lock();
-    if let Some(at) = reporting.iter().position(|context| *context == self.context) {
-      reporting.swap_remove(at);
-    }
+    REPORTING.with(|reporting| {
+      if let Some(at) = reporting.iter().position(|context| *context == self.context) {
+        reporting.swap_remove(at);
+      }
+    });
   }
 }

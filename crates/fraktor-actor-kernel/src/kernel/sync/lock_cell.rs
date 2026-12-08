@@ -24,11 +24,38 @@ use core::ptr;
 use fraktor_actor_port::sync::RawLock;
 use portable_atomic::{AtomicPtr, Ordering};
 
+use super::spin_lock_factory::SpinRawLock;
 use super::OwnerRecord;
 
 #[cfg(test)]
 #[path = "lock_cell_test.rs"]
 mod tests;
+
+/// Storage for the underlying [`RawLock`] of a [`LockCell`].
+pub(crate) trait LockStorage: Send + Sync {
+  fn lock(&self, section: &mut dyn FnMut());
+  fn try_lock(&self, section: &mut dyn FnMut()) -> bool;
+}
+
+impl LockStorage for Box<dyn RawLock> {
+  fn lock(&self, section: &mut dyn FnMut()) {
+    (**self).lock(section);
+  }
+
+  fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
+    (**self).try_lock(section)
+  }
+}
+
+impl LockStorage for SpinRawLock {
+  fn lock(&self, section: &mut dyn FnMut()) {
+    RawLock::lock(self, section);
+  }
+
+  fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
+    RawLock::try_lock(self, section)
+  }
+}
 
 /// A value guarded by a [`RawLock`], reached only inside [`with`](Self::with).
 ///
@@ -42,20 +69,24 @@ mod tests;
 /// it (#1294). A context that takes it again further in on its call stack
 /// panics with the cell's name and both places, instead of waiting for
 /// itself forever.
-pub(crate) struct LockCell<T> {
-  lock: Box<dyn RawLock>,
+pub(crate) struct LockCell<T, L = Box<dyn RawLock>> {
+  lock: L,
   owner: OwnerRecord,
   held_at: AtomicPtr<Location<'static>>,
   name: &'static str,
   value: UnsafeCell<T>,
 }
 
-// SAFETY: the value moves with the cell, so the cell is `Send` when `T` is.
-unsafe impl<T: Send> Send for LockCell<T> {}
+/// A [`LockCell`] backed by a spin lock so it can live in a `static`.
+pub(crate) type StaticLockCell<T> = LockCell<T, SpinRawLock>;
+
+// SAFETY: the value moves with the cell, so the cell is `Send` when `T` and
+// the lock storage are.
+unsafe impl<T: Send, L: Send> Send for LockCell<T, L> {}
 // SAFETY: every access to the value goes through `with`, which holds the lock;
 // the `RawLock` contract lets one section run at a time. As with a mutex, only
 // `T: Send` is needed, because the value is handed to one thread at a time.
-unsafe impl<T: Send> Sync for LockCell<T> {}
+unsafe impl<T: Send, L: Sync> Sync for LockCell<T, L> {}
 
 impl<T> LockCell<T> {
   /// Puts `value` behind `lock`, under `name`, which a re-entry panic shows.
@@ -68,7 +99,23 @@ impl<T> LockCell<T> {
       value: UnsafeCell::new(value),
     }
   }
+}
 
+impl<T> StaticLockCell<T> {
+  /// Puts `value` behind a spin lock in a `static`, under `name`, which a
+  /// re-entry panic shows.
+  pub(crate) const fn new_static(name: &'static str, value: T) -> Self {
+    Self {
+      lock: SpinRawLock::new(),
+      owner: OwnerRecord::new(),
+      held_at: AtomicPtr::new(ptr::null_mut()),
+      name,
+      value: UnsafeCell::new(value),
+    }
+  }
+}
+
+impl<T, L: LockStorage> LockCell<T, L> {
   /// Runs `f` on the value while holding the lock, and returns what it returns.
   ///
   /// Calling `with` on the same cell from inside `f` panics when the

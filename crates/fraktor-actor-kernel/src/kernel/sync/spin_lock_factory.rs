@@ -37,11 +37,17 @@ pub struct SpinLockFactory;
 
 impl LockFactory for SpinLockFactory {
   fn new_lock(&self) -> Box<dyn RawLock> {
-    Box::new(SpinRawLock(spin::Mutex::new(())))
+    Box::new(SpinRawLock::new())
   }
 }
 
-struct SpinRawLock(spin::Mutex<()>);
+pub(crate) struct SpinRawLock(spin::Mutex<()>);
+
+impl SpinRawLock {
+  pub(super) const fn new() -> Self {
+    Self(spin::Mutex::new(()))
+  }
+}
 
 // SAFETY: `spin::Mutex` lets one guard live at a time and runs `section` once
 // under it. Taking it is an acquire and dropping the guard a release. Taking it again

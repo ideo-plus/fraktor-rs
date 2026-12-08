@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use fraktor_actor_port::{WakeSignal, WakeSignalFactory};
 
-use super::GatedExecutor;
+use super::{holds_waiting_permit, release_hold, take_hold, GatedExecutor, WAITING_HOLDS};
 use crate::kernel::actor::actor_path::{ActorPath, RootActorPath};
 use crate::kernel::actor::address::Address;
 use crate::kernel::executor::Executor;
@@ -305,4 +305,33 @@ fn await_calling_thread_run(gate: &GatedExecutor) {
     assert!(std::time::Instant::now() < deadline, "no calling-thread run marked the gate");
     thread::yield_now();
   }
+}
+
+#[test]
+fn reentering_waiting_holds_panics_with_the_name_and_both_places() {
+  let (done_tx, done_rx) = mpsc::channel();
+  thread::spawn(move || {
+    let outer_line = line!() + 1;
+    let unwound = catch_unwind(AssertUnwindSafe(|| WAITING_HOLDS.with(|_| WAITING_HOLDS.with(|holds| holds.len()))));
+    let message = unwound.map_err(|payload| {
+      payload
+        .downcast_ref::<std::string::String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|text| std::string::String::from(*text)))
+        .unwrap_or_default()
+    });
+    done_tx.send((message, outer_line)).expect("report the outcome");
+  });
+
+  let (message, line) = done_rx.recv_timeout(WAIT).expect("the re-entry returned instead of hanging");
+  let message = message.expect_err("the re-entry panicked");
+  assert!(message.contains("lock `GatedExecutor::waiting_holds` taken again at"), "{message}");
+  assert!(message.contains(&std::format!("gated_executor_test.rs:{line}:")), "{message}");
+  assert_eq!(message.matches("gated_executor_test.rs:").count(), 2, "both places are named: {message}");
+
+  let synthetic_context = usize::MAX - 1962;
+  take_hold(Some(synthetic_context));
+  assert!(holds_waiting_permit(synthetic_context), "the unwind freed WAITING_HOLDS");
+  release_hold(Some(synthetic_context));
+  assert!(!holds_waiting_permit(synthetic_context));
 }

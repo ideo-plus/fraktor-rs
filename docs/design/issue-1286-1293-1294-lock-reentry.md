@@ -101,19 +101,21 @@ pub unsafe trait RawLock: Send + Sync {
 | `UnstartedQueue`・`ExecutionContextExecutor` | #1946 |
 | ScatterGather の返答の受け口 | #1961 |
 | `WaitDrivers`・`ReservationTracker` | #1970 |
+| `static` の `REPORTING`（`dispatch_failure_reporting.rs`）・`WAITING_HOLDS`（`gated_executor.rs`） | #1962 |
 
 §3.3 で「移さない」に入れた `wait_drivers`・`reservation_tracker` の `const fn` は、`static` や `const` の文脈で使う呼び手が無かったので、`const fn` をやめて移しました（#1970）。
 
+`REPORTING` と `WAITING_HOLDS` は、どちらも系や `EventStream` をまたいで同じ実行文脈の状態を共有するガードであるため、`static` のまま残します（`REPORTING` は別ストリームへの入れ子報告も標準出力へ逃がす、`WAITING_HOLDS` は異なる2つの系の間で待ちが循環するのを W1 で防ぐ）。`LockCell<T, L = Box<dyn RawLock>>` に `StaticLockCell<T> = LockCell<T, SpinRawLock>` と `const fn new_static` を足し、port の公開 API を変えずに既存の `LockCell::with`（`OwnerRecord` と `held_at` による名前・両方の場所つきの再入 panic）を2箇所へ届けました（#1962）。`SpinRawLock` は既存の `RawLock` 実装をそのまま使うため、`no_std`・`thumbv7em` 互換と `syn-check` の `lock-callback`（allow なし）を保ち、既存の `LockCell<T>` にも実行時の分岐や大きさの増加はありません。
+
 まだ移していないのは `ask_protocol.rs` と `dispatcher_pool.rs` です。どちらも open の PR（`ask_protocol.rs` は #1721、`dispatcher_pool.rs` は #1843）が同じ行を書き換えているので、そのマージの後に移します。
 
-次の5つは移しません。段0の検査（#1979、PR #1982）は、入ればこの5つだけを数えない形にします。2026-12-08 時点で段0の検査は main に入っておらず（元帥の判断で導入を待っている）、`scripts/check_fast_gates.sh` にもありません。それまで、5つ以外の直の `spin::Mutex` を止める検査はありません。一覧に足すにはオーナーの許可が要ります。
+次の4つは移しません。段0の検査（#1979、PR #1982）は、入ればこれらだけを数えない形にします。2026-12-08 時点で段0の検査は main に入っておらず（元帥の判断で導入を待っている）、`scripts/check_fast_gates.sh` にもありません。それまで、これら以外の直の `spin::Mutex` を止める検査はありません。一覧に足すにはオーナーの許可が要ります。
 
 | 場所 | 区分 | 理由 | 移す issue |
 |:---|:---|:---|:---|
 | `kernel::sync::lock` | 定義 | 取れなければ `already borrowed` で panic する、直の `spin::Mutex` を受ける関数そのもの。使うのは permit だけ | （permit と一緒） |
 | `SpinRawLock`（`kernel/sync/spin_lock_factory.rs`） | 定義 | `LockCell` が既定で乗る port の `RawLock` の、spin による実装そのもの | — |
 | `GatedExecutor` の permit | まだ移せない | ガードを関数の間で渡し、その間に利用者の work を走らせる実行の許可。§3.2 の閉区間にすると、利用者の work を `LockCell` の区間の中で呼ぶことになり、#1266 の `lock-callback` に当たる | #1737 |
-| `static` の `REPORTING`（`dispatch_failure_reporting.rs`）・`WAITING_HOLDS`（`gated_executor.rs`） | まだ移せない | `LockCell::new` は `Box<dyn RawLock>` を受けるので `const` にできず、`static` の初期化に使えない | #1962 |
 | `FsmControl::SetState` の `data`（`test-support` の公開 enum） | まだ移せない | 公開 enum のフィールドなので、crate の中だけの `LockCell` を出せない | #1963 |
 
 `spin::Once` は mutex ではなく、§3.3 のとおり移しません。`id_allocator.rs` の `critical_section::Mutex` は、64 bit の atomic が無い target のための critical section で、spin の mutex ではないので対象外です。

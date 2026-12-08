@@ -29,7 +29,7 @@ use crate::kernel::{
   actor::setup::ActorSystemSetup,
   dispatch::DispatcherPrerequisites,
   executor::Executor,
-  sync::{lock, Arc},
+  sync::{lock, Arc, StaticLockCell},
 };
 
 #[cfg(test)]
@@ -51,7 +51,8 @@ const LONGEST_SLEEP: core::time::Duration = core::time::Duration::from_secs(1);
 /// that holds one is refused instead of waiting for another, so that two
 /// contexts never wait for each other. Only systems with waiters count: a
 /// system without them never makes anyone wait.
-static WAITING_HOLDS: spin::Mutex<BTreeMap<usize, usize>> = spin::Mutex::new(BTreeMap::new());
+static WAITING_HOLDS: StaticLockCell<BTreeMap<usize, usize>> =
+  StaticLockCell::new_static("GatedExecutor::waiting_holds", BTreeMap::new());
 
 /// The executor of one system and its execution permit.
 ///
@@ -511,29 +512,32 @@ impl WaitingPermit {
 
 fn take_hold(context: Option<usize>) {
   if let Some(context) = context {
-    *WAITING_HOLDS.lock().entry(context).or_insert(0) += 1;
+    WAITING_HOLDS.with(|holds| {
+      *holds.entry(context).or_insert(0) += 1;
+    });
   }
 }
 
 fn release_hold(context: Option<usize>) {
   if let Some(context) = context {
-    let mut holds = WAITING_HOLDS.lock();
-    if let Some(count) = holds.get_mut(&context) {
-      *count -= 1;
-      if *count == 0 {
-        holds.remove(&context);
+    WAITING_HOLDS.with(|holds| {
+      if let Some(count) = holds.get_mut(&context) {
+        *count -= 1;
+        if *count == 0 {
+          holds.remove(&context);
+        }
       }
-    }
+    });
   }
 }
 
 fn holds_waiting_permit(context: usize) -> bool {
-  WAITING_HOLDS.lock().contains_key(&context)
+  WAITING_HOLDS.with(|holds| holds.contains_key(&context))
 }
 
 /// Whether `context` holds the permit of a system with waiters besides the
 /// one it is about to give back. Taking that one back later would wait while
 /// holding another (W1), so the caller keeps it instead.
 fn holds_other_waiting_permit(context: Option<usize>) -> bool {
-  context.is_none_or(|context| WAITING_HOLDS.lock().get(&context).copied().unwrap_or(0) > 1)
+  context.is_none_or(|context| WAITING_HOLDS.with(|holds| holds.get(&context).copied().unwrap_or(0) > 1))
 }
