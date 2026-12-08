@@ -44,35 +44,48 @@ pub(crate) type ActiveTimers = Arc<Mutex<Vec<ActiveTimerEntry>>>;
 ///
 /// Mirrors `EffectfulActorContext.mkTimer` (`EffectfulActorContext.scala:163-209`).
 /// `M` is the type of the scheduled messages: the actor's message type, or an
-/// erased form of it for a child that starts before its type is known.
-pub(crate) struct StubbedTimerScheduler<M: 'static> {
+/// erased form of it for a child that starts before its type is known; `E` is
+/// the message type stored in the actor's effect queue.
+pub(crate) struct StubbedTimerScheduler<M: 'static, E: 'static = M> {
   deliver: Arc<dyn Fn(&M) + Send + Sync>,
-  effects: EffectQueue<M>,
+  record_message: Arc<dyn Fn(&M) -> E + Send + Sync>,
+  effects: EffectQueue<E>,
   active_timers: ActiveTimers,
 }
 
-impl<T: Clone + Send + Sync + 'static> StubbedTimerScheduler<T> {
+impl<T: Clone + Send + Sync + 'static> StubbedTimerScheduler<T, T> {
   /// Creates a stubbed timer scheduler that sends to `self_ref` and records
   /// into `effects`, over the actor's `active_timers`, which every scheduler
   /// of the actor shares.
   pub(crate) fn new(self_ref: ActorRef<T>, effects: EffectQueue<T>, active_timers: ActiveTimers) -> Self {
-    Self::delivering(Arc::new(move |message: &T| self_ref.tell(message.clone())), effects, active_timers)
+    Self::delivering(
+      Arc::new(move |message: &T| self_ref.tell(message.clone())),
+      Arc::new(T::clone),
+      effects,
+      active_timers,
+    )
   }
 }
 
-impl<M: Clone + Send + Sync + 'static> StubbedTimerScheduler<M> {
-  /// Creates a stubbed timer scheduler that sends a message with `deliver`
-  /// and records into `effects`, over the actor's `active_timers`.
+impl<M: Clone + Send + Sync + 'static, E: 'static> StubbedTimerScheduler<M, E> {
+  /// Creates a stubbed timer scheduler that sends a message with `deliver`,
+  /// maps a scheduled message for the effect record with `record_message`, and
+  /// records into `effects`, over the actor's `active_timers`.
   pub(crate) fn delivering(
     deliver: Arc<dyn Fn(&M) + Send + Sync>,
-    effects: EffectQueue<M>,
+    record_message: Arc<dyn Fn(&M) -> E + Send + Sync>,
+    effects: EffectQueue<E>,
     active_timers: ActiveTimers,
   ) -> Self {
-    Self { deliver, effects, active_timers }
+    Self { deliver, record_message, effects, active_timers }
   }
 
   fn start_timer(&self, key: TimerKey, msg: M, delay: Duration, mode: TimerMode) {
     let msg_arc = Arc::new(msg);
+    // Run user-defined message cloning before updating `active_timers` or
+    // touching `self.effects` so a reentrant `Clone` calling any scheduler of
+    // this actor observes consistent state and records in completion order.
+    let recorded_msg = (self.record_message)(&msg_arc);
     let send_key = key.clone();
     let active_timers = Arc::clone(&self.active_timers);
     let send_action: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -112,7 +125,7 @@ impl<M: Clone + Send + Sync + 'static> StubbedTimerScheduler<M> {
 
     self.effects.push(Effect::TimerScheduled(TimerScheduled::new(
       key,
-      (*msg_arc).clone(),
+      recorded_msg,
       delay,
       mode,
       overriding,
@@ -121,7 +134,7 @@ impl<M: Clone + Send + Sync + 'static> StubbedTimerScheduler<M> {
   }
 }
 
-impl<M: Clone + Send + Sync + 'static> TimerSchedulerImpl<M> for StubbedTimerScheduler<M> {
+impl<M: Clone + Send + Sync + 'static, E: Send + 'static> TimerSchedulerImpl<M> for StubbedTimerScheduler<M, E> {
   fn start_single_timer(&self, key: TimerKey, msg: M, delay: Duration) {
     self.start_timer(key, msg, delay, TimerMode::SingleMode);
   }

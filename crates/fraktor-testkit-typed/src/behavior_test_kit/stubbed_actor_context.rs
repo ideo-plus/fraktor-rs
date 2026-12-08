@@ -336,9 +336,13 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
   ) -> Arc<dyn TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>> {
     let self_ref = self.self_inbox.actor_ref().clone();
     let deliver = Arc::new(move |message: &Arc<dyn Any + Send + Sync>| self_ref.tell(clone_message(&**message)));
-    let effects = EffectQueue::new();
-    effects.forward_into(self.effects.clone(), move |message: Arc<dyn Any + Send + Sync>| clone_message(&*message));
-    Arc::new(StubbedTimerScheduler::delivering(deliver, effects, Arc::clone(&self.active_timers)))
+    let record_message = Arc::new(move |message: &Arc<dyn Any + Send + Sync>| clone_message(&**message));
+    Arc::new(StubbedTimerScheduler::delivering(
+      deliver,
+      record_message,
+      self.effects.clone(),
+      Arc::clone(&self.active_timers),
+    ))
   }
 
   /// Returns this context of a child that started, typed with the child's
