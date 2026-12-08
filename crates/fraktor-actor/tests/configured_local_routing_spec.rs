@@ -329,27 +329,26 @@ fn be_overridable_in_config() {
 }
 
 // The routees of the section's pool run on `pool-dispatcher`
-// (`Pool.enrichWithPoolDispatcher`, `RouterConfig.scala`): in a system without
-// that dispatcher the router fails creating its routees, where the system of
-// `be_overridable_in_config`, which registers it, routes.
+// (`Pool.enrichWithPoolDispatcher`, `RouterConfig.scala`): a deployment section
+// with `pool_dispatcher_given = true` configures
+// `pekko.actor.deployment.<path>.pool-dispatcher` on its own (#1754).
 #[test]
 fn the_routees_of_a_section_pool_dispatcher_run_on_it() {
   let mut config_section = pool(RouterSelection::RandomPool, 4);
   config_section.pool_dispatcher_given = true;
   let deployer = Deployer::from_sections([("/config".to_string(), config_section)]).expect("the deployment is valid");
   let mut system = ActorSystem::with_setup(
-    "PoolDispatcherMissing",
+    "PoolDispatcherConfigured",
     Arc::new(ChannelBoundary::new()),
     ActorSystemSetup::empty().with_setup(deployer),
   );
+  assert!(system.lookup_dispatcher("pekko.actor.deployment./config.pool-dispatcher").is_ok());
   let actor = system
     .try_actor_of(Props::new(|| Echo).with_router(RouterConfig::new(PoolKind::RoundRobin, 12)), Some("config"))
     .expect("the head is created");
   system.run_until_idle();
-  let ask = actor.ask(GetRoutees);
-  system.run_until_idle();
-  let error = ask.try_await_result(Duration::from_secs(1)).expect_err("the head failed creating its routees");
-  assert!(format!("{error:?}").contains("terminated"), "{error:?}");
+  assert_eq!(routees_of(&mut system, &actor).len(), 4);
+  system.stop(&actor);
 }
 
 // `overrideUnsetConfig` (`RouterConfig.scala:116-133`): the section pool sets no
@@ -381,6 +380,6 @@ fn from_config_carries_a_resizer_and_a_supervisor_strategy() {
   let from_config = FromConfig::default()
     .with_resizer(resizer.clone())
     .with_supervisor_strategy(SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Stop));
-  assert_eq!(from_config.resizer(), Some(&resizer));
+  assert_eq!(from_config.resizer().and_then(|resizer| resizer.downcast_ref::<DefaultResizer>()), Some(&resizer));
   assert!(from_config.supervisor_strategy().is_some());
 }

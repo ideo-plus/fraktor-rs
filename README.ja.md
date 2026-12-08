@@ -4,7 +4,7 @@
 
 [English](README.md) | 日本語
 
-[![CI](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml)
+[![CI](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE-APACHE)
 [![Rust: stable](https://img.shields.io/badge/rust-stable-orange.svg)](rust-toolchain.toml)
 [![no_std](https://img.shields.io/badge/no__std-kernel-lightgrey.svg)](https://doc.rust-lang.org/reference/names/preludes.html#the-no_std-attribute)
@@ -88,21 +88,26 @@ use fraktor_actor_kernel::kernel::message::Message;
 | crate | 役割 | `std` |
 |:---|:---|:---|
 | `fraktor-actor-port` | kernel が外の環境に触れるための trait 群（実行の host、時計、タスクの起動など）。 | `no_std` |
+| `fraktor-actor-kernel-domain` | kernel から切り出した純粋なドメインモデルと判定ロジック（Lean 4 / Aeneas の証明対象）。 | `no_std` |
 | `fraktor-actor-kernel` | アクターの kernel 本体。port の trait だけを見て書いてある。 | `no_std` |
 | `fraktor-actor-adaptor-std` | 標準ライブラリの上で port を実装する。 | `std` |
 | `fraktor-actor-adaptor-tokio` | Tokio の上で port を実装する。 | Tokio |
 | `fraktor-actor` | `std` の上で系を組み立てるバンドル。`adaptor` のモジュールを持ち、`std` と `tokio` の feature を出す。 | 任意 |
-| `fraktor-testkit` | kernel の上に作ったコードを試験するための、テスト用のアクターとプローブ。 | `std` |
+| `fraktor-actor-typed` | `fraktor-actor-kernel` と `fraktor-actor-port` の上に載る型付きアクター層（`Behavior`・`ActorContext`・監督・タイマー・stash）。 | `no_std` |
+| `fraktor-testkit` | classic の kernel の上に作ったコードを試験するための、テスト用のアクターとプローブ。 | `std` |
+| `fraktor-testkit-typed` | 型付きアクターを試験するための `BehaviorTestKit`・`ActorTestKit`・`TestProbe`・`LoggingTestKit`。 | `std` |
 
-**Port & Adaptor の考え方。** kernel は標準ライブラリや実行環境を直接は呼ばない。外とのやり取りは `fraktor-actor-port` の trait だけを通し、その実装を `fraktor-actor-adaptor-std` か `fraktor-actor-adaptor-tokio` が環境ごとに渡す。最終的なバイナリがリンクする実行の host は1つだけである。kernel は port にしか依存しないので、同じ kernel のコードが標準ライブラリのある環境でも、`thumbv7em-none-eabihf` のような組み込みのターゲットでも組める。
+**Port & Adaptor の考え方。** kernel は標準ライブラリや実行環境を直接は呼ばない。外とのやり取りは `fraktor-actor-port` の trait だけを通し、その実装を `fraktor-actor-adaptor-std` か `fraktor-actor-adaptor-tokio` が環境ごとに渡す。最終的なバイナリがリンクする実行の host は1つだけである。kernel は port にしか依存しないので、同じ kernel のコードが標準ライブラリのある環境でも、`thumbv7em-none-eabihf` のような組み込みのターゲットでも組める。実行の host は各アクター系が UID を生成するための乱数源（`ExecutionHost::random_u64`）も担うため、`std` なしの環境ではプラットフォームの乱数源を提供するアダプターが必要になる。そのアダプターは未整備であり、現状 `std` なしで組んだバンドルは系を生成した時点で panic する仮の host をリンクする。
 
 バンドルの `fraktor-actor` は既定で `std` の feature を有効にし、`tokio` も選べる。利用者向けの便利な入口はこれから定義し、最初のリリースの前に決める。それまでは上の例のように、元の crate のパスで使う。
 
 ## ドキュメント
 
+- 開発ガイド（移植・試験・Quint/MBT・Lean 4/Aeneas・GitHub 運用）: [docs/guides/README.md](docs/guides/README.md)
 - 設計判断: [docs/decisions/](docs/decisions/)
 - Pekko v2.0.0 との差: [docs/pekko-differences.md](docs/pekko-differences.md)
 - actor-typed の移植の計画: [docs/design/actor-typed-plan.md](docs/design/actor-typed-plan.md)
+- stream の移植の計画: [docs/design/stream-port-plan.md](docs/design/stream-port-plan.md)
 - 進み具合の台帳: [ledger/README.md](ledger/README.md)
 - このリポジトリの作り方と検査の流れ: [AGENTS.md](AGENTS.md)
 

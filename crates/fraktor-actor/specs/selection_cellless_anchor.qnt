@@ -15,29 +15,32 @@
 //
 // `reply` is the ask reply address: 0 before any ask, 1 while its ask is
 // pending, 2 once it completed. `function` is 1 once the parent created a
-// function reference. `delivered` is where the last selection went:
-// "reply", "function", "parent", "child", "deadLetters", "dropped" when it
-// reached no one, and "none" when the last action sent nothing.
+// function reference. `scatterRoutee` is the result of
+// `ScatterGatherFirstCompletedRoutingLogic::select`: 0 before selection,
+// 1 when returned as a non-reference `Routee::Custom` (#2033, Pekko
+// routing/ScatterGatherFirstCompleted.scala:54-57), and 2 in the broken
+// pre-#2033 shape where it was exposed as an `ActorRef`. `delivered` is
+// where the last selection went: "reply", "function", "parent", "child",
+// "deadLetters", "dropped" when it reached no one, and "none" when the last
+// action sent nothing.
 //
-// Out of scope: the scatter-gather handle (`ActorRef::for_scatter_gather`).
-// Pekko's `ScatterGatherFirstCompletedRoutees` is a `Routee`, not a
-// reference (routing/ScatterGatherFirstCompleted.scala:54-57), so a selection
-// cannot start from it there; this spec and its replay do not cover it
-// (#2033).
-//
-// Broken shape before the fix: no `case _`. A reply address had no system
-// tables, so its selection was dropped, and a function reference was walked
-// as a cell: its `..` reached its parent and a name below it went to dead
-// letters.
+// Broken shape before the fix:
+// - #1919: no `case _`. A reply address had no system tables, so its
+//   selection was dropped, and a function reference was walked as a cell:
+//   its `..` reached its parent and a name below it went to dead letters.
+// - #2033: scatter-gather `select` returned `Routee::ActorRef`, letting a
+//   selection start from it and silently drop the message.
 module selection_cellless_anchor {
   var reply: int
   var function: int
+  var scatterRoutee: int
   var delivered: str
   var lastAction: str
 
   action init = all {
     reply' = 0,
     function' = 0,
+    scatterRoutee' = 0,
     delivered' = "none",
     lastAction' = "init",
   }
@@ -52,6 +55,7 @@ module selection_cellless_anchor {
     reply != 1,
     reply' = 1,
     function' = function,
+    scatterRoutee' = scatterRoutee,
     quiet("ask"),
   }
 
@@ -60,6 +64,7 @@ module selection_cellless_anchor {
     reply == 1,
     reply' = 2,
     function' = function,
+    scatterRoutee' = scatterRoutee,
     quiet("answer"),
   }
 
@@ -68,12 +73,24 @@ module selection_cellless_anchor {
     function == 0,
     reply' = reply,
     function' = 1,
+    scatterRoutee' = scatterRoutee,
     quiet("addFunction"),
+  }
+
+  // `ScatterGatherFirstCompletedRoutingLogic::select` returns a non-reference
+  // `Routee::Custom`, so no `ActorSelection` can start from it (#2033).
+  action selectScatterGather = all {
+    scatterRoutee == 0,
+    reply' = reply,
+    function' = function,
+    scatterRoutee' = 1,
+    quiet("selectScatterGather"),
   }
 
   action sendTo(target: str, nextReply: int, name: str): bool = all {
     reply' = nextReply,
     function' = function,
+    scatterRoutee' = scatterRoutee,
     delivered' = target,
     lastAction' = name,
   }
@@ -131,9 +148,26 @@ module selection_cellless_anchor {
     sendTo("deadLetters", reply, "bugSelectThroughFunction"),
   }
 
+  // Broken pre-#2033 shape: scatter-gather select exposes an `ActorRef`
+  // (`scatterRoutee == 2`) instead of a non-reference `Routee::Custom`.
+  action bugSelectScatterGatherAsRef = all {
+    scatterRoutee == 0,
+    reply' = reply,
+    function' = function,
+    scatterRoutee' = 2,
+    quiet("bugSelectScatterGatherAsRef"),
+  }
+
+  // Broken pre-#2033 shape: starting a selection from that scatter-gather
+  // `ActorRef` silently drops the message.
+  action bugSelectFromScatterGather = all {
+    scatterRoutee == 2,
+    sendTo("dropped", reply, "bugSelectFromScatterGather"),
+  }
+
   action step = any {
-    ask, answer, addFunction, selectFromReply, selectFromFunction, selectUpFromFunction, selectThroughFunction,
-    selectFromDeadLetters, selectFromEmpty, selectChildOfCell,
+    ask, answer, addFunction, selectScatterGather, selectFromReply, selectFromFunction, selectUpFromFunction,
+    selectThroughFunction, selectFromDeadLetters, selectFromEmpty, selectChildOfCell,
   }
 
   // Each broken step keeps to the references it breaks, so that the walk
@@ -147,8 +181,15 @@ module selection_cellless_anchor {
     selectFromEmpty, selectChildOfCell,
   }
 
+  action stepBugScatterGather = any {
+    bugSelectScatterGatherAsRef, bugSelectFromScatterGather, selectFromDeadLetters, selectFromEmpty, selectChildOfCell,
+  }
+
   // A selection always reaches someone, if only dead letters.
   val noSelectionIsDropped = delivered != "dropped"
+
+  // Scatter-gather selection yields a non-reference routee, never an ActorRef.
+  val scatterGatherRouteeIsNotARef = scatterRoutee != 2
 
   // A pending reply address takes the selection made from it.
   val aReplyAddressTakesItsSelection =
@@ -168,6 +209,7 @@ module selection_cellless_anchor {
 
   val invariant = all {
     noSelectionIsDropped,
+    scatterGatherRouteeIsNotARef,
     aReplyAddressTakesItsSelection,
     aFunctionReferenceTakesItsSelection,
     othersKeepTheirWalk,
@@ -188,6 +230,8 @@ module selection_cellless_anchor {
       .expect(delivered == "function" and invariant)
       .then(selectThroughFunction)
       .expect(delivered == "function" and invariant)
+      .then(selectScatterGather)
+      .expect(scatterRoutee == 1 and delivered == "none" and invariant)
       .then(selectFromDeadLetters)
       .expect(delivered == "deadLetters" and invariant)
       .then(selectFromEmpty)
@@ -206,4 +250,11 @@ module selection_cellless_anchor {
       .then(addFunction)
       .then(bugSelectUpFromFunction)
       .expect(delivered == "parent" and not(aFunctionReferenceTakesItsSelection))
+
+  run bugScatterGatherAsRefIsRejectedTest =
+    init
+      .then(bugSelectScatterGatherAsRef)
+      .expect(scatterRoutee == 2 and not(scatterGatherRouteeIsNotARef))
+      .then(bugSelectFromScatterGather)
+      .expect(delivered == "dropped" and not(noSelectionIsDropped))
 }
