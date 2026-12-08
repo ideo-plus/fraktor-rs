@@ -309,16 +309,24 @@ module bounded_blocking_queue {
     become(after, "offerTimeout", lastPolled, accepted, nextValue + 1, nextTaker),
   }
 
+  // Membership and order-preserving removal for waiter lists.
+  pure def containsItem(xs: List[int], target: int): bool =
+    xs.foldl(false, (found, x) => found or x == target)
+
+  pure def removeItem(xs: List[int], target: int): List[int] =
+    xs.foldl(List(), (acc, x) => if (x == target) acc else acc.append(x))
+
   // A parked timed offer reaches its deadline (:103-110): checks the size
-  // before giving up, and leaves parkedPutters returning false when full.
+  // before giving up, and leaves parkedPutters returning false when full,
+  // removing only itself while keeping other waiters in enrolment order.
   action offerTimeoutExpires: bool = all {
     quiescent,
     queue.length() == Capacity,
-    parkedPutters.length() > 0,
-    parkedPutters.head() == timedPutter,
+    timedPutter != -1,
+    containsItem(parkedPutters, timedPutter),
     val rest = {
       ...current,
-      parkedPutters: parkedPutters.tail(),
+      parkedPutters: removeItem(parkedPutters, timedPutter),
       timedPutter: -1,
     }
     become(rest, "offerTimeoutExpires", lastPolled, false, nextValue, nextTaker),
@@ -343,15 +351,16 @@ module bounded_blocking_queue {
   }
 
   // A parked timed poll reaches its deadline (:118-127): polls the backing
-  // queue before giving up, and leaves parkedTakers returning null when empty.
+  // queue before giving up, and leaves parkedTakers returning null when empty,
+  // removing only itself while keeping other waiters in enrolment order.
   action pollTimeoutExpires: bool = all {
     quiescent,
     queue.length() == 0,
-    parkedTakers.length() > 0,
-    parkedTakers.head() == timedTaker,
+    timedTaker != -1,
+    containsItem(parkedTakers, timedTaker),
     val rest = {
       ...current,
-      parkedTakers: parkedTakers.tail(),
+      parkedTakers: removeItem(parkedTakers, timedTaker),
       timedTaker: -1,
     }
     become(rest, "pollTimeoutExpires", -1, lastOfferAccepted, nextValue, nextTaker),
@@ -779,6 +788,21 @@ module bounded_blocking_queue {
       .then(offerTimeoutExpires)
       .expect(not(lastOfferAccepted) and parkedPutters == List() and queue == List(0, 1) and invariant)
 
+  // A timed offer parked behind an unbounded put expires on its own deadline
+  // without removing the earlier waiter.
+  run offerTimeoutExpiresBehindPutTest =
+    init
+      .then(putElement)
+      .then(putElement)
+      .then(putElement)
+      .then(offerTimeout)
+      .expect(parkedPutters == List(2, 3) and invariant)
+      .then(offerTimeoutExpires)
+      .expect(not(lastOfferAccepted) and parkedPutters == List(2) and queue == List(0, 1) and invariant)
+      .then(takeElement)
+      .then(wakePutter)
+      .expect(queue == List(1, 2) and parkedPutters == List() and invariant)
+
   // Spec :317-365 (offer with timeout rechecks size on spurious wake, then inserts when room opens).
   run offerTimeoutWakesOnRoomTest =
     init
@@ -809,6 +833,19 @@ module bounded_blocking_queue {
       .expect(parkedTakers == List(0) and invariant)
       .then(pollTimeoutExpires)
       .expect(lastPolled == -1 and parkedTakers == List() and received == Map() and invariant)
+
+  // A timed poll parked behind an unbounded take expires on its own deadline
+  // without removing the earlier waiter.
+  run pollTimeoutExpiresBehindTakeTest =
+    init
+      .then(takeElement)
+      .then(pollTimeout)
+      .expect(parkedTakers == List(0, 1) and invariant)
+      .then(pollTimeoutExpires)
+      .expect(lastPolled == -1 and parkedTakers == List(0) and received == Map() and invariant)
+      .then(putElement)
+      .then(wakeTaker)
+      .expect(received == Map(0 -> 0) and parkedTakers == List() and queue == List() and invariant)
 
   // Spec :444-464 (poll with timeout wakes and takes when the queue becomes non-empty).
   run pollTimeoutWakesOnPutTest =
