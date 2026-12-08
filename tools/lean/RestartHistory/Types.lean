@@ -177,6 +177,57 @@ structure executor.termination_settle_input.TerminationSettleInput where
   reserved : Bool
   manual_empty : Bool
 
+/-- [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 24:0-31:1
+    Visibility: public -/
+@[discriminant isize]
+inductive fsm.fsm_stop_kind.FsmStopKind where
+| Normal : fsm.fsm_stop_kind.FsmStopKind
+| Shutdown : fsm.fsm_stop_kind.FsmStopKind
+| Failure : fsm.fsm_stop_kind.FsmStopKind
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 36:0-75:1
+    Visibility: public -/
+structure fsm.fsm_machine_state.FsmMachineState where
+  state : Std.U32
+  data : Std.U32
+  stop_reason : Option fsm.fsm_stop_kind.FsmStopKind
+  next_state_data : Option Std.U32
+  alive : Bool
+  handler_calls : Std.U32
+  since_clear : Std.U32
+  last_handler_reason : Option fsm.fsm_stop_kind.FsmStopKind
+  last_handler_state : Std.U32
+  last_handler_data : Std.U32
+  last_stop_arg_reason : Option fsm.fsm_stop_kind.FsmStopKind
+  last_stop_arg_state : Std.U32
+  last_stop_arg_data : Std.U32
+  last_from : Std.U32
+  last_to : Std.U32
+  transition_prev_data : Std.U32
+  transition_next_data : Std.U32
+  notified_on_last_step : Bool
+  stayed_on_last_step : Bool
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 27:0-36:1
+    Visibility: public -/
+structure fsm.fsm_termination_decision.FsmTerminationDecision where
+  proceed : Bool
+  invoke_handler : Bool
+  use_target_state : Bool
+  use_new_data : Bool
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 28:0-37:1
+    Visibility: public -/
+structure fsm.fsm_transition_decision.FsmTransitionDecision where
+  moved : Bool
+  reported : Bool
+  clears_stop_reason : Bool
+  clears_next_state_data : Bool
+
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting]
     Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 31:0-38:1
     Visibility: public -/
