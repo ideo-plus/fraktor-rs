@@ -258,3 +258,17 @@ fn random_long_sequences_match_the_spec() {
   }
   assert!((0..=5).all(|count| counts.contains(&count)), "seed {seed:#x}: suspend counts reached: {counts:?}");
 }
+
+#[test]
+fn suspend_saturates_at_max_count_without_corrupting_flags() {
+  for flags in [0_u32, 2, 4, 6] {
+    let max_word = !7_u32 | flags;
+    let status = MailboxStatus(portable_atomic::AtomicU32::new(max_word));
+    assert!(!status.suspend());
+    assert_eq!(status.current(), max_word);
+    assert!(!status.is_closed());
+    assert!(status.is_suspended());
+    assert_eq!(status.is_scheduled(), flags & 2 != 0);
+    assert_eq!(status.has_system_messages(), flags & 4 != 0);
+  }
+}

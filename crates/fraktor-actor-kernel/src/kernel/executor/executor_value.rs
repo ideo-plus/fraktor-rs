@@ -1643,7 +1643,7 @@ impl Executor {
     fatal_error_settings: FatalErrorSettings,
     user_guardian_provided: bool,
   ) -> Self {
-    let (scheduler_settings, tick_duration_warning) = scheduler_settings.verified();
+    let (scheduler_settings, _tick_nanos, tick_duration_warning) = scheduler_settings.verified();
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
     dead_letters_shared.set_dead_letter_trampoline(Arc::new(SharedTrampoline::new()));
     let owner: Arc<spin::Once<Weak<SharedTables>>> = Arc::new(spin::Once::new());

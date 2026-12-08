@@ -102,28 +102,35 @@ impl SchedulerSettings {
     self.error_on_tick_duration_verification_failed
   }
 
-  /// Returns the settings a scheduler runs with, and the warning to log when
-  /// the tick was raised to the supported minimum.
+  /// Returns the settings a scheduler runs with, the tick duration in signed
+  /// nanoseconds, and the warning to log when the tick was raised to the
+  /// supported minimum.
   ///
   /// Mirrors `LightArrayRevolverScheduler.TickDuration`.
   ///
   /// # Panics
   ///
   /// Panics when the tick is below the minimum and
-  /// [`error_on_tick_duration_verification_failed`](Self::error_on_tick_duration_verification_failed) is on.
-  pub(crate) fn verified(self) -> (Self, Option<String>) {
+  /// [`error_on_tick_duration_verification_failed`](Self::error_on_tick_duration_verification_failed)
+  /// is on, or when the tick exceeds `i64::MAX` nanoseconds.
+  pub(crate) fn verified(self) -> (Self, i64, Option<String>) {
     let (minimum, requirement) = if cfg!(windows) {
       (Duration::from_millis(10), WINDOWS_TICK_REQUIREMENT)
     } else {
       (Duration::from_millis(1), TICK_REQUIREMENT)
     };
-    if self.tick_duration >= minimum {
-      return (self, None);
-    }
-    assert!(!self.error_on_tick_duration_verification_failed, "{requirement}");
-    let adjusted = Self { tick_duration: minimum, ..self };
-    let millis = minimum.as_millis();
-    (adjusted, Some(alloc::format!("{requirement}, adjusted to {millis}ms now.")))
+    let (adjusted, warning) = if self.tick_duration >= minimum {
+      (self, None)
+    } else {
+      assert!(!self.error_on_tick_duration_verification_failed, "{requirement}");
+      let adjusted = Self { tick_duration: minimum, ..self };
+      let millis = minimum.as_millis();
+      (adjusted, Some(alloc::format!("{requirement}, adjusted to {millis}ms now.")))
+    };
+    let Ok(tick_nanos) = i64::try_from(adjusted.tick_duration.as_nanos()) else {
+      panic!("requirement failed: pekko.scheduler.tick-duration must fit in i64 nanoseconds");
+    };
+    (adjusted, tick_nanos, warning)
   }
 
   /// Returns a copy of these settings with `ticks_per_wheel` buckets in the

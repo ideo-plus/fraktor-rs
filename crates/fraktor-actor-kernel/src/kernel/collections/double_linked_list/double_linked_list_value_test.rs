@@ -126,3 +126,11 @@ fn removing_an_id_from_another_list_panics() {
   mine.append("a");
   mine.remove(foreign);
 }
+
+#[test]
+#[should_panic(expected = "a list allocates fewer than 2^64 nodes")]
+fn allocating_past_u64_max_nodes_panics() {
+  let mut list = DoubleLinkedList::new();
+  list.next_id = u64::MAX;
+  list.append("overflow");
+}
