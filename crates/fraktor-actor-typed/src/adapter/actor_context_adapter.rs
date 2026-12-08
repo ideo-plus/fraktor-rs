@@ -36,11 +36,11 @@ use crate::{
   actor_ref::ActorRef,
   adapter::{
     AdaptMessage, AdaptWithRegisteredMessageAdapter, AskSlot, AskTimeoutTask, CarriedMessage, ClassicRef,
-    ErasedClassicRef,
+    ErasedClassicRef, KernelActorLogger,
   },
   behavior::Behavior,
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter},
-  logging::{ActorLogger, NoopActorLogger},
+  logging::ActorLogger,
   timer::TimerScheduler,
 };
 
@@ -60,19 +60,22 @@ pub(crate) struct ActorContextAdapter<'a, 'k, T: 'static> {
   on_failure: &'a mut Option<Behavior<T>>,
   message_adapters: &'a mut Vec<(TypeId, ErasedMessageAdapter<T>)>,
   message_adapter_ref: &'a mut Option<ActorRef<Box<dyn Any + Send>>>,
+  logger: &'a mut KernelActorLogger,
 }
 
 impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
   /// Wraps `classic` for an actor that runs `current`, keeps the behavior of a
-  /// failed unstash in `on_failure`, and owns the registered message adapters.
+  /// failed unstash in `on_failure`, owns the registered message adapters, and
+  /// borrows the actor's logger.
   pub(crate) fn new(
     classic: &'a mut ClassicActorContext<'k>,
     current: &'a Behavior<T>,
     on_failure: &'a mut Option<Behavior<T>>,
     message_adapters: &'a mut Vec<(TypeId, ErasedMessageAdapter<T>)>,
     message_adapter_ref: &'a mut Option<ActorRef<Box<dyn Any + Send>>>,
+    logger: &'a mut KernelActorLogger,
   ) -> Self {
-    Self { classic, current, on_failure, message_adapters, message_adapter_ref }
+    Self { classic, current, on_failure, message_adapters, message_adapter_ref, logger }
   }
 
   /// Returns the typed reference to the actor the kernel names `target`.
@@ -141,6 +144,9 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     let own = self.self_ref();
     if child.path().parent() == *own.path() {
       let classic = Self::to_classic(child);
+      if self.classic.try_remove_function_ref(&classic) {
+        return;
+      }
       if self.classic.child(child.path().name()).as_ref() == Some(&classic) {
         self.classic.stop(&classic);
       }
@@ -174,10 +180,12 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   }
 
   fn log(&self) -> &dyn ActorLogger {
-    NoopActorLogger::instance()
+    self.logger
   }
 
-  fn set_logger_name(&mut self, _name: &str) {}
+  fn set_logger_name(&mut self, name: &str) {
+    self.logger.set_logger_name(name);
+  }
 
   fn keep_behavior_on_failure(&mut self, behavior: &Behavior<T>) -> bool {
     if self.on_failure.is_some() {
@@ -256,7 +264,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     let self_classic = self.classic.self_ref();
     let no_sender = self.classic.dead_letters();
     let target = request.target().clone();
-    let target_terminated = target.classic_ref().is_some_and(|c| c == no_sender || self.classic.is_terminated(&c));
+    let target_terminated = target.classic_ref().is_some_and(|c| c.is_terminated());
     if target_terminated {
       let msg = format!("Recipient[{target:?}] had already been terminated.");
       let mapper = request.into_map_response();

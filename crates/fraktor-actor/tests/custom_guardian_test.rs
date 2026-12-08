@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
 use fraktor_actor_kernel::kernel::actor::{
-  Actor, ActorContext, ActorCreationError, PoisonPill, Props, Terminated, UnsupportedOperationException,
+  Actor, ActorContext, ActorCreationError, FromConfig, PoisonPill, Props, Terminated, UnsupportedOperationException,
 };
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
@@ -357,4 +357,56 @@ fn a_test_actor_attaches_to_the_provided_guardian_before_the_system_is_driven() 
   assert!(handle.has_started());
   assert!(log.entries().contains(&String::from("guardian:pre_start")));
   system.terminate();
+}
+
+struct Idle;
+
+impl Actor for Idle {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+fn guardian_on_mailbox(mailbox: &str) -> std::thread::Result<ActorSystem> {
+  let props = Props::new(|| Idle).with_mailbox(mailbox);
+  std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    ActorSystem::with_guardian("GuardianMailbox", Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty(), props)
+  }))
+}
+
+// `LocalActorRefProvider.guardian` looks the guardian's mailbox up with
+// `mailboxes.lookup(props.mailbox)` (`ActorRefProvider.scala:578-585`), which
+// throws `ConfigurationException("Mailbox Type [...] not configured")` for a
+// mailbox that is not configured (`Mailboxes.scala:228`), so the system is not
+// created. A `bounded-capacity:` name without a positive capacity also fails
+// the creation in Pekko (the queue refuses a capacity of 0); the port reports
+// it as a mailbox that is not configured, as it does for any actor (#1679).
+#[test]
+fn a_guardian_on_a_mailbox_that_is_not_configured_is_refused() {
+  for mailbox in ["no-such-mailbox", "bounded-capacity:0"] {
+    let payload = guardian_on_mailbox(mailbox).err().unwrap_or_else(|| panic!("[{mailbox}] was accepted"));
+    let message = payload.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert_eq!(message, format!("Mailbox Type [{mailbox}] not configured"));
+  }
+}
+
+#[test]
+fn a_guardian_on_a_configured_mailbox_is_created() {
+  for mailbox in ["bounded-capacity:5", "pekko.actor.mailbox.bounded-queue-based"] {
+    let mut system = guardian_on_mailbox(mailbox).unwrap_or_else(|_| panic!("[{mailbox}] was refused"));
+    let _terminated = system.terminate();
+  }
+}
+
+// The guardian is built directly, never as a router
+// (`ActorRefProvider.scala:565-591`), so props that name a router from the
+// configuration still make a guardian.
+#[test]
+fn a_guardian_on_router_props_is_created() {
+  let props = Props::new(|| Idle).with_from_config(FromConfig::default());
+  let mut system = ActorSystem::with_guardian(
+    "GuardianRouterProps",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty(),
+    props,
+  );
+  let _terminated = system.terminate();
 }

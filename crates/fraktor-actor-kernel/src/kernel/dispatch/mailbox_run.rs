@@ -21,6 +21,7 @@ use alloc::boxed::Box;
 use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
+use crate::kernel::dispatch::ManualTask;
 use crate::kernel::dispatch::RunOutcome;
 use crate::kernel::dispatch::RunReport;
 use crate::kernel::dispatch::Throughput;
@@ -153,7 +154,13 @@ impl<C: MailboxCell> Drop for RunGuard<'_, C> {
     if !self.finished {
       self.mailbox.raise_system_flag_if_queued();
       self.mailbox.set_as_idle();
-      Mailbox::schedule(self.mailbox);
+      // Queued, not run here: a calling-thread mailbox would otherwise run
+      // again inside the unwind of the run that failed (#259).
+      if let Some(run) = Mailbox::try_schedule(self.mailbox) {
+        if let Some(executor) = self.mailbox.executor() {
+          executor.submit_queued(ManualTask::Run(run));
+        }
+      }
     }
   }
 }

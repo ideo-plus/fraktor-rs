@@ -17,19 +17,24 @@
 //! Port of Pekko v2.0.0
 //! `actor-typed-tests/.../actor/typed/internal/ActorSystemSpec.scala`.
 //!
-//! Seven of the 12 cases are ported here (L74, L92, L103, L126, L141, L172,
-//! L180). The remaining five stay unported: L137 (`pending` in Pekko), L147
-//! (`uptime`), L155 (`threadFactory`), L165 (`executionContext`), and L187
-//! (`MailboxSelector` for the user guardian).
+//! Eleven of the 12 cases are ported here (L74, L92, L103, L126, L141, L147,
+//! L155, L165, L172, L180, L187). L137 is `pending` in Pekko and stays
+//! unported.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::InvalidMessageException;
+use fraktor_actor_kernel::kernel::actor::{DeadLetter, InvalidMessageException};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef as ClassicActorRef;
 use fraktor_actor_kernel::kernel::address::Address;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal},
+  props::{MailboxSelector, Props},
   system::ActorSystem,
 };
 use fraktor_testkit_typed::test_probe::TestProbe;
@@ -133,6 +138,49 @@ fn has_a_name() {
   sys.classic().downgrade().run_until_idle();
 }
 
+// internal/ActorSystemSpec.scala L147-153:
+// "report its uptime"
+#[test]
+fn reports_its_uptime() {
+  let mut sys = new_system("uptime", Behaviors::empty::<String>());
+  assert!(sys.uptime() < 1, "uptime right after the start: {}", sys.uptime());
+  thread::sleep(Duration::from_millis(1000));
+  assert!(sys.uptime() >= 1, "uptime after a second: {}", sys.uptime());
+  let _termination = sys.terminate();
+  sys.classic().downgrade().run_until_idle();
+}
+
+// internal/ActorSystemSpec.scala L155-163:
+// "have a working thread factory"
+//
+// Pekko completes a promise on the new thread and waits for its future;
+// the port sends the value over a channel and waits for it.
+#[test]
+fn has_a_working_thread_factory() {
+  let mut sys = new_system("thread", Behaviors::empty::<String>());
+  let (sender, receiver) = mpsc::channel();
+  let factory = sys.thread_factory().expect("the standard boundary has threads");
+  factory.spawn(Box::new(move || sender.send(42).expect("the test waits for the value")));
+  assert_eq!(receiver.recv_timeout(Duration::from_secs(3)), Ok(42));
+  let _termination = sys.terminate();
+  sys.classic().downgrade().run_until_idle();
+}
+
+// internal/ActorSystemSpec.scala L165-170:
+// "be able to run Futures"
+//
+// Pekko runs `Future(42)` on the system's execution context; the port runs
+// the computation on it and sends the value over a channel.
+#[test]
+fn is_able_to_run_futures() {
+  let mut sys = new_system("futures", Behaviors::empty::<String>());
+  let (sender, receiver) = mpsc::channel();
+  sys.execution_context().execute(Box::new(move || sender.send(42).expect("the test waits for the value")));
+  assert_eq!(receiver.recv_timeout(Duration::from_secs(3)), Ok(42));
+  let _termination = sys.terminate();
+  sys.classic().downgrade().run_until_idle();
+}
+
 // internal/ActorSystemSpec.scala L172-178:
 // "not allow null messages"
 //
@@ -157,4 +205,62 @@ fn returns_default_address() {
   assert_eq!(sys.path().root().address(), &Address::new("pekko", "adapter-address"));
   let _termination = sys.terminate();
   sys.classic().downgrade().run_until_idle();
+}
+
+/// What a guardian on some props did with six numbers sent before it ran.
+#[derive(Debug, PartialEq, Eq)]
+struct GuardianOutcome {
+  handled: Vec<u32>,
+  dead_letters: usize,
+}
+
+/// Starts a system whose guardian runs on `props` and records the number it
+/// is sent, sends it six numbers before it runs, and returns what it handled
+/// and how many messages went to dead letters meanwhile.
+fn outcome_of_a_guardian_on(name: &str, props: Props) -> GuardianOutcome {
+  let handled: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
+  let record = Arc::clone(&handled);
+  let guardian = Behaviors::receive_message(move |number: u32| {
+    record.lock().expect("lock handled").push(number);
+    Behaviors::same()
+  });
+  let mut sys = ActorSystem::with_props(guardian, &format!("{SUITE}-{name}"), Arc::new(ChannelBoundary::new()), props);
+  let dead_letters = Arc::new(Mutex::new(0_usize));
+  let count = Arc::clone(&dead_letters);
+  let listener =
+    sys.classic().downgrade().function_ref("dead-letters", move |_: Option<&ClassicActorRef>, message: Message| {
+      if message.downcast_ref::<DeadLetter>().is_some() {
+        *count.lock().expect("lock dead letters") += 1;
+      }
+    });
+  assert!(sys.classic().event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()));
+  for number in 1..=6 {
+    sys.tell(number);
+  }
+  sys.classic().downgrade().run_until_idle();
+  let dead_letters = *dead_letters.lock().expect("lock dead letters");
+  let _termination = sys.terminate();
+  sys.classic().downgrade().run_until_idle();
+  let handled = handled.lock().expect("lock handled").clone();
+  GuardianOutcome { handled, dead_letters }
+}
+
+// internal/ActorSystemSpec.scala L187-208:
+// "use a custom mailbox type for the user guardian"
+//
+// Pekko's guardian answers the class name of its message queue,
+// `BoundedMailbox$MessageQueue`. The port has no queue classes to name, so
+// the test observes what the bounded mailbox of capacity 5 does: of six
+// messages sent before the guardian runs, the sixth goes to dead letters.
+// The guardian on the default mailbox handles all six.
+#[test]
+fn uses_a_custom_mailbox_type_for_the_user_guardian() {
+  assert_eq!(
+    outcome_of_a_guardian_on("guardian-mailbox", MailboxSelector::bounded(5).into()),
+    GuardianOutcome { handled: vec![1, 2, 3, 4, 5], dead_letters: 1 }
+  );
+  assert_eq!(
+    outcome_of_a_guardian_on("guardian-default-mailbox", Props::empty()),
+    GuardianOutcome { handled: vec![1, 2, 3, 4, 5, 6], dead_letters: 0 }
+  );
 }

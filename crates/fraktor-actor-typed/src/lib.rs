@@ -31,6 +31,7 @@ pub mod behavior;
 pub mod context;
 pub mod event;
 pub mod logging;
+pub mod props;
 pub mod stash;
 pub mod system;
 pub mod timer;

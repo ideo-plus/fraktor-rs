@@ -42,6 +42,8 @@ use super::clock_generation::ClockGeneration;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use super::end_stage::{EndStage, SystemDown};
 use super::executor_id::ExecutorId;
+#[cfg(feature = "test-support")]
+use super::gated_executor::CallingThreadHold;
 use super::gated_executor::{GatedExecutor, Permit};
 use super::supervision_sends::SupervisionSends;
 use super::system_lifecycle::{FatalDelivery, Guardian, SystemGuardianPhase, SystemLifecycle, TerminationOrder};
@@ -59,6 +61,7 @@ use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::actor_system::{FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome};
 #[cfg(feature = "test-support")]
 use crate::kernel::dispatch::AcquireCell;
+use crate::kernel::dispatch::CallingThreadRunner;
 use crate::kernel::dispatch::CauseOrigin;
 use crate::kernel::dispatch::InitializationWrapper;
 use crate::kernel::dispatch::UnstartedQueue;
@@ -1049,6 +1052,56 @@ impl Drop for PublicationGuard {
   }
 }
 
+/// Holds back the runs of calling-thread mailboxes on the sender's thread
+/// while a calling-thread test actor is spawned (#259), and then runs the
+/// runs it parked. A spawn or a parked run that unwinds queues the runs left
+/// instead of running them inside the unwind, so that none keeps its
+/// mailbox's scheduled bit without a run to clear it.
+#[cfg(feature = "test-support")]
+struct ParkedRunsHold<'a> {
+  executor: &'a SharedTables,
+  gate: &'a GatedExecutor,
+  hold: Option<CallingThreadHold<'a>>,
+  parked: VecDeque<MailboxRun<ActorCell>>,
+}
+
+#[cfg(feature = "test-support")]
+impl<'a> ParkedRunsHold<'a> {
+  fn new(executor: &'a SharedTables, gate: &'a GatedExecutor) -> Self {
+    Self { executor, gate, hold: Some(gate.hold_calling_thread_runs()), parked: VecDeque::new() }
+  }
+
+  /// Ends the hold and takes the runs parked under it, unless another spawn
+  /// still holds them back.
+  fn release(&mut self) {
+    drop(self.hold.take());
+    self.parked.extend(self.executor.take_parked_calling_thread_runs(self.gate));
+  }
+
+  /// Ends the hold and runs the parked runs on this thread, as the sends
+  /// that reserved them would have.
+  fn run_parked(&mut self, weak_gate: &Weak<GatedExecutor>) {
+    self.release();
+    while let Some(run) = self.parked.pop_front() {
+      if let Some(run) = SharedTables::run_on_calling_thread(weak_gate, run) {
+        self.executor.manual.submit_queued(ManualTask::Run(run));
+      }
+    }
+  }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for ParkedRunsHold<'_> {
+  fn drop(&mut self) {
+    if self.hold.is_some() {
+      self.release();
+    }
+    for run in self.parked.drain(..) {
+      self.executor.manual.submit_queued(ManualTask::Run(run));
+    }
+  }
+}
+
 impl PendingUnsubscriberDebug {
   /// Sends the event to the recipients that remain, one at a time,
   /// holding no lock while a recipient's handler runs, and then
@@ -1113,6 +1166,9 @@ struct ExecutorState {
   ref_parents: Vec<ParentEntry>,
   in_run_depth: usize,
   run_returned: Option<Arc<AtomicBool>>,
+  /// The runs of calling-thread mailboxes parked while a test actor is being
+  /// spawned, drained once it is registered (#259).
+  held_calling_thread_runs: Vec<MailboxRun<ActorCell>>,
   /// The registrations of watchers without a cell: their `watching` table.
   non_cell_watching: Vec<NonCellWatch>,
   /// The watchers of a watched actor without a cell: its `watched_by` table.
@@ -1569,6 +1625,7 @@ impl Executor {
       ref_parents: Vec::new(),
       in_run_depth: 0,
       run_returned: None,
+      held_calling_thread_runs: Vec::new(),
       non_cell_watching: Vec::new(),
       non_cell_watched_by: Vec::new(),
       function_refs,
@@ -2265,8 +2322,76 @@ impl SharedTables {
   /// Records the weak handle of the system this executor runs, which
   /// the system hands in once it has built the executor's shared cell.
   pub(crate) fn set_self_handle(&self, handle: Weak<GatedExecutor>) {
+    let runner = handle.clone();
+    self.manual.install_calling_thread(CallingThreadRunner::new(move |run| Self::run_on_calling_thread(&runner, run)));
     let previous = self.inner.with(|s| s.self_handle.replace(handle));
     drop(previous);
+  }
+
+  /// Runs `run`, a reserved run of a calling-thread mailbox, on the current
+  /// thread when it can hold the permit of the system behind `gate`, as
+  /// `CallingThreadDispatcher.runQueue` runs on the sender's thread
+  /// (`CallingThreadDispatcher.scala:258-338`). Hands `run` back when
+  /// another thread holds the permit: waiting for it could wait for a thread
+  /// that waits for this one (#1257). The run then waits for the next
+  /// thread that drives the system, where Pekko's sender waits for the actor
+  /// and runs it itself (`CallingThreadDispatcher.scala:144-150`, `:310-330`):
+  /// a temporary difference, #1831.
+  fn run_on_calling_thread(gate: &Weak<GatedExecutor>, run: MailboxRun<ActorCell>) -> Option<MailboxRun<ActorCell>> {
+    let Some(gate) = gate.upgrade() else {
+      return Some(run);
+    };
+    // Checked and parked under one lock, which the spawn that releases the
+    // hold also takes to collect the parked runs: a run parked after that
+    // collection would wait for the next spawn.
+    let run = gate.executor().inner.with(|s| {
+      if gate.calling_thread_runs_held() {
+        s.held_calling_thread_runs.push(run);
+        None
+      } else {
+        Some(run)
+      }
+    })?;
+    let slot = core::cell::Cell::new(Some(run));
+    let pending = Executor::try_lend_calling_thread(&gate, |executor| {
+      if let Some(run) = slot.take() {
+        executor.drain_calling_thread(run);
+      }
+      executor.take_unsubscriber_debug()
+    });
+    match pending {
+      | Some(publication) => {
+        if let Some(publication) = publication {
+          publication.publish(Some(&gate));
+        }
+        None
+      },
+      | None => slot.take(),
+    }
+  }
+
+  /// Runs a calling-thread mailbox until it has nothing left, on this
+  /// thread: a run that finds more work after it gave the mailbox back runs
+  /// again here instead of waiting for a driver (`process`,
+  /// `CallingThreadDispatcher.scala:279-306`).
+  fn drain_calling_thread(&self, run: MailboxRun<ActorCell>) {
+    let mut next = Some(run);
+    while let Some(run) = next.take() {
+      let fatal = FatalOnUnwind::delivery(self);
+      let in_run = InRunGuard::enter(self);
+      let mut env = self.shared_arc();
+      let report = run.run(&mut env, None);
+      if let MailboxOutcome::Again(again) = report.outcome {
+        next = Some(again);
+      }
+      self.finish_run();
+      let run_ready = in_run.finish();
+      self.settle_after_run();
+      if run_ready && !self.is_terminated() {
+        self.manual.notify();
+      }
+      fatal.disarm();
+    }
   }
 
   /// Returns the uid the system drew at startup.
@@ -2336,15 +2461,15 @@ impl SharedTables {
   /// letters handle once, when the actor is spawned, and a routing passes
   /// the handle by reference, so routing one envelope clones no handle of
   /// the executor's and walks no way back.
+  ///
+  /// The route stays open after the system has terminated, as Pekko's dead
+  /// letter mailbox does: a stopped cell keeps it (`AbstractDispatcher.scala:282`)
+  /// and its `enqueue` tells `deadLetters`, which publishes whatever the
+  /// system's state (`Mailboxes.scala:54-55`, `ActorRef.scala:705-714`, #2017).
   fn dead_letter_route(&self) -> Arc<dyn Fn(Envelope) + Send + Sync> {
     let shared = self.dead_letters_shared.clone();
     let dead_letters = self.dead_letters.as_ref().clone();
-    let routes_closed = self.routes_closed.clone();
     Arc::new(move |envelope: Envelope| {
-      // Once the system has terminated, a refused envelope is discarded.
-      if routes_closed.load(Ordering::SeqCst) {
-        return;
-      }
       let (recipient, message, sender) = envelope.into_parts();
       #[cfg(feature = "test-support")]
       if message.is::<ActorControl>() {
@@ -2354,6 +2479,26 @@ impl SharedTables {
         shared.route_undeliverable(message, sender, recipient, &dead_letters);
       }
     })
+  }
+
+  /// Routes an envelope that the gate of this terminated system turned away
+  /// through the dead letter rules, as a reference of a terminated Pekko
+  /// system sends what it is told to dead letters: a selection resolves to
+  /// an empty reference, and anything else is a dead letter addressed to its
+  /// recipient (#2017). The notices the event stream posts to its
+  /// unsubscriber are the system's own bookkeeping and end with it.
+  pub(crate) fn route_after_termination(&self, envelope: Envelope) {
+    let (recipient, message, sender) = envelope.into_parts();
+    if message.downcast_ref::<crate::kernel::event::UnsubscriberNotice>().is_some() {
+      return;
+    }
+    if let Some(selection) = message.downcast_ref::<ActorSelectionMessage>() {
+      self.deliver_selection(selection.clone());
+      return;
+    }
+    if let Some(recipient) = recipient {
+      self.route_undeliverable(message, sender, recipient);
+    }
   }
 
   /// Routes `message` to dead letters through the shared rules, with the
@@ -2421,6 +2566,17 @@ impl SharedTables {
   /// apart from the construction of the system.
   pub(crate) fn install_user_guardian(&self, props: Props) {
     let path = self.root.with_child("user");
+    // `LocalActorRefProvider.guardian` looks the guardian's mailbox up with
+    // `mailboxes.lookup(props.mailbox)` (`ActorRefProvider.scala:578-585`),
+    // which throws for a mailbox that is not configured, so the system is not
+    // created. The guardian is built directly, never as a router, so nothing
+    // else of an actor's creation is checked.
+    let mailbox = props.mailbox();
+    assert!(
+      self.inner.with(|s| Self::has_mailbox_in(s, mailbox)),
+      "Mailbox Type [{}] not configured",
+      mailbox.unwrap_or_default()
+    );
     let (capacities, mailbox) =
       match self.build_actor_mailbox(props.dispatcher(), props.mailbox(), props.mailbox_requirement(), true) {
         | Ok(built) => built,
@@ -3647,6 +3803,22 @@ impl SharedTables {
         }
       },
       | Some(id) => Self::resolve_dispatcher_id_in(state, id),
+    }
+  }
+
+  /// Returns the kind of the dispatcher `id` names. An alias that leads to
+  /// the calling-thread dispatcher is followed to it (#259); any other name
+  /// keeps the kind of the name itself, as before, so that an alias to a
+  /// dispatcher the settings define reads as the default one.
+  #[cfg(feature = "test-support")]
+  fn dispatcher_kind_in(state: &ExecutorState, id: Option<&str>) -> Option<DispatcherKind> {
+    let resolved = match Self::lookup_dispatcher_in(state, id) {
+      | DispatcherLookup::Configured(terminal) => state.dispatchers.kind_of(terminal),
+      | _ => None,
+    };
+    match resolved {
+      | Some(DispatcherKind::CallingThread) => resolved,
+      | _ => state.dispatchers.kind_of(Self::effective_dispatcher(id)),
     }
   }
 
@@ -5031,7 +5203,7 @@ impl SharedTables {
   ) -> Result<ActorRef, ActorCreationError> {
     self.assert_running();
     let (capacities, mailbox) =
-      match self.build_mailbox_for(capacities, MailboxKind::Unbounded, false, false, self.default_place()) {
+      match self.build_mailbox_for(capacities, MailboxKind::Unbounded, false, false, self.default_place(), false) {
         | Ok(built) => built,
         | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
       };
@@ -5061,28 +5233,29 @@ impl SharedTables {
     deferred: bool,
     attached: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
-    let (capacities, kind, pool, pinned) = self.inner.with(|s| {
+    let (capacities, kind, pool, pinned, calling_thread) = self.inner.with(|s| {
       let (kind, capacities) =
         Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
-      let (pool, pinned) = match Self::lookup_dispatcher_in(s, dispatcher) {
+      let (pool, pinned, calling_thread) = match Self::lookup_dispatcher_in(s, dispatcher) {
         | DispatcherLookup::Configured(terminal) => (
           s.pool_slots.get(terminal).copied(),
           s.pinned_factories.get(terminal).map(|factory| (terminal.to_string(), Arc::clone(factory))),
+          s.dispatchers.kind_of(terminal) == Some(DispatcherKind::CallingThread),
         ),
-        | _ => (None, None),
+        | _ => (None, None, false),
       };
-      (capacities, kind.into_owned(), pool, pinned)
+      (capacities, kind.into_owned(), pool, pinned, calling_thread)
     });
     let Some((id, factory)) = pinned else {
       let place = pool.map(|(slot, throughput)| (slot, throughput, false));
-      return self.build_mailbox_for(capacities, kind, deferred, attached, place);
+      return self.build_mailbox_for(capacities, kind, deferred, attached, place, calling_thread);
     };
     let system = self.root.root().address().system().to_string();
     let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&alloc::format!("{system}-{id}")));
     let pool = self.manual.pool().expect("a system with a pinned dispatcher has pools");
     let slot = pool.add(executor);
     let place = Some((slot, Throughput::new(u32::MAX), true));
-    let built = self.build_mailbox_for(capacities, kind, deferred, attached, place);
+    let built = self.build_mailbox_for(capacities, kind, deferred, attached, place, false);
     if built.is_err() {
       pool.remove(slot);
     }
@@ -5100,6 +5273,7 @@ impl SharedTables {
     deferred: bool,
     attached: bool,
     pool: Option<PoolPlace>,
+    calling_thread: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
     let bounded_capacity = match capacities.0 {
       | CapacityLimit::Limited(bound) => bound.get(),
@@ -5132,13 +5306,13 @@ impl SharedTables {
     } else {
       (crate::kernel::execution_host::catch_unwind(build)?, None)
     };
-    let mailbox = Mailbox::for_actor(
-      queue,
-      RunLimits::new(pool.map_or(Throughput::new(MANUAL_THROUGHPUT), |(_, throughput, _)| throughput)),
-      &SpinLockFactory,
-      Arc::downgrade(&self.manual),
-      self.dead_letter_route(),
-    );
+    let limits = if calling_thread {
+      RunLimits::calling_thread()
+    } else {
+      RunLimits::new(pool.map_or(Throughput::new(MANUAL_THROUGHPUT), |(_, throughput, _)| throughput))
+    };
+    let mailbox =
+      Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route());
     let mailbox = match unstarted {
       | Some(unstarted) => mailbox.with_unstarted_queue(unstarted),
       | None => mailbox,
@@ -5368,14 +5542,20 @@ impl SharedTables {
       },
     };
     if !deferred {
-      Mailbox::system_send(&mailbox, SystemMessage::Create).ok();
+      // The inherited suspends are queued behind `Create` before the mailbox
+      // is scheduled, as Pekko's `makeChild` suspends the child before
+      // `actor.start()` (`dungeon/Children.scala:339-349`): a calling-thread
+      // child runs on this thread at once, and must not take a message
+      // before it is suspended (#259).
+      mailbox.system_enqueue(SystemMessage::Create).ok();
       let parent_has_cell = parent_mailbox.is_some();
       if let Some(parent_mailbox) = parent_mailbox {
         let inherited = parent_mailbox.suspend_count();
         for _ in 0..inherited {
-          Mailbox::system_send(&mailbox, SystemMessage::Suspend).ok();
+          mailbox.system_enqueue(SystemMessage::Suspend).ok();
         }
       }
+      Mailbox::schedule(&mailbox);
       // Pekko's `ActorCell.init` sends the parent `Supervise` after `Create`.
       // The child's mailbox is already pointed, so the parent's turn only logs
       // it; a guardian has no turn and logs it here.
@@ -5590,6 +5770,54 @@ impl SharedTables {
     name: Option<&str>,
     handle: ActorHandle,
   ) -> Result<ActorRef, ActorCreationError> {
+    // A calling-thread actor starts once it is registered with its handle,
+    // on this thread, as `CallingThreadDispatcher.register` runs the queue
+    // after `super.register` (`CallingThreadDispatcher.scala:183-191`, #259).
+    // Only a calling-thread test actor holds the runs back: another test
+    // actor's sends run as they would without the spawn. The hold covers
+    // every calling-thread mailbox of the system, so a send to another one
+    // from inside the spawn returns before it is handled, where Pekko's
+    // `dispatch` runs it on the sender's thread
+    // (`CallingThreadDispatcher.scala:232-246`): a temporary difference,
+    // #1831.
+    let (weak_gate, calling_thread) = self.inner.with(|s| {
+      (s.self_handle.clone(), Self::dispatcher_kind_in(s, props.dispatcher()) == Some(DispatcherKind::CallingThread))
+    });
+    let weak_gate = weak_gate.filter(|_| calling_thread);
+    let gate = weak_gate.as_ref().and_then(Weak::upgrade);
+    let mut hold = gate.as_deref().map(|gate| ParkedRunsHold::new(self, gate));
+    let spawned = self.try_spawn_registered_test_actor(supervisor, props, name, handle);
+    if let (Some(hold), Some(weak_gate)) = (hold.as_mut(), weak_gate.as_ref()) {
+      hold.run_parked(weak_gate);
+    }
+    drop(hold);
+    spawned
+  }
+
+  /// Takes the runs parked while calling-thread runs were held back, once no
+  /// spawn holds them back any more. The check and the take share one lock
+  /// with the parking (`run_on_calling_thread`).
+  #[cfg(feature = "test-support")]
+  fn take_parked_calling_thread_runs(&self, gate: &GatedExecutor) -> Vec<MailboxRun<ActorCell>> {
+    self.inner.with(|s| {
+      if gate.calling_thread_runs_held() {
+        Vec::new()
+      } else {
+        core::mem::take(&mut s.held_calling_thread_runs)
+      }
+    })
+  }
+
+  /// Spawns the test actor of [`try_spawn_test_actor`](Self::try_spawn_test_actor)
+  /// and attaches its handle.
+  #[cfg(feature = "test-support")]
+  fn try_spawn_registered_test_actor(
+    &self,
+    supervisor: Option<&ActorRef>,
+    props: Props,
+    name: Option<&str>,
+    handle: ActorHandle,
+  ) -> Result<ActorRef, ActorCreationError> {
     if let Some(name) = name {
       validate_actor_name(name)?;
     }
@@ -5609,8 +5837,7 @@ impl SharedTables {
       }
       self.require_restart_clock(&guardian_strategy);
     }
-    let dispatcher_name = Self::effective_dispatcher(props.dispatcher()).to_string();
-    let dispatcher_kind = self.inner.with(|s| s.dispatchers.kind_of(&dispatcher_name));
+    let dispatcher_kind = self.inner.with(|s| Self::dispatcher_kind_in(s, props.dispatcher()));
     if builtin_parent {
       let label = match name {
         | Some(name) => name.to_string(),
@@ -6799,10 +7026,10 @@ impl SharedTables {
     let siblings = self.children_of(&parent);
     let mut stack = cell.take_stack();
     let mut local = cell.take_local_state();
-    let catcher = self.inner.with(|s| {
-      s.hook_child_creation_refused = false;
-      s.catcher.clone()
-    });
+    // An outer hook on this thread (a calling-thread actor stopped from its
+    // hook ends here, #259) keeps what it recorded: its record is put back.
+    let (outer_refused, catcher) =
+      self.inner.with(|s| (core::mem::replace(&mut s.hook_child_creation_refused, false), s.catcher.clone()));
     let frame = self.enter_frame(&parent);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let outcome = {
@@ -6818,7 +7045,7 @@ impl SharedTables {
     cell.restore_local_state(local);
     drop(frame);
     cell.restore_stack(stack);
-    let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, false));
+    let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, outer_refused));
     match outcome {
       | RunOutcome::Failed { message, cause_type, payload } => Some((cause_type, cause_type, message, payload)),
       | RunOutcome::Completed if refused => Some((
@@ -6844,12 +7071,14 @@ impl SharedTables {
   /// guardian, which shuts the system down through the guardian failure
   /// path unless the guardian is already down.
   fn run_user_guardian_child_terminated_hook(&self, child: &ActorRef) {
-    let (recorded_sender, strategy, catcher) = self.inner.with(|s| {
+    // An outer hook on this thread keeps what it recorded, as in
+    // `run_child_terminated_hook`.
+    let (outer_refused, recorded_sender, strategy, catcher) = self.inner.with(|s| {
       if !s.guardian_strategy.has_child_terminated() {
-        return (None, None, None);
+        return (false, None, None, None);
       }
-      s.hook_child_creation_refused = false;
-      (s.user_guardian_last_sender.clone(), Some(s.guardian_strategy.clone()), s.catcher.clone())
+      let outer_refused = core::mem::replace(&mut s.hook_child_creation_refused, false);
+      (outer_refused, s.user_guardian_last_sender.clone(), Some(s.guardian_strategy.clone()), s.catcher.clone())
     });
     let Some(strategy) = strategy else {
       return;
@@ -6871,7 +7100,7 @@ impl SharedTables {
       }
     };
     drop(frame);
-    let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, false));
+    let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, outer_refused));
     let (cause_name, message, cause_payload) = match outcome {
       | RunOutcome::Failed { message, cause_type, payload } => {
         (cause_type, message, payload.map(ErrorCause::from_payload))
@@ -7114,6 +7343,20 @@ impl SharedTables {
     if present {
       self.stop_function_ref(&target);
     }
+  }
+
+  /// Removes `target` if it is a live function reference registered under
+  /// `parent`, returning `true` when it was removed.
+  pub(crate) fn try_remove_function_ref(&self, parent: &ActorRef, target: &ActorRef) -> bool {
+    if target.path().parent() != parent.path() {
+      return false;
+    }
+    let present = self.inner.with(|s| s.function_refs.contains(target));
+    if present {
+      self.stop_function_ref(target);
+      return true;
+    }
+    false
   }
 
   /// Removes `target` from the live function reference table and closes
@@ -8039,8 +8282,10 @@ impl SharedTables {
   fn run_mailbox(&self, run: MailboxRun<ActorCell>, budget: Option<Throughput>) -> bool {
     let mut env = self.shared_arc();
     let report = run.run(&mut env, budget);
+    // The rest waits for the next drive, also for a calling-thread mailbox:
+    // a run with a budget (`run_one`) stops after it (#259).
     if let MailboxOutcome::Again(again) = report.outcome {
-      self.manual.submit(ManualTask::Run(again));
+      self.manual.submit_queued(ManualTask::Run(again));
     }
     self.finish_run();
     report.delivered > 0
@@ -8662,9 +8907,16 @@ impl SharedTables {
       self.stop(actor);
     }
     self.stop_function_refs_of(guardian);
+    // The dead letters reference lives under the root guardian but is not
+    // stopped with it: Pekko's `deadLetters` is the provider's, and goes on
+    // publishing after the system has terminated (#2017).
     let (references, waiting): (Vec<ActorRef>, Vec<ActorRef>) = self.inner.with(|s| {
-      let references =
-        s.function_refs.iter().filter(|reference| reference.path().parent() == guardian.path()).cloned().collect();
+      let references = s
+        .function_refs
+        .iter()
+        .filter(|reference| reference.path().parent() == guardian.path() && *reference != self.dead_letters.as_ref())
+        .cloned()
+        .collect();
       let waiting = s
         .waiting_function_refs
         .iter()
@@ -8856,7 +9108,7 @@ impl SharedTables {
         .push(lane.recipients.with(|recipients| core::mem::replace(recipients, alloc::vec::Vec::new().into_iter())));
     }
     self.scheduler.close();
-    for reference in &fn_refs {
+    for reference in fn_refs.iter().filter(|reference| *reference != self.dead_letters.as_ref()) {
       if let Some(boundary) = reference.boundary() {
         boundary.close();
       }
@@ -8866,6 +9118,9 @@ impl SharedTables {
       held.push(entry.mailbox.close());
     }
     let tasks = self.manual.close();
+    // Runs a spawn held back that no one ran; dropped outside the lock.
+    let parked = self.inner.with(|s| core::mem::take(&mut s.held_calling_thread_runs));
+    drop(parked);
     if let Some(pool) = self.manual.pool() {
       pool.shutdown();
     }
@@ -10584,6 +10839,22 @@ impl Executor {
       drop(refused);
       error
     })
+  }
+
+  /// Runs `work`, a run of a calling-thread mailbox, as [`try_lend`](Self::try_lend)
+  /// does, and marks the permit it takes as one a calling-thread run holds,
+  /// so that a caller from another context waits for it instead of being
+  /// refused (#259).
+  pub(crate) fn try_lend_calling_thread<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> Option<R> {
+    let declared = gate.declared_context();
+    if gate.is_held_by(declared) {
+      return Some(Self::with_reused_permit(gate, work));
+    }
+    // The mark outlives the permit: a waiter that sees it gone finds the
+    // permit given back, not still held.
+    let _run = gate.enter_calling_thread_run();
+    let permit = gate.try_take_permit()?;
+    Some(Self::with_permit(gate, permit, declared, work))
   }
 
   /// Runs `work` on the executor behind `gate` when no other thread holds
