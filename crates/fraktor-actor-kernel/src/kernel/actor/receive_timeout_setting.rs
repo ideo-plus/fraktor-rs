@@ -18,6 +18,8 @@
 
 use core::time::Duration;
 
+use fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutSetting as DomainReceiveTimeoutSetting;
+
 /// The receive timeout an actor sets through
 /// [`ActorContext::set_receive_timeout`](super::ActorContext::set_receive_timeout).
 ///
@@ -33,4 +35,24 @@ pub enum ReceiveTimeoutSetting {
   Infinite,
   /// A finite inactivity duration after which `ReceiveTimeout` is sent.
   Finite(Duration),
+}
+
+impl ReceiveTimeoutSetting {
+  /// Converts this kernel setting into the domain setting used by the pure state machine.
+  pub(crate) fn to_domain(self) -> DomainReceiveTimeoutSetting {
+    match self {
+      | Self::Undefined => DomainReceiveTimeoutSetting::Undefined,
+      | Self::Infinite => DomainReceiveTimeoutSetting::Infinite,
+      | Self::Finite(duration) => DomainReceiveTimeoutSetting::Finite(duration),
+    }
+  }
+
+  /// Converts a domain setting back into the kernel setting.
+  pub(crate) fn from_domain(setting: DomainReceiveTimeoutSetting) -> Self {
+    match setting {
+      | DomainReceiveTimeoutSetting::Undefined => Self::Undefined,
+      | DomainReceiveTimeoutSetting::Infinite => Self::Infinite,
+      | DomainReceiveTimeoutSetting::Finite(duration) => Self::Finite(duration),
+    }
+  }
 }

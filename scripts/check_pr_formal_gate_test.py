@@ -343,7 +343,7 @@ class SelectFormalTargetsTest(unittest.TestCase):
         )
         self.assertEqual(
             [(item["name"], item["rust_changed"]) for item in l_core_time],
-            [("RoundUp", False), ("TokenBucket", False), ("RestartHistory", False)],
+            [("RoundUp", False), ("TokenBucket", False), ("RestartHistory", False), ("ReceiveTimeout", False)],
         )
 
         l_shared = select_formal_targets.select_lean_targets(

@@ -52,6 +52,37 @@ inductive executor.permit_acquire_decision.PermitAcquireDecision where
 | Defer : executor.permit_acquire_decision.PermitAcquireDecision
 | Refuse : executor.permit_acquire_decision.PermitAcquireDecision
 
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 27:0-34:1
+    Visibility: public -/
+@[discriminant isize]
+inductive receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting where
+| Undefined : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting
+| Infinite : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting
+| Finite :
+  core.time.Duration →
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 27:0-39:1
+    Visibility: public -/
+@[discriminant isize]
+inductive receive_timeout.receive_timeout_task.ReceiveTimeoutTask where
+| Empty : receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+| Scheduled :
+  core.time.Duration →
+  core.time.Duration →
+  receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+| Fired : receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 32:0-36:1
+    Visibility: public -/
+structure receive_timeout.receive_timeout_state.ReceiveTimeoutState where
+  timeout : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting
+  task : receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+  version : Std.U32
+
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds]
     Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 25:0-29:1
     Visibility: public -/

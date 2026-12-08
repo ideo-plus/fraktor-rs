@@ -30,9 +30,11 @@ namespace fraktor_actor_kernel_domain
     Name pattern: [core::cmp::PartialEq<core::time::Duration, core::time::Duration>] -/
 @[reducible, rust_trait_impl
   "core::cmp::PartialEq<core::time::Duration, core::time::Duration>"]
-def core.time.Duration.Insts.CoreCmpPartialEqDuration : core.cmp.PartialEq
+impl_def core.time.Duration.Insts.CoreCmpPartialEqDuration : core.cmp.PartialEq
   core.time.Duration core.time.Duration := {
   eq := core.time.Duration.Insts.CoreCmpPartialEqDuration.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    core.time.Duration.Insts.CoreCmpPartialEqDuration
 }
 
 /-- Trait implementation: [core::time::{impl core::cmp::PartialOrd<core::time::Duration> for core::time::Duration}]
@@ -184,12 +186,14 @@ def
 /-- Trait implementation: [fraktor_actor_kernel_domain::executor::permit_acquire_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision> for fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision}]
     Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 20:22-20:31 -/
 @[reducible]
-def
+impl_def
   executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreCmpPartialEqPermitAcquireDecision
   : core.cmp.PartialEq executor.permit_acquire_decision.PermitAcquireDecision
   executor.permit_acquire_decision.PermitAcquireDecision := {
   eq :=
     executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreCmpPartialEqPermitAcquireDecision.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    executor.permit_acquire_decision.PermitAcquireDecision.Insts.CoreCmpPartialEqPermitAcquireDecision
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::executor::permit_acquire_decision::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision}]
@@ -236,6 +240,510 @@ def executor.permit_acquire_decision.PermitAcquireDecision.decide
           else ok executor.permit_acquire_decision.PermitAcquireDecision.Refuse
       else ok executor.permit_acquire_decision.PermitAcquireDecision.Refuse
 
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:9-26:14
+    Visibility: public -/
+def
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCloneClone.clone
+  (self : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting) :
+  Result receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:9-26:14 -/
+@[reducible]
+def
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCloneClone
+  : core.clone.Clone
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting := {
+  clone :=
+    receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::marker::Copy for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:16-26:20 -/
+@[reducible]
+def
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreMarkerCopy
+  : core.marker.Copy
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting := {
+  cloneInst :=
+    receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting> for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:26-26:35
+    Visibility: public -/
+def
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCmpPartialEqReceiveTimeoutSetting.eq
+  (self : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting)
+  (other : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Undefined
+      =>
+      ok true
+    | receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Infinite =>
+      ok true
+    | receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Finite
+      __self_0 =>
+      match other with
+      | receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Undefined
+        =>
+        ok true
+      | receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Infinite
+        =>
+        ok true
+      | receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Finite
+        __arg1_0 =>
+        core.time.Duration.Insts.CoreCmpPartialEqDuration.eq __self_0 __arg1_0
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting> for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:26-26:35 -/
+@[reducible]
+impl_def
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCmpPartialEqReceiveTimeoutSetting
+  : core.cmp.PartialEq
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting := {
+  eq :=
+    receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCmpPartialEqReceiveTimeoutSetting.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCmpPartialEqReceiveTimeoutSetting
+}
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::cmp::Eq for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:22-26:24
+    Visibility: public -/
+def
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::cmp::Eq for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:22-26:24 -/
+@[reducible]
+def
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCmpEq
+  : core.cmp.Eq receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting
+  := {
+  partialEqInst :=
+    receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCmpPartialEqReceiveTimeoutSetting
+  assert_fields_are_eq :=
+    receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:26-26:35 -/
+@[reducible]
+def
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting := {
+}
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 31:9-31:14
+    Visibility: public -/
+def
+  receive_timeout.receive_timeout_state.ReceiveTimeoutState.Insts.CoreCloneClone.clone
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
+  Result receive_timeout.receive_timeout_state.ReceiveTimeoutState
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 31:9-31:14 -/
+@[reducible]
+def
+  receive_timeout.receive_timeout_state.ReceiveTimeoutState.Insts.CoreCloneClone
+  : core.clone.Clone receive_timeout.receive_timeout_state.ReceiveTimeoutState
+  := {
+  clone :=
+    receive_timeout.receive_timeout_state.ReceiveTimeoutState.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{impl core::marker::Copy for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 31:16-31:20 -/
+@[reducible]
+def
+  receive_timeout.receive_timeout_state.ReceiveTimeoutState.Insts.CoreMarkerCopy
+  : core.marker.Copy receive_timeout.receive_timeout_state.ReceiveTimeoutState
+  := {
+  cloneInst :=
+    receive_timeout.receive_timeout_state.ReceiveTimeoutState.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 41:2-43:3
+    Visibility: public -/
+def receive_timeout.receive_timeout_state.ReceiveTimeoutState.new
+  (timeout : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting) :
+  Result receive_timeout.receive_timeout_state.ReceiveTimeoutState
+  := do
+  ok
+    {
+      timeout,
+      task := receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty,
+      version := 1#u32
+    }
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::setting]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 46:2-48:3
+    Visibility: public -/
+def receive_timeout.receive_timeout_state.ReceiveTimeoutState.setting
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
+  Result receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting
+  := do
+  ok self.timeout
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::version]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 51:2-53:3
+    Visibility: public -/
+def receive_timeout.receive_timeout_state.ReceiveTimeoutState.impl.version
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
+  Result Std.U32
+  := do
+  ok self.version
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::task]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 56:2-58:3
+    Visibility: public -/
+def receive_timeout.receive_timeout_state.ReceiveTimeoutState.impl.task
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
+  Result receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+  := do
+  ok self.task
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::scheduled]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 61:2-66:3
+    Visibility: public -/
+def receive_timeout.receive_timeout_state.ReceiveTimeoutState.scheduled
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
+  Result (Option (core.time.Duration × core.time.Duration))
+  := do
+  match self.task with
+  | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty => ok none
+  | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Scheduled deadline
+    timeout =>
+    ok (some (deadline, timeout))
+  | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired => ok none
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::set_receive_timeout]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 70:2-73:3
+    Visibility: public -/
+def
+  receive_timeout.receive_timeout_state.ReceiveTimeoutState.set_receive_timeout
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState)
+  (timeout : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting) :
+  Result receive_timeout.receive_timeout_state.ReceiveTimeoutState
+  := do
+  let i ← lift (core.num.U32.wrapping_add self.version 1#u32)
+  ok { self with timeout, version := i }
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask> for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:26-26:35
+    Visibility: public -/
+def
+  receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask.eq
+  (self : receive_timeout.receive_timeout_task.ReceiveTimeoutTask)
+  (other : receive_timeout.receive_timeout_task.ReceiveTimeoutTask) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty => ok true
+    | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Scheduled
+      __self_0 __self_1 =>
+      match other with
+      | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty =>
+        ok true
+      | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Scheduled
+        __arg1_0 __arg1_1 =>
+        let b ←
+          core.time.Duration.Insts.CoreCmpPartialEqDuration.eq __self_0
+            __arg1_0
+        if b
+        then
+          core.time.Duration.Insts.CoreCmpPartialEqDuration.eq __self_1
+            __arg1_1
+        else ok false
+      | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired =>
+        ok true
+    | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired => ok true
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask> for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:26-26:35 -/
+@[reducible]
+impl_def
+  receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask
+  : core.cmp.PartialEq receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+  receive_timeout.receive_timeout_task.ReceiveTimeoutTask := {
+  eq :=
+    receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask
+}
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::cancel_task]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 76:2-81:3
+    Visibility: public -/
+def receive_timeout.receive_timeout_state.ReceiveTimeoutState.cancel_task
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
+  Result receive_timeout.receive_timeout_state.ReceiveTimeoutState
+  := do
+  let b ←
+    core.cmp.PartialEq.ne.trait_default
+      receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask
+      self.task receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty
+  if b
+  then
+    let i ← lift (core.num.U32.wrapping_add self.version 1#u32)
+    ok
+      {
+        self
+          with
+          task := receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty,
+          version := i
+      }
+  else ok self
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::clear_scheduled]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 86:2-90:3
+    Visibility: public -/
+def receive_timeout.receive_timeout_state.ReceiveTimeoutState.clear_scheduled
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
+  Result receive_timeout.receive_timeout_state.ReceiveTimeoutState
+  := do
+  match self.task with
+  | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty => ok self
+  | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Scheduled _ _ =>
+    ok
+      {
+        self
+          with
+          task := receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty
+      }
+  | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired => ok self
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::needs_schedule]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 95:2-97:3
+    Visibility: public -/
+def receive_timeout.receive_timeout_state.ReceiveTimeoutState.needs_schedule
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState)
+  (reschedule : Bool) :
+  Result Bool
+  := do
+  let b ←
+    match self.timeout with
+    | receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Undefined
+      =>
+      ok false
+    | receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Infinite =>
+      ok false
+    | receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Finite _ =>
+      ok true
+  if b
+  then
+    if reschedule
+    then ok true
+    else
+      receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask.eq
+        self.task receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty
+  else ok false
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::check]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 103:2-116:3
+    Visibility: public -/
+def receive_timeout.receive_timeout_state.ReceiveTimeoutState.check
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState)
+  (reschedule : Bool) (deadline : Option core.time.Duration) :
+  Result receive_timeout.receive_timeout_state.ReceiveTimeoutState
+  := do
+  match self.timeout with
+  | receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Undefined =>
+    receive_timeout.receive_timeout_state.ReceiveTimeoutState.cancel_task self
+  | receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Infinite =>
+    receive_timeout.receive_timeout_state.ReceiveTimeoutState.cancel_task self
+  | receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Finite
+    timeout =>
+    if reschedule
+    then
+      let rtt ←
+        match deadline with
+        | none =>
+          ok receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty
+        | some deadline1 =>
+          ok (receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Scheduled
+            deadline1 timeout)
+      let i ← lift (core.num.U32.wrapping_add self.version 1#u32)
+      ok { timeout := self.timeout, task := rtt, version := i }
+    else
+      let b ←
+        receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask.eq
+          self.task
+          receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty
+      if b
+      then
+        let rtt ←
+          match deadline with
+          | none =>
+            ok receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty
+          | some deadline1 =>
+            ok
+              (receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Scheduled
+              deadline1 timeout)
+        let i ← lift (core.num.U32.wrapping_add self.version 1#u32)
+        ok { timeout := self.timeout, task := rtt, version := i }
+      else ok self
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::check_zero_timeout]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 125:2-133:3
+    Visibility: public -/
+def
+  receive_timeout.receive_timeout_state.ReceiveTimeoutState.check_zero_timeout
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState)
+  (reschedule : Bool) :
+  Result (Bool × receive_timeout.receive_timeout_state.ReceiveTimeoutState)
+  := do
+  if reschedule
+  then
+    let i ← lift (core.num.U32.wrapping_add self.version 1#u32)
+    ok (true,
+      {
+        self
+          with
+          task := receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired,
+          version := i
+      })
+  else
+    let b ←
+      receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask.eq
+        self.task receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty
+    if b
+    then
+      let i ← lift (core.num.U32.wrapping_add self.version 1#u32)
+      ok (true,
+        {
+          self
+            with
+            task :=
+              receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired,
+            version := i
+        })
+    else ok (false, self)
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::move_deadline]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 138:2-142:3
+    Visibility: public -/
+def receive_timeout.receive_timeout_state.ReceiveTimeoutState.move_deadline
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState)
+  (deadline : core.time.Duration) :
+  Result receive_timeout.receive_timeout_state.ReceiveTimeoutState
+  := do
+  match self.task with
+  | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Empty => ok self
+  | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Scheduled _ d =>
+    ok
+      {
+        self
+          with
+          task :=
+            (receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Scheduled
+              deadline
+              d)
+      }
+  | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired => ok self
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::mark_fired]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 146:2-148:3
+    Visibility: public -/
+def receive_timeout.receive_timeout_state.ReceiveTimeoutState.mark_fired
+  (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
+  Result receive_timeout.receive_timeout_state.ReceiveTimeoutState
+  := do
+  ok
+    {
+      self
+        with
+        task := receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired
+    }
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:9-26:14
+    Visibility: public -/
+def
+  receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCloneClone.clone
+  (self : receive_timeout.receive_timeout_task.ReceiveTimeoutTask) :
+  Result receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:9-26:14 -/
+@[reducible]
+def
+  receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCloneClone
+  : core.clone.Clone receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+  := {
+  clone :=
+    receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::marker::Copy for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:16-26:20 -/
+@[reducible]
+def
+  receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreMarkerCopy
+  : core.marker.Copy receive_timeout.receive_timeout_task.ReceiveTimeoutTask
+  := {
+  cloneInst :=
+    receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::cmp::Eq for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:22-26:24
+    Visibility: public -/
+def
+  receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : receive_timeout.receive_timeout_task.ReceiveTimeoutTask) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::cmp::Eq for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:22-26:24 -/
+@[reducible]
+def receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpEq :
+  core.cmp.Eq receive_timeout.receive_timeout_task.ReceiveTimeoutTask := {
+  partialEqInst :=
+    receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask
+  assert_fields_are_eq :=
+    receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:26-26:35 -/
+@[reducible]
+def
+  receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  receive_timeout.receive_timeout_task.ReceiveTimeoutTask := {
+}
+
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:9-24:14
     Visibility: public -/
@@ -279,11 +787,14 @@ def routing.resizer_bounds.ResizerBounds.Insts.CoreCmpPartialEqResizerBounds.eq
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds> for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
     Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:22-24:31 -/
 @[reducible]
-def routing.resizer_bounds.ResizerBounds.Insts.CoreCmpPartialEqResizerBounds :
+impl_def
+  routing.resizer_bounds.ResizerBounds.Insts.CoreCmpPartialEqResizerBounds :
   core.cmp.PartialEq routing.resizer_bounds.ResizerBounds
   routing.resizer_bounds.ResizerBounds := {
   eq :=
     routing.resizer_bounds.ResizerBounds.Insts.CoreCmpPartialEqResizerBounds.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    routing.resizer_bounds.ResizerBounds.Insts.CoreCmpPartialEqResizerBounds
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]

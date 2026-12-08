@@ -27,5 +27,6 @@
 
 pub mod event;
 pub mod executor;
+pub mod receive_timeout;
 pub mod routing;
 pub mod supervision;
