@@ -33,7 +33,11 @@ use crate::kernel::message::Message;
 use crate::kernel::routing::AddRoutee;
 use crate::kernel::routing::AdjustPoolSize;
 use crate::kernel::routing::GetRoutees;
+use crate::kernel::routing::HeldMessages;
 use crate::kernel::routing::RemoveRoutee;
+use crate::kernel::routing::ResizablePool;
+use crate::kernel::routing::Resize;
+use crate::kernel::routing::Resizer;
 use crate::kernel::routing::Routee;
 use crate::kernel::routing::Router;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
@@ -56,6 +60,10 @@ pub(crate) struct RoutedEndpoint {
   buffer_until_idle: AtomicBool,
   router: LockCell<Arc<Router>>,
   dead_letters: ActorRef,
+  resizable: Option<ResizablePool>,
+  /// The pool and the normal messages sent to it while it starts its
+  /// routees, with their senders, or `None` once it has started.
+  starting: LockCell<Option<HeldMessages>>,
 }
 
 impl RoutedEndpoint {
@@ -71,6 +79,7 @@ impl RoutedEndpoint {
       || message.is::<AddRoutee>()
       || message.is::<RemoveRoutee>()
       || message.is::<AdjustPoolSize>()
+      || message.is::<Resize>()
   }
 
   /// Creates a new `RoutedEndpoint` backed by `head_mailbox`, `router`, and
@@ -78,7 +87,22 @@ impl RoutedEndpoint {
   pub(crate) fn new(head_mailbox: Arc<Mailbox<ActorCell>>, router: Router, dead_letters: ActorRef) -> Self {
     let buffer_until_idle = AtomicBool::new(!head_mailbox.is_started());
     let router = LockCell::new(SpinLockFactory.new_lock(), "RoutedEndpoint::router", Arc::new(router));
-    Self { head_mailbox, buffer_until_idle, router, dead_letters }
+    let starting = LockCell::new(SpinLockFactory.new_lock(), "RoutedEndpoint::starting", None);
+    Self { head_mailbox, buffer_until_idle, router, dead_letters, resizable: None, starting }
+  }
+
+  /// Returns this endpoint for a pool resized by `resizer`.
+  ///
+  /// Mirrors a `ResizablePoolCell` in place of a `RoutedActorCell`.
+  #[must_use]
+  pub(crate) fn with_resizer(mut self, resizer: Arc<dyn Resizer>) -> Self {
+    self.resizable = Some(ResizablePool::new(resizer));
+    self
+  }
+
+  /// Returns the resize state, for a pool with a resizer.
+  pub(crate) fn resizable(&self) -> Option<&ResizablePool> {
+    self.resizable.as_ref()
   }
 
   /// Returns the mailbox of the router head actor.
@@ -132,6 +156,30 @@ impl RoutedEndpoint {
     empty
   }
 
+  /// Removes every entry equal to one of `abandon` from the router.
+  ///
+  /// Mirrors the router update of `RoutedActorCell.removeRoutees`
+  /// (`filterNot` for each routee removed).
+  pub(crate) fn remove_routees(&self, abandon: &[Routee]) {
+    let replaced = self.router.with(|router| {
+      let kept = router.routees().iter().filter(|routee| !abandon.contains(routee)).cloned().collect();
+      let updated = router.with_routees(kept);
+      core::mem::replace(router, Arc::new(updated))
+    });
+    drop(replaced);
+  }
+
+  /// Returns the routees a pool gives up when its size changes by a
+  /// negative `change`: the last ones, all of them when `change` is larger
+  /// than the pool.
+  ///
+  /// Mirrors `currentRoutees.drop(currentRoutees.length + change)`.
+  pub(crate) fn abandoned(current: &[Routee], change: i32) -> &[Routee] {
+    let kept = i64::try_from(current.len()).unwrap_or(i64::MAX).saturating_add(i64::from(change));
+    let start = usize::try_from(kept).unwrap_or(0).min(current.len());
+    &current[start..]
+  }
+
   /// Returns the router as it is now.
   fn current(&self) -> Arc<Router> {
     self.router.with(|router| Arc::clone(router))
@@ -147,6 +195,65 @@ impl RoutedEndpoint {
   /// A running router sends management messages to the head and routes normal
   /// messages directly after releasing the router lock.
   pub(crate) fn send_message(&self, recipient: &ActorRef, message: Message, sender: ActorRef) {
+    let (message, sender) = if Self::is_management_message(&message) {
+      (message, sender)
+    } else {
+      let unheld = self.starting.with(|starting| match starting {
+        | Some(held) => {
+          held.hold(message, sender);
+          None
+        },
+        | None => Some((message, sender)),
+      });
+      let Some(unheld) = unheld else {
+        return;
+      };
+      unheld
+    };
+    self.send_started(recipient, message, sender);
+  }
+
+  /// Holds the normal messages sent from now until [`started`](Self::started),
+  /// while the pool starts its routees and runs its initial resize.
+  ///
+  /// Mirrors the `UnstartedCell` that queues what is sent to a router until
+  /// `RoutedActorCell.start` has returned, `preSuperStart` included, and
+  /// `replaceWith` hands the queue to the started cell
+  /// (`RepointableActorRef.scala:112-133`).
+  pub(crate) fn hold_until_started(&self, pool: &ActorRef) {
+    let held = HeldMessages::new(pool.clone());
+    let previous = self.starting.with(|starting| starting.replace(held));
+    drop(previous);
+  }
+
+  /// Sends on, in their order, the messages held since
+  /// [`hold_until_started`](Self::hold_until_started), and stops holding.
+  /// The messages are sent outside the lock; one sent meanwhile is held and
+  /// sent after them.
+  pub(crate) fn started(&self) {
+    loop {
+      let (batch, finished) = self.starting.with(|starting| match starting {
+        | Some(held) if !held.is_empty() => (Some(held.take()), None),
+        | _ => (None, starting.take()),
+      });
+      drop(finished);
+      let Some((pool, batch)) = batch else {
+        return;
+      };
+      for (message, sender) in batch {
+        self.send_started(&pool, message, sender);
+      }
+    }
+  }
+
+  /// Stops holding messages when the pool could not start, dropping any held
+  /// messages outside the lock without calling the resizer.
+  pub(crate) fn abandon_holding(&self) {
+    let held = self.starting.with(Option::take);
+    drop(held);
+  }
+
+  fn send_started(&self, recipient: &ActorRef, message: Message, sender: ActorRef) {
     let envelope = Envelope::without_recipient(message, sender);
     let result = if Self::is_management_message(envelope.message()) {
       Mailbox::send(&self.head_mailbox, envelope).map(|()| None)
@@ -155,12 +262,42 @@ impl RoutedEndpoint {
     };
     match result {
       | Ok(Some(envelope)) => {
+        self.send_resize_if_time(recipient);
         let (message, sender) = envelope.into_message();
         self.route_message(message, sender);
       },
       | Ok(None) => {},
       | Err(refused) => self.head_mailbox.route_refused(refused.with_recipient(recipient.clone())),
     }
+  }
+
+  /// Sends `Resize` to the head, before the message that takes the counter
+  /// is routed, when the pool's resizer says it is time and no resize is in
+  /// progress.
+  ///
+  /// Mirrors `ResizablePoolCell.sendMessage`; the pool itself is the
+  /// sender. A message the head still buffers takes its counter when the
+  /// head routes it (`route_buffered_message`). The resizer runs on the sender's thread, outside the router's
+  /// lock.
+  fn send_resize_if_time(&self, recipient: &ActorRef) {
+    let Some(pool) = &self.resizable else {
+      return;
+    };
+    if !pool.starts_resize() {
+      return;
+    }
+    let resize = Envelope::without_recipient(Message::new(Resize), recipient.clone());
+    if let Err(refused) = Mailbox::send(&self.head_mailbox, resize) {
+      self.head_mailbox.route_refused(refused.with_recipient(recipient.clone()));
+    }
+  }
+
+  /// Routes a normal message the head buffered before it started, taking its
+  /// resize counter now, as the original's queued message reaches
+  /// `ResizablePoolCell.sendMessage` when the unstarted cell is replaced.
+  pub(crate) fn route_buffered_message(&self, pool: &ActorRef, message: Message, sender: ActorRef) {
+    self.send_resize_if_time(pool);
+    self.route_message(message, sender);
   }
 
   /// Routes a normal message, including one buffered before the head started.

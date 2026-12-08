@@ -35,6 +35,16 @@ pub trait CustomRoutee: Send + Sync {
   /// Mirrors `Routee.send`. The router calls it after releasing its
   /// own lock.
   fn send(&self, message: Message, sender: ActorRef);
+
+  /// Delivers `message` from `sender`, with the router's `dead_letters`
+  /// available when the destination needs the routing system's clock or
+  /// dead-letter sink.
+  ///
+  /// The default implementation ignores `dead_letters` and delegates to
+  /// [`send`](Self::send).
+  fn send_with_dead_letters(&self, message: Message, sender: ActorRef, _dead_letters: &ActorRef) {
+    self.send(message, sender);
+  }
 }
 
 impl PartialEq for dyn CustomRoutee {

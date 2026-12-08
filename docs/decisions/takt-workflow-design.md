@@ -58,7 +58,7 @@ persona と policy は標準ファセットをそのまま使う。
   設定と `manager.sensitive_paths` は、書いてあっても無視される。このリポジトリに、
   それに頼る記述や設定は無い（全文を検索して確認した）
 - director は巡回しない。`director.patrol_interval` は無視される。全体の見回りは
-  manager の巡回が担う。`docs/design-settings-draft.md` の役割の説明を直した。
+  manager の巡回が担う。
   凍結した baseline の `cover-memo.md` にある「director（常駐・監督）」は、
   0.75.0 より前の説明としてそのまま残す
 - manager の巡回と、ワークフローの loop monitor は別物である

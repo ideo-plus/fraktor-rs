@@ -43,6 +43,7 @@
 //! on `delivered`.
 
 use alloc::{format, string::String, vec::Vec};
+use core::time::Duration;
 use std::sync::mpsc;
 
 use quint_connect::{
@@ -59,6 +60,7 @@ use crate::kernel::{
   executor::Executor,
   message::Message,
   pattern::AskFuture,
+  routing::{Routee, RoutingLogic, ScatterGatherFirstCompletedRoutingLogic},
   sync::Arc,
   tests::{assert_all_rejected, rejected_as_named, run_mbt, ChannelBoundary},
 };
@@ -69,9 +71,11 @@ const SAMPLES: usize = 60;
 const STEPS: usize = 10;
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SelectionCelllessAnchorState {
   reply: i64,
   function: i64,
+  scatter_routee: i64,
   delivered: String,
 }
 
@@ -115,6 +119,7 @@ struct World {
   pending: Option<AskFuture>,
   answered: i64,
   function: Option<ActorRef>,
+  scatter_routee: i64,
   delivered: String,
 }
 
@@ -158,6 +163,7 @@ impl World {
       pending: None,
       answered: 0,
       function: None,
+      scatter_routee: 0,
       delivered: String::from("none"),
     };
     world.quiet();
@@ -196,6 +202,17 @@ impl World {
       })
     });
     self.function = Some(function.as_actor_ref());
+    self.quiet();
+  }
+
+  fn select_scatter_gather(&mut self) {
+    let logic = ScatterGatherFirstCompletedRoutingLogic::new(Duration::from_secs(1));
+    let selected = logic.select(&Message::new("question"), &[Routee::NoRoutee]);
+    self.scatter_routee = match selected {
+      | Routee::Custom(_) => 1,
+      | Routee::ActorRef(_) => 2,
+      | _ => 0,
+    };
     self.quiet();
   }
 
@@ -254,7 +271,12 @@ impl SelectionCelllessAnchorDriver {
 impl State<SelectionCelllessAnchorDriver> for SelectionCelllessAnchorState {
   fn from_driver(driver: &SelectionCelllessAnchorDriver) -> Result<Self> {
     let world = driver.world.as_ref().ok_or_else(|| std::io::Error::other("no system before init"))?;
-    Ok(Self { reply: world.reply(), function: i64::from(world.function.is_some()), delivered: world.delivered.clone() })
+    Ok(Self {
+      reply: world.reply(),
+      function: i64::from(world.function.is_some()),
+      scatter_routee: world.scatter_routee,
+      delivered: world.delivered.clone(),
+    })
   }
 }
 
@@ -271,6 +293,16 @@ impl Driver for SelectionCelllessAnchorDriver {
       | "answer" => self.world()?.answer(),
       | "addFunction" => {
         self.world()?.add_function();
+        Ok(())
+      },
+      | "selectScatterGather" | "bugSelectScatterGatherAsRef" => {
+        self.world()?.select_scatter_gather();
+        Ok(())
+      },
+      | "bugSelectFromScatterGather" => {
+        // Scatter-gather routee is a `Routee::Custom`, never an `ActorRef`, so
+        // no selection can be started from it.
+        self.world()?.quiet();
         Ok(())
       },
       | "selectFromReply" | "bugSelectFromReply" => {
@@ -353,12 +385,12 @@ fn bug_config(step: &str) -> Config<RunConfig> {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_drop_or_walk_past_a_cellless_anchor() {
-  assert_all_rejected(["stepBugReply", "stepBugFunction"].map(|step| {
+  assert_all_rejected(["stepBugReply", "stepBugFunction", "stepBugScatterGather"].map(|step| {
     rejected_as_named(
       step,
       SelectionCelllessAnchorDriver::default(),
       None,
-      |model, rust| model.delivered != rust.delivered,
+      |model, rust| model.delivered != rust.delivered || model.scatter_routee != rust.scatter_routee,
       |observed| run_test(observed, bug_config(step)),
     )
   }));

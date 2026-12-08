@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
+use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection, NumberOfInstances, RouterSelection};
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, EventSink, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
@@ -481,6 +482,121 @@ fn the_bootstrap_context_takes_the_default_dispatcher_over_its_registered_execut
   assert_eq!(named.recv_timeout(WAIT).expect("the actor ran on the context"), "bootstrap-context");
 }
 
+/// When the default dispatcher is an alias of a dispatcher with an executor of
+/// its own, config-only dispatchers inherit that resolved default's throughput
+/// and factory rather than an overridden registration on `DEFAULT_DISPATCHER_ID`.
+#[test]
+fn fallback_follows_the_resolved_default_dispatcher_alias() {
+  let dispatchers =
+    Dispatchers::new(vec![DispatcherConfig { id: "balancing".into(), kind: DispatcherKind::Balancing }])
+      .with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5))
+      .with_executor("worker", two_threads(), Throughput::new(11));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(default_aliased_to("worker"))
+    .with_setup(dispatchers);
+  let system = ActorSystem::with_setup("PoolFallbackAlias", Arc::new(ChannelBoundary::new()), setup);
+  let balancing = system.lookup_dispatcher("balancing").expect("balancing is configured");
+  assert_eq!(balancing.throughput(), Throughput::new(11));
+}
+
+/// A config-only `Pinned` dispatcher without any executor factory stays manual,
+/// so `lookup_dispatcher` reports `MANUAL_THROUGHPUT` (5), not `u32::MAX`.
+#[test]
+fn pinned_dispatcher_without_factory_reports_manual_throughput() {
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig { id: "my-pinned".into(), kind: DispatcherKind::Pinned }]);
+  let setup = ActorSystemSetup::empty().with_setup(dispatchers);
+  let system = ActorSystem::with_setup("PinnedManualLookup", Arc::new(ChannelBoundary::new()), setup);
+  let dispatcher = system.lookup_dispatcher("my-pinned").expect("pinned is configured");
+  assert_eq!(dispatcher.throughput(), Throughput::new(5));
+}
+
+/// `Manual` and `CallingThread` dispatchers do not inherit the default pool
+/// fallback even when the default dispatcher has a thread pool executor.
+#[test]
+fn manual_and_calling_thread_dispatchers_do_not_inherit_pool_fallback() {
+  let dispatchers = Dispatchers::new(vec![
+    DispatcherConfig { id: "manual-disp".into(), kind: DispatcherKind::Manual },
+    DispatcherConfig { id: "calling-disp".into(), kind: DispatcherKind::CallingThread },
+  ])
+  .with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(9));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(dispatchers);
+  let mut system = ActorSystem::with_setup("ManualExcluded", Arc::new(ChannelBoundary::new()), setup);
+  assert_eq!(system.lookup_dispatcher("manual-disp").expect("manual").throughput(), Throughput::new(5));
+  assert_eq!(system.lookup_dispatcher("calling-disp").expect("calling").throughput(), Throughput::new(5));
+
+  let (names, named) = mpsc::channel();
+  let manual_actor = system.actor_of(thread_name_echo(&names).with_dispatcher("manual-disp"));
+  manual_actor.tell("ping", system.dead_letters());
+  assert!(named.recv_timeout(Duration::from_millis(50)).is_err(), "manual-disp must not run on a background pool");
+  let deadline = std::time::Instant::now() + WAIT;
+  let manual_thread = loop {
+    system.run_until_idle();
+    match named.try_recv() {
+      | Ok(name) => break name,
+      | Err(mpsc::TryRecvError::Empty) => {
+        assert!(std::time::Instant::now() < deadline, "manual-disp ran when driven manually");
+        std::thread::sleep(Duration::from_millis(5));
+      },
+      | Err(mpsc::TryRecvError::Disconnected) => panic!("manual-disp sender disconnected"),
+    }
+  };
+  assert!(!manual_thread.starts_with("ManualExcluded-manual-disp-"), "ran on pool {manual_thread:?}");
+
+  let (names, named) = mpsc::channel();
+  let calling_actor = system.actor_of(thread_name_echo(&names).with_dispatcher("calling-disp"));
+  calling_actor.tell("ping", system.dead_letters());
+  let deadline = std::time::Instant::now() + WAIT;
+  let calling_thread = loop {
+    system.run_until_idle();
+    match named.try_recv() {
+      | Ok(name) => break name,
+      | Err(mpsc::TryRecvError::Empty) => {
+        assert!(std::time::Instant::now() < deadline, "calling-disp ran without a dedicated pool");
+        std::thread::sleep(Duration::from_millis(5));
+      },
+      | Err(mpsc::TryRecvError::Disconnected) => panic!("calling-disp sender disconnected"),
+    }
+  };
+  assert!(!calling_thread.starts_with("ManualExcluded-calling-disp-"), "ran on pool {calling_thread:?}");
+}
+
+/// An alias pointing to a deployment `pool-dispatcher` resolves in both
+/// verification and mailbox capacity lookup, and runs on the pool dispatcher.
+#[test]
+fn alias_to_deployment_pool_dispatcher_creates_and_runs_actor() {
+  let pool_id = "pekko.actor.deployment./pool1.pool-dispatcher";
+  let mut settings = DispatchSettings::new();
+  settings.alias_dispatcher("pool-alias", pool_id);
+  let deployer = Deployer::from_sections([(
+    "/pool1".to_string(),
+    DeploymentSection {
+      router: RouterSelection::RandomPool,
+      nr_of_instances: NumberOfInstances::Value(2),
+      pool_dispatcher_given: true,
+      ..DeploymentSection::default()
+    },
+  )])
+  .expect("the deployment is valid");
+  let dispatchers =
+    Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(settings)
+    .with_setup(dispatchers)
+    .with_setup(deployer);
+  let mut system = ActorSystem::with_setup("AliasPoolDisp", Arc::new(ChannelBoundary::new()), setup);
+  let (names, named) = mpsc::channel();
+  let actor = system
+    .try_actor_of(thread_name_echo(&names).with_dispatcher("pool-alias"), None)
+    .expect("alias to deployment pool-dispatcher is configured");
+  actor.tell("ping", system.dead_letters());
+  let name = named.recv_timeout(WAIT).expect("actor ran on deployment pool-dispatcher");
+  assert!(name.starts_with(&format!("AliasPoolDisp-{pool_id}-")), "ran on {name:?}");
+}
+
 /// An executor that refuses every ticket once `refuse` is set.
 struct Refusing {
   inner: Box<dyn DispatcherExecutor>,
@@ -695,4 +811,39 @@ fn telling_an_inline_default_dispatcher_from_another_system_does_not_panic_while
   // Release B's permit and verify the deferred ticket runs and delivers the message.
   release_tx.send(()).unwrap();
   assert_eq!(delivered_rx.recv_timeout(WAIT).expect("deferred message delivered after B's permit freed"), "from-a");
+}
+
+/// A config-only `Pinned` dispatcher does not inherit a `BootstrapSetup`
+/// execution context, which cannot guarantee a dedicated thread per actor.
+/// When the default dispatcher also has a `ThreadPoolExecutorFactory`, the
+/// config-only `Pinned` dispatcher inherits that factory instead.
+#[test]
+fn pinned_dispatcher_does_not_inherit_bootstrap_execution_context() {
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig { id: "my-pinned".into(), kind: DispatcherKind::Pinned }]);
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(dispatchers)
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  let mut system = ActorSystem::with_setup("PinnedNoBootstrap", Arc::new(ChannelBoundary::new()), setup);
+  assert_eq!(system.lookup_dispatcher("my-pinned").expect("pinned is configured").throughput(), Throughput::new(5));
+  let (names, named) = mpsc::channel();
+  let actor = system.actor_of(thread_name_echo(&names).with_dispatcher("my-pinned"));
+  actor.tell("ping", system.dead_letters());
+  assert!(
+    named.recv_timeout(Duration::from_millis(50)).is_err(),
+    "config-only pinned dispatcher must not run on BootstrapSetup execution context"
+  );
+  let deadline = std::time::Instant::now() + WAIT;
+  let thread_name = loop {
+    system.run_until_idle();
+    match named.try_recv() {
+      | Ok(name) => break name,
+      | Err(mpsc::TryRecvError::Empty) => {
+        assert!(std::time::Instant::now() < deadline, "manual pinned actor ran when driven");
+        std::thread::sleep(Duration::from_millis(5));
+      },
+      | Err(mpsc::TryRecvError::Disconnected) => panic!("pinned sender disconnected"),
+    }
+  };
+  assert_ne!(thread_name, "bootstrap-context");
 }

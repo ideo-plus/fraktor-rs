@@ -107,7 +107,7 @@ use crate::kernel::{
   },
   message::{Envelope, Message},
   routing::{
-    AddRoutee, AdjustPoolSize, BroadcastRoutingLogic, GetRoutees, RandomRoutingLogic, RemoveRoutee,
+    AddRoutee, AdjustPoolSize, BroadcastRoutingLogic, GetRoutees, RandomRoutingLogic, RemoveRoutee, Resize,
     RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic,
     ScatterGatherFirstCompletedRoutingLogic, SmallestMailboxRoutingLogic,
   },
@@ -729,21 +729,31 @@ impl RouterHeadMode {
 struct PoolRoutees {
   endpoint: Arc<RoutedEndpoint>,
   routees: Vec<PreparedRoutee>,
+  /// The recipe of the routees the initial resize adds.
+  routee_props: Box<Props>,
+  /// The problem a resizer that throws in the initial resize refuses the
+  /// pool with (`ActorRefProvider.scala:759-761`).
+  problem: String,
 }
 
 /// The first routees of a pool whose head waits for its parent's `Supervise`.
 enum DeferredPool {
   /// Prepared before the head was registered, as for a child the
-  /// parent's `context.actorOf` creates.
-  Prepared(PoolRoutees),
+  /// parent's `context.actorOf` creates, with a plan to retry on `Restart`.
+  Prepared(PoolRoutees, Box<PoolPlan>),
   /// Prepared when the user guardian starts the head, as Pekko's
   /// `RoutedActorCell.start` creates them inside `point`
   /// (`routing/RoutedActorCell.scala:114-128`).
   OnSupervise(Box<PoolPlan>),
+  /// Kept after a deferred pool's initial resize failed so that a parent's
+  /// `Restart` decision retries pool initialization after the failed attempt's
+  /// children have stopped.
+  Retry(Box<PoolPlan>),
 }
 
 /// What the user guardian needs to prepare the first routees of an
 /// attached pool.
+#[derive(Clone)]
 struct PoolPlan {
   /// The guardian that starts the head, which a refused routee fails.
   guardian: ActorRef,
@@ -770,6 +780,48 @@ fn stop_if_child(context: &mut ActorContext<'_>, routee: &Routee) {
   if let Routee::ActorRef(actor_ref) = routee {
     if context.child(actor_ref.path().name()).as_ref() == Some(actor_ref) {
       context.tell(actor_ref, PoisonPill);
+    }
+  }
+}
+
+/// Stops the head once its routees are gone, unless the pool has a resizer.
+///
+/// Mirrors `RouterActor.stopIfAllRouteesRemoved` with
+/// `Pool.stopRouterWhenAllRouteesRemoved`, which is `resizer.isEmpty`.
+fn stop_if_all_routees_removed(context: &mut ActorContext<'_>, routed: &RoutedEndpoint, empty: bool) {
+  if empty && routed.resizable().is_none() {
+    let self_ref = context.self_ref();
+    context.stop(&self_ref);
+  }
+}
+
+/// Adds `change` new routees to a resizable pool, or removes the last
+/// `-change` of them and stops those that are its children.
+///
+/// Mirrors the body of `ResizablePoolCell.resize` and of
+/// `ResizablePoolActor`'s `AdjustPoolSize`: `addRoutees` with new routees,
+/// or `removeRoutees(abandon, stopChild = true)`.
+fn change_pool_size(context: &mut ActorContext<'_>, routed: &RoutedEndpoint, routee_props: &Props, change: i32) {
+  if change > 0 {
+    let added = (0..change)
+      .map(|_| {
+        let child = context.spawn_pool_routee(Props::clone(routee_props));
+        context.watch(&child);
+        Routee::ActorRef(child)
+      })
+      .collect();
+    routed.add_routees(added);
+  } else if change < 0 {
+    let current = routed.routees();
+    let abandon = RoutedEndpoint::abandoned(&current, change);
+    routed.remove_routees(abandon);
+    for routee in abandon {
+      if let Routee::ActorRef(actor_ref) = routee {
+        context.unwatch(actor_ref);
+      }
+    }
+    for routee in abandon {
+      stop_if_child(context, routee);
     }
   }
 }
@@ -809,19 +861,29 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
         }
         let empty = routed.remove_routee(&routee);
         stop_if_child(context, &routee);
-        if empty {
-          let self_ref = context.self_ref();
-          context.stop(&self_ref);
-        }
+        stop_if_all_routees_removed(context, routed, empty);
         return;
       }
       if let Some(terminated) = message.downcast_ref::<Terminated>() {
         let removed = Routee::ActorRef(terminated.target().clone());
-        if routed.remove_routee(&removed) {
-          let self_ref = context.self_ref();
-          context.stop(&self_ref);
-        }
+        let empty = routed.remove_routee(&removed);
+        stop_if_all_routees_removed(context, routed, empty);
         return;
+      }
+      if let (Some(pool), RouterHeadMode::Pool { routee_props, .. }) = (routed.resizable(), &self.mode) {
+        if message.is::<Resize>() {
+          pool.resize_in_progress(|resizer| {
+            let requested = resizer.resize(&routed.routees());
+            change_pool_size(context, routed, routee_props, requested);
+          });
+          return;
+        }
+        if let Some(adjust) = message.downcast_ref::<AdjustPoolSize>() {
+          let current_size = i32::try_from(routed.routees().len()).unwrap_or(i32::MAX);
+          let clamped = pool.resizer().clamp(current_size.wrapping_add(adjust.change()));
+          change_pool_size(context, routed, routee_props, clamped.wrapping_sub(current_size));
+          return;
+        }
       }
       if let Some(adjust) = message.downcast_ref::<AdjustPoolSize>() {
         if let RouterHeadMode::Pool { routee_props, .. } = &self.mode {
@@ -857,7 +919,7 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
         }
       }
       if !RoutedEndpoint::is_management_message(&message) {
-        routed.route_message(message, context.sender());
+        routed.route_buffered_message(&context.self_ref(), message, context.sender());
         return;
       }
     }
@@ -969,11 +1031,24 @@ type DebugRecipients = Arc<LockCell<alloc::vec::IntoIter<ActorRef>>>;
 /// The mailbox and stash capacities an actor's mailbox was built with, and the mailbox.
 type BuiltMailbox = ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>);
 
+/// The default executor factory, throughput, and optional pinned-capable
+/// factory inherited by configured dispatchers that do not register an
+/// executor of their own (#1753, #1754). The third element is `None` when the
+/// default executor is a `BootstrapSetup` `ExecutionContextExecutor`, which
+/// cannot guarantee a dedicated single thread per pinned actor.
+type DefaultExecutorFallback =
+  (Arc<dyn DispatcherExecutorFactory>, Throughput, Option<Arc<dyn DispatcherExecutorFactory>>);
+
 /// The pool of a system's dispatchers, the slot and throughput of each
-/// dispatcher with an executor of its own, and how to make the executor of
-/// each actor of a pinned dispatcher (#256).
-type MadePool =
-  (DispatcherPool, BTreeMap<String, (usize, Throughput)>, BTreeMap<String, Arc<dyn DispatcherExecutorFactory>>);
+/// dispatcher with an executor of its own, how to make the executor of each
+/// actor of a pinned dispatcher, and the default executor fallback for
+/// config-only dispatchers (#256, #1753, #1754).
+type MadePool = (
+  DispatcherPool,
+  BTreeMap<String, (usize, Throughput)>,
+  BTreeMap<String, Arc<dyn DispatcherExecutorFactory>>,
+  Option<DefaultExecutorFallback>,
+);
 
 /// Where a mailbox runs among its system's pools: the slot of its executor,
 /// the throughput of its runs, and whether the executor is its own.
@@ -1226,6 +1301,9 @@ struct ExecutorState {
   pool_slots: BTreeMap<String, (usize, Throughput)>,
   /// How to make the executor of each actor of a pinned dispatcher (#256).
   pinned_factories: BTreeMap<String, Arc<dyn DispatcherExecutorFactory>>,
+  /// How to make a fallback executor for a configured dispatcher that has no
+  /// explicit executor registration, matching `defaultDispatcherConfig` (#1753).
+  default_executor_factory: Option<DefaultExecutorFallback>,
   self_handle: Option<Weak<GatedExecutor>>,
   self_shared: Weak<SharedTables>,
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
@@ -1669,6 +1747,7 @@ impl Executor {
       dispatchers: Dispatchers::with_defaults(),
       pool_slots: BTreeMap::new(),
       pinned_factories: BTreeMap::new(),
+      default_executor_factory: None,
       self_handle: None,
       self_shared: Weak::new(),
       receive_timeouts: BTreeMap::new(),
@@ -3604,11 +3683,18 @@ impl SharedTables {
       .get::<crate::kernel::setup::BootstrapSetup>()
       .and_then(|bootstrap| bootstrap.default_execution_context())
       .filter(|_| !has_executor);
+    let prior_default_factory = dispatchers
+      .executor_registrations()
+      .iter()
+      .find(|registration| !registration.pinned && registration.id == default)
+      .map(|registration| Arc::clone(&registration.factory));
+    let mut bootstrap_context = false;
     if let Some(context) = context {
       let executor = Arc::new(ExecutionContextExecutor::new(Arc::clone(context)));
       dispatchers = dispatchers.with_executor(&default, executor, Throughput::new(DEFAULT_THROUGHPUT));
+      bootstrap_context = true;
     }
-    self.set_dispatchers(dispatchers);
+    self.install_dispatchers(dispatchers, bootstrap_context, prior_default_factory);
   }
 
   /// Returns the dispatcher an actor that names none runs on when the system
@@ -3634,11 +3720,22 @@ impl SharedTables {
   pub(crate) fn lookup_dispatcher(&self, id: &str) -> Result<MessageDispatcher, String> {
     self.inner.with(|s| match Self::resolve_dispatcher_id_in(s, id) {
       | DispatcherLookup::Configured(terminal) => {
+        let kind = s.dispatchers.kind_of(terminal);
         let throughput = s
           .pool_slots
           .get(terminal)
           .map(|(_, throughput)| *throughput)
-          .or_else(|| s.pinned_factories.contains_key(terminal).then(|| Throughput::new(u32::MAX)))
+          .or_else(|| {
+            (s.pinned_factories.contains_key(terminal)
+              || (s.default_executor_factory.as_ref().is_some_and(|(_, _, pinned)| pinned.is_some())
+                && kind == Some(DispatcherKind::Pinned)))
+            .then(|| Throughput::new(u32::MAX))
+          })
+          .or_else(|| {
+            Self::inherits_default_executor(kind)
+              .then(|| s.default_executor_factory.as_ref().map(|(_, throughput, _)| *throughput))
+              .flatten()
+          })
           .unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
         Ok(MessageDispatcher::new(terminal.to_string(), throughput))
       },
@@ -3648,14 +3745,23 @@ impl SharedTables {
   }
 
   /// Installs the dispatcher registry that creation verifies against.
-  pub(crate) fn set_dispatchers(&self, dispatchers: Dispatchers) {
-    let pool = self.make_pool(&dispatchers);
+  fn install_dispatchers(
+    &self,
+    dispatchers: Dispatchers,
+    bootstrap_context: bool,
+    prior_default_factory: Option<Arc<dyn DispatcherExecutorFactory>>,
+  ) {
+    let pool = self.make_pool(&dispatchers, bootstrap_context, prior_default_factory);
     let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
     drop(previous);
-    if let Some((pool, slots, pinned)) = pool {
-      let previous = self
-        .inner
-        .with(|s| (core::mem::replace(&mut s.pool_slots, slots), core::mem::replace(&mut s.pinned_factories, pinned)));
+    if let Some((pool, slots, pinned, default_fallback)) = pool {
+      let previous = self.inner.with(|s| {
+        (
+          core::mem::replace(&mut s.pool_slots, slots),
+          core::mem::replace(&mut s.pinned_factories, pinned),
+          core::mem::replace(&mut s.default_executor_factory, default_fallback),
+        )
+      });
       drop(previous);
       self.manual.install_pool(pool);
     }
@@ -3670,7 +3776,12 @@ impl SharedTables {
   ///
   /// Panics when the system's setup does not hold `DispatcherPrerequisites`:
   /// a pool thread that runs a mailbox must be able to wait for the permit.
-  fn make_pool(&self, dispatchers: &Dispatchers) -> Option<MadePool> {
+  fn make_pool(
+    &self,
+    dispatchers: &Dispatchers,
+    bootstrap_context: bool,
+    prior_default_factory: Option<Arc<dyn DispatcherExecutorFactory>>,
+  ) -> Option<MadePool> {
     let registrations = dispatchers.executor_registrations();
     if registrations.is_empty() {
       return None;
@@ -3694,7 +3805,16 @@ impl SharedTables {
     }
     // The work of no mailbox, such as the user guardian's turns, runs where
     // an actor that names no dispatcher runs (#1630).
-    let default_slot = slots.get(self.default_dispatcher_under(dispatchers).as_str()).map(|(slot, _)| *slot);
+    let default_id = self.default_dispatcher_under(dispatchers);
+    let default_slot = slots.get(default_id.as_str()).map(|(slot, _)| *slot);
+    let default_fallback = registrations
+      .iter()
+      .find(|registration| !registration.pinned && registration.id == default_id)
+      .map(|registration| {
+        let pinned_factory =
+          if bootstrap_context { prior_default_factory.clone() } else { Some(Arc::clone(&registration.factory)) };
+        (Arc::clone(&registration.factory), registration.throughput, pinned_factory)
+      });
     let ticket_gate = gate.clone();
     let ticket = Box::new(move |slot: usize| -> Ticket {
       let gate = ticket_gate.clone();
@@ -3713,7 +3833,7 @@ impl SharedTables {
         });
       }
     });
-    Some((DispatcherPool::new(executors, default_slot, ticket, rejected), slots, pinned))
+    Some((DispatcherPool::new(executors, default_slot, ticket, rejected), slots, pinned, default_fallback))
   }
 
   /// Runs the first runnable task of the executor `slot` of the pools, on a
@@ -3747,19 +3867,32 @@ impl SharedTables {
     }
   }
 
+  /// Returns whether a dispatcher of `kind` inherits the system's shared
+  /// default executor fallback. `Manual`, `CallingThread`, and `Pinned`
+  /// dispatchers never fall back to a shared pool.
+  fn inherits_default_executor(kind: Option<DispatcherKind>) -> bool {
+    !matches!(kind, Some(DispatcherKind::Manual | DispatcherKind::CallingThread | DispatcherKind::Pinned))
+  }
+
+  /// Returns whether `id` is configured either in `Dispatchers` or as a
+  /// deployment `pool-dispatcher` section in `Deployer` (#1754).
+  fn has_configured_dispatcher_in(state: &ExecutorState, id: &str) -> bool {
+    state.dispatchers.has_dispatcher(id) || state.deployer.has_pool_dispatcher(id)
+  }
+
   /// Resolves `id` against `DispatchSettings` (allowing alias chains to
-  /// terminate at a dispatcher registered in `Dispatchers`) and then against
-  /// `Dispatchers` directly.
+  /// terminate at a dispatcher registered in `Dispatchers` or a deployment
+  /// `pool-dispatcher`) and then against `Dispatchers` / `Deployer` directly.
   fn resolve_dispatcher_id_in<'a>(state: &'a ExecutorState, id: &'a str) -> DispatcherLookup<'a> {
     match state
       .dispatch_settings
-      .resolve_dispatcher_with_fallback(id, |target| state.dispatchers.has_dispatcher(target))
+      .resolve_dispatcher_with_fallback(id, |target| Self::has_configured_dispatcher_in(state, target))
     {
       | Ok(Some((resolved, _))) => return DispatcherLookup::Configured(resolved),
       | Ok(None) => {},
       | Err(error) => return DispatcherLookup::Broken(error),
     }
-    if state.dispatchers.has_dispatcher(id) {
+    if Self::has_configured_dispatcher_in(state, id) {
       DispatcherLookup::Configured(id)
     } else {
       DispatcherLookup::Undefined
@@ -3789,7 +3922,7 @@ impl SharedTables {
       | Some(id) if id.is_empty() => {
         match state
           .dispatch_settings
-          .resolve_dispatcher_with_fallback(id, |target| state.dispatchers.has_dispatcher(target))
+          .resolve_dispatcher_with_fallback(id, |target| Self::has_configured_dispatcher_in(state, target))
         {
           | Ok(Some((resolved, _))) => DispatcherLookup::Configured(resolved),
           | Err(error) => DispatcherLookup::Broken(error),
@@ -4739,13 +4872,19 @@ impl SharedTables {
   /// the routee's path overrides `props`, and a refused configuration fails
   /// the head.
   pub(crate) fn spawn_pool_routee(&self, head: &ActorRef, props: Props) -> ActorRef {
+    self.try_spawn_pool_routee(head, props).unwrap_or_else(|error| panic!("{error}"))
+  }
+
+  /// Starts a routee of the pool `head`, or returns the configuration
+  /// problem that refuses it.
+  fn try_spawn_pool_routee(&self, head: &ActorRef, props: Props) -> Result<ActorRef, ConfigurationException> {
     self.assert_can_spawn_under(head);
     let path = head.path().with_child(&self.next_child_name(head));
     let props = self.deployed_props(props, &path);
-    self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
+    self.verify_configuration(&props, &path)?;
     match self.spawn_child_at(head, props, path, SupervisorStrategy::default_strategy(), SpawnOrigin::Inherited) {
-      | Ok(routee) => routee,
-      | Err(ActorCreationError::Configuration(error)) => panic!("{error}"),
+      | Ok(routee) => Ok(routee),
+      | Err(ActorCreationError::Configuration(error)) => Err(error),
       | Err(error) => panic!("spawn cannot conflict on child name: {error:?}"),
     }
   }
@@ -4947,10 +5086,16 @@ impl SharedTables {
         },
       }
     };
-    let plan_props = (origin == SpawnOrigin::Attach).then(|| (props.clone(), routee_props.clone()));
+    let problem = Self::router_queue_problem(&path, &props);
+    let plan_props = deferred.then(|| (props.clone(), routee_props.clone()));
+    let prepared_routee_props = routee_props.clone();
     let parent_for_plan = parent.clone();
-    let routed =
-      Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
+    let endpoint = RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters());
+    let routed = match router_config.shared_resizer() {
+      | Some(resizer) => endpoint.with_resizer(Arc::clone(resizer)),
+      | None => endpoint,
+    };
+    let routed = Arc::new(routed);
     let head_props = props.for_router_head(head_dispatcher, {
       let routed = Arc::clone(&routed);
       move || RouterHeadActor {
@@ -4965,7 +5110,7 @@ impl SharedTables {
     // The head's entry takes these numbers when it is registered, so a
     // routee it adds later goes on after the first ones, including those an
     // attached pool creates in the user guardian's turn.
-    let first_routees = if plan_props.is_some() { router_config.nr_of_instances } else { routees.len() };
+    let first_routees = if origin == SpawnOrigin::Attach { router_config.nr_of_instances } else { routees.len() };
     self.inner.with(|s| s.entryless_child_names.insert(head_key, ChildNames::after(first_routees)));
     let installed = self.install_actor(
       head_ref,
@@ -4986,25 +5131,35 @@ impl SharedTables {
         return Err(error);
       },
     };
-    let pool = match plan_props {
-      | Some((props, routee_props)) => DeferredPool::OnSupervise(Box::new(PoolPlan {
+    if deferred {
+      let (props, routee_props) = plan_props.expect("deferred router keeps its plan props");
+      let plan = Box::new(PoolPlan {
         guardian: parent_for_plan.unwrap_or_else(|| self.user_guardian().clone()),
-        endpoint: routed,
+        endpoint: Arc::clone(&routed),
         props,
         head_dispatcher: head_dispatcher.to_string(),
         routee_props,
         count: router_config.nr_of_instances,
-      })),
-      | None => DeferredPool::Prepared(PoolRoutees { endpoint: routed, routees }),
-    };
-    if deferred {
+      });
+      let pool = if origin == SpawnOrigin::Attach {
+        DeferredPool::OnSupervise(plan)
+      } else {
+        DeferredPool::Prepared(
+          PoolRoutees { endpoint: routed, routees, routee_props: Box::new(prepared_routee_props), problem },
+          plan,
+        )
+      };
       let displaced = self.inner.with(|s| match s.actors.get_mut(&head_ref.key()) {
         | Some(entry) => entry.deferred_pool.replace(pool),
         | None => Some(pool),
       });
       drop(displaced);
-    } else if let DeferredPool::Prepared(pool) = pool {
-      self.start_pool_routees(&head_ref, pool);
+    } else {
+      let pool = PoolRoutees { endpoint: routed, routees, routee_props: Box::new(prepared_routee_props), problem };
+      if let Err(error) = self.start_pool_routees(&head_ref, pool) {
+        self.stop(&head_ref);
+        return Err(error.into());
+      }
     }
     Ok(head_ref)
   }
@@ -5068,7 +5223,25 @@ impl SharedTables {
     Ok(prepared)
   }
 
-  fn start_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) {
+  fn start_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) -> Result<(), ConfigurationException> {
+    let endpoint = Arc::clone(&pool.endpoint);
+    let problem = pool.problem.clone();
+    endpoint.hold_until_started(head);
+    if let Err(error) = self.start_held_pool_routees(head, pool) {
+      endpoint.abandon_holding();
+      return Err(error);
+    }
+    if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| endpoint.started()) {
+      endpoint.abandon_holding();
+      self.abandon_initial_routees(head, &endpoint);
+      return Err(Self::refuse_queue(problem, payload));
+    }
+    Ok(())
+  }
+
+  /// Starts the first routees of `pool` and runs its initial resize, while
+  /// its endpoint holds what is sent to the pool.
+  fn start_held_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) -> Result<(), ConfigurationException> {
     let mut initial_routees = Vec::with_capacity(pool.routees.len());
     for PreparedRoutee { path, props, mailbox: (capacities, mailbox) } in pool.routees {
       let routee_ref =
@@ -5086,12 +5259,93 @@ impl SharedTables {
         capacities,
       );
       let Ok(routee_ref) = result else {
-        break;
+        pool.endpoint.set_routees(initial_routees);
+        return Ok(());
       };
       self.watch(head, &routee_ref);
       initial_routees.push(Routee::ActorRef(routee_ref));
     }
     pool.endpoint.set_routees(initial_routees);
+    self.initial_resize(head, &pool.endpoint, &pool.routee_props, pool.problem)
+  }
+
+  /// Runs the initial resize of a pool with a resizer, after its first
+  /// routees and before it starts.
+  ///
+  /// Mirrors `ResizablePoolCell.preSuperStart`, which calls
+  /// `resize(initial = true)` from `RoutedActorCell.start` once the
+  /// `nrOfInstances` routees are added. The resizer runs outside every lock.
+  fn initial_resize(
+    &self,
+    head: &ActorRef,
+    endpoint: &RoutedEndpoint,
+    routee_props: &Props,
+    problem: String,
+  ) -> Result<(), ConfigurationException> {
+    let Some(pool) = endpoint.resizable() else {
+      return Ok(());
+    };
+    if !pool.take_initial_resize() {
+      return Ok(());
+    }
+    // The original's `start` runs `preSuperStart` inside the `try` of
+    // `ActorRefProvider.scala:745-762`, so a resizer that throws in
+    // `isTimeForResize(0)` or `resize`, or a routee it asks for that is
+    // refused, refuses the router.
+    let due = match crate::kernel::execution_host::catch_unwind(|| pool.resizer().is_time_for_resize(0)) {
+      | Ok(due) => due,
+      | Err(payload) => {
+        self.abandon_initial_routees(head, endpoint);
+        return Err(Self::refuse_queue(problem, payload));
+      },
+    };
+    if !due {
+      return Ok(());
+    }
+    let current = endpoint.routees();
+    let requested = match crate::kernel::execution_host::catch_unwind(|| pool.resizer().resize(&current)) {
+      | Ok(requested) => requested,
+      | Err(payload) => {
+        self.abandon_initial_routees(head, endpoint);
+        return Err(Self::refuse_queue(problem, payload));
+      },
+    };
+    if requested > 0 {
+      for _ in 0..requested {
+        match self.try_spawn_pool_routee(head, routee_props.clone()) {
+          | Ok(routee) => {
+            self.watch(head, &routee);
+            endpoint.add_routee(Routee::ActorRef(routee));
+          },
+          | Err(error) => {
+            self.abandon_initial_routees(head, endpoint);
+            return Err(error);
+          },
+        }
+      }
+    } else if requested < 0 {
+      let abandon = RoutedEndpoint::abandoned(&current, requested);
+      endpoint.remove_routees(abandon);
+      for routee in abandon {
+        if let Routee::ActorRef(actor_ref) = routee {
+          self.unwatch(head, actor_ref);
+          actor_ref.tell(PoisonPill, head.clone());
+        }
+      }
+    }
+    Ok(())
+  }
+
+  /// Stops the routees a pool whose start is refused has made.
+  fn abandon_initial_routees(&self, head: &ActorRef, endpoint: &RoutedEndpoint) {
+    let started = endpoint.routees();
+    endpoint.set_routees(Vec::new());
+    for routee in started {
+      if let Routee::ActorRef(actor_ref) = routee {
+        self.unwatch(head, &actor_ref);
+        actor_ref.tell(PoisonPill, head.clone());
+      }
+    }
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -5227,33 +5481,85 @@ impl SharedTables {
     deferred: bool,
     attached: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
-    let (capacities, kind, pool, pinned, calling_thread) = self.inner.with(|s| {
+    let (capacities, kind, pool, pinned, fallback, calling_thread) = self.inner.with(|s| {
       let (kind, capacities) =
         Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
-      let (pool, pinned, calling_thread) = match Self::lookup_dispatcher_in(s, dispatcher) {
-        | DispatcherLookup::Configured(terminal) => (
-          s.pool_slots.get(terminal).copied(),
-          s.pinned_factories.get(terminal).map(|factory| (terminal.to_string(), Arc::clone(factory))),
-          s.dispatchers.kind_of(terminal) == Some(DispatcherKind::CallingThread),
-        ),
-        | _ => (None, None, false),
+      let (pool, pinned, fallback, calling_thread) = match Self::lookup_dispatcher_in(s, dispatcher) {
+        | DispatcherLookup::Configured(terminal) => {
+          let kind = s.dispatchers.kind_of(terminal);
+          let pool = s.pool_slots.get(terminal).copied();
+          let pinned = s
+            .pinned_factories
+            .get(terminal)
+            .cloned()
+            .or_else(|| {
+              (pool.is_none() && kind == Some(DispatcherKind::Pinned))
+                .then(|| {
+                  s.default_executor_factory
+                    .as_ref()
+                    .and_then(|(_, _, pinned_factory)| pinned_factory.as_ref().map(Arc::clone))
+                })
+                .flatten()
+            })
+            .map(|factory| (terminal.to_string(), factory));
+          let fallback = if pool.is_none() && pinned.is_none() && Self::inherits_default_executor(kind) {
+            s.default_executor_factory
+              .as_ref()
+              .map(|(factory, throughput, _)| (terminal.to_string(), Arc::clone(factory), *throughput))
+          } else {
+            None
+          };
+          let calling_thread = kind == Some(DispatcherKind::CallingThread);
+          (pool, pinned, fallback, calling_thread)
+        },
+        | _ => (None, None, None, false),
       };
-      (capacities, kind.into_owned(), pool, pinned, calling_thread)
+      (capacities, kind.into_owned(), pool, pinned, fallback, calling_thread)
     });
-    let Some((id, factory)) = pinned else {
-      let place = pool.map(|(slot, throughput)| (slot, throughput, false));
-      return self.build_mailbox_for(capacities, kind, deferred, attached, place, calling_thread);
+    if let Some((id, factory)) = pinned {
+      let system = self.root.root().address().system().to_string();
+      let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&alloc::format!("{system}-{id}")));
+      let pool = self.manual.pool().expect("a system with a pinned dispatcher has pools");
+      let slot = pool.add(executor);
+      let place = Some((slot, Throughput::new(u32::MAX), true));
+      let built = self.build_mailbox_for(capacities, kind, deferred, attached, place, false);
+      if built.is_err() {
+        pool.remove(slot);
+      }
+      return built;
+    }
+    let place = match (pool, fallback) {
+      | (Some((slot, throughput)), _) => Some((slot, throughput, false)),
+      | (None, Some((id, factory, throughput))) => Some(self.ensure_fallback_pool(id, factory, throughput)),
+      | (None, None) => None,
     };
+    self.build_mailbox_for(capacities, kind, deferred, attached, place, calling_thread)
+  }
+
+  /// Lazily creates and caches a shared executor for a configured dispatcher
+  /// `id` that inherited the system's default executor factory (#1753, #1754).
+  fn ensure_fallback_pool(
+    &self,
+    id: String,
+    factory: Arc<dyn DispatcherExecutorFactory>,
+    throughput: Throughput,
+  ) -> PoolPlace {
     let system = self.root.root().address().system().to_string();
-    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&alloc::format!("{system}-{id}")));
-    let pool = self.manual.pool().expect("a system with a pinned dispatcher has pools");
+    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create(&alloc::format!("{system}-{id}")));
+    let pool = self.manual.pool().expect("a system with a default executor has pools");
     let slot = pool.add(executor);
-    let place = Some((slot, Throughput::new(u32::MAX), true));
-    let built = self.build_mailbox_for(capacities, kind, deferred, attached, place, false);
-    if built.is_err() {
+    let (chosen, duplicate) = self.inner.with(|s| {
+      if let Some(&existing) = s.pool_slots.get(&id) {
+        (existing, true)
+      } else {
+        s.pool_slots.insert(id, (slot, throughput));
+        ((slot, throughput), false)
+      }
+    });
+    if duplicate {
       pool.remove(slot);
     }
-    built
+    (chosen.0, chosen.1, false)
   }
 
   /// Builds a mailbox of `kind`. The queue of an `attached` actor is built
@@ -5402,7 +5708,9 @@ impl SharedTables {
   ) -> Result<(Cow<'a, MailboxKind>, (CapacityLimit, CapacityLimit)), String> {
     let settings = &state.dispatch_settings;
     let (capacity, stash_capacity) = settings
-      .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| state.dispatchers.has_dispatcher(target))
+      .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| {
+        Self::has_configured_dispatcher_in(state, target)
+      })
       .map_err(|error| error.to_string())?;
     let dispatcher_kind = dispatcher.and_then(|name| match Self::resolve_dispatcher_id_in(state, name) {
       | DispatcherLookup::Configured(terminal) => settings.dispatcher_mailbox_kind(terminal),
@@ -6351,13 +6659,36 @@ impl SharedTables {
         return;
       }
       match pool {
-        | Some(DeferredPool::Prepared(pool)) => self.start_pool_routees(&child, pool),
+        | Some(DeferredPool::Prepared(pool, retry)) => {
+          // A routee that the initial resize cannot create fails the head's
+          // creation, as a queue that throws does. Keep the plan so a parent's
+          // `Restart` retries pool initialization once the failed attempt's
+          // children have stopped.
+          if let Err(error) = self.start_pool_routees(&child, pool) {
+            Self::hold_creation_failure(&mailbox, Some(Box::new(error)));
+            child.clear_routed_routees();
+            let displaced = self.inner.with(|s| match s.actors.get_mut(&child.key()) {
+              | Some(entry) => entry.deferred_pool.replace(DeferredPool::Retry(retry)),
+              | None => Some(DeferredPool::Retry(retry)),
+            });
+            drop(displaced);
+            Mailbox::point_and_enqueue_create(&mailbox);
+            return;
+          }
+        },
         | Some(DeferredPool::OnSupervise(plan)) => {
           let guardian = plan.guardian.clone();
           if let Err(error) = self.start_planned_pool(&child, *plan) {
             self.fail_guardian_for_routees(&guardian, &child, error);
             return;
           }
+        },
+        | Some(DeferredPool::Retry(plan)) => {
+          let displaced = self.inner.with(|s| match s.actors.get_mut(&child.key()) {
+            | Some(entry) => entry.deferred_pool.replace(DeferredPool::Retry(plan)),
+            | None => Some(DeferredPool::Retry(plan)),
+          });
+          drop(displaced);
         },
         | None => {},
       }
@@ -6371,8 +6702,8 @@ impl SharedTables {
   fn start_planned_pool(&self, head: &ActorRef, plan: PoolPlan) -> Result<(), ConfigurationException> {
     let PoolPlan { endpoint, props, head_dispatcher, routee_props, count, .. } = plan;
     let routees = self.prepare_pool_routees(&head.path(), &props, &head_dispatcher, &routee_props, count)?;
-    self.start_pool_routees(head, PoolRoutees { endpoint, routees });
-    Ok(())
+    let problem = Self::router_queue_problem(&head.path(), &props);
+    self.start_pool_routees(head, PoolRoutees { endpoint, routees, routee_props: Box::new(routee_props), problem })
   }
 
   /// Fails `guardian` for a routee of an attached pool that was refused:
@@ -6397,7 +6728,7 @@ impl SharedTables {
     let Some(mut entry) = entry else {
       return;
     };
-    if let Some(DeferredPool::Prepared(pool)) = entry.deferred_pool.take() {
+    if let Some(DeferredPool::Prepared(pool, _)) = entry.deferred_pool.take() {
       for routee in pool.routees {
         drop(routee.mailbox.1.close());
       }
@@ -10113,6 +10444,28 @@ impl SharedTables {
 
   /// Runs the start of `cell` whose children of the failed attempt have gone.
   fn finish_create(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
+    let self_ref = cell.self_ref();
+    let retry = self.inner.with(|s| match s.actors.get_mut(&self_ref.key()) {
+      | Some(entry) if matches!(entry.deferred_pool, Some(DeferredPool::Retry(_))) => entry.deferred_pool.take(),
+      | _ => None,
+    });
+    if let Some(DeferredPool::Retry(plan)) = retry {
+      if let Some(resizable) = plan.endpoint.resizable() {
+        resizable.reset_initial_resize();
+      }
+      let retry_plan = plan.clone();
+      if let Err(error) = self.start_planned_pool(&self_ref, *plan) {
+        cell.fail_creation(Box::new(error));
+        self_ref.clear_routed_routees();
+        let displaced = self.inner.with(|s| match s.actors.get_mut(&self_ref.key()) {
+          | Some(entry) => entry.deferred_pool.replace(DeferredPool::Retry(retry_plan)),
+          | None => Some(DeferredPool::Retry(retry_plan)),
+        });
+        drop(displaced);
+      } else {
+        self_ref.open_routing_if_empty();
+      }
+    }
     cell.take_start_failure();
     mailbox.resume();
     cell.set_perpetrator(None);

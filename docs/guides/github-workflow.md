@@ -18,6 +18,7 @@
   - `2: actor（classic）の Pekko 互換`（actor の移植・bug・MBT）
   - `3: 基盤：crate 構造・CI・検証の仕組み`（crate 構造・CI・検証基盤・文書）
   - `4: actor-typed の Pekko 互換`
+  - `5: stream の Pekko 互換`
   - `gh issue create --milestone <題>` または `gh issue edit <N> --milestone <題>` で付与する。
   - 出どころ：オーナー（2026-12-05「gh issueにマイルストーンがないな。作ってほしい」）
 - **着手前の Issue 照合と積み残しの切り出し**：
@@ -72,9 +73,9 @@
   - 必須チェック（`Fraktor CI Gate`・`Quint Verify Gate`・`Check unresolved comments`）が 1 つでも失敗したら、他のチェック完了を待たずにログを確認して修正に着手する。
   - 出どころ：オーナー（2026-11-26、PR #222）
 - **probe ブランチとブランチ CI**：
-  - 既存のブランチ CI 手順は [docs/design/ci-branch-run.md](../design/ci-branch-run.md) に定義されているが、その後のオーナー指示（2026-12-05）により、修正前の RED 確認のためだけの `probe/*` ブランチは原則作らない。試験がバグを捕まえることは同じ PR 内の負の対照（壊した版を退ける）で示し、検証は PR の CI に任せる（`docs/design/ci-branch-run.md` の `probe/*` 手順との差異は整理待ち）。
+  - 修正前の RED 確認のためだけの `probe/*` ブランチは作らない（オーナー指示 2026-12-05）。状態遷移・順序・ロック・再入・並行処理に関わる修正では、同一 PR に Rust の MBT 再生と負の対照（修正前の振る舞いを表す壊した版を退ける）を入れることが必須であり（[docs/guides/testing-and-verification.md](testing-and-verification.md) §3）、状態を持たない修正は通常の回帰試験で示す（詳細は [docs/design/ci-branch-run.md](../design/ci-branch-run.md)）。
   - やむを得ず PR 前にブランチ CI（`gh workflow run ci.yml --ref <ブランチ>`）を使う場合は原則 `jobs=all` にせず、確認したい 1 ジョブだけに `-f jobs=<ジョブ名>` で絞り、同じブランチで同じ `jobs` を再実行した古い run は最新を残して取り消す（異なる `jobs` の run は取り消さない）。ただし、crate 分割等で `scripts/compare_test_runs.py` による試験一覧比較を行う場合は [docs/design/ci-branch-run.md](../design/ci-branch-run.md) に従い `jobs=all` を使う。
-  - 用済みの `probe/*` ブランチは、関連 PR のマージ後に `gh api -X DELETE repos/ideo-plus/fraktor-rs/git/refs/heads/<ブランチ>` で削除する。
+  - 用済みの作業ブランチは、関連 PR のマージ後に削除する。
   - 出どころ：オーナー（2026-12-05「probeなしでもCIがあるでしょ」「probe/*ブランチ 用済みは破棄してね」）、開発記録（2026-12-05）、`docs/design/ci-branch-run.md`
 - **GitHub API レート制限対策**：
   - `gh pr checks --watch` や `gh run watch` の監視間隔は 120 秒以上にする（既定の 10 秒で使わない）。
@@ -106,7 +107,7 @@
   - `bug` を閉じる PR の検査で優先枠を使う場合は `heavy-queue-remote-check --priority bug:#<閉じる issue>` を使う（`heavy-queue run` で包まない。包むと Mac の枠を占有したまま待つため）。
   - 出どころ：オーナー（2026-12-05「ローカルのテストスクリプトでCIでやるようなことをチェックしてから、PR作ればいいじゃん」）、元帥（2026-12-06 `msg_f8800f2a14f5`）、項目2298（2026-12-07、#1626・#1657）
 - **重い処理は `heavy-queue run` で包む**：
-  - `cargo` のビルドと試験、Quint、aislop、Lean（`lake build`・Charon・Aeneas）、性能計測、ベンチ、Docker ビルドは `heavy-queue run -- <コマンド>` で実行する（計測・ベンチは `--exclusive`）。順番待ちの外で重い処理を裏で流しっぱなしにしない。
+  - `cargo` のビルドと試験、Quint（`typecheck`/`test`/`run`）、aislop、Docker ビルドは `heavy-queue run -- <コマンド>` で実行する（性能計測・ベンチは `--exclusive`）。Lean（`lake build`・`lake env lean`・Charon・Aeneas）は `tools/lean/scripts/build.sh`（内部で `heavy-queue run --kind lean --`）、`quint verify`（Apalache）は `heavy-queue-quint-verify --`（フォールバック時は `heavy-queue run --kind apalache -- timeout 300 ...`）を使う。順番待ちの外で重い処理を裏で流しっぱなしにしない。
   - 待機が長時間になる場合は `nohup ... > <ログ> 2>&1 &` で切り離して流し、停止するときは自分が起動した PID のみを指定する（`pkill -f` は他の作業ツリーのプロセスを巻き込むため禁止）。
   - 出どころ：元帥・副元帥（2026-12-06 `msg_f44a958edae8`、2026-12-07）、事故再発防止（2026-12-03）
 - **`target/` と `CARGO_TARGET_DIR`**：

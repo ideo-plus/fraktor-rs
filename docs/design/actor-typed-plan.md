@@ -1,6 +1,6 @@
 # actor-typed の境界の確認と移植の計画（項目2127）
 
-状態：計画（オーナーの着手の判断の材料）。製品のコードはまだ書いていない。親の issue は #1177。
+状態：案 B（独立 crate `crates/fraktor-actor-typed`・`crates/fraktor-testkit-typed`）を採用し、実装・Spec 移植が進行中。親の issue は #1177。以下は着手時点（`20fd58ffd545`）の境界調査と束（T0〜T9・H）の移植計画である。
 
 固定の版：fraktor-ng-rs main `20fd58ffd545`、Pekko v2.0.0 `9fbd2283b1cf`、旧実装 j5ik2o/fraktor-rs main `e4c0651b0e9b`。
 

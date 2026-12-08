@@ -35,6 +35,7 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «PermitAcquire» {}
 
+@[default_target] lean_lib «TimerIntercept» {}
 lean_lib «RoundUpModel» {}
 
 lean_exe «round_up_cases» where
