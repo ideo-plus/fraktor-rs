@@ -664,9 +664,7 @@ fn coordinated_shutdown_panicking_default_executor_falls_back_to_manual_drive() 
 
   impl DispatcherExecutor for PanickingExecutor {
     fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
-      if self.panic_on_execute.load(Ordering::Acquire) {
-        panic!("simulated default executor panic");
-      }
+      assert!(!self.panic_on_execute.load(Ordering::Acquire), "simulated default executor panic");
       self.inner.execute(task)
     }
 
