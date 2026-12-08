@@ -17,7 +17,7 @@
 | `fraktor_actor_kernel::kernel::segmented_recency_list::...` | `fraktor_actor_kernel::kernel::collections::segmented_recency_list::...` |
 | `fraktor_actor_kernel::kernel::wildcard_index::...` | `fraktor_actor_kernel::kernel::collections::wildcard_index::...` |
 
-- 移設型の `core::any::type_name()`・`Message::payload_type_name()`・dead letter の型名表示も新パスへ変わります（例: `DoubleLinkedList` は `fraktor_actor_kernel::kernel::collections::double_linked_list::double_linked_list_value::DoubleLinkedList`、`FrequencySketch` は `fraktor_actor_kernel::kernel::collections::frequency_sketch::frequency_sketch_value::FrequencySketch`）。型名を文字列で完全一致させているフィルターや試験は新しい名前へ更新してください。
+- 移設型の `core::any::type_name()`・`Message::payload_type_name()`・dead letter の型名表示も新パスへ変わります（例: `DoubleLinkedList<u8>` は `fraktor_actor_kernel::kernel::collections::double_linked_list::double_linked_list_value::DoubleLinkedList<u8>`、`FrequencySketch<str>` は `fraktor_actor_kernel::kernel::collections::frequency_sketch::frequency_sketch_value::FrequencySketch<str>`）。型名を文字列で完全一致させているフィルターや試験は新しい名前へ更新してください。
 
 ## `pekko.util` 前半（`bytes`/`timing`/`text`/`sync::switch`）と `routing::broadcast` を高凝集再配置した（#2119、Refs #2117）
 
