@@ -210,6 +210,11 @@ path = "tests/typed/actor_context_log_real_system_mbt_test.rs"
 [[test]]
 name = "failure_description_mbt_test"
 path = "tests/testkit/failure_description_mbt_test.rs"
+
+# Real-system ActorTestKit coverage for direct ActorContext methods (#2039).
+[[test]]
+name = "actor_context_real_system_test"
+path = "tests/typed/actor_context_real_system_test.rs"
 [dev-dependencies]
 fraktor-actor-port = { path = "../fraktor-actor-port" }
 serde = { version = "1.0", features = ["derive"] }

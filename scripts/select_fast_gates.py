@@ -27,7 +27,7 @@ GATE_INPUTS = {
         "scripts/select_rust_scope*.py",
         "scripts/select_check_pr_jobs*.py", "scripts/check_pr_scope_test.py",
         "scripts/check_pekko_differences*.py",
-        "scripts/check_src_hygiene*.py", "scripts/check_ignored_tests*.py", "scripts/local_rust_pause_guard*.py",
+        "scripts/check_src_hygiene*.py", "scripts/check_ignored_tests*.py", "scripts/check_typed_actor_context_tests*.py", "scripts/local_rust_pause_guard*.py",
         "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
         "scripts/mbt_test_selection*.py", "scripts/bug_pr_mbt*.py", "scripts/bug_pr_shift_left*.py", "mbt-replays.json",
         "scripts/check_thread_fix_commits*.py",
@@ -46,6 +46,7 @@ GATE_INPUTS = {
     "license": ("crates/*.rs", "tools/license-headers/*", "docs/design/issue-206-*"),
     "hygiene": (
         "crates/*", "*.rs", "scripts/check_src_hygiene.py", "scripts/check_ignored_tests.py",
+        "scripts/check_typed_actor_context_tests.py",
         "scripts/src-hygiene-allow-baseline.json",
     ),
     "aislop": (
@@ -119,6 +120,7 @@ PYTHON_TESTS = (
     PythonTest("tools/merge-gate/merge_queue_gate_test.py", yaml=False),
     PythonTest("scripts/check_src_hygiene_test.py", yaml=False),
     PythonTest("scripts/check_ignored_tests_test.py", yaml=False),
+    PythonTest("scripts/check_typed_actor_context_tests_test.py", yaml=False),
     PythonTest("scripts/local_rust_pause_guard_test.py", yaml=False),
     PythonTest("scripts/pub_api_diff_test.py", yaml=False),
     PythonTest("scripts/check_pekko_differences_test.py", yaml=True),
