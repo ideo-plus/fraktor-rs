@@ -300,28 +300,30 @@ fn values_dropped_or_closures_called_under_the_lock_are_reported() {
   assert!(found[8].1.contains("クロージャ `count` を呼んでいます"), "{}", found[8].1);
 }
 
-/// #2014：構造体と型の別名を、書いた所の mod から mod の道・`self`・`super`・`use` で
-/// たどって指す宣言で引く。19：道で書いた別名 `sinks::Shared`。34：`use super::sinks::Shared`
-/// で取り込んだ `Shared`（後の `counts::Shared = u32` に上書きされない）。48：`with_sink::Holder`
-/// の `dyn` の欄。62：`with_count::Holder` の `u32` の欄は報告しない。宣言の並びを入れ替えても同じ。
+/// Resolves structs and type aliases from the declaring module via module paths,
+/// `self`, `super`, and `use` (#2014). Line 19 reports `sinks::Shared`, line 34
+/// reports `Shared` imported via `use super::sinks::Shared` (not overwritten by
+/// `counts::Shared = u32`), and line 48 reports `with_sink::Holder`'s `dyn` field,
+/// while line 62 (`with_count::Holder`'s `u32` field) is not reported. Declaration
+/// order does not change the result.
 #[test]
 fn structs_and_aliases_resolve_by_module_path() {
   assert_eq!(lines("struct_and_alias_identity.rs"), vec![19, 34, 48]);
   assert_eq!(lines("struct_and_alias_identity_reversed.rs"), vec![36, 52, 63]);
 }
 
-/// #2014 境界ケース：
-/// - 34：`fn_holder::Boxed<T: Fn()>` のみ報告し、同名の `plain_holder::Boxed<T>`（48）は報告しない。
-/// - 71：道付き `impl with_sink::Holder` は報告し、`impl with_count::Holder`（77）は報告しない。
-/// - 87：`sinks::Slot<sinks::Wrapped>` で `Wrapped` が宣言元の `sinks::Inner`（root の `u32` でない）を読む。
-/// - 102：`use super::sinks::{self, Wrapped as SinkAlias}` の別名 import と group `self`。
-/// - 118・141：`vec_alias::Items<T>` の `clone`（欄・引数）は報告し、`arc_alias::Items<T>`（135・146）は報告しない。
-/// - 先頭 `::`（`::external::Shared`、158）とブロック内 `use` 隠蔽（166）は報告しない。
-/// - 181：ブロック内 `type LocalShared = Arc<dyn EventSink>` を検出し、別ブロックの同名 `u32` 別名（198）や
-///   外側 `Shared` を隠蔽する局所 `type Shared = u32`（215）は報告しない。
-/// - 型パラメータ `T` の関連型 `T::Item`（240）は同名 `mod T { type Item = Arc<dyn EventSink>; }` へ展開せず報告しない。
-/// - 256：`impl<Items: Clone> data_shadow::Queue<Items>` の impl 型パラメータ `Items` が欄型 `Items<U>`（`data_shadow::Items`）を遮蔽しない。
-/// - 283・305：同モジュールにモジュール import と同名の値名前空間 import が共存しても、順序によらず `a::Shared` を解決する。
+/// Edge cases for module-scoped struct and alias identity (#2014):
+/// - Line 34 reports `fn_holder::Boxed<T: Fn()>` without reporting `plain_holder::Boxed<T>` (48).
+/// - Line 71 reports qualified `impl with_sink::Holder` without reporting `impl with_count::Holder` (77).
+/// - Line 87 resolves `sinks::Wrapped` inside `sinks::Slot<sinks::Wrapped>` to `sinks::Inner`, not root `u32`.
+/// - Line 102 resolves renamed imports and group `self` in `use super::sinks::{self, Wrapped as SinkAlias}`.
+/// - Lines 118 and 141 report `clone` on `vec_alias::Items<T>`, not on `arc_alias::Items<T>` (135, 146).
+/// - Leading `::` (`::external::Shared`, 158) and block-local `use` shadowing (166) are not reported.
+/// - Line 181 reports block-local `type LocalShared = Arc<dyn EventSink>` without colliding with
+///   another block's `u32` alias (198) or a block-local `type Shared = u32` shadowing outer `Shared` (215).
+/// - Associated type `T::Item` (240) on type parameter `T` does not expand `mod T { type Item = Arc<dyn EventSink>; }`.
+/// - Line 256 reports `clone` when impl type parameter `Items` shares a name with field alias `data_shadow::Items`.
+/// - Lines 283 and 305 resolve `a::Shared` regardless of import order when a value-namespace `a` shares the name.
 #[test]
 fn struct_and_alias_identity_edge_cases() {
   assert_eq!(lines("struct_and_alias_identity_edges.rs"), vec![34, 71, 87, 102, 118, 141, 181, 256, 283, 305]);
