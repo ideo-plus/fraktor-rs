@@ -176,7 +176,7 @@ impl MetricsKit {
 impl Drop for MetricsKit;                        // shutdown_metrics 未呼出でも定期報告スレッドを止めて接合する
 ```
 
-`Metric` の平均ゲージ・ヒストグラム・タイマーの列挙子、`HdrHistogram::min` と `HdrHistogram::max`、`impl Default for AveragingGauge` は、テストの担当が足した面である（§12 の末尾）。テストは `registered_metrics()` の値を `let Metric::KnownOpsInTimespanTimer(timer) = ... else { ... }` の形で取り出し、列挙子を網羅する `match` は書かない。このため、`Metric::FileDescriptorGauge` の追加時にこの取り出し方は変わらなかった。ファイルディスクリプタの公開 API の変更は [#454 の設計](issue-454-file-descriptor-gauge.md) と [移行注記](../migration.md#fraktor-testkit-のファイル記述子ゲージ454) を参照。
+`Metric` の平均ゲージ・ヒストグラム・タイマーの列挙子、`HdrHistogram::min` と `HdrHistogram::max`、`impl Default for AveragingGauge` は、テストの担当が足した面である（§12 の末尾）。テストは `registered_metrics()` の値を `let Metric::KnownOpsInTimespanTimer(timer) = ... else { ... }` の形で取り出し、列挙子を網羅する `match` は書かない。このため、`Metric::FileDescriptorGauge` の追加時にこの取り出し方は変わらなかった。ファイルディスクリプタの公開 API の変更は [#454 の設計](issue-454-file-descriptor-gauge.md) を参照。
 
 設計上の判断を6点書く。
 
