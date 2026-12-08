@@ -27,8 +27,9 @@ use fraktor_actor_kernel::kernel::{actor_path::ActorPath, scheduler::Cancellable
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::Behavior,
-  context::{ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter},
+  context::{ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter, ScheduleOncePayload},
   logging::ActorLogger,
+  timer::TimerSchedulerImpl,
 };
 
 use crate::behavior_test_kit::{
@@ -143,13 +144,20 @@ impl ErasedActorContext for StartingChild {
     self.context.set_logger_name(name);
   }
 
+  fn timer_scheduler_erased(
+    &mut self,
+    clone_message: fn(&(dyn Any + Send + Sync)) -> Box<dyn Any + Send>,
+  ) -> Arc<dyn TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>> {
+    self.context.erased_timer_scheduler(clone_message)
+  }
+
   fn schedule_once_erased(
     &mut self,
     delay: Duration,
     target: &ActorRef<Infallible>,
-    message: Arc<dyn Any + Send + Sync>,
+    payload: Box<dyn ScheduleOncePayload>,
   ) -> Arc<dyn Cancellable> {
-    self.context.schedule_once_erased(delay, target, message)
+    self.context.schedule_once_erased(delay, target, payload)
   }
 
   fn spawn_message_adapter_erased(

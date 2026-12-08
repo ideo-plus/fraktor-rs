@@ -69,8 +69,10 @@ impl TypePaths {
       return None;
     }
     let segments: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
-    if segments.first().is_some_and(|first| scope.shadowed.contains(first)) {
-      return None;
+    let (first, rest) = segments.split_first()?;
+    if let Some(local) = scope.block_locals.get(first) {
+      let segment = local.as_deref()?;
+      return self.resolve_in(scope.module.clone(), segment, rest, targets, 0);
     }
     self.resolve_segments(scope.module.clone(), &segments, targets, 0)
   }
@@ -125,13 +127,6 @@ impl TypePaths {
 
 fn item_id(module: &[String], name: &str) -> String {
   if module.is_empty() { name.to_string() } else { format!("{}::{name}", module.join("::")) }
-}
-
-/// The names `tree` brings into scope.
-pub(super) fn use_names(tree: &UseTree) -> Vec<String> {
-  let mut found = Vec::new();
-  collect_use(tree, &mut Vec::new(), &mut found);
-  found.into_iter().map(|(name, _)| name).collect()
 }
 
 /// The names a `use` tree brings in, each with the path it stands for.

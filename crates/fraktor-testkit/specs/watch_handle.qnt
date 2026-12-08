@@ -103,6 +103,66 @@ module watch_handle {
     writeReport(Written), writeReport(Failed), finish,
   }
 
+  // Broken transitions the invariant must reject (#1887). They are not steps.
+  action expireBugOverwritesCancelled = all {
+    started,
+    not(finished),
+    outcome == Cancelled,
+    outcome' = Expired,
+    decided' = decide(decided, Expired),
+    started' = started, report' = report, finished' = finished,
+    cancelCall' = cancelCall, cancels' = cancels,
+  }
+
+  action cancelRequestBugOverwritesExpired = all {
+    cancelCall != Requested,
+    cancels < 3,
+    outcome == Expired,
+    outcome' = Cancelled,
+    decided' = decide(decided, Cancelled),
+    cancelCall' = Requested,
+    cancels' = cancels + 1,
+    started' = started, report' = report, finished' = finished,
+  }
+
+  action writeReportBugAfterCancel = all {
+    outcome == Cancelled,
+    report == NotTried,
+    not(finished),
+    report' = Written,
+    outcome' = outcome, decided' = decided, started' = started, finished' = finished,
+    cancelCall' = cancelCall, cancels' = cancels,
+  }
+
+  action cancelReturnFinishedBugBeforeFinish = all {
+    cancelCall == Requested,
+    not(finished),
+    cancelCall' = ReturnedFinished,
+    outcome' = outcome, decided' = decided, started' = started, report' = report,
+    finished' = finished, cancels' = cancels,
+  }
+
+  action finishBugWithoutReport = all {
+    started,
+    not(finished),
+    outcome == Expired,
+    report == NotTried,
+    finished' = true,
+    outcome' = outcome, decided' = decided, started' = started, report' = report,
+    cancelCall' = cancelCall, cancels' = cancels,
+  }
+
+  action cancelRequestBugLeavesPending = all {
+    cancelCall != Requested,
+    cancels < 3,
+    outcome == Pending,
+    outcome' = outcome,
+    decided' = decided,
+    cancelCall' = Requested,
+    cancels' = cancels + 1,
+    started' = started, report' = report, finished' = finished,
+  }
+
   val outcomeNeverChanges = decided == Pending or outcome == decided
   val reportOnlyWhenExpired = report != NotTried implies outcome == Expired
   val cancelledWritesNothing = outcome == Cancelled implies report == NotTried
@@ -134,4 +194,29 @@ module watch_handle {
   run repeatedCancelKeepsTheOutcomeTest =
     init.then(start).then(cancelRequest).then(cancelReturnTimedOut).then(cancelRequest)
       .expect(outcome == Cancelled and cancels == 2)
+
+  // #1887: negative control tests verifying broken transitions violate invariant.
+  run bugExpireOverwritesCancelledTest =
+    init.then(start).then(cancelRequest).then(expireBugOverwritesCancelled)
+      .expect(decided == Cancelled and outcome == Expired and not(outcomeNeverChanges) and not(invariant))
+
+  run bugCancelOverwritesExpiredTest =
+    init.then(start).then(expire).then(cancelRequestBugOverwritesExpired)
+      .expect(decided == Expired and outcome == Cancelled and not(outcomeNeverChanges) and not(invariant))
+
+  run bugWriteReportAfterCancelTest =
+    init.then(start).then(cancelRequest).then(writeReportBugAfterCancel)
+      .expect(outcome == Cancelled and report == Written and not(reportOnlyWhenExpired) and not(cancelledWritesNothing) and not(invariant))
+
+  run bugCancelReturnsFinishedBeforeFinishTest =
+    init.then(start).then(expire).then(cancelRequest).then(cancelReturnFinishedBugBeforeFinish)
+      .expect(cancelCall == ReturnedFinished and not(finished) and not(cancelWaitsForFinish) and not(invariant))
+
+  run bugFinishWithoutReportTest =
+    init.then(start).then(expire).then(finishBugWithoutReport)
+      .expect(finished and outcome == Expired and report == NotTried and not(finishedConsistent) and not(invariant))
+
+  run bugCancelLeavesPendingTest =
+    init.then(start).then(cancelRequestBugLeavesPending)
+      .expect(cancels == 1 and outcome == Pending and not(cancelDecides) and not(invariant))
 }

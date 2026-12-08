@@ -100,7 +100,7 @@ fn observe() -> &'static [Emitted] {
     let mut spec = FraktorSpec::new(SYSTEM);
     let logger = spec.system_mut().actor_of(Props::new(TracingLogger::new));
     let stream = spec.system().event_stream();
-    stream.start_default_loggers(&[logger], LogLevel::Info);
+    stream.start_default_loggers(&[logger], LogLevel::Info).expect("the loggers start");
     let marked = LogMarkerAdapter::new(stream.clone(), SOURCE, LogClass::new(0));
     // logWithProperties
     let with_properties = properties(&[("p1", MdcValue::from(1_i32)), ("p2", MdcValue::from("B"))]);

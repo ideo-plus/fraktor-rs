@@ -27,12 +27,15 @@ FIXTURE = Fixture(
         "failInNestedUnstashTest",
         "failAfterNestedUnstashTest",
         "failAfterUnstashTest",
+        "failWhileUnstashingRestartTest",
+        "failInNestedUnstashRestartTest",
+        "failAfterUnstashRestartTest",
     ),
-    fields=("frames", "handlers", "postStop"),
+    fields=("frames", "handlers", "postStop", "preRestart"),
     project=project,
     mutants=(
-        # Before #1713: the actor sends PostStop to the behavior it ran when
-        # the delivery began, whatever the stash kept.
+        # Before #1713: the actor sends PostStop/PreRestart to the behavior it
+        # ran when the delivery began, whatever the stash kept.
         Mutant(
             "ignores_the_kept_behavior",
             (
@@ -41,7 +44,7 @@ FIXTURE = Fixture(
                     "    val installed = behavior",
                 ),
             ),
-            runs=("failWhileUnstashingTest",),
+            runs=("failWhileUnstashingTest", "failWhileUnstashingRestartTest"),
         ),
         # Each unstash keeps its own behavior, so a failure in a nested
         # unstash reaches the innermost behavior instead of the outermost.
@@ -53,7 +56,7 @@ FIXTURE = Fixture(
                     "    val keeps = true",
                 ),
             ),
-            runs=("failInNestedUnstashTest",),
+            runs=("failInNestedUnstashTest", "failInNestedUnstashRestartTest"),
         ),
     ),
 )

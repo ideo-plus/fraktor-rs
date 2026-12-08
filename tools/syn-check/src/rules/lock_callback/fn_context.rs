@@ -47,7 +47,7 @@ impl<'a> FnContext<'a> {
     target: Option<ImplTarget>,
     scope: &ResolveScope,
   ) -> Self {
-    let by_param = with_supertraits(bounds_by_param(generics), facts);
+    let by_param = with_supertraits(bounds_by_param(generics, scope, facts), facts);
     let mut param_traits = BTreeMap::new();
     let mut bindings = Bindings::default();
     let mut closure_params = BTreeSet::new();
@@ -132,7 +132,7 @@ impl<'a> FnContext<'a> {
     let Some(decl) = self.facts.struct_generics.get(owner) else {
       return BTreeMap::new();
     };
-    let mut by_param = with_supertraits(bounds_by_param(&[&decl.generics]), self.facts);
+    let mut by_param = with_supertraits(bounds_by_param(&[&decl.generics], &decl.scope, self.facts), self.facts);
     if let Some(target) = self.target.as_ref().filter(|target| target.name == owner) {
       for (param, arg) in positional_params(&decl.generics).into_iter().zip(&target.args) {
         let Some(Type::Path(path)) = arg else {
@@ -157,18 +157,13 @@ impl<'a> FnContext<'a> {
 
   /// The scope where the struct `owner` is declared.
   pub(super) fn struct_scope(&self, owner: &str) -> &ResolveScope {
-    static EMPTY: ResolveScope = ResolveScope { module: Vec::new(), shadowed: BTreeSet::new() };
+    static EMPTY: ResolveScope = ResolveScope { module: Vec::new(), block_locals: BTreeMap::new() };
     self.facts.struct_generics.get(owner).map_or(&EMPTY, |decl| &decl.scope)
   }
 
   /// The same-file alias that `path`, written in `scope`, resolves to.
   pub(super) fn resolve_alias(&self, scope: &ResolveScope, path: &Path) -> Option<(String, &Alias)> {
     self.facts.resolve_alias(scope, path)
-  }
-
-  /// The supertraits of a same-file trait named `name`.
-  pub(super) fn supertraits(&self, name: &str) -> &[String] {
-    self.facts.supertraits.get(name).map_or(&[], Vec::as_slice)
   }
 
   pub(super) fn is_guard_fn(&self, name: &str) -> bool {
@@ -284,19 +279,30 @@ fn carried_traits(
 /// this only keeps an invalid file from looping.
 const MAX_ALIAS_DEPTH: usize = 16;
 
-/// `by_param` with, for every bound, the supertraits that same-file traits
-/// declare, and theirs (`T: Callback` with `trait Callback: Fn()` brings `Fn`).
+/// The prefix of a bound that names a trait of the file by its identity
+/// (`@closures::Callback`), beside the last segment of its path.
+const FILE_TRAIT: char = '@';
+
+/// `by_param` with, for every bound that names a trait of the file, the
+/// supertraits it declares, and theirs (`T: Callback` with
+/// `trait Callback: Fn()` brings `Fn`). A bound is followed by the trait it
+/// resolves to, not by its name, so a trait of the same name in another module
+/// brings nothing (#2007).
 fn with_supertraits(
   mut by_param: BTreeMap<String, BTreeSet<String>>,
   facts: &FileFacts,
 ) -> BTreeMap<String, BTreeSet<String>> {
   for bounds in by_param.values_mut() {
-    let mut pending: Vec<String> = bounds.iter().cloned().collect();
-    while let Some(bound) = pending.pop() {
-      for parent in facts.supertraits.get(&bound).into_iter().flatten() {
-        for implied in implied(parent) {
-          if bounds.insert(implied.clone()) {
-            pending.push(implied);
+    let mut pending: Vec<String> =
+      bounds.iter().filter_map(|bound| bound.strip_prefix(FILE_TRAIT)).map(ToString::to_string).collect();
+    let mut seen: BTreeSet<String> = pending.iter().cloned().collect();
+    while let Some(id) = pending.pop() {
+      for (name, parent) in facts.traits.supertraits(&id) {
+        bounds.extend(implied(&name));
+        if let Some(parent) = parent {
+          bounds.insert(format!("{FILE_TRAIT}{parent}"));
+          if seen.insert(parent.clone()) {
+            pending.push(parent);
           }
         }
       }
@@ -305,34 +311,50 @@ fn with_supertraits(
   by_param
 }
 
-/// The last segment of every trait bound, with the traits it implies, per
-/// generic parameter, from the parameter lists and the `where` clauses.
-fn bounds_by_param(generics: &[&Generics]) -> BTreeMap<String, BTreeSet<String>> {
+/// The bounds of every generic parameter, from the parameter lists and the
+/// `where` clauses: the last segment of each trait bound with the traits it
+/// implies, and, for a trait of the file, its identity, resolved in `scope`.
+fn bounds_by_param(
+  generics: &[&Generics],
+  scope: &ResolveScope,
+  facts: &FileFacts,
+) -> BTreeMap<String, BTreeSet<String>> {
   let mut by_param: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
   for generics in generics {
     for param in &generics.params {
       if let GenericParam::Type(param) = param {
-        by_param
-          .entry(param.ident.to_string())
-          .or_default()
-          .extend(trait_names(param.bounds.iter()).flat_map(|b| implied(&b)));
+        by_param.entry(param.ident.to_string()).or_default().extend(bound_names(param.bounds.iter(), scope, facts));
       }
     }
     for predicate in generics.where_clause.iter().flat_map(|clause| clause.predicates.iter()) {
       if let WherePredicate::Type(predicate) = predicate {
         let name = predicate.bounded_ty.to_token_stream().to_string();
-        by_param.entry(name).or_default().extend(trait_names(predicate.bounds.iter()).flat_map(|b| implied(&b)));
+        by_param.entry(name).or_default().extend(bound_names(predicate.bounds.iter(), scope, facts));
       }
     }
   }
   by_param
 }
 
-fn trait_names<'b>(bounds: impl Iterator<Item = &'b TypeParamBound>) -> impl Iterator<Item = String> {
-  bounds.filter_map(|bound| match bound {
-    | TypeParamBound::Trait(bound) => bound.path.segments.last().map(|segment| segment.ident.to_string()),
-    | _ => None,
-  })
+fn bound_names<'b>(
+  bounds: impl Iterator<Item = &'b TypeParamBound>,
+  scope: &ResolveScope,
+  facts: &FileFacts,
+) -> Vec<String> {
+  let mut names = Vec::new();
+  for bound in bounds {
+    let TypeParamBound::Trait(bound) = bound else {
+      continue;
+    };
+    let Some(last) = bound.path.segments.last() else {
+      continue;
+    };
+    names.extend(implied(&last.ident.to_string()));
+    if let Some(id) = facts.traits.resolve(scope, &bound.path) {
+      names.push(format!("{FILE_TRAIT}{id}"));
+    }
+  }
+  names
 }
 
 fn implied(bound: &str) -> Vec<String> {

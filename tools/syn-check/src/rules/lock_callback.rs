@@ -1,6 +1,7 @@
 mod fn_context;
 mod lowering;
 mod scan;
+mod trait_paths;
 mod type_paths;
 mod user_call;
 
@@ -9,10 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use fn_context::FnContext;
 use scan::Scan;
 use syn::{
-  Block, GenericArgument, GenericParam, Generics, ImplItemFn, Item, ItemFn, ItemImpl, ItemMod, ItemStruct, ItemTrait,
-  ItemType, ItemUse, Path, PathArguments, ReturnType, Signature, Stmt, TraitItemFn, Type, TypeParamBound,
+  Block, GenericArgument, GenericParam, Generics, Ident, ImplItemFn, Item, ItemFn, ItemImpl, ItemMod, ItemStruct,
+  ItemTrait, ItemType, ItemUse, Path, PathArguments, ReturnType, Signature, Stmt, TraitItemFn, Type, TypeParamBound,
   visit::{self, Visit},
 };
+use trait_paths::TraitPaths;
 use type_paths::TypePaths;
 
 use crate::{check_context::CheckContext, paths, rule::Rule, sink::Sink, source_file::SourceFile};
@@ -46,7 +48,7 @@ impl Rule for LockCallback {
       in_raw_lock_impl: false,
       target: None,
       module: Vec::new(),
-      block_shadows: Vec::new(),
+      block_locals: Vec::new(),
       sink,
     };
     items.visit_file(ast);
@@ -58,32 +60,32 @@ impl Rule for LockCallback {
 struct FileFacts {
   /// The functions that return a lock guard, such as
   /// `fn lock(&self) -> MutexGuard<'_, State>`.
-  guard_fns:         BTreeSet<String>,
+  guard_fns:       BTreeSet<String>,
   /// The fields of every struct, with the resolved identity of the struct that
   /// declares each. A positional field is named by its index.
-  owned_fields:      Vec<OwnedField>,
+  owned_fields:    Vec<OwnedField>,
   /// The generics of every struct, by resolved struct identity, with the scope
   /// where the struct is declared.
-  struct_generics:   BTreeMap<String, StructGenerics>,
+  struct_generics: BTreeMap<String, StructGenerics>,
   /// The type aliases of the file, by resolved alias identity
   /// (`sinks::Shared`).
-  aliases:           BTreeMap<String, Alias>,
+  aliases:         BTreeMap<String, Alias>,
   /// The structs, type aliases, modules and imports of the file, to resolve
   /// struct targets and alias paths from the module where they are written
   /// (#2014).
-  types:             TypePaths,
-  /// The last segments of the supertraits of every trait of the file, by
-  /// trait name (`trait Callback: Fn()` maps `Callback` to `Fn`).
-  supertraits:       BTreeMap<String, Vec<String>>,
+  types:           TypePaths,
+  /// The traits, modules and imports of the file, to resolve a trait bound to
+  /// the trait it names (`trait Callback: Fn()` gives `Callback` the
+  /// supertrait `Fn`, #2007).
+  traits:          TraitPaths,
   /// The module the visit is in, as the path of `mod` names from the file.
-  module:            Vec<String>,
-  /// Names bound by `use`, `type`, or `struct` in each enclosing block within
-  /// the current module. Non-empty when inside a block (so module-level tables
-  /// are not polluted); cleared while visiting an inline `mod`.
-  block_shadows:     Vec<BTreeSet<String>>,
-  /// Counter to give block-local structs a unique owner identity that never
-  /// collides with module-level structs.
-  next_local_struct: usize,
+  module:          Vec<String>,
+  /// Names bound by `use`, `mod`, `type`, or `struct` in each enclosing block
+  /// within the current module (`None` for a `use` or `type` that shadows outer
+  /// items, `Some(segment)` for a block-local `mod` or `struct`'s
+  /// position-tagged segment). Non-empty when inside a block (so module-level
+  /// tables are not polluted); cleared while visiting an inline `mod`.
+  block_locals:    Vec<BTreeMap<String, Option<String>>>,
 }
 
 impl FileFacts {
@@ -101,11 +103,15 @@ struct StructGenerics {
   generics: Generics,
 }
 
-/// The module and block-local shadowed names where a path resolves.
+/// The module and block-local bindings where a path resolves.
+///
+/// Each entry in `block_locals` maps a name bound in an enclosing block to
+/// `None` (a `use` or `type` that shadows outer items) or `Some(segment)` (a
+/// block-local `mod` or `struct`'s position-tagged segment in `module`).
 #[derive(Clone, Default)]
 pub(super) struct ResolveScope {
-  pub(super) module:   Vec<String>,
-  pub(super) shadowed: BTreeSet<String>,
+  pub(super) module:       Vec<String>,
+  pub(super) block_locals: BTreeMap<String, Option<String>>,
 }
 
 /// A field and the resolved identity of the struct that declares it.
@@ -181,15 +187,10 @@ impl<'ast> Visit<'ast> for FileFacts {
   }
 
   fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
-    let name = item.ident.to_string();
-    let owner = if self.block_shadows.is_empty() {
-      self.types.add_struct(&self.module, &name)
-    } else {
-      let local_id = self.next_local_struct;
-      self.next_local_struct += 1;
-      format!("<local#{local_id}>::{name}")
-    };
-    let scope = ResolveScope { module: self.module.clone(), shadowed: collect_shadowed(&self.block_shadows) };
+    let segment = tagged_segment(&item.ident, !self.block_locals.is_empty());
+    let owner = self.types.add_struct(&self.module, &segment);
+    let scope =
+      ResolveScope { module: self.module.clone(), block_locals: collect_block_locals(&self.block_locals) };
     for (index, field) in item.fields.iter().enumerate() {
       let field_name = field.ident.as_ref().map_or_else(|| index.to_string(), ToString::to_string);
       self.owned_fields.push(OwnedField { owner: owner.clone(), name: field_name, ty: field.ty.clone() });
@@ -199,9 +200,9 @@ impl<'ast> Visit<'ast> for FileFacts {
   }
 
   fn visit_item_type(&mut self, item: &'ast ItemType) {
-    if self.block_shadows.is_empty() {
+    if self.block_locals.is_empty() {
       let id = self.types.add_alias(&self.module, &item.ident.to_string());
-      let scope = ResolveScope { module: self.module.clone(), shadowed: BTreeSet::new() };
+      let scope = ResolveScope { module: self.module.clone(), block_locals: BTreeMap::new() };
       let params = positional_params(&item.generics);
       self.aliases.insert(id, Alias { scope, params, ty: item.ty.as_ref().clone() });
     }
@@ -213,56 +214,89 @@ impl<'ast> Visit<'ast> for FileFacts {
       .supertraits
       .iter()
       .filter_map(|bound| match bound {
-        | TypeParamBound::Trait(bound) => bound.path.segments.last().map(|segment| segment.ident.to_string()),
+        | TypeParamBound::Trait(bound) => Some(bound.path.clone()),
         | _ => None,
       })
       .collect();
-    self.supertraits.insert(item.ident.to_string(), supertraits);
+    let scope =
+      ResolveScope { module: self.module.clone(), block_locals: collect_block_locals(&self.block_locals) };
+    self.traits.add_trait(scope, &item.ident.to_string(), supertraits);
     visit::visit_item_trait(self, item);
   }
 
   fn visit_item_mod(&mut self, item: &'ast ItemMod) {
-    let enclosing_blocks = core::mem::take(&mut self.block_shadows);
-    self.module.push(item.ident.to_string());
+    let enclosing_blocks = core::mem::take(&mut self.block_locals);
+    self.module.push(tagged_segment(&item.ident, !enclosing_blocks.is_empty()));
+    self.traits.add_module(&self.module);
     self.types.add_module(&self.module);
     visit::visit_item_mod(self, item);
     self.module.pop();
-    self.block_shadows = enclosing_blocks;
+    self.block_locals = enclosing_blocks;
   }
 
   fn visit_item_use(&mut self, item: &'ast ItemUse) {
-    if self.block_shadows.is_empty() {
+    if self.block_locals.is_empty() {
+      self.traits.add_use(&self.module, item);
       self.types.add_use(&self.module, item);
     }
   }
 
   fn visit_block(&mut self, block: &'ast Block) {
-    self.block_shadows.push(block_shadowed_names(block));
+    self.block_locals.push(block_local_bindings(block));
     visit::visit_block(self, block);
-    self.block_shadows.pop();
+    self.block_locals.pop();
   }
 }
 
-/// The names bound by direct `use`, `type`, or `struct` items in `block`.
-fn block_shadowed_names(block: &Block) -> BTreeSet<String> {
-  let mut names = BTreeSet::new();
+/// The path segment for an item. A `mod` or `struct` declared inside a block
+/// gets a position-tagged segment so it cannot collide with an outer `use` or
+/// another block's item of the same name.
+fn tagged_segment(ident: &Ident, in_block: bool) -> String {
+  if !in_block {
+    return ident.to_string();
+  }
+  let start = ident.span().start();
+  format!("{ident}#{}_{}", start.line, start.column)
+}
+
+/// The names bound by direct `use`, `mod`, `type`, or `struct` items in
+/// `block`.
+///
+/// A `use` or `type` maps to `None` (shadowing outer items); a `mod` or
+/// `struct` maps to `Some(segment)` with its position-tagged segment in the
+/// enclosing module.
+fn block_local_bindings(block: &Block) -> BTreeMap<String, Option<String>> {
+  let mut bindings = BTreeMap::new();
   for stmt in &block.stmts {
     match stmt {
-      | Stmt::Item(Item::Use(item_use)) => names.extend(type_paths::use_names(&item_use.tree)),
+      | Stmt::Item(Item::Use(item_use)) => {
+        for name in trait_paths::use_names(&item_use.tree) {
+          bindings.insert(name, None);
+        }
+      },
+      | Stmt::Item(Item::Mod(item_mod)) => {
+        bindings.insert(item_mod.ident.to_string(), Some(tagged_segment(&item_mod.ident, true)));
+      },
       | Stmt::Item(Item::Type(item_type)) => {
-        names.insert(item_type.ident.to_string());
+        bindings.insert(item_type.ident.to_string(), None);
       },
       | Stmt::Item(Item::Struct(item_struct)) => {
-        names.insert(item_struct.ident.to_string());
+        bindings.insert(item_struct.ident.to_string(), Some(tagged_segment(&item_struct.ident, true)));
       },
       | _ => {},
     }
   }
-  names
+  bindings
 }
 
-fn collect_shadowed(stack: &[BTreeSet<String>]) -> BTreeSet<String> {
-  stack.iter().flat_map(|names| names.iter().cloned()).collect()
+fn collect_block_locals(stack: &[BTreeMap<String, Option<String>>]) -> BTreeMap<String, Option<String>> {
+  let mut locals = BTreeMap::new();
+  for frame in stack {
+    for (name, target) in frame {
+      locals.insert(name.clone(), target.clone());
+    }
+  }
+  locals
 }
 
 /// Whether `ty` names a guard of a mutex or a read-write lock anywhere in it,
@@ -322,17 +356,18 @@ struct Items<'a, 's> {
   in_raw_lock_impl: bool,
   /// The struct of the file that the innermost `impl` is for.
   target:           Option<ImplTarget>,
-  /// The module the visit is in, where paths in its items are resolved.
+  /// The module the visit is in, where paths and bounds in its items are
+  /// resolved.
   module:           Vec<String>,
-  /// Names bound by `use`, `type`, or `struct` in each enclosing block within
-  /// the current module.
-  block_shadows:    Vec<BTreeSet<String>>,
+  /// Names bound by `use`, `mod`, `type`, or `struct` in each enclosing block
+  /// within the current module.
+  block_locals:     Vec<BTreeMap<String, Option<String>>>,
   sink:             &'s mut Sink,
 }
 
 impl<'a> Items<'a, '_> {
   fn scope(&self) -> ResolveScope {
-    ResolveScope { module: self.module.clone(), shadowed: collect_shadowed(&self.block_shadows) }
+    ResolveScope { module: self.module.clone(), block_locals: collect_block_locals(&self.block_locals) }
   }
 
   fn scan(&mut self, signature: &'a Signature, body: &'a Block) {
@@ -364,17 +399,17 @@ impl<'a> Visit<'a> for Items<'a, '_> {
   }
 
   fn visit_item_mod(&mut self, item: &'a ItemMod) {
-    let enclosing_blocks = core::mem::take(&mut self.block_shadows);
-    self.module.push(item.ident.to_string());
+    let enclosing_blocks = core::mem::take(&mut self.block_locals);
+    self.module.push(tagged_segment(&item.ident, !enclosing_blocks.is_empty()));
     visit::visit_item_mod(self, item);
     self.module.pop();
-    self.block_shadows = enclosing_blocks;
+    self.block_locals = enclosing_blocks;
   }
 
   fn visit_block(&mut self, block: &'a Block) {
-    self.block_shadows.push(block_shadowed_names(block));
+    self.block_locals.push(block_local_bindings(block));
     visit::visit_block(self, block);
-    self.block_shadows.pop();
+    self.block_locals.pop();
   }
 
   fn visit_item_trait(&mut self, item: &'a ItemTrait) {

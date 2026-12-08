@@ -1,0 +1,198 @@
+{
+  "schema_version": 1,
+  "shared_lean_paths": [
+    "tools/lean/lakefile.lean",
+    "tools/lean/lean-toolchain",
+    "tools/lean/lake-manifest.json",
+    "tools/lean/HeavyQueueGuard.lean"
+  ],
+  "targets": [
+    {
+      "name": "FraktorBits",
+      "lake_target": "FraktorBits",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/FraktorBits.lean",
+        "tools/lean/FraktorBits/*"
+      ],
+      "axioms_file": null,
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel",
+        "start_from": "crate::kernel::frequency_sketch::bits::Bits::ceiling_power_of_two,crate::kernel::frequency_sketch::bits::Bits::is_power_of_two,crate::kernel::frequency_sketch::bits::Bits::power_of_two_exponent",
+        "rustc_cap_lints": true,
+        "cargo_args": ["-p", "fraktor-actor-kernel"],
+        "llbc_name": "Generated.llbc",
+        "aeneas_flags": [],
+        "generated_files": [
+          {"generated": "Generated.lean", "committed": "tools/lean/FraktorBits/Generated.lean"}
+        ]
+      }
+    },
+    {
+      "name": "ChildSelection",
+      "lake_target": "ChildSelection",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel/src/kernel/actor_ref/actor_uid.rs",
+        "crates/fraktor-actor-kernel/src/kernel/actor_ref/parent_cell.rs",
+        "crates/fraktor-actor-kernel/src/kernel/actor_ref/single_child.rs",
+        "crates/fraktor-actor-kernel/src/kernel/actor_ref/uid_selector.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/ChildSelection.lean",
+        "tools/lean/ChildSelection/*"
+      ],
+      "axioms_file": null,
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel",
+        "start_from": "crate::kernel::actor_ref::single_child::SingleChild::pick_from,crate::kernel::actor_ref::uid_selector::UidSelector::from_raw,crate::kernel::actor_ref::uid_selector::UidSelector::ANY,crate::kernel::actor_ref::actor_uid::ActorUid::new,crate::kernel::actor_ref::actor_uid::ActorUid::UNDEFINED,crate::kernel::actor_ref::parent_cell::ParentCell::from_current",
+        "rustc_cap_lints": true,
+        "cargo_args": ["-p", "fraktor-actor-kernel"],
+        "llbc_name": "ChildSelection.llbc",
+        "aeneas_flags": ["-loops-to-rec"],
+        "generated_files": [
+          {"generated": "ChildSelection.lean", "committed": "tools/lean/ChildSelection/Generated.lean"}
+        ]
+      }
+    },
+    {
+      "name": "RoundUp",
+      "lake_target": "RoundUp",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs",
+        "crates/fraktor-actor-port/src/time.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/RoundUp.lean",
+        "tools/lean/RoundUp/*",
+        "tools/lean/CoreTime.lean"
+      ],
+      "axioms_file": null,
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel",
+        "start_from": "crate::kernel::scheduler::round_up::round_up",
+        "rustc_cap_lints": true,
+        "cargo_args": ["-p", "fraktor-actor-kernel"],
+        "llbc_name": "RoundUp.llbc",
+        "aeneas_flags": ["-split-files"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/RoundUp/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/RoundUp/Funs.lean"},
+          {"generated": "TypesExternal_Template.lean", "committed": "tools/lean/RoundUp/TypesExternal_Template.lean"},
+          {"generated": "FunsExternal_Template.lean", "committed": "tools/lean/RoundUp/FunsExternal_Template.lean"}
+        ]
+      }
+    },
+    {
+      "name": "RoundUpModel",
+      "lake_target": "RoundUpModel",
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/RoundUpModel.lean"
+      ],
+      "axioms_file": null,
+      "extract": null
+    },
+    {
+      "name": "TokenBucket",
+      "lake_target": "TokenBucket",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value.rs",
+        "crates/fraktor-actor-port/src/time.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/TokenBucket.lean",
+        "tools/lean/TokenBucket/*",
+        "tools/lean/CoreTime.lean"
+      ],
+      "axioms_file": null,
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel",
+        "start_from": "crate::kernel::token_bucket::token_bucket_value::TokenBucket::offer",
+        "rustc_cap_lints": true,
+        "cargo_args": ["-p", "fraktor-actor-kernel"],
+        "llbc_name": "TokenBucket.llbc",
+        "aeneas_flags": ["-split-files"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/TokenBucket/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/TokenBucket/Funs.lean"},
+          {"generated": "TypesExternal_Template.lean", "committed": "tools/lean/TokenBucket/TypesExternal_Template.lean"},
+          {"generated": "FunsExternal_Template.lean", "committed": "tools/lean/TokenBucket/FunsExternal_Template.lean"}
+        ]
+      }
+    },
+    {
+      "name": "RestartHistory",
+      "lake_target": "RestartHistory",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/*"
+      ],
+      "lean_paths": [
+        "tools/lean/RestartHistory.lean",
+        "tools/lean/RestartHistory/*",
+        "tools/lean/CoreTime.lean"
+      ],
+      "axioms_file": "RestartHistory/Axioms.lean",
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": null,
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "RestartHistory.llbc",
+        "aeneas_flags": ["-split-files"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/RestartHistory/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/RestartHistory/Funs.lean"},
+          {"generated": "TypesExternal_Template.lean", "committed": "tools/lean/RestartHistory/TypesExternal_Template.lean"},
+          {"generated": "FunsExternal_Template.lean", "committed": "tools/lean/RestartHistory/FunsExternal_Template.lean"}
+        ]
+      }
+    },
+    {
+      "name": "SynCheck",
+      "lake_target": "SynCheck",
+      "rust_paths": [
+        "tools/syn-check/judge/*"
+      ],
+      "lean_paths": [
+        "tools/lean/syn-check/*"
+      ],
+      "axioms_file": "syn-check/Axioms.lean",
+      "extract": {
+        "crate_dir": "tools/syn-check/judge",
+        "start_from": null,
+        "rustc_cap_lints": false,
+        "cargo_args": ["--lib"],
+        "llbc_name": "Judge.llbc",
+        "aeneas_flags": ["-all-computable", "-loops-to-rec"],
+        "generated_files": [
+          {"generated": "Judge.lean", "committed": "tools/lean/syn-check/SynCheck/Judge.lean"}
+        ]
+      }
+    },
+    {
+      "name": "LedgerDomain",
+      "lake_target": "LedgerDomain",
+      "rust_paths": [
+        "tools/ledger-domain/*"
+      ],
+      "lean_paths": [
+        "tools/lean/ledger-domain/*"
+      ],
+      "axioms_file": "ledger-domain/LedgerDomain/Axioms.lean",
+      "extract": {
+        "crate_dir": "tools/ledger-domain",
+        "start_from": "crate::domain::rollup_problems::is_done,crate::domain::rollup_problems::RollupProblems::of,crate::domain::count_problems::CountProblems::of,crate::domain::count_problems::CountProblems::green_counts_clean,crate::domain::goal_tally::GoalTally::start,crate::domain::goal_tally::GoalTally::add,crate::domain::goal_tally::GoalTally::is_complete",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "LedgerDomain.llbc",
+        "aeneas_flags": ["-all-computable", "-loops-to-rec", "-split-files"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/ledger-domain/LedgerDomain/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/ledger-domain/LedgerDomain/Funs.lean"}
+        ]
+      }
+    }
+  ]
+}

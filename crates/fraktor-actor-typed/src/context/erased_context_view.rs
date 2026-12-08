@@ -29,7 +29,10 @@ use fraktor_actor_kernel::kernel::scheduler::Cancellable;
 use crate::{
   actor_ref::ActorRef,
   behavior::Behavior,
-  context::{ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter},
+  context::{
+    ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter, ErasedTimerSchedulerView,
+    ScheduleOncePayload,
+  },
   logging::ActorLogger,
   timer::TimerScheduler,
 };
@@ -111,19 +114,17 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   where
     U: Clone + Send + Sync,
   {
-    panic!(
-      "the child {} cannot create a typed TimerScheduler while starting with erased messages",
-      self.erased.self_ref().path()
-    )
+    let erased = self.erased.timer_scheduler_erased(ErasedTimerSchedulerView::<U>::clone_message);
+    TimerScheduler::new(Arc::new(ErasedTimerSchedulerView::<U>::new(erased)))
   }
 
   fn schedule_once_erased(
     &mut self,
     delay: Duration,
     target: &ActorRef<Infallible>,
-    message: Arc<dyn Any + Send + Sync>,
+    payload: Box<dyn ScheduleOncePayload>,
   ) -> Arc<dyn Cancellable> {
-    self.erased.schedule_once_erased(delay, target, message)
+    self.erased.schedule_once_erased(delay, target, payload)
   }
 
   fn spawn_message_adapter_erased(

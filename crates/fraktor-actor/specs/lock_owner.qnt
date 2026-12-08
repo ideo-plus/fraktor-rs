@@ -254,4 +254,118 @@ module lock_owner {
       .then(returnFromCell(TA))
       .then(leaveMonitor(TA))
       .expect(monitorHolder == NoOne and cellHolder == NoOne and reentryPanics == 1)
+
+  // Negative-control bug actions (#1876, not wired into `step`).
+  action enterCellBugWaiterOverwritesRecord(t: Tid): bool = all {
+    runs(t),
+    roomFor(t),
+    cellHolder != NoOne,
+    cellHolder != t,
+    stacks.get(t).length() == 0,
+    reentryPanics' = reentryPanics,
+    unchangedMonitor,
+    waits' = waits.set(t, Cell),
+    stacks' = stacks,
+    cellHolder' = cellHolder,
+    cellRecord' = t,
+  }
+
+  action leaveMonitorBugKeepsRecord(t: Tid): bool = all {
+    runs(t),
+    stacks.get(t).length() > 0,
+    innermost(t) == Monitor,
+    monitorDepth == 1,
+    waits.get(other(t)) != Monitor,
+    reentryPanics' = reentryPanics,
+    unchangedCell,
+    monitorHolder' = NoOne,
+    monitorRecord' = t,
+    monitorDepth' = 0,
+    stacks' = popped(t),
+    waits' = waits,
+  }
+
+  action leaveMonitorBugDropsDepth(t: Tid): bool = all {
+    runs(t),
+    stacks.get(t).length() > 0,
+    innermost(t) == Monitor,
+    monitorDepth > 1,
+    reentryPanics' = reentryPanics,
+    unchangedCell,
+    monitorHolder' = NoOne,
+    monitorRecord' = NoOne,
+    monitorDepth' = 0,
+    stacks' = popped(t),
+    waits' = waits,
+  }
+
+  action reenterCellBugOpensTwice(t: Tid): bool = all {
+    runs(t),
+    roomFor(t),
+    cellHolder == t,
+    reentryPanics' = reentryPanics,
+    stacks' = stacks.setBy(t, s => s.append(Cell)),
+    waits' = waits,
+    unchangedCell,
+    unchangedMonitor,
+  }
+
+  action enterCellBugWaitWhileHolding(t: Tid): bool = all {
+    runs(t),
+    roomFor(t),
+    cellHolder != NoOne,
+    cellHolder != t,
+    stacks.get(t).length() > 0,
+    reentryPanics' = reentryPanics,
+    unchangedMonitor,
+    waits' = waits.set(t, Cell),
+    stacks' = stacks,
+    unchangedCell,
+  }
+
+  // Negative controls (#1876): broken transitions must violate `invariant`.
+  // Unwinding a cell section without clearing `OwnerRecord` (#1294) leaves a
+  // stale record while the cell is free.
+  run bugUnwindKeepsCellRecordTest =
+    init
+      .then(enterCell(TA))
+      .then(leaveCell(TA, TA))
+      .expect(not(cellRecordNamesTheHolder) and not(invariant))
+
+  // A context waiting for the cell overwrites the holder's record.
+  run bugWaiterOverwritesCellRecordTest =
+    init
+      .then(enterCell(TA))
+      .then(enterCellBugWaiterOverwritesRecord(TB))
+      .expect(not(cellRecordNamesTheHolder) and not(invariant))
+
+  // The holder's last monitor exit frees the monitor but leaves a stale record.
+  run bugMonitorExitKeepsRecordTest =
+    init
+      .then(enterMonitor(TA))
+      .then(leaveMonitorBugKeepsRecord(TA))
+      .expect(not(monitorRecordNamesTheHolder) and not(invariant))
+
+  // An inner monitor exit frees the monitor while an outer section stays open.
+  run bugMonitorDropsDepthTest =
+    init
+      .then(enterMonitor(TA))
+      .then(enterMonitor(TA))
+      .then(leaveMonitorBugDropsDepth(TA))
+      .expect(not(depthCountsTheSections) and not(invariant))
+
+  // Re-entering the cell opens a second cell section instead of panicking.
+  run bugCellReentryOpensTwiceTest =
+    init
+      .then(enterCell(TA))
+      .then(reenterCellBugOpensTwice(TA))
+      .expect(not(cellOpensOnce) and not(invariant))
+
+  // A context waits for the cell while still holding the monitor.
+  run bugWaitWhileHoldingMonitorTest =
+    init
+      .then(enterCell(TA))
+      .then(enterMonitor(TB))
+      .then(enterCellBugWaitWhileHolding(TB))
+      .expect(not(waitersHoldNothing) and not(invariant))
 }

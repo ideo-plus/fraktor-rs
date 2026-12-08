@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use syn::{ItemUse, Path, parse_str};
 
 use super::TypePaths;
@@ -15,8 +13,8 @@ fn item_use(src: &str) -> ItemUse {
 
 fn scope(module: &[&str], shadowed: &[&str]) -> ResolveScope {
   ResolveScope {
-    module:   module.iter().map(ToString::to_string).collect(),
-    shadowed: shadowed.iter().map(ToString::to_string).collect(),
+    module:       module.iter().map(ToString::to_string).collect(),
+    block_locals: shadowed.iter().map(|name| ((*name).to_string(), None)).collect(),
   }
 }
 
@@ -65,7 +63,7 @@ fn leaves_external_crate_glob_shadowed_and_cyclic_paths_unresolved() {
   paths.add_use(&["b".to_string()], &item_use("use super::*;"));
 
   let root = scope(&[], &[]);
-  let shadowed = ResolveScope { module: Vec::new(), shadowed: BTreeSet::from(["Shared".to_string()]) };
+  let shadowed = scope(&[], &["Shared"]);
 
   assert_eq!(paths.resolve_alias(&root, &path("::Shared")), None);
   assert_eq!(paths.resolve_alias(&root, &path("crate::Shared")), None);

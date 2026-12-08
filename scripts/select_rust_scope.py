@@ -85,6 +85,13 @@ def scope_for_paths(paths: Iterable[str], graph: dict[str, tuple[str, set[str]]]
             None,
         )
         if owner is not None:
+            directory, _ = graph[owner]
+            if not PurePosixPath(directory).is_relative_to("crates"):
+                print(
+                    f"info: {path} belongs to workspace package {owner} outside crates/; checking the whole workspace",
+                    file=sys.stderr,
+                )
+                return None
             touched.add(owner)
             touched.update(reader for pattern, reader in READ_BY if fnmatchcase(path, pattern) and reader in graph)
         elif any(fnmatchcase(path, pattern) for pattern in FULL_RUN_INPUTS) or not any(
