@@ -34,8 +34,9 @@ use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors},
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
+  internal::timer::TimerSchedulerImpl,
   logging::ActorLogger,
-  timer::{TimerScheduler, TimerSchedulerImpl},
+  timer::TimerScheduler,
 };
 
 use crate::behavior_test_kit::{

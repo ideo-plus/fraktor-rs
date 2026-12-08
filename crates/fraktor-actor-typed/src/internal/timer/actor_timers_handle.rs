@@ -18,7 +18,7 @@
 
 use alloc::sync::Arc;
 
-use crate::{internal::timer::TimerMsg, timer::TimerSchedulerImpl};
+use crate::internal::timer::{TimerMsg, TimerSchedulerImpl};
 
 /// What the actor asks of its timers: the message a fired timer stands for,
 /// and to cancel them all when the behavior stops or restarts.

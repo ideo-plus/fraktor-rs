@@ -20,8 +20,9 @@ use alloc::sync::Arc;
 use core::fmt;
 
 use crate::{
-  behavior::{BehaviorInterceptor, ExtensibleBehavior, InterceptorBehavior, Signal},
+  behavior::{BehaviorInterceptor, ExtensibleBehavior, Signal},
   context::ActorContext,
+  internal::behavior::InterceptorBehavior,
 };
 
 /// Builds the behavior a deferred behavior stands for.

@@ -28,7 +28,8 @@ use fraktor_actor_kernel::kernel::{routing::TimeoutException, scheduler::Cancell
 use crate::{
   actor_ref::ActorRef,
   behavior::Behavior,
-  context::{AskRequest, ChildBehavior, ScheduleOncePayload, TypedScheduleOncePayload},
+  context::{AskRequest, ChildBehavior, ScheduleOncePayload},
+  internal::context::TypedScheduleOncePayload,
   logging::ActorLogger,
   timer::TimerScheduler,
 };

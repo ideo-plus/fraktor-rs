@@ -29,8 +29,8 @@ use fraktor_actor_kernel::kernel::scheduler::Cancellable;
 use crate::{
   actor_ref::ActorRef,
   context::{AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
+  internal::timer::TimerSchedulerImpl,
   logging::ActorLogger,
-  timer::TimerSchedulerImpl,
 };
 
 /// The context of an actor whose message type the context does not know.

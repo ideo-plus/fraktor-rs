@@ -14,29 +14,33 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! A reference that accepts no message.
+//! A typed view of a reference whose messages are erased.
 
-use alloc::sync::Arc;
-use core::convert::Infallible;
+use alloc::{boxed::Box, sync::Arc};
+use core::{any::Any, marker::PhantomData};
 
 use fraktor_actor_kernel::kernel::{actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef};
 
-use crate::actor_ref::ActorRefImpl;
+use crate::internal::actor_ref::ActorRefImpl;
 
-/// Names the actor of another reference without accepting its messages.
-pub(crate) struct NothingRef<T> {
-  target: Arc<dyn ActorRefImpl<T>>,
+/// Delivers each `U` boxed to a reference that takes any message.
+///
+/// The context returns a spawned child as a reference of boxed messages;
+/// `spawn` hands it out as a reference of the child's own message type.
+pub(crate) struct AnyActorRef<U> {
+  target: Arc<dyn ActorRefImpl<Box<dyn Any + Send>>>,
+  _message: PhantomData<fn(U)>,
 }
 
-impl<T> NothingRef<T> {
-  pub(crate) fn new(target: Arc<dyn ActorRefImpl<T>>) -> Self {
-    Self { target }
+impl<U> AnyActorRef<U> {
+  pub(crate) fn new(target: Arc<dyn ActorRefImpl<Box<dyn Any + Send>>>) -> Self {
+    Self { target, _message: PhantomData }
   }
 }
 
-impl<T> ActorRefImpl<Infallible> for NothingRef<T> {
-  fn tell(&self, message: Infallible) {
-    match message {}
+impl<U: Send + 'static> ActorRefImpl<U> for AnyActorRef<U> {
+  fn tell(&self, message: U) {
+    self.target.tell(Box::new(message));
   }
 
   fn path(&self) -> &ActorPath {

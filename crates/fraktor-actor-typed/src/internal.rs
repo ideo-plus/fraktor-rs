@@ -18,5 +18,8 @@
 //!
 //! Mirrors Pekko's `org.apache.pekko.actor.typed.internal` package.
 
+pub mod actor_ref;
 pub(crate) mod adapter;
-pub(crate) mod timer;
+pub(crate) mod behavior;
+pub mod context;
+pub mod timer;

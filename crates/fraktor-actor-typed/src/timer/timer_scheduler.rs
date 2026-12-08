@@ -19,7 +19,7 @@
 use alloc::sync::Arc;
 use core::time::Duration;
 
-use crate::timer::{TimerKey, TimerSchedulerImpl};
+use crate::{internal::timer::TimerSchedulerImpl, timer::TimerKey};
 
 /// Schedules messages to the owning actor with automatic lifecycle management.
 ///

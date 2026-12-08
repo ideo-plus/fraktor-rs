@@ -28,7 +28,7 @@ use fraktor_actor_kernel::kernel::{
   actor::InvalidMessageException, actor_path::ActorPath, actor_ref::ActorRef as ClassicActorRef,
 };
 
-use crate::actor_ref::{any_actor_ref::AnyActorRef, nothing_ref::NothingRef, ActorRefImpl};
+use crate::internal::actor_ref::{ActorRefImpl, AnyActorRef, NothingRef};
 
 /// A handle that sends messages of type `T` to one actor.
 ///
