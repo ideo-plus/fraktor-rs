@@ -710,7 +710,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Difference>> {
 #[test]
 fn system_termination_runs_replay_on_the_system() {
   let runs = Traces::load(include_str!("system_termination_traces.json")).runs();
-  assert_eq!(runs.len(), 11, "every replayed run is in the fixture");
+  assert_eq!(runs.len(), 12, "every replayed run is in the fixture");
   let differences: Vec<_> = runs
     .into_iter()
     .filter_map(|(run, steps)| replay(run, &steps).err().map(|difference| format!("{run}, {difference}")))
@@ -756,7 +756,7 @@ fn assert_log_counts_of(run: &str, difference: &Difference, event: &str, counts:
 fn system_termination_replay_rejects_the_no_handler_mutant() {
   let mutant = Traces::load(include_str!("system_termination_no_handler_traces.json"));
   let runs = mutant.runs();
-  assert_eq!(runs.len(), 11);
+  assert_eq!(runs.len(), 12);
   for (run, steps) in runs {
     let difference = replay(run, &steps).expect_err("the system rejects the mutant's run");
     assert_log_counts(run, &difference, &["handler"], 0);
