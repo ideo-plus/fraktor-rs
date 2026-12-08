@@ -20,8 +20,9 @@
 //! A worker thread makes the outer writes. Its comparator is the model's user
 //! code: once armed, the first call reports whether the worker holds the
 //! index's lock, then runs the nested reads and writes the driver sends,
-//! until the driver lets it return. Every key holds at most the value `1`, so
-//! the comparator runs once per attempt of a write whose key is present.
+//! until the driver lets it return. Keys may hold multiple values (`1` and
+//! `2`), so the comparator runs at least once per attempt of a write whose key
+//! is present, and `UserCode::run` intercepts the first call of each attempt.
 
 use alloc::{collections::BTreeSet, format};
 use core::{
@@ -40,7 +41,6 @@ use crate::kernel::{
 };
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/index_reentry.qnt";
-const VALUE: u8 = 1;
 const ACK_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -60,20 +60,24 @@ enum OpKind {
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IndexState {
-  present: BTreeSet<u8>,
+  entries: BTreeSet<(u8, u8)>,
   phase: Phase,
   holds_lock: bool,
   last_result: bool,
   last_nested: bool,
   last_read: bool,
+  last_removed: BTreeSet<u8>,
+  last_found: u8,
 }
 
 /// What the driver tells the worker: an outer write, or, while the worker is
 /// in its comparator, a nested call or the return from the comparator.
 enum Cmd {
-  Outer(OpKind, u8),
+  Outer(OpKind, u8, u8),
   Read(u8),
-  Write(OpKind, u8),
+  Write(OpKind, u8, u8),
+  RemoveKey(u8),
+  Clear,
   Return { arm_again: bool },
 }
 
@@ -82,6 +86,8 @@ enum Ack {
   Finished(bool),
   Read(bool),
   Nested(bool),
+  NestedRemoved(Option<alloc::vec::Vec<u8>>),
+  Cleared,
 }
 
 type Probed = Index<u8, u8>;
@@ -119,8 +125,13 @@ impl UserCode {
     while let Some(cmd) = self.recv() {
       match cmd {
         | Cmd::Read(key) => self.ack(Ack::Read(!index.value_iterator(&key).is_empty())),
-        | Cmd::Write(OpKind::Put, key) => self.ack(Ack::Nested(index.put(key, VALUE))),
-        | Cmd::Write(OpKind::Remove, key) => self.ack(Ack::Nested(index.remove(&key, &VALUE))),
+        | Cmd::Write(OpKind::Put, key, value) => self.ack(Ack::Nested(index.put(key, value))),
+        | Cmd::Write(OpKind::Remove, key, value) => self.ack(Ack::Nested(index.remove(&key, &value))),
+        | Cmd::RemoveKey(key) => self.ack(Ack::NestedRemoved(index.remove_key(&key))),
+        | Cmd::Clear => {
+          index.clear();
+          self.ack(Ack::Cleared);
+        },
         | Cmd::Return { arm_again } => {
           self.armed.store(arm_again, AtomicOrdering::SeqCst);
           return;
@@ -143,6 +154,8 @@ struct IndexDriver {
   last_result: bool,
   last_nested: bool,
   last_read: bool,
+  last_removed: BTreeSet<u8>,
+  last_found: u8,
 }
 
 impl IndexDriver {
@@ -166,9 +179,9 @@ impl IndexDriver {
     let worker = std::thread::spawn(move || {
       while let Some(cmd) = in_worker.recv() {
         let answer = match cmd {
-          | Cmd::Outer(OpKind::Put, key) => worker_index.put(key, VALUE),
-          | Cmd::Outer(OpKind::Remove, key) => worker_index.remove(&key, &VALUE),
-          | Cmd::Read(_) | Cmd::Write(..) | Cmd::Return { .. } => {
+          | Cmd::Outer(OpKind::Put, key, value) => worker_index.put(key, value),
+          | Cmd::Outer(OpKind::Remove, key, value) => worker_index.remove(&key, &value),
+          | Cmd::Read(_) | Cmd::Write(..) | Cmd::RemoveKey(_) | Cmd::Clear | Cmd::Return { .. } => {
             panic!("a nested call was sent while the worker is not in user code")
           },
         };
@@ -187,6 +200,8 @@ impl IndexDriver {
       last_result: false,
       last_nested: false,
       last_read: false,
+      last_removed: BTreeSet::new(),
+      last_found: 0,
     }
   }
 
@@ -220,7 +235,7 @@ impl IndexDriver {
         self.phase = Phase::Idle;
         self.last_result = answer;
       },
-      | Ack::Read(_) | Ack::Nested(_) => {
+      | Ack::Read(_) | Ack::Nested(_) | Ack::NestedRemoved(_) | Ack::Cleared => {
         return Err(std::io::Error::other(format!("`{name}` was answered as a nested call")).into());
       },
     }
@@ -230,8 +245,8 @@ impl IndexDriver {
   fn nested(&mut self, cmd: Cmd, name: &str) -> Result<bool> {
     match self.exchange(cmd, name)? {
       | Ack::Read(answer) | Ack::Nested(answer) => Ok(answer),
-      | Ack::InUserCode { .. } | Ack::Finished(_) => {
-        Err(std::io::Error::other(format!("`{name}` was answered as an outer write")).into())
+      | Ack::InUserCode { .. } | Ack::Finished(_) | Ack::NestedRemoved(_) | Ack::Cleared => {
+        Err(std::io::Error::other(format!("`{name}` was answered unexpectedly")).into())
       },
     }
   }
@@ -267,13 +282,16 @@ impl State<IndexDriver> for IndexState {
     let Some(table) = driver.index.table.try_with(|current| Arc::clone(current)) else {
       return Err(std::io::Error::other("the index's lock is held between steps").into());
     };
+    let entries = table.iter().flat_map(|(key, values)| values.iter().map(move |value| (**key, **value))).collect();
     Ok(Self {
-      present: table.keys().map(|key| **key).collect(),
+      entries,
       phase: driver.phase,
       holds_lock: driver.holds_lock,
       last_result: driver.last_result,
       last_nested: driver.last_nested,
       last_read: driver.last_read,
+      last_removed: driver.last_removed.clone(),
+      last_found: driver.last_found,
     })
   }
 }
@@ -291,9 +309,34 @@ impl Driver for IndexDriver {
       | "begin" => {
         let kind: OpKind = pick_enum(step, "kind")?;
         let key: u8 = pick_value(step, "key")?;
+        let value: u8 = pick_value(step, "value")?;
         self.user_code.armed.store(true, AtomicOrdering::SeqCst);
-        let ack = self.exchange(Cmd::Outer(kind, key), "begin")?;
+        let ack = self.exchange(Cmd::Outer(kind, key, value), "begin")?;
         self.outer(ack, "begin")
+      },
+      | "removeKey" => {
+        let key: u8 = pick_value(step, "key")?;
+        match self.index.remove_key(&key) {
+          | Some(values) => {
+            self.last_removed = values.into_iter().collect();
+            self.last_result = true;
+          },
+          | None => {
+            self.last_removed.clear();
+            self.last_result = false;
+          },
+        }
+        Ok(())
+      },
+      | "findValue" => {
+        let key: u8 = pick_value(step, "key")?;
+        let target: u8 = pick_value(step, "value")?;
+        self.last_found = self.index.find_value(&key, |value| *value >= target).unwrap_or(0);
+        Ok(())
+      },
+      | "clear" => {
+        self.index.clear();
+        Ok(())
       },
       | "nestedRead" => {
         let key: u8 = pick_value(step, "key")?;
@@ -302,13 +345,35 @@ impl Driver for IndexDriver {
       },
       | "nestedPut" => {
         let key: u8 = pick_value(step, "key")?;
-        self.last_nested = self.nested(Cmd::Write(OpKind::Put, key), "nestedPut")?;
+        let value: u8 = pick_value(step, "value")?;
+        self.last_nested = self.nested(Cmd::Write(OpKind::Put, key, value), "nestedPut")?;
         Ok(())
       },
       | "nestedRemove" => {
         let key: u8 = pick_value(step, "key")?;
-        self.last_nested = self.nested(Cmd::Write(OpKind::Remove, key), "nestedRemove")?;
+        let value: u8 = pick_value(step, "value")?;
+        self.last_nested = self.nested(Cmd::Write(OpKind::Remove, key, value), "nestedRemove")?;
         Ok(())
+      },
+      | "nestedRemoveKey" => {
+        let key: u8 = pick_value(step, "key")?;
+        match self.exchange(Cmd::RemoveKey(key), "nestedRemoveKey")? {
+          | Ack::NestedRemoved(Some(values)) => {
+            self.last_removed = values.into_iter().collect();
+            self.last_nested = true;
+            Ok(())
+          },
+          | Ack::NestedRemoved(None) => {
+            self.last_removed.clear();
+            self.last_nested = false;
+            Ok(())
+          },
+          | _ => Err(std::io::Error::other("`nestedRemoveKey` was answered unexpectedly").into()),
+        }
+      },
+      | "nestedClear" => match self.exchange(Cmd::Clear, "nestedClear")? {
+        | Ack::Cleared => Ok(()),
+        | _ => Err(std::io::Error::other("`nestedClear` was answered unexpectedly").into()),
       },
       // The model says the snapshot is still current (or the put changes
       // nothing): the write must end without calling user code again.
@@ -352,16 +417,41 @@ fn index_mbt_rejects_each_mutant() {
       // The index before #1283: the comparator runs under the lock.
       Mutant {
         name: "user-code-under-the-lock",
-        from: "seenPresent' = present,\n    holdsLock' = false,",
-        to: "seenPresent' = present,\n    holdsLock' = true,",
+        from: "seenEntries' = entries,\n    holdsLock' = false,",
+        to: "seenEntries' = entries,\n    holdsLock' = true,",
         differs: |model, rust| model.holds_lock != rust.holds_lock,
       },
       // A write publishes its stale snapshot over a nested write.
       Mutant {
         name: "publish-over-a-newer-table",
-        from: "opKind == Put or seen == version,",
-        to: "opKind == Put or true,",
-        differs: |model, rust| model.present != rust.present || model.last_result != rust.last_result,
+        from: "not(willChange) or seen == version,",
+        to: "not(willChange) or true,",
+        differs: |model, rust| model.entries != rust.entries || model.last_result != rust.last_result,
+      },
+      // remove(key) leaves remaining values of the key (#1875).
+      Mutant {
+        name: "remove-key-leaves-value",
+        from: "action removeKey(key: int): bool = all {",
+        to: "action removeKey(key: int): bool = removeKeyBugLeavesValue(key)\n  action removeKeyFixed(key: int): bool = all {",
+        differs: |model, rust| {
+          model.entries != rust.entries
+            || model.last_removed != rust.last_removed
+            || model.last_result != rust.last_result
+        },
+      },
+      // findValue returns the largest matching value instead of comparator order (#1875).
+      Mutant {
+        name: "find-value-wrong-order",
+        from: "action findValue(key: int, target: int): bool = all {",
+        to: "action findValue(key: int, target: int): bool = findValueBugReturnsMax(key, target)\n  action findValueFixed(key: int, target: int): bool = all {",
+        differs: |model, rust| model.last_found != rust.last_found,
+      },
+      // clear() fails to empty the table (#1875).
+      Mutant {
+        name: "clear-leaves-entries",
+        from: "action clear: bool = all {",
+        to: "action clear: bool = clearBugLeavesEntries\n  action clearFixed: bool = all {",
+        differs: |model, rust| model.entries != rust.entries,
       },
     ],
     IndexDriver::default,
