@@ -353,7 +353,7 @@ def check_pr_run(check_pr: Path, *args: str, scope: str = "", jobs: str = "") ->
             "CHECK_PR_JOBS": jobs, "CHECK_PR_SCRIPT_LOG": str(script_log),
         }
         result = subprocess.run(
-            ["bash", str(scripts / "check_pr.sh"), *args], cwd=root / "repo", env=env,
+            ["bash", str(scripts / "check_pr.sh"), "--core-only", *args], cwd=root / "repo", env=env,
             capture_output=True, text=True, timeout=60, check=False,
         )
         if result.returncode != 0:

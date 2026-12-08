@@ -15,14 +15,25 @@
 // This file has been modified from the Apache Pekko original.
 
 use core::any::Any;
+use core::num::NonZeroUsize;
+use core::time::Duration;
 
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{mpsc, Arc, Mutex};
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::FailureCause;
 
 use super::TestActorRef;
+use crate::default_timeout::DefaultTimeout;
 use crate::event_filter::EventFilter;
 use crate::fraktorspec::FraktorSpec;
-use fraktor_actor_kernel::kernel::supervision::FailureCause;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct RestartingActor {
@@ -79,4 +90,61 @@ fn p3_reads_and_handle_state_across_restarts() {
     assert_eq!(handle.processed_sequence(), sequence + 1, "probe after restart {restart}");
   }
   spec.terminate();
+}
+
+fn system_with_pooled_default_dispatcher(name: &str) -> ActorSystem {
+  let pool = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).expect("two threads")));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5)));
+  ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup)
+}
+
+#[test]
+fn wait_for_start_times_out_within_default_timeout_when_pooled_factory_blocks() {
+  let mut system = system_with_pooled_default_dispatcher("TestActorRefBlockedFactory");
+  let timeout = DefaultTimeout::timeout(&system).duration();
+  let (entered_tx, entered_rx) = mpsc::channel();
+  let (release_tx, release_rx) = mpsc::channel::<()>();
+  let release_rx = Arc::new(Mutex::new(release_rx));
+
+  let (done_tx, done_rx) = mpsc::channel();
+  let handle = std::thread::spawn(move || {
+    let props = Props::new(move || {
+      let _ = entered_tx.send(());
+      let _ = release_rx.lock().expect("release lock").recv();
+      RestartingActor::default()
+    })
+    .with_dispatcher(DEFAULT_DISPATCHER_ID);
+    let outcome = catch_unwind(AssertUnwindSafe(|| TestActorRef::from_props(&mut system, props)));
+    let message = outcome.err().map(|payload| {
+      payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_string()))
+        .unwrap_or_default()
+    });
+    let _ = done_tx.send(message);
+    system
+  });
+
+  entered_rx.recv_timeout(Duration::from_secs(2)).expect("factory must start on pool worker");
+  let result = done_rx.recv_timeout(timeout + Duration::from_secs(1));
+  let _ = release_tx.send(());
+  let mut system = handle.join().expect("starter thread must join after factory unblocks");
+  system.terminate();
+
+  let panic_message = result
+    .expect("TestActorRef::wait_for_start did not return within DefaultTimeout while factory was blocked")
+    .expect("TestActorRef::wait_for_start must panic when factory blocks past DefaultTimeout");
+  assert!(panic_message.contains("did not start in time"), "unexpected panic message: {panic_message}");
+}
+
+#[test]
+fn wait_for_start_succeeds_on_pooled_dispatcher_when_factory_returns() {
+  let mut system = system_with_pooled_default_dispatcher("TestActorRefPooledStart");
+  let props = Props::new(RestartingActor::default).with_dispatcher(DEFAULT_DISPATCHER_ID);
+  let reference = TestActorRef::from_props(&mut system, props);
+  assert_eq!(reference.underlying_snapshot::<RestartingActor>(), RestartingActor::default());
+  system.terminate();
 }

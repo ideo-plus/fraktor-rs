@@ -114,4 +114,60 @@ module custom_guardian {
       .then(createOutside)
       .then(terminate)
       .expect(ended and refused == 2 and log == ["child", "guardian", "service"])
+
+  // --- Negative controls (broken actions outside `step` must violate `invariant`) ---
+
+  action createOutsideBugAccepts = all {
+    not(ended),
+    refused' = refused,
+    accepted' = accepted + 1,
+    told' = told,
+    unchangedLife,
+  }
+
+  action endSystemBroken(nextOutcome: str, nextLog: List[str]): bool = all {
+    not(ended),
+    guardian' = "stopped",
+    child' = "stopped",
+    service' = "stopped",
+    ended' = true,
+    outcome' = nextOutcome,
+    log' = nextLog,
+    refused' = refused,
+    accepted' = accepted,
+    told' = told,
+  }
+
+  action stopGuardianBugKeepsSystemRunning = all {
+    not(ended),
+    guardian' = "stopped",
+    child' = "stopped",
+    service' = service,
+    ended' = ended,
+    outcome' = outcome,
+    log' = ["child", "guardian"],
+    refused' = refused,
+    accepted' = accepted,
+    told' = told,
+  }
+
+  run bugAcceptsOutsideCreationTest =
+    init
+      .then(createOutsideBugAccepts)
+      .expect(accepted == 1 and not(neverAccepted) and not(invariant))
+
+  run bugReversedEndOrderTest =
+    init
+      .then(endSystemBroken("ok", ["service", "guardian", "child"]))
+      .expect(ended and not(endsInOrder) and not(invariant))
+
+  run bugGuardianEndKeepsSystemRunningTest =
+    init
+      .then(stopGuardianBugKeepsSystemRunning)
+      .expect(not(ended) and not(endsWithTheGuardian) and not(invariant))
+
+  run bugRootGuardianFailsTest =
+    init
+      .then(endSystemBroken("failed", ["child", "guardian", "service"]))
+      .expect(ended and not(rootNeverFails) and not(invariant))
 }
