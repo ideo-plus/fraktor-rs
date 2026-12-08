@@ -5,7 +5,7 @@
   "spec": "crates/fraktor-actor/specs/pool_routee_supervision.qnt",
   "module": "pool_routee_supervision",
   "run": "customStopRemovesAndStopsRouterTest",
-  "replay": "pool-routee-supervision",
+  "replay": "pool-routee-supervision-custom-stop",
   "evidence": {
     "operation": "DefaultEscalate・CustomRestart・CustomStop の 3 戦略を init から非決定に選ぶ pool_routee_supervision 仕様で quint test / quint run / quint verify を実行し、pool_routee_supervision_mbt_test で正の再生 3 本と負の対照 5 本を本物の RoundRobin Pool に再生する",
     "observation": "CustomRestart は失敗 routee だけを単独再起動（escalated=0, restarted=1）し、CustomStop は失敗 routee を除去し全滅で routerStopped=true となる。CustomRestartEscalates・CustomStopKeepsRoutee・CustomStopKeepsRouterAlive の 3 変異は Quint の invariant と Rust MBT の双方で破れる",
