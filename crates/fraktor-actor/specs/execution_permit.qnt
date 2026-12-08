@@ -498,6 +498,44 @@ module execution_permit {
     }
   }
 
+  // A deadline-bounded wait probe (`Executor::try_lend`, #2008).
+  // With `usesTryLend`, the caller never blocks waiting for a permit held by
+  // another thread (returns REFUSED immediately when busy, TAKEN when free,
+  // REUSED when already held by `t`). With `not(usesTryLend)`, the broken
+  // version calls `Executor::lend` (`call`), entering WAITING on a pooled
+  // system and stalling past its deadline.
+  action deadlineWaitProbeWith(t: int, s: int, usesTryLend: bool): bool =
+    if (usesTryLend) all {
+      idle(t),
+      keepWaits,
+      depth' = depth,
+      frameSys' = frameSys,
+      frameTake' = frameTake,
+      takenAt' = takenAt,
+      owner' = owner,
+      last' = if (held(t, s)) REUSED else if (owner.get(s) == 0) TAKEN else REFUSED,
+      lastThread' = t,
+      lastSystem' = s,
+    } else call(t, s)
+
+  action tryLendProbe(t: int, s: int): bool = deadlineWaitProbeWith(t, s, true)
+
+  // Thread 1 (pool worker) holds system 1's permit while running a factory,
+  // thread 2 (deadline wait) probes system 1, then thread 1 leaves.
+  action stepDeadlineWaitWith(usesTryLend: bool): bool = {
+    nondet t = Set(if (last == TAKEN) 2 else 1).oneOf()
+    nondet s = Set(1).oneOf()
+    any {
+      all { last == 0, call(t, s) },
+      all { last == TAKEN, deadlineWaitProbeWith(t, s, usesTryLend) },
+      all { last == REFUSED, leave(t) },
+    }
+  }
+
+  action stepDeadlineWait = stepDeadlineWaitWith(true)
+
+  action stepDeadlineWaitBlocking = stepDeadlineWaitWith(false)
+
   action step = {
     nondet t = threads.oneOf()
     nondet s = systems.oneOf()
@@ -554,6 +592,10 @@ module execution_permit {
 
   // Only a calling-thread run's own thread is recorded as its holder.
   val ctOwnerHolds = systems.forall(s => ctOwner.get(s) != 0 implies owner.get(s) == ctOwner.get(s))
+
+  // A deadline-bounded wait on thread 2 never blocks waiting for system 1's
+  // permit while a pool worker holds it (#2008).
+  val InvDeadlineWaitNeverBlocksOnPermit = waiting.get(2) == 0 and waiters.get(1) == 0
 
   val invariant = oneDriver and ownerMatchesRecord and recordNamesATake and framesMatchRecord and deadLettersAnswer
     and waiterHoldsNothing and noWaitCycle and noFreePermitWithWaiters and waitersMatchWaiting and noWaitOnASleeper
@@ -794,4 +836,20 @@ module execution_permit {
       .then(bugSleepIgnoringCallingThread(2))
       .then(call(1, 1))
       .expect(not(noWaitOnASleeper) and not(invariant))
+
+  // A deadline-bounded start wait probes with `try_lend` while a pool worker
+  // holds the permit, so it never blocks and can reach its deadline (#2008).
+  run deadlineWaitUsesTryLendTest =
+    initPooledOne
+      .then(call(1, 1)).expect(last == TAKEN and owner.get(1) == 1 and InvDeadlineWaitNeverBlocksOnPermit)
+      .then(tryLendProbe(2, 1)).expect(last == REFUSED and owner.get(1) == 1 and InvDeadlineWaitNeverBlocksOnPermit and invariant)
+      .then(leave(1)).expect(last == RETURNED and owner.get(1) == 0 and InvDeadlineWaitNeverBlocksOnPermit and invariant)
+      .then(tryLendProbe(2, 1)).expect(last == TAKEN and owner.get(1) == 0 and InvDeadlineWaitNeverBlocksOnPermit and invariant)
+
+  // Negative control: probing with blocking `lend` (`call`) on a pooled system
+  // while the worker holds the permit violates `InvDeadlineWaitNeverBlocksOnPermit`.
+  run bugDeadlineWaitBlocksOnPermitTest =
+    initPooledOne
+      .then(call(1, 1)).expect(last == TAKEN)
+      .then(deadlineWaitProbeWith(2, 1, false)).expect(last == WAITING and not(InvDeadlineWaitNeverBlocksOnPermit))
 }

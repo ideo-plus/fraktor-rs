@@ -32,6 +32,8 @@ use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
 use fraktor_actor_kernel::kernel::{
   actor::{DeadLetter as ClassicDeadLetter, UnhandledMessage as ClassicUnhandledMessage},
   event::EventClass,
+  setup::ActorSystemSetup,
+  supervision::FailureDescriptions,
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
@@ -45,6 +47,7 @@ use crate::{
   actor_test_kit::{EventStreamBridge, TestKitCommand},
   system_driver::SystemDriver,
   system_name_scrubbing::scrub_actor_system_name,
+  test_exception::TestException,
   test_kit_settings::TestKitSettings,
   test_probe::TestProbe,
 };
@@ -85,8 +88,40 @@ impl ActorTestKit {
   ///
   /// Panics as [`Self::new`] does.
   pub fn with_settings(name: &str, settings: TestKitSettings) -> Self {
+    Self::with_setup_and_settings(name, ActorSystemSetup::empty(), settings)
+  }
+
+  /// Creates a test kit as [`Self::new`] does, whose system is configured by
+  /// `setup`.
+  ///
+  /// Mirrors `ActorTestKit(name, customConfig)`. The port has no HOCON
+  /// configuration: the typed setups of `setup` stand for the custom
+  /// configuration.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`Self::new`] does.
+  pub fn with_setup(name: &str, setup: ActorSystemSetup) -> Self {
+    Self::with_setup_and_settings(name, setup, TestKitSettings::new())
+  }
+
+  /// Creates a test kit as [`Self::with_setup`] does, waiting with
+  /// `settings`.
+  ///
+  /// Mirrors `ActorTestKit(name, customConfig, settings)`. Every test kit's
+  /// system describes a [`TestException`] panic by its message and its
+  /// type, as Pekko logs the `getMessage` and the class of the exception
+  /// (`FaultHandling.scala:404-412`): the kit adds it to the
+  /// [`FailureDescriptions`] of `setup`, keeping the types `setup` lists.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`Self::new`] does.
+  pub fn with_setup_and_settings(name: &str, setup: ActorSystemSetup, settings: TestKitSettings) -> Self {
     let name = scrub_actor_system_name(name);
-    let system = ActorSystem::new(TestKitCommand::guardian(), &name, Arc::new(ChannelBoundary::new()));
+    let descriptions = setup.get::<FailureDescriptions>().cloned().unwrap_or_default().with::<TestException>();
+    let setup = setup.with_setup(descriptions);
+    let system = ActorSystem::with_setup(TestKitCommand::guardian(), &name, Arc::new(ChannelBoundary::new()), setup);
     attach_wait_driver(system.classic());
     let driver = SystemDriver::new(system.classic().downgrade());
     Self { system, driver, settings }

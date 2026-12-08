@@ -19,9 +19,20 @@
 //! and the probe's checks fail where Pekko's fail.
 
 use std::{
-  panic::{self, AssertUnwindSafe},
-  sync::{Arc, Weak},
+  any::{type_name, Any},
+  fmt,
+  panic::{self, panic_any, AssertUnwindSafe},
+  sync::{Arc, Mutex, Weak},
   time::Duration,
+};
+
+use fraktor_actor_kernel::kernel::{
+  actor::logging::{Error, LogEvent},
+  actor_ref::ActorRef as ClassicActorRef,
+  event::EventClass,
+  message::Message,
+  setup::ActorSystemSetup,
+  supervision::FailureDescriptions,
 };
 
 use fraktor_actor_typed::{
@@ -29,7 +40,7 @@ use fraktor_actor_typed::{
   behavior::{Behavior, Behaviors, Signal},
   context::ActorContext,
 };
-use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, TestKitSettings};
+use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, TestException, TestKitSettings};
 
 const SHORT: Duration = Duration::from_millis(50);
 
@@ -240,4 +251,96 @@ fn a_restarted_actor_is_sent_pre_restart_instead_of_post_stop() {
   actor.tell(String::from("ping"));
   probe.expect_message(String::from("pong"));
   probe.expect_no_message();
+}
+
+/// The message and the cause name of an `Error` the kit's system published.
+#[derive(Debug, PartialEq, Eq)]
+struct LoggedFailure {
+  message: String,
+  cause_name: Option<String>,
+}
+
+/// Spawns an actor on `kit` that panics with what `payload` returns when it
+/// gets a message, sends it one, and returns the errors the system published.
+fn failures_of<P: std::any::Any + Send + 'static>(
+  kit: &ActorTestKit,
+  payload: impl Fn() -> P + Send + Sync + 'static,
+) -> Vec<LoggedFailure> {
+  let logged = Arc::new(Mutex::new(Vec::new()));
+  let record = Arc::clone(&logged);
+  let system = kit.system().classic().downgrade();
+  let listener = system.function_ref("failures", move |_: Option<&ClassicActorRef>, message: Message| {
+    if let Some(error) = message.downcast_ref::<Error>() {
+      record
+        .lock()
+        .expect("lock logged")
+        .push(LoggedFailure { message: error.message().to_owned(), cause_name: error.cause_name().map(str::to_owned) });
+    }
+  });
+  assert!(kit.system().classic().event_stream().subscribe(Some(listener), EventClass::of::<Error>()));
+  let actor = kit.spawn(Behaviors::receive_message(move |(): ()| -> Behavior<()> { panic_any(payload()) }));
+  actor.tell(());
+  system.run_until_idle();
+  let logged = std::mem::take(&mut *logged.lock().expect("lock logged"));
+  logged
+}
+
+// Pekko logs a failure with the `getMessage` of the exception, and names its
+// class (`actor/FaultHandling.scala:404-412`, `actor/dungeon/FaultHandling.scala:256`).
+// Every test kit's system describes a `TestException` panic so (#1796).
+#[test]
+fn a_test_exception_failure_is_logged_with_its_message_and_type() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let failures = failures_of(&kit, || TestException::new("boom"));
+  assert_eq!(
+    failures,
+    vec![LoggedFailure { message: String::from("boom"), cause_name: Some(type_name::<TestException>().to_owned()) }]
+  );
+}
+
+#[test]
+fn a_text_failure_is_logged_as_before() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let from_str = failures_of(&kit, || "boom");
+  let from_string = failures_of(&kit, || String::from("boom"));
+  assert_eq!(from_str.len(), 1, "{from_str:?}");
+  assert_eq!(from_str[0].message, "boom");
+  assert_eq!(from_string.len(), 1, "{from_string:?}");
+  assert_eq!(from_string[0].message, "boom");
+}
+
+#[derive(Debug)]
+struct Overheated(u32);
+
+impl fmt::Display for Overheated {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(formatter, "overheated at {}", self.0)
+  }
+}
+
+// `ActorTestKit(name, customConfig)`: the kit keeps the descriptions of the
+// setup it is given, and adds `TestException` to them.
+#[test]
+fn a_kit_with_a_setup_keeps_its_descriptions_and_adds_test_exception() {
+  let setup = ActorSystemSetup::empty().with_setup(FailureDescriptions::empty().with::<Overheated>());
+  let kit = ActorTestKit::with_setup("ActorTestKitTest", setup);
+  assert_eq!(
+    failures_of(&kit, || Overheated(90)),
+    vec![LoggedFailure {
+      message: String::from("overheated at 90"),
+      cause_name: Some(type_name::<Overheated>().to_owned()),
+    }]
+  );
+  assert_eq!(failures_of(&kit, || TestException::new("boom"))[0].message, "boom");
+}
+
+// A type no setup lists keeps no text and carries the erased box type name, as before.
+#[test]
+fn an_unlisted_failure_keeps_no_text() {
+  let kit = ActorTestKit::new("ActorTestKitTest");
+  let failures = failures_of(&kit, || Overheated(90));
+  assert_eq!(
+    failures,
+    vec![LoggedFailure { message: String::new(), cause_name: Some(type_name::<Box<dyn Any + Send>>().to_owned()) }]
+  );
 }

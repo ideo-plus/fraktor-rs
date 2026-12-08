@@ -56,7 +56,7 @@ impl Actor for ForwardingLogger {
     if let Some(initialize) = message.downcast_ref::<InitializeLogger>() {
       let bus = initialize.bus();
       let _ = bus;
-      context.tell(&context.self_ref(), fraktor_actor_kernel::kernel::actor::logging::LoggerInitialized);
+      context.tell(&context.sender(), fraktor_actor_kernel::kernel::actor::logging::LoggerInitialized);
       return;
     }
     if message.is::<Error>() {
@@ -81,7 +81,7 @@ fn g0f_review_e1_start_before_loggers_still_delivers_errors() {
   let logger = spec.system_mut().actor_of(Props::new(move || ForwardingLogger::new(destination.clone())));
 
   // Start the loggers at the same level that was set before them.
-  bus.start_default_loggers(&[logger], LogLevel::Info);
+  bus.start_default_loggers(&[logger], LogLevel::Info).expect("the loggers start");
 
   // An error is more severe than `Info`, so a logger started at `Info` must
   // receive it.
@@ -103,7 +103,7 @@ fn g0f_review_e1_control_without_prestart_level_delivers_errors() {
 
   let destination = spec.test_actor();
   let logger = spec.system_mut().actor_of(Props::new(move || ForwardingLogger::new(destination.clone())));
-  bus.start_default_loggers(&[logger], LogLevel::Info);
+  bus.start_default_loggers(&[logger], LogLevel::Info).expect("the loggers start");
 
   bus.publish(Error::new(String::new(), 0, "boom"));
 

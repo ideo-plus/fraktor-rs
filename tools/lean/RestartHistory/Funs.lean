@@ -48,6 +48,96 @@ impl_def core.time.Duration.Insts.CoreCmpPartialOrdDuration :
     core.time.Duration.Insts.CoreCmpPartialOrdDuration
 }
 
+/-- [fraktor_actor_kernel_domain::event::logger_init_reply::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 21:9-21:14
+    Visibility: public -/
+def event.logger_init_reply.LoggerInitReply.Insts.CoreCloneClone.clone
+  (self : event.logger_init_reply.LoggerInitReply) :
+  Result event.logger_init_reply.LoggerInitReply
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::logger_init_reply::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 21:9-21:14 -/
+@[reducible]
+def event.logger_init_reply.LoggerInitReply.Insts.CoreCloneClone :
+  core.clone.Clone event.logger_init_reply.LoggerInitReply := {
+  clone := event.logger_init_reply.LoggerInitReply.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::logger_init_reply::{impl core::marker::Copy for fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 21:16-21:20 -/
+@[reducible]
+def event.logger_init_reply.LoggerInitReply.Insts.CoreMarkerCopy :
+  core.marker.Copy event.logger_init_reply.LoggerInitReply := {
+  cloneInst := event.logger_init_reply.LoggerInitReply.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::event::logger_init_verdict::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 23:9-23:14
+    Visibility: public -/
+def event.logger_init_verdict.LoggerInitVerdict.Insts.CoreCloneClone.clone
+  (self : event.logger_init_verdict.LoggerInitVerdict) :
+  Result event.logger_init_verdict.LoggerInitVerdict
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::logger_init_verdict::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 23:9-23:14 -/
+@[reducible]
+def event.logger_init_verdict.LoggerInitVerdict.Insts.CoreCloneClone :
+  core.clone.Clone event.logger_init_verdict.LoggerInitVerdict := {
+  clone :=
+    event.logger_init_verdict.LoggerInitVerdict.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::logger_init_verdict::{impl core::marker::Copy for fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 23:16-23:20 -/
+@[reducible]
+def event.logger_init_verdict.LoggerInitVerdict.Insts.CoreMarkerCopy :
+  core.marker.Copy event.logger_init_verdict.LoggerInitVerdict := {
+  cloneInst := event.logger_init_verdict.LoggerInitVerdict.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::event::logger_init_verdict::{fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 38:2-45:3
+    Visibility: public -/
+def event.logger_init_verdict.LoggerInitVerdict.decide
+  (reply : event.logger_init_reply.LoggerInitReply) :
+  Result event.logger_init_verdict.LoggerInitVerdict
+  := do
+  match reply with
+  | event.logger_init_reply.LoggerInitReply.LoggerInitialized =>
+    ok event.logger_init_verdict.LoggerInitVerdict.Start
+  | event.logger_init_reply.LoggerInitReply.Unexpected =>
+    ok event.logger_init_verdict.LoggerInitVerdict.FailUnexpected
+  | event.logger_init_reply.LoggerInitReply.TimedOut =>
+    ok event.logger_init_verdict.LoggerInitVerdict.FailWithWarning
+  | event.logger_init_reply.LoggerInitReply.AskFailed =>
+    ok event.logger_init_verdict.LoggerInitVerdict.FailAsk
+
+/-- [fraktor_actor_kernel_domain::event::logger_init_verdict::{fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict}::should_start]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 48:2-50:3
+    Visibility: public -/
+def event.logger_init_verdict.LoggerInitVerdict.should_start
+  (self : event.logger_init_verdict.LoggerInitVerdict) : Result Bool := do
+  match self with
+  | event.logger_init_verdict.LoggerInitVerdict.Start => ok true
+  | event.logger_init_verdict.LoggerInitVerdict.FailWithWarning => ok false
+  | event.logger_init_verdict.LoggerInitVerdict.FailUnexpected => ok false
+  | event.logger_init_verdict.LoggerInitVerdict.FailAsk => ok false
+
+/-- [fraktor_actor_kernel_domain::event::logger_init_verdict::{fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict}::should_warn]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 53:2-55:3
+    Visibility: public -/
+def event.logger_init_verdict.LoggerInitVerdict.should_warn
+  (self : event.logger_init_verdict.LoggerInitVerdict) : Result Bool := do
+  match self with
+  | event.logger_init_verdict.LoggerInitVerdict.Start => ok false
+  | event.logger_init_verdict.LoggerInitVerdict.FailWithWarning => ok true
+  | event.logger_init_verdict.LoggerInitVerdict.FailUnexpected => ok false
+  | event.logger_init_verdict.LoggerInitVerdict.FailAsk => ok false
+
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:9-24:14
     Visibility: public -/

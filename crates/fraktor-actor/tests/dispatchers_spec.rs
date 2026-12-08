@@ -32,10 +32,12 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
-use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection};
+use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection, NumberOfInstances, RouterSelection};
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind};
 use fraktor_actor_kernel::kernel::actor::test_support::ActorHandle;
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, ActorCreationError, ConfigurationException, Props};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, ActorCreationError, ActorIdentity, ConfigurationException, FromConfig, Identify, Props,
+};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{
@@ -102,10 +104,29 @@ fn dispatchers() -> Dispatchers {
 }
 
 fn deployer() -> Deployer {
-  Deployer::from_sections(["/echo1", "/echo2"].into_iter().map(|path| {
-    (path.to_string(), DeploymentSection { dispatcher: MY_DISPATCHER.into(), ..DeploymentSection::default() })
-  }))
-  .expect("the deployments of the spec are valid")
+  let sections = [
+    ("/echo1".to_string(), DeploymentSection { dispatcher: MY_DISPATCHER.into(), ..DeploymentSection::default() }),
+    ("/echo2".to_string(), DeploymentSection { dispatcher: MY_DISPATCHER.into(), ..DeploymentSection::default() }),
+    (
+      "/pool1".to_string(),
+      DeploymentSection {
+        router: RouterSelection::RandomPool,
+        nr_of_instances: NumberOfInstances::Value(3),
+        pool_dispatcher_given: true,
+        ..DeploymentSection::default()
+      },
+    ),
+    (
+      "/wild/*".to_string(),
+      DeploymentSection {
+        router: RouterSelection::RandomPool,
+        nr_of_instances: NumberOfInstances::Value(2),
+        pool_dispatcher_given: true,
+        ..DeploymentSection::default()
+      },
+    ),
+  ];
+  Deployer::from_sections(sections).expect("the deployments of the spec are valid")
 }
 
 fn system() -> ActorSystem {
@@ -255,7 +276,8 @@ fn pooled_system() -> ActorSystem {
   let setup = ActorSystemSetup::empty()
     .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
     .with_setup(settings())
-    .with_setup(pooled);
+    .with_setup(pooled)
+    .with_setup(deployer());
   ActorSystem::with_setup("DispatchersSpec", Arc::new(ChannelBoundary::new()), setup)
 }
 
@@ -357,4 +379,48 @@ fn include_system_name_and_dispatcher_id_in_thread_names_for_default_dispatcher(
 #[test]
 fn include_system_name_and_dispatcher_id_in_thread_names_for_pinned_dispatcher() {
   assert_thread_name(Some(PINNED_DISPATCHER), PINNED_DISPATCHER);
+}
+
+// Original L265-271 ("include system name and dispatcher id in thread names for balancing dispatcher").
+#[test]
+fn include_system_name_and_dispatcher_id_in_thread_names_for_balancing_dispatcher() {
+  assert_thread_name(Some(BALANCING_DISPATCHER), BALANCING_DISPATCHER);
+}
+
+// Original L282-291 ("use pool-dispatcher router of deployment config").
+#[test]
+fn use_pool_dispatcher_router_of_deployment_config() {
+  let mut system = pooled_system();
+  let (names, named) = mpsc::channel();
+  let names = Arc::new(Mutex::new(names));
+  let routee_props = Props::new(move || ThreadNameEcho { names: Arc::clone(&names) });
+  let pool = system
+    .try_actor_of(routee_props.with_from_config(FromConfig::default()), Some("pool1"))
+    .expect("the pool router with pool-dispatcher is created");
+  let identity =
+    pool.ask(Identify::new(None::<()>)).try_await_result(Duration::from_secs(10)).expect("the pool answered");
+  let routee = identity
+    .downcast_ref::<ActorIdentity>()
+    .expect("the answer is an ActorIdentity")
+    .actor_ref()
+    .expect("a routee replied")
+    .clone();
+  routee.tell("what's the name?", system.dead_letters());
+  let name = named.recv_timeout(Duration::from_secs(10)).expect("the routee answered");
+  let prefix = "DispatchersSpec-pekko.actor.deployment./pool1.pool-dispatcher-";
+  let number = name.strip_prefix(prefix).unwrap_or_else(|| panic!("{name:?} does not start with {prefix:?}"));
+  assert!(
+    !number.is_empty() && !number.starts_with('0') && number.chars().all(|c| c.is_ascii_digit()),
+    "{name:?} does not end with a thread number"
+  );
+}
+
+// Negative control for #1754: a deployment section without `pool_dispatcher_given`
+// does not configure `pekko.actor.deployment.<path>.pool-dispatcher`.
+#[test]
+fn deployment_without_pool_dispatcher_does_not_configure_pool_dispatcher() {
+  let system = pooled_system();
+  assert!(system.lookup_dispatcher("pekko.actor.deployment./echo1.pool-dispatcher").is_err());
+  assert!(system.lookup_dispatcher("pekko.actor.deployment./pool1.pool-dispatcher").is_ok());
+  assert!(system.lookup_dispatcher("pekko.actor.deployment./wild/a.pool-dispatcher").is_ok());
 }

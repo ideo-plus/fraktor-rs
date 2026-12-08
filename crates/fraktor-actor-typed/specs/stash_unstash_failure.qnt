@@ -1,20 +1,23 @@
-// Which behavior a typed actor sends PostStop to when it fails while a stash
-// hands its behavior the messages it unstashes (#1713).
+// Which behavior a typed actor sends PostStop or PreRestart to when it fails
+// while a stash hands its behavior the messages it unstashes (#1713, #1906).
 //
 // Pekko v2.0.0's `StashBufferImpl.interpretUnstashedMessages` wraps a failure
 // of the behavior that handles an unstashed message in an `UnstashException`
 // that carries that behavior. An unstash further out wraps it again on the way
-// out, so the outermost unstash's behavior is the one `ActorAdapter`
-// installs before it rethrows the cause, and `PostStop` reaches it. A failure
-// outside any unstash leaves the actor's behavior as it was.
+// out, so the outermost unstash's behavior is the one `ActorAdapter` installs
+// before it rethrows the cause (`PostStop` reaches it), and the one
+// `RestartSupervisor` (`Behaviors.supervise(...).onFailure(restart)`) sends
+// `PreRestart` to instead of `PostStop` (`Supervision.scala:322,331`). A
+// failure outside any unstash leaves the actor's behavior as it was.
 //
 // fraktor's typed crate cannot catch a panic, so the stash keeps the behavior
 // with the actor before it hands it a message and forgets it once the message
 // is handled. An unstash nested in a message that an outer unstash hands out
 // keeps nothing, as the outer one already keeps its behavior. The actor
-// installs the kept behavior when it stops. `expected` is the behavior Pekko
-// would send PostStop to, found from the unstashes in progress; `postStop` is
-// the one the kept behavior leads to.
+// installs the kept behavior when it stops or restarts. `expected` is the
+// behavior Pekko would send PostStop or PreRestart to, found from the
+// unstashes in progress; `postStop` and `preRestart` record which behavior the
+// kept behavior leads to under stop or restart supervision.
 module stash_unstash_failure {
   pure val MaxId = 6
   pure val MaxDepth = 2
@@ -29,6 +32,7 @@ module stash_unstash_failure {
   var started: bool
   var failed: bool
   var postStop: int
+  var preRestart: int
   var expected: int
   var handlers: List[int]
   var nextId: int
@@ -39,7 +43,12 @@ module stash_unstash_failure {
   pure def outermostHandling(list: List[Frame]): int =
     list.foldl(0, (found, frame) => if (found == 0 and frame.handling) frame.behavior else found)
 
-  action keepOutcome = all { failed' = failed, postStop' = postStop, expected' = expected }
+  action keepOutcome = all {
+    failed' = failed,
+    postStop' = postStop,
+    preRestart' = preRestart,
+    expected' = expected,
+  }
 
   action init = all {
     behavior' = 1,
@@ -48,6 +57,7 @@ module stash_unstash_failure {
     started' = false,
     failed' = false,
     postStop' = 0,
+    preRestart' = 0,
     expected' = 0,
     handlers' = [],
     nextId' = 2,
@@ -119,15 +129,19 @@ module stash_unstash_failure {
   }
 
   // A behavior fails: inside the innermost unstash's message when one is
-  // handling, and in a later message to the actor otherwise. The actor
-  // installs the kept behavior and stops.
-  action crash = all {
+  // handling, and in a later message to the actor otherwise. Under stop
+  // supervision (`restart == false`) the actor installs the kept behavior and
+  // sends it PostStop; under `supervise(restart)` (`restart == true`), Pekko's
+  // `RestartSupervisor` sends PreRestart to the same behavior and resets to
+  // the initial behavior (`1`) without sending PostStop.
+  action failWith(restart: bool): bool = all {
     not(failed),
     frames.length() == 0 or top(frames).handling,
     val installed = if (kept != 0) kept else behavior
     all {
-      behavior' = installed,
-      postStop' = installed,
+      behavior' = if (restart) 1 else installed,
+      postStop' = if (restart) 0 else installed,
+      preRestart' = if (restart) installed else 0,
     },
     expected' = if (outermostHandling(frames) != 0) outermostHandling(frames) else behavior,
     failed' = true,
@@ -138,6 +152,9 @@ module stash_unstash_failure {
     handlers' = handlers,
   }
 
+  action crash = failWith(false)
+  action crashRestart = failWith(true)
+
   action step = any {
     unstash,
     handle,
@@ -145,13 +162,87 @@ module stash_unstash_failure {
     handled(switch),
     finishUnstash,
     crash,
+    crashRestart,
+  }
+
+  // Broken transitions the invariant must reject (#1906). They are not steps.
+  // Before #1713: ignores the kept behavior and sends PostStop to the actor's
+  // previous behavior when failing inside an unstash.
+  action crashBugDropsKept = all {
+    not(failed),
+    frames.length() == 0 or top(frames).handling,
+    behavior' = behavior,
+    postStop' = behavior,
+    preRestart' = 0,
+    expected' = if (outermostHandling(frames) != 0) outermostHandling(frames) else behavior,
+    failed' = true,
+    frames' = [],
+    kept' = 0,
+    started' = started,
+    nextId' = nextId,
+    handlers' = handlers,
+  }
+
+  // Under `supervise(restart)`, ignores the kept behavior and sends PreRestart
+  // to the actor's previous behavior when failing inside an unstash.
+  action crashRestartBugDropsKept = all {
+    not(failed),
+    frames.length() == 0 or top(frames).handling,
+    behavior' = 1,
+    postStop' = 0,
+    preRestart' = behavior,
+    expected' = if (outermostHandling(frames) != 0) outermostHandling(frames) else behavior,
+    failed' = true,
+    frames' = [],
+    kept' = 0,
+    started' = started,
+    nextId' = nextId,
+    handlers' = handlers,
+  }
+
+  // Each nested unstash overwrites `kept` with its own behavior instead of
+  // keeping the outermost unstash's behavior.
+  action handleBugKeepsInnermost = all {
+    not(failed),
+    frames.length() > 0,
+    not(top(frames).handling),
+    frames' = withTop(frames, { ...top(frames), handling: true, keeps: true }),
+    kept' = top(frames).behavior,
+    handlers' = handlers.append(top(frames).behavior),
+    behavior' = behavior,
+    started' = started,
+    nextId' = nextId,
+    keepOutcome,
+  }
+
+  // Sends both PostStop and PreRestart on a supervised restart failure.
+  action crashRestartBugSendsBothSignals = all {
+    not(failed),
+    frames.length() == 0 or top(frames).handling,
+    val target = if (kept != 0) kept else behavior
+    all {
+      behavior' = 1,
+      postStop' = target,
+      preRestart' = target,
+    },
+    expected' = if (outermostHandling(frames) != 0) outermostHandling(frames) else behavior,
+    failed' = true,
+    frames' = [],
+    kept' = 0,
+    started' = started,
+    nextId' = nextId,
+    handlers' = handlers,
   }
 
   // The behavior kept is that of the outermost unstash handling a message.
   val keptOutermost = failed or kept == outermostHandling(frames)
-  // PostStop reaches the behavior Pekko sends it to.
-  val postStopAsPekko = not(failed) or postStop == expected
-  val invariant = keptOutermost and postStopAsPekko
+  // PostStop reaches the behavior Pekko sends it to (never sent on restart).
+  val postStopAsPekko = postStop == 0 or (failed and preRestart == 0 and postStop == expected)
+  // PreRestart reaches the behavior Pekko's RestartSupervisor sends it to (never sent on stop).
+  val preRestartAsPekko = preRestart == 0 or (failed and postStop == 0 and preRestart == expected)
+  // A failure delivers exactly one lifecycle signal: PostStop on stop, PreRestart on restart.
+  val failureSignalsOnce = not(failed) or (postStop != 0) != (preRestart != 0)
+  val invariant = keptOutermost and postStopAsPekko and preRestartAsPekko and failureSignalsOnce
 
   // `StashSpec` "signal PostStop to the latest unstashed behavior on
   // failure": two messages move on to new behaviors, and the third fails.
@@ -164,7 +255,7 @@ module stash_unstash_failure {
       .then(handled(true))
       .then(handle)
       .then(crash)
-      .expect(handlers == [2, 3, 4] and postStop == 4 and expected == 4)
+      .expect(handlers == [2, 3, 4] and postStop == 4 and preRestart == 0 and expected == 4 and invariant)
 
   // A failure in an unstash nested in a message of an outer unstash reaches
   // the outer unstash's behavior.
@@ -175,7 +266,7 @@ module stash_unstash_failure {
       .then(unstash)
       .then(handle)
       .then(crash)
-      .expect(handlers == [2, 3] and postStop == 2 and expected == 2)
+      .expect(handlers == [2, 3] and postStop == 2 and preRestart == 0 and expected == 2 and invariant)
 
   // After a nested unstash returns, a failure of the outer behavior still
   // reaches it.
@@ -190,7 +281,7 @@ module stash_unstash_failure {
       .then(handled(false))
       .then(handle)
       .then(crash)
-      .expect(handlers == [2, 3, 2] and postStop == 2 and expected == 2)
+      .expect(handlers == [2, 3, 2] and postStop == 2 and preRestart == 0 and expected == 2 and invariant)
 
   // Once the unstash returns, a later failure reaches the actor's behavior,
   // not the one the unstash kept.
@@ -201,5 +292,91 @@ module stash_unstash_failure {
       .then(handled(true))
       .then(finishUnstash)
       .then(crash)
-      .expect(handlers == [2] and behavior == 3 and postStop == 3 and expected == 3)
+      .expect(handlers == [2] and behavior == 3 and postStop == 3 and preRestart == 0 and expected == 3 and invariant)
+
+  // `StashSpec` "signal PreRestart to the latest unstashed behavior on failure
+  // with restart supervision" (#1906): two messages switch behaviors, and the
+  // third fails under `supervise(restart)`.
+  run failWhileUnstashingRestartTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(crashRestart)
+      .expect(handlers == [2, 3, 4] and preRestart == 4 and postStop == 0 and behavior == 1 and expected == 4 and invariant)
+
+  // Under `supervise(restart)`, a failure in a nested unstash sends PreRestart
+  // to the outer unstash's behavior.
+  run failInNestedUnstashRestartTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(unstash)
+      .then(handle)
+      .then(crashRestart)
+      .expect(handlers == [2, 3] and preRestart == 2 and postStop == 0 and behavior == 1 and expected == 2 and invariant)
+
+  // After an unstash returns, a later failure under `supervise(restart)` sends
+  // PreRestart to the actor's current behavior.
+  run failAfterUnstashRestartTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(handled(true))
+      .then(finishUnstash)
+      .then(crashRestart)
+      .expect(handlers == [2] and preRestart == 3 and postStop == 0 and behavior == 1 and expected == 3 and invariant)
+
+  // Negative controls (#1906): broken transitions must break `invariant`.
+  // #1713: failing inside an unstash and sending PostStop to the old behavior.
+  run bugPostStopDropsKeptTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(crashBugDropsKept)
+      .expect(handlers == [2, 3, 4] and postStop == 1 and expected == 4 and not(postStopAsPekko) and not(invariant))
+
+  // #1906: failing inside an unstash under `supervise(restart)` and sending
+  // PreRestart to the old behavior instead of the kept unstashed behavior.
+  run bugPreRestartDropsKeptTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(crashRestartBugDropsKept)
+      .expect(handlers == [2, 3, 4] and preRestart == 1 and expected == 4 and not(preRestartAsPekko) and not(invariant))
+
+  // #1906: nested unstash overwrites `kept` with the innermost behavior,
+  // violating `keptOutermost` and sending PostStop to the innermost behavior.
+  run bugNestedUnstashKeepsInnermostTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(unstash)
+      .then(handleBugKeepsInnermost)
+      .expect(kept == 3 and outermostHandling(frames) == 2 and not(keptOutermost) and not(invariant))
+      .then(crash)
+      .expect(handlers == [2, 3] and postStop == 3 and expected == 2 and not(postStopAsPekko) and not(invariant))
+
+  // #1906: supervised restart sends both PostStop and PreRestart.
+  run bugRestartSendsBothSignalsTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(crashRestartBugSendsBothSignals)
+      .expect(handlers == [2, 3, 4] and postStop == 4 and preRestart == 4 and not(failureSignalsOnce) and not(invariant))
 }

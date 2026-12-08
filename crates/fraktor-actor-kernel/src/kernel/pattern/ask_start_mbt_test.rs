@@ -318,8 +318,8 @@ fn an_ask_rejects_each_mutant_of_its_start() {
     // #1299: a stopped recipient is not looked at before the timeout.
     RunMutant {
       name: "stopped-recipient-checked-after-the-timeout",
-      from: "if (r.recipient != Live) { ...r, outcome: RecipientTerminated, deadLetters: r.deadLetters + 1 }\n    else if (timeout == Zero) { ...r, outcome: NotSent }",
-      to: "if (timeout == Zero) { ...r, outcome: NotSent }\n    else if (r.recipient != Live) { ...r, outcome: RecipientTerminated, deadLetters: r.deadLetters + 1 }",
+      from: "else if (r.recipient != Live) { ...r, outcome: RecipientTerminated, deadLetters: r.deadLetters + 1 }\n    else if (timeout != Positive) { ...r, outcome: NotSent }",
+      to: "else if (timeout != Positive) { ...r, outcome: NotSent }\n    else if (r.recipient != Live) { ...r, outcome: RecipientTerminated, deadLetters: r.deadLetters + 1 }",
       run: "stoppedRecipientFailsBeforeTheTimeoutIsCheckedTest",
       at: "AskZero",
       differs,
@@ -327,8 +327,8 @@ fn an_ask_rejects_each_mutant_of_its_start() {
     // #1300: a zero timeout sends the question and times out.
     RunMutant {
       name: "zero-timeout-sends",
-      from: "else if (timeout == Zero) { ...r, outcome: NotSent }",
-      to: "else if (timeout == Zero) { ...r, outcome: TimedOut, delivered: r.delivered + 1 }",
+      from: "else if (r.recipient != Live) { ...r, outcome: RecipientTerminated, deadLetters: r.deadLetters + 1 }\n    else if (timeout != Positive) { ...r, outcome: NotSent }",
+      to: "else if (r.recipient != Live) { ...r, outcome: RecipientTerminated, deadLetters: r.deadLetters + 1 }\n    else if (timeout != Positive) { ...r, outcome: TimedOut, delivered: r.delivered + 1 }",
       run: "zeroTimeoutIsNotSentTest",
       at: "AskZero",
       differs,

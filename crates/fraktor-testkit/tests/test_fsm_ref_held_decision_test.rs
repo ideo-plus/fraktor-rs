@@ -14,14 +14,6 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The replay runs the actor on a dispatcher the recipe names, the hand-driven
-//! default one, whose mailbox runs when the test drives the system: Pekko keeps
-//! a dispatcher a `TestActorRef` or `TestFSMRef` recipe names
-//! (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
-//! calling-thread dispatcher, handles a message on the sender's thread (#259);
-//! the same invariants of that default are not yet modelled or replayed here,
-//! and #1972 rewrites them.
-//!
 //! `TestFsmRef` reads while the machine waits for its parent's decision on
 //! a failure.
 //!
@@ -50,7 +42,6 @@ use std::sync::Arc;
 
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Fsm, FsmState, FsmStopReason, FsmView, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -147,10 +138,9 @@ impl HeldDecision {
     let (generations, raised) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let machine_raised = raised.clone();
     let factory = move || failing_fsm(generations.fetch_add(1, Ordering::Relaxed) + 1, machine_raised.clone());
-    let fsm = TestFsmRef::with_supervisor_and_dispatcher(spec.system_mut(), factory, &parent, DEFAULT_DISPATCHER_ID);
+    let fsm = TestFsmRef::with_supervisor(spec.system_mut(), factory, &parent);
     let dead_letters = spec.system().dead_letters();
     fsm.tell("advance", dead_letters.clone());
-    spec.system_mut().run_until_idle();
     fsm.start_single_timer("named", Message::new("tick"), NEVER);
     fsm.set_state(None, None, Some(NEVER));
     assert_eq!(
@@ -163,7 +153,6 @@ impl HeldDecision {
       | FailIn::TransitionHandler => "fail-in-transition",
     };
     fsm.tell(failing, dead_letters);
-    assert!(spec.system_mut().run_one(), "the machine handles its failing message");
     assert_eq!(raised.load(Ordering::Relaxed), 1, "fixed input: the machine has failed");
     assert_eq!(decisions.load(Ordering::Relaxed), 0, "fixed input: the parent's decision is still pending");
     assert!(!spec.system().is_actor_terminated(&fsm.actor_ref()), "fixed input: the machine is suspended, not stopped");
@@ -708,12 +697,13 @@ impl WaitingDecision {
   /// the parent decide, and lets the machine take the decision. The
   /// child's dispatcher determines whether its stop finishes in that turn.
   fn new(directive: Directive, kind: ChildKind) -> Self {
-    let mut world = Self::with_queued_decision(directive, kind);
+    let mut world = Self::before_parent_decision(directive, kind);
     world.step();
+    assert_eq!(world.decisions(), 1, "fixed input: the parent has decided");
     world
   }
 
-  fn with_queued_decision(directive: Directive, kind: ChildKind) -> Self {
+  fn before_parent_decision(directive: Directive, kind: ChildKind) -> Self {
     let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
     let decisions = Arc::new(AtomicUsize::new(0));
     let parent_decisions = decisions.clone();
@@ -724,7 +714,7 @@ impl WaitingDecision {
     let (generations, raised) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let (machine_generations, machine_raised) = (generations.clone(), raised.clone());
     let factory = move || failing_fsm(machine_generations.fetch_add(1, Ordering::Relaxed) + 1, machine_raised.clone());
-    let fsm = TestFsmRef::with_supervisor_and_dispatcher(spec.system_mut(), factory, &parent, DEFAULT_DISPATCHER_ID);
+    let fsm = TestFsmRef::with_supervisor(spec.system_mut(), factory, &parent);
     let (child, calling_thread_child) = match kind {
       | ChildKind::Plain => {
         let strategy = SupervisorStrategy::one_for_one(10).with_logging_enabled(false);
@@ -738,17 +728,11 @@ impl WaitingDecision {
     spec.system_mut().run_until_idle();
     let dead_letters = spec.system().dead_letters();
     fsm.tell("advance", dead_letters.clone());
-    spec.system_mut().run_until_idle();
     fsm.start_single_timer("named", Message::new("tick"), NEVER);
     fsm.set_state(None, None, Some(NEVER));
     fsm.tell("fail-in-state", dead_letters);
-    assert!(spec.system_mut().run_one(), "the machine handles its failing message");
     assert_eq!(raised.load(Ordering::Relaxed), 1, "fixed input: the machine has failed");
-    let mut world =
-      Self { spec, decisions, generations, step_boundary, child, _calling_thread_child: calling_thread_child, fsm };
-    world.step();
-    assert_eq!(world.decisions(), 1, "fixed input: the parent has decided");
-    world
+    Self { spec, decisions, generations, step_boundary, child, _calling_thread_child: calling_thread_child, fsm }
   }
 
   /// Runs the system turns queued so far and stops at the idle actor's
@@ -792,7 +776,7 @@ fn retained_after(directive: Directive, control: Control) -> ControlReads {
 
 #[test]
 fn direct_controls_leave_a_queued_restart_for_the_mailbox() {
-  let mut world = WaitingDecision::with_queued_decision(Directive::Restart, ChildKind::CallingThread);
+  let mut world = WaitingDecision::before_parent_decision(Directive::Restart, ChildKind::CallingThread);
   assert_eq!(read(&world.fsm), Ok(failed_instance()));
 
   Control::SetState.apply(&world.fsm);
@@ -803,6 +787,7 @@ fn direct_controls_leave_a_queued_restart_for_the_mailbox() {
   let reads = Reads { state_name: 1, named_timer: false, ..failed_instance() };
   assert_eq!(read_after_control(&world.fsm), Ok(ControlReads { reads, other_timer: true }));
   assert!(!world.child_stopped());
+  assert_eq!(world.decisions(), 0);
 
   world.step();
   assert!(world.child_stopped());
@@ -882,9 +867,8 @@ fn cancel_timer_while_a_restart_waits_for_a_plain_child_cancels_it_on_the_retain
 #[test]
 fn calls_during_restart_wait_leave_the_queued_child_termination_notice_pending() {
   let mut world = WaitingDecision::new(Directive::Restart, ChildKind::Plain);
-  world.step();
-  assert!(world.child_stopped(), "the child has stopped and queued its notice");
-  assert_eq!(world.generations.load(Ordering::Relaxed), 1, "the machine has yet to handle the notice");
+  assert!(!world.child_stopped(), "the plain child has not stopped yet");
+  assert_eq!(world.generations.load(Ordering::Relaxed), 1, "the machine waits for the child before finishRecreate");
 
   world.fsm.start_single_timer("other", Message::new("tick"), NEVER);
   assert_eq!(read_after_control(&world.fsm), Ok(retained_after(Directive::Restart, Control::StartSingleTimer)));
@@ -892,8 +876,10 @@ fn calls_during_restart_wait_leave_the_queued_child_termination_notice_pending()
   assert!(!world.fsm.is_timer_active("other"));
   world.fsm.set_state(Some(1), None, None);
   assert_eq!(read_after_control(&world.fsm), Ok(retained_after(Directive::Restart, Control::SetState)));
+  assert!(!world.child_stopped(), "direct controls do not drive the child's stop");
 
   world.spec.system_mut().run_until_idle();
+  assert!(world.child_stopped());
   assert_eq!(read_after_control(&world.fsm), Ok(restarted_instance()));
   world.spec.terminate();
 }

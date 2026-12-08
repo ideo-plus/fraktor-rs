@@ -18,12 +18,13 @@
 //! against the selections of a system, via `quint-connect`.
 //!
 //! Each trace gets a system with a recorder of dead letters. Incarnation `k`
-//! is an actor named `anchor` under the user guardian that creates a child
-//! `child` as it starts; the child reports `k` for every message it gets.
+//! is an actor named `anchor` under the user guardian that creates children
+//! `child` and `child2` as it starts; each child reports `k` for every message
+//! it gets.
 //!
 //! - `spawn`: creates the next incarnation of `anchor`.
 //! - `spawnDrawingNext`: creates the next incarnation of `anchor`, and draws
-//!   the identifier of the one after it before this one creates its child,
+//!   the identifier of the one after it before this one creates its children,
 //!   as a creation on another thread does (#1952).
 //! - `stop`: stops the live incarnation and runs until it terminated.
 //! - `makeSelection`: the live incarnation makes
@@ -39,6 +40,12 @@
 //!   `ActorSelection::from_path(<handle of the child of k>, "..")`.
 //! - `sendUpFromMissing` and `bugSendUpFromMissing`: a message to
 //!   `ActorSelection::from_path(<resolved /user/anchor/missing>, "..")`.
+//! - `identifyWildcardAll(k)`, `identifyWildcardSingle(k)`,
+//!   `identifyWildcardFanOutMissing(k)`, `identifyWildcardSingleMissing(k)`,
+//!   `identifyParentSibling(k)`, `identifyParentWildcard(k)`,
+//!   `identifyMissing`, `identifyDeadLetters` and their `bug` forms:
+//!   `Identify` sends exercising `*` / `?`, relative parent `..`, wildcard
+//!   fan-out suppression, and `ActorIdentity(None)` (#1883).
 //!
 //! After each step the system runs until idle. `delivered` is read from what
 //! the system did with the last message: the incarnation whose anchor or
@@ -61,7 +68,7 @@ use quint_connect::{
 use serde::Deserialize;
 
 use crate::kernel::{
-  actor::{Actor, ActorContext, ActorSelection, DeadLetter, Props},
+  actor::{Actor, ActorContext, ActorIdentity, ActorSelection, DeadLetter, Identify, Props},
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   event::EventClass,
@@ -77,11 +84,15 @@ const SAMPLES: usize = 60;
 const STEPS: usize = 10;
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SelectionIncarnationState {
   live: i64,
   held: i64,
   created: i64,
   delivered: i64,
+  delivered_count: i64,
+  identity_none_count: i64,
+  dead_letter_count: i64,
   named: i64,
 }
 
@@ -99,7 +110,7 @@ impl Actor for Child {
 struct Anchor {
   incarnation: i64,
   received: mpsc::Sender<i64>,
-  children: mpsc::Sender<ActorRef>,
+  children: mpsc::Sender<(ActorRef, ActorRef)>,
   selection: Arc<Mutex<Option<ActorSelection>>>,
 }
 
@@ -110,7 +121,11 @@ impl Actor for Anchor {
     let child = context
       .actor_of(Props::new(move || Child { incarnation, received: received.clone() }), "child")
       .expect("the child name is free");
-    self.children.send(child).ok();
+    let received2 = self.received.clone();
+    let child2 = context
+      .actor_of(Props::new(move || Child { incarnation, received: received2.clone() }), "child2")
+      .expect("the child2 name is free");
+    self.children.send((child, child2)).ok();
   }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
@@ -128,13 +143,19 @@ struct World {
   received_to: mpsc::Sender<i64>,
   received: mpsc::Receiver<i64>,
   dead: mpsc::Receiver<()>,
+  identify_reply_to: ActorRef,
+  identify_replies: mpsc::Receiver<Option<ActorRef>>,
   selection: Arc<Mutex<Option<ActorSelection>>>,
   child_uids: Vec<i32>,
   anchors: Vec<ActorRef>,
   children: Vec<ActorRef>,
+  children2: Vec<ActorRef>,
   live: Option<(i64, ActorRef)>,
   held: Option<(i64, ActorSelection)>,
   delivered: i64,
+  delivered_count: i64,
+  identity_none_count: i64,
+  dead_letter_count: i64,
   named: i64,
 }
 
@@ -151,6 +172,12 @@ impl World {
       system.event_stream().subscribe(Some(dead_recorder), EventClass::of::<DeadLetter>()),
       "the recorder subscribes"
     );
+    let (id_to, identify_replies) = mpsc::channel();
+    let identify_reply_to = system.function_ref("identifyReply", move |_: Option<&ActorRef>, message: Message| {
+      if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
+        id_to.send(identity.actor_ref().cloned()).ok();
+      }
+    });
     system.run_until_idle();
     let (received_to, received) = mpsc::channel();
     Self {
@@ -158,13 +185,19 @@ impl World {
       received_to,
       received,
       dead,
+      identify_reply_to,
+      identify_replies,
       selection: Arc::new(Mutex::new(None)),
       child_uids: Vec::new(),
       anchors: Vec::new(),
       children: Vec::new(),
+      children2: Vec::new(),
       live: None,
       held: None,
       delivered: -1,
+      delivered_count: -1,
+      identity_none_count: 0,
+      dead_letter_count: 0,
       named: 0,
     }
   }
@@ -190,9 +223,10 @@ impl World {
       Executor::lend(self.system.executor_for_test(), |executor| executor.draw_actor_id_ahead(anchor.path()));
     }
     self.system.run_until_idle();
-    let child = children.try_recv().map_err(|_| std::io::Error::other("the anchor created no child"))?;
+    let (child, child2) = children.try_recv().map_err(|_| std::io::Error::other("the anchor created no children"))?;
     self.child_uids.push(child.uid());
     self.children.push(child);
+    self.children2.push(child2);
     self.anchors.push(anchor.clone());
     self.live = Some((incarnation, anchor));
     self.quiet();
@@ -266,6 +300,58 @@ impl World {
     Ok(())
   }
 
+  fn identify_from_anchor(&mut self, incarnation: i64, path: &str) -> Result {
+    let anchor = Self::of_incarnation(&self.anchors, incarnation)?;
+    self.identify(&ActorSelection::from_path(anchor, path), incarnation);
+    Ok(())
+  }
+
+  fn identify_from_child(&mut self, incarnation: i64, path: &str) -> Result {
+    let child = Self::of_incarnation(&self.children, incarnation)?;
+    self.identify(&ActorSelection::from_path(child, path), incarnation);
+    Ok(())
+  }
+
+  fn identify_system_path(&mut self, path: &str) {
+    let selection = self.system.actor_selection_from_string(path);
+    self.identify(&selection, 0);
+  }
+
+  fn incarnation_of(&self, actor: &ActorRef) -> Option<i64> {
+    for (idx, ((anchor, child), child2)) in
+      self.anchors.iter().zip(self.children.iter()).zip(self.children2.iter()).enumerate()
+    {
+      if actor == anchor || actor == child || actor == child2 {
+        return i64::try_from(idx + 1).ok();
+      }
+    }
+    None
+  }
+
+  fn identify(&mut self, selection: &ActorSelection, named: i64) {
+    selection.tell(Identify::new(1_u64), self.identify_reply_to.clone());
+    self.system.run_until_idle();
+    let replies: Vec<Option<ActorRef>> = self.identify_replies.try_iter().collect();
+    let dead = self.dead.try_iter().count();
+    let mut some_incarnations = Vec::new();
+    let mut none_count = 0_i64;
+    for reply in replies {
+      match reply {
+        | Some(actor) => some_incarnations.push(self.incarnation_of(&actor).unwrap_or(-2)),
+        | None => none_count += 1,
+      }
+    }
+    self.delivered = match some_incarnations.as_slice() {
+      | [] => 0,
+      | [first, rest @ ..] if rest.iter().all(|inc| inc == first) => *first,
+      | _ => -2,
+    };
+    self.delivered_count = i64::try_from(some_incarnations.len()).unwrap_or(-2);
+    self.identity_none_count = none_count;
+    self.dead_letter_count = i64::try_from(dead).unwrap_or(-2);
+    self.named = named;
+  }
+
   fn send(&mut self, selection: &ActorSelection, named: i64) {
     let sender = self.system.dead_letters();
     selection.tell("ping", sender);
@@ -277,6 +363,9 @@ impl World {
       | ([], 1) => 0,
       | _ => -2,
     };
+    self.delivered_count = i64::try_from(reached.len()).unwrap_or(-2);
+    self.identity_none_count = 0;
+    self.dead_letter_count = i64::try_from(dead).unwrap_or(-2);
     self.named = named;
   }
 
@@ -285,7 +374,11 @@ impl World {
   fn quiet(&mut self) {
     while self.received.try_recv().is_ok() {}
     while self.dead.try_recv().is_ok() {}
+    while self.identify_replies.try_recv().is_ok() {}
     self.delivered = -1;
+    self.delivered_count = -1;
+    self.identity_none_count = 0;
+    self.dead_letter_count = 0;
     self.named = 0;
   }
 }
@@ -309,6 +402,9 @@ impl State<SelectionIncarnationDriver> for SelectionIncarnationState {
       held: world.held.as_ref().map_or(0, |(incarnation, _)| *incarnation),
       created: i64::try_from(world.child_uids.len())?,
       delivered: world.delivered,
+      delivered_count: world.delivered_count,
+      identity_none_count: world.identity_none_count,
+      dead_letter_count: world.dead_letter_count,
       named: world.named,
     })
   }
@@ -348,6 +444,38 @@ impl Driver for SelectionIncarnationDriver {
         let incarnation = pick_i64(step, "k")?;
         self.world()?.send_to_parent(incarnation)
       },
+      | "identifyWildcardAll" | "bugIdentifyWildcardAll" => {
+        let incarnation = pick_i64(step, "k")?;
+        self.world()?.identify_from_anchor(incarnation, "*")
+      },
+      | "identifyWildcardSingle" | "bugIdentifyWildcardSingleMatchesTwo" => {
+        let incarnation = pick_i64(step, "k")?;
+        self.world()?.identify_from_anchor(incarnation, "child?")
+      },
+      | "identifyWildcardFanOutMissing" | "bugIdentifyWildcardFanOutRepliesNone" => {
+        let incarnation = pick_i64(step, "k")?;
+        self.world()?.identify_from_anchor(incarnation, "*/missing")
+      },
+      | "identifyWildcardSingleMissing" => {
+        let incarnation = pick_i64(step, "k")?;
+        self.world()?.identify_from_anchor(incarnation, "child?/missing")
+      },
+      | "identifyParentSibling" | "bugIdentifyParentSibling" => {
+        let incarnation = pick_i64(step, "k")?;
+        self.world()?.identify_from_child(incarnation, "../child2")
+      },
+      | "identifyParentWildcard" => {
+        let incarnation = pick_i64(step, "k")?;
+        self.world()?.identify_from_child(incarnation, "../*")
+      },
+      | "identifyMissing" | "bugIdentifyMissingPublishesDeadLetter" | "bugIdentifyMissingDrops" => {
+        self.world()?.identify_system_path("/user/anchor/missing");
+        Ok(())
+      },
+      | "identifyDeadLetters" => {
+        self.world()?.identify_system_path("/deadLetters");
+        Ok(())
+      },
       | other => Err(std::io::Error::other(format!("unexpected selection incarnation action `{other}`")).into()),
     }
   }
@@ -385,13 +513,31 @@ fn bug_config(step: &str) -> Config<RunConfig> {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_deliver_to_a_later_incarnation() {
-  assert_all_rejected(["stepBugHeld", "stepBugUid", "stepBugParent", "stepBugIdOrder", "stepBugMissing"].map(|step| {
-    rejected_as_named(
-      step,
-      SelectionIncarnationDriver::default(),
-      None,
-      |model, rust| model.delivered != rust.delivered,
-      |observed| run_test(observed, bug_config(step)),
-    )
-  }));
+  assert_all_rejected(
+    [
+      "stepBugHeld",
+      "stepBugUid",
+      "stepBugParent",
+      "stepBugIdOrder",
+      "stepBugMissing",
+      "stepBugWildcard",
+      "stepBugWildcardFanOut",
+      "stepBugParentSibling",
+      "stepBugIdentifyMissing",
+    ]
+    .map(|step| {
+      rejected_as_named(
+        step,
+        SelectionIncarnationDriver::default(),
+        None,
+        |model, rust| {
+          model.delivered != rust.delivered
+            || model.delivered_count != rust.delivered_count
+            || model.identity_none_count != rust.identity_none_count
+            || model.dead_letter_count != rust.dead_letter_count
+        },
+        |observed| run_test(observed, bug_config(step)),
+      )
+    }),
+  );
 }

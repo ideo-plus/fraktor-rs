@@ -417,7 +417,7 @@ fn an_event_stream_must_manage_log_levels() {
   let mut spec = FraktorSpec::new("EventStreamSpec");
   let bus = EventStream::new(spec.system().downgrade(), false);
   let logger = spec.system_mut().actor_of(Props::new(MyLog::new));
-  bus.start_default_loggers(&[logger], LogLevel::Info);
+  bus.start_default_loggers(&[logger], LogLevel::Info).expect("the loggers start");
 
   bus.publish(SetTarget { target: spec.test_actor() });
   spec.expect_msg("OK");

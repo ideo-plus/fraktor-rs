@@ -102,7 +102,7 @@ fn one_second() -> Duration {
 // returns the logger.
 fn logger_forwarding_to_test_actor(spec: &mut FraktorSpec, bus: &EventStream, level: LogLevel) -> ActorRef {
   let logger = spec.system_mut().actor_of(Props::new(MyLog::new));
-  bus.start_default_loggers(core::slice::from_ref(&logger), level);
+  bus.start_default_loggers(core::slice::from_ref(&logger), level).expect("the loggers start");
   bus.publish(SetTarget { target: spec.test_actor() });
   spec.expect_msg("OK");
   logger
@@ -120,7 +120,7 @@ fn start_default_loggers_must_drop_the_channels_a_lower_restart_does_not_accept(
   let bus = EventStream::new(spec.system().downgrade(), false);
   let logger = logger_forwarding_to_test_actor(&mut spec, &bus, LogLevel::Debug);
 
-  bus.start_default_loggers(&[logger], LogLevel::Warning);
+  bus.start_default_loggers(&[logger], LogLevel::Warning).expect("the loggers start");
   bus.publish(Info::new(String::new(), 0, "info"));
   bus.publish(Debug::new(String::new(), 0, "debug"));
   bus.publish(Warning::new(String::new(), 0, "warning"));
@@ -141,7 +141,7 @@ fn start_default_loggers_must_keep_the_channels_a_lower_restart_accepts() {
   let bus = EventStream::new(spec.system().downgrade(), false);
   let logger = logger_forwarding_to_test_actor(&mut spec, &bus, LogLevel::Debug);
 
-  bus.start_default_loggers(&[logger], LogLevel::Warning);
+  bus.start_default_loggers(&[logger], LogLevel::Warning).expect("the loggers start");
   bus.publish(Warning::new(String::new(), 0, "warning"));
   bus.publish(Error::new(String::new(), 0, "error"));
 
@@ -164,7 +164,7 @@ fn start_default_loggers_must_not_duplicate_a_same_level_restart() {
   let bus = EventStream::new(spec.system().downgrade(), false);
   let logger = logger_forwarding_to_test_actor(&mut spec, &bus, LogLevel::Info);
 
-  bus.start_default_loggers(&[logger], LogLevel::Info);
+  bus.start_default_loggers(&[logger], LogLevel::Info).expect("the loggers start");
   bus.publish(Info::new(String::new(), 0, "info"));
   spec.within(default_timeout(), |spec| {
     let first: Info = spec.expect_msg_type();

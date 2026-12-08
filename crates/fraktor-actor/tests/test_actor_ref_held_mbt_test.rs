@@ -14,14 +14,6 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The replay runs the actor on a dispatcher the recipe names, the hand-driven
-//! default one, whose mailbox runs when the test drives the system: Pekko keeps
-//! a dispatcher a `TestActorRef` or `TestFSMRef` recipe names
-//! (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
-//! calling-thread dispatcher, handles a message on the sender's thread (#259);
-//! the same invariants of that default are not yet modelled or replayed here,
-//! and #1972 rewrites them.
-//!
 //! Replays the traces of `specs/test_actor_ref_held.qnt` against a real
 //! `TestActorRef`.
 //!
@@ -56,7 +48,6 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::supervision::{Directive, SupervisorStrategy};
@@ -167,7 +158,20 @@ impl Target {
   }
 }
 
+struct IdleGrandchild;
+
+impl Actor for IdleGrandchild {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
 impl Actor for Target {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    // A plain hand-driven grandchild defers `finishRecreate` until its own
+    // termination turn, so a failing `post_restart` on CallingThread `c` runs
+    // outside `b`'s system-message drain and leaves `b`'s second decision pending.
+    let _ = context.actor_of(Props::new(|| IdleGrandchild), "grandchild").expect("grandchild starts");
+  }
+
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
     if message.is::<UserMsg>() {
       self.snap.count += 1;
@@ -243,9 +247,6 @@ impl World {
       target.publish();
       target
     });
-    // The replay drives every delivery by hand, so `c` names the hand-driven
-    // default dispatcher (see the module comment, #259).
-    let props = props.with_dispatcher(DEFAULT_DISPATCHER_ID);
     let c = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &b);
     spec.system_mut().run_until_idle();
     Self { spec, shared, step_boundary, c, pending: None, last_read: ReadView::none() }
@@ -264,11 +265,11 @@ impl World {
         let slot = if who == "a" { &self.shared.a } else { &self.shared.b };
         let node = slot.lock().unwrap().clone().ok_or_else(|| format!("{who} is not published"))?;
         node.tell(Fail, sender);
+        if !self.spec.system_mut().run_one() {
+          return Err(format!("{who} did not take its failing message"));
+        }
       },
       | _ => return Err(format!("unknown actor `{who}`")),
-    }
-    if !self.spec.system_mut().run_one() {
-      return Err(format!("{who} did not take its failing message"));
     }
     self.pending = Some(who.to_string());
     Ok(())
@@ -502,20 +503,27 @@ fn replays_the_model_traces_of_seed_0x1737_from_a_fatally_marked_b() {
 // from each at a read.
 #[test]
 fn departs_from_the_traces_of_each_read_bug() {
-  for (bug, json) in [
+  for (bug, expected_action, json) in [
     (
       "probe_drives_every_decision",
+      "(read)",
       include_str!("fixtures/test_actor_ref_held/mutant-probe_drives_every_decision.json"),
     ),
-    ("own_failure_only", include_str!("fixtures/test_actor_ref_held/mutant-own_failure_only.json")),
-    ("parent_only", include_str!("fixtures/test_actor_ref_held/mutant-parent_only.json")),
-    ("ancestor_perpetrator_only", include_str!("fixtures/test_actor_ref_held/mutant-ancestor_perpetrator_only.json")),
-    ("direct_while_running", include_str!("fixtures/test_actor_ref_held/mutant-direct_while_running.json")),
+    ("own_failure_only", "(read)", include_str!("fixtures/test_actor_ref_held/mutant-own_failure_only.json")),
+    ("parent_only", "(read)", include_str!("fixtures/test_actor_ref_held/mutant-parent_only.json")),
+    (
+      "ancestor_perpetrator_only",
+      "(read)",
+      include_str!("fixtures/test_actor_ref_held/mutant-ancestor_perpetrator_only.json"),
+    ),
+    (
+      "send_user_queues_while_running",
+      "(sendUser)",
+      include_str!("fixtures/test_actor_ref_held/mutant-send_user_queues_while_running.json"),
+    ),
   ] {
     let divergence = divergence(&format!("0x1737 ({bug})"), json);
-    assert!(
-      divergence.as_deref().is_some_and(|text| text.contains("(read): the model and the port diverge")),
-      "{bug}: {divergence:?}"
-    );
+    let expected = format!("{expected_action}: the model and the port diverge");
+    assert!(divergence.as_deref().is_some_and(|text| text.contains(&expected)), "{bug}: {divergence:?}");
   }
 }
