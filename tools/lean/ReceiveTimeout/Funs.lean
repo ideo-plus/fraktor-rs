@@ -70,7 +70,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.impl.version
   ok self.version
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::scheduled]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 56:2-61:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 61:2-66:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.scheduled
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
@@ -84,7 +84,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.scheduled
   | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired => ok none
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::set_receive_timeout]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 65:2-68:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 70:2-73:3
     Visibility: public -/
 def
   receive_timeout.receive_timeout_state.ReceiveTimeoutState.set_receive_timeout
@@ -144,7 +144,7 @@ impl_def
 }
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::cancel_task]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 71:2-76:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 76:2-81:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.cancel_task
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
@@ -167,7 +167,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.cancel_task
   else ok self
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::clear_scheduled]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 81:2-85:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 86:2-90:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.clear_scheduled
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
@@ -185,7 +185,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.clear_scheduled
   | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired => ok self
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::needs_schedule]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 90:2-92:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 95:2-97:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.needs_schedule
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState)
@@ -211,7 +211,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.needs_schedule
   else ok false
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::check]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 98:2-111:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 103:2-116:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.check
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState)
@@ -256,7 +256,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.check
       else ok self
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::check_zero_timeout]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 120:2-128:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 125:2-133:3
     Visibility: public -/
 def
   receive_timeout.receive_timeout_state.ReceiveTimeoutState.check_zero_timeout
@@ -292,7 +292,7 @@ def
     else ok (false, self)
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::move_deadline]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 133:2-137:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 138:2-142:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.move_deadline
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState)
@@ -314,7 +314,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.move_deadline
   | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired => ok self
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::mark_fired]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 141:2-143:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 146:2-148:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.mark_fired
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :

@@ -52,6 +52,11 @@ impl ReceiveTimeoutState {
     self.version
   }
 
+  /// The current task state of the receive timeout.
+  pub fn task(&self) -> ReceiveTimeoutTask {
+    self.task
+  }
+
   /// The scheduled firing, when one is still to run.
   pub fn scheduled(&self) -> Option<(Duration, Duration)> {
     match self.task {

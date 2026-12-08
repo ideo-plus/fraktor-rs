@@ -18,7 +18,9 @@
 
 use core::time::Duration;
 
-use fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutState as DomainReceiveTimeoutState;
+use fraktor_actor_kernel_domain::receive_timeout::{
+  ReceiveTimeoutState as DomainReceiveTimeoutState, ReceiveTimeoutTask as DomainReceiveTimeoutTask,
+};
 
 use crate::kernel::actor::ReceiveTimeoutSetting;
 
@@ -89,5 +91,38 @@ impl ReceiveTimeoutState {
   /// Marks the scheduled firing as fired.
   pub(crate) fn mark_fired(&mut self) {
     self.0.mark_fired();
+  }
+}
+
+impl core::fmt::Debug for ReceiveTimeoutState {
+  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match self.0.task() {
+      | DomainReceiveTimeoutTask::Empty => {
+        write!(
+          formatter,
+          "ReceiveTimeoutState {{ timeout: {:?}, task: Empty, version: {} }}",
+          self.setting(),
+          self.version()
+        )
+      },
+      | DomainReceiveTimeoutTask::Scheduled { deadline, timeout } => {
+        write!(
+          formatter,
+          "ReceiveTimeoutState {{ timeout: {:?}, task: Scheduled {{ deadline: {:?}, timeout: {:?} }}, version: {} }}",
+          self.setting(),
+          deadline,
+          timeout,
+          self.version()
+        )
+      },
+      | DomainReceiveTimeoutTask::Fired => {
+        write!(
+          formatter,
+          "ReceiveTimeoutState {{ timeout: {:?}, task: Fired, version: {} }}",
+          self.setting(),
+          self.version()
+        )
+      },
+    }
   }
 }
