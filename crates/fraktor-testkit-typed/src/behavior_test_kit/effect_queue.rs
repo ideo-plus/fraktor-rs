@@ -19,7 +19,7 @@
 
 use std::{
   collections::VecDeque,
-  mem,
+  panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
   sync::{Arc, Mutex, PoisonError},
 };
 
@@ -28,10 +28,10 @@ use crate::behavior_test_kit::effect::Effect;
 /// Records an effect into the queue a queue forwards to.
 type Forward<T> = Arc<dyn Fn(Effect<T>) + Send + Sync>;
 
-/// The recorded effects and optional forwarding target, guarded by one lock so
-/// concurrent `push` and `forward_into` cannot strand an effect in the old
-/// queue.
-type QueueState<T> = (VecDeque<Effect<T>>, Option<Forward<T>>);
+/// The buffered effects, optional forwarding target, and whether a drainer is
+/// currently forwarding buffered effects in FIFO order. Guarded by one lock so
+/// concurrent `push` and `forward_into` neither lose nor reorder effects.
+type QueueState<T> = (VecDeque<Effect<T>>, Option<Forward<T>>, bool);
 
 /// The effects an actor recorded, oldest first.
 ///
@@ -48,23 +48,24 @@ pub(crate) struct EffectQueue<T: 'static> {
 impl<T: 'static> EffectQueue<T> {
   /// Creates an empty queue.
   pub(crate) fn new() -> Self {
-    Self { state: Arc::new(Mutex::new((VecDeque::new(), None))) }
+    Self { state: Arc::new(Mutex::new((VecDeque::new(), None, false))) }
   }
 
   /// Records `effect`, after the ones recorded before it.
   pub(crate) fn push(&self, effect: Effect<T>) {
-    let pending = {
+    let should_drain = {
       let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-      match &state.1 {
-        | Some(forward) => Some((Arc::clone(forward), effect)),
-        | None => {
-          state.0.push_back(effect);
-          None
-        },
+      let (effects, forward, draining) = &mut *state;
+      effects.push_back(effect);
+      if forward.is_some() && !*draining {
+        *draining = true;
+        true
+      } else {
+        false
       }
     };
-    if let Some((forward, effect)) = pending {
-      forward(effect);
+    if should_drain {
+      self.drain_forwarded();
     }
   }
 
@@ -86,17 +87,55 @@ impl<T: 'static> EffectQueue<T> {
     target: EffectQueue<U>,
     map: impl Fn(T) -> U + Clone + Send + Sync + 'static,
   ) {
-    let forward_target = target.clone();
-    let forward_map = map.clone();
-    let forward: Forward<T> =
-      Arc::new(move |effect: Effect<T>| forward_target.push(effect.map_message(forward_map.clone())));
-    let (recorded, previous) = {
+    let forward: Forward<T> = Arc::new(move |effect: Effect<T>| target.push(effect.map_message(map.clone())));
+    let (previous, should_drain) = {
       let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-      (mem::take(&mut state.0), state.1.replace(forward))
+      let (effects, forward_slot, draining) = &mut *state;
+      let previous = forward_slot.replace(forward);
+      let should_drain = if !*draining && !effects.is_empty() {
+        *draining = true;
+        true
+      } else {
+        false
+      };
+      (previous, should_drain)
     };
     drop(previous);
-    for effect in recorded {
-      target.push(effect.map_message(map.clone()));
+    if should_drain {
+      self.drain_forwarded();
+    }
+  }
+
+  fn drain_forwarded(&self) {
+    loop {
+      let next = {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (effects, forward, draining) = &mut *state;
+        match forward {
+          | Some(forward) => match effects.pop_front() {
+            | Some(effect) => Some((Arc::clone(forward), effect)),
+            | None => {
+              *draining = false;
+              None
+            },
+          },
+          | None => {
+            *draining = false;
+            None
+          },
+        }
+      };
+      let Some((forward, effect)) = next else {
+        break;
+      };
+      if let Err(payload) = catch_unwind(AssertUnwindSafe(|| forward(effect))) {
+        {
+          let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+          let (_, _, draining) = &mut *state;
+          *draining = false;
+        }
+        resume_unwind(payload);
+      }
     }
   }
 }

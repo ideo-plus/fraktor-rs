@@ -319,15 +319,25 @@ fn a_child_keeps_the_order_of_its_records_across_its_start_scheduler_and_its_con
 }
 
 #[test]
-fn concurrent_timer_scheduling_and_child_take_over_loses_no_effects() {
+fn concurrent_timer_scheduling_and_child_take_over_preserves_all_effects_in_order() {
   const ROUNDS: usize = 32;
+  const PRE_COUNT: usize = 8;
   const CALLS_PER_ROUND: usize = 64;
+
+  let expected_keys: Vec<TimerKey> = (0..PRE_COUNT)
+    .map(|index| TimerKey::from(format!("pre-{index}")))
+    .chain((0..CALLS_PER_ROUND).map(|index| TimerKey::from(format!("bg-{index}"))))
+    .collect();
 
   for _ in 0..ROUNDS {
     let timers_slot: Arc<Mutex<Option<TimerScheduler<Msg>>>> = Arc::new(Mutex::new(None));
     let timers_in = Arc::clone(&timers_slot);
     let child = Behaviors::setup(move |context| {
-      *timers_in.lock().unwrap() = Some(context.timer_scheduler());
+      let timers = context.timer_scheduler();
+      for index in 0..PRE_COUNT {
+        timers.start_single_timer(format!("pre-{index}"), Msg::Tick("pre"), Duration::from_secs(1));
+      }
+      *timers_in.lock().unwrap() = Some(timers);
       Behaviors::ignore::<Msg>()
     });
     let child_slot: Arc<Mutex<Option<ActorRef<Msg>>>> = Arc::new(Mutex::new(None));
@@ -345,7 +355,7 @@ fn concurrent_timer_scheduling_and_child_take_over_loses_no_effects() {
     let handle = thread::spawn(move || {
       bg_barrier.wait();
       for index in 0..CALLS_PER_ROUND {
-        timers.start_single_timer(format!("k{index}"), Msg::Tick("bg"), Duration::from_secs(1));
+        timers.start_single_timer(format!("bg-{index}"), Msg::Tick("bg"), Duration::from_secs(1));
       }
     });
 
@@ -353,6 +363,14 @@ fn concurrent_timer_scheduling_and_child_take_over_loses_no_effects() {
     let child_kit = testkit.child_test_kit(&child_ref);
     handle.join().expect("background scheduler thread did not panic");
 
-    assert_eq!(child_kit.retrieve_all_effects().len(), CALLS_PER_ROUND);
+    let recorded_keys: Vec<TimerKey> = child_kit
+      .retrieve_all_effects()
+      .into_iter()
+      .map(|effect| match effect {
+        | Effect::TimerScheduled(scheduled) => scheduled.key().clone(),
+        | other => panic!("unexpected effect {other:?}"),
+      })
+      .collect();
+    assert_eq!(recorded_keys, expected_keys);
   }
 }
