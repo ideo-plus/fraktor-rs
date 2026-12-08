@@ -246,6 +246,13 @@ impl RoutedEndpoint {
     }
   }
 
+  /// Stops holding messages when the pool could not start, dropping any held
+  /// messages outside the lock without calling the resizer.
+  pub(crate) fn abandon_holding(&self) {
+    let held = self.starting.with(Option::take);
+    drop(held);
+  }
+
   fn send_started(&self, recipient: &ActorRef, message: Message, sender: ActorRef) {
     let envelope = Envelope::without_recipient(message, sender);
     let result = if Self::is_management_message(envelope.message()) {

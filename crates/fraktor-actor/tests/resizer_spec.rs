@@ -30,7 +30,7 @@
 use core::time::Duration;
 use std::sync::{
   atomic::{AtomicUsize, Ordering},
-  Arc,
+  Arc, Mutex,
 };
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -534,4 +534,69 @@ fn a_message_sent_to_a_child_pool_in_its_initial_resize_reaches_a_routee() {
   parent.tell(1_u32, system.dead_letters());
   system.run_until_idle();
   assert_eq!(latch.count(), 1, "the message the resize sent reached a routee");
+}
+
+/// A resizer that sends its own pool a message during the initial resize and
+/// then throws when `is_time_for_resize` runs for that held message.
+struct ThrowingAfterHoldResizer {
+  system: WeakActorSystem,
+  latch: Latch,
+}
+
+impl Resizer for ThrowingAfterHoldResizer {
+  fn is_time_for_resize(&self, message_counter: u64) -> bool {
+    assert!(message_counter == 0, "is_time_for_resize failed while draining held messages");
+    true
+  }
+
+  fn resize(&self, current_routees: &[Routee]) -> i32 {
+    let path = ActorPath::from_string("pekko://ResizerSpec/user/parent/router").expect("a valid path");
+    let pool = self.system.resolve_actor_ref(&path);
+    pool.tell(self.latch.clone(), pool.clone());
+    2 - i32::try_from(current_routees.len()).expect("a small pool")
+  }
+}
+
+struct ThrowingAfterHoldParent {
+  latch: Latch,
+  outcome: Arc<Mutex<Option<String>>>,
+}
+
+impl Actor for ThrowingAfterHoldParent {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    let resizer = ThrowingAfterHoldResizer { system: context.system(), latch: self.latch.clone() };
+    let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
+    let error = context
+      .actor_of(Props::new(|| TestActor).with_router(pool), "router")
+      .expect_err("throwing while draining held messages refuses the pool");
+    let ActorCreationError::Configuration(error) = error else {
+      panic!("expected ConfigurationException, got {error:?}");
+    };
+    let cause = error.with_cause_ref::<&'static str, _>(|message| *message).expect("cause is readable");
+    assert_eq!(cause, Some("is_time_for_resize failed while draining held messages"));
+    *self.outcome.lock().unwrap() = Some(format!("{error}"));
+  }
+}
+
+#[test]
+fn a_child_pool_whose_resizer_throws_while_draining_a_held_message_is_refused() {
+  let mut system = system();
+  let latch = Latch::default();
+  let outcome = Arc::new(Mutex::new(None));
+  let parent = system
+    .actor_of_named(
+      Props::new({
+        let latch = latch.clone();
+        let outcome = Arc::clone(&outcome);
+        move || ThrowingAfterHoldParent { latch: latch.clone(), outcome: Arc::clone(&outcome) }
+      }),
+      "parent",
+    )
+    .unwrap();
+  system.run_until_idle();
+  parent.tell(1_u32, system.dead_letters());
+  system.run_until_idle();
+  let outcome = outcome.lock().unwrap().clone().expect("parent recorded the creation error");
+  assert!(outcome.contains("configuration problem while creating"), "{outcome}");
+  assert_eq!(latch.count(), 0, "no routee received the held message after start failed");
 }

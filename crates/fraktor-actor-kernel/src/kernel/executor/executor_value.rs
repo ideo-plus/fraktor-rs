@@ -4994,10 +4994,18 @@ impl SharedTables {
 
   fn start_pool_routees(&self, head: &ActorRef, pool: PoolRoutees) -> Result<(), ConfigurationException> {
     let endpoint = Arc::clone(&pool.endpoint);
+    let problem = pool.problem.clone();
     endpoint.hold_until_started(head);
-    let started = self.start_held_pool_routees(head, pool);
-    endpoint.started();
-    started
+    if let Err(error) = self.start_held_pool_routees(head, pool) {
+      endpoint.abandon_holding();
+      return Err(error);
+    }
+    if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| endpoint.started()) {
+      endpoint.abandon_holding();
+      self.abandon_initial_routees(head, &endpoint);
+      return Err(Self::refuse_queue(problem, payload));
+    }
+    Ok(())
   }
 
   /// Starts the first routees of `pool` and runs its initial resize, while
