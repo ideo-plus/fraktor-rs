@@ -1,4 +1,4 @@
-"""The fixture of crates/fraktor-actor-typed/specs/actor_context_timers.qnt (#1335)."""
+"""The fixture of crates/fraktor-actor-typed/specs/actor_context_timers.qnt (#1335, #1989)."""
 
 from __future__ import annotations
 
@@ -21,8 +21,10 @@ FIXTURE = Fixture(
         "periodicTimerStaysActiveAndOverridesTest",
         "cancelInactiveIsNoopTest",
         "cancelAllAndScheduleOnceTest",
+        "timersCarryOverTheTakeOverTest",
     ),
     fields=(
+        "phase",
         "k1Mode",
         "k2Mode",
         "activeCount",
@@ -54,6 +56,31 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("cancelInactiveIsNoopTest",),
+        ),
+        # A broken takeOver that hands the test kit an empty active timer table
+        # (#1989: `into_typed` reset the child's active timers).
+        Mutant(
+            "take_over_resets_active_timers",
+            (
+                (
+                    "    phase' = 1,\n    k1Live' = k1Live,\n    k2Live' = k2Live,\n    k1Mode' = k1Mode,\n    k2Mode' = k2Mode,\n    activeCount' = activeCount,",
+                    "    phase' = 1,\n    k1Live' = k1Live,\n    k2Live' = k2Live,\n    k1Mode' = 0,\n    k2Mode' = 0,\n    activeCount' = 0,",
+                ),
+            ),
+            runs=("timersCarryOverTheTakeOverTest",),
+        ),
+        # A broken record that loses what the scheduler taken at the start
+        # records after the take-over (#1989: `into_typed` moved the records
+        # into a new queue the scheduler did not know).
+        Mutant(
+            "start_scheduler_loses_records_after_take_over",
+            (
+                (
+                    "      effects' = effects.append(schedTag(key, mode, wasActive)),",
+                    "      effects' = if (phase == 1) effects else effects.append(schedTag(key, mode, wasActive)),",
+                ),
+            ),
+            runs=("timersCarryOverTheTakeOverTest",),
         ),
     ),
 )
