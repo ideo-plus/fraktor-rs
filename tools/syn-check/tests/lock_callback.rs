@@ -177,10 +177,25 @@ fn trait_bounds_are_resolved_to_the_trait_they_name() {
 }
 
 /// 関数の本体の中の `use` は、mod の `use` を置き換えない。`holder` の `Handler` は mod の
-/// `use super::closures::Callback as Handler` を指すので、20 の代入を報告する。
+/// `use super::closures::Callback as Handler` を指すので、20 の代入を報告する。同じ関数本体の中で
+/// 局所 `use` が `Handler` を隠した `Local` の代入は外側の `Handler` へ解決せず報告しない。
 #[test]
 fn a_use_in_a_function_body_stays_in_the_body() {
   assert_eq!(lines("trait_identity_local_use.rs"), vec![20]);
+}
+
+/// 関数本体の中のインライン `mod` 直下の `use` は、その `mod` の import として登録される。
+/// `local` 直下の `use self::defs::Callback` が `Fn()` を親に持つ trait を指すので、17 の代入を報告する。
+#[test]
+fn an_inline_mod_inside_a_function_registers_its_own_uses() {
+  assert_eq!(lines("trait_identity_inline_mod.rs"), vec![17]);
+}
+
+/// 先頭に `::` を持つ `use` と経路は外部 crate を指すので、同名のローカル `mod`（`mod std`）へ
+/// 相対解決しない。`ViaUse` と `ViaPath` は報告せず、相対経路 `std::fmt::Debug` を使う 35 だけを報告する。
+#[test]
+fn leading_colon_paths_do_not_resolve_to_local_modules() {
+  assert_eq!(lines("trait_identity_leading_colon.rs"), vec![35]);
 }
 
 /// 試験のファイル（`*_test.rs`）は対象外。

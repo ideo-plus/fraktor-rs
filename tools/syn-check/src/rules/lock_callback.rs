@@ -6,16 +6,16 @@ mod user_call;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use fn_context::FnContext;
+use scan::Scan;
 use syn::{
-  Block, GenericArgument, GenericParam, Generics, ImplItemFn, ItemFn, ItemImpl, ItemMod, ItemStruct, ItemTrait, ItemType,
-  ItemUse, PathArguments, ReturnType, Signature, TraitItemFn, Type, TypeParamBound,
+  Block, GenericArgument, GenericParam, Generics, ImplItemFn, Item, ItemFn, ItemImpl, ItemMod, ItemStruct, ItemTrait,
+  ItemType, ItemUse, PathArguments, ReturnType, Signature, Stmt, TraitItemFn, Type, TypeParamBound,
   visit::{self, Visit},
 };
+use trait_paths::TraitPaths;
 
 use crate::{check_context::CheckContext, paths, rule::Rule, sink::Sink, source_file::SourceFile};
-use fn_context::FnContext;
-use trait_paths::TraitPaths;
-use scan::Scan;
 
 /// Forbids calling code the caller does not own while a lock guard is alive:
 /// a method of a generic `T` reached through a trait bound in scope (`Clone`,
@@ -40,8 +40,15 @@ impl Rule for LockCallback {
     };
     let mut facts = FileFacts::default();
     facts.visit_file(ast);
-    let mut items =
-      Items { facts: &facts, outer: Vec::new(), in_raw_lock_impl: false, target: None, module: Vec::new(), sink };
+    let mut items = Items {
+      facts: &facts,
+      outer: Vec::new(),
+      in_raw_lock_impl: false,
+      target: None,
+      module: Vec::new(),
+      block_shadows: Vec::new(),
+      sink,
+    };
     items.visit_file(ast);
   }
 }
@@ -51,45 +58,59 @@ impl Rule for LockCallback {
 struct FileFacts {
   /// The functions that return a lock guard, such as
   /// `fn lock(&self) -> MutexGuard<'_, State>`.
-  guard_fns: BTreeSet<String>,
+  guard_fns:       BTreeSet<String>,
   /// The fields of every struct, with the struct that declares each. A
   /// positional field is named by its index.
-  owned_fields: Vec<OwnedField>,
+  owned_fields:    Vec<OwnedField>,
   /// The generics of every struct, by struct name, with the module that
-  /// declares the struct, where its bounds are resolved.
-  struct_generics: BTreeMap<String, (Vec<String>, Generics)>,
+  /// declares the struct and the names hidden by enclosing block `use` items.
+  struct_generics: BTreeMap<String, StructGenerics>,
   /// The type aliases of the file, by name (`type SharedSink = Arc<dyn EventSink>`).
-  aliases: BTreeMap<String, Alias>,
+  aliases:         BTreeMap<String, Alias>,
   /// The traits, modules and imports of the file, to resolve a trait bound to
   /// the trait it names (`trait Callback: Fn()` gives `Callback` the
   /// supertrait `Fn`).
-  traits: TraitPaths,
+  traits:          TraitPaths,
   /// The module the visit is in, as the path of `mod` names from the file.
-  module: Vec<String>,
-  /// How many blocks the visit is in. A `use` in a block (a function body)
-  /// names things only in that block, not in the module.
-  in_block: usize,
+  module:          Vec<String>,
+  /// Names bound by `use` in each enclosing block within the current module.
+  /// Non-empty when inside a block (so a `use` there does not register at the
+  /// module level); cleared while visiting an inline `mod`.
+  block_shadows:   Vec<BTreeSet<String>>,
+}
+
+/// The generics of a struct together with the scope where its bounds resolve.
+struct StructGenerics {
+  scope:    ResolveScope,
+  generics: Generics,
+}
+
+/// The module and block-local shadowed names where a trait path resolves.
+#[derive(Clone, Default)]
+pub(super) struct ResolveScope {
+  pub(super) module:   Vec<String>,
+  pub(super) shadowed: BTreeSet<String>,
 }
 
 /// A field and the struct that declares it.
 struct OwnedField {
   owner: String,
-  name: String,
-  ty: Type,
+  name:  String,
+  ty:    Type,
 }
 
 /// A type alias: its type and const parameters in order, and the type it
 /// stands for.
 struct Alias {
   params: Vec<Param>,
-  ty: Type,
+  ty:     Type,
 }
 
 /// A type or const parameter of an alias or a struct, in the order of the
 /// declaration, which is the order of the arguments that fill them. Lifetime
 /// parameters take no place: their arguments are left out of the list too.
 struct Param {
-  name: String,
+  name:    String,
   /// The default of a type parameter (`T = Box<dyn EventSink>`).
   default: Option<Type>,
 }
@@ -147,7 +168,10 @@ impl<'ast> Visit<'ast> for FileFacts {
       let name = field.ident.as_ref().map_or_else(|| index.to_string(), ToString::to_string);
       self.owned_fields.push(OwnedField { owner: item.ident.to_string(), name, ty: field.ty.clone() });
     }
-    self.struct_generics.insert(item.ident.to_string(), (self.module.clone(), item.generics.clone()));
+    self.struct_generics.insert(item.ident.to_string(), StructGenerics {
+      scope:    ResolveScope { module: self.module.clone(), shadowed: collect_shadowed(&self.block_shadows) },
+      generics: item.generics.clone(),
+    });
     visit::visit_item_struct(self, item);
   }
 
@@ -171,23 +195,40 @@ impl<'ast> Visit<'ast> for FileFacts {
   }
 
   fn visit_item_mod(&mut self, item: &'ast ItemMod) {
+    let enclosing_blocks = core::mem::take(&mut self.block_shadows);
     self.module.push(item.ident.to_string());
     self.traits.add_module(&self.module);
     visit::visit_item_mod(self, item);
     self.module.pop();
+    self.block_shadows = enclosing_blocks;
   }
 
   fn visit_item_use(&mut self, item: &'ast ItemUse) {
-    if self.in_block == 0 {
-      self.traits.add_use(&self.module, &item.tree);
+    if self.block_shadows.is_empty() {
+      self.traits.add_use(&self.module, item);
     }
   }
 
   fn visit_block(&mut self, block: &'ast Block) {
-    self.in_block += 1;
+    self.block_shadows.push(block_use_names(block));
     visit::visit_block(self, block);
-    self.in_block -= 1;
+    self.block_shadows.pop();
   }
+}
+
+/// The names bound by direct `use` items in `block`.
+fn block_use_names(block: &Block) -> BTreeSet<String> {
+  let mut names = BTreeSet::new();
+  for stmt in &block.stmts {
+    if let Stmt::Item(Item::Use(item_use)) = stmt {
+      names.extend(trait_paths::use_names(&item_use.tree));
+    }
+  }
+  names
+}
+
+fn collect_shadowed(stack: &[BTreeSet<String>]) -> BTreeSet<String> {
+  stack.iter().flat_map(|names| names.iter().cloned()).collect()
 }
 
 /// Whether `ty` names a guard of a mutex or a read-write lock anywhere in it,
@@ -237,22 +278,25 @@ const RAW_LOCK_METHODS: [&str; 2] = ["lock", "try_lock"];
 /// Walks the items of a file and scans every function body, with the generics
 /// of the enclosing `impl` or `trait` in scope.
 struct Items<'a, 's> {
-  facts: &'a FileFacts,
-  outer: Vec<&'a Generics>,
+  facts:            &'a FileFacts,
+  outer:            Vec<&'a Generics>,
   /// Whether the innermost `impl` implements `RawLock`.
   in_raw_lock_impl: bool,
   /// The struct of the file that the innermost `impl` is for.
-  target: Option<ImplTarget>,
+  target:           Option<ImplTarget>,
   /// The module the visit is in, where the bounds of its items are resolved.
-  module: Vec<String>,
-  sink: &'s mut Sink,
+  module:           Vec<String>,
+  /// Names bound by `use` in each enclosing block within the current module.
+  block_shadows:    Vec<BTreeSet<String>>,
+  sink:             &'s mut Sink,
 }
 
 impl<'a> Items<'a, '_> {
   fn scan(&mut self, signature: &'a Signature, body: &'a Block) {
     let mut generics = self.outer.clone();
     generics.push(&signature.generics);
-    let cx = FnContext::new(&generics, signature, body, self.facts, self.target.clone(), &self.module);
+    let scope = ResolveScope { module: self.module.clone(), shadowed: collect_shadowed(&self.block_shadows) };
+    let cx = FnContext::new(&generics, signature, body, self.facts, self.target.clone(), &scope);
     Scan::new(&cx, self.sink).block(body, false);
   }
 }
@@ -275,9 +319,17 @@ impl<'a> Visit<'a> for Items<'a, '_> {
   }
 
   fn visit_item_mod(&mut self, item: &'a ItemMod) {
+    let enclosing_blocks = core::mem::take(&mut self.block_shadows);
     self.module.push(item.ident.to_string());
     visit::visit_item_mod(self, item);
     self.module.pop();
+    self.block_shadows = enclosing_blocks;
+  }
+
+  fn visit_block(&mut self, block: &'a Block) {
+    self.block_shadows.push(block_use_names(block));
+    visit::visit_block(self, block);
+    self.block_shadows.pop();
   }
 
   fn visit_item_trait(&mut self, item: &'a ItemTrait) {

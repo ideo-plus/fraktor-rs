@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use syn::{Path, UseTree};
+use syn::{ItemUse, Path, UseTree};
 
 /// The traits, modules and `use` imports of a file, by module, so that a trait
 /// bound is resolved to the trait of the file it names rather than to any
@@ -10,10 +10,10 @@ use syn::{Path, UseTree};
 pub(super) struct TraitPaths {
   /// Per trait, the module that declares it and the paths of its supertraits
   /// as written.
-  traits: BTreeMap<String, (Vec<String>, Vec<Path>)>,
+  traits:  BTreeMap<String, (Vec<String>, Vec<Path>)>,
   modules: BTreeSet<String>,
   /// Per module, the names a `use` brings in and the paths they stand for.
-  uses: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+  uses:    BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
 
 /// How many `use` and `self`/`super` steps a resolution follows. A cycle of
@@ -29,11 +29,15 @@ impl TraitPaths {
     self.traits.insert(item_id(module, name), (module.to_vec(), supertraits));
   }
 
-  /// Records the names `tree` brings into `module`. A glob brings in names
-  /// this table cannot list, so a name it would bring stays unresolved.
-  pub(super) fn add_use(&mut self, module: &[String], tree: &UseTree) {
+  /// Records the names `item` brings into `module`. A glob brings in names
+  /// this table cannot list, and a path with a leading `::` names an external
+  /// crate, so both stay unresolved.
+  pub(super) fn add_use(&mut self, module: &[String], item: &ItemUse) {
+    if item.leading_colon.is_some() {
+      return;
+    }
     let mut found = Vec::new();
-    collect_use(tree, &mut Vec::new(), &mut found);
+    collect_use(&item.tree, &mut Vec::new(), &mut found);
     let names = self.uses.entry(module.join("::")).or_default();
     for (name, path) in found {
       names.insert(name, path);
@@ -43,9 +47,16 @@ impl TraitPaths {
   /// The trait of the file that `path`, written in `module`, names, if the
   /// file declares it and the path resolves to it through its modules, `self`,
   /// `super` and `use`. `None` for a trait of another file or crate, a path
-  /// through `crate`, or a name a glob import brings in.
-  pub(super) fn resolve(&self, module: &[String], path: &Path) -> Option<String> {
+  /// through `crate` or leading `::`, a name hidden by `shadowed`, or a name a
+  /// glob import brings in.
+  pub(super) fn resolve(&self, module: &[String], path: &Path, shadowed: &BTreeSet<String>) -> Option<String> {
+    if path.leading_colon.is_some() {
+      return None;
+    }
     let segments: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+    if segments.first().is_some_and(|first| shadowed.contains(first)) {
+      return None;
+    }
     self.resolve_segments(module.to_vec(), &segments, 0)
   }
 
@@ -55,11 +66,12 @@ impl TraitPaths {
     let Some((module, supertraits)) = self.traits.get(id) else {
       return Vec::new();
     };
+    let no_shadow = BTreeSet::new();
     supertraits
       .iter()
       .filter_map(|path| {
         let name = path.segments.last()?.ident.to_string();
-        Some((name, self.resolve(module, path)))
+        Some((name, self.resolve(module, path, &no_shadow)))
       })
       .collect()
   }
@@ -101,6 +113,13 @@ impl TraitPaths {
 
 fn item_id(module: &[String], name: &str) -> String {
   if module.is_empty() { name.to_string() } else { format!("{}::{name}", module.join("::")) }
+}
+
+/// The names `tree` brings into scope.
+pub(super) fn use_names(tree: &UseTree) -> Vec<String> {
+  let mut found = Vec::new();
+  collect_use(tree, &mut Vec::new(), &mut found);
+  found.into_iter().map(|(name, _)| name).collect()
 }
 
 /// The names a `use` tree brings in, each with the path it stands for.

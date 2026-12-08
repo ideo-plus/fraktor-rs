@@ -7,7 +7,9 @@ use syn::{
   visit::{self, Visit},
 };
 
-use super::{Alias, FileFacts, ImplTarget, OwnedField, positional_args, positional_params, user_call::FieldUse};
+use super::{
+  Alias, FileFacts, ImplTarget, OwnedField, ResolveScope, positional_args, positional_params, user_call::FieldUse,
+};
 
 /// What the scan of one function body knows besides the body: the trait
 /// bounds of the generics in scope, what the file declares (the functions that
@@ -16,24 +18,24 @@ use super::{Alias, FileFacts, ImplTarget, OwnedField, positional_args, positiona
 pub(super) struct FnContext<'a> {
   /// Per generic parameter in scope, its trait bounds with the traits each
   /// implies (`Ord` brings `PartialOrd`, `Eq` and `PartialEq`).
-  by_param: BTreeMap<String, BTreeSet<String>>,
+  by_param:       BTreeMap<String, BTreeSet<String>>,
   /// Per parameter, the traits that bound the generics its declared type holds
   /// by value. `message: &T` with `T: PartialEq` maps `message` to
   /// `PartialEq`.
-  param_traits: BTreeMap<String, BTreeSet<String>>,
+  param_traits:   BTreeMap<String, BTreeSet<String>>,
   /// The traits that bound the generics the return type holds by value.
-  return_traits: BTreeSet<String>,
-  facts: &'a FileFacts,
+  return_traits:  BTreeSet<String>,
+  facts:          &'a FileFacts,
   /// Names bound by a parameter or a pattern in the body. Calling one calls a
   /// closure or a function value. The scan leaves out a name whose binding in
   /// scope is a closure literal, which is written right there.
-  callables: BTreeSet<String>,
+  callables:      BTreeSet<String>,
   /// Parameters whose type is a closure: `impl FnMut(..)`, `&dyn Fn(..)`,
   /// `Box<dyn FnOnce(..)>` or a generic bounded by one of them.
   closure_params: BTreeSet<String>,
   /// The struct of the file that the enclosing `impl` is for, which owns the
   /// fields read right on `self`.
-  target: Option<ImplTarget>,
+  target:         Option<ImplTarget>,
 }
 
 impl<'a> FnContext<'a> {
@@ -43,9 +45,9 @@ impl<'a> FnContext<'a> {
     body: &Block,
     facts: &'a FileFacts,
     target: Option<ImplTarget>,
-    module: &[String],
+    scope: &ResolveScope,
   ) -> Self {
-    let by_param = with_supertraits(bounds_by_param(generics, module, facts), facts);
+    let by_param = with_supertraits(bounds_by_param(generics, scope, facts), facts);
     let mut param_traits = BTreeMap::new();
     let mut bindings = Bindings::default();
     let mut closure_params = BTreeSet::new();
@@ -126,12 +128,12 @@ impl<'a> FnContext<'a> {
   /// of the type the `impl` gives each parameter (`F` takes the bounds of `G`
   /// in `impl<G: Fn()> Renamed<G>`).
   pub(super) fn struct_generics(&self, owner: &str) -> BTreeMap<String, BTreeSet<String>> {
-    let Some((module, generics)) = self.facts.struct_generics.get(owner) else {
+    let Some(decl) = self.facts.struct_generics.get(owner) else {
       return BTreeMap::new();
     };
-    let mut by_param = with_supertraits(bounds_by_param(&[generics], module, self.facts), self.facts);
+    let mut by_param = with_supertraits(bounds_by_param(&[&decl.generics], &decl.scope, self.facts), self.facts);
     if let Some(target) = self.target.as_ref().filter(|target| target.name == owner) {
-      for (param, arg) in positional_params(generics).into_iter().zip(&target.args) {
+      for (param, arg) in positional_params(&decl.generics).into_iter().zip(&target.args) {
         let Some(Type::Path(path)) = arg else {
           continue;
         };
@@ -149,7 +151,7 @@ impl<'a> FnContext<'a> {
       .facts
       .struct_generics
       .get(owner)
-      .map_or_else(Vec::new, |(_, generics)| positional_params(generics).into_iter().map(|param| param.name).collect())
+      .map_or_else(Vec::new, |decl| positional_params(&decl.generics).into_iter().map(|param| param.name).collect())
   }
 
   /// The same-file alias named `name`.
@@ -261,7 +263,9 @@ fn carried_traits(
     | Type::Array(array) => carried_traits(&array.elem, by_param, aliases, depth),
     | Type::Paren(paren) => carried_traits(&paren.elem, by_param, aliases, depth),
     | Type::Group(group) => carried_traits(&group.elem, by_param, aliases, depth),
-    | Type::Tuple(tuple) => tuple.elems.iter().flat_map(|elem| carried_traits(elem, by_param, aliases, depth)).collect(),
+    | Type::Tuple(tuple) => {
+      tuple.elems.iter().flat_map(|elem| carried_traits(elem, by_param, aliases, depth)).collect()
+    },
     | _ => BTreeSet::new(),
   }
 }
@@ -304,19 +308,23 @@ fn with_supertraits(
 
 /// The bounds of every generic parameter, from the parameter lists and the
 /// `where` clauses: the last segment of each trait bound with the traits it
-/// implies, and, for a trait of the file, its identity, resolved in `module`.
-fn bounds_by_param(generics: &[&Generics], module: &[String], facts: &FileFacts) -> BTreeMap<String, BTreeSet<String>> {
+/// implies, and, for a trait of the file, its identity, resolved in `scope`.
+fn bounds_by_param(
+  generics: &[&Generics],
+  scope: &ResolveScope,
+  facts: &FileFacts,
+) -> BTreeMap<String, BTreeSet<String>> {
   let mut by_param: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
   for generics in generics {
     for param in &generics.params {
       if let GenericParam::Type(param) = param {
-        by_param.entry(param.ident.to_string()).or_default().extend(bound_names(param.bounds.iter(), module, facts));
+        by_param.entry(param.ident.to_string()).or_default().extend(bound_names(param.bounds.iter(), scope, facts));
       }
     }
     for predicate in generics.where_clause.iter().flat_map(|clause| clause.predicates.iter()) {
       if let WherePredicate::Type(predicate) = predicate {
         let name = predicate.bounded_ty.to_token_stream().to_string();
-        by_param.entry(name).or_default().extend(bound_names(predicate.bounds.iter(), module, facts));
+        by_param.entry(name).or_default().extend(bound_names(predicate.bounds.iter(), scope, facts));
       }
     }
   }
@@ -325,7 +333,7 @@ fn bounds_by_param(generics: &[&Generics], module: &[String], facts: &FileFacts)
 
 fn bound_names<'b>(
   bounds: impl Iterator<Item = &'b TypeParamBound>,
-  module: &[String],
+  scope: &ResolveScope,
   facts: &FileFacts,
 ) -> Vec<String> {
   let mut names = Vec::new();
@@ -337,7 +345,7 @@ fn bound_names<'b>(
       continue;
     };
     names.extend(implied(&last.ident.to_string()));
-    if let Some(id) = facts.traits.resolve(module, &bound.path) {
+    if let Some(id) = facts.traits.resolve(&scope.module, &bound.path, &scope.shadowed) {
       names.push(format!("{FILE_TRAIT}{id}"));
     }
   }

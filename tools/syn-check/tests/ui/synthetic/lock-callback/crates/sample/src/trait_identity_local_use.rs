@@ -24,6 +24,16 @@ mod holder {
   pub fn shadowed() {
     use super::plain::Callback as Handler;
 
+    struct Local<T: Handler> {
+      held: Mutex<Option<T>>,
+    }
+
+    impl<T: Handler> Local<T> {
+      fn set(&self, h: T) {
+        *self.held.lock().unwrap() = Some(h);
+      }
+    }
+
     fn takes<T: Handler>(_: T) {}
   }
 }
