@@ -3467,16 +3467,21 @@ impl SharedTables {
   pub(crate) fn lookup_dispatcher(&self, id: &str) -> Result<MessageDispatcher, String> {
     self.inner.with(|s| match Self::resolve_dispatcher_id_in(s, id) {
       | DispatcherLookup::Configured(terminal) => {
+        let kind = s.dispatchers.kind_of(terminal);
         let throughput = s
           .pool_slots
           .get(terminal)
           .map(|(_, throughput)| *throughput)
           .or_else(|| {
             (s.pinned_factories.contains_key(terminal)
-              || s.dispatchers.kind_of(terminal) == Some(DispatcherKind::Pinned))
+              || (s.default_executor_factory.is_some() && kind == Some(DispatcherKind::Pinned)))
             .then(|| Throughput::new(u32::MAX))
           })
-          .or_else(|| s.default_executor_factory.as_ref().map(|(_, throughput)| *throughput))
+          .or_else(|| {
+            Self::inherits_default_executor(kind)
+              .then(|| s.default_executor_factory.as_ref().map(|(_, throughput)| *throughput))
+              .flatten()
+          })
           .unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
         Ok(MessageDispatcher::new(terminal.to_string(), throughput))
       },
@@ -3540,8 +3545,7 @@ impl SharedTables {
     let default_slot = slots.get(default_id.as_str()).map(|(slot, _)| *slot);
     let default_fallback = registrations
       .iter()
-      .find(|registration| !registration.pinned && registration.id == DEFAULT_DISPATCHER_ID)
-      .or_else(|| registrations.iter().find(|registration| !registration.pinned && registration.id == default_id))
+      .find(|registration| !registration.pinned && registration.id == default_id)
       .map(|registration| (Arc::clone(&registration.factory), registration.throughput));
     let ticket_gate = gate.clone();
     let ticket = Box::new(move |slot: usize| -> Ticket {
@@ -3595,6 +3599,12 @@ impl SharedTables {
     if let Some(sink) = sink {
       sink.publish(&error);
     }
+  }
+
+  /// Returns whether a dispatcher of `kind` inherits the system's default
+  /// executor fallback. `Manual` and `CallingThread` dispatchers stay manual.
+  fn inherits_default_executor(kind: Option<DispatcherKind>) -> bool {
+    !matches!(kind, Some(DispatcherKind::Manual | DispatcherKind::CallingThread))
   }
 
   /// Returns whether `id` is configured either in `Dispatchers` or as a
@@ -5067,18 +5077,19 @@ impl SharedTables {
         Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
       let (pool, pinned, fallback) = match Self::lookup_dispatcher_in(s, dispatcher) {
         | DispatcherLookup::Configured(terminal) => {
+          let kind = s.dispatchers.kind_of(terminal);
           let pool = s.pool_slots.get(terminal).copied();
           let pinned = s
             .pinned_factories
             .get(terminal)
             .cloned()
             .or_else(|| {
-              (pool.is_none() && s.dispatchers.kind_of(terminal) == Some(DispatcherKind::Pinned))
+              (pool.is_none() && kind == Some(DispatcherKind::Pinned))
                 .then(|| s.default_executor_factory.as_ref().map(|(factory, _)| Arc::clone(factory)))
                 .flatten()
             })
             .map(|factory| (terminal.to_string(), factory));
-          let fallback = if pool.is_none() && pinned.is_none() {
+          let fallback = if pool.is_none() && pinned.is_none() && Self::inherits_default_executor(kind) {
             s.default_executor_factory
               .as_ref()
               .map(|(factory, throughput)| (terminal.to_string(), Arc::clone(factory), *throughput))
@@ -5282,7 +5293,9 @@ impl SharedTables {
   ) -> Result<(Cow<'a, MailboxKind>, (CapacityLimit, CapacityLimit)), String> {
     let settings = &state.dispatch_settings;
     let (capacity, stash_capacity) = settings
-      .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| state.dispatchers.has_dispatcher(target))
+      .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| {
+        Self::has_configured_dispatcher_in(state, target)
+      })
       .map_err(|error| error.to_string())?;
     let dispatcher_kind = dispatcher.and_then(|name| match Self::resolve_dispatcher_id_in(state, name) {
       | DispatcherLookup::Configured(terminal) => settings.dispatcher_mailbox_kind(terminal),

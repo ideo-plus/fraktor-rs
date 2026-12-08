@@ -133,7 +133,12 @@ fn spawn_and_check_thread(system: &mut ActorSystem, dispatcher_id: &str) -> bool
   actor.tell("ping", system.dead_letters());
   let name = rx.recv_timeout(WAIT).expect("actor ran on inherited pool");
   let expected_prefix = format!("{SYSTEM_NAME}-{dispatcher_id}-");
-  assert!(name.starts_with(&expected_prefix), "expected prefix {expected_prefix:?}, got {name:?}");
+  let number =
+    name.strip_prefix(&expected_prefix).unwrap_or_else(|| panic!("expected prefix {expected_prefix:?}, got {name:?}"));
+  assert!(
+    !number.is_empty() && !number.starts_with('0') && number.chars().all(|c| c.is_ascii_digit()),
+    "expected positive thread number after {expected_prefix:?}, got {name:?}"
+  );
   true
 }
 
