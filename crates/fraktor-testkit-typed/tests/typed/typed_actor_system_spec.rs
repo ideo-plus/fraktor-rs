@@ -31,7 +31,7 @@ use fraktor_actor_kernel::kernel::message::Envelope;
 use fraktor_actor_kernel::kernel::setup::{ActorSystemSetup, Setup};
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::WakeSignal;
-use fraktor_actor_typed::{behavior::Behaviors, system::ActorSystem};
+use fraktor_actor_typed::{actor_system::ActorSystem, behavior::Behaviors};
 
 /// The setup that stands for the original's
 /// `pekko.test.java.property.home = "${user.home}"`.

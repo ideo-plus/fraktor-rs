@@ -44,9 +44,9 @@ use fraktor_actor_kernel::kernel::{
 use fraktor_actor_port::{scheduler::TickOutcome, Clock};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
+  actor_system::ActorSystem,
   behavior::{Behavior, Behaviors, Signal},
   context::ActorContext,
-  system::ActorSystem,
   timer::TimerScheduler,
 };
 use serde::Deserialize;

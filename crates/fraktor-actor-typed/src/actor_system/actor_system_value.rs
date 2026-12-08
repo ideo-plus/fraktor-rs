@@ -32,10 +32,10 @@ use fraktor_actor_port::ThreadFactory;
 
 use crate::{
   actor_ref::ActorRef,
+  actor_system::Settings,
   behavior::Behavior,
   internal::adapter::{ActorAdapter, ClassicRef},
   props::Props,
-  system::Settings,
 };
 
 /// An actor system whose user guardian runs a typed behavior.

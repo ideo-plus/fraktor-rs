@@ -31,8 +31,8 @@ use std::{
 
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
+  actor_system::ActorSystem,
   behavior::{Behavior, Behaviors, Signal, Terminated},
-  system::ActorSystem,
 };
 
 use crate::{

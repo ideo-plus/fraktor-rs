@@ -24,7 +24,7 @@ use std::{
 };
 
 use fraktor_actor_kernel::kernel::actor::logging::LogLevel;
-use fraktor_actor_typed::system::ActorSystem;
+use fraktor_actor_typed::actor_system::ActorSystem;
 use fraktor_testkit::event_filter::CauseHierarchy;
 use regex_lite::Regex;
 
