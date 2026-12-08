@@ -336,6 +336,16 @@ class SelectFormalTargetsTest(unittest.TestCase):
         )
         self.assertEqual([item["name"] for item in l_model], ["RoundUpModel"])
 
+        l_core_time = select_formal_targets.select_lean_targets(
+            REPO_ROOT,
+            {"tools/lean/CoreTime.lean"},
+            run_all=False,
+        )
+        self.assertEqual(
+            [(item["name"], item["rust_changed"]) for item in l_core_time],
+            [("RoundUp", False), ("TokenBucket", False), ("RestartHistory", False)],
+        )
+
         l_shared = select_formal_targets.select_lean_targets(
             REPO_ROOT,
             {"tools/lean/lakefile.lean"},

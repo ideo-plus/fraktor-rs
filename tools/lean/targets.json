@@ -130,7 +130,8 @@
       ],
       "lean_paths": [
         "tools/lean/RestartHistory.lean",
-        "tools/lean/RestartHistory/*"
+        "tools/lean/RestartHistory/*",
+        "tools/lean/CoreTime.lean"
       ],
       "axioms_file": "RestartHistory/Axioms.lean",
       "extract": {
