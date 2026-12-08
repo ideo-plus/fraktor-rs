@@ -264,9 +264,7 @@ struct FailsAfterRestart(Arc<Mutex<Option<FailureSentinel>>>);
 
 impl Actor for FailsAfterRestart {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message == "restart" {
-      panic!("start a restart");
-    }
+    assert!(message != "restart", "start a restart");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {

@@ -160,9 +160,11 @@ impl ActorTestKit {
       context.watch_with(&target, stopped);
       context.stop(&target);
     }));
-    if !self.driver.run_until(max, || stopped.load(Ordering::Acquire)) {
-      panic!("timeout ({max:?}) during stop() waiting for actor [{}] to stop", actor.path());
-    }
+    assert!(
+      self.driver.run_until(max, || stopped.load(Ordering::Acquire)),
+      "timeout ({max:?}) during stop() waiting for actor [{}] to stop",
+      actor.path()
+    );
   }
 
   /// Creates a probe in the test kit's system.
@@ -240,9 +242,11 @@ impl ActorTestKit {
     let max = self.settings.default_actor_system_shutdown_timeout();
     self.system.terminate();
     let classic = self.system.classic();
-    if !self.driver.run_until(max, || classic.is_terminated()) && self.settings.throw_on_shutdown_timeout() {
-      panic!("Failed to stop [{}] within [{max:?}]", self.system.name());
-    }
+    assert!(
+      self.driver.run_until(max, || classic.is_terminated()) || !self.settings.throw_on_shutdown_timeout(),
+      "Failed to stop [{}] within [{max:?}]",
+      self.system.name()
+    );
   }
 
   /// Asks the guardian to spawn with `spawn`, and waits for the reference.

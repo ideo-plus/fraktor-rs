@@ -207,9 +207,7 @@ impl GatedExecutor {
       take_hold(context);
       return Permit::Waiting { gate: self, context };
     }
-    if context.is_none_or(holds_waiting_permit) {
-      panic!("already borrowed: re-entrant or concurrent use");
-    }
+    assert!(!context.is_none_or(holds_waiting_permit), "already borrowed: re-entrant or concurrent use");
     waiting.wait_for_hand_over();
     take_hold(context);
     Permit::Waiting { gate: self, context }

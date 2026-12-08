@@ -390,9 +390,12 @@ impl ActorTree {
   /// cells or function reference parents).
   ///
   /// Mirrors `InternalActorRef.getParent`, which a stopped actor still
-  /// answers with the parent that created it: a handle at the parent's path
-  /// that was created after `actor` is a later incarnation, not that parent,
-  /// so a stopped `actor` whose parent was replaced has none here.
+  /// answers with the parent that created it (`ActorRef.scala:387`): the
+  /// handle found at the parent's path is the parent only when it is the
+  /// one `actor` records as its creator, so a stopped `actor` whose parent
+  /// was replaced has none here. A handle that records no creator, as the
+  /// guardians and dead letters, has the one at the parent's path while it
+  /// is the incarnation the tree records.
   pub(crate) fn parent_of(&self, actor: &ActorRef) -> Option<ActorRef> {
     let parent_path = actor.path().parent();
     let parent_key = parent_path.to_string();
@@ -407,7 +410,10 @@ impl ActorTree {
           .and_then(|list| single_child(list, parent_name))
           .map(|entry| entry.actor.clone()),
       };
-      parent.filter(|parent| state.is_current(actor) || parent.created_before(actor))
+      parent.filter(|parent| match actor.parent_key() {
+        | Some(creator) => parent.key() == creator,
+        | None => state.is_current(actor),
+      })
     })
   }
 

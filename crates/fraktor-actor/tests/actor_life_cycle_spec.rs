@@ -186,9 +186,7 @@ impl Actor for BehaviorStackActor {
       // The original stacks `beh(context)` above the current behavior with
       // `discardOld = false`, so the stacked behavior answers the next message.
       context.push_behavior(|stacked_context: &mut ActorContext<'_>, stacked_message: Message| {
-        if stacked_message == "fail" {
-          panic!("buh");
-        }
+        assert!(stacked_message != "fail", "buh");
         if stacked_message == "hello" {
           stacked_context.sender().tell(43_i32, stacked_context.self_ref());
         }

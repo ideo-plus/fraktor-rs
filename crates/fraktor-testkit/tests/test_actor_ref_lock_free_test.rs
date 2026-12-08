@@ -24,8 +24,6 @@
 //! live probe-backed accessors, which run on the same thread and are
 //! refused from another thread until stage 5 (#688, #256).
 
-#![deny(clippy::manual_assert)]
-
 use core::any::Any;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};

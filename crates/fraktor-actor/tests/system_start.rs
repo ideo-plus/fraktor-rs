@@ -661,9 +661,10 @@ fn debug_subscriber_panic_allows_later_system_stream_cleanup() {
   let debug_stream = EventStream::new(system.downgrade(), true);
   debug_stream.start_unsubscriber();
   let collector = system.function_ref("collector", |_: Option<&ActorRef>, message: Message| {
-    if message.downcast_ref::<Debug>().is_some_and(|event| event.message().starts_with("watching ")) {
-      panic!("watching subscriber failed");
-    }
+    assert!(
+      !message.downcast_ref::<Debug>().is_some_and(|event| event.message().starts_with("watching ")),
+      "watching subscriber failed"
+    );
   });
   debug_stream.subscribe(Some(collector), EventClass::of::<Debug>());
   let panic = catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).unwrap_err();
@@ -990,9 +991,7 @@ fn within_debug_deadline(scenario: impl FnOnce() + Send + 'static) {
     scenario();
     let _ = finished.send(());
   });
-  if result.recv_timeout(DEBUG_WAIT * 4) == Err(RecvTimeoutError::Timeout) {
-    panic!("timed out driving the event stream");
-  }
+  assert!(result.recv_timeout(DEBUG_WAIT * 4) != Err(RecvTimeoutError::Timeout), "timed out driving the event stream");
   if let Err(cause) = driver.join() {
     std::panic::resume_unwind(cause);
   }
@@ -1134,9 +1133,7 @@ fn panic_on_first_watching<const N: usize>(
           counts[index] += 1;
           first
         };
-        if first {
-          panic!("first watching recipient failed");
-        }
+        assert!(!first, "first watching recipient failed");
         on_resume();
       }
     });

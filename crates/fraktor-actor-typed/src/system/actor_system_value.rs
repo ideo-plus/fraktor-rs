@@ -166,6 +166,14 @@ impl<T: Send + 'static> ActorSystem<T> {
     self.classic.when_terminated()
   }
 
+  /// Returns the dead-letters reference typed for `U`.
+  ///
+  /// Mirrors `ActorSystem.deadLetters`.
+  pub fn dead_letters<U: Send + 'static>(&self) -> ActorRef<U> {
+    let dead = self.classic.dead_letters();
+    ActorRef::new(Arc::new(ClassicRef::new(dead.clone(), dead)))
+  }
+
   /// Returns the kernel system behind this one.
   ///
   /// Mirrors `ActorSystemAdapter.toClassic`.

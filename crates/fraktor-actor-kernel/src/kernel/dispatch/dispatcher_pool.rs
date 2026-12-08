@@ -24,7 +24,8 @@ use fraktor_actor_port::DispatcherExecutor;
 
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "dispatcher_pool_test.rs"]
@@ -91,7 +92,7 @@ pub(crate) struct DispatcherPool {
   /// list held tasks of their slot (a turn of the guardian waiting for the
   /// one that runs). Those are handed over again once the list changes, so
   /// that every task keeps a ticket.
-  slots: spin::Mutex<Slots>,
+  slots: LockCell<Slots>,
   /// The slot the next added executor gets.
   next_slot: AtomicUsize,
   /// The number of tickets kept, so that a run that ends with none kept does
@@ -118,7 +119,7 @@ impl DispatcherPool {
     let next_slot = AtomicUsize::new(executors.len());
     let slots = Slots { executors: executors.into_iter().enumerate().collect(), parked: BTreeMap::new() };
     Self {
-      slots: spin::Mutex::new(slots),
+      slots: LockCell::new(SpinLockFactory.new_lock(), "DispatcherPool::slots", slots),
       next_slot,
       parked_total: AtomicUsize::new(0),
       reporting: AtomicBool::new(false),
@@ -131,20 +132,33 @@ impl DispatcherPool {
   /// Reports a task an executor refused twice, as Pekko publishes
   /// `"registerForExecution was rejected twice!"` (I15).
   pub(crate) fn report_rejection(&self) {
+    (self.rejected)();
+  }
+
+  /// Runs `publish` unless a report of a refusal is being published already
+  /// on this thread.
+  ///
+  /// The caller holds the system's permit, so a report under way on another
+  /// thread has ended before this one starts; one under way here is a
+  /// refusal met while the report itself is delivered, which is not reported
+  /// again (#1564).
+  pub(crate) fn publish_once(&self, publish: impl FnOnce()) {
     if self.reporting.swap(true, Ordering::AcqRel) {
       return;
     }
     let _done = ReportDone(&self.reporting);
-    (self.rejected)();
+    publish();
   }
 
   /// Keeps a ticket of `slot` that found nothing it could run.
   pub(crate) fn park(&self, slot: usize) {
-    let mut slots = self.slots.lock();
-    if slots.executors.contains_key(&slot) {
-      *slots.parked.entry(slot).or_insert(0) += 1;
-      self.parked_total.fetch_add(1, Ordering::AcqRel);
-    }
+    let parked_total = &self.parked_total;
+    self.slots.with(|slots| {
+      if slots.executors.contains_key(&slot) {
+        *slots.parked.entry(slot).or_insert(0) += 1;
+        parked_total.fetch_add(1, Ordering::AcqRel);
+      }
+    });
   }
 
   /// Returns the slots that keep a ticket, without walking the slots when
@@ -153,21 +167,23 @@ impl DispatcherPool {
     if self.parked_total.load(Ordering::Acquire) == 0 {
       return Vec::new();
     }
-    self.slots.lock().parked.keys().copied().collect()
+    self.slots.with(|slots| slots.parked.keys().copied().collect())
   }
 
   /// Takes one ticket kept for `slot`, returning whether there was one.
   pub(crate) fn unpark(&self, slot: usize) -> bool {
-    let mut slots = self.slots.lock();
-    let Some(count) = slots.parked.get_mut(&slot) else {
-      return false;
-    };
-    *count -= 1;
-    if *count == 0 {
-      slots.parked.remove(&slot);
-    }
-    self.parked_total.fetch_sub(1, Ordering::AcqRel);
-    true
+    let parked_total = &self.parked_total;
+    self.slots.with(|slots| {
+      let Some(count) = slots.parked.get_mut(&slot) else {
+        return false;
+      };
+      *count -= 1;
+      if *count == 0 {
+        slots.parked.remove(&slot);
+      }
+      parked_total.fetch_sub(1, Ordering::AcqRel);
+      true
+    })
   }
 
   /// Returns the slot of the executor that runs the work of no mailbox.
@@ -178,7 +194,7 @@ impl DispatcherPool {
   /// Adds `executor` and returns its slot, as for a pinned actor.
   pub(crate) fn add(&self, executor: Arc<dyn DispatcherExecutor>) -> usize {
     let slot = self.next_slot.fetch_add(1, Ordering::AcqRel);
-    let previous = self.slots.lock().executors.insert(slot, executor);
+    let previous = self.slots.with(|slots| slots.executors.insert(slot, executor));
     drop(previous);
     slot
   }
@@ -189,13 +205,13 @@ impl DispatcherPool {
   /// The tickets kept for the slot go with it: the actor's mailbox has
   /// closed, so they have nothing left to run.
   pub(crate) fn remove(&self, slot: usize) {
-    let removed = {
-      let mut slots = self.slots.lock();
+    let parked_total = &self.parked_total;
+    let removed = self.slots.with(|slots| {
       if let Some(kept) = slots.parked.remove(&slot) {
-        self.parked_total.fetch_sub(kept, Ordering::AcqRel);
+        parked_total.fetch_sub(kept, Ordering::AcqRel);
       }
       slots.executors.remove(&slot)
-    };
+    });
     if let Some(executor) = removed {
       executor.shutdown();
     }
@@ -205,7 +221,7 @@ impl DispatcherPool {
   /// refuses it, as `Dispatcher.registerForExecution` does. Returns `false`
   /// when it refused both, or `slot` has no executor.
   pub(crate) fn dispatch(&self, slot: usize) -> bool {
-    let executor = self.slots.lock().executors.get(&slot).cloned();
+    let executor = self.slots.with(|slots| slots.executors.get(&slot).cloned());
     let Some(executor) = executor else {
       return false;
     };
@@ -221,7 +237,7 @@ impl DispatcherPool {
   /// Shuts every executor down, for a system that terminates. The tasks
   /// they already took still run.
   pub(crate) fn shutdown(&self) {
-    let executors: Vec<_> = self.slots.lock().executors.values().cloned().collect();
+    let executors: Vec<_> = self.slots.with(|slots| slots.executors.values().cloned().collect());
     executors.iter().for_each(|executor| executor.shutdown());
   }
 }

@@ -268,9 +268,7 @@ impl<T: 'static> StashBuffer<T> {
   {
     let mut remaining = count;
     let started = behavior.start(ctx);
-    if started.is_unhandled() {
-      panic!("Cannot unstash with unhandled as starting behavior");
-    }
+    assert!(!started.is_unhandled(), "Cannot unstash with unhandled as starting behavior");
     let initial = if started.is_same() {
       let unstashing = self.lock().unstashing.clone();
       unstashing.unwrap_or_else(|| ctx.current_behavior())

@@ -1,0 +1,9 @@
+{
+  "source": "crates/fraktor-actor-kernel/src/kernel/executor/temporary_reply_mbt_test.rs",
+  "manifest": "tools/kernel-source-tests/Cargo.toml",
+  "target": "kernel_source_tests",
+  "job": "quint",
+  "step": "quint-connect MBT",
+  "test": "kernel_crate::kernel::executor::executor_value::tests::temporary_reply_mbt_test::reply_death_watch_mbt",
+  "spec": "crates/fraktor-actor/specs/temporary_reply.qnt"
+}
