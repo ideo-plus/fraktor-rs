@@ -2336,15 +2336,15 @@ impl SharedTables {
   /// letters handle once, when the actor is spawned, and a routing passes
   /// the handle by reference, so routing one envelope clones no handle of
   /// the executor's and walks no way back.
+  ///
+  /// The route stays open after the system has terminated, as Pekko's dead
+  /// letter mailbox does: a stopped cell keeps it (`AbstractDispatcher.scala:282`)
+  /// and its `enqueue` tells `deadLetters`, which publishes whatever the
+  /// system's state (`Mailboxes.scala:54-55`, `ActorRef.scala:705-714`, #2017).
   fn dead_letter_route(&self) -> Arc<dyn Fn(Envelope) + Send + Sync> {
     let shared = self.dead_letters_shared.clone();
     let dead_letters = self.dead_letters.as_ref().clone();
-    let routes_closed = self.routes_closed.clone();
     Arc::new(move |envelope: Envelope| {
-      // Once the system has terminated, a refused envelope is discarded.
-      if routes_closed.load(Ordering::SeqCst) {
-        return;
-      }
       let (recipient, message, sender) = envelope.into_parts();
       #[cfg(feature = "test-support")]
       if message.is::<ActorControl>() {
@@ -2354,6 +2354,26 @@ impl SharedTables {
         shared.route_undeliverable(message, sender, recipient, &dead_letters);
       }
     })
+  }
+
+  /// Routes an envelope that the gate of this terminated system turned away
+  /// through the dead letter rules, as a reference of a terminated Pekko
+  /// system sends what it is told to dead letters: a selection resolves to
+  /// an empty reference, and anything else is a dead letter addressed to its
+  /// recipient (#2017). The notices the event stream posts to its
+  /// unsubscriber are the system's own bookkeeping and end with it.
+  pub(crate) fn route_after_termination(&self, envelope: Envelope) {
+    let (recipient, message, sender) = envelope.into_parts();
+    if message.downcast_ref::<crate::kernel::event::UnsubscriberNotice>().is_some() {
+      return;
+    }
+    if let Some(selection) = message.downcast_ref::<ActorSelectionMessage>() {
+      self.deliver_selection(selection.clone());
+      return;
+    }
+    if let Some(recipient) = recipient {
+      self.route_undeliverable(message, sender, recipient);
+    }
   }
 
   /// Routes `message` to dead letters through the shared rules, with the
@@ -8662,9 +8682,16 @@ impl SharedTables {
       self.stop(actor);
     }
     self.stop_function_refs_of(guardian);
+    // The dead letters reference lives under the root guardian but is not
+    // stopped with it: Pekko's `deadLetters` is the provider's, and goes on
+    // publishing after the system has terminated (#2017).
     let (references, waiting): (Vec<ActorRef>, Vec<ActorRef>) = self.inner.with(|s| {
-      let references =
-        s.function_refs.iter().filter(|reference| reference.path().parent() == guardian.path()).cloned().collect();
+      let references = s
+        .function_refs
+        .iter()
+        .filter(|reference| reference.path().parent() == guardian.path() && *reference != self.dead_letters.as_ref())
+        .cloned()
+        .collect();
       let waiting = s
         .waiting_function_refs
         .iter()
@@ -8856,7 +8883,7 @@ impl SharedTables {
         .push(lane.recipients.with(|recipients| core::mem::replace(recipients, alloc::vec::Vec::new().into_iter())));
     }
     self.scheduler.close();
-    for reference in &fn_refs {
+    for reference in fn_refs.iter().filter(|reference| *reference != self.dead_letters.as_ref()) {
       if let Some(boundary) = reference.boundary() {
         boundary.close();
       }
