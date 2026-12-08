@@ -39,7 +39,7 @@ module failure_cause {
   type Kind = Thrown | PreRestart | PostRestart
   type Cause = { kind: Kind, value: int, original: int }
   type Report = { from: Who, cause: Cause }
-  type Command = Recreate(Cause) | Resume | Terminate
+  type Command = Recreate(Cause) | Resume(Cause) | Terminate
   type Answer = AResume | ARestart | AStop | AEscalate | AThrow
   type Mode = Fixed | KindOnly | PostRestartWithoutCause | DropsOriginal
     | ClearsSenderBeforePreRestart | ClearsSenderBeforePostStop
@@ -52,7 +52,7 @@ module failure_cause {
   type World = {
     mode: Mode, reports: List[Report],
     pCommands: List[Command], cCommands: List[Command],
-    pAlive: bool, cAlive: bool, nextValue: int, cFailingSender: int,
+    pAlive: bool, cAlive: bool, cFailedFatally: bool, nextValue: int, cFailingSender: int,
     recreatesIssued: int,
     cPreErrors: List[Cause],
     seen: Seen,
@@ -60,7 +60,8 @@ module failure_cause {
   var w: World
 
   pure def initial(mode: Mode): World = {
-    mode: mode, reports: [], pCommands: [], cCommands: [], pAlive: true, cAlive: true, nextValue: 1, cFailingSender: 0,
+    mode: mode, reports: [], pCommands: [], cCommands: [], pAlive: true, cAlive: true, cFailedFatally: false,
+    nextValue: 1, cFailingSender: 0,
     recreatesIssued: 0,
     cPreErrors: [],
     seen: {
@@ -87,28 +88,26 @@ module failure_cause {
   // Pekko dungeon/FaultHandling.scala:101-104, :254 preserves currentMessage (sender)
   // across preRestart and postStop (Ticket669Spec.scala:25-77).
   action childThrows = all {
-    w.cAlive, w.reports == [], w.cCommands == [], w.pCommands == [], w.nextValue <= 3,
+    w.cAlive, not(w.cFailedFatally), w.reports == [], w.cCommands == [], w.pCommands == [], w.nextValue <= 3,
     w' = { ...raise(w, C, thrown(w.nextValue)), nextValue: w.nextValue + 1, cFailingSender: w.nextValue },
   }
 
   // p's decider answers for c's failure.
-  // Pekko dungeon/FaultHandling.scala:141-144 converts Resume after fatal PostRestart
-  // into Restart (modeled in post_restart_supervision.qnt), so AResume applies to non-fatal causes.
+  // Pekko actor/FaultHandling.scala:373-388 always sends Resume(cause) on AResume;
+  // if c failed fatally (PostRestart), c's faultResume converts Resume into Restart
+  // (dungeon/FaultHandling.scala:137-144).
   action decideAtP(answer: Answer): bool = all {
     w.reports.length() > 0, w.reports.head().from == C,
     val cause = w.reports.head().cause
-    all {
-      answer != AResume or cause.kind != PostRestart,
-      val x = { ...w, reports: w.reports.tail(),
-        seen: { ...w.seen, pDecider: w.seen.pDecider.append(asDecided(w.mode, cause)) } }
-      w' = match answer {
-        | AResume => { ...x, cCommands: x.cCommands.append(Resume) }
-        | ARestart => { ...x, cCommands: x.cCommands.append(Recreate(cause)),
-            recreatesIssued: x.recreatesIssued + 1 }
-        | AStop => { ...x, cCommands: x.cCommands.append(Terminate) }
-        | AEscalate => raise(x, P, cause)
-        | AThrow => { ...raise(x, P, thrown(x.nextValue)), nextValue: x.nextValue + 1 }
-      },
+    val x = { ...w, reports: w.reports.tail(),
+      seen: { ...w.seen, pDecider: w.seen.pDecider.append(asDecided(w.mode, cause)) } }
+    w' = match answer {
+      | AResume => { ...x, cCommands: x.cCommands.append(Resume(cause)) }
+      | ARestart => { ...x, cCommands: x.cCommands.append(Recreate(cause)),
+          recreatesIssued: x.recreatesIssued + 1 }
+      | AStop => { ...x, cCommands: x.cCommands.append(Terminate) }
+      | AEscalate => raise(x, P, cause)
+      | AThrow => { ...raise(x, P, thrown(x.nextValue)), nextValue: x.nextValue + 1 }
     },
   }
 
@@ -120,7 +119,7 @@ module failure_cause {
     val x = { ...w, reports: w.reports.tail(),
       seen: { ...w.seen, gDecider: w.seen.gDecider.append(asDecided(w.mode, cause)) } }
     w' = match answer {
-      | AResume => { ...x, pCommands: x.pCommands.append(Resume) }
+      | AResume => { ...x, pCommands: x.pCommands.append(Resume(cause)) }
       | ARestart => { ...x, pCommands: x.pCommands.append(Recreate(cause)),
           recreatesIssued: x.recreatesIssued + 1 }
       | _ => { ...x, pCommands: x.pCommands.append(Terminate) }
@@ -137,16 +136,22 @@ module failure_cause {
           recreatesIssued: if (w.cAlive) w.recreatesIssued + 1 else w.recreatesIssued,
           seen: { ...w.seen, pPre: w.seen.pPre.append(cause),
             pPost: w.seen.pPost.append(asPostRestarted(w.mode, cause)) } }
-      | Resume => all { false, w' = w }
+      | Resume(_) => all { false, w' = w }
       | Terminate => all { false, w' = w }
     },
   }
 
   // p resumes without invoking preRestart, postRestart, or postStop
-  // (Pekko dungeon/FaultHandling.scala:136-153); resumeChildren also resumes c.
+  // (Pekko dungeon/FaultHandling.scala:136-153); resumeChildren (Children.scala:216-222)
+  // forwards Resume(cause) to c so a fatally failed child converts Resume into Restart.
   action resumeParent = all {
-    w.pAlive, w.pCommands.length() > 0, w.pCommands.head() == Resume,
-    w' = { ...w, pCommands: w.pCommands.tail(), cFailingSender: 0 },
+    w.pAlive, w.pCommands.length() > 0,
+    match w.pCommands.head() {
+      | Resume(cause) => w' = { ...w, pCommands: w.pCommands.tail(),
+          cCommands: if (w.cAlive) w.cCommands.append(Resume(cause)) else w.cCommands }
+      | Recreate(_) => all { false, w' = w }
+      | Terminate => all { false, w' = w }
+    },
   }
 
   // c restarts; `preOk` says whether its preRestart returns and `postOk` says
@@ -154,21 +159,26 @@ module failure_cause {
   // Pekko dungeon/FaultHandling.scala:102-114: a failure in preRestart is caught
   // and logged as PreRestartException(self, e, cause, optionalMessage), and
   // finishRecreate(cause) still runs postRestart(cause).
+  // Pekko dungeon/FaultHandling.scala:104, 137-144: when c is failed fatally
+  // (after a PostRestart failure), Resume(cause) is converted into Restart and
+  // preRestart is skipped.
   action restartChildWith(preOk: bool, postOk: bool): bool = all {
     w.cAlive, w.cCommands.length() > 0,
     match w.cCommands.head() {
       | Recreate(cause) => {
         val preReplies =
-          if (w.cFailingSender > 0)
+          if (not(w.cFailedFatally) and w.cFailingSender > 0)
             w.seen.cPreReplies.append(if (w.mode == ClearsSenderBeforePreRestart) 0 else w.cFailingSender)
           else w.seen.cPreReplies
         val preErrors =
-          if (preOk) w.cPreErrors
+          if (w.cFailedFatally or preOk) w.cPreErrors
           else w.cPreErrors.append({ kind: PreRestart, value: w.nextValue, original: cause.value })
-        val afterPreNext = if (preOk) w.nextValue else w.nextValue + 1
-        val x = { ...w, cCommands: w.cCommands.tail(), cFailingSender: 0, nextValue: afterPreNext,
+        val afterPreNext = if (w.cFailedFatally or preOk) w.nextValue else w.nextValue + 1
+        val nextCPre = if (w.cFailedFatally) w.seen.cPre else w.seen.cPre.append(cause)
+        val x = { ...w, cCommands: w.cCommands.tail(), cFailingSender: 0,
+          cFailedFatally: not(postOk), nextValue: afterPreNext,
           cPreErrors: preErrors,
-          seen: { ...w.seen, cPre: w.seen.cPre.append(cause),
+          seen: { ...w.seen, cPre: nextCPre,
             cPost: w.seen.cPost.append(asPostRestarted(w.mode, cause)),
             cPreReplies: preReplies } }
         val original = if (w.mode == DropsOriginal) 0 else cause.value
@@ -176,7 +186,16 @@ module failure_cause {
           else { ...raise(x, C, { kind: PostRestart, value: x.nextValue, original: original }),
             nextValue: x.nextValue + 1 }
       }
-      | Resume => all { false, w' = w }
+      | Resume(cause) => all {
+          w.cFailedFatally,
+          val x = { ...w, cCommands: w.cCommands.tail(), cFailingSender: 0,
+            cFailedFatally: not(postOk), recreatesIssued: w.recreatesIssued + 1,
+            seen: { ...w.seen, cPost: w.seen.cPost.append(asPostRestarted(w.mode, cause)) } }
+          val original = if (w.mode == DropsOriginal) 0 else cause.value
+          w' = if (postOk) x
+            else { ...raise(x, C, { kind: PostRestart, value: x.nextValue, original: original }),
+              nextValue: x.nextValue + 1 },
+        }
       | Terminate => all { false, w' = w }
     },
   }
@@ -184,11 +203,15 @@ module failure_cause {
   // c restarts with a returning preRestart; `ok` says whether its postRestart returns.
   action restartChild(ok: bool): bool = restartChildWith(true, ok)
 
-  // c resumes without invoking preRestart, postRestart, or postStop
+  // c resumes without invoking preRestart, postRestart, or postStop when not failed fatally
   // (Pekko dungeon/FaultHandling.scala:136-153).
   action resumeChild = all {
-    w.cAlive, w.cCommands.length() > 0, w.cCommands.head() == Resume,
-    w' = { ...w, cCommands: w.cCommands.tail(), cFailingSender: 0 },
+    w.cAlive, not(w.cFailedFatally), w.cCommands.length() > 0,
+    match w.cCommands.head() {
+      | Resume(_) => w' = { ...w, cCommands: w.cCommands.tail(), cFailingSender: 0 }
+      | Recreate(_) => all { false, w' = w }
+      | Terminate => all { false, w' = w }
+    },
   }
 
   action stopChild = all {
@@ -197,13 +220,13 @@ module failure_cause {
       if (w.cFailingSender > 0)
         w.seen.cPostStopReplies.append(if (w.mode == ClearsSenderBeforePostStop) 0 else w.cFailingSender)
       else w.seen.cPostStopReplies
-    w' = { ...w, cAlive: false, cCommands: [], cFailingSender: 0,
+    w' = { ...w, cAlive: false, cFailedFatally: false, cCommands: [], cFailingSender: 0,
       seen: { ...w.seen, cPostStopReplies: postReplies } },
   }
 
   action stopParent = all {
     w.pAlive, w.pCommands.length() > 0, w.pCommands.head() == Terminate,
-    w' = { ...w, pAlive: false, cAlive: false, pCommands: [], cCommands: [] },
+    w' = { ...w, pAlive: false, cAlive: false, cFailedFatally: false, pCommands: [], cCommands: [] },
   }
 
   pure def decided(s: Seen, cause: Cause): bool =
@@ -218,7 +241,7 @@ module failure_cause {
   // A PostRestart failure wraps the cause of a restart c went through.
   val postRestartWrapsADecidedCause = w.seen.pDecider.indices().forall(i => {
     val cause = w.seen.pDecider[i]
-    cause.kind != PostRestart or w.seen.cPre.indices().exists(j => w.seen.cPre[j].value == cause.original)
+    cause.kind != PostRestart or w.seen.cPost.indices().exists(j => w.seen.cPost[j].value == cause.original)
   })
   // A PreRestart failure logged by c wraps the cause of a restart c went through.
   val preRestartWrapsADecidedCause = w.cPreErrors.indices().forall(i => {
@@ -231,10 +254,14 @@ module failure_cause {
     w.seen.pDecider.indices().forall(i => w.seen.pDecider[i].kind != PreRestart)
       and w.seen.gDecider.indices().forall(i => w.seen.gDecider[i].kind != PreRestart)
   // Resume never invokes preRestart or postRestart hooks: every hook call corresponds
-  // to an issued Recreate command.
+  // to an issued Recreate (or fatal Resume converted to Restart).
   val resumeCallsNoHooks =
     w.seen.pPre.length() + w.seen.pPost.length() + w.seen.cPre.length() + w.seen.cPost.length()
       <= 2 * w.recreatesIssued
+  // A fatally failed child (after PostRestart failure) never settles alive without
+  // being recreated or stopped (Pekko dungeon/FaultHandling.scala:137-144).
+  val fatalChildNeverSettlesAlive =
+    not(w.cFailedFatally and w.cAlive and w.reports == [] and w.pCommands == [] and w.cCommands == [])
   // #1542 (Ticket669Spec): replies sent to sender() inside preRestart and postStop
   // reach the sender of the failing message (non-zero), never deadLetters (0).
   val hooksReplyToFailingSender =
@@ -243,7 +270,7 @@ module failure_cause {
   val invariant =
     hooksSeeDecidedCauses and postRestartWrapsADecidedCause
       and preRestartWrapsADecidedCause and preRestartNeverReportedToDecider
-      and resumeCallsNoHooks and hooksReplyToFailingSender
+      and resumeCallsNoHooks and fatalChildNeverSettlesAlive and hooksReplyToFailingSender
 
   action step = any {
     childThrows,
@@ -268,7 +295,7 @@ module failure_cause {
           cPreErrors: w.cPreErrors.append(thrown(w.nextValue)),
           seen: { ...w.seen, cPre: w.seen.cPre.append(cause),
             cPost: w.seen.cPost.append(cause) } }
-      | Resume => all { false, w' = w }
+      | Resume(_) => all { false, w' = w }
       | Terminate => all { false, w' = w }
     },
   }
@@ -282,7 +309,7 @@ module failure_cause {
           cPreErrors: w.cPreErrors.append({ kind: PreRestart, value: w.nextValue, original: 0 }),
           seen: { ...w.seen, cPre: w.seen.cPre.append(cause),
             cPost: w.seen.cPost.append(cause) } }
-      | Resume => all { false, w' = w }
+      | Resume(_) => all { false, w' = w }
       | Terminate => all { false, w' = w }
     },
   }
@@ -297,36 +324,63 @@ module failure_cause {
         w' = { ...raise(x, C, { kind: PreRestart, value: x.nextValue, original: cause.value }),
           nextValue: x.nextValue + 1 }
       }
-      | Resume => all { false, w' = w }
+      | Resume(_) => all { false, w' = w }
       | Terminate => all { false, w' = w }
     },
   }
 
   // Bug: Resume erroneously invokes preRestart on the child.
   action resumeChildCallsPreRestartBug = all {
-    w.cAlive, w.cCommands.length() > 0, w.cCommands.head() == Resume,
-    w.seen.pDecider.length() > 0,
-    val last = w.seen.pDecider[w.seen.pDecider.length() - 1]
-    w' = { ...w, cCommands: w.cCommands.tail(), cFailingSender: 0,
-      seen: { ...w.seen, cPre: w.seen.cPre.append(last) } },
+    w.cAlive, w.cCommands.length() > 0,
+    match w.cCommands.head() {
+      | Resume(cause) => w' = { ...w, cCommands: w.cCommands.tail(), cFailingSender: 0,
+          seen: { ...w.seen, cPre: w.seen.cPre.append(cause) } }
+      | Recreate(_) => all { false, w' = w }
+      | Terminate => all { false, w' = w }
+    },
   }
 
   // Bug: Resume erroneously invokes postRestart on the child.
   action resumeChildCallsPostRestartBug = all {
-    w.cAlive, w.cCommands.length() > 0, w.cCommands.head() == Resume,
-    w.seen.pDecider.length() > 0,
-    val last = w.seen.pDecider[w.seen.pDecider.length() - 1]
-    w' = { ...w, cCommands: w.cCommands.tail(), cFailingSender: 0,
-      seen: { ...w.seen, cPost: w.seen.cPost.append(last) } },
+    w.cAlive, w.cCommands.length() > 0,
+    match w.cCommands.head() {
+      | Resume(cause) => w' = { ...w, cCommands: w.cCommands.tail(), cFailingSender: 0,
+          seen: { ...w.seen, cPost: w.seen.cPost.append(cause) } }
+      | Recreate(_) => all { false, w' = w }
+      | Terminate => all { false, w' = w }
+    },
   }
 
   // Bug: Resume at grandparent erroneously invokes parent restart hooks.
   action resumeParentCallsHooksBug = all {
-    w.pAlive, w.pCommands.length() > 0, w.pCommands.head() == Resume,
-    w.seen.gDecider.length() > 0,
-    val last = w.seen.gDecider[w.seen.gDecider.length() - 1]
-    w' = { ...w, pCommands: w.pCommands.tail(),
-      seen: { ...w.seen, pPre: w.seen.pPre.append(last), pPost: w.seen.pPost.append(last) } },
+    w.pAlive, w.pCommands.length() > 0,
+    match w.pCommands.head() {
+      | Resume(cause) => w' = { ...w, pCommands: w.pCommands.tail(),
+          seen: { ...w.seen, pPre: w.seen.pPre.append(cause), pPost: w.seen.pPost.append(cause) } }
+      | Recreate(_) => all { false, w' = w }
+      | Terminate => all { false, w' = w }
+    },
+  }
+
+  // Bug: resumeParent drops child resume instead of forwarding Resume(cause) to c,
+  // leaving a fatally failed child settled alive without Recreate.
+  action resumeParentSkipsChildResumeBug = all {
+    w.pAlive, w.pCommands.length() > 0,
+    match w.pCommands.head() {
+      | Resume(_) => w' = { ...w, pCommands: w.pCommands.tail(), cFailingSender: 0 }
+      | Recreate(_) => all { false, w' = w }
+      | Terminate => all { false, w' = w }
+    },
+  }
+
+  // Bug: a fatally failed child resumes in-place instead of converting Resume into Restart.
+  action resumeFatalChildInPlaceBug = all {
+    w.cAlive, w.cFailedFatally, w.cCommands.length() > 0,
+    match w.cCommands.head() {
+      | Resume(_) => w' = { ...w, cCommands: w.cCommands.tail(), cFailingSender: 0 }
+      | Recreate(_) => all { false, w' = w }
+      | Terminate => all { false, w' = w }
+    },
   }
 
   run restartHandsTheThrownValueToTheHooksTest =
@@ -374,10 +428,27 @@ module failure_cause {
         and w.cAlive and w.cFailingSender == 0)
 
   run escalateThenResumeParentCallsNoHooksTest =
-    init.then(childThrows).then(decideAtP(AEscalate)).then(decideAtG(AResume)).then(resumeParent)
+    init.then(childThrows).then(decideAtP(AEscalate)).then(decideAtG(AResume))
+      .then(resumeParent).then(resumeChild)
       .expect(invariant and w.seen.pDecider == [thrown(1)] and w.seen.gDecider == [thrown(1)]
         and w.seen.pPre == [] and w.seen.pPost == [] and w.seen.cPre == [] and w.seen.cPost == []
-        and w.pAlive and w.cAlive)
+        and w.pAlive and w.cAlive and w.cFailingSender == 0)
+
+  run directPostRestartResumeConvertsToRestartTest =
+    init.then(childThrows).then(decideAtP(ARestart)).then(restartChild(false))
+      .then(decideAtP(AResume)).then(restartChild(true))
+      .expect(invariant and w.seen.cPre == [thrown(1)]
+        and w.seen.cPost == [thrown(1), { kind: PostRestart, value: 2, original: 1 }]
+        and not(w.cFailedFatally) and w.cAlive)
+
+  run escalatedPostRestartResumeFromGrandparentRestartsChildTest =
+    init.then(childThrows).then(decideAtP(ARestart)).then(restartChild(false))
+      .then(decideAtP(AEscalate)).then(decideAtG(AResume))
+      .then(resumeParent).then(restartChild(true))
+      .expect(invariant and w.seen.pPre == [] and w.seen.pPost == []
+        and w.seen.cPre == [thrown(1)]
+        and w.seen.cPost == [thrown(1), { kind: PostRestart, value: 2, original: 1 }]
+        and not(w.cFailedFatally) and w.pAlive and w.cAlive)
 
   run aDeciderReadingOnlyTheKindIsDetectedTest =
     initWith(KindOnly).then(childThrows).then(decideAtP(ARestart)).then(restartChild(true))
@@ -435,4 +506,16 @@ module failure_cause {
   run resumeParentCallingHooksIsDetectedTest =
     init.then(childThrows).then(decideAtP(AEscalate)).then(decideAtG(AResume)).then(resumeParentCallsHooksBug)
       .expect(not(resumeCallsNoHooks) and not(invariant))
+
+  run escalatedPostRestartResumeSkippingChildRestartIsDetectedTest =
+    init.then(childThrows).then(decideAtP(ARestart)).then(restartChild(false))
+      .then(decideAtP(AEscalate)).then(decideAtG(AResume))
+      .then(resumeParentSkipsChildResumeBug)
+      .expect(not(fatalChildNeverSettlesAlive) and not(invariant))
+
+  run escalatedPostRestartResumeInPlaceOnFatalChildIsDetectedTest =
+    init.then(childThrows).then(decideAtP(ARestart)).then(restartChild(false))
+      .then(decideAtP(AEscalate)).then(decideAtG(AResume))
+      .then(resumeParent).then(resumeFatalChildInPlaceBug)
+      .expect(not(fatalChildNeverSettlesAlive) and not(invariant))
 }
