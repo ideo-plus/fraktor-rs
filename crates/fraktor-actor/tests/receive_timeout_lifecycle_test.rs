@@ -562,9 +562,7 @@ impl Actor for RestartingParent {
     if record(&self.deliveries, &message) {
       return;
     }
-    if message.downcast_ref::<&str>() == Some(&"boom") {
-      panic!("boom");
-    }
+    assert!(message.downcast_ref::<&str>() != Some(&"boom"), "boom");
   }
 }
 

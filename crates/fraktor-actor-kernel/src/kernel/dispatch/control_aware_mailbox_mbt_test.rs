@@ -222,9 +222,7 @@ fn control_aware_mailbox_rejects_each_mutant() {
     let runs = runs(json);
     assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
     for (run, rows) in runs {
-      if replay(&rows).is_ok() {
-        panic!("{mutant} {run}: the queue follows the mutant");
-      }
+      assert!(replay(&rows).is_err(), "{mutant} {run}: the queue follows the mutant");
     }
   }
 }

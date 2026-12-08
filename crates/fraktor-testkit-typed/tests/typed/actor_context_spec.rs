@@ -375,6 +375,37 @@ fn an_actor_context_must_not_have_problems_stopping_already_stopped_child() {
   probe.expect_message(Event::Pong);
 }
 
+// An ActorContext must "create a named adapter" (ActorContextSpec.scala:639-660).
+#[test]
+fn an_actor_context_must_create_a_named_adapter() {
+  for decoration in DECORATIONS {
+    let kit = decoration.test_kit();
+    let messages = kit.create_test_probe::<(ActorRef<String>, String)>();
+    let probe = kit.create_test_probe::<ActorRef<String>>();
+    let messages_ref = messages.actor_ref().clone();
+    let probe_ref = probe.actor_ref().clone();
+    let actor = kit.spawn(decoration.decorate(Behaviors::receive_partial(move |context, message: String| {
+      if message == "message" {
+        messages_ref.tell((context.self_ref(), "received message".to_owned()));
+        Some(Behaviors::same())
+      } else {
+        probe_ref.tell(context.spawn_message_adapter_named(|s: String| s, &message));
+        Some(Behaviors::same())
+      }
+    })));
+    let adapter_name = "hello";
+    actor.tell(adapter_name.to_owned());
+    let adapter = probe.receive_message();
+    assert!(
+      adapter.path().name().contains(adapter_name),
+      "adapter path name `{}` must include `{adapter_name}`",
+      adapter.path().name()
+    );
+    adapter.tell("message".to_owned());
+    messages.expect_message((actor, "received message".to_owned()));
+  }
+}
+
 // An ActorContext must "not allow null messages" (ActorContextSpec.scala:662-669).
 //
 // Pekko's `actor ! null` throws before delivery. A Rust message cannot be

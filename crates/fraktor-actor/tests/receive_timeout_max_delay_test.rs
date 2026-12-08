@@ -169,9 +169,7 @@ impl Actor for PostRestartOverActor {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"crash") {
-      panic!("trigger restart");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"crash"), "trigger restart");
   }
 }
 

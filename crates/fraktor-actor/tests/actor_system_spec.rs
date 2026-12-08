@@ -180,9 +180,7 @@ struct Dying {
 
 impl Actor for Dying {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"die") {
-      panic!("hello");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"die"), "hello");
   }
 
   fn post_stop(&mut self) {

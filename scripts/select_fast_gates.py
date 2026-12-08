@@ -23,6 +23,7 @@ GATE_INPUTS = {
         ".github/workflows/*",
         "scripts/check_fast_gates_test.py", "scripts/select_fast_gates.py",
         "scripts/check_pr.sh", "scripts/check_pr_entry_test.py", "scripts/select_rust_scope*.py",
+        "scripts/select_check_pr_jobs*.py",
         "scripts/check_pekko_differences*.py",
         "scripts/check_src_hygiene*.py", "scripts/check_ignored_tests*.py", "scripts/local_rust_pause_guard*.py",
         "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
@@ -123,6 +124,7 @@ PYTHON_TESTS = (
     )),
     PythonTest("scripts/check_pr_entry_test.py", yaml=False),
     PythonTest("scripts/select_rust_scope_test.py", yaml=False),
+    PythonTest("scripts/select_check_pr_jobs_test.py", yaml=False),
     PythonTest("scripts/compare_test_runs_test.py", yaml=False),
     PythonTest("scripts/mbt_test_selection_test.py", yaml=False),
     PythonTest("scripts/bug_pr_mbt_test.py", yaml=False, inputs=(

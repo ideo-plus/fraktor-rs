@@ -29,7 +29,7 @@ use crate::kernel::dispatch::UnstartedQueue;
 #[cfg(feature = "test-support")]
 use crate::kernel::{actor::test_support::ActorHandle, dispatch::DispatcherKind, supervision::SupervisorStrategy};
 use crate::kernel::{
-  actor_ref::ActorRef,
+  actor_ref::{ActorRef, CreatorKey},
   dispatch::{
     mailbox_status::MailboxStatus, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue, Next,
     ReservationTracker, RunLimits, SystemMessage, Throughput,
@@ -153,6 +153,8 @@ pub(crate) struct Mailbox<C> {
   refused_route: Arc<dyn Fn(Envelope) + Send + Sync>,
   refused_system_route: Option<Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync>>,
   unstarted: Option<Arc<UnstartedQueue>>,
+  /// The actor that created this mailbox's actor, which outlives its cell.
+  pub(crate) creator: CreatorKey,
 }
 
 impl<C> Mailbox<C> {
@@ -219,6 +221,7 @@ impl<C: MailboxCell> Mailbox<C> {
       refused_route,
       refused_system_route: None,
       unstarted: None,
+      creator: CreatorKey::new(),
     }
   }
 

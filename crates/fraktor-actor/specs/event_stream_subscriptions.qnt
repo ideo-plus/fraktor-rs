@@ -8,6 +8,14 @@
 // deliveries of the last step carried (Issue #1810).
 //
 // Broken shape before #1810: each subscriber received the event from itself.
+//
+// `LoggingBus.addLogger` asks each logger with `actor ? InitializeLogger(this)`
+// (event/Logging.scala:216-243), so the logger receives `InitializeLogger`
+// from the temporary reply address of the ask and answers there. `askedFrom`
+// holds who asked the loggers in the last step (Issue #1844).
+//
+// Broken shape before #1844: the logger was asked by itself, so its answer
+// came back to it.
 module event_stream_subscriptions {
   type Channel = Parent | Child | Leaf
   type Link = ChildToParent | LeafToChild
@@ -15,16 +23,22 @@ module event_stream_subscriptions {
   type Level = Error | Warning | Info | Debug
   type LoggerLevel = Unset | At({ level: Level })
   type Sender = NoSender | Subscriber
+  type Asker = TemporaryReply | LoggerItself
   type Action = Init | Subscribe({ who: Recipient, channel: Channel }) | Declare({ link: Link })
     | Publish({ channel: Channel }) | StartLoggers({ level: Level }) | PublishLog({ level: Level })
-    | BugPublishFromSubscriber({ channel: Channel })
+    | BugPublishFromSubscriber({ channel: Channel }) | BugStartLoggersFromLogger({ level: Level })
 
   type SubscriptionTable = {
     links: Set[(Channel, Channel)],
     channels: Channel -> Set[Recipient],
     logChannels: Set[Level],
   }
-  type Observation = { logLevel: LoggerLevel, delivered: List[Recipient], senders: Set[Sender] }
+  type Observation = {
+    logLevel: LoggerLevel,
+    delivered: List[Recipient],
+    senders: Set[Sender],
+    askedFrom: Set[Asker],
+  }
 
   var table: SubscriptionTable
   var observed: Observation
@@ -85,19 +99,19 @@ module event_stream_subscriptions {
   }
 
   action init = update({ links: Set(), channels: Map(), logChannels: Set() },
-    { logLevel: Unset, delivered: List(), senders: Set() }, Init)
+    { logLevel: Unset, delivered: List(), senders: Set(), askedFrom: Set() }, Init)
 
   action subscribe(who: Recipient, channel: Channel): bool =
     update({ ...table, channels: addRecipients(ensure(table.channels, channel), table.links, channel, Set(who)) },
-      { ...observed, delivered: List(), senders: Set() }, Subscribe({ who: who, channel: channel }))
+      { ...observed, delivered: List(), senders: Set(), askedFrom: Set() }, Subscribe({ who: who, channel: channel }))
 
   action declare(link: Link): bool =
-    update(afterDeclare(table, link), { ...observed, delivered: List(), senders: Set() }, Declare({ link: link }))
+    update(afterDeclare(table, link), { ...observed, delivered: List(), senders: Set(), askedFrom: Set() }, Declare({ link: link }))
 
   action publishFrom(channel: Channel, sender: Sender, label: Action): bool = {
     val known = ensure(table.channels, channel)
     val delivered = List(First, Second).select(who => known.get(channel).contains(who))
-    update({ ...table, channels: known }, { ...observed, delivered: delivered, senders: sentFrom(delivered, sender) },
+    update({ ...table, channels: known }, { ...observed, delivered: delivered, senders: sentFrom(delivered, sender), askedFrom: Set() },
       label)
   }
 
@@ -107,13 +121,19 @@ module event_stream_subscriptions {
   action bugPublishFromSubscriber(channel: Channel): bool =
     publishFrom(channel, Subscriber, BugPublishFromSubscriber({ channel: channel }))
 
-  action startLoggers(level: Level): bool =
-    update(afterStart(table, level), { logLevel: At({ level: level }), delivered: List(), senders: Set() },
-      StartLoggers({ level: level }))
+  action startLoggersFrom(level: Level, asker: Asker, label: Action): bool =
+    update(afterStart(table, level),
+      { logLevel: At({ level: level }), delivered: List(), senders: Set(), askedFrom: Set(asker) }, label)
+
+  action startLoggers(level: Level): bool = startLoggersFrom(level, TemporaryReply, StartLoggers({ level: level }))
+
+  // The broken shape of #1844: the logger is asked by itself.
+  action bugStartLoggersFromLogger(level: Level): bool =
+    startLoggersFrom(level, LoggerItself, BugStartLoggersFromLogger({ level: level }))
 
   action publishLog(level: Level): bool = {
     val delivered = if (table.logChannels.contains(level)) List(Logger) else List()
-    update(table, { ...observed, delivered: delivered, senders: sentFrom(delivered, NoSender) },
+    update(table, { ...observed, delivered: delivered, senders: sentFrom(delivered, NoSender), askedFrom: Set() },
       PublishLog({ level: level }))
   }
 
@@ -132,7 +152,9 @@ module event_stream_subscriptions {
     | At(setting) => acceptedLevels(setting.level)
   })
   val deliveriesComeFromNoSender = observed.senders.subseteq(Set(NoSender))
+  val loggersAreAskedFromATemporaryReply = observed.askedFrom.subseteq(Set(TemporaryReply))
   val invariant = inheritedSubscriptionsReachChildren and loggerHasExactSubscriptions and deliveriesComeFromNoSender
+    and loggersAreAskedFromATemporaryReply
 
   val subscribed = match lastAction { | Subscribe(_) => true | _ => false }
   val declared = match lastAction { | Declare(_) => true | _ => false }
@@ -187,4 +209,18 @@ module event_stream_subscriptions {
       .then(subscribe(First, Parent))
       .then(bugPublishFromSubscriber(Parent))
       .expect(observed.senders == Set(Subscriber) and not(deliveriesComeFromNoSender) and not(invariant))
+
+  // #1844: the logger is asked from a temporary reply address.
+  run startLoggersAskFromATemporaryReplyTest =
+    init
+      .then(startLoggers(Info))
+      .expect(observed.askedFrom == Set(TemporaryReply) and invariant)
+      .then(publishLog(Info))
+      .expect(observed.delivered == List(Logger) and observed.askedFrom == Set() and invariant)
+
+  // Negative control of #1844: the logger asked by itself breaks the invariant.
+  run bugStartLoggersFromLoggerBreaksTheInvariantTest =
+    init
+      .then(bugStartLoggersFromLogger(Info))
+      .expect(observed.askedFrom == Set(LoggerItself) and not(loggersAreAskedFromATemporaryReply) and not(invariant))
 }

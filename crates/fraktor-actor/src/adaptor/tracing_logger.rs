@@ -144,10 +144,7 @@ impl Actor for TracingLogger {
   }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    // `start_default_loggers` sends `InitializeLogger` with the logger itself as
-    // the sender, so the reply comes back here; Pekko asks from a temporary
-    // actor that takes it. Anything else is unhandled, as Pekko's partial
-    // `receive` leaves it.
+    // Anything else is unhandled, as Pekko's partial `receive` leaves it.
     if let Some(event) = message.downcast_ref::<Error>() {
       self.log(Level::ERROR, event);
     } else if let Some(event) = message.downcast_ref::<Warning>() {
@@ -164,7 +161,7 @@ impl Actor for TracingLogger {
         &BTreeMap::new(),
       );
       context.tell(&context.sender(), LoggerInitialized);
-    } else if !(message.is::<LoggerInitialized>() && context.sender() == context.self_ref()) {
+    } else {
       context.unhandled(message);
     }
   }

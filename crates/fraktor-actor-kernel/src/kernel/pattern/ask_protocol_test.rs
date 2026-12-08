@@ -93,7 +93,7 @@ fn recorder(system: &mut ActorSystem, slot: &Arc<super::AskSlot>) -> (ActorRef, 
   let received = Arc::new(Mutex::new(Vec::new()));
   let recorded = received.clone();
   let recipient = system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| {
-    let free = slot.upgrade().is_none_or(|slot| slot.try_lock().is_some());
+    let free = slot.upgrade().is_none_or(|slot| slot.try_with(|_| ()).is_some());
     recorded.lock().unwrap().push((message, free));
   });
   (recipient, received)
@@ -195,7 +195,7 @@ fn waits_that_end_leave_no_wakers_behind() {
   }
   assert!(matches!(future.try_await_result(Duration::from_millis(5)), Err(AskFailure::WaitTimedOut)));
 
-  assert!(future.slot.lock().wakers.is_empty(), "every wait removed its waker when it ended");
+  assert!(future.slot.with(|state| state.wakers.is_empty()), "every wait removed its waker when it ended");
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn end_after_the_deadline(future: &super::AskHandle, outcome: super::ReplyOutcom
 }
 
 fn timed_out(future: &super::AskHandle) -> bool {
-  matches!(future.slot.lock().outcome, Some(super::AskOutcome::TimedOut(_)))
+  future.slot.with(|state| matches!(state.outcome, Some(super::AskOutcome::TimedOut(_))))
 }
 
 #[test]
@@ -262,7 +262,10 @@ fn a_reply_recorded_before_the_deadline_keeps_the_reply() {
 
   end_after_the_deadline(&future, super::ReplyOutcome::Reply(Message::new("in time")));
 
-  assert!(matches!(future.slot.lock().outcome, Some(super::AskOutcome::Reply { .. })), "the reply came in time");
+  assert!(
+    future.slot.with(|state| matches!(state.outcome, Some(super::AskOutcome::Reply { .. }))),
+    "the reply came in time"
+  );
 }
 
 // #1452: the deadline of an ask rides on the scheduler of the asked actor's
@@ -348,7 +351,7 @@ fn a_decision_that_runs_after_the_termination_does_not_arm_the_discarded_deadlin
 
   // The termination discards the deadline while the decision, about to run,
   // still holds the ask: the state the race between them leaves.
-  future.slot.lock().deadline = AskDeadline::Discarded;
+  future.slot.with(|state| state.deadline = AskDeadline::Discarded);
   assert!(decision().is_none(), "the discarded deadline does not expire");
 
   assert!(KEPT.with(|kept| kept.borrow().is_empty()), "the decision does not arm the discarded deadline again");
@@ -387,7 +390,7 @@ fn the_time_an_expiry_takes_at_the_termination_does_not_expire_a_later_pending_a
     responder.start_ask_with("responder", deadline, MANUAL_ASK_TIMER, |replier| responder.tell("question", replier))
   };
   let waker = std::task::Waker::from(std::sync::Arc::new(AdvancesClock(TIMEOUT * 2)));
-  first.slot.lock().register(&waker);
+  first.slot.with(|state| state.register(&waker));
   advance_manual_clock(TIMEOUT);
 
   drop(system.terminate());

@@ -274,9 +274,7 @@ fn restart_after_constructor_failure_stops_partial_child_and_allows_name_reuse()
     let worker = context
       .actor_of(Props::new(move || ChildActor { generation: attempt, events: Arc::clone(&worker_events) }), "worker")
       .expect("worker name must be available after previous partial child stopped");
-    if attempt == 0 {
-      panic!("first constructor attempt fails after creating worker");
-    }
+    assert!(attempt != 0, "first constructor attempt fails after creating worker");
     RetryingParent { child: worker, pre_start_calls: Arc::clone(&ctor_pre_start) }
   });
 
@@ -538,9 +536,7 @@ fn stopped_constructor_failure_stops_partial_child_and_releases_the_failed_actor
     let worker = context
       .actor_of(Props::new(move || ChildActor { generation: attempt, events: Arc::clone(&worker_events) }), "worker")
       .expect("the worker starts");
-    if attempt == 0 {
-      panic!("the first constructor fails after creating its worker");
-    }
+    assert!(attempt != 0, "the first constructor fails after creating its worker");
     StartedParent { child: worker }
   });
 

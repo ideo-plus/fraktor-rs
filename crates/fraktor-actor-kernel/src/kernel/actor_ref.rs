@@ -18,6 +18,7 @@
 
 mod actor_ref_value;
 mod actor_uid;
+mod creator_key;
 mod endpoint;
 mod parent_cell;
 mod single_child;
@@ -31,6 +32,7 @@ pub use actor_ref_value::ActorRef;
 pub(crate) use actor_ref_value::ActorRefKind;
 pub(crate) use actor_ref_value::UNDEFINED_UID;
 pub(crate) use actor_uid::ActorUid;
+pub(crate) use creator_key::CreatorKey;
 pub(crate) use endpoint::DeadLettersEndpoint;
 pub(crate) use endpoint::Endpoint;
 pub(crate) use endpoint::GatedBoundary;

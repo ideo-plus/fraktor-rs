@@ -192,9 +192,7 @@ struct FailingChild {
 
 impl Actor for FailingChild {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message == "fail" {
-      panic!("simulated child failure");
-    }
+    assert!(message != "fail", "simulated child failure");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
