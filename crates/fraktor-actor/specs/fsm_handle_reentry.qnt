@@ -118,6 +118,59 @@ module fsm_handle_reentry {
     lastFound' = Named.contains(s),
   }
 
+  // Negative-control transitions (not wired into `step`): broken handle
+  // behaviors that must violate `invariant`.
+  action userCodeReadsBugUnderTheLock(name: int, data: int): bool = all {
+    holdsLock' = true,
+    nestedName' = name,
+    nestedData' = data,
+    beforeName' = snapName,
+    beforeData' = snapData,
+  }
+
+  // Bug (#1285): `state_name` runs `Clone` while still holding the lock.
+  action readNameBugUnderTheLock: bool = all {
+    installed,
+    userCodeReadsBugUnderTheLock(snapName, snapData),
+    unchangedSnapshot,
+    lastName' = snapName,
+    lastData' = lastData,
+    lastFound' = lastFound,
+  }
+
+  // Bug (#1285): `has_state_function` runs `PartialEq` while still holding the lock.
+  action hasStateBugUnderTheLock(s: int): bool = all {
+    installed,
+    userCodeReadsBugUnderTheLock(snapName, snapData),
+    unchangedSnapshot,
+    lastName' = lastName,
+    lastData' = lastData,
+    lastFound' = Named.contains(s),
+  }
+
+  // Bug: `install` publishes the new snapshot before running user code.
+  action installBugPublishesBeforeUserCode(s: int, d: int): bool = all {
+    userCodeReads(s, d),
+    installed' = true,
+    snapName' = s,
+    snapData' = d,
+    lastName' = lastName,
+    lastData' = lastData,
+    lastFound' = lastFound,
+  }
+
+  // Bug: `write` publishes the new snapshot before running user code.
+  action writeBugPublishesBeforeUserCode(s: int, d: int): bool = all {
+    installed,
+    userCodeReads(s, d),
+    installed' = installed,
+    snapName' = s,
+    snapData' = d,
+    lastName' = lastName,
+    lastData' = lastData,
+    lastFound' = lastFound,
+  }
+
   action step = {
     nondet s = States.oneOf()
     nondet d = Data.oneOf()
@@ -150,4 +203,54 @@ module fsm_handle_reentry {
       .then(readData)
       .then(all { assert(lastData == 20 and nestedName == 2), hasState(2) })
       .expect(not(lastFound) and nestedData == 20)
+
+  run bugReadNameUnderTheLockTest =
+    init
+      .then(install(1, 10))
+      .then(readNameBugUnderTheLock)
+      .expect(
+        holdsLock
+          and userCodeReadsTheSnapshotBeforeTheCall
+          and not(noUserCodeUnderTheLock)
+          and not(invariant)
+      )
+
+  run bugHasStateUnderTheLockTest =
+    init
+      .then(install(1, 10))
+      .then(hasStateBugUnderTheLock(1))
+      .expect(
+        holdsLock
+          and lastFound
+          and userCodeReadsTheSnapshotBeforeTheCall
+          and not(noUserCodeUnderTheLock)
+          and not(invariant)
+      )
+
+  run bugInstallPublishesBeforeUserCodeTest =
+    init
+      .then(installBugPublishesBeforeUserCode(1, 10))
+      .expect(
+        noUserCodeUnderTheLock
+          and nestedName == 1
+          and nestedData == 10
+          and beforeName == 0
+          and beforeData == 0
+          and not(userCodeReadsTheSnapshotBeforeTheCall)
+          and not(invariant)
+      )
+
+  run bugWritePublishesBeforeUserCodeTest =
+    init
+      .then(install(1, 10))
+      .then(writeBugPublishesBeforeUserCode(2, 20))
+      .expect(
+        noUserCodeUnderTheLock
+          and nestedName == 2
+          and nestedData == 20
+          and beforeName == 1
+          and beforeData == 10
+          and not(userCodeReadsTheSnapshotBeforeTheCall)
+          and not(invariant)
+      )
 }
