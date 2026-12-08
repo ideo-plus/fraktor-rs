@@ -35,7 +35,7 @@ mod reentrant_monitor;
 mod spin_lock_factory;
 pub mod switch;
 
-pub(crate) use lock_cell::LockCell;
+pub(crate) use lock_cell::{LockCell, StaticLockCell};
 pub(crate) use owner_record::OwnerRecord;
 pub(crate) use reentrant_cell::{Entered, ReentrantCell, Suspended};
 pub(crate) use reentrant_monitor::ReentrantMonitor;

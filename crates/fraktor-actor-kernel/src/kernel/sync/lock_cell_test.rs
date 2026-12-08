@@ -23,7 +23,7 @@ use std::thread;
 use std::time::Duration;
 use std::vec::Vec;
 
-use super::LockCell;
+use super::{LockCell, StaticLockCell};
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::SpinLockFactory;
 use crate::kernel::tests::StdLockFactory;
@@ -180,4 +180,48 @@ fn try_with_runs_on_a_free_cell_and_refuses_a_held_one() {
   assert_eq!(free, Some(1));
   assert_eq!(nested, None, "the caller's own section holds the cell");
   assert_eq!(cell.with(|value| *value), 2);
+}
+
+#[test]
+fn static_lock_cell_reentry_panics_with_the_name_and_both_places() {
+  static CELL: StaticLockCell<u64> = StaticLockCell::new_static("Test::static_value", 0);
+
+  let (done_tx, done_rx) = mpsc::channel();
+  thread::spawn(move || {
+    let outer_line = line!() + 1;
+    let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| CELL.with(|_| CELL.with(|value| *value))));
+    let message = unwound.map_err(|payload| panic_text(payload.as_ref()));
+    let after = CELL.with(|value| {
+      *value += 1;
+      *value
+    });
+    done_tx.send((message, outer_line, after)).expect("report the outcome");
+  });
+
+  let (message, line, after) = done_rx.recv_timeout(PATIENCE).expect("the re-entry returned instead of hanging");
+  let message = message.expect_err("the re-entry panicked");
+  assert!(message.contains("lock `Test::static_value` taken again at"), "{message}");
+  assert!(message.contains(&std::format!("lock_cell_test.rs:{line}:")), "{message}");
+  assert_eq!(message.matches("lock_cell_test.rs:").count(), 2, "both places are named: {message}");
+  assert_eq!(after, 1, "the unwind freed the static cell and cleared its record");
+}
+
+#[test]
+fn static_lock_cell_threads_take_turns() {
+  static CELL: StaticLockCell<u64> = StaticLockCell::new_static("Test::static_counter", 0);
+
+  let workers: Vec<_> = (0..4)
+    .map(|_| {
+      thread::spawn(|| {
+        for _ in 0..10_000 {
+          CELL.with(|value| *value += 1);
+        }
+      })
+    })
+    .collect();
+  for worker in workers {
+    worker.join().expect("a worker");
+  }
+
+  assert_eq!(CELL.with(|value| *value), 40_000);
 }

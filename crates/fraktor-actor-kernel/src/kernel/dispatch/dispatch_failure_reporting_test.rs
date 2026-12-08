@@ -16,8 +16,12 @@
 
 use alloc::string::String;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use std::panic;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
-use super::DispatchFailureReporting;
+use super::{DispatchFailureReporting, REPORTING};
 use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::logging::Error;
@@ -54,4 +58,52 @@ fn a_context_named_usize_max_is_no_context_and_publishes_every_report() {
 #[test]
 fn a_named_context_sends_its_nested_report_to_the_standard_output() {
   assert_eq!(deliveries_of_a_nested_report_on(Some(7)), 1);
+}
+
+#[test]
+fn a_named_context_sends_two_consecutive_nested_reports_to_the_standard_output() {
+  let context = Some(13);
+  let mut system = ActorSystem::new("DispatchFailureReportingTwoNestedTest", Arc::new(ChannelBoundary::new()));
+  let stream = EventStream::new(system.downgrade(), false);
+  let deliveries = Arc::new(AtomicUsize::new(0));
+  let subscriber = {
+    let (deliveries, stream) = (Arc::clone(&deliveries), stream.clone());
+    system.function_ref("reentrant", move |_: Option<&ActorRef>, _: Message| {
+      if deliveries.fetch_add(1, Ordering::SeqCst) == 0 {
+        DispatchFailureReporting::report_from(context, &stream, Error::new(String::from("test"), 0, "nested-1"));
+        DispatchFailureReporting::report_from(context, &stream, Error::new(String::from("test"), 0, "nested-2"));
+      }
+    })
+  };
+  assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<Error>()), "the subscription is new");
+  DispatchFailureReporting::report_from(context, &stream, Error::new(String::from("test"), 0, "outer"));
+  assert_eq!(deliveries.load(Ordering::SeqCst), 1, "both nested reports are diverted to stdout");
+  DispatchFailureReporting::report_from(context, &stream, Error::new(String::from("test"), 0, "after"));
+  assert_eq!(deliveries.load(Ordering::SeqCst), 2, "the outer guard is released once outer returns");
+  assert!(stream.unsubscribe(Some(subscriber), EventClass::of::<Error>()), "the subscription is removed");
+}
+
+#[test]
+fn reentering_reporting_panics_with_the_name_and_both_places() {
+  let (done_tx, done_rx) = mpsc::channel();
+  thread::spawn(move || {
+    let outer_line = line!() + 1;
+    let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| REPORTING.with(|_| REPORTING.with(|e| e.len()))));
+    let message = unwound.map_err(|payload| {
+      payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|text| String::from(*text)))
+        .unwrap_or_default()
+    });
+    done_tx.send((message, outer_line)).expect("report the outcome");
+  });
+
+  let (message, line) =
+    done_rx.recv_timeout(Duration::from_secs(10)).expect("the re-entry returned instead of hanging");
+  let message = message.expect_err("the re-entry panicked");
+  assert!(message.contains("lock `DispatchFailureReporting::reporting` taken again at"), "{message}");
+  assert!(message.contains(&std::format!("dispatch_failure_reporting_test.rs:{line}:")), "{message}");
+  assert_eq!(message.matches("dispatch_failure_reporting_test.rs:").count(), 2, "both places are named: {message}");
+  assert_eq!(deliveries_of_a_nested_report_on(Some(11)), 1, "the unwind freed REPORTING");
 }
