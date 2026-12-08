@@ -14,9 +14,11 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use core::fmt;
 use std::sync::Arc;
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::logging::{self, EventSink};
 use fraktor_actor_kernel::kernel::actor::DeadLetter;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use quint_connect::{Driver, Result, State, Step};
@@ -24,12 +26,29 @@ use serde::Deserialize;
 
 use super::super::FraktorSpec;
 use crate::event_filter::{EventFilter, EventSinkRegistry};
-use crate::tests::{assert_rejected_as_named, run_mbt, Mutant};
+use crate::tests::{assert_rejected_as_named, pick, run_mbt, Mutant};
 
 const SPEC: &str = "specs/dead_letter_warning_subscription.qnt";
 const SEED: &str = "0x865";
 const SAMPLES: usize = 48;
 const STEPS: usize = 9;
+const FILTER_SOURCE: &str = "event-filter-mbt";
+
+struct AnError;
+
+impl fmt::Debug for AnError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("AnError")
+  }
+}
+
+struct AnotherError;
+
+impl fmt::Debug for AnotherError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("AnotherError")
+  }
+}
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(tag = "tag")]
@@ -38,6 +57,29 @@ enum Phase {
   BeforeStart,
   Listening,
   Stopped,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(tag = "tag")]
+enum FilterKind {
+  #[default]
+  NoFilter,
+  ClassicError,
+  TypedAnError,
+  NoCauseError,
+  ClassicWarning,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(tag = "tag")]
+enum EventKind {
+  #[default]
+  NoEvent,
+  ErrorNoCause,
+  ErrorAnError,
+  ErrorAnotherError,
+  WarningNoCause,
+  WarningAnError,
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
@@ -49,6 +91,11 @@ struct Subscription {
   direct_warnings: usize,
   routed_warnings: usize,
   removed: bool,
+  active_filter: FilterKind,
+  last_event: EventKind,
+  last_matched: bool,
+  filter_matched: usize,
+  filter_passed: usize,
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
@@ -65,6 +112,12 @@ struct World {
   direct_sent: usize,
   routed_sent: usize,
   removed: bool,
+  active_filter: FilterKind,
+  active_filter_id: Option<usize>,
+  last_event: EventKind,
+  last_matched: bool,
+  filter_matched: usize,
+  filter_passed: usize,
 }
 
 impl World {
@@ -77,7 +130,22 @@ impl World {
     let direct_filter = registry.arm(EventFilter::warning().with_message("received dead letter: direct"));
     let routed_filter = registry.arm(EventFilter::warning().with_message("received dead letter: routed"));
     registry.arm(EventFilter::info());
-    Self { spec, listener, registry, direct_filter, routed_filter, direct_sent: 0, routed_sent: 0, removed: false }
+    Self {
+      spec,
+      listener,
+      registry,
+      direct_filter,
+      routed_filter,
+      direct_sent: 0,
+      routed_sent: 0,
+      removed: false,
+      active_filter: FilterKind::NoFilter,
+      active_filter_id: None,
+      last_event: EventKind::NoEvent,
+      last_matched: false,
+      filter_matched: 0,
+      filter_passed: 0,
+    }
   }
 
   fn publish_direct(&self) {
@@ -88,6 +156,69 @@ impl World {
   fn publish_routed(&self) {
     let dead_letters = self.spec.system().dead_letters();
     dead_letters.tell("routed", dead_letters.clone());
+  }
+
+  fn arm_filter(&mut self, kind: FilterKind) {
+    if let Some(id) = self.active_filter_id.take() {
+      self.registry.disarm(id);
+    }
+    let filter = match kind {
+      | FilterKind::NoFilter => return,
+      | FilterKind::ClassicError => EventFilter::error().with_source(FILTER_SOURCE),
+      | FilterKind::TypedAnError => EventFilter::typed("AnError").with_source(FILTER_SOURCE),
+      | FilterKind::NoCauseError => EventFilter::typed(logging::Error::NO_CAUSE_NAME).with_source(FILTER_SOURCE),
+      | FilterKind::ClassicWarning => EventFilter::warning().with_source(FILTER_SOURCE),
+    };
+    self.active_filter_id = Some(self.registry.arm(filter));
+    self.active_filter = kind;
+    self.last_event = EventKind::NoEvent;
+    self.last_matched = false;
+  }
+
+  fn disarm_filter(&mut self) {
+    if let Some(id) = self.active_filter_id.take() {
+      self.registry.disarm(id);
+    }
+    self.active_filter = FilterKind::NoFilter;
+    self.last_event = EventKind::NoEvent;
+    self.last_matched = false;
+  }
+
+  fn publish_log_event(&mut self, kind: EventKind) {
+    let before = self.active_filter_id.map(|id| self.registry.matched(id)).unwrap_or(0);
+    let source = FILTER_SOURCE.to_string();
+    match kind {
+      | EventKind::NoEvent => return,
+      | EventKind::ErrorNoCause => {
+        let event = logging::Error::new(source, 3, "this is an error");
+        EventSink::publish(self.registry.as_ref(), &event);
+      },
+      | EventKind::ErrorAnError => {
+        let event = logging::Error::with_cause(AnError, source, 3, "this is an error");
+        EventSink::publish(self.registry.as_ref(), &event);
+      },
+      | EventKind::ErrorAnotherError => {
+        let event = logging::Error::with_cause(AnotherError, source, 3, "this is an error");
+        EventSink::publish(self.registry.as_ref(), &event);
+      },
+      | EventKind::WarningNoCause => {
+        let event = logging::Warning::new(source, 3, "this is a warning");
+        EventSink::publish(self.registry.as_ref(), &event);
+      },
+      | EventKind::WarningAnError => {
+        let event = logging::Warning::with_cause(AnError, source, 3, "this is a warning", logging::empty_mdc());
+        EventSink::publish(self.registry.as_ref(), &event);
+      },
+    }
+    let after = self.active_filter_id.map(|id| self.registry.matched(id)).unwrap_or(0);
+    let matched = after > before;
+    self.last_event = kind;
+    self.last_matched = matched;
+    if matched {
+      self.filter_matched += 1;
+    } else {
+      self.filter_passed += 1;
+    }
   }
 
   fn stop(&mut self) {
@@ -118,6 +249,11 @@ impl State<SubscriptionDriver> for SubscriptionState {
         direct_warnings: world.registry.matched(world.direct_filter),
         routed_warnings: world.registry.matched(world.routed_filter),
         removed: world.removed,
+        active_filter: world.active_filter,
+        last_event: world.last_event,
+        last_matched: world.last_matched,
+        filter_matched: world.filter_matched,
+        filter_passed: world.filter_passed,
       },
     })
   }
@@ -141,6 +277,9 @@ impl Driver for SubscriptionDriver {
             world.publish_routed();
             world.routed_sent += 1;
           },
+          | "armFilter" => world.arm_filter(pick(step, "filterKind")?),
+          | "disarmFilter" => world.disarm_filter(),
+          | "publishLogEvent" => world.publish_log_event(pick(step, "eventKind")?),
           | "stop" => world.stop(),
           | "publishAfterStop" => {
             world.publish_direct();
