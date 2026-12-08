@@ -30,7 +30,7 @@ use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory}
 use fraktor_actor_kernel::kernel::actor::{ActorContext, Fsm, FsmState, FsmView, FSM_TIMER_MAX_DELAY};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::dispatch::{
-  DispatcherConfig, DispatcherKind, DispatcherPrerequisites, Dispatchers, Throughput,
+  DispatcherConfig, DispatcherKind, DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID,
 };
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
@@ -248,7 +248,7 @@ fn a_machine_on_a_pooled_dispatcher_starts_before_the_reference_is_handed_out() 
   system.terminate();
 }
 
-fn system_with_pooled_calling_thread(name: &str) -> ActorSystem {
+fn system_with_pooled_default_dispatcher(name: &str) -> ActorSystem {
   let pool = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).expect("two threads")));
   let setup =
     ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory))).with_setup(
@@ -256,14 +256,14 @@ fn system_with_pooled_calling_thread(name: &str) -> ActorSystem {
         id: CALLING_THREAD_DISPATCHER_ID.to_string(),
         kind: DispatcherKind::CallingThread,
       }])
-      .with_executor(CALLING_THREAD_DISPATCHER_ID, pool, Throughput::new(5)),
+      .with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5)),
     );
   ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup)
 }
 
 #[test]
 fn start_times_out_within_default_timeout_when_pooled_factory_blocks() {
-  let mut system = system_with_pooled_calling_thread("TestFsmRefBlockedFactory");
+  let mut system = system_with_pooled_default_dispatcher("TestFsmRefBlockedFactory");
   let timeout = DefaultTimeout::timeout(&system).duration();
   let (entered_tx, entered_rx) = mpsc::channel();
   let (release_tx, release_rx) = mpsc::channel::<()>();
@@ -272,11 +272,15 @@ fn start_times_out_within_default_timeout_when_pooled_factory_blocks() {
   let (done_tx, done_rx) = mpsc::channel();
   let handle = std::thread::spawn(move || {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-      TestFsmRef::new(&mut system, move || {
-        let _ = entered_tx.send(());
-        let _ = release_rx.lock().expect("release lock").recv();
-        timer_fsm()
-      })
+      TestFsmRef::with_dispatcher(
+        &mut system,
+        move || {
+          let _ = entered_tx.send(());
+          let _ = release_rx.lock().expect("release lock").recv();
+          timer_fsm()
+        },
+        DEFAULT_DISPATCHER_ID,
+      )
     }));
     let message = outcome.err().map(|payload| {
       payload
@@ -303,8 +307,8 @@ fn start_times_out_within_default_timeout_when_pooled_factory_blocks() {
 
 #[test]
 fn start_succeeds_on_pooled_dispatcher_when_factory_returns() {
-  let mut system = system_with_pooled_calling_thread("TestFsmRefPooledStart");
-  let fsm = TestFsmRef::new(&mut system, timer_fsm);
+  let mut system = system_with_pooled_default_dispatcher("TestFsmRefPooledStart");
+  let fsm = TestFsmRef::with_dispatcher(&mut system, timer_fsm, DEFAULT_DISPATCHER_ID);
   assert_eq!(fsm.state_name(), 1);
   system.terminate();
 }
