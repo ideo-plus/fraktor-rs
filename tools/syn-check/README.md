@@ -213,7 +213,7 @@ syn は構文だけを見る。次のものは見えない。
 | ルール | 補足・既知の近似 |
 |---|---|
 | `mod-file` | `tests/common/mod.rs` を含め `mod.rs` は禁止 |
-| `module-examples` | `crates/<crate>/examples/` を禁止 |
+| `module-examples` | `crates/<crate>/examples/` を禁止し、ワークスペース直下の `examples/`（`fraktor-examples`）へ誘導 |
 | `tests-location` | sibling `*_test.rs` 規約を適用。本番ファイル内の `#[test]` / `mod tests` を禁止 |
 | `use-placement` | テストコード除外（2026-11-11 決定済み） |
 | `ambiguous-suffix` | 大文字で始まる名前だけのパターンをパスとみなす近似 |
