@@ -69,7 +69,7 @@ clear は、原因を手動報告向けの Ok/Err に変換する前の成否を
 
 指定版で FD の value() を内部から使うのは報告用 reading の ratio 分岐。公開ゲージと報告が同じ読み取り結果の契約を使うようにし、再帰と二重取得を避ける。手動 report_metrics のクレート内の利用は metrics_kit_edge_case_test.rs の5か所と metrics_kit_spec.rs の1か所で、いずれも文として呼んでいる。正常系では返った Result の成功も検査する。外部で f64 の代入・演算をしていたコードは value()? の後に列挙子を照合する。従来の unit を要求する末尾式やコールバック、関数ポインタの型も更新が必要で、Result を文として捨てるだけでは unused_must_use の対象になる。
 
-公開ゲージと手動報告の移行手順は [移行注記](../migration.md#fraktor-testkit-のファイル記述子ゲージ454) に掲載した。
+公開ゲージと手動報告の移行手順は当時 `docs/migration.md`（#2141 で削除）に掲載した。
 
 ## PR #528 の回帰条件
 
