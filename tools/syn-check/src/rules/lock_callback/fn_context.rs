@@ -345,7 +345,7 @@ fn bound_names<'b>(
       continue;
     };
     names.extend(implied(&last.ident.to_string()));
-    if let Some(id) = facts.traits.resolve(&scope.module, &bound.path, &scope.shadowed) {
+    if let Some(id) = facts.traits.resolve(scope, &bound.path) {
       names.push(format!("{FILE_TRAIT}{id}"));
     }
   }

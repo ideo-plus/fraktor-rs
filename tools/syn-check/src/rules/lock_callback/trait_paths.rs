@@ -2,15 +2,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use syn::{ItemUse, Path, UseTree};
 
+use super::ResolveScope;
+
 /// The traits, modules and `use` imports of a file, by module, so that a trait
 /// bound is resolved to the trait of the file it names rather than to any
 /// trait of the same name (#2007). A trait is identified by its module path
 /// and name within the file, joined by `::` (`closures::Callback`).
 #[derive(Default)]
 pub(super) struct TraitPaths {
-  /// Per trait, the module that declares it and the paths of its supertraits
+  /// Per trait, the scope that declares it and the paths of its supertraits
   /// as written.
-  traits:  BTreeMap<String, (Vec<String>, Vec<Path>)>,
+  traits:  BTreeMap<String, (ResolveScope, Vec<Path>)>,
   modules: BTreeSet<String>,
   /// Per module, the names a `use` brings in and the paths they stand for.
   uses:    BTreeMap<String, BTreeMap<String, Vec<String>>>,
@@ -25,8 +27,8 @@ impl TraitPaths {
     self.modules.insert(module.join("::"));
   }
 
-  pub(super) fn add_trait(&mut self, module: &[String], name: &str, supertraits: Vec<Path>) {
-    self.traits.insert(item_id(module, name), (module.to_vec(), supertraits));
+  pub(super) fn add_trait(&mut self, scope: ResolveScope, name: &str, supertraits: Vec<Path>) {
+    self.traits.insert(item_id(&scope.module, name), (scope, supertraits));
   }
 
   /// Records the names `item` brings into `module`. A glob brings in names
@@ -44,34 +46,35 @@ impl TraitPaths {
     }
   }
 
-  /// The trait of the file that `path`, written in `module`, names, if the
-  /// file declares it and the path resolves to it through its modules, `self`,
-  /// `super` and `use`. `None` for a trait of another file or crate, a path
-  /// through `crate` or leading `::`, a name hidden by `shadowed`, or a name a
-  /// glob import brings in.
-  pub(super) fn resolve(&self, module: &[String], path: &Path, shadowed: &BTreeSet<String>) -> Option<String> {
+  /// The trait of the file that `path`, written in `scope`, names, if the
+  /// file declares it and the path resolves to it through its modules,
+  /// block-local `mod` bindings, `self`, `super` and `use`. `None` for a trait
+  /// of another file or crate, a path through `crate` or leading `::`, a name
+  /// shadowed by a block-local `use`, or a name a glob import brings in.
+  pub(super) fn resolve(&self, scope: &ResolveScope, path: &Path) -> Option<String> {
     if path.leading_colon.is_some() {
       return None;
     }
     let segments: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
-    if segments.first().is_some_and(|first| shadowed.contains(first)) {
-      return None;
+    let (first, rest) = segments.split_first()?;
+    if let Some(local) = scope.block_locals.get(first) {
+      let segment = local.as_deref()?;
+      return self.resolve_in(scope.module.clone(), segment, rest, 0);
     }
-    self.resolve_segments(module.to_vec(), &segments, 0)
+    self.resolve_segments(scope.module.clone(), &segments, 0)
   }
 
   /// The supertraits of the trait `id`, each as the last segment of its path
   /// and, when it is a trait of the file, its identity.
   pub(super) fn supertraits(&self, id: &str) -> Vec<(String, Option<String>)> {
-    let Some((module, supertraits)) = self.traits.get(id) else {
+    let Some((scope, supertraits)) = self.traits.get(id) else {
       return Vec::new();
     };
-    let no_shadow = BTreeSet::new();
     supertraits
       .iter()
       .filter_map(|path| {
         let name = path.segments.last()?.ident.to_string();
-        Some((name, self.resolve(module, path, &no_shadow)))
+        Some((name, self.resolve(scope, path)))
       })
       .collect()
   }

@@ -184,13 +184,36 @@ fn a_use_in_a_function_body_stays_in_the_body() {
   assert_eq!(lines("trait_identity_local_use.rs"), vec![20]);
 }
 
-/// 関数本体の中のインライン `mod` 直下の `use` は、その `mod` の import として登録される。
-/// `local` 直下の `use self::defs::Callback`（19）と `api` 直下の `use self::Callback as Debug`（38）は
-/// `Fn()` を親に持つ trait を指すので報告する。一方、関数内の `mod api` は外側の `use std::fmt as api`
-/// を覆わないので、`OuterHolder<T: api::Debug>` の代入（50）は報告しない。
+/// A `use` directly inside an inline `mod` within a function body is
+/// registered as an import of that `mod`. `use self::defs::Callback` in
+/// `local` (19) and `use self::Callback as Debug` in `api` (38) resolve to
+/// traits with `Fn()` as a supertrait and are reported. Meanwhile, `mod api`
+/// inside the function does not shadow the outer `use std::fmt as api`, so
+/// the assignment in `OuterHolder<T: api::Debug>` (50) is not reported.
 #[test]
 fn an_inline_mod_inside_a_function_registers_its_own_uses() {
   assert_eq!(lines("trait_identity_inline_mod.rs"), vec![19, 38]);
+}
+
+/// Supertrait resolution uses the scope where the trait was declared.
+/// `Local: api::C` with a block-local `mod api { pub trait C {} }` and
+/// `LocalUse: api::C` with a block-local `use self::plain as api` do not
+/// follow the outer `use self::closures as api`, so lines 26 and 42 are not
+/// reported. `LocalClosure: plain_api::C` resolves to the block-local
+/// `mod plain_api { pub trait C: Fn() {} }`, so line 60 is reported.
+#[test]
+fn supertraits_resolve_in_the_declaring_block_scope() {
+  assert_eq!(lines("trait_identity_supertrait_scope.rs"), vec![60]);
+}
+
+/// A `mod` declared inside a function body resolves from that block via its
+/// position-tagged module segment without shadowing outer imports.
+/// `Holder<T: local::Callback>` (14), `StructBoundHolder<T: local::Callback>`
+/// (30), and `InnerHolder<T: api::Debug>` (46) are reported, while
+/// `OuterHolder<T: api::Debug>` (57) resolves to `std::fmt::Debug` and is not.
+#[test]
+fn a_block_local_mod_resolves_inside_its_block_without_shadowing_outer_imports() {
+  assert_eq!(lines("trait_identity_block_mod.rs"), vec![14, 30, 46]);
 }
 
 /// 先頭に `::` を持つ `use` と経路は外部 crate を指すので、同名のローカル `mod`（`mod std`）へ
