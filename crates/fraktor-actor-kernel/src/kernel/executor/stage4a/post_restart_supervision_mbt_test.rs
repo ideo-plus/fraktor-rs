@@ -268,9 +268,7 @@ struct Child {
 
 impl Actor for Child {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message == "fail" {
-      panic!("receive failed");
-    }
+    assert!(message != "fail", "receive failed");
     self.shared.lock().unwrap().ran_user_message = true;
   }
 

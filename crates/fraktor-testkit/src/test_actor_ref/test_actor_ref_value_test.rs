@@ -32,9 +32,7 @@ struct RestartingActor {
 
 impl Actor for RestartingActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("expected");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "expected");
     if let Some(value) = message.downcast_ref::<i64>() {
       self.counter += value;
     }

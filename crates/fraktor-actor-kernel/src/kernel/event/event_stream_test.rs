@@ -25,7 +25,9 @@ use std::sync::{mpsc, Barrier};
 use std::time::Duration;
 
 use super::EventStream;
-use crate::kernel::actor::logging::{Debug, Error, Info, LogEvent, LogLevel, Warning};
+use crate::kernel::actor::logging::{
+  Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized, Warning,
+};
 use crate::kernel::actor::DebugSettings;
 use crate::kernel::actor::UnhandledMessage;
 use crate::kernel::actor::{Actor, ActorContext, Props};
@@ -305,9 +307,10 @@ fn stream_with_failing_debug_recipient(
   let subscriber = system.function_ref("subscriber", |_: Option<&ActorRef>, _: Message| {});
   let trigger = format!("unsubscribing {} {removal}", subscriber.path());
   let failing = system.function_ref("failingRecipient", move |_: Option<&ActorRef>, message: Message| {
-    if message.downcast_ref::<Debug>().is_some_and(|debug| debug.message().starts_with(&trigger)) {
-      panic!("the Debug recipient fails");
-    }
+    assert!(
+      !message.downcast_ref::<Debug>().is_some_and(|debug| debug.message().starts_with(&trigger)),
+      "the Debug recipient fails"
+    );
   });
   stream.subscribe(Some(recorder), EventClass::of::<Debug>());
   stream.subscribe(Some(failing), EventClass::of::<Debug>());
@@ -454,4 +457,60 @@ fn debug_records_of_the_stream_and_its_unsubscriber_reach_their_recipients_with_
   for (text, sender) in &records {
     assert_eq!(sender, &None, "the record {text:?} carries a sender");
   }
+}
+
+enum LoggerStart {
+  Asked { sender: ActorRef, logger: ActorRef },
+  AnswerCameBack,
+}
+
+/// A logger that answers `InitializeLogger` the way Pekko's loggers do
+/// (`EventStreamSpec.scala:53-56`, `LoggerSpec.scala:105-107`) and records
+/// who asked and whether its answer came back to it.
+struct AnsweringLogger {
+  starts: mpsc::Sender<LoggerStart>,
+}
+
+impl Actor for AnsweringLogger {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<InitializeLogger>() {
+      let sender = context.sender();
+      self.starts.send(LoggerStart::Asked { sender: sender.clone(), logger: context.self_ref() }).ok();
+      context.tell(&sender, LoggerInitialized);
+    } else if message.is::<LoggerInitialized>() {
+      self.starts.send(LoggerStart::AnswerCameBack).ok();
+    }
+  }
+}
+
+/// Pekko's `LoggingBus.addLogger` asks the logger with
+/// `actor ? InitializeLogger(this)` (Logging.scala:216-243), so the logger's
+/// `sender()` is the temporary reply address of the ask, below `/temp`, and
+/// the `LoggerInitialized` it sends there does not come back to it (#1844).
+#[test]
+fn start_default_loggers_asks_each_logger_from_a_temporary_reply_address() {
+  let mut system = ActorSystem::new("LoggerStartSender", Arc::new(ChannelBoundary::new()));
+  let (starts_to, starts) = mpsc::channel();
+  let logger = system.actor_of(Props::new(move || AnsweringLogger { starts: starts_to.clone() }));
+  let stream = system.event_stream();
+
+  stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info);
+  system.run_until_idle();
+
+  let starts: Vec<LoggerStart> = starts.try_iter().collect();
+  let seen: Vec<String> = starts
+    .iter()
+    .map(|start| match start {
+      | LoggerStart::Asked { sender, .. } => format!("asked from {}", sender.path()),
+      | LoggerStart::AnswerCameBack => String::from("answer came back"),
+    })
+    .collect();
+  assert_eq!(starts.len(), 1, "the logger is asked once and its answer does not come back to it: {seen:?}");
+  let LoggerStart::Asked { sender, logger: asked } = &starts[0] else {
+    panic!("the answer came back to the logger");
+  };
+  assert_eq!(asked, &logger);
+  assert_ne!(sender, &logger, "the logger is not its own asker");
+  let elements = sender.path().elements();
+  assert_eq!(elements.first().map(String::as_str), Some("temp"), "the asker {} is below /temp", sender.path());
 }

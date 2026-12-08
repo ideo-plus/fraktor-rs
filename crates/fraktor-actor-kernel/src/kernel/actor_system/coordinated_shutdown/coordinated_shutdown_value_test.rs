@@ -418,9 +418,7 @@ fn a_panic_while_driving_leaves_the_run_drivable() {
   let panicked_once = Arc::new(AtomicBool::new(false));
   let flag = Arc::clone(&panicked_once);
   let log: ShutdownLog = Arc::new(move |level, _message| {
-    if level == LogLevel::Warning && !flag.swap(true, Ordering::AcqRel) {
-      panic!("the log panics");
-    }
+    assert!(level != LogLevel::Warning || flag.swap(true, Ordering::AcqRel), "the log panics");
   });
   let shutdown = CoordinatedShutdown::new(
     settings(true, true, Duration::from_millis(200)),

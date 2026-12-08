@@ -428,6 +428,19 @@ impl<'a> ActorContext<'a> {
     self.shared.add_function_ref(&parent, handler)
   }
 
+  /// Registers a function on this actor's cell with an optional name suffix
+  /// and returns its handle.
+  ///
+  /// Mirrors `ActorCell.addFunctionRef(f, name)`: when `name` is non-empty,
+  /// the generated path segment includes `-{name}`.
+  pub fn add_function_ref_with_name<H>(&mut self, name: &str, handler: H) -> FunctionRef
+  where
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
+  {
+    let parent = self.self_ref();
+    self.shared.add_function_ref_with_name(&parent, name, handler)
+  }
+
   /// Removes a function reference this actor created with
   /// [`add_function_ref`](Self::add_function_ref).
   ///

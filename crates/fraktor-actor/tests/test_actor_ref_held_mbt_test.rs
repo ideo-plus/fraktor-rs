@@ -138,15 +138,14 @@ impl Actor for Node {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.is::<Fail>() {
-      panic!("held decision");
-    }
+    assert!(!message.is::<Fail>(), "held decision");
   }
 
   fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
-    if self.next.is_none() && self.shared.b_fatal_armed.swap(false, Ordering::Relaxed) {
-      panic!("post_restart of b fails once");
-    }
+    assert!(
+      self.next.is_some() || !self.shared.b_fatal_armed.swap(false, Ordering::Relaxed),
+      "post_restart of b fails once"
+    );
     self.pre_start(context);
   }
 

@@ -536,9 +536,7 @@ fn r4_user_guardian_hook_can_spawn_same_name_successor_and_lookup_sibling() {
 fn r5_panic_in_user_guardian_hook_logs_three_errors_and_shuts_down_system() {
   let mut system = system_with_guardian_strategy(|| {
     SupervisorStrategy::default_strategy().with_child_terminated(|_context, child, _siblings| {
-      if child.path().name() == "a" {
-        panic!("hook boom");
-      }
+      assert!(child.path().name() != "a", "hook boom");
     })
   });
   let sink = Arc::new(ErrorSink::default());

@@ -409,9 +409,7 @@ impl Drop for PermitDriver {
   // finished, so the drop reports it, unless the test is already failing.
   fn drop(&mut self) {
     if let Err(error) = self.stop() {
-      if !std::thread::panicking() {
-        panic!("{error}");
-      }
+      assert!(std::thread::panicking(), "{error}");
     }
   }
 }

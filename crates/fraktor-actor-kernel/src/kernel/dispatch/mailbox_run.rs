@@ -39,11 +39,24 @@ mod tests;
 /// [`Mailbox::try_schedule`] makes one.
 pub(crate) struct MailboxRun<C> {
   mailbox: Arc<Mailbox<C>>,
+  /// The number the list gave this run when it was last submitted, so that
+  /// a refusal takes back only the reservation it refused (#1564).
+  reservation: u64,
 }
 
 impl<C: MailboxCell> MailboxRun<C> {
   pub(crate) fn new(mailbox: Arc<Mailbox<C>>) -> Self {
-    Self { mailbox }
+    Self { mailbox, reservation: 0 }
+  }
+
+  /// Returns the number of the reservation this run stands for.
+  pub(crate) fn reservation(&self) -> u64 {
+    self.reservation
+  }
+
+  /// Marks this run as the reservation `number`.
+  pub(crate) fn reserve_as(&mut self, number: u64) {
+    self.reservation = number;
   }
 
   /// Returns whether the mailbox of this run has closed.

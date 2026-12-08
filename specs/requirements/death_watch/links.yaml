@@ -163,6 +163,14 @@ scenarios:
       - crates/fraktor-actor/tests/death_watch_spec.rs::only_notify_when_watching
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:100-120
+  SCN-DW-016:
+    quint_runs: [externalDwnIgnoredWhileTerminatedQueuedTest]
+    quint_invariants: [noTerminatedWithoutWatch]
+    quint_actions: [watch, routeClosed, deliverDWN, injectExternalDWN, receiveTerminated]
+    mbt_replays: [mbt-replays/death-watch.json]
+    rust_tests: []
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:100-120
 
 # 壊した版（FaultMode）で不変条件が破れる run。シナリオにせず EARS に直接結ぶ。
 negative_control_runs:
@@ -197,6 +205,10 @@ negative_control_runs:
     ears_ids: [EARS-DW-005]
     breaks: [noTerminatedWithoutWatch]
     mbt_replays: [mbt-replays/death-watch-external-dwn-when-not-watching.json]
+  deliverExternalDwnWhileTerminatedQueuedTest:
+    ears_ids: [EARS-DW-005]
+    breaks: [noTerminatedWithoutWatch]
+    mbt_replays: [mbt-replays/death-watch-deliver-external-dwn-while-terminated-queued.json]
   ignoreUidOnDwnTest:
     ears_ids: [EARS-DW-014]
     breaks: [noStaleUidTerminated]
@@ -231,7 +243,7 @@ source_cases:
     gaps: [GAP-DW-006]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: only notify when watching
-    scenarios: [SCN-DW-006, SCN-DW-015]
+    scenarios: [SCN-DW-006, SCN-DW-015, SCN-DW-016]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: discard Terminated when unwatched between sysmsg and processing
     scenarios: [SCN-DW-004]
@@ -269,11 +281,6 @@ gaps:
     kind: partial-in-quint
     issue: "#1836"
     note: 作り直しは親の再起動を契機に 1 回だけで、新しい世代の Terminated が届く証人が無い
-  - id: GAP-DW-013
-    ears_ids: [EARS-DW-005]
-    kind: invariant-gap
-    issue: "#1916"
-    note: 既に Terminated が積まれた相手への外からの DWN の積み増しを noTerminatedWithoutWatch が見逃す（#1792 の残り）。#1916 の PR で結びを直す
   - id: GAP-DW-010
     kind: missing-in-quint
     issue: "#1837"

@@ -953,9 +953,7 @@ impl ReadDeadlines {
       (self.clock.clone(), self.constructions.clone(), self.starts.clone(), self.deliveries.clone());
     Props::new(move || {
       let attempt = constructions.fetch_add(1, Ordering::Relaxed) + 1;
-      if failing_attempt == Some(attempt) {
-        panic!("expected");
-      }
+      assert!(failing_attempt != Some(attempt), "expected");
       TimeoutCounter { clock: clock.clone(), starts: starts.clone(), deliveries: deliveries.clone(), initial }
     })
     .with_dispatcher(DEFAULT_DISPATCHER_ID)
@@ -1619,9 +1617,7 @@ impl Actor for PostRestartFailsOnce {
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
-    if self.post_restarts.fetch_add(1, Ordering::Relaxed) == 0 {
-      panic!("post_restart fails once");
-    }
+    assert!(self.post_restarts.fetch_add(1, Ordering::Relaxed) != 0, "post_restart fails once");
   }
 
   fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {

@@ -6743,10 +6743,10 @@ nodes:
     module: actor-typed-tests
     class: ActorContextAskSpec
     test_cases_approx: 8
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典8件のうち、context.ask を見る5件を actor_context_ask_spec.rs に移して成功した（#1942）。残る3件は typed の askWithStatus を待つ（#1981）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -6754,13 +6754,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 8
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/actor_context_ask_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/ActorContextAskTest.java
   name: actor-typed-tests:ActorContextAskTest
@@ -6917,6 +6917,9 @@ nodes:
       kind: deferred
       reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
     - test: an_actor_context_must_not_allow_null_messages
+      kind: deferred
+      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
+    - test: an_actor_context_must_create_a_named_adapter
       kind: deferred
       reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
   goal: null
@@ -8797,7 +8800,7 @@ nodes:
     module: actor-typed-tests
     class: MessageAdapterSpec
     test_cases_approx: 6
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -8808,14 +8811,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 6
+    ported: 6
+    passing: 6
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/typed/message_adapter_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/MonitorSpec.scala
   name: actor-typed-tests:MonitorSpec
   kind: test
@@ -28283,7 +28287,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowBatchSpec
-    test_cases_approx: 5
+    test_cases_approx: 16
   status: unported
   triage:
     kind: pending
@@ -28699,7 +28703,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowDoOnFirstSpec
-    test_cases_approx: 2
+    test_cases_approx: 7
   status: unported
   triage:
     kind: pending
@@ -28829,7 +28833,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowExpandSpec
-    test_cases_approx: 6
+    test_cases_approx: 16
   status: unported
   triage:
     kind: pending
@@ -28855,7 +28859,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowExtrapolateSpec
-    test_cases_approx: 7
+    test_cases_approx: 11
   status: unported
   triage:
     kind: pending
@@ -29141,7 +29145,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowGroupBySpec
-    test_cases_approx: 22
+    test_cases_approx: 23
   status: unported
   triage:
     kind: pending
@@ -29167,7 +29171,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowGroupedAdjacentByWeightedSpec
-    test_cases_approx: 6
+    test_cases_approx: 14
   status: unported
   triage:
     kind: pending
@@ -29219,7 +29223,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowGroupedWeightedSpec
-    test_cases_approx: 8
+    test_cases_approx: 9
   status: unported
   triage:
     kind: pending
@@ -29271,7 +29275,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowIdleInjectSpec
-    test_cases_approx: 9
+    test_cases_approx: 11
   status: unported
   triage:
     kind: pending
@@ -30052,7 +30056,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowRecoverWithSpec
-    test_cases_approx: 19
+    test_cases_approx: 42
   status: unported
   triage:
     kind: pending
@@ -30495,7 +30499,7 @@ nodes:
   pekko:
     module: stream-tests
     class: FlowThrottleSpec
-    test_cases_approx: 22
+    test_cases_approx: 28
   status: unported
   triage:
     kind: pending
@@ -31072,7 +31076,7 @@ nodes:
   pekko:
     module: stream-tests
     class: GraphBroadcastSpec
-    test_cases_approx: 11
+    test_cases_approx: 13
   status: unported
   triage:
     kind: pending
@@ -32354,7 +32358,7 @@ nodes:
   pekko:
     module: stream-tests
     class: LazyFlowSpec
-    test_cases_approx: 24
+    test_cases_approx: 15
   status: unported
   triage:
     kind: pending
@@ -32380,7 +32384,7 @@ nodes:
   pekko:
     module: stream-tests
     class: LazySinkSpec
-    test_cases_approx: 11
+    test_cases_approx: 1
   status: unported
   triage:
     kind: pending
