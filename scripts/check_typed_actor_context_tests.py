@@ -43,7 +43,7 @@ TEST_ENTRY_PATH = re.compile(r'^\s*path\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
 ATTR_TEST = re.compile(r"#\[\s*(?:core::prelude::v\d::|std::prelude::v\d::)?test\s*\]")
 FN_START = re.compile(r"\b(?:async\s+)?fn\s+[A-Za-z_]\w*\s*(?:<|\()")
 FN_NAMED = re.compile(r"\b(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<|\()")
-CALL_IDENT = re.compile(r"\b([A-Za-z_]\w*)\s*(?:::<|\()")
+HELPER_REF = re.compile(r"(?<!\.)\b([A-Za-z_]\w*)\b|\b([A-Za-z_]\w*)\s*(?:::<|\()")
 ACTOR_TEST_KIT = re.compile(r"\bActorTestKit\s*::")
 BEHAVIOR_TEST_KIT = re.compile(r"\bBehaviorTestKit\b")
 
@@ -259,13 +259,14 @@ def _extract_helper_functions(masked: str, test_spans: list[tuple[int, int]]) ->
 
 
 def _reachable_code(seed_body: str, helpers: dict[str, list[str]]) -> str:
-    """Return `seed_body` plus every helper body transitively called from it."""
+    """Return `seed_body` plus every helper body transitively called or referenced as a function value."""
     visited: set[str] = set()
     chunks = [seed_body]
     queue = [seed_body]
     while queue:
         chunk = queue.pop()
-        for name in CALL_IDENT.findall(chunk):
+        for bare_ident, call_ident in HELPER_REF.findall(chunk):
+            name = bare_ident or call_ident
             if name not in helpers or name in visited:
                 continue
             visited.add(name)

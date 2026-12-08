@@ -249,6 +249,34 @@ fn runs_helper() {
         self.assertIn("ActorContext::self_ref", stderr_unused)
         self.assertIn("ActorContext::spawn", stderr_unused)
 
+    def test_helper_passed_as_function_value_counts_only_when_referenced(self) -> None:
+        with_fn_value = """\
+use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
+
+fn build_behavior(ctx: &mut dyn ActorContext<()>) -> Behavior<()> {
+  let _ = ctx.self_ref();
+  let _ = ctx.spawn();
+  Behaviors::same()
+}
+
+#[test]
+fn spawns_via_function_value() {
+  let kit = ActorTestKit::new("FnValue");
+  let _ = kit.spawn(Behaviors::setup(build_behavior));
+}
+"""
+        root = self.make_workspace(tests={"typed/real_system_test.rs": with_fn_value})
+        code, _stdout, stderr = self.run_cli(root)
+        self.assertEqual(code, 0, stderr)
+
+        # Negative control: test not referencing `build_behavior` must not count it.
+        unreferenced = with_fn_value.replace("Behaviors::setup(build_behavior)", "Behaviors::ignore()")
+        root_unref = self.make_workspace(tests={"typed/real_system_test.rs": unreferenced})
+        code_unref, _stdout_unref, stderr_unref = self.run_cli(root_unref)
+        self.assertEqual(code_unref, 1)
+        self.assertIn("ActorContext::self_ref", stderr_unref)
+        self.assertIn("ActorContext::spawn", stderr_unref)
+
     def test_mixed_file_counts_helper_called_by_actor_test_kit_and_excludes_stub_helper(self) -> None:
         mixed_helpers = """\
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, behavior_test_kit::BehaviorTestKit};
