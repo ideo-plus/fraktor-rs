@@ -366,7 +366,12 @@ impl TestActorRef {
   fn wait_for_start(&self, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
-      match StartWaitStep::decide(self.handle.has_started(), self.actor_gone(), Instant::now() < deadline, false) {
+      // Read `actor_gone` before `has_started`: `has_started` stays `true`
+      // after termination, so a worker that starts and stops between the two
+      // reads is observed as `Started`, not `FailedToStart`.
+      let actor_gone = self.actor_gone();
+      let has_started = self.handle.has_started();
+      match StartWaitStep::decide(has_started, actor_gone, Instant::now() < deadline, false) {
         | StartWaitStep::Started => return,
         | StartWaitStep::FailedToStart => panic!("the actor at {} failed to start", self.actor_ref.path()),
         | StartWaitStep::TimedOut => panic!("the actor at {} did not start in time", self.actor_ref.path()),

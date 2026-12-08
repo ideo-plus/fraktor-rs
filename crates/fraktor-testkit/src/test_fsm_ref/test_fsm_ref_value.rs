@@ -277,8 +277,11 @@ where
     // holding the permit never prevents the deadline check from firing.
     let deadline = Instant::now() + DefaultTimeout::timeout(system).duration();
     loop {
-      match StartWaitStep::decide(handle.has_started(), actor_ref.is_mailbox_closed(), Instant::now() < deadline, true)
-      {
+      // Read `actor_gone` before `has_started` so startup observed before
+      // termination is never inverted by a worker completing both in between.
+      let actor_gone = actor_ref.is_mailbox_closed();
+      let has_started = handle.has_started();
+      match StartWaitStep::decide(has_started, actor_gone, Instant::now() < deadline, true) {
         | StartWaitStep::Started => break,
         | StartWaitStep::FailedToStart => panic!("the machine at {} failed to start", actor_ref.path()),
         | StartWaitStep::TimedOut => panic!("the machine at {} did not start in time", actor_ref.path()),
