@@ -168,7 +168,6 @@ fn allows_access_to_state_data() {
   assert_eq!(fsm.state_name(), 1);
   assert_eq!(fsm.state_data(), "");
   fsm.tell("go", no_sender(&spec));
-  settle(&mut spec, &fsm);
   assert_eq!(fsm.state_name(), 2);
   assert_eq!(fsm.state_data(), "go");
   fsm.set_state(Some(1), None, None);

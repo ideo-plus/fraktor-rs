@@ -21,7 +21,11 @@
 //! the kernel's context, and its reference wraps the kernel's reference.
 
 mod actor_adapter;
+mod actor_adapter_state;
 mod actor_context_adapter;
+mod actor_timer;
+mod actor_timers;
+mod actor_timers_handle;
 mod adapt_message;
 mod adapt_with_registered_message_adapter;
 mod ask_completion;
@@ -30,10 +34,18 @@ mod ask_timeout_task;
 mod carried_message;
 mod classic_ref;
 mod erased_classic_ref;
+mod kernel_actor_logger;
 mod lent_message;
+mod timer_generation;
+mod timer_intercept_decision;
+mod timer_msg;
 
 pub(crate) use actor_adapter::ActorAdapter;
+pub(crate) use actor_adapter_state::ActorAdapterState;
 pub(crate) use actor_context_adapter::ActorContextAdapter;
+pub(crate) use actor_timer::ActorTimer;
+pub(crate) use actor_timers::ActorTimers;
+pub(crate) use actor_timers_handle::ActorTimersHandle;
 pub(crate) use adapt_message::AdaptMessage;
 pub(crate) use adapt_with_registered_message_adapter::AdaptWithRegisteredMessageAdapter;
 pub(crate) use ask_completion::AskCompletion;
@@ -42,4 +54,8 @@ pub(crate) use ask_timeout_task::AskTimeoutTask;
 pub(crate) use carried_message::CarriedMessage;
 pub(crate) use classic_ref::ClassicRef;
 pub(crate) use erased_classic_ref::ErasedClassicRef;
+pub(crate) use kernel_actor_logger::KernelActorLogger;
 pub(crate) use lent_message::LentMessage;
+pub(crate) use timer_generation::TimerGeneration;
+pub(crate) use timer_intercept_decision::TimerInterceptDecision;
+pub(crate) use timer_msg::TimerMsg;

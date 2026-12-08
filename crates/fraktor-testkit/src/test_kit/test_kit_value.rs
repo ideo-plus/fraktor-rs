@@ -65,7 +65,7 @@ impl TestKit {
 
   /// Creates the test kit on top of `system` using `settings` for its waits.
   pub(crate) fn with_settings(system: ActorSystem, settings: TestKitSettings) -> Self {
-    let base = TestKitBase::new(system.downgrade(), settings, None);
+    let base = TestKitBase::new(&system, settings, None);
     Self { system, base }
   }
 

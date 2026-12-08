@@ -25,13 +25,16 @@ use fraktor_actor_kernel::kernel::{
   actor_path::ActorPath,
   actor_system::{ActorSystem as ClassicActorSystem, TerminationFuture},
   executor::ShardBoundary,
+  scheduler::TaskExecutor,
   setup::ActorSystemSetup,
 };
+use fraktor_actor_port::ThreadFactory;
 
 use crate::{
   actor_ref::ActorRef,
   adapter::{ActorAdapter, ClassicRef},
   behavior::Behavior,
+  props::Props,
   system::Settings,
 };
 
@@ -78,7 +81,50 @@ impl<T: Send + 'static> ActorSystem<T> {
     boundary: Arc<dyn ShardBoundary>,
     setup: ActorSystemSetup,
   ) -> Self {
-    let classic = ClassicActorSystem::with_guardian(name, boundary, setup, ActorAdapter::props(guardian_behavior));
+    Self::with_setup_and_props(guardian_behavior, name, boundary, setup, Props::empty())
+  }
+
+  /// Creates a system named `name`, on `boundary`, whose user guardian runs
+  /// `guardian_behavior` as `guardian_props` choose, such as on the mailbox
+  /// of a [`MailboxSelector`](crate::props::MailboxSelector).
+  ///
+  /// Mirrors `ActorSystem(guardianBehavior, name, config, guardianProps)`
+  /// (`ActorSystem.scala:240-241`).
+  ///
+  /// # Panics
+  ///
+  /// Panics when `name` is not a valid system name, or when the kernel
+  /// refuses the guardian's props, such as a mailbox that is not
+  /// configured, as Pekko's constructor throws.
+  pub fn with_props(
+    guardian_behavior: Behavior<T>,
+    name: &str,
+    boundary: Arc<dyn ShardBoundary>,
+    guardian_props: impl Into<Props>,
+  ) -> Self {
+    Self::with_setup_and_props(guardian_behavior, name, boundary, ActorSystemSetup::empty(), guardian_props)
+  }
+
+  /// Creates a system named `name`, on `boundary`, configured by `setup`,
+  /// whose user guardian runs `guardian_behavior` as `guardian_props`
+  /// choose.
+  ///
+  /// Mirrors `ActorSystem(guardianBehavior, name, setup, guardianProps)`
+  /// (`ActorSystem.scala:247-253`).
+  ///
+  /// # Panics
+  ///
+  /// Panics when `name` is not a valid system name, or when the kernel
+  /// refuses the guardian's props, as Pekko's constructor throws.
+  pub fn with_setup_and_props(
+    guardian_behavior: Behavior<T>,
+    name: &str,
+    boundary: Arc<dyn ShardBoundary>,
+    setup: ActorSystemSetup,
+    guardian_props: impl Into<Props>,
+  ) -> Self {
+    let guardian = ActorAdapter::props_with(guardian_behavior, &guardian_props.into());
+    let classic = ClassicActorSystem::with_guardian(name, boundary, setup, guardian);
     let guardian = ActorRef::new(Arc::new(ClassicRef::new(classic.guardian(), classic.dead_letters())));
     Self { classic, guardian }
   }
@@ -130,6 +176,36 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// with `<username>`.
   pub fn settings(&self) -> Settings {
     Settings::new(self.classic.settings())
+  }
+
+  /// Returns how many whole seconds the system has been up.
+  ///
+  /// Mirrors `ActorSystem.uptime` (`ActorSystem.scala:80`), which is the
+  /// classic system's.
+  pub fn uptime(&self) -> u64 {
+    self.classic.uptime()
+  }
+
+  /// Returns the factory of the system's threads, when its platform has
+  /// threads.
+  ///
+  /// Mirrors `ActorSystem.threadFactory` (`ActorSystem.scala:85`), which is
+  /// the classic system's. The kernel knows no threads: the factory comes
+  /// from the system's shard boundary, and a boundary without threads, as
+  /// on a bare-metal target, gives none.
+  pub fn thread_factory(&self) -> Option<Arc<dyn ThreadFactory>> {
+    self.classic.thread_factory()
+  }
+
+  /// Returns the executor of the system's default dispatcher.
+  ///
+  /// Mirrors `ActorSystem.executionContext` (`ActorSystem.scala:111`),
+  /// which is `classicSystem.dispatcher`. Unlike Pekko's dispatcher, the
+  /// executor runs a task on the caller for now, so a panicking task unwinds
+  /// to the caller instead of being reported as an `Error` (#1913,
+  /// `docs/pekko-differences.md`).
+  pub fn execution_context(&self) -> Arc<dyn TaskExecutor> {
+    self.classic.default_task_executor()
   }
 
   /// Starts an actor below `/system` named `name` that runs `behavior`.

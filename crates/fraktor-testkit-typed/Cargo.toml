@@ -150,6 +150,16 @@ path = "tests/typed/message_adapter_spec.rs"
 name = "actor_context_ask_spec"
 path = "tests/typed/actor_context_ask_spec.rs"
 
+# MBT replay of actor_timers_real_system.qnt (#1967).
+[[test]]
+name = "actor_timers_real_system_mbt_test"
+path = "tests/typed/actor_timers_real_system_mbt_test.rs"
+
+# Ported from Pekko v2.0.0 TimerSpec.scala (#1967).
+[[test]]
+name = "timer_spec"
+path = "tests/typed/timer_spec.rs"
+
 # A reply after the ask completed goes to dead letters (#1942).
 [[test]]
 name = "ask_reply_after_completion_test"
@@ -182,6 +192,15 @@ path = "tests/testkit/logging_test_kit_test.rs"
 [[test]]
 name = "logging_test_kit_mbt_test"
 path = "tests/testkit/logging_test_kit_mbt_test.rs"
+
+# Regression and MBT tests for real-system typed context.log() (#2037).
+[[test]]
+name = "actor_context_log_real_system_test"
+path = "tests/typed/actor_context_log_real_system_test.rs"
+
+[[test]]
+name = "actor_context_log_real_system_mbt_test"
+path = "tests/typed/actor_context_log_real_system_mbt_test.rs"
 
 [dev-dependencies]
 fraktor-actor-port = { path = "../fraktor-actor-port" }

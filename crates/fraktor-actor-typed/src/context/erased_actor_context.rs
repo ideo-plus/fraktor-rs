@@ -28,7 +28,7 @@ use fraktor_actor_kernel::kernel::scheduler::Cancellable;
 
 use crate::{
   actor_ref::ActorRef,
-  context::{AskRequest, ChildBehavior, ErasedMessageAdapter},
+  context::{AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
   logging::ActorLogger,
   timer::TimerSchedulerImpl,
 };
@@ -108,7 +108,7 @@ pub trait ErasedActorContext {
     &mut self,
     delay: Duration,
     target: &ActorRef<Infallible>,
-    message: Arc<dyn Any + Send + Sync>,
+    payload: Box<dyn ScheduleOncePayload>,
   ) -> Arc<dyn Cancellable>;
 
   /// Spawns a message adapter child actor with its input and output types erased.

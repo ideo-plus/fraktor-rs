@@ -106,6 +106,7 @@ struct Traces {
   system_failure_test: Vec<Step>,
   root_failure_test: Vec<Step>,
   terminate_from_receive_test: Vec<Step>,
+  deferred_reply_sender_test: Vec<Step>,
 }
 
 impl Traces {
@@ -125,6 +126,7 @@ impl Traces {
       ("systemFailureTest", self.system_failure_test),
       ("rootFailureTest", self.root_failure_test),
       ("terminateFromReceiveTest", self.terminate_from_receive_test),
+      ("deferredReplySenderTest", self.deferred_reply_sender_test),
     ]
     .into_iter()
     .filter(|(_, steps)| !steps.is_empty())
@@ -288,7 +290,11 @@ struct Leaf {
 }
 
 impl Actor for Leaf {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message == "stopAndReply" {
+      context.stop_and_reply_after_termination(context.sender(), "done");
+      return;
+    }
     self.log.push("receive");
     let calls = self.reentries.calls.lock().expect("the calls").clone();
     for call in calls {
@@ -324,6 +330,27 @@ struct Idle;
 
 impl Actor for Idle {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+struct ReplyReceiver {
+  log: Log,
+  leaf: ActorRef,
+}
+
+impl Actor for ReplyReceiver {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message == "done" {
+      let sender = context.sender();
+      let entry = if sender == self.leaf {
+        "deferredReply:leaf"
+      } else if sender == context.self_ref() {
+        "deferredReply:receiver"
+      } else {
+        "deferredReply:other"
+      };
+      self.log.push(entry);
+    }
+  }
 }
 
 /// The parent of the model, with the leaf and its sibling.
@@ -385,6 +412,7 @@ struct World {
   _outside: ActorSystem,
   log: Log,
   leaf: ActorRef,
+  reply_receiver: ActorRef,
   system_child: ActorRef,
   hooks: BTreeMap<String, (ActorRef, Arc<Mutex<usize>>)>,
   calls: Arc<Mutex<Vec<Reentry>>>,
@@ -441,6 +469,16 @@ impl World {
     system.run_until_idle();
 
     let leaf = system.resolve_actor_ref(&parent.path().with_child("leaf"));
+    let reply_receiver = system
+      .actor_of_named(
+        Props::new({
+          let log = log.clone();
+          let leaf = leaf.clone();
+          move || ReplyReceiver { log: log.clone(), leaf: leaf.clone() }
+        }),
+        "replyReceiver",
+      )
+      .expect("the reply receiver's name is free");
     let sibling = system.resolve_actor_ref(&parent.path().with_child("sibling"));
     let handler_ref = reference.lock().expect("the slot").clone().expect("the leaf made its ref").as_actor_ref();
     let labels = vec![
@@ -471,7 +509,7 @@ impl World {
     assert!(log.entries().is_empty(), "nothing has ended yet: {:?}", log.entries());
     let weak = system.downgrade();
     *shared.lock().expect("the system") = Some(system);
-    Self { system: shared, weak, _outside: outside, log, leaf, system_child, hooks, calls, callbacks }
+    Self { system: shared, weak, _outside: outside, log, leaf, reply_receiver, system_child, hooks, calls, callbacks }
   }
 
   /// Runs `body` on the system. The leaf's `receive` takes the system too, so
@@ -519,6 +557,10 @@ impl World {
     match action {
       | "request(Individual)" => self.with(|system| {
         system.stop(&self.leaf);
+        system.run_until_idle();
+      }),
+      | "requestDeferredReply" => self.with(|system| {
+        self.leaf.tell("stopAndReply", self.reply_receiver.clone());
         system.run_until_idle();
       }),
       | "request(System)" => {
@@ -571,6 +613,7 @@ impl World {
       | "reenterTerminate"
       | "release"
       | "settleReserved"
+      | "flushDeferredReply"
       | "completeWhenTerminated" => return false,
       | _ if action.starts_with("finish(") || action.starts_with("reenterRegister(") => return false,
       | _ => panic!("unknown system termination action {action}"),
@@ -608,6 +651,7 @@ fn callback_name(action: &str) -> String {
 
 fn is_input(action: &str) -> bool {
   action == "drive"
+    || action == "requestDeferredReply"
     || action.starts_with("request(")
     || action.starts_with("registerHook(")
     || action.starts_with("hookDieBeforeUser(")
@@ -657,7 +701,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Difference>> {
 #[test]
 fn system_termination_runs_replay_on_the_system() {
   let runs = Traces::load(include_str!("system_termination_traces.json")).runs();
-  assert_eq!(runs.len(), 10, "every replayed run is in the fixture");
+  assert_eq!(runs.len(), 11, "every replayed run is in the fixture");
   let differences: Vec<_> = runs
     .into_iter()
     .filter_map(|(run, steps)| replay(run, &steps).err().map(|difference| format!("{run}, {difference}")))
@@ -703,7 +747,7 @@ fn assert_log_counts_of(run: &str, difference: &Difference, event: &str, counts:
 fn system_termination_replay_rejects_the_no_handler_mutant() {
   let mutant = Traces::load(include_str!("system_termination_no_handler_traces.json"));
   let runs = mutant.runs();
-  assert_eq!(runs.len(), 10);
+  assert_eq!(runs.len(), 11);
   for (run, steps) in runs {
     let difference = replay(run, &steps).expect_err("the system rejects the mutant's run");
     assert_log_counts(run, &difference, &["handler"], 0);
@@ -876,5 +920,17 @@ fn system_termination_replay_rejects_the_refused_callback_dropped_in_the_lock_mu
       ("terminateFromReceiveTest", "completeWhenTerminated", &["log"]),
     ],
     |run, difference| assert_log_counts_of(run, difference, "disposed:cbC", (0, 1)),
+  );
+}
+
+#[test]
+fn system_termination_replay_rejects_the_deferred_reply_recipient_as_sender_mutant() {
+  assert_rejects_with(
+    include_str!("system_termination_deferred_reply_recipient_as_sender_traces.json"),
+    &[("deferredReplySenderTest", "flushDeferredReply", &["log"])],
+    |run, difference| {
+      assert_log_counts_of(run, difference, "deferredReply:leaf", (0, 1));
+      assert_log_counts_of(run, difference, "deferredReply:receiver", (1, 0));
+    },
   );
 }

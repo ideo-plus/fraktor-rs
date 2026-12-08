@@ -44,6 +44,15 @@ pub trait LogEvent {
     None
   }
 
+  /// Returns the explicit logger name set on this event, if any.
+  ///
+  /// Mirrors the custom logger name set via `ActorContext.setLoggerName` on a
+  /// typed actor. When `None`, consumers fall back to [`LogEvent::actor_log_class`]
+  /// or [`LogEvent::log_source`].
+  fn logger_name(&self) -> Option<&str> {
+    None
+  }
+
   /// Returns the message of this event.
   fn message(&self) -> &str;
 

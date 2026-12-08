@@ -18,12 +18,11 @@
 - 「移植しない」の変更は人間の判断でのみ行う。TAKT の manager / run が勝手に
   ノードを「移植しない」へ倒すことは許さない（理由の記録欄は台帳側に持つ）
 
-## TAKT との接続（予定）
+## TAKT / 開発フローとの接続
 
-- manager のゴールは、台帳のノード部分集合として定義できる形にする
-- ゴールの完了条件は、台帳の状態遷移（対象ノードが green になること）で判定できる形にする
-- 台帳の更新は takt run の成果として行い、manager が取り込む。人間が手で進捗を
-  書き換える運用にはしない（来歴が run と対応しなくなるため）
+- ゴールは、台帳のノード部分集合（`goal:` 欄）として定義する
+- ゴールの完了条件は `rollup.py` により、対象ノード（`goal:` 欄が一致するもの）が 1 件以上あり、かつ全ノードが `green`（`cases.passing == cases.ported` を含む件数・記録整合を満たすこと）・`do_not_port`・記録の揃った `not_built` のいずれかであることで判定する
+- 台帳の更新は各移植 PR の一部として行い、CI（`pekko_baseline.py`・`relocate_nodes.py`・`report_ledger_1to1.py`）で整合を検査する
 
 ## ゴール発行時の手順（タグ付け）
 
@@ -153,11 +152,6 @@ uv run --with pyyaml python3 ledger/tools/check_needs.py \
 - 集計：`rollup.py` が `not_built` のノード数、作らない率、ケースの 移植・除外・作らない の件数を出す。
   合格率の分母からは除く。記録の欠けた `not_built` はゴールの完了に数えない
 - 最初の適用：`docs/goals/issue-145-partial-function-builders.md`（PFBuilderTest、MatchBuilderTest）
-
-## 未決定
-
-- 台帳スキーマの欄の名前と並び（叩き台のまま。粒度、ID、種別、ケース単位の除外は承認済み）
-- 状態遷移を誰（どのステップ）が書き込むかのワークフロー設計
 
 ## 実装のある機能の Spec の移植の不足
 

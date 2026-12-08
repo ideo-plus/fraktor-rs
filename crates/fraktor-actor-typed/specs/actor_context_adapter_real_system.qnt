@@ -3,19 +3,22 @@
 // - `actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/ActorContextImpl.scala`
 //   (`ask` lines 230-234, `pipeToSelf` lines 281-283, `internalMessageAdapter` lines 316-333)
 // - `actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/adapter/ActorContextAdapter.scala`
-//   (`internalSpawnMessageAdapter` lines 142-148)
+//   (`stop` lines 85-99, `internalSpawnMessageAdapter` lines 142-148)
 // - `actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/adapter/ActorAdapter.scala`
 //   (`AdaptMessage` / `AdaptWithRegisteredMessageAdapter` lines 108-116, `adaptAndHandle` lines 186-200)
 // - `actor-typed/src/main/scala/org/apache/pekko/actor/typed/scaladsl/AskPattern.scala`
 //   (`PromiseRef` lines 144-165: terminated recipient, non-positive timeout, one-shot completion)
 //
 // Scope & check size:
-// - 2 message classes ("A", "B"), 1 actor lifecycle flag (`actorAlive`), up to 3
-//   asks, bounded by `max_steps = 5` (`full_max_steps = 6`) in
-//   `quint-verify/actor_context_adapter_real_system.json`.
-// - Every action (`registerAdapter`, `deliverRegistered`, `stopActor`, `askLive`,
-//   `askTerminated`, `askZeroTimeout`, `replyAsk`, `timeoutAsk`, `ignoreLateCompletion`)
-//   is exercised by the `run` tests and reachable from `init`.
+// - 2 message classes ("A", "B"), 1 actor lifecycle flag (`actorAlive`), 1
+//   spawned adapter lifecycle (`spawnedAdapterVersion`, `spawnedAdapterAlive`),
+//   up to 3 asks (local and cross-system), bounded by `max_steps = 5`
+//   (`full_max_steps = 6`) in `quint-verify/actor_context_adapter_real_system.json`.
+// - Every action (`registerAdapter`, `deliverRegistered`, `spawnAdapter`,
+//   `stopAdapter`, `deliverSpawned`, `stopActor`, `askLive`, `askTerminated`,
+//   `askRemoteLive`, `askRemoteTerminated`, `askZeroTimeout`, `replyAsk`,
+//   `timeoutAsk`, `ignoreLateCompletion`) is exercised by the `run` tests and
+//   reachable from `init`.
 // - What is NOT modeled here: `askWithStatus` (out of scope for #1942),
 //   dispatcher thread names, and Scala `ClassTag` subtype hierarchies.
 module actor_context_adapter_real_system {
@@ -27,6 +30,9 @@ module actor_context_adapter_real_system {
   var adapterA: int
   var adapterB: int
   var sharedRefCreated: bool
+  // 0 = not spawned; >= 1 = spawned adapter version
+  var spawnedAdapterVersion: int
+  var spawnedAdapterAlive: bool
   var nextFnId: int
   var lastAdapted: int
   var unhandledCount: int
@@ -69,6 +75,8 @@ module actor_context_adapter_real_system {
     adapterA' = adapterA,
     adapterB' = adapterB,
     sharedRefCreated' = sharedRefCreated,
+    spawnedAdapterVersion' = spawnedAdapterVersion,
+    spawnedAdapterAlive' = spawnedAdapterAlive,
     nextFnId' = nextFnId,
     lastAdapted' = lastAdapted,
     unhandledCount' = unhandledCount,
@@ -80,6 +88,8 @@ module actor_context_adapter_real_system {
     adapterA' = 0,
     adapterB' = 0,
     sharedRefCreated' = false,
+    spawnedAdapterVersion' = 0,
+    spawnedAdapterAlive' = false,
     nextFnId' = 1,
     lastAdapted' = 0,
     unhandledCount' = 0,
@@ -105,6 +115,8 @@ module actor_context_adapter_real_system {
     adapterA' = if (cls == "A") nextFnId else adapterA,
     adapterB' = if (cls == "B") nextFnId else adapterB,
     sharedRefCreated' = true,
+    spawnedAdapterVersion' = spawnedAdapterVersion,
+    spawnedAdapterAlive' = spawnedAdapterAlive,
     nextFnId' = nextFnId + 1,
     lastAdapted' = lastAdapted,
     unhandledCount' = unhandledCount,
@@ -127,11 +139,74 @@ module actor_context_adapter_real_system {
       adapterA' = adapterA,
       adapterB' = adapterB,
       sharedRefCreated' = sharedRefCreated,
+      spawnedAdapterVersion' = spawnedAdapterVersion,
+      spawnedAdapterAlive' = spawnedAdapterAlive,
       nextFnId' = nextFnId,
       lastAdapted' = if (actorAlive and version > 0) version else lastAdapted,
       unhandledCount' = if (actorAlive and version == 0) unhandledCount + 1 else unhandledCount,
       deadLetterCount' = if (not(actorAlive)) deadLetterCount + 1 else deadLetterCount,
       lastClass' = cls,
+      lastAskId' = 0,
+      keepAsks,
+    }
+  }
+
+  // `context.spawnMessageAdapter(f)`: spawns a direct-child FunctionRef adapter.
+  action spawnAdapter: bool = all {
+    actorAlive,
+    spawnedAdapterVersion == 0,
+    actorAlive' = actorAlive,
+    adapterA' = adapterA,
+    adapterB' = adapterB,
+    sharedRefCreated' = sharedRefCreated,
+    spawnedAdapterVersion' = nextFnId,
+    spawnedAdapterAlive' = true,
+    nextFnId' = nextFnId + 1,
+    lastAdapted' = lastAdapted,
+    unhandledCount' = unhandledCount,
+    deadLetterCount' = deadLetterCount,
+    lastClass' = "",
+    lastAskId' = 0,
+    keepAsks,
+  }
+
+  // `context.stop(&adapter)`: removes the spawned FunctionRef while the actor stays alive (#2010).
+  action stopAdapter: bool = all {
+    actorAlive,
+    spawnedAdapterAlive,
+    actorAlive' = actorAlive,
+    adapterA' = adapterA,
+    adapterB' = adapterB,
+    sharedRefCreated' = sharedRefCreated,
+    spawnedAdapterVersion' = spawnedAdapterVersion,
+    spawnedAdapterAlive' = false,
+    nextFnId' = nextFnId,
+    lastAdapted' = lastAdapted,
+    unhandledCount' = unhandledCount,
+    deadLetterCount' = deadLetterCount,
+    lastClass' = "",
+    lastAskId' = 0,
+    keepAsks,
+  }
+
+  // Sending a message to the spawned adapter ref:
+  // - while actor and adapter are alive -> adapts with spawnedAdapterVersion
+  // - after `context.stop(&adapter)` or actor stop -> dead letters
+  action deliverSpawned: bool = all {
+    spawnedAdapterVersion > 0,
+    val live = actorAlive and spawnedAdapterAlive
+    all {
+      actorAlive' = actorAlive,
+      adapterA' = adapterA,
+      adapterB' = adapterB,
+      sharedRefCreated' = sharedRefCreated,
+      spawnedAdapterVersion' = spawnedAdapterVersion,
+      spawnedAdapterAlive' = spawnedAdapterAlive,
+      nextFnId' = nextFnId,
+      lastAdapted' = if (live) spawnedAdapterVersion else lastAdapted,
+      unhandledCount' = unhandledCount,
+      deadLetterCount' = if (not(live)) deadLetterCount + 1 else deadLetterCount,
+      lastClass' = "",
       lastAskId' = 0,
       keepAsks,
     }
@@ -144,6 +219,8 @@ module actor_context_adapter_real_system {
     adapterA' = adapterA,
     adapterB' = adapterB,
     sharedRefCreated' = sharedRefCreated,
+    spawnedAdapterVersion' = spawnedAdapterVersion,
+    spawnedAdapterAlive' = false,
     nextFnId' = nextFnId,
     lastAdapted' = lastAdapted,
     unhandledCount' = unhandledCount,
@@ -185,6 +262,43 @@ module actor_context_adapter_real_system {
 
   // `context.ask` to a terminated target / deadLetters fails immediately.
   action askTerminated: bool = all {
+    actorAlive,
+    ask1' = ask1,
+    ask2' = ask2,
+    ask3' = ask3,
+    askCount' = askCount,
+    deliveredReplies' = deliveredReplies,
+    deliveredTimeouts' = deliveredTimeouts,
+    immediateFailures' = immediateFailures + 1,
+    ignoredLateCompletions' = ignoredLateCompletions,
+    lastClass' = "",
+    lastAskId' = 0,
+    keepAdapters,
+  }
+
+  // `context.ask` to a live target in another ActorSystem checks target.isTerminated
+  // on the target itself and allocates a pending ask (#2010).
+  action askRemoteLive: bool = all {
+    actorAlive,
+    askCount < MaxAsks,
+    val id = askCount + 1
+    all {
+      ask1' = if (id == 1) 1 else ask1,
+      ask2' = if (id == 2) 1 else ask2,
+      ask3' = if (id == 3) 1 else ask3,
+      askCount' = id,
+      deliveredReplies' = deliveredReplies,
+      deliveredTimeouts' = deliveredTimeouts,
+      immediateFailures' = immediateFailures,
+      ignoredLateCompletions' = ignoredLateCompletions,
+      lastClass' = "",
+      lastAskId' = id,
+      keepAdapters,
+    }
+  }
+
+  // `context.ask` to a stopped target in another ActorSystem fails immediately (#2010).
+  action askRemoteTerminated: bool = all {
     actorAlive,
     ask1' = ask1,
     ask2' = ask2,
@@ -274,10 +388,15 @@ module actor_context_adapter_real_system {
     registerAdapter(cls),
     nondet cls = Classes.oneOf()
     deliverRegistered(cls),
+    spawnAdapter,
+    stopAdapter,
+    deliverSpawned,
     stopActor,
     idle,
     askLive,
     askTerminated,
+    askRemoteLive,
+    askRemoteTerminated,
     askZeroTimeout,
     nondet id = Set(1, 2, 3).oneOf()
     replyAsk(id),
@@ -289,7 +408,11 @@ module actor_context_adapter_real_system {
 
   // Invariants (no Set.size() so Apalache verification stays fast).
   val sharedRefMatchesRegistration: bool =
-    sharedRefCreated == (nextFnId > 1)
+    sharedRefCreated implies (nextFnId > 1)
+
+  val spawnedAdapterBounded: bool =
+    spawnedAdapterVersion >= 0 and spawnedAdapterVersion < nextFnId and
+    (spawnedAdapterAlive implies (actorAlive and spawnedAdapterVersion > 0))
 
   val adapterVersionsBounded: bool =
     adapterA >= 0 and adapterA < nextFnId and adapterB >= 0 and adapterB < nextFnId
@@ -304,10 +427,11 @@ module actor_context_adapter_real_system {
     deliveredReplies + deliveredTimeouts <= askCount
 
   val deadLettersOnlyAfterStop: bool =
-    actorAlive implies deadLetterCount == 0
+    (actorAlive and (spawnedAdapterVersion == 0 or spawnedAdapterAlive)) implies deadLetterCount == 0
 
   val invariant: bool = all {
     sharedRefMatchesRegistration,
+    spawnedAdapterBounded,
     adapterVersionsBounded,
     askAllocationConsistent,
     askOneShotConsistent,
@@ -328,6 +452,13 @@ module actor_context_adapter_real_system {
       .then(stopActor)
       .then(deliverRegistered("A"))
 
+  run spawnedAdapterStopRedirectsToDeadLettersTest =
+    init
+      .then(spawnAdapter)
+      .then(deliverSpawned)
+      .then(stopAdapter)
+      .then(deliverSpawned)
+
   run askReplyTimeoutAndImmediateFailuresTest =
     init
       .then(askZeroTimeout)
@@ -338,4 +469,15 @@ module actor_context_adapter_real_system {
       .then(askLive)
       .then(timeoutAsk(2))
       .then(ignoreLateCompletion(2))
+
+  run crossSystemAskLiveAndTerminatedTest =
+    init
+      .then(askRemoteLive)
+      .then(replyAsk(1))
+      .then(askRemoteTerminated)
+
+  run crossSystemAskDispatchTest =
+    init
+      .then(askRemoteLive)
+      .then(askRemoteTerminated)
 }

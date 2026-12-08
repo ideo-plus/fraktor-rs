@@ -19,12 +19,14 @@
 // stops the failed child at once, as `AllForOneStrategy.processFailure` does,
 // and must not read the clock: the custom boundary contract lets a boundary
 // without a clock start actors whose windowed strategy still stops on a zero
-// limit. The boundary below panics if its clock is ever read, so a granted
-// restart that consults the clock would fail the test instead of stopping.
+// limit. The boundary below panics if its clock is read once the system has
+// started, so a granted restart that consults the clock would fail the test
+// instead of stopping. The system's own start reads the clock once, for its
+// uptime, and gets no time.
 
 use core::time::Duration;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -46,15 +48,19 @@ fn default_timeout() -> Duration {
 }
 
 // A boundary that carries envelopes like the standard channel boundary but
-// refuses to report time. Reading its clock is a contract violation for a zero
-// restart limit, so it panics and counts the read.
+// refuses to report time. Once armed, reading its clock is a contract
+// violation for a zero restart limit, so it panics and counts the read.
 struct ClocklessBoundary {
   transport: ChannelBoundary,
   clock_reads: Arc<AtomicUsize>,
+  armed: Arc<AtomicBool>,
 }
 
 impl ShardBoundary for ClocklessBoundary {
   fn monotonic_time(&self) -> Option<Duration> {
+    if !self.armed.load(Ordering::SeqCst) {
+      return None;
+    }
     self.clock_reads.fetch_add(1, Ordering::SeqCst);
     panic!("a zero restart limit must not read the monotonic clock");
   }
@@ -120,9 +126,14 @@ fn employee_under(boss: &ActorRef, make: impl Fn() -> CrashingEmployee + Send + 
 #[test]
 fn a_zero_limit_finite_window_stops_without_reading_the_clock() {
   let clock_reads = Arc::new(AtomicUsize::new(0));
-  let boundary =
-    Arc::new(ClocklessBoundary { transport: ChannelBoundary::new(), clock_reads: Arc::clone(&clock_reads) });
+  let armed = Arc::new(AtomicBool::new(false));
+  let boundary = Arc::new(ClocklessBoundary {
+    transport: ChannelBoundary::new(),
+    clock_reads: Arc::clone(&clock_reads),
+    armed: Arc::clone(&armed),
+  });
   let mut system = ActorSystem::with_failure_catcher(SPEC_SYSTEM_NAME, boundary, Arc::new(UnwindCatcher));
+  armed.store(true, Ordering::SeqCst);
   fraktor_actor::adaptor::attach_wait_driver(&system);
 
   let strategy =

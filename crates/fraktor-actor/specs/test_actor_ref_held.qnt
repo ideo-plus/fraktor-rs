@@ -45,6 +45,12 @@
 // with the second decision pending. The deciders answer `Restart` or `Stop`
 // as the step picks; `test_actor_ref.qnt` covers the default strategy,
 // which stops an actor whose `post_restart` failed.
+// This model is the delivery of a `TestActorRef` or `TestFsmRef` whose recipe
+// names the hand-driven default dispatcher, as Pekko lets a recipe choose
+// (`TestActorRef.scala:58-78`, `TestFSMRef.scala:44`). The default, the
+// calling-thread dispatcher, handles a message on the sender's thread (#259,
+// `calling_thread_dispatch.qnt`); the same invariants of that default are not
+// yet modelled here, and #1972 rewrites them.
 module test_actor_ref_held {
   type Read = { kind: str, gen: int, failures: int, count: int }
 

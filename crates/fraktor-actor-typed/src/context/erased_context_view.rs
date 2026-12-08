@@ -31,6 +31,7 @@ use crate::{
   behavior::Behavior,
   context::{
     ActorContext, AskRequest, ChildBehavior, ErasedActorContext, ErasedMessageAdapter, ErasedTimerSchedulerView,
+    ScheduleOncePayload,
   },
   logging::ActorLogger,
   timer::TimerScheduler,
@@ -121,9 +122,9 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
     &mut self,
     delay: Duration,
     target: &ActorRef<Infallible>,
-    message: Arc<dyn Any + Send + Sync>,
+    payload: Box<dyn ScheduleOncePayload>,
   ) -> Arc<dyn Cancellable> {
-    self.erased.schedule_once_erased(delay, target, message)
+    self.erased.schedule_once_erased(delay, target, payload)
   }
 
   fn spawn_message_adapter_erased(

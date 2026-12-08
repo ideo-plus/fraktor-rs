@@ -27,6 +27,7 @@ use crate::kernel::actor::logging::event_origin::EventOrigin;
 use crate::kernel::actor::logging::log_event::LogEvent;
 use crate::kernel::actor::logging::log_level::LogLevel;
 use crate::kernel::actor::logging::ActorLogClass;
+use crate::kernel::actor::logging::LogMarker;
 use crate::kernel::actor::logging::Mdc;
 
 /// A warning event.
@@ -38,11 +39,14 @@ use crate::kernel::actor::logging::Mdc;
 pub struct Warning {
   origin: EventOrigin,
   cause: Option<String>,
+  cause_message: Option<String>,
   cause_type_id: Option<TypeId>,
   log_source: String,
   log_class: i32,
   actor_log_class: Option<ActorLogClass>,
+  logger_name: Option<String>,
   message: String,
+  marker: Option<LogMarker>,
   mdc: Mdc,
 }
 
@@ -54,11 +58,14 @@ impl Warning {
     Self {
       origin: EventOrigin::now(),
       cause: None,
+      cause_message: None,
       cause_type_id: None,
       log_source,
       log_class,
       actor_log_class: None,
+      logger_name: None,
       message: message.to_string(),
+      marker: None,
       mdc: empty_mdc(),
     }
   }
@@ -77,20 +84,67 @@ impl Warning {
     Self {
       origin: EventOrigin::now(),
       cause: Some(format!("{:?}", cause)),
+      cause_message: None,
       cause_type_id: Some(TypeId::of::<C>()),
       log_source,
       log_class,
       actor_log_class: None,
+      logger_name: None,
       message: message.to_string(),
+      marker: None,
       mdc,
     }
   }
 
+  /// Creates a warning event whose cause is named `cause_name` with type
+  /// `cause_type_id` and optional `cause_message`.
+  pub fn with_cause_info(
+    cause_name: &str,
+    cause_type_id: TypeId,
+    cause_message: Option<String>,
+    log_source: String,
+    log_class: i32,
+    message: &str,
+  ) -> Self {
+    Self {
+      origin: EventOrigin::now(),
+      cause: Some(cause_name.to_string()),
+      cause_message,
+      cause_type_id: Some(cause_type_id),
+      log_source,
+      log_class,
+      actor_log_class: None,
+      logger_name: None,
+      message: message.to_string(),
+      marker: None,
+      mdc: empty_mdc(),
+    }
+  }
+
+  /// Returns this event carrying `marker`.
+  #[must_use]
+  pub fn with_marker(mut self, marker: LogMarker) -> Self {
+    self.marker = Some(marker);
+    self
+  }
+
+  /// Returns the marker this event carries, if any.
+  pub const fn marker(&self) -> Option<&LogMarker> {
+    self.marker.as_ref()
+  }
+
   /// Attaches the publisher's diagnostic context and source actor type.
   #[must_use]
-  pub(crate) fn with_diagnostics(mut self, mdc: Mdc, actor_log_class: Option<ActorLogClass>) -> Self {
+  pub fn with_diagnostics(mut self, mdc: Mdc, actor_log_class: Option<ActorLogClass>) -> Self {
     self.mdc = mdc;
     self.actor_log_class = actor_log_class;
+    self
+  }
+
+  /// Attaches an explicit logger name to this event.
+  #[must_use]
+  pub fn with_logger_name(mut self, logger_name: String) -> Self {
+    self.logger_name = Some(logger_name);
     self
   }
 }
@@ -110,6 +164,10 @@ impl LogEvent for Warning {
 
   fn actor_log_class(&self) -> Option<ActorLogClass> {
     self.actor_log_class
+  }
+
+  fn logger_name(&self) -> Option<&str> {
+    self.logger_name.as_deref()
   }
 
   fn message(&self) -> &str {
@@ -132,7 +190,15 @@ impl LogEvent for Warning {
     self.cause.as_deref()
   }
 
+  fn cause_message(&self) -> Option<&str> {
+    self.cause_message.as_deref()
+  }
+
   fn cause_type_id(&self) -> Option<TypeId> {
     self.cause_type_id
+  }
+
+  fn marker(&self) -> Option<&LogMarker> {
+    Warning::marker(self)
   }
 }
