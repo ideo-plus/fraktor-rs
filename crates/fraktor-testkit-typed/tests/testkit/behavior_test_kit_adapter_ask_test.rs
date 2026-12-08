@@ -18,12 +18,15 @@
 //! `message_adapter`, and `ask` in `BehaviorTestKit` (#1334).
 
 use std::{
+  error::Error,
+  fmt,
   panic::{self, AssertUnwindSafe},
+  sync::Arc,
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::routing::TimeoutException;
-use fraktor_actor_typed::{actor_ref::ActorRef, behavior::Behaviors};
+use fraktor_actor_kernel::kernel::{pattern::ErrorMessage, routing::TimeoutException};
+use fraktor_actor_typed::{actor_ref::ActorRef, behavior::Behaviors, pattern::StatusReply};
 use fraktor_testkit_typed::behavior_test_kit::{AskInitiated, BehaviorTestKit, Effect, TestInbox};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -151,4 +154,101 @@ fn adapters_a_child_makes_while_it_starts_reach_the_childs_inbox() {
   child_kit.run_one();
   let logged: Vec<String> = child_kit.log_entries().iter().map(|entry| entry.message().to_owned()).collect();
   assert_eq!(logged, ["spawned:1", "registered:2"]);
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct StatusPing(ActorRef<StatusReply<String>>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct CustomAskError(&'static str);
+
+impl fmt::Display for CustomAskError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str(self.0)
+  }
+}
+
+impl Error for CustomAskError {}
+
+#[test]
+fn ask_with_status_records_ask_initiated_and_unwraps_outcomes() {
+  let target = TestInbox::<StatusPing>::new();
+  let target_ref = target.actor_ref().clone();
+  let timeout = Duration::from_secs(5);
+  let mut testkit = BehaviorTestKit::new(Behaviors::receive(move |context, msg: String| {
+    if msg == "ask" {
+      context.ask_with_status(&target_ref, timeout, StatusPing, |res: Result<String, Arc<dyn Error + Send + Sync>>| {
+        match res {
+          | Ok(value) => format!("ok:{value}"),
+          | Err(err) if err.downcast_ref::<ErrorMessage>().is_some() => format!("err-msg:{err}"),
+          | Err(err) if err.downcast_ref::<CustomAskError>().is_some() => format!("err-custom:{err}"),
+          | Err(err) if err.downcast_ref::<TimeoutException>().is_some() => format!("err-timeout:{err}"),
+          | Err(err) => format!("err-other:{err}"),
+        }
+      });
+    } else {
+      context.log().info(&msg);
+    }
+    Behaviors::same()
+  }));
+
+  testkit.run("ask".to_owned());
+  let effect = testkit.expect_effect_matching(|effect| match effect {
+    | Effect::AskInitiated(ask) => Some(ask.clone()),
+    | _ => None,
+  });
+  assert_eq!(effect, AskInitiated::<String>::expected::<StatusPing, StatusReply<String>>(target.actor_ref(), timeout));
+  assert_eq!(target.receive_message(), effect.ask_message_cloned::<StatusPing>().expect("captured StatusPing"));
+
+  assert_eq!(effect.adapt_response(StatusReply::success("pong".to_owned())), "ok:pong");
+  assert_eq!(effect.adapt_response(StatusReply::<String>::error_message("boho")), "err-msg:boho");
+  assert_eq!(effect.adapt_response(StatusReply::<String>::error(CustomAskError("boom"))), "err-custom:boom");
+  assert!(effect.adapt_timeout().starts_with("err-timeout:Ask timed out on ["));
+
+  effect.respond_with(&mut testkit, StatusReply::success("done".to_owned()));
+  assert_eq!(testkit.log_entries().len(), 1);
+  assert_eq!(testkit.log_entries()[0].message(), "ok:done");
+}
+
+#[test]
+fn ask_with_status_timeout_runs_adapted_timeout_error() {
+  let target = TestInbox::<StatusPing>::new();
+  let target_ref = target.actor_ref().clone();
+  let mut testkit = BehaviorTestKit::new(Behaviors::receive(move |context, msg: String| {
+    if msg == "ask" {
+      context.ask_with_status(&target_ref, Duration::from_secs(2), StatusPing, |res| match res {
+        | Ok(value) => format!("ok:{value}"),
+        | Err(err) if err.downcast_ref::<TimeoutException>().is_some() => format!("timed-out:{err}"),
+        | Err(err) => format!("other:{err}"),
+      });
+    } else {
+      context.log().info(&msg);
+    }
+    Behaviors::same()
+  }));
+
+  testkit.run("ask".to_owned());
+  let effect = testkit.expect_effect_matching(|effect| match effect {
+    | Effect::AskInitiated(ask) => Some(ask.clone()),
+    | _ => None,
+  });
+  effect.timeout(&mut testkit);
+  assert_eq!(testkit.log_entries().len(), 1);
+  assert!(testkit.log_entries()[0].message().starts_with("timed-out:Ask timed out on ["));
+}
+
+#[test]
+fn ask_with_status_rejects_zero_timeout() {
+  let target = TestInbox::<StatusPing>::new();
+  let target_ref = target.actor_ref().clone();
+  let mut testkit = BehaviorTestKit::new(Behaviors::receive(move |context, (): ()| {
+    context.ask_with_status(&target_ref, Duration::ZERO, StatusPing, |_| ());
+    Behaviors::same()
+  }));
+
+  let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+    testkit.run(());
+  }));
+  assert!(outcome.is_err());
+  assert!(!target.has_messages());
 }
