@@ -2,7 +2,7 @@
 
 PR はマージするために作る。検証のために PR を作らず、必要なときだけ作業ブランチに対して `.github/workflows/ci.yml` を手動で流す（`workflow_dispatch`）。
 
-なお、修正前の RED 確認のためだけの `probe/*` ブランチは作らない（オーナー指示 2026-12-05）。試験がバグを捕まえることは手元の試験または同じ PR 内の負の対照で示す。
+なお、修正前の RED 確認のためだけの `probe/*` ブランチは作らない（オーナー指示 2026-12-05）。状態遷移・順序・ロック・再入・並行処理に関わる修正では、同一 PR に Rust の MBT 再生と負の対照（修正前の振る舞いを表す壊した版を退ける）を入れることが必須であり（[docs/guides/testing-and-verification.md](../guides/testing-and-verification.md) §3）、状態を持たない修正は通常の回帰試験で示す。
 
 ## 流し方
 
@@ -10,7 +10,7 @@ PR はマージするために作る。検証のために PR を作らず、必�
 gh workflow run ci.yml -R ideo-plus/fraktor-rs --ref <ブランチ> -f jobs=check
 ```
 
-`jobs` には `all`（既定）・`check`・`quint`・`no-std-reentry`・`kernel-no-std`・`id-allocator`・`execution-host-link-check`・`embedded-link-check`・`fsm-timer-scan-coverage`・`condition-one-coverage`・`windows`・`cargo-mutants`・`bug-pr-mbt`・`ignored-tests` のどれかを渡す。`quint` は、仕様の検査・MBT・フィクスチャの検査の3つのジョブを並べて流す。`embedded-link-check` は、組み込みのバイナリを `-Tfraktor-ext.x` でリンクし、`library_extension!` の登録がフラッシュに置かれることを検査する。`fsm-timer-scan-coverage` は、FSM のタイマ取り消しで走査した行数を検査する。`bug-pr-mbt` は `jobs=all` に含まれない手動専用ジョブであり、対象 PR をスペース区切りで渡す `-f pr_numbers="<PR番号>"` が必須である（空だとエラーになる）。`all` と各通常ジョブの中身は PR のときと同じである。手動の起動は、デフォルトブランチの ci.yml にこの定義があるときに使える。ブランチ側の ci.yml も読まれるので、古いブランチでは先に main を取り込む。
+`jobs` には `all`（既定）・`check`・`quint`・`no-std-reentry`・`kernel-no-std`・`id-allocator`・`execution-host-link-check`・`embedded-link-check`・`fsm-timer-scan-coverage`・`condition-one-coverage`・`windows`・`cargo-mutants`・`bug-pr-mbt`・`ignored-tests` のどれかを渡す。`quint` は、仕様の検査・MBT・フィクスチャの検査の3つのジョブを並べて流す。`embedded-link-check` は、組み込みのバイナリを `-Tfraktor-ext.x` でリンクし、`library_extension!` の登録がフラッシュに置かれることを検査する。`fsm-timer-scan-coverage` は、FSM のタイマ取り消しで走査した行数を検査する。`cargo-mutants`・`bug-pr-mbt`・`ignored-tests` の3つは `jobs=all` および通常の PR / `merge_group` / `push` CI には含まれない手動専用ジョブであり、`bug-pr-mbt` では対象 PR をスペース区切りで渡す `-f pr_numbers="<PR番号>"` が必須である（空だとエラーになる）。通常の PR CI（`Main PR CI` 経由の `ci.yml`）では全通常ジョブ（`check`・`quint` とその外の OS 固有・境界ジョブ）が走る一方、`merge_group` では核（`check`・`quint-parts`・`quint`・`Fraktor CI Gate`）だけを流す（#2043）。`jobs=all` は手動専用3ジョブを除く全通常ジョブを実行し、PR だけのステップや `quint` の差分絞り込みを適用せず 3 部すべてを流す点が PR の run と異なる（下の「結果の読み方」参照）。手動の起動は、デフォルトブランチの ci.yml にこの定義があるときに使える。ブランチ側の ci.yml も読まれるので、古いブランチでは先に main を取り込む。
 
 ### cargo-mutants
 
