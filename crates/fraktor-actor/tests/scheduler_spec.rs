@@ -569,7 +569,7 @@ fn slice_c_actor_system_terminate_closes_scheduler_and_runs_task_run_on_close() 
     )
     .expect("schedule run_on_close task");
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_eq!(normal_runs.load(Ordering::Acquire), 0);
   assert_eq!(close_runs.load(Ordering::Acquire), 1);
@@ -629,7 +629,7 @@ fn terminate_logs_a_failing_task_run_on_close_to_the_system_log_and_runs_the_res
       .expect("schedule run_on_close task");
   }
 
-  system.terminate();
+  system.terminate_and_run();
 
   assert_eq!(ran.load(Ordering::Acquire), 3);
   let root = ActorPath::from_string("pekko://SchedulerSpec").expect("the root path parses").to_string();

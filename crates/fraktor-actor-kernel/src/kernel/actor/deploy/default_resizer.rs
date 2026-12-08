@@ -16,6 +16,8 @@
 
 //! The default resizer, as a value.
 
+use fraktor_actor_kernel_domain::routing::ResizerBounds;
+
 use super::deploy_error::DeployError;
 use crate::kernel::{
   dispatch::MailboxStatus,
@@ -187,16 +189,11 @@ impl DefaultResizer {
     let current_size = len_as_int(routees.len());
     let press = self.pressure(routees);
     let delta = self.filter(press, current_size);
-    let proposed = current_size.wrapping_add(delta);
-    let lower = bound_as_int(self.lower_bound);
-    let upper = bound_as_int(self.upper_bound);
-    if proposed < lower {
-      delta.wrapping_add(lower.wrapping_sub(proposed))
-    } else if proposed > upper {
-      delta.wrapping_sub(proposed.wrapping_sub(upper))
-    } else {
-      delta
-    }
+    self.bounds().clamp_delta(current_size, delta)
+  }
+
+  fn bounds(&self) -> ResizerBounds {
+    ResizerBounds::new(self.lower_bound, self.upper_bound, self.messages_per_resize)
   }
 
   /// Returns the number of busy routees, between 0 and the number of
@@ -288,7 +285,7 @@ impl Resizer for DefaultResizer {
   /// Mirrors `DefaultResizer.isTimeForResize`: every `messages_per_resize`
   /// messages, starting with the initial resize.
   fn is_time_for_resize(&self, message_counter: u64) -> bool {
-    message_counter.is_multiple_of(u64::from(self.messages_per_resize))
+    self.bounds().is_time_for_resize(message_counter)
   }
 
   /// Mirrors `DefaultResizer.resize`, which is [`DefaultResizer::capacity`].
@@ -299,7 +296,7 @@ impl Resizer for DefaultResizer {
   /// Mirrors `DefaultResizer.clamp`: the proposed size kept between the
   /// lower and the upper bound.
   fn clamp(&self, proposed_size: i32) -> i32 {
-    bound_as_int(self.lower_bound).max(proposed_size.min(bound_as_int(self.upper_bound)))
+    self.bounds().clamp_size(proposed_size)
   }
 }
 
@@ -307,12 +304,6 @@ impl Resizer for DefaultResizer {
 /// `Int.MaxValue`.
 fn len_as_int(len: usize) -> i32 {
   i32::try_from(len).unwrap_or(i32::MAX)
-}
-
-/// A bound as the original's `Int`. The original refuses a negative bound,
-/// so a bound is at most `Int.MaxValue`.
-fn bound_as_int(bound: u32) -> i32 {
-  i32::try_from(bound).unwrap_or(i32::MAX)
 }
 
 /// Whether `count` messages reach a threshold above 1, as the original

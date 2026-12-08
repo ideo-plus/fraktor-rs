@@ -17,14 +17,24 @@ job summary with whether its group was dropped or merged.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 import json
 import os
 import subprocess
 import sys
-from dataclasses import dataclass
+import time
 
 QUEUE_PREFIX = "gh-readonly-queue/"
 UNFINISHED = ("queued", "in_progress", "waiting", "pending", "requested")
+READ_ERRORS = (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError)
+
+
+@dataclass(frozen=True)
+class PollConfig:
+    attempts: int = 3
+    interval: float = 1.0
+    sleep: Callable[[float], None] = time.sleep
 
 
 @dataclass(frozen=True)
@@ -36,6 +46,7 @@ class Run:
     head_branch: str
     head_sha: str
     created_at: str
+    conclusion: str | None = None
 
     @staticmethod
     def parse(raw: dict) -> "Run":
@@ -47,6 +58,7 @@ class Run:
             head_branch=raw.get("head_branch") or "",
             head_sha=raw["head_sha"],
             created_at=raw["created_at"],
+            conclusion=raw.get("conclusion"),
         )
 
     def is_stale(self, live_branches: set[str], own: "Run") -> bool:
@@ -104,13 +116,68 @@ class GitHub:
     def cancel(self, run_id: int) -> None:
         self.api(f"actions/runs/{run_id}/cancel", "-X", "POST")
 
+    def force_cancel(self, run_id: int) -> None:
+        self.api(f"actions/runs/{run_id}/force-cancel", "-X", "POST")
 
-def sweep(github: GitHub, own_id: str, default_branch: str) -> list[str]:
+
+def wait_for_completion(github: GitHub, run_id: int, poll: PollConfig) -> Run:
+    total = max(1, poll.attempts)
+    current = github.run(str(run_id))
+    for _ in range(total - 1):
+        if current.status == "completed":
+            return current
+        if poll.interval > 0:
+            poll.sleep(poll.interval)
+        current = github.run(str(run_id))
+    return current
+
+
+def format_final_result(run: Run, *, forced: bool) -> str:
+    if run.status != "completed":
+        return f"止まらなかった（status={run.status}）"
+    if run.conclusion == "cancelled":
+        return "止めた（force-cancel）" if forced else "止めた"
+    label = run.conclusion or "unknown"
+    return f"完了（force-cancel・{label}）" if forced else f"完了（{label}）"
+
+
+def cancel_and_verify(github: GitHub, run: Run, own: Run, poll: PollConfig) -> tuple[str, bool]:
+    try:
+        github.cancel(run.id)
+    except subprocess.CalledProcessError as error:
+        return f"止められなかった（{(error.stderr or '').strip()[:80]}）", False
+    try:
+        after_cancel = wait_for_completion(github, run.id, poll)
+    except READ_ERRORS as error:
+        return f"状態を読み直せなかった（{type(error).__name__}）", False
+    if after_cancel.status == "completed":
+        return format_final_result(after_cancel, forced=False), False
+    try:
+        live_now = github.queue_branches()
+    except READ_ERRORS:
+        return f"止めない（force-cancel 前の ref を取り直せなかった・status={after_cancel.status}）", True
+    if own.head_branch not in live_now:
+        return f"止めない（自グループの ref が無いため force-cancel しない・status={after_cancel.status}）", True
+    if run.head_branch in live_now:
+        return f"止めない（force-cancel 前に ref があった・status={after_cancel.status}）", False
+    try:
+        github.force_cancel(run.id)
+    except subprocess.CalledProcessError as error:
+        return f"force-cancel できなかった（{(error.stderr or '').strip()[:80]}）", False
+    try:
+        after_force = wait_for_completion(github, run.id, poll)
+    except READ_ERRORS as error:
+        return f"状態を読み直せなかった（force-cancel 後・{type(error).__name__}）", False
+    return format_final_result(after_force, forced=True), False
+
+
+def sweep(github: GitHub, own_id: str, default_branch: str, poll: PollConfig | None = None) -> list[str]:
+    poll_cfg = poll or PollConfig()
     try:
         own = github.run(own_id)
         live = github.queue_branches()
         runs = github.unfinished_merge_group_runs()
-    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError) as error:
+    except READ_ERRORS as error:
         return [f"GitHub を読めなかったので、何も止めない（{type(error).__name__}）。"]
     if own.head_branch not in live:
         return [f"ref の一覧（{len(live)} 本）にこの run の `{own.head_branch}` が無いので、何も止めない。"]
@@ -127,12 +194,10 @@ def sweep(github: GitHub, own_id: str, default_branch: str) -> list[str]:
             reason = "マージ済みのグループ" if github.merged(run.head_sha, default_branch) else "消えたグループ"
         except (subprocess.CalledProcessError, KeyError, TypeError):
             reason = "ref が無い（マージ済みかは読めなかった）"
-        try:
-            github.cancel(run.id)
-            result = "止めた"
-        except subprocess.CalledProcessError as error:
-            result = f"止められなかった（{error.stderr.strip()[:80]}）"
+        result, stop_sweep = cancel_and_verify(github, run, own, poll_cfg)
         lines.append(f"| {run.id} | {run.name} | `{run.head_branch}` | {reason} | {result} |")
+        if stop_sweep:
+            break
     if len(lines) == 2:
         return [f"止める run は無い（ref {len(live)} 本、まだ終わっていない merge_group の run {len(runs)} 本）。"]
     return lines

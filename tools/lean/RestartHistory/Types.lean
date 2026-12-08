@@ -72,6 +72,14 @@ structure receive_timeout.receive_timeout_state.ReceiveTimeoutState where
   task : receive_timeout.receive_timeout_task.ReceiveTimeoutTask
   version : Std.U32
 
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 25:0-29:1
+    Visibility: public -/
+structure routing.resizer_bounds.ResizerBounds where
+  lower_bound : Std.U32
+  upper_bound : Std.U32
+  messages_per_resize : Std.U32
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory]
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 37:0-40:1
     Visibility: public -/

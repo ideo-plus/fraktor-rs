@@ -16,8 +16,9 @@
 // call back into the system on the same thread. Here the callback of `first`
 // stops `second`, stops `/user` while an ordinary top-level actor still runs,
 // and drives the system (`run`), which reserves the end once that actor has
-// stopped. The reserved end is taken only where no callback is running: when
-// the callback driver has returned, or by a later drive outside it.
+// stopped. The reserved end is taken only where no callback is running, by a
+// drive outside it: the system's own work after the callback returns, which
+// Pekko's dispatcher does (item 2226, S4).
 //
 // #836: the callback may instead call `terminate` on the system it shares.
 // Pekko's `terminate()` only starts the end (`ActorSystem.scala:1120-1148`),
@@ -165,36 +166,34 @@ module termination_callback_end {
     wakes' = wakes.append("wake"),
   }
 
-  // The callback of `first` returns. The driver runs the queued notices,
-  // and then takes a reserved end, as the end of an outermost run would.
+  // The callback of `first` returns. The driver runs the queued notices; a
+  // reserved end waits for the next drive.
   action callbackReturns = all {
     inCallback,
     input' = "return",
-    stopped' = if (reserved and not(completed)) stopped.concat(unstopped(stopped)) else stopped,
-    notified' = if (reserved and not(completed)) notified.concat(queue).concat(unstopped(stopped))
-      else notified.concat(queue),
+    stopped' = stopped,
+    notified' = notified.concat(queue),
     queue' = [],
     inCallback' = false,
     userStopping' = userStopping,
-    reserved' = false,
-    completed' = (completed or reserved),
-    wakes' = if (reserved and not(completed)) wakes.append("wake") else wakes,
+    reserved' = reserved,
+    keepEnd,
   }
 
-  // From outside: a drive stops the top-level actor if `/user` is stopping,
-  // and takes the end it reserves. A drive with nothing to do changes
+  // From outside: a drive stops what is left if `/user` is stopping or the
+  // end is reserved, and takes the end. A drive with nothing to do changes
   // nothing, so the model never runs out of steps.
   action drive = all {
     not(inCallback),
     input' = "drive",
-    stopped' = if (userStopping and not(completed)) stopped.concat(unstopped(stopped)) else stopped,
-    notified' = if (userStopping and not(completed)) notified.concat(unstopped(stopped)) else notified,
+    stopped' = if ((userStopping or reserved) and not(completed)) stopped.concat(unstopped(stopped)) else stopped,
+    notified' = if ((userStopping or reserved) and not(completed)) notified.concat(unstopped(stopped)) else notified,
     queue' = queue,
     inCallback' = false,
     userStopping' = userStopping,
     reserved' = false,
-    completed' = (completed or userStopping),
-    wakes' = if (userStopping and not(completed)) wakes.append("wake") else wakes,
+    completed' = (completed or userStopping or reserved),
+    wakes' = if ((userStopping or reserved) and not(completed)) wakes.append("wake") else wakes,
   }
 
   action step = any {
@@ -216,8 +215,8 @@ module termination_callback_end {
     wokenOnce,
   }
 
-  // The order of #707: the end the callback starts completes after it returns,
-  // and the notice of `second` runs before that.
+  // The order of #707: the end the callback starts completes on the drive after
+  // it returns, and the notice of `second` runs before that.
   run endFromACallbackTest = init
     .then(stopFirst)
     .then(stopSecond)
@@ -225,6 +224,8 @@ module termination_callback_end {
     .then(nestedRun)
     .expect(not(completed) and wakes == [] and invariant)
     .then(callbackReturns)
+    .expect(not(completed) and wakes == [] and invariant)
+    .then(drive)
     .expect(notified == ["first", "second"] and completed and wakes == ["wake"] and invariant)
 
   // The same end without a queued notice.
@@ -234,6 +235,8 @@ module termination_callback_end {
     .then(nestedRun)
     .expect(not(completed) and invariant)
     .then(callbackReturns)
+    .expect(not(completed) and wakes == [] and invariant)
+    .then(drive)
     .expect(notified == ["first", "second"] and completed and wakes == ["wake"] and invariant)
 
   // The callback stops `/user` but does not drive: the end comes with the
@@ -255,14 +258,16 @@ module termination_callback_end {
     .then(callbackReturns)
     .expect(notified == ["first", "second"] and not(completed) and wakes == [] and invariant)
 
-  // #836: `terminate` from the callback completes the end after the callback
-  // returns, and the notice of `second` runs before that.
+  // #836: `terminate` from the callback completes the end on the drive after the
+  // callback returns, and the notice of `second` runs before that.
   run terminateFromACallbackTest = init
     .then(stopFirst)
     .then(stopSecond)
     .then(terminate)
     .expect(not(completed) and wakes == [] and invariant)
     .then(callbackReturns)
+    .expect(not(completed) and wakes == [] and invariant)
+    .then(drive)
     .expect(notified == ["first", "second"] and completed and wakes == ["wake"] and invariant)
 
   // The same end without a queued notice: the end stops `second` itself.
@@ -271,6 +276,8 @@ module termination_callback_end {
     .then(terminate)
     .expect(not(completed) and wakes == [] and invariant)
     .then(callbackReturns)
+    .expect(not(completed) and wakes == [] and invariant)
+    .then(drive)
     .expect(notified == ["first", "second"] and completed and wakes == ["wake"] and invariant)
 
   // The callback goes on after `terminate`: it stops `second` and drives the
@@ -282,6 +289,8 @@ module termination_callback_end {
     .then(nestedRun)
     .expect(not(completed) and wakes == [] and invariant)
     .then(callbackReturns)
+    .expect(not(completed) and wakes == [] and invariant)
+    .then(drive)
     .expect(notified == ["first", "second"] and completed and wakes == ["wake"] and invariant)
 
   // The defect: the nested drive ends the system inside the callback.

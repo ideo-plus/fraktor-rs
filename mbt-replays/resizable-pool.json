@@ -13,6 +13,10 @@
     "bugFlagNeverClearedTest": "bug 引数ではなく壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として resizable-pool-* の再生が退ける（quint test が検査する）",
     "bugNoClampTest": "bug 引数ではなく壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として resizable-pool-* の再生が退ける（quint test が検査する）",
     "bugStopsWhenEmptyTest": "bug 引数ではなく壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として resizable-pool-* の再生が退ける（quint test が検査する）",
-    "bugNoInitialResizeTest": "bug 引数ではなく壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として resizable-pool-* の再生が退ける（quint test が検査する）"
+    "bugNoInitialResizeTest": "bug 引数ではなく壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として resizable-pool-* の再生が退ける（quint test が検査する）",
+    "bugSectionResizerDroppedTest": "bug 引数ではなく壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として resizable-pool-* の再生が退ける（quint test が検査する）",
+    "bugClearsRefusedFlagTest": "bug 引数ではなく壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として resizable-pool-* の再生が退ける（quint test が検査する）",
+    "bugKeepsRefusedPoolTest": "bug 引数ではなく壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として resizable-pool-* の再生が退ける（quint test が検査する）",
+    "bugRoutesWhileStartingTest": "bug 引数ではなく壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として resizable-pool-* の再生が退ける（quint test が検査する）"
   }
 }

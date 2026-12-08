@@ -165,6 +165,64 @@ fn an_unexpanded_alias_is_not_the_container_it_names() {
   assert_eq!(lines("alias_container_shadowing.rs"), Vec::<usize>::new());
 }
 
+/// #2007：trait の境界は、同じ名前の別の trait でなく、mod の道・`self`・`super`・`use` で指す trait の
+/// 親を読む。35：`closures::Callback: Fn()` で縛った型引数。50：`use super::closures::Callback as Handler`
+/// で縛った型引数。71：`cloned::Message: Clone` の `cloned`。同じ名前の `plain::Callback`（25）と
+/// `opaque::Message`（61）は、閉包の trait や `Clone` を親に持たないので報告しない。宣言の並びを入れ替えても
+/// 同じ。
+#[test]
+fn trait_bounds_are_resolved_to_the_trait_they_name() {
+  assert_eq!(lines("trait_identity_plain_first.rs"), vec![35, 50, 71]);
+  assert_eq!(lines("trait_identity_closures_first.rs"), vec![35, 50, 71]);
+}
+
+/// 関数の本体の中の `use` は、mod の `use` を置き換えない。`holder` の `Handler` は mod の
+/// `use super::closures::Callback as Handler` を指すので、20 の代入を報告する。同じ関数本体の中で
+/// 局所 `use` が `Handler` を隠した `Local` の代入は外側の `Handler` へ解決せず報告しない。
+#[test]
+fn a_use_in_a_function_body_stays_in_the_body() {
+  assert_eq!(lines("trait_identity_local_use.rs"), vec![20]);
+}
+
+/// A `use` directly inside an inline `mod` within a function body is
+/// registered as an import of that `mod`. `use self::defs::Callback` in
+/// `local` (19) and `use self::Callback as Debug` in `api` (38) resolve to
+/// traits with `Fn()` as a supertrait and are reported. Meanwhile, `mod api`
+/// inside the function does not shadow the outer `use std::fmt as api`, so
+/// the assignment in `OuterHolder<T: api::Debug>` (50) is not reported.
+#[test]
+fn an_inline_mod_inside_a_function_registers_its_own_uses() {
+  assert_eq!(lines("trait_identity_inline_mod.rs"), vec![19, 38]);
+}
+
+/// Supertrait resolution uses the scope where the trait was declared.
+/// `Local: api::C` with a block-local `mod api { pub trait C {} }` and
+/// `LocalUse: api::C` with a block-local `use self::plain as api` do not
+/// follow the outer `use self::closures as api`, so lines 26 and 42 are not
+/// reported. `LocalClosure: plain_api::C` resolves to the block-local
+/// `mod plain_api { pub trait C: Fn() {} }`, so line 60 is reported.
+#[test]
+fn supertraits_resolve_in_the_declaring_block_scope() {
+  assert_eq!(lines("trait_identity_supertrait_scope.rs"), vec![60]);
+}
+
+/// A `mod` declared inside a function body resolves from that block via its
+/// position-tagged module segment without shadowing outer imports.
+/// `Holder<T: local::Callback>` (14), `StructBoundHolder<T: local::Callback>`
+/// (30), and `InnerHolder<T: api::Debug>` (46) are reported, while
+/// `OuterHolder<T: api::Debug>` (57) resolves to `std::fmt::Debug` and is not.
+#[test]
+fn a_block_local_mod_resolves_inside_its_block_without_shadowing_outer_imports() {
+  assert_eq!(lines("trait_identity_block_mod.rs"), vec![14, 30, 46]);
+}
+
+/// 先頭に `::` を持つ `use` と経路は外部 crate を指すので、同名のローカル `mod`（`mod std`）へ
+/// 相対解決しない。`ViaUse` と `ViaPath` は報告せず、相対経路 `std::fmt::Debug` を使う 35 だけを報告する。
+#[test]
+fn leading_colon_paths_do_not_resolve_to_local_modules() {
+  assert_eq!(lines("trait_identity_leading_colon.rs"), vec![35]);
+}
+
 /// 試験のファイル（`*_test.rs`）は対象外。
 #[test]
 fn test_files_are_out_of_scope() {

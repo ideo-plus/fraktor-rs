@@ -103,7 +103,7 @@ fn a_tell_after_the_system_terminated_publishes_a_dead_letter() {
     "the routing works while the system runs"
   );
 
-  system_a.terminate();
+  system_a.terminate_and_run();
   // Stopping the system may clean up what its mailboxes still held, and the
   // listener is a real actor now, so the record up to here is the baseline.
   let after_terminate = log.lock().unwrap().len();
