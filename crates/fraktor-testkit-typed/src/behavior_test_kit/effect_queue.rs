@@ -28,6 +28,11 @@ use crate::behavior_test_kit::effect::Effect;
 /// Records an effect into the queue a queue forwards to.
 type Forward<T> = Arc<dyn Fn(Effect<T>) + Send + Sync>;
 
+/// The recorded effects and optional forwarding target, guarded by one lock so
+/// concurrent `push` and `forward_into` cannot strand an effect in the old
+/// queue.
+type QueueState<T> = (VecDeque<Effect<T>>, Option<Forward<T>>);
+
 /// The effects an actor recorded, oldest first.
 ///
 /// Mirrors the `effectQueue` of Pekko's `EffectfulActorContext`. A timer
@@ -37,33 +42,40 @@ type Forward<T> = Arc<dyn Fn(Effect<T>) + Send + Sync>;
 /// the child's test kit once the test names the type
 /// ([`Self::forward_into`]).
 pub(crate) struct EffectQueue<T: 'static> {
-  effects: Arc<Mutex<VecDeque<Effect<T>>>>,
-  forward: Arc<Mutex<Option<Forward<T>>>>,
+  state: Arc<Mutex<QueueState<T>>>,
 }
 
 impl<T: 'static> EffectQueue<T> {
   /// Creates an empty queue.
   pub(crate) fn new() -> Self {
-    Self { effects: Arc::new(Mutex::new(VecDeque::new())), forward: Arc::new(Mutex::new(None)) }
+    Self { state: Arc::new(Mutex::new((VecDeque::new(), None))) }
   }
 
   /// Records `effect`, after the ones recorded before it.
   pub(crate) fn push(&self, effect: Effect<T>) {
-    let forward = self.forward.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    match forward {
-      | Some(forward) => forward(effect),
-      | None => self.effects.lock().unwrap_or_else(PoisonError::into_inner).push_back(effect),
+    let pending = {
+      let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+      match &state.1 {
+        | Some(forward) => Some((Arc::clone(forward), effect)),
+        | None => {
+          state.0.push_back(effect);
+          None
+        },
+      }
+    };
+    if let Some((forward, effect)) = pending {
+      forward(effect);
     }
   }
 
   /// Takes the oldest recorded effect out of the queue.
   pub(crate) fn poll(&self) -> Option<Effect<T>> {
-    self.effects.lock().unwrap_or_else(PoisonError::into_inner).pop_front()
+    self.state.lock().unwrap_or_else(PoisonError::into_inner).0.pop_front()
   }
 
   /// Returns whether no effect is recorded.
   pub(crate) fn is_empty(&self) -> bool {
-    self.effects.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+    self.state.lock().unwrap_or_else(PoisonError::into_inner).0.is_empty()
   }
 
   /// Moves the recorded effects into `target`, their messages mapped by
@@ -74,18 +86,23 @@ impl<T: 'static> EffectQueue<T> {
     target: EffectQueue<U>,
     map: impl Fn(T) -> U + Clone + Send + Sync + 'static,
   ) {
-    let recorded = mem::take(&mut *self.effects.lock().unwrap_or_else(PoisonError::into_inner));
+    let forward_target = target.clone();
+    let forward_map = map.clone();
+    let forward: Forward<T> =
+      Arc::new(move |effect: Effect<T>| forward_target.push(effect.map_message(forward_map.clone())));
+    let (recorded, previous) = {
+      let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+      (mem::take(&mut state.0), state.1.replace(forward))
+    };
+    drop(previous);
     for effect in recorded {
       target.push(effect.map_message(map.clone()));
     }
-    let forward: Forward<T> = Arc::new(move |effect: Effect<T>| target.push(effect.map_message(map.clone())));
-    let previous = self.forward.lock().unwrap_or_else(PoisonError::into_inner).replace(forward);
-    drop(previous);
   }
 }
 
 impl<T: 'static> Clone for EffectQueue<T> {
   fn clone(&self) -> Self {
-    Self { effects: Arc::clone(&self.effects), forward: Arc::clone(&self.forward) }
+    Self { state: Arc::clone(&self.state) }
   }
 }

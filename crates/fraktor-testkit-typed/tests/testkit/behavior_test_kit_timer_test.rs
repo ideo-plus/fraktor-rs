@@ -18,14 +18,15 @@
 //! `ActorContext::schedule_once` in `BehaviorTestKit` (#1335).
 
 use std::{
-  sync::{Arc, Mutex},
+  sync::{Arc, Barrier, Mutex},
+  thread,
   time::Duration,
 };
 
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::Behaviors,
-  timer::{TimerKey, TimerMode},
+  timer::{TimerKey, TimerMode, TimerScheduler},
 };
 use fraktor_testkit_typed::behavior_test_kit::{BehaviorTestKit, Effect};
 
@@ -315,4 +316,43 @@ fn a_child_keeps_the_order_of_its_records_across_its_start_scheduler_and_its_con
     })
     .collect();
   assert_eq!(order, ["scheduled", "watched", "cancelled", "unwatched", "scheduled"]);
+}
+
+#[test]
+fn concurrent_timer_scheduling_and_child_take_over_loses_no_effects() {
+  const ROUNDS: usize = 32;
+  const CALLS_PER_ROUND: usize = 64;
+
+  for _ in 0..ROUNDS {
+    let timers_slot: Arc<Mutex<Option<TimerScheduler<Msg>>>> = Arc::new(Mutex::new(None));
+    let timers_in = Arc::clone(&timers_slot);
+    let child = Behaviors::setup(move |context| {
+      *timers_in.lock().unwrap() = Some(context.timer_scheduler());
+      Behaviors::ignore::<Msg>()
+    });
+    let child_slot: Arc<Mutex<Option<ActorRef<Msg>>>> = Arc::new(Mutex::new(None));
+    let child_in = Arc::clone(&child_slot);
+    let parent = Behaviors::setup(move |context| {
+      *child_in.lock().unwrap() = Some(context.spawn(child.clone(), "child"));
+      Behaviors::ignore::<()>()
+    });
+    let mut testkit = BehaviorTestKit::new(parent);
+    let child_ref = child_slot.lock().unwrap().clone().expect("the child was spawned");
+    let timers = timers_slot.lock().unwrap().take().expect("the child took a timer scheduler");
+
+    let barrier = Arc::new(Barrier::new(2));
+    let bg_barrier = Arc::clone(&barrier);
+    let handle = thread::spawn(move || {
+      bg_barrier.wait();
+      for index in 0..CALLS_PER_ROUND {
+        timers.start_single_timer(format!("k{index}"), Msg::Tick("bg"), Duration::from_secs(1));
+      }
+    });
+
+    barrier.wait();
+    let child_kit = testkit.child_test_kit(&child_ref);
+    handle.join().expect("background scheduler thread did not panic");
+
+    assert_eq!(child_kit.retrieve_all_effects().len(), CALLS_PER_ROUND);
+  }
 }
