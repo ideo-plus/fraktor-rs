@@ -54,6 +54,7 @@ module event_stream_subscriptions {
     | BugPublishFromSubscriber({ channel: Channel }) | BugStartLoggersFromLogger({ level: Level })
     | StartSilentLogger({ level: Level }) | StartWrongLogger({ level: Level })
     | BugStartWithoutWaiting({ level: Level }) | BugStartWithoutDebug({ level: Level })
+    | BugDeclareWithoutInheriting({ link: Link }) | BugStartLoggersKeepsStaleLevels({ level: Level })
 
   type SubscriptionTable = {
     links: Set[(Channel, Channel)],
@@ -106,6 +107,13 @@ module event_stream_subscriptions {
     { ...t, links: edges, channels: addRecipients(known, edges, edge._1, inherited) }
   }
 
+  // Negative control (GAP-ES-010): records the link without propagating parent subscribers to child.
+  pure def afterDeclareWithoutInheriting(t: SubscriptionTable, link: Link): SubscriptionTable = {
+    val edge = endpoints(link)
+    val withEndpoints = ensure(ensure(t.channels, edge._2), edge._1)
+    { ...t, links: t.links.union(Set(edge)), channels: withEndpoints }
+  }
+
   pure def severity(level: Level): int = match level {
     | Error => 1
     | Warning => 2
@@ -140,6 +148,13 @@ module event_stream_subscriptions {
   action declare(link: Link): bool =
     update(afterDeclare(table, link), { ...observed, delivered: List(), senders: Set(), askedFrom: Set(),
       start: NoStart, warned: false, startDebugs: Set() }, Declare({ link: link }))
+
+  // Negative control (GAP-ES-010): declares a link without inheriting parent subscriptions.
+  action bugDeclareWithoutInheriting(link: Link): bool =
+    update(afterDeclareWithoutInheriting(table, link),
+      { ...observed, delivered: List(), senders: Set(), askedFrom: Set(),
+        start: NoStart, warned: false, startDebugs: Set() },
+      BugDeclareWithoutInheriting({ link: link }))
 
   action publishFrom(channel: Channel, sender: Sender, label: Action): bool = {
     val known = ensure(table.channels, channel)
@@ -193,6 +208,13 @@ module event_stream_subscriptions {
     update(afterStart(table, level), { logLevel: At({ level: level }), delivered: List(), senders: Set(),
       askedFrom: Set(TemporaryReply), start: Started, warned: false, startDebugs: Set() },
       BugStartWithoutDebug({ level: level }))
+
+  // Negative control (GAP-ES-011): restarting loggers retains stale higher-verbosity log channels.
+  action bugStartLoggersKeepsStaleLevels(level: Level): bool =
+    update({ ...table, logChannels: table.logChannels.union(acceptedLevels(level)) },
+      { logLevel: At({ level: level }), delivered: List(), senders: Set(), askedFrom: Set(TemporaryReply),
+        start: NoStart, warned: false, startDebugs: Set() },
+      BugStartLoggersKeepsStaleLevels({ level: level }))
 
   action publishLog(level: Level): bool = {
     val delivered = if (table.logChannels.contains(level)) List(Logger) else List()
@@ -353,4 +375,18 @@ module event_stream_subscriptions {
     init
       .then(bugStartWithoutDebug(Info))
       .expect(observed.startDebugs == Set() and not(startedLoggersPublishStartDebug) and not(invariant))
+
+  // Negative control (GAP-ES-010): declaring a link without inheriting parent subscribers breaks the invariant.
+  run bugDeclareWithoutInheritingBreaksTheInvariantTest =
+    init
+      .then(subscribe(First, Parent))
+      .then(bugDeclareWithoutInheriting(ChildToParent))
+      .expect(not(inheritedSubscriptionsReachChildren) and not(invariant))
+
+  // Negative control (GAP-ES-011): keeping stale log channels on logger restart breaks the invariant.
+  run bugStartLoggersKeepsStaleLevelsBreaksTheInvariantTest =
+    init
+      .then(startLoggers(Debug))
+      .then(bugStartLoggersKeepsStaleLevels(Error))
+      .expect(table.logChannels.contains(Debug) and not(loggerHasExactSubscriptions) and not(invariant))
 }
