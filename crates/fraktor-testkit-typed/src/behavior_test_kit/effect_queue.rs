@@ -20,7 +20,7 @@
 use std::{
   collections::VecDeque,
   panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
-  sync::{Arc, Mutex, PoisonError},
+  sync::{Arc, Condvar, Mutex, PoisonError},
 };
 
 use crate::behavior_test_kit::effect::Effect;
@@ -28,10 +28,14 @@ use crate::behavior_test_kit::effect::Effect;
 /// Records an effect into the queue a queue forwards to.
 type Forward<T> = Arc<dyn Fn(Effect<T>) + Send + Sync>;
 
-/// The buffered effects, optional forwarding target, and whether a drainer is
-/// currently forwarding buffered effects in FIFO order. Guarded by one lock so
-/// concurrent `push` and `forward_into` neither lose nor reorder effects.
-type QueueState<T> = (VecDeque<Effect<T>>, Option<Forward<T>>, bool);
+/// The buffered `(sequence, effect)` entries, optional forwarding target,
+/// whether a drainer is active, the next sequence number to assign, and the
+/// count of forwarded entries whose forwarding has completed.
+///
+/// Guarded by one lock paired with a condition variable so concurrent `push`
+/// and `forward_into` preserve FIFO order, lose no effects, and never return
+/// from a forwarded `push` before its effect is recorded in the target queue.
+type QueueState<T> = (VecDeque<(u64, Effect<T>)>, Option<Forward<T>>, bool, u64, u64);
 
 /// The effects an actor recorded, oldest first.
 ///
@@ -42,41 +46,52 @@ type QueueState<T> = (VecDeque<Effect<T>>, Option<Forward<T>>, bool);
 /// the child's test kit once the test names the type
 /// ([`Self::forward_into`]).
 pub(crate) struct EffectQueue<T: 'static> {
-  state: Arc<Mutex<QueueState<T>>>,
+  shared: Arc<(Mutex<QueueState<T>>, Condvar)>,
 }
 
 impl<T: 'static> EffectQueue<T> {
   /// Creates an empty queue.
   pub(crate) fn new() -> Self {
-    Self { state: Arc::new(Mutex::new((VecDeque::new(), None, false))) }
+    Self { shared: Arc::new((Mutex::new((VecDeque::new(), None, false, 0, 0)), Condvar::new())) }
   }
 
   /// Records `effect`, after the ones recorded before it.
+  ///
+  /// When this queue forwards to another queue, this call does not return until
+  /// `effect` (and every earlier buffered effect) has been recorded in the
+  /// target queue, so a later direct push on the target queue cannot overtake
+  /// a completed push here.
   pub(crate) fn push(&self, effect: Effect<T>) {
-    let should_drain = {
-      let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-      let (effects, forward, draining) = &mut *state;
-      effects.push_back(effect);
-      if forward.is_some() && !*draining {
+    let target_seq = {
+      let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+      let (effects, forward, draining, next_seq, _) = &mut *state;
+      let seq = *next_seq;
+      *next_seq += 1;
+      effects.push_back((seq, effect));
+      if forward.is_none() {
+        return;
+      }
+      if !*draining {
         *draining = true;
-        true
+        None
       } else {
-        false
+        Some(seq)
       }
     };
-    if should_drain {
-      self.drain_forwarded();
+    match target_seq {
+      | None => self.drain_forwarded(),
+      | Some(seq) => self.wait_until_forwarded(seq),
     }
   }
 
   /// Takes the oldest recorded effect out of the queue.
   pub(crate) fn poll(&self) -> Option<Effect<T>> {
-    self.state.lock().unwrap_or_else(PoisonError::into_inner).0.pop_front()
+    self.shared.0.lock().unwrap_or_else(PoisonError::into_inner).0.pop_front().map(|(_, effect)| effect)
   }
 
   /// Returns whether no effect is recorded.
   pub(crate) fn is_empty(&self) -> bool {
-    self.state.lock().unwrap_or_else(PoisonError::into_inner).0.is_empty()
+    self.shared.0.lock().unwrap_or_else(PoisonError::into_inner).0.is_empty()
   }
 
   /// Moves the recorded effects into `target`, their messages mapped by
@@ -88,19 +103,43 @@ impl<T: 'static> EffectQueue<T> {
     map: impl Fn(T) -> U + Clone + Send + Sync + 'static,
   ) {
     let forward: Forward<T> = Arc::new(move |effect: Effect<T>| target.push(effect.map_message(map.clone())));
-    let (previous, should_drain) = {
-      let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-      let (effects, forward_slot, draining) = &mut *state;
+    let (previous, action) = {
+      let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+      let (effects, forward_slot, draining, _, _) = &mut *state;
       let previous = forward_slot.replace(forward);
-      let should_drain = if !*draining && !effects.is_empty() {
+      let action = if effects.is_empty() {
+        None
+      } else if !*draining {
         *draining = true;
-        true
+        Some(None)
       } else {
-        false
+        effects.back().map(|(seq, _)| Some(*seq))
       };
-      (previous, should_drain)
+      (previous, action)
     };
     drop(previous);
+    match action {
+      | Some(None) => self.drain_forwarded(),
+      | Some(Some(seq)) => self.wait_until_forwarded(seq),
+      | None => {},
+    }
+  }
+
+  fn wait_until_forwarded(&self, seq: u64) {
+    let should_drain = {
+      let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+      loop {
+        if state.4 > seq {
+          break false;
+        }
+        if !state.2 {
+          let (_, _, draining, _, _) = &mut *state;
+          *draining = true;
+          break true;
+        }
+        state = self.shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
+      }
+    };
     if should_drain {
       self.drain_forwarded();
     }
@@ -109,11 +148,11 @@ impl<T: 'static> EffectQueue<T> {
   fn drain_forwarded(&self) {
     loop {
       let next = {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let (effects, forward, draining) = &mut *state;
+        let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (effects, forward, draining, _, _) = &mut *state;
         match forward {
           | Some(forward) => match effects.pop_front() {
-            | Some(effect) => Some((Arc::clone(forward), effect)),
+            | Some((seq, effect)) => Some((Arc::clone(forward), seq, effect)),
             | None => {
               *draining = false;
               None
@@ -125,16 +164,29 @@ impl<T: 'static> EffectQueue<T> {
           },
         }
       };
-      let Some((forward, effect)) = next else {
+      let Some((forward, seq, effect)) = next else {
+        self.shared.1.notify_all();
         break;
       };
-      if let Err(payload) = catch_unwind(AssertUnwindSafe(|| forward(effect))) {
-        {
-          let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-          let (_, _, draining) = &mut *state;
-          *draining = false;
-        }
-        resume_unwind(payload);
+      match catch_unwind(AssertUnwindSafe(|| forward(effect))) {
+        | Ok(()) => {
+          {
+            let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let (_, _, _, _, drained_seq) = &mut *state;
+            *drained_seq = seq + 1;
+          }
+          self.shared.1.notify_all();
+        },
+        | Err(payload) => {
+          {
+            let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let (_, _, draining, _, drained_seq) = &mut *state;
+            *drained_seq = seq + 1;
+            *draining = false;
+          }
+          self.shared.1.notify_all();
+          resume_unwind(payload);
+        },
       }
     }
   }
@@ -142,6 +194,6 @@ impl<T: 'static> EffectQueue<T> {
 
 impl<T: 'static> Clone for EffectQueue<T> {
   fn clone(&self) -> Self {
-    Self { state: Arc::clone(&self.state) }
+    Self { shared: Arc::clone(&self.shared) }
   }
 }
