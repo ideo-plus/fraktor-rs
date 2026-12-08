@@ -45,6 +45,7 @@ SPEC = "crates/fraktor-actor/specs/executor_timer_deadline.qnt"
 FIXTURE = ROOT / "crates/fraktor-actor/tests/executor_timer_deadline_traces.json"
 SEED = "0x777"
 SAMPLES = 60
+MUTANT_SAMPLES = 240
 STEPS = 12
 QUINT = str(ROOT / "node_modules/.bin/quint")
 TICK = 10
@@ -98,19 +99,19 @@ def big(value):
     return int(value["#bigint"])
 
 
-def quint_run(spec: str, out: str | None, *extra: str) -> subprocess.CompletedProcess:
-    args = [QUINT, "run", spec, "--seed", SEED, "--max-samples", str(SAMPLES), "--max-steps", str(STEPS), *extra]
+def quint_run(spec: str, out: str | None, *extra: str, samples: int = SAMPLES) -> subprocess.CompletedProcess:
+    args = [QUINT, "run", spec, "--seed", SEED, "--max-samples", str(samples), "--max-steps", str(STEPS), *extra]
     if out is not None:
-        args += ["--mbt", "--verbosity", "0", "--n-traces", str(SAMPLES), "--out-itf", f"{out}/run_{{seq}}.itf.json"]
+        args += ["--mbt", "--verbosity", "0", "--n-traces", str(samples), "--out-itf", f"{out}/run_{{seq}}.itf.json"]
     return subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
 
 
-def traces(spec: str) -> list[list[dict]]:
+def traces(spec: str, samples: int = SAMPLES) -> list[list[dict]]:
     with tempfile.TemporaryDirectory() as out:
-        result = quint_run(spec, out)
+        result = quint_run(spec, out, samples=samples)
         if result.returncode != 0:
             raise SystemExit(f"quint run failed for {spec}:\n{result.stdout}{result.stderr}")
-        return [json.loads(Path(out, f"run_{i}.itf.json").read_text())["states"] for i in range(SAMPLES)]
+        return [json.loads(Path(out, f"run_{i}.itf.json").read_text())["states"] for i in range(samples)]
 
 
 def project(model: dict, action: str, pick: int) -> dict:
@@ -187,6 +188,7 @@ ACTIONS = {
     "cancel": "cancel",
     "advance": "advance",
     "replaceClock": "replace_clock",
+    "switchClockDuringTick": "switch_clock_during_tick",
     "poll": "poll",
 }
 
@@ -239,6 +241,10 @@ class Real:
             self.timer["deadline"] = at + max(self.timer["deadline"] - self.now, 0)
         self.now = at
 
+    def switch_clock_during_tick(self, at: int):
+        self.replace_clock(at)
+        self.started_origin()
+
     def poll(self, _pick: int):
         self.run()
 
@@ -258,13 +264,14 @@ class Real:
 
 
 def realizable(states: list[dict]) -> bool:
-    """Whether nothing is due when the pair is reserved. The replay arms the
-    receive timeout through the actor's mailbox, so it runs the system there,
-    and a run delivers whatever is due, which the model counts at a later
-    `poll`."""
+    """Whether nothing is due when the pair is reserved or when a tick
+    overlaps a clock switch. The replay arms the receive timeout through
+    the actor's mailbox and runs one scheduler tick on the overlapping
+    switch, so it runs the system there, and a run delivers whatever is
+    due, which the model counts at a later `poll`."""
     real = Real()
     for model in states:
-        if model["a"] == "reservePair":
+        if model["a"] in ("reservePair", "switchClockDuringTick"):
             timer_due = real.timer is not None and real.timer["deadline"] <= real.now
             pair_due = real.pair is not None and any(
                 not fired and deadline <= real.now for fired, deadline in zip(real.fired, real.pair)
@@ -279,6 +286,9 @@ def replay(states: list[dict]) -> str | None:
     real = Real()
     for k, model in enumerate(states):
         real.apply(model["a"], model["p"])
+        if model["a"] == "switchClockDuringTick":
+            if real.fired[0] != model["switched_tick_fired"]:
+                return f"step {k}: clock switch tick fired={real.fired[0]}, the model expected {model['switched_tick_fired']}"
         if model["a"] != "poll":
             continue
         if model["c"] >= 0 and real.delivered != model["c"]:
@@ -329,11 +339,11 @@ def main() -> int:
                 print(f"mutant {name}:")
                 named[name] = named_traces(path, (MUTANT_RUNS[name],), mutant=True)
             else:
-                violated = quint_run(str(path), None, "--invariant", "invariant")
+                violated = quint_run(str(path), None, "--invariant", "invariant", samples=MUTANT_SAMPLES)
                 if violated.returncode != 1:
                     raise SystemExit(f"{name} must violate the invariant:\n{violated.stdout}{violated.stderr}")
                 print(f"mutant {name}: quint run found an invariant violation")
-                sets[name] = sampled_traces(str(path))
+                sets[name] = sampled_traces(str(path), samples=MUTANT_SAMPLES)
     sets = {**select_samples(sets), **{name: runs for name, runs in named.items() if name != "spec"}}
     sets["spec"] += named["spec"]
     covered = {step["a"] for trace in sets["spec"] for step in trace}
@@ -345,8 +355,8 @@ def main() -> int:
     return write_fixture("{\n" + ",\n".join(lines) + "\n}\n")
 
 
-def sampled_traces(spec: str) -> list[list[dict]]:
-    return [[sampled_step(state) for state in trace] for trace in traces(spec)]
+def sampled_traces(spec: str, samples: int = SAMPLES) -> list[list[dict]]:
+    return [[sampled_step(state) for state in trace] for trace in traces(spec, samples=samples)]
 
 
 def select_samples(sets: dict[str, list[list[dict]]]) -> dict[str, list[list[dict]]]:
