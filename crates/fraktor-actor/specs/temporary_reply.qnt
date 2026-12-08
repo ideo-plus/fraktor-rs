@@ -25,6 +25,8 @@
 // reply still completes it (#1452).
 // A reply to an ask's address once the ask has ended goes to dead letters,
 // one each, as PromiseActorRef.! sends it (AskSupport.scala L615-630, #2030).
+// A Status.Failure reply fails a pending address with its cause and also goes
+// to dead letters once the ask has ended (AskSupport.scala L621-629, #1907).
 // askDeadLetters counts them. A scatter-gather's address sends a late reply
 // to dead letters through ScatterGatherReply.post, which this model does not
 // count.
@@ -36,11 +38,11 @@ module temporary_reply {
   // (RemoteDeadline).
   type Layout = Local | RemoteRoutee | RemoteDeadline
 
-  type Outcome = Pending | Replied | TimedOut | NoRoutees | Stopped
+  type Outcome = Pending | Replied | Failed | TimedOut | NoRoutees | Stopped
 
   type Action =
     StartAsk | Start | StartSeveral | StartNoRoutee | StartRemoteRoutee | StartRemoteDeadline
-    | Advance({ reading: int }) | ReplaceClock({ reading: int }) | Watch | Unwatch | Reply
+    | Advance({ reading: int }) | ReplaceClock({ reading: int }) | Watch | Unwatch | Reply | ReplyFailure
     | ReplyAt({ reading: int }) | Terminate | TerminateDeadlineSystem | StopFromSystem | StopFromContext
 
   type ReplyState = {
@@ -135,6 +137,11 @@ module temporary_reply {
   action reply: bool =
     transition(if (s.outcome == Pending) complete(s, Replied) else lateReply(s), Reply)
 
+  // A Status.Failure reply fails a pending address with its cause, and goes to
+  // dead letters when an ask's address has already ended (AskSupport.scala L615-630).
+  action replyFailure: bool =
+    transition(if (s.outcome == Pending) complete(s, Failed) else lateReply(s), ReplyFailure)
+
   action replyAt(reading: int): bool = all {
     s.kind == Gather,
     not(s.deadlineSystemTerminated),
@@ -186,6 +193,7 @@ module temporary_reply {
       replyAt(s.now + delta)
     },
     reply,
+    replyFailure,
     watch,
     unwatch,
     terminate,
@@ -227,6 +235,7 @@ module temporary_reply {
     | Watch => s.watching == (before.outcome == Pending) and s.outcome == before.outcome
     | Unwatch => not(s.watching) and s.outcome == before.outcome
     | Reply => s.outcome == (if (before.outcome == Pending) Replied else before.outcome)
+    | ReplyFailure => s.outcome == (if (before.outcome == Pending) Failed else before.outcome)
     | ReplyAt(pick) =>
         if (before.outcome == Pending)
           s.outcome == (if (pick.reading >= before.deadline) TimedOut else Replied)
@@ -256,11 +265,11 @@ module temporary_reply {
     s.deadlineSystemTerminated == (before.deadlineSystemTerminated or lastAction == TerminateDeadlineSystem),
   }
 
-  // Each reply that finds an ask's address ended is one dead letter, and
-  // nothing else is.
+  // Each reply or Status.Failure that finds an ask's address ended is one dead
+  // letter, and nothing else is.
   val askDeadLetterInvariant: bool =
     s.askDeadLetters == before.askDeadLetters
-      + (if (lastAction == Reply and before.kind == Ask and before.outcome != Pending) 1 else 0)
+      + (if ((lastAction == Reply or lastAction == ReplyFailure) and before.kind == Ask and before.outcome != Pending) 1 else 0)
 
   val invariant: bool =
     timerInvariant and transitionInvariant and noticeInvariant and systemInvariant and askDeadLetterInvariant
@@ -293,6 +302,17 @@ module temporary_reply {
     .then(watch)
     .then(unwatch)
     .then(stopFromContext).expect(s.outcome == Stopped and s.replies == 1 and s.notices == 0 and invariant)
+
+  run askReplyFailureTest = begin(ask, StartAsk)
+    .then(watch).expect(s.watching and s.notices == 0)
+    .then(replyFailure).expect(s.outcome == Failed and s.replies == 1 and s.notices == 1 and s.askDeadLetters == 0 and invariant)
+    .then(reply).expect(s.outcome == Failed and s.replies == 1 and s.notices == 1 and s.askDeadLetters == 1 and invariant)
+    .then(replyFailure).expect(s.outcome == Failed and s.replies == 1 and s.notices == 1 and s.askDeadLetters == 2 and invariant)
+    .then(stopFromSystem).expect(s.outcome == Failed and s.replies == 1 and s.notices == 1 and invariant)
+
+  run askReplyFailureAfterReplyTest = begin(ask, StartAsk)
+    .then(reply).expect(s.outcome == Replied and s.askDeadLetters == 0 and invariant)
+    .then(replyFailure).expect(s.outcome == Replied and s.replies == 1 and s.askDeadLetters == 1 and invariant)
 
   // The scatter-gather's reply address.
 
@@ -401,4 +421,48 @@ module temporary_reply {
     .then(advance(15)).expect(s.outcome == TimedOut and s.notices == 1)
     .then(stopFromContext).expect(s.outcome == TimedOut and s.replies == 1 and s.notices == 1 and invariant)
     .then(stopFromSystem).expect(s.outcome == TimedOut and s.replies == 1 and s.notices == 1 and invariant)
+
+  run gatherReplyFailureTest = begin(gather, Start)
+    .then(watch).expect(s.watching and s.notices == 0)
+    .then(replyFailure).expect(s.outcome == Failed and s.timerKey == 0 and s.replies == 1 and s.notices == 1 and invariant)
+    .then(advance(20)).expect(s.outcome == Failed and s.replies == 1 and s.notices == 1 and invariant)
+
+  // Negative controls (#1907): broken transitions kept out of `step`, each
+  // checked with `not(invariant)` so `quint test` proves the invariant rejects
+  // double completion, misclassified Status.Failure, dropped late replies, and
+  // missed watcher notices.
+
+  action bugDoubleReply: bool =
+    transition(complete(s, Replied), Reply)
+
+  action bugDoubleFailureOverwritesReply: bool =
+    transition(complete(s, Failed), ReplyFailure)
+
+  action bugFailureAsReplied: bool =
+    transition(if (s.outcome == Pending) complete(s, Replied) else lateReply(s), ReplyFailure)
+
+  action bugDropLateAskReply: bool =
+    transition(if (s.outcome == Pending) complete(s, Replied) else s, Reply)
+
+  action bugStopSkipsWatcherNotice: bool =
+    transition({ ...stop(s), notices: s.notices }, StopFromSystem)
+
+  run bugDoubleReplyViolatesInvariantTest = begin(ask, StartAsk)
+    .then(reply).expect(s.outcome == Replied and s.replies == 1 and invariant)
+    .then(bugDoubleReply).expect(s.replies == 2 and not(invariant))
+
+  run bugDoubleFailureOverwritesReplyViolatesInvariantTest = begin(ask, StartAsk)
+    .then(reply).expect(s.outcome == Replied and s.replies == 1 and invariant)
+    .then(bugDoubleFailureOverwritesReply).expect(s.outcome == Failed and s.replies == 2 and not(invariant))
+
+  run bugFailureAsRepliedViolatesInvariantTest = begin(ask, StartAsk)
+    .then(bugFailureAsReplied).expect(s.outcome == Replied and not(invariant))
+
+  run bugDropLateAskReplyViolatesInvariantTest = begin(ask, StartAsk)
+    .then(reply).expect(s.outcome == Replied and s.askDeadLetters == 0 and invariant)
+    .then(bugDropLateAskReply).expect(s.askDeadLetters == 0 and not(invariant))
+
+  run bugStopSkipsWatcherNoticeViolatesInvariantTest = begin(ask, StartAsk)
+    .then(watch)
+    .then(bugStopSkipsWatcherNotice).expect(s.outcome == Stopped and s.notices == 0 and not(invariant))
 }
