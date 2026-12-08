@@ -20,7 +20,7 @@
 //! publishes must be described exactly when the model says so.
 
 use std::{
-  any::type_name,
+  any::{type_name, Any},
   error::Error as StdError,
   fmt,
   panic::panic_any,
@@ -105,7 +105,13 @@ fn described(kit: &ActorTestKit, kind: &str) -> bool {
   let logged = std::mem::take(&mut *logged.lock().expect("lock logged"));
   assert_eq!(logged.len(), 1, "one Error for the failure of {kind}: {logged:?}");
   let (message, cause_name) = &logged[0];
-  !text.is_empty() && message == text && cause_name.as_deref() == Some(name)
+  let is_described = !text.is_empty() && message == text && cause_name.as_deref() == Some(name);
+  let is_undescribed = message.is_empty() && cause_name.as_deref() == Some(type_name::<Box<dyn Any + Send>>());
+  assert!(
+    is_described || is_undescribed,
+    "unexpected Error for {kind}: message={message:?}, cause_name={cause_name:?}"
+  );
+  is_described
 }
 
 fn runs(json: &str) -> Vec<(String, Vec<Row>)> {

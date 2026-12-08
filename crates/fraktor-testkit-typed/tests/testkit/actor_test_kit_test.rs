@@ -19,7 +19,7 @@
 //! and the probe's checks fail where Pekko's fail.
 
 use std::{
-  any::type_name,
+  any::{type_name, Any},
   fmt,
   panic::{self, panic_any, AssertUnwindSafe},
   sync::{Arc, Mutex, Weak},
@@ -334,11 +334,13 @@ fn a_kit_with_a_setup_keeps_its_descriptions_and_adds_test_exception() {
   assert_eq!(failures_of(&kit, || TestException::new("boom"))[0].message, "boom");
 }
 
-// A type no setup lists keeps no text, as before.
+// A type no setup lists keeps no text and carries the erased box type name, as before.
 #[test]
 fn an_unlisted_failure_keeps_no_text() {
   let kit = ActorTestKit::new("ActorTestKitTest");
   let failures = failures_of(&kit, || Overheated(90));
-  assert_eq!(failures.len(), 1, "{failures:?}");
-  assert_eq!(failures[0].message, "");
+  assert_eq!(
+    failures,
+    vec![LoggedFailure { message: String::new(), cause_name: Some(type_name::<Box<dyn Any + Send>>().to_owned()) }]
+  );
 }
