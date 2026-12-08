@@ -255,10 +255,10 @@ stage "fast gates"
 if [ "$scope" = all ]; then
   bash scripts/check_fast_gates.sh --all
 else
-  # aislop also finds Python and JavaScript problems, so a change without Rust
-  # runs it too when select_fast_gates.py selects it for the changed paths
-  # (#1847). It cannot leave out its cargo clippy: the root Cargo.toml makes it
-  # lint Rust, and without cargo check-aislop.mjs fails on the missing tool.
+  # aislop also finds Python, JavaScript, and tools/syn-check/*.rs problems, so
+  # non-Rust and syn-check scopes still run it when select_fast_gates.py selects
+  # it for the changed paths (#1847). Why cargo clippy cannot be decoupled here
+  # and the future alternatives are recorded in docs/design/issue-1847-check-pr-aislop.md.
   FAST_GATES_SKIPPED_REPORT="$skipped_report" bash scripts/check_fast_gates.sh
 fi
 
