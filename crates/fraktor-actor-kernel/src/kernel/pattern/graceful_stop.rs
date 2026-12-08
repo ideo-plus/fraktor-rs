@@ -25,7 +25,7 @@ use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
 use crate::kernel::pattern::graceful_stop_future::stopped;
 use crate::kernel::pattern::{AskDeadline, AskTimer, GracefulStopFuture};
-use crate::kernel::timeout::Timeout;
+use crate::kernel::timing::timeout::Timeout;
 
 #[cfg(test)]
 #[path = "graceful_stop_test.rs"]

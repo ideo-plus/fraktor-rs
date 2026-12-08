@@ -38,7 +38,7 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::token_bucket::TokenBucket;
+use fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucket;
 use fraktor_actor_port::Clock;
 
 #[derive(Clone)]

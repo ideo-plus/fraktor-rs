@@ -71,9 +71,9 @@ use fraktor_actor_kernel::kernel::actor::logging::{
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
-use fraktor_actor_kernel::kernel::helpers::current_time_millis_to_utc_string;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_kernel::kernel::text::helpers::current_time_millis_to_utc_string;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 

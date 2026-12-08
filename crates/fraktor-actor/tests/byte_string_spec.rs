@@ -80,7 +80,7 @@ use std::{
   sync::Arc,
 };
 
-use fraktor_actor_kernel::kernel::byte_string::ByteString;
+use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
 
 // ---------------------------------------------------------------------------
 // Inputs
@@ -3423,7 +3423,7 @@ mod fixed_cases {
   // "A ByteString" must (L2140): the two-fragment value against the whole
   // array, for every read and transform.
   mod byte_string2_like_byte_string1c {
-    use fraktor_actor_kernel::kernel::byte_iterator::{ByteIterator, ByteOrder};
+    use fraktor_actor_kernel::kernel::bytes::byte_iterator::{ByteIterator, ByteOrder};
 
     use super::{hash_of, whole, ByteString};
     use crate::expect_byte_string2;
@@ -4017,7 +4017,7 @@ mod a_byte_string_iterator {
 
   // "decode data correctly" when (L3366)
   mod decode_data_correctly {
-    use fraktor_actor_kernel::kernel::byte_iterator::ByteOrder;
+    use fraktor_actor_kernel::kernel::bytes::byte_iterator::ByteOrder;
 
     use super::*;
 
@@ -4192,7 +4192,7 @@ mod a_byte_string_builder {
   // The cases of the builder that write numbers and bytes, and those of "A
   // ByteString" must (L2140) about the builder's temporary buffer.
   mod writing {
-    use fraktor_actor_kernel::kernel::{byte_iterator::ByteOrder, byte_string::ByteStringBuilder};
+    use fraktor_actor_kernel::kernel::{bytes::byte_iterator::ByteOrder, bytes::byte_string::ByteStringBuilder};
 
     use super::*;
 

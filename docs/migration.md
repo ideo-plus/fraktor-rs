@@ -1,5 +1,25 @@
 # 移行注記
 
+## `pekko.util` 前半（`bytes`/`timing`/`text`/`sync::switch`）と `routing::broadcast` を高凝集再配置した（#2119、Refs #2117）
+
+案 A1（段階 2/5）として、`fraktor_actor_kernel::kernel` 直下の 10 モジュールを責務別の高凝集モジュールへ移設しました。旧パスの再エクスポートや互換エイリアスは残していません。
+
+| 旧パス | 新パス |
+|---|---|
+| `fraktor_actor_kernel::kernel::byte_string::...` | `fraktor_actor_kernel::kernel::bytes::byte_string::...` |
+| `fraktor_actor_kernel::kernel::byte_iterator::...` | `fraktor_actor_kernel::kernel::bytes::byte_iterator::...` |
+| `fraktor_actor_kernel::kernel::timeout::...` | `fraktor_actor_kernel::kernel::timing::timeout::...` |
+| `fraktor_actor_kernel::kernel::pretty_duration::...` | `fraktor_actor_kernel::kernel::timing::pretty_duration::...` |
+| `fraktor_actor_kernel::kernel::token_bucket::...` | `fraktor_actor_kernel::kernel::timing::token_bucket::...` |
+| `fraktor_actor_kernel::kernel::glob::...` | `fraktor_actor_kernel::kernel::text::glob::...` |
+| `fraktor_actor_kernel::kernel::version::...` | `fraktor_actor_kernel::kernel::text::version::...` |
+| `fraktor_actor_kernel::kernel::helpers::...` | `fraktor_actor_kernel::kernel::text::helpers::...` |
+| `fraktor_actor_kernel::kernel::switch::...` | `fraktor_actor_kernel::kernel::sync::switch::...` |
+| `fraktor_actor_kernel::kernel::broadcast::...` | `fraktor_actor_kernel::kernel::routing::broadcast::...` |
+
+- 移設型の `core::any::type_name()`・`Message::payload_type_name()`・dead letter の型名表示も新パスへ変わります（例: `Timeout` は `fraktor_actor_kernel::kernel::timing::timeout::timeout_value::Timeout`、`ByteString` は `fraktor_actor_kernel::kernel::bytes::byte_string::byte_string_value::ByteString`）。型名を文字列で完全一致させているフィルターや試験は新しい名前へ更新してください。
+- `fraktor_actor_kernel::kernel::routing::Broadcast` の公開パスは変わりません（内部の葉ファイル名のみ `broadcast_envelope.rs` へ変更しました）。
+
 ## `kernel::actor_system` を `kernel::actor::actor_system` へ移設した（#2118、Refs #2117）
 
 案 A1（段階 1/5）として、`fraktor_actor_kernel::kernel::actor_system` を `fraktor_actor_kernel::kernel::actor::actor_system` へ移設しました。旧パスの再エクスポートや互換エイリアスは残していません。

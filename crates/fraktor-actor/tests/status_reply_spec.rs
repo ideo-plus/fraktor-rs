@@ -55,7 +55,7 @@ use std::sync::Arc;
 
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{ErrorMessage, StatusAskError, StatusReply, StatusReplyAck};
-use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 

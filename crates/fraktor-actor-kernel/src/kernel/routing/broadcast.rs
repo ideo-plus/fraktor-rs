@@ -14,37 +14,20 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Router envelope that delivers its inner message to all routees.
+//! A broadcaster's subscriber set and the messages that manage and use it.
+//!
+//! Mirrors `org.apache.pekko.routing.Listeners`: an actor owns the set of
+//! subscribers, updates it through the management messages, applies an
+//! operation to each current subscriber, and broadcasts a message to them.
+//! The port keeps only that actor-local set; it has no system-wide table and
+//! does not watch the subscribers.
 
-use core::any::Any;
+mod subscribe;
+mod subscriber_registry;
+mod unsubscribe;
+mod with_subscribers;
 
-use crate::kernel::message::Message;
-
-/// Envelope telling a [`Router`](crate::kernel::routing::Router) to deliver
-/// the inner message to every routee regardless of the router's routing logic.
-///
-/// Mirrors `org.apache.pekko.routing.Broadcast`.
-#[derive(Clone, Debug)]
-pub struct Broadcast(pub Message);
-
-impl Broadcast {
-  /// Wraps `message` in a broadcast router envelope.
-  pub fn new<M: Any + Send + Sync>(message: M) -> Self {
-    Self(Message::new(message))
-  }
-
-  /// Wraps an existing [`Message`] in a broadcast router envelope.
-  pub fn from_message(message: Message) -> Self {
-    Self(message)
-  }
-
-  /// Returns a reference to the wrapped [`Message`].
-  pub fn message(&self) -> &Message {
-    &self.0
-  }
-
-  /// Consumes this envelope and returns the wrapped [`Message`].
-  pub fn into_message(self) -> Message {
-    self.0
-  }
-}
+pub use subscribe::Subscribe;
+pub use subscriber_registry::Subscribers;
+pub use unsubscribe::Unsubscribe;
+pub use with_subscribers::WithSubscribers;

@@ -30,7 +30,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{AskError, AskFuture};
-use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 

@@ -21,7 +21,8 @@
 mod add_routee;
 mod adjust_pool_size;
 mod ask_timeout_exception;
-mod broadcast;
+pub mod broadcast;
+mod broadcast_envelope;
 mod broadcast_routing_logic;
 mod custom_routee;
 mod get_routees;
@@ -47,7 +48,7 @@ mod timeout_exception;
 pub use add_routee::AddRoutee;
 pub use adjust_pool_size::AdjustPoolSize;
 pub use ask_timeout_exception::AskTimeoutException;
-pub use broadcast::Broadcast;
+pub use broadcast_envelope::Broadcast;
 pub use broadcast_routing_logic::BroadcastRoutingLogic;
 pub use custom_routee::CustomRoutee;
 pub use get_routees::GetRoutees;

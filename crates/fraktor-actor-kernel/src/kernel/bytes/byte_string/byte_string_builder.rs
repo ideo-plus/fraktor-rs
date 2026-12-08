@@ -19,7 +19,7 @@
 use alloc::vec::Vec;
 
 use super::{ByteChunk, ByteString, ByteStringBuilderOutputStream};
-use crate::kernel::byte_iterator::ByteOrder;
+use crate::kernel::bytes::byte_iterator::ByteOrder;
 use crate::kernel::sync::Arc;
 
 #[cfg(test)]
@@ -222,7 +222,7 @@ impl ByteStringBuilder {
   /// where the call throws nothing and changes nothing:
   ///
   /// ```compile_fail
-  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  /// use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   ///
   /// let mut builder = ByteString::new_builder();
   /// builder.size_hint(-1);
@@ -232,7 +232,7 @@ impl ByteStringBuilder {
   /// above fails only because `len` is negative:
   ///
   /// ```
-  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  /// use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   ///
   /// let mut builder = ByteString::new_builder();
   /// builder.size_hint(0);

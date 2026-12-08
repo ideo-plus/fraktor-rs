@@ -23,8 +23,8 @@ use std::sync::Arc;
 
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::broadcast::{Subscribe, Subscribers, Unsubscribe, WithSubscribers};
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::routing::broadcast::{Subscribe, Subscribers, Unsubscribe, WithSubscribers};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 

@@ -27,7 +27,7 @@ use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::pattern::{AskError, AskFuture};
 use crate::kernel::scheduler::ScheduleError;
-use crate::kernel::timeout::Timeout;
+use crate::kernel::timing::timeout::Timeout;
 
 /// The pending result of [`ActorSelection::resolve_one`].
 ///

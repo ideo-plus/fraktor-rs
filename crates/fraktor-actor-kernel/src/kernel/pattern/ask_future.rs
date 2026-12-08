@@ -30,7 +30,7 @@ use crate::kernel::message::Message;
 use crate::kernel::pattern::{AskDeadline, AskError, AskFailure, AskHandle, AskTimer, NonPositiveAskTimeoutError};
 use crate::kernel::routing::AskTimeoutException;
 use crate::kernel::sync::Arc;
-use crate::kernel::timeout::Timeout;
+use crate::kernel::timing::timeout::Timeout;
 
 #[cfg(test)]
 #[path = "ask_future_test.rs"]

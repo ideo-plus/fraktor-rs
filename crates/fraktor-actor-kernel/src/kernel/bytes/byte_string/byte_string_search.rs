@@ -50,7 +50,7 @@ impl ByteString {
   /// (L886-L933), where every such call answers `-1`:
   ///
   /// ```compile_fail
-  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  /// use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   ///
   /// ByteString::from_string("abc").last_index_of_from(b'a', -1);
   /// ```
@@ -59,7 +59,7 @@ impl ByteString {
   /// above fails only because `end` is negative:
   ///
   /// ```
-  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  /// use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   ///
   /// assert_eq!(ByteString::from_string("abc").last_index_of_from(b'a', 0), Some(0));
   /// ```
@@ -134,7 +134,7 @@ impl ByteString {
   /// (specialized)" (L1461), where the call answers `-1`:
   ///
   /// ```compile_fail
-  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  /// use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   ///
   /// ByteString::from_string("abc").last_index_of_slice_from(b"a", -1);
   /// ```
@@ -143,7 +143,7 @@ impl ByteString {
   /// above fails only because `end` is negative:
   ///
   /// ```
-  /// use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  /// use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   ///
   /// assert_eq!(ByteString::from_string("abc").last_index_of_slice_from(b"a", 0), Some(0));
   /// ```

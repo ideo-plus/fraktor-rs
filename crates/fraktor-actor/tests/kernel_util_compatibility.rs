@@ -38,6 +38,16 @@ fn assert_named_under(name: &str, module: &str) {
 }
 
 macro_rules! check_module {
+  ($parent:ident :: $module:ident, $($item:ident $(<$($arg:ty),+>)?),+ $(,)?) => {
+    #[test]
+    fn $module() {
+      use fraktor_actor_kernel::kernel::$parent::$module as imported;
+      let expected = concat!(stringify!($parent), "::", stringify!($module));
+      $(
+        assert_named_under(type_name::<imported::$item $(<$($arg),+>)?>(), expected);
+      )+
+    }
+  };
   ($module:ident, $($item:ident $(<$($arg:ty),+>)?),+ $(,)?) => {
     #[test]
     fn $module() {
@@ -49,9 +59,9 @@ macro_rules! check_module {
   };
 }
 
-check_module!(byte_iterator, ByteIterator, ByteOrder);
+check_module!(bytes::byte_iterator, ByteIterator, ByteOrder);
 check_module!(
-  byte_string,
+  bytes::byte_string,
   ByteString,
   ByteStringBuilder,
   ByteStringInputStream,
@@ -72,7 +82,7 @@ check_module!(
 );
 check_module!(immutable_int_map, ImmutableIntMap);
 check_module!(message_buffer, MessageBuffer<u8, u16>, MessageBufferMap<u32, u8, u16>);
-check_module!(pretty_duration, PrettyDurationInput);
+check_module!(timing::pretty_duration, PrettyDurationInput);
 check_module!(recency_list, RecencyList<u8>);
 check_module!(segmented_recency_list, SegmentedRecencyList<u8>);
 
@@ -87,13 +97,13 @@ fn frequency_sketch_hasher() {
 
 #[test]
 fn a_payload_is_reported_under_the_path_it_was_imported_from() {
-  use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   use fraktor_actor_kernel::kernel::message::Message;
 
   let reported = Message::new(ByteString::empty()).payload_type_name();
 
   assert_eq!(reported, type_name::<ByteString>(), "a log names the payload as the type the user imported");
-  assert_named_under(reported, "byte_string");
+  assert_named_under(reported, "bytes::byte_string");
 }
 
 #[test]
@@ -101,7 +111,7 @@ fn a_dead_letter_names_the_payload_under_the_kernel_path() {
   use core::num::NonZeroU32;
 
   use fraktor_actor_kernel::kernel::actor::{DeadLetterLogLimit, DeadLetterSettings, PoisonPill, Terminated};
-  use fraktor_actor_kernel::kernel::byte_string::ByteString;
+  use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
   use fraktor_testkit::event_filter::EventFilter;
   use fraktor_testkit::fraktorspec::FraktorSpec;
   use fraktor_testkit::test_actors::echo_actor_props;
@@ -117,7 +127,7 @@ fn a_dead_letter_names_the_payload_under_the_kernel_path() {
   assert_eq!(terminated.target(), &dead_actor);
 
   let payload = type_name::<ByteString>();
-  assert_named_under(payload, "byte_string");
+  assert_named_under(payload, "bytes::byte_string");
   let expected =
     format!("Message [{payload}] from {test_actor} to {dead_actor} was not delivered. [1] dead letters encountered");
   let system = spec.system_mut();

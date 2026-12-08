@@ -31,7 +31,7 @@ use fraktor_actor_kernel::kernel::actor::ResolveOneFuture;
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::pattern::{AskError, AskFuture};
-use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_actor_port::Clock;
 use fraktor_testkit::{test_actors::echo_actor_props, test_kit::TestProbe};
 use quint_connect::{quint_test, runner, Config, Driver, Result, State, Step};

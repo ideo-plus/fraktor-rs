@@ -8,7 +8,7 @@ use super::StatusAskError;
 use super::StatusReply;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
-use crate::kernel::timeout::Timeout;
+use crate::kernel::timing::timeout::Timeout;
 
 /// A deadline-bound classic ask that unwraps the recipient's status reply.
 #[derive(Debug)]

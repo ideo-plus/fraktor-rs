@@ -34,7 +34,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{
   AskError, AskFuture, ErrorMessage, StatusAskError, StatusAskFuture, StatusReply, StatusReplyAck,
 };
-use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 
 /// The name of each type, which is the path of its definition in the kernel
 /// crate (#950).

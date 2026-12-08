@@ -23,7 +23,7 @@ use std::{
 };
 
 use super::Version;
-use crate::kernel::version::VersionParseError;
+use crate::kernel::text::version::VersionParseError;
 
 fn version(text: &str) -> Version {
   Version::parse(text).expect("the input parses")

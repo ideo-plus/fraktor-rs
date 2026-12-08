@@ -95,7 +95,7 @@
 //     `ByteString::from_array(data, offset, length).as_input_stream()`, which
 //     clamps the range to the array as the constructor does.
 
-use fraktor_actor_kernel::kernel::byte_string::{
+use fraktor_actor_kernel::kernel::bytes::byte_string::{
   ByteString, ByteStringInputStream, EndOfStreamError, IndexOutOfBoundsError,
 };
 

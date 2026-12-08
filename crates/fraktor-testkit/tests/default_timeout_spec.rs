@@ -25,7 +25,7 @@
 // Original test names are kept as comments next to each ported case.
 
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::timeout::Timeout;
+use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_testkit::{default_timeout::DefaultTimeout, fraktorspec::FraktorSpec};
 
 const CUSTOM_SPEC_SYSTEM_NAME: &str = "PekkoCustomSpec";

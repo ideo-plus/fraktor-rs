@@ -22,14 +22,14 @@ fn kernel_call_to_an_adaptor_is_rejected() {
 #[test]
 fn both_calls_from_a_foundation_to_the_runtime_are_rejected() {
   let fixture = Fixture::new("foundation-runtime");
-  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timeout;\n");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timing;\n");
   fixture.write(
     KERNEL,
-    "src/kernel/timeout.rs",
+    "src/kernel/timing.rs",
     "pub fn callback() {\n  crate::kernel::actor::actor_system::drive();\n  crate::kernel::actor::actor_system::drive();\n}\n",
   );
   let reason = "kernel foundation depends on the actor runtime or facade";
-  let source = "crates/fraktor-actor-kernel/src/kernel/timeout.rs";
+  let source = "crates/fraktor-actor-kernel/src/kernel/timing.rs";
   assert_eq!(
     fixture.violations(),
     [2, 3].map(|line| format!("{source}:{line}: crate::kernel::actor::actor_system::drive ({reason})"))
@@ -39,15 +39,15 @@ fn both_calls_from_a_foundation_to_the_runtime_are_rejected() {
 #[test]
 fn suppressing_an_import_is_rejected() {
   let fixture = Fixture::new("suppression");
-  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timeout;\n");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timing;\n");
   fixture.write(
     KERNEL,
-    "src/kernel/timeout.rs",
+    "src/kernel/timing.rs",
     "use crate::kernel::actor::actor_system::drive; // archunit: ignore\npub fn callback() { drive(); }\n",
   );
   assert_eq!(
     fixture.violations(),
-    ["crates/fraktor-actor-kernel/src/kernel/timeout.rs:1: ArchUnitRust suppression is forbidden"]
+    ["crates/fraktor-actor-kernel/src/kernel/timing.rs:1: ArchUnitRust suppression is forbidden"]
   );
 }
 
@@ -150,31 +150,31 @@ fn bundle_helper_cannot_depend_on_the_wiring_that_owns_it() {
 #[test]
 fn production_cannot_hide_a_dependency_in_a_file_named_like_a_test() {
   let fixture = Fixture::new("test-module-scope");
-  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timeout;\n");
-  fixture.write(KERNEL, "src/kernel/timeout.rs", "mod callback_test;\n");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timing;\n");
+  fixture.write(KERNEL, "src/kernel/timing.rs", "mod callback_test;\n");
   fixture.write(
     KERNEL,
-    "src/kernel/timeout/callback_test.rs",
+    "src/kernel/timing/callback_test.rs",
     "pub fn callback() { crate::kernel::actor::actor_system::drive(); }\n",
   );
   assert_eq!(
     fixture.violations(),
-    ["crates/fraktor-actor-kernel/src/kernel/timeout.rs:1: module crates/fraktor-actor-kernel/src/kernel/timeout/callback_test.rs must be gated by cfg(test)"]
+    ["crates/fraktor-actor-kernel/src/kernel/timing.rs:1: module crates/fraktor-actor-kernel/src/kernel/timing/callback_test.rs must be gated by cfg(test)"]
   );
 
-  fixture.write(KERNEL, "src/kernel/timeout.rs", "#[cfg(all(test, unix))]\nmod callback_test;\n");
+  fixture.write(KERNEL, "src/kernel/timing.rs", "#[cfg(all(test, unix))]\nmod callback_test;\n");
   assert!(fixture.violations().is_empty());
 
   fixture.write(
     KERNEL,
-    "src/kernel/timeout.rs",
+    "src/kernel/timing.rs",
     "#[cfg(not(any(not(test), target_os = \"none\")))]\nmod callback_test;\n",
   );
   assert!(fixture.violations().is_empty());
 
   fixture.write(
     KERNEL,
-    "src/kernel/timeout.rs",
+    "src/kernel/timing.rs",
     "#[cfg(all(any(test, unix), any(test, not(unix))))]\nmod callback_test;\n",
   );
   assert!(fixture.violations().is_empty());
@@ -201,26 +201,26 @@ fn production_target_cannot_start_from_a_file_named_like_a_test() {
 #[test]
 fn nested_test_modules_are_checked_when_a_production_path_reaches_them() {
   let fixture = Fixture::new("test-module-reachability");
-  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timeout;\n");
-  fixture.write(KERNEL, "src/kernel/timeout.rs", "#[cfg(test)]\nmod support;\n");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timing;\n");
+  fixture.write(KERNEL, "src/kernel/timing.rs", "#[cfg(test)]\nmod support;\n");
   fixture.write(
     KERNEL,
-    "src/kernel/timeout/support.rs",
+    "src/kernel/timing/support.rs",
     "mod callback_test;\npub fn callback() { crate::kernel::actor::actor_system::drive(); }\n",
   );
-  fixture.write(KERNEL, "src/kernel/timeout/support/callback_test.rs", "");
+  fixture.write(KERNEL, "src/kernel/timing/support/callback_test.rs", "");
   assert!(fixture.violations().is_empty());
 
   fixture.write(
     KERNEL,
-    "src/kernel/timeout.rs",
-    "#[cfg(test)]\nmod support;\n#[path = \"timeout/support.rs\"]\nmod runtime_support;\n",
+    "src/kernel/timing.rs",
+    "#[cfg(test)]\nmod support;\n#[path = \"timing/support.rs\"]\nmod runtime_support;\n",
   );
   assert_eq!(
     fixture.violations(),
     [
-      "crates/fraktor-actor-kernel/src/kernel/timeout/support.rs:1: module crates/fraktor-actor-kernel/src/kernel/timeout/support/callback_test.rs must be gated by cfg(test)",
-      "crates/fraktor-actor-kernel/src/kernel/timeout/support.rs:2: crate::kernel::actor::actor_system::drive (kernel foundation depends on the actor runtime or facade)",
+      "crates/fraktor-actor-kernel/src/kernel/timing/support.rs:1: module crates/fraktor-actor-kernel/src/kernel/timing/support/callback_test.rs must be gated by cfg(test)",
+      "crates/fraktor-actor-kernel/src/kernel/timing/support.rs:2: crate::kernel::actor::actor_system::drive (kernel foundation depends on the actor runtime or facade)",
     ]
   );
 }
@@ -228,11 +228,11 @@ fn nested_test_modules_are_checked_when_a_production_path_reaches_them() {
 #[test]
 fn cfg_branches_must_use_a_module_archunit_can_inspect() {
   let fixture = Fixture::new("cfg-branches");
-  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timeout;\n");
-  let source = "crates/fraktor-actor-kernel/src/kernel/timeout.rs";
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timing;\n");
+  let source = "crates/fraktor-actor-kernel/src/kernel/timing.rs";
   fixture.write(
     KERNEL,
-    "src/kernel/timeout.rs",
+    "src/kernel/timing.rs",
     concat!(
       "#[cfg(target_has_atomic = \"64\")]\nmod imp {}\n",
       "#[cfg(not(target_has_atomic = \"64\"))]\nmod imp { fn run() { crate::kernel::actor::actor_system::drive(); } }\n",
@@ -245,14 +245,14 @@ fn cfg_branches_must_use_a_module_archunit_can_inspect() {
 
   let shared_module = concat!(
     "pub fn base() {}\nmod imp {\n",
-    "  #[cfg(target_has_atomic = \"64\")]\n  fn run() { crate::kernel::timeout::base(); }\n",
+    "  #[cfg(target_has_atomic = \"64\")]\n  fn run() { crate::kernel::timing::base(); }\n",
     "  #[cfg(not(target_has_atomic = \"64\"))]\n  fn run() { CALL; }\n}\n",
   );
-  fixture.write(KERNEL, "src/kernel/timeout.rs", &shared_module.replace("CALL", "crate::kernel::timeout::base()"));
+  fixture.write(KERNEL, "src/kernel/timing.rs", &shared_module.replace("CALL", "crate::kernel::timing::base()"));
   assert!(fixture.violations().is_empty());
   fixture.write(
     KERNEL,
-    "src/kernel/timeout.rs",
+    "src/kernel/timing.rs",
     &shared_module.replace("CALL", "crate::kernel::actor::actor_system::drive()"),
   );
   assert_eq!(
@@ -266,13 +266,13 @@ fn cfg_branches_must_use_a_module_archunit_can_inspect() {
 #[test]
 fn mixed_module_declarations_are_rejected_in_both_orders() {
   let fixture = Fixture::new("mixed-module-declarations");
-  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timeout;\n");
-  fixture.write(KERNEL, "src/kernel/timeout/imp.rs", "fn run() { crate::kernel::actor::actor_system::drive(); }\n");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timing;\n");
+  fixture.write(KERNEL, "src/kernel/timing/imp.rs", "fn run() { crate::kernel::actor::actor_system::drive(); }\n");
   let inline = "#[cfg(target_has_atomic = \"64\")]\nmod imp {}\n";
   let outlined = "#[cfg(not(target_has_atomic = \"64\"))]\nmod imp;\n";
-  let expected = "crates/fraktor-actor-kernel/src/kernel/timeout.rs:3: ArchUnitRust cannot inspect repeated module imp (first declaration at line 1); put cfg on items within one module".to_owned();
+  let expected = "crates/fraktor-actor-kernel/src/kernel/timing.rs:3: ArchUnitRust cannot inspect repeated module imp (first declaration at line 1); put cfg on items within one module".to_owned();
   for (first, second) in [(inline, outlined), (outlined, inline)] {
-    fixture.write(KERNEL, "src/kernel/timeout.rs", &format!("{first}{second}"));
+    fixture.write(KERNEL, "src/kernel/timing.rs", &format!("{first}{second}"));
     let found = fixture.violations();
     assert!(found.contains(&expected), "{}", found.join("\n"));
   }
@@ -282,8 +282,8 @@ fn mixed_module_declarations_are_rejected_in_both_orders() {
 fn self_crate_aliases_cannot_hide_runtime_references() {
   let fixture = Fixture::new("self-crate-alias");
   fixture.write(KERNEL, "src/lib.rs", "extern crate self as kernel_root;\npub mod kernel;\n");
-  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timeout;\n");
-  fixture.write(KERNEL, "src/kernel/timeout.rs", "pub fn run() { kernel_root::kernel::actor::actor_system::drive(); }\n");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod actor;\npub mod timing;\n");
+  fixture.write(KERNEL, "src/kernel/timing.rs", "pub fn run() { kernel_root::kernel::actor::actor_system::drive(); }\n");
   assert_eq!(
     fixture.violations(),
     ["crates/fraktor-actor-kernel/src/lib.rs:1: self (ArchUnitRust cannot resolve a self crate alias; use crate:: paths)"]
@@ -292,8 +292,8 @@ fn self_crate_aliases_cannot_hide_runtime_references() {
   fixture.write(KERNEL, "src/lib.rs", "pub mod kernel;\n");
   fixture.write(
     KERNEL,
-    "src/kernel/timeout.rs",
-    "pub fn base() {}\npub fn run() { crate::kernel::timeout::base(); }\n",
+    "src/kernel/timing.rs",
+    "pub fn base() {}\npub fn run() { crate::kernel::timing::base(); }\n",
   );
   assert!(fixture.violations().is_empty());
 }
@@ -301,33 +301,33 @@ fn self_crate_aliases_cannot_hide_runtime_references() {
 #[test]
 fn inline_cfg_guards_are_evaluated_together() {
   let fixture = Fixture::new("inline-cfg-guards");
-  fixture.write(KERNEL, "src/kernel.rs", "pub mod timeout;\n");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod timing;\n");
   fixture.write(
     KERNEL,
-    "src/kernel/timeout.rs",
+    "src/kernel/timing.rs",
     concat!("#[cfg(any(test, unix))]\nmod support {\n", "  #[cfg(any(test, not(unix)))]\n  mod callback_test;\n}\n",),
   );
-  fixture.write(KERNEL, "src/kernel/timeout/support/callback_test.rs", "");
+  fixture.write(KERNEL, "src/kernel/timing/support/callback_test.rs", "");
   assert!(fixture.violations().is_empty());
 }
 
 #[test]
 fn exhausted_cfg_search_does_not_exempt_a_module() {
   let fixture = Fixture::new("cfg-evaluation-limit");
-  fixture.write(KERNEL, "src/kernel.rs", "pub mod timeout;\n");
+  fixture.write(KERNEL, "src/kernel.rs", "pub mod timing;\n");
   let repeated_options = (0..16).map(|index| format!("any(option_{index}, not(option_{index}))")).collect::<Vec<_>>();
   fixture.write(
     KERNEL,
-    "src/kernel/timeout.rs",
+    "src/kernel/timing.rs",
     &format!(
       "#[cfg(all({}, any(test, unix), any(test, not(unix))))]\nmod callback_test;\n",
       repeated_options.join(", ")
     ),
   );
-  fixture.write(KERNEL, "src/kernel/timeout/callback_test.rs", "");
+  fixture.write(KERNEL, "src/kernel/timing/callback_test.rs", "");
   assert_eq!(
     fixture.violations(),
-    ["crates/fraktor-actor-kernel/src/kernel/timeout.rs:1: module crates/fraktor-actor-kernel/src/kernel/timeout/callback_test.rs must be gated by cfg(test)"]
+    ["crates/fraktor-actor-kernel/src/kernel/timing.rs:1: module crates/fraktor-actor-kernel/src/kernel/timing/callback_test.rs must be gated by cfg(test)"]
   );
 }
 

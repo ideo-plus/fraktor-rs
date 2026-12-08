@@ -71,7 +71,7 @@ use crate::kernel::supervision::ErrorCause;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::{LockCell, SpinLockFactory};
 #[cfg(feature = "blocking-api")]
-use crate::kernel::timeout::Timeout;
+use crate::kernel::timing::timeout::Timeout;
 use fraktor_actor_kernel_domain::event::{LoggerInitReply, LoggerInitVerdict};
 use fraktor_actor_port::sync::LockFactory;
 
