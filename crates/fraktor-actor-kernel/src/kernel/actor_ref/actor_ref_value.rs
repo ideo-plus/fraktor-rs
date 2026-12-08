@@ -189,8 +189,13 @@ impl ActorRef {
   pub(crate) fn with_system_route(mut self, route: SystemRoute) -> Self {
     if let Some(boundary) = self.endpoint.boundary_ref().cloned() {
       let gate = self.endpoint.gate().cloned();
-      self.endpoint =
-        Endpoint::RoutedBoundary(Arc::new(RoutedBoundary { boundary, system_route: route, gate, owner: None }));
+      self.endpoint = Endpoint::RoutedBoundary(Arc::new(RoutedBoundary {
+        boundary,
+        system_route: route,
+        gate,
+        owner: None,
+        parent_key: None,
+      }));
     }
     self
   }
@@ -252,10 +257,53 @@ impl ActorRef {
         system_route: Arc::clone(&routed.system_route),
         gate: routed.gate.clone(),
         owner: Some(tables),
+        parent_key: routed.parent_key,
       };
       self.endpoint = Endpoint::RoutedBoundary(Arc::new(routed));
     }
     self
+  }
+
+  /// Returns this handle with `parent` recorded as the actor that created it.
+  ///
+  /// Mirrors the `parent` a Pekko `ActorCell` is constructed with and that
+  /// a `FunctionRef` is created with (`ActorRef.scala:387, 738`): the
+  /// creator stays the same for the life of the actor, so a stopped actor
+  /// still names the incarnation that created it and never a later one at
+  /// the same path. An actor with a cell records it on its mailbox, which
+  /// every clone of its handle shares; a function reference records it on
+  /// its route. Any other handle records nothing.
+  pub(crate) fn with_parent(mut self, parent: &ActorRef) -> Self {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.creator.record(parent.key()),
+      | Endpoint::Routed(routed) => routed.head_mailbox().creator.record(parent.key()),
+      | Endpoint::RoutedBoundary(routed) => {
+        let routed = RoutedBoundary {
+          boundary: Arc::clone(&routed.boundary),
+          system_route: Arc::clone(&routed.system_route),
+          gate: routed.gate.clone(),
+          owner: routed.owner.clone(),
+          parent_key: Some(parent.key()),
+        };
+        self.endpoint = Endpoint::RoutedBoundary(Arc::new(routed));
+      },
+      | Endpoint::Boundary(_) | Endpoint::GatedBoundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
+      },
+    }
+    self
+  }
+
+  /// Returns the key of the actor that created this one, when it was
+  /// recorded with [`with_parent`](Self::with_parent).
+  pub(crate) fn parent_key(&self) -> Option<(u64, u32)> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.creator.get(),
+      | Endpoint::Routed(routed) => routed.head_mailbox().creator.get(),
+      | Endpoint::RoutedBoundary(routed) => routed.parent_key,
+      | Endpoint::Boundary(_) | Endpoint::GatedBoundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
+        None
+      },
+    }
   }
 
   /// Returns this handle with `owner` recorded as the executor that created
@@ -564,12 +612,6 @@ impl ActorRef {
   /// generation.
   pub(crate) fn key(&self) -> (u64, u32) {
     (self.id, self.generation)
-  }
-
-  /// Returns whether this handle was created before `other`: handles draw
-  /// their identifiers in the order they are created.
-  pub(crate) fn created_before(&self, other: &ActorRef) -> bool {
-    self.id < other.id
   }
 
   /// Returns the key of this actor as a watch target: its identity and the

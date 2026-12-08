@@ -113,9 +113,7 @@ impl ShardBoundary for CloseFailingBoundary {
 
   fn close(&self) {
     let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
-    if attempt < self.failing_attempts {
-      panic!("the boundary's close is interrupted (attempt {attempt})");
-    }
+    assert!(attempt >= self.failing_attempts, "the boundary's close is interrupted (attempt {attempt})");
     self.transport.close();
   }
 }
@@ -137,9 +135,7 @@ impl ShardBoundary for PollFailingBoundary {
   }
 
   fn poll(&self) -> Option<Envelope> {
-    if self.closed.load(Ordering::SeqCst) {
-      panic!("the boundary's poll fails after close");
-    }
+    assert!(!self.closed.load(Ordering::SeqCst), "the boundary's poll fails after close");
     self.transport.poll()
   }
 

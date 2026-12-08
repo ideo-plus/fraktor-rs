@@ -815,9 +815,7 @@ fn issue637_without_a_catcher_a_panicking_callback_unwinds_out_of_the_stop() {
   system.downgrade().on_termination({
     let reference = reference.clone();
     move |stopped| {
-      if stopped == &reference {
-        panic!("uncaught callback");
-      }
+      assert!(stopped != &reference, "uncaught callback");
     }
   });
   system.downgrade().on_termination({
@@ -1018,9 +1016,7 @@ fn terminate_again_ends_the_system_after_a_guardian_notice_unwound() {
     let log = log.clone();
     move |_: Option<&ActorRef>, _: Message| {
       // Panics once, so no later notice panics while the test unwinds.
-      if armed.swap(false, Ordering::SeqCst) {
-        panic!("the guardian watcher fails");
-      }
+      assert!(!armed.swap(false, Ordering::SeqCst), "the guardian watcher fails");
       log.push("notice");
     }
   });
@@ -1140,6 +1136,42 @@ fn deferred_reply_is_sent_once_on_terminate() {
   system.terminate();
   drop(system);
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
+}
+
+// #1927 / Actor.scala L518 + PipeToSupport.scala L31:
+// `stop_and_reply_after_termination` mirrors `context.stop(self)` followed by
+// `future pipeTo replyTo` inside the actor, so the recipient observes the
+// stopped actor (`self`) as `sender()`, not itself.
+#[test]
+fn stop_and_reply_after_termination_names_stopped_actor_as_sender() {
+  struct CaptureSender {
+    captured: Arc<Mutex<Option<(String, ActorRef)>>>,
+  }
+
+  impl Actor for CaptureSender {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if let Some(text) = message.downcast_ref::<&str>() {
+        *self.captured.lock().unwrap() = Some(((*text).to_string(), context.sender()));
+      }
+    }
+  }
+
+  let log = Log::default();
+  let mut system = new_system("DeferredReplySender");
+  let captured = Arc::new(Mutex::new(None));
+  let receiver = system.actor_of(Props::new({
+    let captured = Arc::clone(&captured);
+    move || CaptureSender { captured: Arc::clone(&captured) }
+  }));
+  let (parent, _child) = start_replier(&mut system, &log);
+  parent.tell("stop", receiver.clone());
+  system.run_until_idle();
+
+  let (reply, observed_sender) = captured.lock().unwrap().clone().expect("receiver received deferred reply");
+  assert_eq!(reply, "done");
+  assert_ne!(observed_sender, receiver, "deferred reply must not name the recipient itself as sender");
+  assert_eq!(observed_sender, parent, "deferred reply must name the stopped actor as sender");
+  system.terminate();
 }
 
 // Section 5, row 7, counting the sends through the individual stop.
@@ -2142,9 +2174,7 @@ struct PanicsOnBoom;
 
 impl Actor for PanicsOnBoom {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("fatal actor panic");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "fatal actor panic");
   }
 }
 

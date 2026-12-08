@@ -124,9 +124,10 @@ impl World {
     if failing {
       let removal = format!("unsubscribing {} from", subscriber.path());
       let failing_recipient = system.function_ref("failingRecipient", move |_: Option<&ActorRef>, message: Message| {
-        if message.downcast_ref::<Debug>().is_some_and(|debug| debug.message().starts_with(&removal)) {
-          panic!("the Debug recipient fails");
-        }
+        assert!(
+          !message.downcast_ref::<Debug>().is_some_and(|debug| debug.message().starts_with(&removal)),
+          "the Debug recipient fails"
+        );
       });
       stream.subscribe(Some(failing_recipient), debug_channel);
     }

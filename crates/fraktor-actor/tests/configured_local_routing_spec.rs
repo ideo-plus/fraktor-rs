@@ -260,9 +260,7 @@ struct Fail;
 
 impl Actor for Echo {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<Fail>().is_some() {
-      panic!("the routee fails");
-    }
+    assert!(message.downcast_ref::<Fail>().is_none(), "the routee fails");
     if let Some(&text) = message.downcast_ref::<&'static str>() {
       let sender = context.sender();
       context.tell(&sender, text);

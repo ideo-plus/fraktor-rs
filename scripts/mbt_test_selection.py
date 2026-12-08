@@ -154,8 +154,12 @@ def replay_gaps(replay, lists):
     return gaps
 
 
-def check(root, job, directory):
-    replays = [r for r in load_replays(root) if r.job == job]
+def check(root, job, directory, packages=None):
+    """The replays of `job`, or of those of its replays whose package is in `packages` and the ones run by manifest."""
+    replays = [
+        r for r in load_replays(root)
+        if r.job == job and (packages is None or r.package is None or r.package in packages)
+    ]
     lists = read_lists(directory, job)
     users = targets_by_replay(root)
     failures, known, selected = [], [], []
@@ -297,7 +301,11 @@ def main(argv=None):
     run_parser = commands.add_parser("run", help="list what a cargo test command selects, then run it")
     run_parser.add_argument("--step", required=True, help="name of the CI step")
     run_parser.add_argument("command", nargs=argparse.REMAINDER, help="-- cargo test ...")
-    commands.add_parser("check", help="fail when a required replay of the job is not selected")
+    check_parser = commands.add_parser("check", help="fail when a required replay of the job is not selected")
+    check_parser.add_argument(
+        "--package", action="append", dest="packages",
+        help="check only the replays of this package (repeatable); scripts/check_pr.sh tests only the changed crates",
+    )
     args = parser.parse_args(argv)
     if not args.job or args.lists is None:
         parser.error("--job and --lists are required outside GitHub Actions")
@@ -305,7 +313,7 @@ def main(argv=None):
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
         return run(args.job, args.step, args.lists, command, args.root)
     try:
-        failures, known, selected = check(args.root, args.job, args.lists)
+        failures, known, selected = check(args.root, args.job, args.lists, args.packages)
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
         print(f"::error::MBT test selection: {error}", file=sys.stderr)
         return 2

@@ -73,9 +73,7 @@ fn failing_fsm(generation: usize) -> Fsm<u8, Data> {
     Some(FsmState::stay())
   });
   fsm.when(2, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &Data| {
-    if event.downcast_ref::<&str>() == Some(&"fail-in-state") {
-      panic!("held decision in the state function");
-    }
+    assert!(event.downcast_ref::<&str>() != Some(&"fail-in-state"), "held decision in the state function");
     Some(FsmState::stay())
   });
   fsm

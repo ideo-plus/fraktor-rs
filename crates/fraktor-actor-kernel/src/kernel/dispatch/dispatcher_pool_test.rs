@@ -63,8 +63,8 @@ fn removed_pinned_executors_leave_the_table() {
     pool.park(slot);
     pool.remove(slot);
   }
-  assert_eq!(pool.slots.lock().executors.len(), 1, "only the default executor stays");
-  assert!(pool.slots.lock().parked.is_empty(), "the tickets of removed slots go with them");
+  assert_eq!(pool.slots.with(|slots| slots.executors.len()), 1, "only the default executor stays");
+  assert!(pool.slots.with(|slots| slots.parked.is_empty()), "the tickets of removed slots go with them");
   assert_eq!(pool.parked_total.load(Ordering::Acquire), 0);
   assert!(pool.parked_slots().is_empty());
 }

@@ -199,6 +199,32 @@ class CheckTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "package か manifest"):
             self.check("check")
 
+    def test_a_package_filter_leaves_out_the_replays_of_other_packages(self):
+        self.write()
+        self.assertEqual(selection.check(self.root, "check", self.lists, ["fraktor-testkit"]), ([], [], []))
+
+    def test_a_package_filter_keeps_the_replays_of_its_packages(self):
+        self.write()
+        failures, _, _ = selection.check(self.root, "check", self.lists, ["fraktor-actor"])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("step `cargo test` の一覧がない", failures[0])
+
+    def test_a_package_filter_keeps_the_replays_run_by_manifest(self):
+        self.write()
+        failures, _, _ = selection.check(self.root, "no-std-reentry", self.lists, ["fraktor-testkit"])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("`execution-permit-no-std`", failures[0])
+
+    def test_the_command_takes_the_packages_to_check(self):
+        self.write()
+        command = [sys.executable, str(SCRIPT), "--root", str(self.root), "--lists", str(self.lists), "--job", "check", "check"]
+        environment = {**os.environ, "GITHUB_STEP_SUMMARY": ""}
+        narrowed = subprocess.run([*command, "--package", "fraktor-testkit"], capture_output=True, text=True, env=environment)
+        self.assertEqual(narrowed.returncode, 0, narrowed.stderr)
+        whole = subprocess.run([*command, "--package", "fraktor-testkit", "--package", "fraktor-actor"],
+                               capture_output=True, text=True, env=environment)
+        self.assertEqual(whole.returncode, 1)
+
     def test_the_command_exits_non_zero_on_a_gap(self):
         self.write()
         result = subprocess.run(

@@ -22,7 +22,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
@@ -30,7 +30,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from select_fast_gates import git_output, merge_base, tracked_paths  # noqa: E402
 
+ROOT = Path(__file__).resolve().parent.parent
 ALL = "all"
+REPLAYS = "mbt-replays/*.json"
 SYN_CHECK = "syn-check"
 SYN_CHECK_INPUTS = ("tools/syn-check/*", "scripts/syn_check_at_base.sh")
 # Paths no cargo command of check_pr.sh reads. fnmatchcase matches '/' with '*'.
@@ -46,6 +48,10 @@ FULL_RUN_INPUTS = (
     "scripts/check_crate_dependencies*.py", "scripts/check_execution_host_definers*.py",
     "scripts/check_kernel_source_tests_manifest*.py",
 )
+
+# Files of one crate that another crate's source reads (include_str!), with the reader.
+# The kernel's tests replay traces kept beside fraktor-actor's tests (#1960).
+READ_BY = (("crates/fraktor-actor/tests/*.json", "fraktor-actor-kernel"),)
 
 
 def workspace_graph() -> dict[str, tuple[str, set[str]]]:
@@ -80,6 +86,7 @@ def scope_for_paths(paths: Iterable[str], graph: dict[str, tuple[str, set[str]]]
         )
         if owner is not None:
             touched.add(owner)
+            touched.update(reader for pattern, reader in READ_BY if fnmatchcase(path, pattern) and reader in graph)
         elif any(fnmatchcase(path, pattern) for pattern in FULL_RUN_INPUTS) or not any(
             fnmatchcase(path, pattern) for pattern in NON_RUST_INPUTS
         ):
@@ -101,9 +108,37 @@ def scope_for_paths(paths: Iterable[str], graph: dict[str, tuple[str, set[str]]]
         selected |= dependents
 
 
+def replay_sources(paths: Iterable[str], read: Callable[[str], str | None]) -> set[str]:
+    """The test files that the changed replay registrations (mbt-replays/*.json) name (#1960).
+
+    A registration's test runs in its crate's scope, and its job checks that the
+    test is selected ("MBT replays are selected"), so a new or changed
+    registration checks the crate of its `source`. A deleted one names nothing.
+    """
+    sources = set()
+    for path in paths:
+        if not fnmatchcase(path, REPLAYS):
+            continue
+        try:
+            row = json.loads(read(path) or "null")
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("source"), str):
+            sources.add(row["source"])
+    return sources
+
+
+def read_worktree(path: str) -> str | None:
+    try:
+        return (ROOT / path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+
+
 def changed_paths() -> set[str]:
     untracked = git_output("ls-files", "-z", "--others", "--exclude-standard")
-    return tracked_paths(merge_base()) | (set(os.fsdecode(untracked).split("\0")) - {""})
+    paths = tracked_paths(merge_base()) | (set(os.fsdecode(untracked).split("\0")) - {""})
+    return paths | replay_sources(paths, read_worktree)
 
 
 def select_scope(run_all: bool) -> str:

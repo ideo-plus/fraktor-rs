@@ -222,12 +222,8 @@ impl<T: 'static> AskInitiated<T> {
   }
 
   fn mark_completed(&self) {
-    if !self.emitted {
-      panic!("Can only complete and ask from a BehaviorTestKit-emitted effect");
-    }
-    if self.completed.swap(true, Ordering::AcqRel) {
-      panic!("Can only complete the ask once");
-    }
+    assert!(self.emitted, "Can only complete and ask from a BehaviorTestKit-emitted effect");
+    assert!(!self.completed.swap(true, Ordering::AcqRel), "Can only complete the ask once");
   }
 
   fn default_timeout_message(&self) -> String {

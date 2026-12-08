@@ -154,9 +154,7 @@ struct Child;
 
 impl Actor for Child {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"fail") {
-      panic!("c failed");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "c failed");
   }
 }
 
