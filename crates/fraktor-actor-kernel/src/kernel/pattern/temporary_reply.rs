@@ -60,8 +60,16 @@ impl<S: ReplySink> TemporaryReply<S> {
   /// Ends the address with `outcome`, unless it has ended already. Returns
   /// whether this call ended it.
   pub(crate) fn finish(&self, outcome: ReplyOutcome) -> bool {
+    self.try_finish(outcome).is_ok()
+  }
+
+  /// Ends the address with `outcome`, or hands `outcome` back when the
+  /// address has ended already, as Pekko's `PromiseActorRef.!` sees
+  /// `alreadyCompleted` when the promise's `tryComplete` fails
+  /// (`pattern/AskSupport.scala` L626-629).
+  pub(crate) fn try_finish(&self, outcome: ReplyOutcome) -> Result<(), ReplyOutcome> {
     let Some(watchers) = self.watchers.with(Option::take) else {
-      return false;
+      return Err(outcome);
     };
     let mut watchers = Some(watchers);
     self.sink.deliver(outcome, &mut || {
@@ -71,7 +79,7 @@ impl<S: ReplySink> TemporaryReply<S> {
         }
       }
     });
-    true
+    Ok(())
   }
 
   /// Ends the address as stopped, as `PromiseActorRef.stop`.
