@@ -2447,9 +2447,11 @@ impl SharedTables {
     // created. The guardian is built directly, never as a router, so nothing
     // else of an actor's creation is checked.
     let mailbox = props.mailbox();
-    if !self.inner.with(|s| Self::has_mailbox_in(s, mailbox)) {
-      panic!("Mailbox Type [{}] not configured", mailbox.unwrap_or_default());
-    }
+    assert!(
+      self.inner.with(|s| Self::has_mailbox_in(s, mailbox)),
+      "Mailbox Type [{}] not configured",
+      mailbox.unwrap_or_default()
+    );
     let (capacities, mailbox) =
       match self.build_actor_mailbox(props.dispatcher(), props.mailbox(), props.mailbox_requirement(), true) {
         | Ok(built) => built,
