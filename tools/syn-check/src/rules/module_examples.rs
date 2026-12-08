@@ -19,10 +19,9 @@ impl Rule for ModuleExamples {
         "modules",
         "modules/**/examples 配下に runnable example を置いてはいけません。example は `showcases/std/<example-name>/main.rs` へ移動してください",
       ),
-      // 暫定。移動先の置き場所は ng ではまだ決まっていないので、移動先は名指ししない。
       | Layout::Ng => (
         "crates",
-        "crates/**/examples 配下に runnable example を置いてはいけません。example を別の置き場所へ移動してください（ng の置き場所は未定）",
+        "crates/**/examples 配下に runnable example を置いてはいけません。example はワークスペース直下の `examples/examples/<example-name>.rs`（`fraktor-examples` クレート）へ移動してください",
       ),
     };
     if !is_example_file(file.path(), crates_dir) {

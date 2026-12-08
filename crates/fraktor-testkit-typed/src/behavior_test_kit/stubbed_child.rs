@@ -22,7 +22,11 @@ use std::{
 };
 
 use fraktor_actor_kernel::kernel::actor_path::ActorPath;
-use fraktor_actor_typed::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior};
+use fraktor_actor_typed::{
+  actor_ref::ActorRef,
+  behavior::{Behavior, Behaviors},
+  context::ChildBehavior,
+};
 
 use crate::behavior_test_kit::{
   any_inbox_ref::AnyInboxRef, behavior_test_kit_value::BehaviorTestKit, message_queue::MessageQueue,
@@ -37,8 +41,13 @@ use crate::behavior_test_kit::{
 /// so it keeps what the child did while it started with the type erased, and
 /// makes the child's test kit when the test first reads the child with its
 /// type (docs/design/issue-1361-stubbed-child-start.md).
+///
+/// The child of a message adapter runs `ignore` with the adapter's input
+/// type (`StubbedActorContext.scala:175-189`), which the context does not
+/// know either; it has no behavior here, and its test kit runs `ignore` with
+/// the type the test first reads it with.
 pub(crate) struct StubbedChild {
-  behavior: ChildBehavior,
+  behavior: Option<ChildBehavior>,
   actor_ref: ActorRef<Box<dyn Any + Send>>,
   started: Option<(Box<dyn Any + Send>, StartingChild)>,
   test_kit: Option<Box<dyn Any + Send>>,
@@ -63,7 +72,16 @@ impl StubbedChild {
       let _guard = context.enter_actor_thread();
       behavior.start(&mut context)
     };
-    Self { behavior, actor_ref, started: Some((started, context)), test_kit: None }
+    Self { behavior: Some(behavior), actor_ref, started: Some((started, context)), test_kit: None }
+  }
+
+  /// Creates the child of a message adapter at `path` with `uid`, which
+  /// ignores every message.
+  pub(crate) fn ignoring(path: ActorPath, uid: i32) -> Self {
+    let queue = MessageQueue::default();
+    let actor_ref = ActorRef::new(Arc::new(AnyInboxRef::new(path.clone(), uid, queue.clone())));
+    let context = StartingChild::new(actor_ref.clone(), path, uid, queue);
+    Self { behavior: None, actor_ref, started: Some((Box::new(()), context)), test_kit: None }
   }
 
   /// Returns the reference of the child.
@@ -79,7 +97,11 @@ impl StubbedChild {
   /// Panics when the messages of the child are not of type `U`.
   pub(crate) fn test_kit<U: Send + 'static>(&mut self) -> &mut BehaviorTestKit<U> {
     if let Some((started, context)) = self.started.take() {
-      match (self.behavior.downcast::<U>(), started.downcast::<Behavior<U>>()) {
+      let Some(behavior) = &self.behavior else {
+        self.test_kit = Some(Box::new(context.into_test_kit(Behaviors::ignore::<U>(), Behaviors::ignore::<U>())));
+        return self.typed_test_kit();
+      };
+      match (behavior.downcast::<U>(), started.downcast::<Behavior<U>>()) {
         | (Some(initial), Ok(current)) => {
           self.test_kit = Some(Box::new(context.into_test_kit(initial, *current)));
         },
@@ -92,6 +114,10 @@ impl StubbedChild {
         },
       }
     }
+    self.typed_test_kit()
+  }
+
+  fn typed_test_kit<U: Send + 'static>(&mut self) -> &mut BehaviorTestKit<U> {
     match self.test_kit.as_mut().and_then(|test_kit| test_kit.downcast_mut::<BehaviorTestKit<U>>()) {
       | Some(test_kit) => test_kit,
       | None => panic!("{:?} does not take messages of {}", self.actor_ref, type_name::<U>()),

@@ -97,9 +97,11 @@ fn replay(rows: &[Row]) -> Result<(), Departure> {
       | "init" => {},
       | "startStdoutLogger" => stream.start_stdout_logger(LogLevel::Warning),
       | "endStartupLoggingWith(\"none\")" => stream.end_startup_logging(LogLevel::Info),
-      | "startDefaultLoggersWith(\"none\", false)" => stream.start_default_loggers(&[], LogLevel::Info),
+      | "startDefaultLoggersWith(\"none\", false)" => {
+        stream.start_default_loggers(&[], LogLevel::Info).expect("the loggers start")
+      },
       | "startDefaultLoggersWith(\"none\", true)" => {
-        stream.start_default_loggers(&[StandardOutLogger::actor_ref()], LogLevel::Info);
+        stream.start_default_loggers(&[StandardOutLogger::actor_ref()], LogLevel::Info).expect("the loggers start");
       },
       | "stopDefaultLoggersWith(\"none\")" => drop(stream.stop_default_loggers()),
       | other => return Err(Departure::NoCall { step, action: other.to_string() }),

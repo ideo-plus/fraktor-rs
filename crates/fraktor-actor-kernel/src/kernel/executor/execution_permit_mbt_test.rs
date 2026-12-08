@@ -103,15 +103,25 @@ impl<'de> Deserialize<'de> for PermitState {
   {
     #[derive(Deserialize)]
     struct Spec {
-      depth: BTreeMap<i64, i64>,
-      owner: BTreeMap<i64, i64>,
-      #[serde(rename = "takenAt")]
-      taken_at: BTreeMap<(i64, i64), i64>,
+      d1: i64,
+      d2: i64,
+      o1: i64,
+      o2: i64,
+      ta11: i64,
+      ta12: i64,
+      ta21: i64,
+      ta22: i64,
       last: i64,
     }
     let spec = Spec::deserialize(deserializer)?;
-    let held = spec.taken_at.into_iter().filter(|&(_, frame)| frame != NOT_HELD).map(|(pair, _)| pair).collect();
-    Ok(Self { depth: spec.depth, owner: spec.owner, held, last: spec.last })
+    let depth = BTreeMap::from([(1, spec.d1), (2, spec.d2)]);
+    let owner = BTreeMap::from([(1, spec.o1), (2, spec.o2)]);
+    let held = [((1, 1), spec.ta11), ((1, 2), spec.ta12), ((2, 1), spec.ta21), ((2, 2), spec.ta22)]
+      .into_iter()
+      .filter(|&(_, frame)| frame != NOT_HELD)
+      .map(|(pair, _)| pair)
+      .collect();
+    Ok(Self { depth, owner, held, last: spec.last })
   }
 }
 
@@ -131,6 +141,7 @@ enum Cmd {
   Call(i64),
   CallCallingThread(i64),
   PublicationSecondLend(i64),
+  DeadlineWaitProbe(i64),
   Leave,
   UnwindAll,
   Sleep,
@@ -142,6 +153,7 @@ enum Cmd {
 enum Ack {
   Entered { reused: bool },
   PublicationLend { lent: bool },
+  DeadlineWaitProbe { outcome: i64 },
   Refused,
   Deferred,
   Left,
@@ -237,6 +249,15 @@ impl Worker<'_> {
             | Some(Exit::Leave) => self.ack(Ack::Left),
             | Some(Exit::Stop) => return Exit::Stop,
           }
+        },
+        | Cmd::DeadlineWaitProbe(system) => {
+          let reused = holds_permit(gate(self.gates, system));
+          let outcome = match Executor::try_lend(gate(self.gates, system), |_| ()) {
+            | Some(()) if reused => REUSED,
+            | Some(()) => TAKEN,
+            | None => REFUSED,
+          };
+          self.ack(Ack::DeadlineWaitProbe { outcome });
         },
         | Cmd::Call(system) => {
           let reused = holds_permit(gate(self.gates, system));
@@ -537,6 +558,7 @@ impl PermitDriver {
       | Ack::Entered { reused: true } | Ack::PublicationLend { lent: true } => Ok(REUSED),
       | Ack::Refused | Ack::PublicationLend { lent: false } => Ok(REFUSED),
       | Ack::Deferred => Ok(DEFERRED),
+      | Ack::DeadlineWaitProbe { outcome } => Ok(outcome),
       | Ack::Left | Ack::Unwound => Ok(RETURNED),
       | Ack::Slept { .. } => Ok(SLEPT),
       | Ack::Held { .. } => Err(std::io::Error::other("a query answered a step").into()),
@@ -705,6 +727,12 @@ impl Driver for PermitDriver {
         let ack = self.worker(thread)?.request(Cmd::PublicationSecondLend(system), "publicationSecondLend")?;
         self.replayed(Self::outcome(ack)?)?;
       },
+      | "deadlineWaitProbeWith" => {
+        let thread = pick_i64(step, "t")?;
+        let system = pick_i64(step, "s")?;
+        let ack = self.worker(thread)?.request(Cmd::DeadlineWaitProbe(system), "deadlineWaitProbeWith")?;
+        self.replayed(Self::outcome(ack)?)?;
+      },
       | "leave" => {
         self.pause.set(true);
         let thread = pick_i64(step, "t")?;
@@ -825,6 +853,48 @@ fn publication_second_lend_rejects_missing_reuse() {
   )]);
 }
 
+fn deadline_wait_replay(step: &str) -> Config<RunConfig> {
+  Config {
+    test_name: step.to_string(),
+    gen_config: RunConfig {
+      spec: SPEC.to_string(),
+      main: None,
+      init: Some("initPooledOne".to_string()),
+      step: Some(step.to_string()),
+      max_samples: Some(1),
+      max_steps: Some(3),
+      seed: SEED.to_string(),
+    },
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn deadline_wait_try_lend_matches_quint() {
+  if let Err(error) = run_test(PermitDriver::default(), deadline_wait_replay("stepDeadlineWait")) {
+    panic!("stepDeadlineWait: {error:#}");
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn deadline_wait_rejects_blocking_lend() {
+  let step = "stepDeadlineWaitBlocking";
+  assert_all_rejected([rejected_as_named(
+    step,
+    PermitDriver::default(),
+    Some("deadlineWaitProbeWith"),
+    |model, rust: &PermitState| {
+      model.last == WAITING
+        && rust.last == REFUSED
+        && model.depth == rust.depth
+        && model.owner == rust.owner
+        && model.held == rust.held
+    },
+    |observed| run_test(observed, deadline_wait_replay(step)),
+  )]);
+}
+
 type Mutant = TraceMutant<'static, PermitState>;
 
 // Negative controls: each mutant breaks one rule of the model, and the real
@@ -842,30 +912,30 @@ fn execution_permit_mbt_rejects_each_mutant() {
       // A same-thread call into a held system is refused, as before #688.
       Mutant {
         name: "refuses-reentry",
-        // Only `callWith`: `callCallingThread` reuses a held permit too.
-        from: "ctOwner' = ctOwner,\n    if (held(t, s)) all {\n      push(t, s, false),",
-        to: "ctOwner' = ctOwner,\n    if (false) all {\n      push(t, s, false),",
+        // Only `callStep`: `callCallingThread` reuses a held permit too.
+        from: "action callStep(t: int, s: int): bool = all {\n    idle(t),\n    depthOf(t) < maxDepth,\n    lastThread' = t,\n    lastSystem' = s,\n    keepPool,\n    keepSleep,\n    keepCt,\n    if (held(t, s)) all {",
+        to: "action callStep(t: int, s: int): bool = all {\n    idle(t),\n    depthOf(t) < maxDepth,\n    lastThread' = t,\n    lastSystem' = s,\n    keepPool,\n    keepSleep,\n    keepCt,\n    if (false) all {",
         differs: |model, rust| model.last != rust.last,
       },
       // An unwind gives back no permit.
       Mutant {
         name: "unwind-keeps-owner",
-        from: "owner' = systems.mapBy(s => if (held(t, s)) heirOn(t, s) else owner.get(s)),",
-        to: "owner' = owner,",
+        from: "o1' = if (held(t, 1)) wt1 else o1,\n      o2' = if (held(t, 2)) wt2 else o2,",
+        to: "o1' = o1,\n      o2' = o2,",
         differs: |model, rust| model.owner != rust.owner,
       },
       // The return of a reusing call gives back the permit taken further out.
       Mutant {
         name: "reuse-releases",
-        from: "owner' = if (took) owner.set(s, w) else owner,",
-        to: "owner' = owner.set(s, w),",
+        from: "o1' = if (took and s == 1) w else o1,\n      o2' = if (took and s == 2) w else o2,",
+        to: "o1' = if (s == 1) w else o1,\n      o2' = if (s == 2) w else o2,",
         differs: |model, rust| model.owner != rust.owner,
       },
       // A thread waits for a permit while it holds another (W1, #256).
       Mutant {
         name: "waits-while-holding",
-        from: "action call(t: int, s: int): bool = callWith(t, s, false, false)",
-        to: "action call(t: int, s: int): bool = callWith(t, s, true, false)",
+        from: "action call(t: int, s: int): bool = callStep(t, s)",
+        to: "action call(t: int, s: int): bool = bugCallWaitingWhileHolding(t, s)",
         differs: |model, rust| model.last == WAITING && rust.last == REFUSED,
       },
       // A permit given back is left free instead of handed to the first
@@ -880,16 +950,16 @@ fn execution_permit_mbt_rejects_each_mutant() {
       // the permit, as before #259's wait.
       Mutant {
         name: "refuses-calling-thread-waiter",
-        from: "action call(t: int, s: int): bool = callWith(t, s, false, false)",
-        to: "action call(t: int, s: int): bool = callWith(t, s, false, true)",
+        from: "action call(t: int, s: int): bool = callStep(t, s)",
+        to: "action call(t: int, s: int): bool = bugCallIgnoringCallingThreadRun(t, s)",
         differs: |model, rust| model.last == CT_REFUSED && rust.last == WAITING,
       },
       // A calling-thread run that gives the permit back leaves it free
       // instead of handing it to the caller that waits for it.
       Mutant {
         name: "calling-thread-run-leaves-it-free",
-        from: "val w = if (took and not(barges)) nextOwner(s) else 0",
-        to: "val w = if (took and not(barges) and ctOwner.get(s) != t) nextOwner(s) else 0",
+        from: "val w = if (took and not(barges)) waiterOf(s) else 0",
+        to: "val w = if (took and not(barges) and not(isCt(s))) waiterOf(s) else 0",
         differs: |model, rust| model.owner != rust.owner,
       },
       // A thread whose calling-thread run holds a permit gives back another

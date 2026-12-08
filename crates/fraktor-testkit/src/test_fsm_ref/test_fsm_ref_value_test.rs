@@ -18,19 +18,24 @@
 //! machine it watches stops for good, not only when the handle is
 //! dropped.
 
+use core::num::NonZeroUsize;
 use core::time::Duration;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
 use fraktor_actor_kernel::kernel::actor::{ActorContext, Fsm, FsmState, FsmView, FSM_TIMER_MAX_DELAY};
 use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
+use fraktor_actor_kernel::kernel::dispatch::{
+  DispatcherConfig, DispatcherKind, DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID,
+};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
+use crate::default_timeout::DefaultTimeout;
 use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
 use super::TestFsmRef;
@@ -239,6 +244,71 @@ fn a_machine_on_a_pooled_dispatcher_starts_before_the_reference_is_handed_out() 
 
   let fsm = TestFsmRef::with_dispatcher(&mut system, move || counting_fsm(Arc::clone(&counted)), DEFAULT_DISPATCHER_ID);
 
+  assert_eq!(fsm.state_name(), 1);
+  system.terminate();
+}
+
+fn system_with_pooled_default_dispatcher(name: &str) -> ActorSystem {
+  let pool = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).expect("two threads")));
+  let setup =
+    ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory))).with_setup(
+      Dispatchers::new(vec![DispatcherConfig {
+        id: CALLING_THREAD_DISPATCHER_ID.to_string(),
+        kind: DispatcherKind::CallingThread,
+      }])
+      .with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5)),
+    );
+  ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup)
+}
+
+#[test]
+fn start_times_out_within_default_timeout_when_pooled_factory_blocks() {
+  let mut system = system_with_pooled_default_dispatcher("TestFsmRefBlockedFactory");
+  let timeout = DefaultTimeout::timeout(&system).duration();
+  let (entered_tx, entered_rx) = mpsc::channel();
+  let (release_tx, release_rx) = mpsc::channel::<()>();
+  let release_rx = Arc::new(Mutex::new(release_rx));
+
+  let (done_tx, done_rx) = mpsc::channel();
+  let handle = std::thread::spawn(move || {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+      TestFsmRef::with_dispatcher(
+        &mut system,
+        move || {
+          let _ = entered_tx.send(());
+          let _ = release_rx.lock().expect("release lock").recv();
+          timer_fsm()
+        },
+        DEFAULT_DISPATCHER_ID,
+      )
+    }));
+    let message = outcome.err().map(|payload| {
+      payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_string()))
+        .unwrap_or_default()
+    });
+    let _ = done_tx.send(message);
+    system
+  });
+
+  entered_rx.recv_timeout(Duration::from_secs(2)).expect("factory must start on pool worker");
+  let result = done_rx.recv_timeout(timeout + Duration::from_secs(1));
+  let _ = release_tx.send(());
+  let mut system = handle.join().expect("starter thread must join after factory unblocks");
+  system.terminate();
+
+  let panic_message = result
+    .expect("TestFsmRef::start did not return within DefaultTimeout while factory was blocked")
+    .expect("TestFsmRef::start must panic when factory blocks past DefaultTimeout");
+  assert!(panic_message.contains("did not start in time"), "unexpected panic message: {panic_message}");
+}
+
+#[test]
+fn start_succeeds_on_pooled_dispatcher_when_factory_returns() {
+  let mut system = system_with_pooled_default_dispatcher("TestFsmRefPooledStart");
+  let fsm = TestFsmRef::with_dispatcher(&mut system, timer_fsm, DEFAULT_DISPATCHER_ID);
   assert_eq!(fsm.state_name(), 1);
   system.terminate();
 }

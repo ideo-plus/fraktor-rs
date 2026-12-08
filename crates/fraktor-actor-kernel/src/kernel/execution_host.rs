@@ -83,3 +83,13 @@ pub(crate) fn random_u64() -> u64 {
 pub(crate) fn write_standard_out(line: &str) {
   execution_host().write_standard_out(line);
 }
+
+/// Writes `line` to the standard error of the host, when it has one.
+pub(crate) fn write_standard_err(line: &str) {
+  execution_host().write_standard_err(line);
+}
+
+/// Reads the host's monotonic wait clock, when it has one.
+pub(crate) fn wait_time() -> Option<core::time::Duration> {
+  execution_host().wait_time()
+}
