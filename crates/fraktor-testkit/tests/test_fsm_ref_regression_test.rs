@@ -51,7 +51,7 @@ use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::supervision::{
   Directive, GuardianSupervisorStrategy, RestartWindow, SupervisorStrategy,
 };
-use fraktor_actor_kernel::kernel::actor::test_support::FsmControl;
+use fraktor_actor_kernel::kernel::actor::test_support::{FsmControl, FsmDataSlot};
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, ActorCreationError, DeadLetter, Fsm, FsmState, FsmStopReason, FsmTimeout, FsmView, Props,
   StateTimeout, SubscribeTransitionCallBack, Transition,
@@ -1051,12 +1051,7 @@ fn synchronous_over_limit_keeps_the_old_deadline() {
 }
 
 fn public_control(sequence: u64, state: u8, data: u32, timeout: Duration) -> FsmControl<u8, u32> {
-  FsmControl::SetState {
-    sequence,
-    state: Some(state),
-    data: Some(Arc::new(spin::Mutex::new(Some(data)))),
-    timeout: Some(timeout),
-  }
+  FsmControl::SetState { sequence, state: Some(state), data: Some(FsmDataSlot::new(data)), timeout: Some(timeout) }
 }
 
 fn check_public_deadlines(direct: bool) {
@@ -1206,12 +1201,8 @@ fn check_public_omission(direct: bool) {
   for old in [None, Some(Duration::from_millis(25))] {
     let mut w = ClockWorld::with_default(Some(Duration::from_millis(50)));
     w.fsm.set_state(None, None, old);
-    let control = FsmControl::SetState {
-      sequence: 17,
-      state: Some(2u8),
-      data: Some(Arc::new(spin::Mutex::new(Some(7u32)))),
-      timeout: None,
-    };
+    let control =
+      FsmControl::SetState { sequence: 17, state: Some(2u8), data: Some(FsmDataSlot::new(7u32)), timeout: None };
     let sender = w.system.dead_letters();
     if direct {
       let outcome = w.system.downgrade().receive_directly(&w.fsm.actor_ref(), Message::new(control), sender);

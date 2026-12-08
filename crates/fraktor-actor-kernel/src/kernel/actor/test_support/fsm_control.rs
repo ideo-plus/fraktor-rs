@@ -21,8 +21,8 @@ use core::time::Duration;
 
 use portable_atomic::AtomicBool;
 use portable_atomic::Ordering;
-use spin::Mutex;
 
+use crate::kernel::actor::test_support::FsmDataSlot;
 use crate::kernel::actor::test_support::FsmTimerKind;
 use crate::kernel::actor::FsmStopReason;
 use crate::kernel::message::Message;
@@ -53,9 +53,9 @@ pub enum FsmControl<S, D> {
     sequence: u64,
     /// The state to move to, or `None` to keep the current state.
     state: Option<S>,
-    /// The data to replace the current data with, behind its lock, or
-    /// `None` to keep the current data.
-    data: Option<Arc<Mutex<Option<D>>>>,
+    /// The data to replace the current data with, in its single-use slot,
+    /// or `None` to keep the current data.
+    data: Option<FsmDataSlot<D>>,
     /// The state timeout to arm, or `None` to arm none.
     timeout: Option<Duration>,
   },
