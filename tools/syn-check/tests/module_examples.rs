@@ -65,9 +65,40 @@ fn ng_layout_flags_files_under_crate_examples() {
 
 #[test]
 fn ng_layout_does_not_widen_the_rule() {
-  // modules/ と showcases/ は ng の対象ではない。
+  // modules/、showcases/、およびワークスペース直下の examples/ は ng の対象ではない。
   assert_eq!(violations("ng_violation", "modules", Layout::Ng), Vec::<(String, usize)>::new());
   assert_eq!(violations("ng_violation", "showcases", Layout::Ng), Vec::<(String, usize)>::new());
+  assert_eq!(violations("ng_violation", "examples", Layout::Ng), Vec::<(String, usize)>::new());
+}
+
+#[test]
+fn ng_layout_allows_dedicated_examples_crate_and_keeps_forbidding_crate_examples() {
+  // ワークスペース直下の examples/examples/<name>.rs は許可しつつ、crates/<crate>/examples/ は引き続き禁止する。
+  let report = run_in("ng_violation", ".", Layout::Ng);
+  let paths: Vec<_> = report
+    .violations
+    .iter()
+    .filter(|violation| violation.rule == "module-examples")
+    .map(|violation| violation.path.to_string_lossy().replace('\\', "/"))
+    .collect();
+  assert_eq!(
+    paths,
+    vec![
+      "./crates/actor-core/examples/nested/deep/main.rs",
+      "./crates/actor-core/examples/ping.rs",
+      "./crates/actor-core/examples/suppressed.rs",
+    ]
+  );
+  let ping = report
+    .violations
+    .iter()
+    .find(|violation| violation.rule == "module-examples" && violation.path.ends_with("ping.rs"))
+    .expect("ping.rs violation");
+  assert!(
+    ping.message.contains("examples/examples/<example-name>.rs") && ping.message.contains("fraktor-examples"),
+    "unexpected message: {}",
+    ping.message
+  );
 }
 
 #[test]

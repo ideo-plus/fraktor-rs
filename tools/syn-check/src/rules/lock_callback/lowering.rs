@@ -42,11 +42,11 @@ pub(super) fn replaced_drop(
       .map(|field| FieldDecl {
         owner: names.id(&field.owner),
         name: names.id(&field.name),
-        generics: generics(&cx.struct_generics(&field.owner), cx, &mut names),
+        generics: generics(&cx.struct_generics(&field.owner), &mut names),
         ty: type_nodes(&field.ty, &field.owner, cx, &mut aliases, &mut names),
       })
       .collect(),
-    generics: generics(cx.generics(), cx, &mut names),
+    generics: generics(cx.generics(), &mut names),
     bindings: bindings
       .iter()
       .map(|binding| Binding {
@@ -60,10 +60,10 @@ pub(super) fn replaced_drop(
   replaced_drop::judge(&LOCK_CALLBACK, &context, &assign).map(|field| names.name(field).to_string())
 }
 
-fn generics(by_param: &BTreeMap<String, BTreeSet<String>>, cx: &FnContext<'_>, names: &mut Names) -> Vec<Generic> {
+fn generics(by_param: &BTreeMap<String, BTreeSet<String>>, names: &mut Names) -> Vec<Generic> {
   by_param
     .iter()
-    .map(|(name, bounds)| Generic { name: names.id(name), bounds: bounds.iter().map(|bound| trait_of(bound, cx)).collect() })
+    .map(|(name, bounds)| Generic { name: names.id(name), bounds: bounds.iter().map(|bound| trait_of(bound)).collect() })
     .collect()
 }
 
@@ -99,24 +99,17 @@ impl Names {
   }
 }
 
-/// The closure trait `name` is or has among its supertraits, through the
-/// traits of the file (`trait Callback: Fn()`), or `Other`.
-fn trait_of(name: &str, cx: &FnContext<'_>) -> Trait {
-  let mut seen = BTreeSet::new();
-  let mut pending = vec![name];
-  while let Some(name) = pending.pop() {
-    match name {
-      | "Fn" => return Trait::Fn,
-      | "FnMut" => return Trait::FnMut,
-      | "FnOnce" => return Trait::FnOnce,
-      | _ => {
-        if seen.insert(name) {
-          pending.extend(cx.supertraits(name).iter().map(String::as_str));
-        }
-      },
-    }
+/// The closure trait a bound names, or `Other`. The bounds of the generics in
+/// scope already hold the supertraits of the traits of the file they name
+/// (`FnContext::generics`), so a bound on `trait Callback: Fn()` brings `Fn`
+/// there.
+fn trait_of(name: &str) -> Trait {
+  match name {
+    | "Fn" => Trait::Fn,
+    | "FnMut" => Trait::FnMut,
+    | "FnOnce" => Trait::FnOnce,
+    | _ => Trait::Other,
   }
-  Trait::Other
 }
 
 /// The steps of a place expression, outermost first, down to the first
@@ -399,7 +392,7 @@ fn parts(
       if let TypeParamBound::Trait(bound) = bound
         && let Some(segment) = bound.path.segments.last()
       {
-        self.push(Part::Node(TyNode::Bound(trait_of(&segment.ident.to_string(), self.cx))));
+        self.push(Part::Node(TyNode::Bound(trait_of(&segment.ident.to_string()))));
       }
       visit::visit_type_param_bound(self, bound);
     }

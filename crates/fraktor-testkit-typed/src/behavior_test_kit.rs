@@ -23,6 +23,7 @@ mod ask_initiated;
 mod behavior_test_kit_value;
 mod captured_log_event;
 mod effect;
+mod effect_queue;
 mod function_ref;
 mod ignore_ref;
 mod inbox_ref;
