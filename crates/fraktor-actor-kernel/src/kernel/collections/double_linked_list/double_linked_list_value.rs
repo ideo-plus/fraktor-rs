@@ -92,9 +92,9 @@ impl<A> DoubleLinkedList<A> {
   #[must_use]
   pub fn new() -> Self {
     #[cfg(target_has_atomic = "64")]
-    let list = NEXT_LIST
-      .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |list| list.checked_add(1))
-      .expect("fewer than 2^64 lists are created");
+    let Ok(list) = NEXT_LIST.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |list| list.checked_add(1)) else {
+      panic!("fewer than 2^64 lists are created: {}", u64::MAX);
+    };
     #[cfg(not(target_has_atomic = "64"))]
     let list = NEXT_LIST.next_list();
     Self { nodes: BTreeMap::new(), first: None, last: None, list, next_id: 0 }
@@ -320,7 +320,10 @@ impl<A> DoubleLinkedList<A> {
 
   fn allocate(&mut self, value: A) -> NodeId {
     let node = NodeId::new(self.list, self.next_id);
-    self.next_id = self.next_id.checked_add(1).expect("a list allocates fewer than 2^64 nodes");
+    let Some(next_id) = self.next_id.checked_add(1) else {
+      panic!("a list allocates fewer than 2^64 nodes: {}", u64::MAX);
+    };
+    self.next_id = next_id;
     self.nodes.insert(node, Node { value, previous: None, next: None });
     node
   }

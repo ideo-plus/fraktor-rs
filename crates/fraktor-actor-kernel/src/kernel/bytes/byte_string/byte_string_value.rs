@@ -206,13 +206,10 @@ impl ByteString {
     let mut offset = 0_usize;
     for chunk in &self.chunks {
       let low = offset;
-      // The chunks together can hold more bytes than a `usize` counts on a
-      // 32-bit target, because concatenating shares arrays without copying.
-      // That total has no position type to hold it, so it is a contract
-      // violation with a clear message, not a wrapped or silent value.
-      let high = offset
-        .checked_add(chunk.len)
-        .expect("ByteString position overflow: the chunks together hold more bytes than a usize can count");
+      // `self.len()` already saturates at `usize::MAX`, so `end <= usize::MAX`.
+      // Saturating `high` keeps `stop - low < chunk.len` and ends the loop once
+      // `offset` reaches `end`.
+      let high = offset.saturating_add(chunk.len);
       let (start, stop) = (from.max(low), end.min(high));
       if start < stop {
         chunks.push(chunk.range(start - low, stop - start));

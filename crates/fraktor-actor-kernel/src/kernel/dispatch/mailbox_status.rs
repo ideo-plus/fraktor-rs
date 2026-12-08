@@ -143,13 +143,17 @@ impl MailboxStatus {
 
   /// Adds one to the suspend count and returns whether the mailbox was not
   /// suspended before. A closed mailbox stays as it is and returns `false`.
+  /// When the 29-bit suspend count is already at its maximum, it saturates
+  /// without disturbing the flag bits and returns `false`.
   pub(crate) fn suspend(&self) -> bool {
     let mut status = self.load();
     loop {
       if status & CLOSED != 0 {
         return false;
       }
-      let next = status.checked_add(SUSPEND_UNIT).expect("the suspend count of a mailbox overflowed");
+      let Some(next) = status.checked_add(SUSPEND_UNIT) else {
+        return false;
+      };
       match self.0.compare_exchange_weak(status, next, Ordering::AcqRel, Ordering::Acquire) {
         | Ok(_) => return status < SUSPEND_UNIT,
         | Err(actual) => status = actual,

@@ -54,3 +54,19 @@ fn with_ticks_per_wheel_rejects_zero() {
 fn with_ticks_per_wheel_rejects_non_power_of_two() {
   let _ = SchedulerSettings::defaults().with_ticks_per_wheel(3);
 }
+
+#[test]
+fn verified_accepts_max_i64_nanos_tick_duration() {
+  let max_tick = Duration::from_nanos(i64::MAX as u64);
+  let (settings, tick_nanos, warning) = SchedulerSettings::new(max_tick).verified();
+  assert_eq!(settings.tick_duration(), max_tick);
+  assert_eq!(tick_nanos, i64::MAX);
+  assert_eq!(warning, None);
+}
+
+#[test]
+#[should_panic(expected = "requirement failed: pekko.scheduler.tick-duration must fit in i64 nanoseconds")]
+fn verified_rejects_tick_duration_exceeding_i64_nanos() {
+  let overflow_tick = Duration::from_nanos(i64::MAX as u64 + 1);
+  let _ = SchedulerSettings::new(overflow_tick).verified();
+}
