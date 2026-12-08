@@ -55,13 +55,16 @@ use super::super::AskFuture;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/ask_pipe_timeout.qnt";
 const SEED: &str = "0x1455";
-const RUNS: [&str; 6] = [
+const RUNS: [&str; 9] = [
   "pipeThenExpireTest",
   "expireThenPipeTest",
   "replyThenExpireTest",
   "expireThenReplyTest",
   "terminateThenExpireTest",
   "expireThenTerminateTest",
+  "pipeThenFailTest",
+  "failThenPipeTest",
+  "terminateThenFailTest",
 ];
 /// The ask's timeout on the manual clock.
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -80,7 +83,7 @@ impl Recipient {
 
   fn observed(&self) -> Result<Piped> {
     let replies = self.count(|message| message.downcast_ref::<&str>() == Some(&"reply"));
-    let failures = self.count(is_timed_out_failure);
+    let failures = self.count(|message| is_timed_out_failure(message) || is_reply_failure(message));
     let total = self.received.lock().len();
     if replies + failures != total {
       return Err(IllegalStateException::new(format!("unexpected piped messages {:?}", self.received.lock())).into());
@@ -94,6 +97,13 @@ fn is_timed_out_failure(message: &Message) -> bool {
     .downcast_ref::<Status>()
     .and_then(Status::cause)
     .is_some_and(|cause| cause.downcast_ref::<AskTimeoutException>().is_some())
+}
+
+fn is_reply_failure(message: &Message) -> bool {
+  message
+    .downcast_ref::<Status>()
+    .and_then(Status::cause)
+    .is_some_and(|cause| cause.downcast_ref::<IllegalStateException>().is_some())
 }
 
 struct Fixture {
@@ -163,6 +173,11 @@ impl Fixture {
         let replier = replier.ok_or_else(|| IllegalStateException::new("the question has no sender".into()))?;
         replier.tell("reply", self.responder.clone());
       },
+      | "Fail" => {
+        let replier = self.replier.lock().clone();
+        let replier = replier.ok_or_else(|| IllegalStateException::new("the question has no sender".into()))?;
+        replier.tell(Status::failure(IllegalStateException::new("failed".into())), self.responder.clone());
+      },
       // Moves the clock past the deadline and runs the timer's decision, as
       // the deadline timer does at the deadline.
       | "Expire" => {
@@ -185,6 +200,7 @@ impl Fixture {
     Ok(match result.as_slice() {
       | [] => Outcome::Pending,
       | [message] if message.downcast_ref::<&str>() == Some(&"reply") => Outcome::Replied,
+      | [message] if is_reply_failure(message) => Outcome::Failed,
       | [message] if is_timed_out_failure(message) => Outcome::TimedOut,
       | other => return Err(IllegalStateException::new(format!("unexpected ask result {other:?}")).into()),
     })
@@ -196,6 +212,7 @@ impl Fixture {
 enum Outcome {
   Pending,
   Replied,
+  Failed,
   TimedOut,
 }
 
@@ -276,7 +293,7 @@ fn an_ask_rejects_each_mutant_of_its_pipe() {
     |model, rust| (model.first.failures, model.second.failures) != (rust.first.failures, rust.second.failures);
   let replies: fn(&PipeState, &PipeState) -> bool =
     |model, rust| (model.first.replies, model.second.replies) != (rust.first.replies, rust.second.replies);
-  let mutants: [RunMutant<'_, PipeState>; 5] = [
+  let mutants: [RunMutant<'_, PipeState>; 6] = [
     // #1452: the termination of the asked recipient's system leaves the
     // deadline running, so the pending ask still expires.
     RunMutant {
@@ -290,10 +307,19 @@ fn an_ask_rejects_each_mutant_of_its_pipe() {
     // #1455: the expiry drops the recipients piped to before it.
     RunMutant {
       name: "expiry-drops-the-piped",
-      from: "else if (outcome == TimedOut) { ...p, failures: p.failures + 1 }\n    else p",
+      from: "else if (isFailureOutcome(outcome)) { ...p, failures: p.failures + 1 }\n    else p",
       to: "else p",
       run: "pipeThenExpireTest",
       at: "Expire",
+      differs: failures,
+    },
+    // #1863: a pre-deadline Status.Failure drops the recipients piped to before it.
+    RunMutant {
+      name: "fail-drops-the-piped",
+      from: "outcome == Failed or outcome == TimedOut",
+      to: "outcome == TimedOut",
+      run: "pipeThenFailTest",
+      at: "Fail",
       differs: failures,
     },
     // #1455: a pipe after the expiry sends nothing.
