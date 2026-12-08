@@ -29,7 +29,7 @@ use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal},
   context::ActorContext,
-  event::DeadLetter,
+  eventstream::DeadLetter,
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe};
 

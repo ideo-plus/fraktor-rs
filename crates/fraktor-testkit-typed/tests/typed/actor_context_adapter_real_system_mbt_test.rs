@@ -30,7 +30,7 @@ use fraktor_actor_kernel::kernel::routing::TimeoutException;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors},
-  event::{DeadLetter, UnhandledMessage},
+  eventstream::{DeadLetter, UnhandledMessage},
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe};
 use serde::Deserialize;
