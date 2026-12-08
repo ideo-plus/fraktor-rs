@@ -1400,7 +1400,7 @@ fn deliver_subscription_notice(
     register,
     bus: bus.downgrade(),
   };
-  executor.deliver(Envelope::new(watcher.clone(), Message::new(notice), watcher.clone()), None);
+  executor.deliver(watcher.clone(), Message::new(notice), watcher.clone(), None);
 }
 
 #[test]
@@ -7623,9 +7623,10 @@ fn stop_with_debug_in_flight(same_stream: bool) {
       subscriber: target.clone(),
       register: true,
     };
-    Envelope::new(actor.clone(), Message::new(notice), sender)
+    (actor.clone(), Message::new(notice), sender)
   };
-  executor.deliver(register(&publishing_bus, &publishing_actor, target.clone()), None);
+  let (recipient, message, notice_sender) = register(&publishing_bus, &publishing_actor, target.clone());
+  executor.deliver(recipient, message, notice_sender, None);
   let publication = executor.take_unsubscriber_debug().expect("the first Register produces watching");
 
   // This sender is carried only by the second envelope once stop_all clears the
@@ -7633,11 +7634,13 @@ fn stop_with_debug_in_flight(same_stream: bool) {
   let sender = executor.function_ref("registerSender", |_: Option<&ActorRef>, _: Message| {});
   let boundary = Arc::downgrade(sender.boundary().unwrap());
   if same_stream {
-    executor.deliver(register(&publishing_bus, &publishing_actor, sender), None);
+    let (recipient, message, notice_sender) = register(&publishing_bus, &publishing_actor, sender);
+    executor.deliver(recipient, message, notice_sender, None);
   } else {
     let other_bus = EventStreamBus::new();
     let other_actor = executor.function_ref("independent", |_: Option<&ActorRef>, _: Message| {});
-    executor.deliver(register(&other_bus, &other_actor, sender), None);
+    let (recipient, message, notice_sender) = register(&other_bus, &other_actor, sender);
+    executor.deliver(recipient, message, notice_sender, None);
   }
   executor.stop_all();
   assert!(boundary.upgrade().is_none(), "stop_all retained the sender of the second Register");
@@ -9998,7 +10001,8 @@ fn a_valid_user_guardian_watch_delivery_clears_the_failure_sender() {
   executor.watch_with(&user, &target, "custom-notice");
   let delivery = executor.boundary.poll().unwrap();
   assert!(delivery.message().downcast_ref::<UserGuardianWatchDelivery>().is_some());
-  assert!(executor.deliver(delivery, None));
+  let (recipient, message, sender) = delivery.into_parts();
+  assert!(executor.deliver(recipient.unwrap(), message, sender, None));
   assert!(executor.inner.with(|s| s.user_guardian_pending_watches.is_empty()));
   assert_eq!(
     executor.inner.with(|s| s.user_guardian_last_sender.clone()),

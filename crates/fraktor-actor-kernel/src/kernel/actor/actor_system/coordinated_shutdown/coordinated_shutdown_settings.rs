@@ -118,7 +118,23 @@ impl CoordinatedShutdownSettings {
   /// Returns the settings `reference.conf` describes, the validated
   /// [`CoordinatedShutdownConfig::default`].
   pub fn defaults() -> Self {
-    Self::try_from(CoordinatedShutdownConfig::default()).expect("the phases of reference.conf form a chain")
+    let config = CoordinatedShutdownConfig::default();
+    let phases: BTreeMap<String, ShutdownPhase> = config
+      .phases
+      .into_iter()
+      .map(|(name, phase)| (name, Self::resolve_phase(phase, config.default_phase_timeout)))
+      .collect();
+    Self {
+      close_actor_system_timeout: config.close_actor_system_timeout,
+      terminate_actor_system: config.terminate_actor_system,
+      exit_process: config.exit_process,
+      exit_code: config.exit_code,
+      run_by_shutdown_hook: config.run_by_shutdown_hook,
+      run_by_actor_system_terminate: config.run_by_actor_system_terminate,
+      reason_overrides: config.reason_overrides,
+      phases,
+      ordered_phases: CoordinatedShutdownConfig::reference_ordered_phase_names(),
+    }
   }
 
   /// Returns these settings with `timeout` as the

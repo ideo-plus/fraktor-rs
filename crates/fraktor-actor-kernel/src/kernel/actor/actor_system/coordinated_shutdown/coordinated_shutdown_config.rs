@@ -19,6 +19,7 @@
 use alloc::{
   collections::{BTreeMap, BTreeSet},
   string::{String, ToString},
+  vec::Vec,
 };
 use core::{any::TypeId, time::Duration};
 
@@ -77,6 +78,13 @@ pub struct CoordinatedShutdownConfig {
   pub reason_overrides: BTreeMap<TypeId, ShutdownReasonOverride>,
   /// The phases by name (`phases`).
   pub phases: BTreeMap<String, ShutdownPhaseConfig>,
+}
+
+impl CoordinatedShutdownConfig {
+  /// Returns the phase names of `reference.conf` in their dependency order.
+  pub(super) fn reference_ordered_phase_names() -> Vec<String> {
+    REFERENCE_PHASES.iter().map(|&(name, _, _)| String::from(name)).collect()
+  }
 }
 
 impl Default for CoordinatedShutdownConfig {

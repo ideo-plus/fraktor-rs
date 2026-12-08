@@ -87,7 +87,8 @@ fn user_guardian_watch_does_not_deliver_a_duplicate_or_stale_ticket() {
   executor.run_until_idle();
   assert_eq!(executor.inner.with(|s| s.user_guardian_last_sender.clone()), Some(replacement.clone()));
 
-  assert!(executor.deliver(old_delivery, None));
+  let (recipient, message, sender) = old_delivery.into_parts();
+  assert!(executor.deliver(recipient.unwrap(), message, sender, None));
   assert_eq!(
     executor.inner.with(|s| s.user_guardian_last_sender.clone()),
     Some(replacement.clone()),
