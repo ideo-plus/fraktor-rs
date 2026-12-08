@@ -206,11 +206,10 @@ impl<E, B: BackingQueue<Tagged<E>>> BoundedBlockingQueue<E, B> {
     let mut held = self.hold();
     loop {
       if !held.borrow().is_empty() {
-        let element = held
-          .borrow()
-          .poll()
-          .expect("requirement failed: a backing queue that is not empty gives an element")
-          .into_element();
+        let Some(tagged) = held.borrow().poll() else {
+          panic!("requirement failed: a backing queue that is not empty gives an element");
+        };
+        let element = tagged.into_element();
         self.not_full.signal();
         return element;
       }
