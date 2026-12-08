@@ -258,6 +258,7 @@ module test_actor_ref {
 
   action sendUser = all {
     phase != "stopped",
+    ctd implies not(stopPending),
     userSent < MaxUser,
     (not(ctd)) implies mailbox.length() < MaxQueue,
     ctd' = ctd,
@@ -288,6 +289,7 @@ module test_actor_ref {
   // running. A read of a stopped actor sends nothing and finishes by panicking.
   action startReadWith(readsRearm: bool): bool = all {
     not(reading),
+    ctd implies not(stopPending),
     lastSeq < MaxSeq,
     (not(ctd)) implies mailbox.length() < MaxQueue,
     val seq = lastSeq + 1
