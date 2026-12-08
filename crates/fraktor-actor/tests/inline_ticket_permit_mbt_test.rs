@@ -120,6 +120,11 @@ impl Actor for WorkerActor {
   }
 }
 
+struct ExternalWaiter {
+  handle: std::thread::JoinHandle<()>,
+  done_rx: mpsc::Receiver<Result<(), String>>,
+}
+
 struct ReplayHarness {
   _system_a: ActorSystem,
   system_b: ActorSystem,
@@ -134,7 +139,7 @@ struct ReplayHarness {
   owner: [i64; 3],
   delivered_count: i64,
   ticket_refused: bool,
-  external_waiter: Option<std::thread::JoinHandle<()>>,
+  external_waiter: Option<ExternalWaiter>,
 }
 
 impl ReplayHarness {
@@ -312,11 +317,36 @@ impl ReplayHarness {
       }
     } else if caller_can_wait {
       // External thread holding no permit waits for B's busy permit.
+      let (started_tx, started_rx) = mpsc::channel();
+      let (done_tx, done_rx) = mpsc::channel();
       let target = self.target_b.clone();
       let dead_letters = self.system_b.dead_letters();
-      self.external_waiter = Some(std::thread::spawn(move || {
-        target.tell("from-external", dead_letters);
-      }));
+      let handle = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+          target.tell("from-external", dead_letters);
+        }))
+        .map_err(|_| String::from("external tell panicked"));
+        done_tx.send(result).unwrap();
+      });
+      started_rx.recv_timeout(WAIT).expect("external waiter started");
+      match done_rx.recv_timeout(Duration::from_millis(50)) {
+        | Ok(Err(_)) => {
+          handle.join().expect("external waiter thread joined");
+          self.ticket_refused = true;
+          return Observation {
+            obs: String::from("refuse"),
+            last: 5,
+            delivered: self.delivered_count,
+            ticket_refused: true,
+          };
+        },
+        | Ok(Ok(())) => panic!("external caller must wait while B's permit is held"),
+        | Err(mpsc::RecvTimeoutError::Timeout) => {},
+        | Err(mpsc::RecvTimeoutError::Disconnected) => panic!("external waiter disconnected unexpectedly"),
+      }
+      assert!(self.delivered_b_rx.try_recv().is_err(), "external message must wait until B's permit is released");
+      self.external_waiter = Some(ExternalWaiter { handle, done_rx });
       Observation {
         obs: String::from("wait"),
         last: 3,
@@ -345,6 +375,17 @@ impl ReplayHarness {
       }
     }
   }
+  fn finish(&mut self) {
+    if let Some(waiter) = self.external_waiter.take() {
+      if let Some(tx) = self.release_b_tx.take() {
+        let _ = tx.send(());
+      }
+      let outcome = waiter.done_rx.recv_timeout(WAIT).expect("external waiter completed after permit release");
+      assert_eq!(outcome, Ok(()), "external caller tell must succeed after permit release");
+      waiter.handle.join().expect("external waiter thread must not panic");
+      self.delivered_b_rx.recv_timeout(WAIT).expect("external message delivered after permit release");
+    }
+  }
 }
 
 impl Drop for ReplayHarness {
@@ -352,8 +393,12 @@ impl Drop for ReplayHarness {
     if let Some(tx) = self.release_b_tx.take() {
       let _ = tx.send(());
     }
-    if let Some(handle) = self.external_waiter.take() {
-      let _ = handle.join();
+    if let Some(waiter) = self.external_waiter.take() {
+      if std::thread::panicking() {
+        let _ = waiter.handle.join();
+      } else {
+        waiter.handle.join().expect("external waiter thread must not panic");
+      }
     }
   }
 }
@@ -372,6 +417,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
       return Err(Difference { action: step.action.clone(), model, actual });
     }
   }
+  harness.finish();
   Ok(())
 }
 
