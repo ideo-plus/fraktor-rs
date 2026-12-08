@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "shared_lean_paths": [
+    "tools/lean/lakefile.lean",
+    "tools/lean/lean-toolchain",
+    "tools/lean/lake-manifest.json",
+    "tools/lean/HeavyQueueGuard.lean"
+  ],
+  "targets": [
+    {
+      "name": "FraktorBits",
+      "lake_target": "FraktorBits",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/FraktorBits.lean",
+        "tools/lean/FraktorBits/*"
+      ],
+      "axioms_file": null
+    },
+    {
+      "name": "ChildSelection",
+      "lake_target": "ChildSelection",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel/src/kernel/actor_ref/actor_uid.rs",
+        "crates/fraktor-actor-kernel/src/kernel/actor_ref/parent_cell.rs",
+        "crates/fraktor-actor-kernel/src/kernel/actor_ref/single_child.rs",
+        "crates/fraktor-actor-kernel/src/kernel/actor_ref/uid_selector.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/ChildSelection.lean",
+        "tools/lean/ChildSelection/*"
+      ],
+      "axioms_file": null
+    },
+    {
+      "name": "RoundUp",
+      "lake_target": "RoundUp",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel/src/kernel/scheduler/round_up.rs",
+        "crates/fraktor-actor-port/src/time.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/RoundUp.lean",
+        "tools/lean/RoundUp/*",
+        "tools/lean/CoreTime.lean",
+        "tools/lean/RoundUpModel.lean"
+      ],
+      "axioms_file": null
+    },
+    {
+      "name": "TokenBucket",
+      "lake_target": "TokenBucket",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel/src/kernel/token_bucket/token_bucket_value.rs",
+        "crates/fraktor-actor-port/src/time.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/TokenBucket.lean",
+        "tools/lean/TokenBucket/*",
+        "tools/lean/CoreTime.lean"
+      ],
+      "axioms_file": null
+    },
+    {
+      "name": "RestartHistory",
+      "lake_target": "RestartHistory",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/*"
+      ],
+      "lean_paths": [
+        "tools/lean/RestartHistory.lean",
+        "tools/lean/RestartHistory/*"
+      ],
+      "axioms_file": "RestartHistory/Axioms.lean"
+    },
+    {
+      "name": "SynCheck",
+      "lake_target": "SynCheck",
+      "rust_paths": [
+        "tools/syn-check/judge/*"
+      ],
+      "lean_paths": [
+        "tools/lean/syn-check/*"
+      ],
+      "axioms_file": "syn-check/Axioms.lean"
+    },
+    {
+      "name": "LedgerDomain",
+      "lake_target": "LedgerDomain",
+      "rust_paths": [
+        "tools/ledger-domain/*"
+      ],
+      "lean_paths": [
+        "tools/lean/ledger-domain/*"
+      ],
+      "axioms_file": "ledger-domain/LedgerDomain/Axioms.lean"
+    }
+  ]
+}
