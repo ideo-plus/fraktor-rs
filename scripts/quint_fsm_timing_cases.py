@@ -18,6 +18,8 @@ INVARIANTS = [
     "singleFiresOnce",
     "repeatStaysInTable",
     "namedDispatchMatches",
+    "repliesMatchTransition",
+    "unhandledMatchesInstalledHandler",
 ]
 
 
@@ -174,6 +176,26 @@ MUTANTS = [
     Mutant("M39", "the delay limit is computed with a fixed 10 ms tick (#389)", [
         ("timerDelayAccepted", "delayLimitMs(tickMs)", "delayLimitMs(DefaultTickMs)")],
         {"configuredTickNamedDelayLimitTest", "stateDeadlineCheckedAfterTransitionTest"}),
+    Mutant("M40", "initialize() drops the initial state's default timeout (#1890)", [
+        ("initWithState", "initWithStateWith(initialState, ov, selectionShouldArm(initialState, ov))",
+         "initWithStateWith(initialState, ov, false)")],
+        {"initializeArmsDefaultTimeoutTest", "initializeOverrideAfterArmsOnNoDefaultTest"}),
+    Mutant("M41", "replying delivers replies in prepended (reversed) order (#1890)", [
+        ("receiveOrdinaryReplying", "val delivered = if (ValidStates.contains(effTarget)) reqReplies else []",
+         "val delivered = if (ValidStates.contains(effTarget)) reverseList(reqReplies) else []")],
+        {"repliesMatchTransition", "replyingDeliversInRegistrationOrderTest"}),
+    Mutant("M42", "goto(SNonExistent).replying(...) still sends replies (#1890)", [
+        ("receiveOrdinaryReplying", "val delivered = if (ValidStates.contains(effTarget)) reqReplies else []",
+         "val delivered = reqReplies")],
+        {"repliesMatchTransition", "replyingOnMissingStateDeliversNothingTest"}),
+    Mutant("M43", "stop().replying(...) drops replies before terminate (#1890)", [
+        ("receiveStopReplying", "receiveStopReplyingWith(reason, replies, replies)",
+         "receiveStopReplyingWith(reason, replies, [])")],
+        {"replyingOnStopDeliversBeforeTerminateTest"}),
+    Mutant("M44", "whenUnhandled ignores installed custom handler (#1890)", [
+        ("receiveUnhandled", 'receiveUnhandledWith(ev, "customA", Goto, SWithTimeoutA)',
+         'receiveUnhandledWith(ev, "default", Unhandled, state)')],
+        {"unhandledMatchesInstalledHandler", "whenUnhandledReplacementOverwritesPreviousTest"}),
 ]
 
 # (b): one predicate per action and branch of `step`.
@@ -183,6 +205,9 @@ WITNESSES = {
     "wOrdinaryArmsDefault": 'lastAction == "ordinary" and lastOverride == NoOverride and liveSid != -1',
     "wOrdinaryArmsNothing": 'lastAction == "ordinary" and ValidStates.contains(lastTarget) and liveSid == -1',
     "wOrdinaryNonexistent": 'lastAction == "ordinary" and not(ValidStates.contains(lastTarget))',
+    "wOrdinaryReplying": 'lastAction == "ordinaryReplying" and deliveredReplies == [1, 2]',
+    "wReplaceWhenUnhandled": 'lastAction == "replaceWhenUnhandled"',
+    "wReceiveUnhandled": 'lastAction == "receiveUnhandled"',
     "wStartNew": 'lastAction == "start:new"',
     "wStartReplace": 'lastAction == "start:replace"',
     "wCancelPresent": 'lastAction == "cancel:present"',
