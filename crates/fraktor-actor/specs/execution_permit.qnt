@@ -623,12 +623,10 @@ module execution_permit {
     if (usesTryLend) all {
       idle(t),
       keepWaits,
-      depth' = depth,
-      frameSys' = frameSys,
-      frameTake' = frameTake,
-      takenAt' = takenAt,
-      owner' = owner,
-      last' = if (held(t, s)) REUSED else if (owner.get(s) == 0) TAKEN else REFUSED,
+      keepFrames,
+      keepTaken,
+      keepOwners,
+      last' = if (held(t, s)) REUSED else if (ownerOf(s) == 0) TAKEN else REFUSED,
       lastThread' = t,
       lastSystem' = s,
     } else call(t, s)
@@ -741,7 +739,7 @@ module execution_permit {
 
   // A deadline-bounded wait on thread 2 never blocks waiting for system 1's
   // permit while a pool worker holds it (#2008).
-  val InvDeadlineWaitNeverBlocksOnPermit = waiting.get(2) == 0 and waiters.get(1) == 0
+  val InvDeadlineWaitNeverBlocksOnPermit = w2 == 0 and wt1 == 0
 
   val invariant = oneDriver and ownerMatchesRecord and recordNamesATake and framesMatchRecord and deadLettersAnswer
     and waiterHoldsNothing and noWaitCycle and noFreePermitWithWaiters and waitersMatchWaiting and noWaitOnASleeper
@@ -993,10 +991,10 @@ module execution_permit {
   // holds the permit, so it never blocks and can reach its deadline (#2008).
   run deadlineWaitUsesTryLendTest =
     initPooledOne
-      .then(call(1, 1)).expect(last == TAKEN and owner.get(1) == 1 and InvDeadlineWaitNeverBlocksOnPermit)
-      .then(tryLendProbe(2, 1)).expect(last == REFUSED and owner.get(1) == 1 and InvDeadlineWaitNeverBlocksOnPermit and invariant)
-      .then(leave(1)).expect(last == RETURNED and owner.get(1) == 0 and InvDeadlineWaitNeverBlocksOnPermit and invariant)
-      .then(tryLendProbe(2, 1)).expect(last == TAKEN and owner.get(1) == 0 and InvDeadlineWaitNeverBlocksOnPermit and invariant)
+      .then(call(1, 1)).expect(last == TAKEN and o1 == 1 and InvDeadlineWaitNeverBlocksOnPermit)
+      .then(tryLendProbe(2, 1)).expect(last == REFUSED and o1 == 1 and InvDeadlineWaitNeverBlocksOnPermit and invariant)
+      .then(leave(1)).expect(last == RETURNED and o1 == 0 and InvDeadlineWaitNeverBlocksOnPermit and invariant)
+      .then(tryLendProbe(2, 1)).expect(last == TAKEN and o1 == 0 and InvDeadlineWaitNeverBlocksOnPermit and invariant)
 
   // Negative control: probing with blocking `lend` (`call`) on a pooled system
   // while the worker holds the permit violates `InvDeadlineWaitNeverBlocksOnPermit`.
