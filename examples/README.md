@@ -37,6 +37,10 @@ uv run python3 scripts/check_examples_output.py
 | 05 | `classic_supervision_strategies` | 監督戦略（`OneForOneStrategy` / `AllForOneStrategy`・4 決定・エスカレーション・既定 decider フォールバック） | 中級 | classic | `docs/src/test/scala/docs/actor/FaultHandlingDocSpec.scala` |
 | 06 | `classic_fault_handling_sample` | 監督完成アプリ（`Listener`・`Worker`・`CounterService`・`Counter`・`Storage`・再起動上限と再接続） | 実践 | classic | `docs/src/test/scala/docs/actor/FaultHandlingDocSample.scala` |
 | 07 | `classic_coordinated_shutdown` | `CoordinatedShutdown`（フェーズ実行・`add_task`・`add_cancellable_task`・`add_actor_termination_task`・カスタム `Reason`） | 中級 | classic | `docs/src/test/scala/docs/actor/typed/CoordinatedActorShutdownSpec.scala`, `docs/src/test/scala/docs/actor/ActorDocSpec.scala` |
+| 08 | `classic_event_bus` | `EventBus` 4 分類器（`LookupEventBus`・`SubchannelClassification`・`ScanningEventBus`・`ActorEventBus`） | 中級 | classic | `docs/src/test/scala/docs/event/EventBusDocSpec.scala` |
+| 09 | `classic_event_stream_dead_letter` | `EventStream` 親クラス購読・`DeadLetter` 購読と `DeadLetterSuppression` 抑制 | 中級 | classic | `docs/src/test/scala/docs/event/LoggingDocSpec.scala` |
+| 10 | `classic_testkit_guide`（結合試験） | classic TestKit（`FraktorSpec`・`TestProbe`・`within`・`TestActorRef`・`TestFsmRef`・`EventFilter`・親子試験） | 中級 | classic | `docs/src/test/scala/docs/testkit/TestkitDocSpec.scala`, `docs/src/test/scala/docs/testkit/ParentChildSpec.scala` |
 
+結合試験形式のサンプルは `cargo test -p fraktor-examples --test classic_testkit_guide` で個別に実行できます。
 後続のサンプル追加 PR では、`01` 以降の番号を順に追記してください。
 原典が存在しないサンプルには「Pekko 原典なし（fraktor の拡張）」と記載します。
