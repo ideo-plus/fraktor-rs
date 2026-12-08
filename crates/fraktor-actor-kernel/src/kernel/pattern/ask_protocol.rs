@@ -729,9 +729,11 @@ impl ActorRef {
       let reply = reply.clone();
       let dead_letters = dead_letters.clone();
       move |sender: &ActorRef, message: Message| {
-        expire_if_due(&reply);
-        // A message that finds the ask complete while the address is still
-        // open goes to dead letters as it is (`alreadyCompleted`, L626-628).
+        // `AskSink::deliver` checks the deadline under the reply lock, so a
+        // reply that discovers a passed deadline finishes the ask as timed out
+        // and returns `Ok(())` without publishing a dead letter. Only a message
+        // that finds the ask already ended while the address is still open goes
+        // to dead letters as it is (`alreadyCompleted`, L626-628).
         if let Err(ReplyOutcome::Reply(message)) = reply.try_finish(ReplyOutcome::Reply(message)) {
           if let Some(dead_letters) = &dead_letters {
             dead_letters.send_message(message, sender.clone());
