@@ -406,7 +406,8 @@ module execution_permit {
   }
 
   // A sleeping thread wakes and takes the permit back, or waits for it
-  // behind the callers that came first.
+  // behind the callers that came first. A thread that slept holding it
+  // (the broken version) still holds it.
   action wake(t: int): bool = all {
     waitOf(t) == 0,
     sleepOf(t) != 0,
@@ -418,7 +419,13 @@ module execution_permit {
       sl2' = if (t == 2) 0 else sl2,
       lastThread' = t,
       lastSystem' = s,
-      if (ownerOf(s) == 0) all {
+      if (held(t, s)) all {
+        keepFrames,
+        keepTaken,
+        keepOwners,
+        keepWait,
+        last' = REUSED,
+      } else if (ownerOf(s) == 0) all {
         takePermit(t, s),
         last' = TAKEN,
         keepWait,
@@ -845,6 +852,13 @@ module execution_permit {
   run bugSleepHoldingStallsTheWaiterTest =
     initWith(Set(1)).then(call(1, 1)).then(bugSleepHolding(1))
       .then(call(2, 1)).expect(last == WAITING and not(noWaitOnASleeper))
+
+  // A thread that slept holding the permit still holds it on wake and can
+  // return it afterwards.
+  run bugSleepHoldingWakeReusesPermitTest =
+    initWith(Set(1)).then(call(1, 1)).then(bugSleepHolding(1))
+      .then(wake(1)).expect(last == REUSED and o1 == 1 and w1 == 0 and sl1 == 0 and invariant)
+      .then(leave(1)).expect(last == RETURNED and o1 == 0 and invariant)
 
   // #259: a caller waits while a calling-thread run of another thread holds
   // the permit of a system without a pool, and takes it when the run gives
