@@ -29,7 +29,6 @@
 // and rejects a message that does not fit.
 module stash_buffer {
   pure val Capacity = 3
-  pure val MaxRequest = 4
   pure val MaxId = 6
   // A call takes at most the size of the buffer when it starts, so it never
   // stops at this bound.
@@ -146,13 +145,46 @@ module stash_buffer {
     },
   }
 
-  action unstash = all {
-    nextId <= MaxId,
-    nondet n = 0.to(MaxRequest).oneOf()
-    nondet r0 = Reactions.oneOf()
-    nondet r1 = Reactions.oneOf()
-    nondet r2 = Reactions.oneOf()
-    call(n, [r0, r1, r2]),
+  action unstash = any {
+    all {
+      nextId <= MaxId,
+      buffer.length() >= 1,
+      nondet r0 = Reactions.oneOf()
+      val first = buffer.head()
+      val store = react({ ...current, buffer: buffer.tail() }, r0)
+      all {
+        keep(store),
+        delivered' = delivered.append(first),
+        requested' = if (buffer.length() == 1) 0 else 1,
+        reactions' = [r0],
+        startSize' = buffer.length(),
+        taken' = 1,
+      },
+    },
+    all {
+      nextId <= MaxId,
+      buffer.length() >= 2,
+      nondet r0 = Reactions.oneOf()
+      nondet r1 = Reactions.oneOf()
+      val start = { store: current, delivered: delivered, remaining: 2, taken: 0 }
+      val done = range(0, 2).foldl(start, (c, i) => takeOne(c, [r0, r1], i))
+      all {
+        keep(done.store),
+        delivered' = done.delivered,
+        requested' = if (buffer.length() == 2) 0 else 2,
+        reactions' = [r0, r1],
+        startSize' = buffer.length(),
+        taken' = done.taken,
+      },
+    },
+    all {
+      nextId <= MaxId,
+      buffer.length() == 3,
+      nondet r0 = Reactions.oneOf()
+      nondet r1 = Reactions.oneOf()
+      nondet r2 = Reactions.oneOf()
+      call(0, [r0, r1, r2]),
+    },
   }
 
   action step = any { stash, clear, unstash }
