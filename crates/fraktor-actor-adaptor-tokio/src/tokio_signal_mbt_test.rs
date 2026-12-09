@@ -231,7 +231,7 @@ impl<'a> Driver<'a> {
         self.first_woken_by_notify = false;
         if let Some(mut parked) = self.parked_first_notified.take() {
           assert!(parked.poll_ready(), "first waiter Notified must be Ready after notify_waiters");
-          if self.signal.raised.swap(false, Ordering::SeqCst) {
+          if self.signal.wait(Duration::ZERO) {
             self.waiter_phase = "GotTrue";
             self.consume_count += 1;
           } else {
@@ -282,7 +282,7 @@ impl<'a> Driver<'a> {
         let mut parked = self.parked_second_notified.take().expect("second waiter Notified parked");
         assert!(parked.poll_ready(), "second waiter Notified must be Ready after notify_waiters");
         self.second_woken_by_notify = false;
-        if self.signal.raised.swap(false, Ordering::SeqCst) {
+        if self.signal.wait(Duration::ZERO) {
           self.second_waiter_phase = "GotTrue";
           self.consume_count += 1;
         } else {
