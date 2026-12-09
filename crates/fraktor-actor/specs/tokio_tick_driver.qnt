@@ -245,6 +245,16 @@ module tokio_tick_driver {
       .then(completeShutdown)
       .expect(invariant and s.taskSlot == FinishedOk and s.shutdownOkCount == 2)
 
+  run concurrentShutdownBothCompleteTest =
+    init
+      .then(beginStep)
+      .then(beginShutdown)
+      .then(beginShutdown)
+      .then(stepStopped)
+      .then(completeShutdown)
+      .then(completeShutdown)
+      .expect(invariant and s.taskSlot == FinishedOk and s.shutdownOkCount == 2)
+
   run concurrentAndCancelledShutdownRetryTest =
     init
       .then(beginStep)

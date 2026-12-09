@@ -26,6 +26,7 @@ FIXTURE = Fixture(
     out="crates/fraktor-actor-adaptor-tokio/tests/tokio_tick_driver_traces.json",
     runs=(
         "advanceSleepAndShutdownIdempotentTest",
+        "concurrentShutdownBothCompleteTest",
         "concurrentAndCancelledShutdownRetryTest",
         "panicPropagatesIdempotentlyTest",
         "dropClosesSleepingDriverTest",

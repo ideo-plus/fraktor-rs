@@ -136,6 +136,7 @@ struct Row {
 #[serde(rename_all = "camelCase")]
 struct Traces {
   advance_sleep_and_shutdown_idempotent_test: Vec<Row>,
+  concurrent_shutdown_both_complete_test: Vec<Row>,
   concurrent_and_cancelled_shutdown_retry_test: Vec<Row>,
   panic_propagates_idempotently_test: Vec<Row>,
   drop_closes_sleeping_driver_test: Vec<Row>,
@@ -148,6 +149,7 @@ fn trace(name: &str) -> Vec<Row> {
   let traces: Traces = itf::from_str(include_str!("tokio_tick_driver_traces.json")).expect("the Quint fixture decodes");
   match name {
     | "advanceSleepAndShutdownIdempotentTest" => traces.advance_sleep_and_shutdown_idempotent_test,
+    | "concurrentShutdownBothCompleteTest" => traces.concurrent_shutdown_both_complete_test,
     | "concurrentAndCancelledShutdownRetryTest" => traces.concurrent_and_cancelled_shutdown_retry_test,
     | "panicPropagatesIdempotentlyTest" => traces.panic_propagates_idempotently_test,
     | "dropClosesSleepingDriverTest" => traces.drop_closes_sleeping_driver_test,
@@ -250,6 +252,19 @@ async fn wait_wheel_released(wheel: &Arc<ScriptedWheel>, target_count: usize) {
   }
 }
 
+async fn poll_any_shutdown(pending: &mut Vec<ShutdownFuture>) -> Result<(), Arc<JoinError>> {
+  poll_fn(|cx| {
+    for idx in 0..pending.len() {
+      if let Poll::Ready(result) = pending[idx].as_mut().poll(cx) {
+        drop(pending.swap_remove(idx));
+        return Poll::Ready(result);
+      }
+    }
+    Poll::Pending
+  })
+  .await
+}
+
 fn replay(name: &str) -> Option<String> {
   let runtime =
     Builder::new_multi_thread().worker_threads(2).enable_time().build().expect("multi-thread runtime builds");
@@ -278,7 +293,10 @@ fn replay(name: &str) -> Option<String> {
           decision_tx.send(StepDecision::Sleep(LONG_SLEEP)).expect("send Sleep");
           left_rx.recv_timeout(STEP_TIMEOUT).expect("stepSleeps finishes");
           tokio::time::sleep(Duration::from_millis(5)).await;
-          observed.driver_phase = "Sleeping";
+          let expected_alive_refs = if driver.is_some() { 2 } else { 1 };
+          let still_sleeping =
+            Arc::strong_count(&wheel) > expected_alive_refs && !wheel.in_step.load(Ordering::Acquire);
+          observed.driver_phase = if still_sleeping { "Sleeping" } else { "Exited" };
         },
         | "stepStopped" => {
           decision_tx.send(StepDecision::Stopped).expect("send Stopped");
@@ -318,8 +336,10 @@ fn replay(name: &str) -> Option<String> {
           let result = if let Some(ready) = ready_shutdowns.pop() {
             ready
           } else {
-            let fut = pending_shutdowns.pop().expect("a pending shutdown future exists");
-            tokio::time::timeout(STEP_TIMEOUT, fut).await.expect("shutdown completes within timeout")
+            assert!(!pending_shutdowns.is_empty(), "a pending shutdown future exists");
+            tokio::time::timeout(STEP_TIMEOUT, poll_any_shutdown(&mut pending_shutdowns))
+              .await
+              .expect("shutdown completes within timeout")
           };
           observed.record_outcome(&result);
         },
@@ -352,6 +372,7 @@ fn replay(name: &str) -> Option<String> {
 fn tokio_tick_driver_replays_selected_runs() {
   for name in [
     "advanceSleepAndShutdownIdempotentTest",
+    "concurrentShutdownBothCompleteTest",
     "concurrentAndCancelledShutdownRetryTest",
     "panicPropagatesIdempotentlyTest",
     "dropClosesSleepingDriverTest",
@@ -363,17 +384,11 @@ fn tokio_tick_driver_replays_selected_runs() {
 #[test]
 fn tokio_tick_driver_rejects_control_mutants() {
   let lose_join = replay("loseJoinOnCancelControlTest").expect("loseJoinOnCancel must diverge");
-  assert!(lose_join.starts_with("completeShutdown:"), "expected divergence at completeShutdown, got: {lose_join}");
+  assert_eq!(lose_join, "completeShutdown: taskSlot: observed=FinishedOk expected=Running");
 
   let swallow_panic = replay("swallowPanicControlTest").expect("swallowPanic must diverge");
-  assert!(
-    swallow_panic.starts_with("completeShutdown:"),
-    "expected divergence at completeShutdown, got: {swallow_panic}"
-  );
+  assert_eq!(swallow_panic, "completeShutdown: taskSlot: observed=FinishedPanic expected=FinishedOk");
 
   let mutate_cached = replay("mutateCachedOutcomeControlTest").expect("mutateCachedOutcome must diverge");
-  assert!(
-    mutate_cached.starts_with("completeShutdown:"),
-    "expected divergence at completeShutdown, got: {mutate_cached}"
-  );
+  assert_eq!(mutate_cached, "completeShutdown: taskSlot: observed=FinishedPanic expected=FinishedOk");
 }

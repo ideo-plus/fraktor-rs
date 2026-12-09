@@ -370,20 +370,11 @@ fn tokio_spawner_replays_selected_runs() {
 #[test]
 fn tokio_spawner_rejects_control_mutants() {
   let drop_inline = replay("dropInlineOnWorkerControlTest").expect("dropInlineOnWorker must diverge");
-  assert!(
-    drop_inline.starts_with("invokeDetachedDropper:"),
-    "expected divergence at invokeDetachedDropper, got: {drop_inline}"
-  );
+  assert_eq!(drop_inline, "invokeDetachedDropper: dropperReturned: observed=true expected=false");
 
   let drop_no_ctx = replay("dropWithoutHandleEnterControlTest").expect("dropWithoutHandleEnter must diverge");
-  assert!(
-    drop_no_ctx.starts_with("invokeDetachedDropper:"),
-    "expected divergence at invokeDetachedDropper, got: {drop_no_ctx}"
-  );
+  assert_eq!(drop_no_ctx, "invokeDetachedDropper: dropHasRuntimeContext: observed=true expected=false");
 
   let blocking_on_worker = replay("blockingOnWorkerControlTest").expect("blockingOnWorker must diverge");
-  assert!(
-    blocking_on_worker.starts_with("spawnBlocking:"),
-    "expected divergence at spawnBlocking, got: {blocking_on_worker}"
-  );
+  assert_eq!(blocking_on_worker, "spawnBlocking: blockingOnWorker: observed=false expected=true");
 }
