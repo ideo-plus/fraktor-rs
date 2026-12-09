@@ -84,7 +84,10 @@ use crate::kernel::{
   actor::actor_system::RejectedExecutionException,
   actor::address::{ActorPathExtractor, RelativeActorPath},
   actor::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
-  actor::supervision::{CauseLink, Directive, ErrorCause, FailureCause, FailureKind, SupervisorStrategy},
+  actor::supervision::{
+    run_actor_hook, ActorError, CauseLink, Directive, ErrorCause, FailureCause, FailureKind, HookOutcome,
+    SupervisorStrategy,
+  },
   actor::{
     deploy::Deployer,
     dispatch_settings::{
@@ -647,9 +650,9 @@ impl DeadLetterListenerActor {
 }
 
 impl crate::kernel::actor::Actor for DeadLetterListenerActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(event) = AnyDeadLetter::from_message(&message) else {
-      return;
+      return Ok(());
     };
     let now = self.now();
     let shared = self.shared.clone();
@@ -670,6 +673,7 @@ impl crate::kernel::actor::Actor for DeadLetterListenerActor {
       let me = context.self_ref();
       context.stop(&me);
     }
+    Ok(())
   }
 
   /// Restart must not run the default `post_stop`, which would unsubscribe
@@ -678,19 +682,23 @@ impl crate::kernel::actor::Actor for DeadLetterListenerActor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> Result<(), ActorError> {
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {}
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
+    Ok(())
+  }
 
   /// Mirrors `DeadLetterListener.postStop`, which unsubscribes itself
   /// (`DeadLetterListener.scala:69-70`).
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if let Some(bus) = self.bus.as_ref().and_then(|bus| bus.upgrade()) {
       bus.unsubscribe_all(&context.self_ref());
     }
+    Ok(())
   }
 }
 
@@ -4846,12 +4854,12 @@ impl SharedTables {
     let frame = self.enter_frame(target);
     let (outcome, _sender, death_pact) = cell.receive(self, message, sender, catcher.as_deref());
     let outcome = match (outcome, death_pact) {
-      | (RunOutcome::Failed { .. }, Some(exception)) => RunOutcome::Failed {
+      | (HookOutcome::Failed { .. }, Some(exception)) => RunOutcome::Failed {
         message: Some(String::from(exception.message())),
         cause_type: core::any::type_name::<DeathPactException>(),
         payload: Some(Box::new(exception)),
       },
-      | (outcome, _) => outcome,
+      | (outcome, _) => outcome.into_run_outcome(),
     };
     drop(frame);
     if let Some(mailbox) = &mailbox {
@@ -5376,22 +5384,15 @@ impl SharedTables {
       if creation_failure.is_some() { InitializationWrapper::CellCreation } else { InitializationWrapper::Creation };
     let outcome = {
       let mut context = ActorContext::new(&self_ref, dead_letters, self, &mut stack, &mut local);
-      let mut create = || match creation_failure.take() {
+      run_actor_hook(catcher.as_deref(), false, || match creation_failure.take() {
         | Some(payload) => crate::kernel::execution_host::resume_panic(payload),
         | None => cell.create(&mut context),
-      };
-      match catcher {
-        | Some(catcher) => catcher.run(&mut create),
-        | None => {
-          create();
-          RunOutcome::Completed
-        },
-      }
+      })
     };
     cell.restore_local_state(local);
     drop(frame);
     match outcome {
-      | RunOutcome::Completed => match self.check_receive_timeout(self_ref.key(), true) {
+      | HookOutcome::Completed => match self.check_receive_timeout(self_ref.key(), true) {
         | Ok(()) => {
           cell.restore_stack(stack);
           if self.is_debug_lifecycle() {
@@ -5424,7 +5425,7 @@ impl SharedTables {
           }
         },
       },
-      | RunOutcome::Failed { message, payload, .. } => {
+      | HookOutcome::Failed { message, cause, .. } => {
         cell.local.reset_incarnation();
         self.clear_receive_timeout(self_ref.key());
         cell.record_start_failure();
@@ -5434,7 +5435,7 @@ impl SharedTables {
           cause_name: ACTOR_INITIALIZATION_CAUSE,
           message,
           cause_type: core::any::type_name::<ActorInitializationException>(),
-          cause_payload: payload.map(ErrorCause::from_payload),
+          cause_payload: cause,
           original_actor: None,
           initialization_path: Some(Arc::new(CauseOrigin::new(self_ref.path(), wrapper))),
           restart_cause: None,
@@ -5969,20 +5970,12 @@ impl SharedTables {
     local.cancel_all_timers();
     let frame = self.enter_frame(&self_ref);
     let catcher = self.inner.with(|s| s.catcher.clone());
-    match catcher {
-      | Some(catcher) => {
-        let ran = {
-          let mut context = ActorContext::new(&self_ref, hook_sender, self, &mut stack, &mut local);
-          catcher.run(&mut || cell.post_stop_with_context(&mut context))
-        };
-        if let RunOutcome::Failed { message, cause_type, payload } = ran {
-          self.publish_cell_failure(&self_ref, cause_type, message.as_deref(), payload.map(ErrorCause::from_payload));
-        }
-      },
-      | None => {
-        let mut context = ActorContext::new(&self_ref, hook_sender, self, &mut stack, &mut local);
-        cell.post_stop_with_context(&mut context);
-      },
+    let ran = {
+      let mut context = ActorContext::new(&self_ref, hook_sender, self, &mut stack, &mut local);
+      run_actor_hook(catcher.as_deref(), false, || cell.post_stop_with_context(&mut context))
+    };
+    if let HookOutcome::Failed { message, cause_type, cause, .. } = ran {
+      self.publish_cell_failure(&self_ref, cause_type, message.as_deref(), cause);
     }
     local.reset_incarnation();
     cell.restore_local_state(local);
@@ -7245,8 +7238,8 @@ impl SharedTables {
     }
     self.fire_due_timers();
     match outcome {
-      | RunOutcome::Completed => Next::Continue,
-      | RunOutcome::Failed { message, cause_type, payload } => {
+      | HookOutcome::Completed => Next::Continue,
+      | HookOutcome::Failed { message, cause_type, cause, .. } => {
         cell.set_failed_message(Some(FailedMessage { sender, message: failed_payload, is_child_failure: false }));
         // A stop after a reply, which the message asked for before it
         // failed, wins: its `Terminate` is queued, and no decision applies.
@@ -7261,9 +7254,7 @@ impl SharedTables {
             core::any::type_name::<DeathPactException>(),
             Some(ErrorCause::from_payload(Box::new(exception))),
           ),
-          | None => {
-            (FailureKind::MessageHandling, cause_type, message, cause_type, payload.map(ErrorCause::from_payload))
-          },
+          | None => (FailureKind::MessageHandling, cause_type, message, cause_type, cause),
         };
         let failure = Failure {
           child: cell.self_ref(),
@@ -7454,26 +7445,19 @@ impl SharedTables {
     identify: &Identify,
     sender: ActorRef,
     catcher: Option<&dyn FailureCatcher>,
-  ) -> (RunOutcome, ActorRef, Option<DeathPactException>) {
+  ) -> (HookOutcome, ActorRef, Option<DeathPactException>) {
     // Pekko's `autoReceiveMessage` answers `Identify` before the
     // behaviour sees it, and `NotInfluenceReceiveTimeout` keeps the
     // deadline as it was.
     let target = cell.self_ref();
     let mut identity =
       Some(Message::new(ActorIdentity::from_message(identify.message_id().clone(), Some(target.clone()))));
-    let outcome = match catcher {
-      | Some(catcher) => catcher.run(&mut || {
-        if let Some(identity) = identity.take() {
-          sender.send_message(identity, target.clone());
-        }
-      }),
-      | None => {
-        if let Some(identity) = identity.take() {
-          sender.send_message(identity, target);
-        }
-        RunOutcome::Completed
-      },
-    };
+    let outcome = run_actor_hook(catcher, false, || {
+      if let Some(identity) = identity.take() {
+        sender.send_message(identity, target.clone());
+      }
+      Ok(())
+    });
     (outcome, sender, None)
   }
 
@@ -9051,14 +9035,7 @@ impl SharedTables {
       self.publish_debug(&target, "restarting");
     }
     self.unstash_cell(cell);
-    let reason = Self::failure_reason(
-      &target,
-      cause.cause_name,
-      cause.message.text(),
-      cause.cause_payload.clone(),
-      (cause.origin_path(), cause.initialization_wrapper()),
-    );
-    let reason_box: Box<dyn core::any::Any + Send> = Box::new(reason);
+    let reason = Self::restart_reason(&target, &cause);
     let catcher = self.inner.with(|s| s.catcher.clone());
     let mut old_stack = cell.take_stack();
     let mut local = cell.take_local_state();
@@ -9067,22 +9044,14 @@ impl SharedTables {
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let failed_message = cell.failed_message();
     let pre_restart_failed = if cell.is_failed_fatally() {
-      RunOutcome::Completed
+      HookOutcome::Completed
     } else {
       let mut context = ActorContext::new(&target, hook_sender, self, &mut old_stack, &mut local);
-      match catcher {
-        | Some(catcher) => {
-          catcher.run(&mut || cell.pre_restart(&mut context, reason_box.as_ref(), failed_message.as_ref()))
-        },
-        | None => {
-          cell.pre_restart(&mut context, reason_box.as_ref(), failed_message.as_ref());
-          RunOutcome::Completed
-        },
-      }
+      run_actor_hook(catcher.as_deref(), false, || cell.pre_restart(&mut context, &reason, failed_message.as_ref()))
     };
     cell.restore_local_state(local);
     drop(frame);
-    if let RunOutcome::Failed { message, payload, .. } = pre_restart_failed {
+    if let HookOutcome::Failed { message, cause: pre_cause, .. } = pre_restart_failed {
       let message_type = match cell.failed_message_type() {
         | Some(message_type) => alloc::format!("class {message_type}"),
         | None => String::from("None"),
@@ -9096,8 +9065,8 @@ impl SharedTables {
         ACTOR_LOG_CLASS,
         Self::log_text(message.as_deref()),
       );
-      if let Some(payload) = payload {
-        event = event.with_captured_cause(ErrorCause::from_payload(payload));
+      if let Some(captured) = pre_cause {
+        event = event.with_captured_cause(captured);
       }
       // `faultRecreate` logs it through `ActorCell.publish`
       // (dungeon/FaultHandling.scala:105-108).
@@ -9175,19 +9144,13 @@ impl SharedTables {
     let reason = Self::restart_reason(&target, &cause);
     let restarted = {
       let mut context = ActorContext::new(&target, dead_letters, self, &mut stack, &mut local);
-      match catcher {
-        | Some(catcher) => catcher.run(&mut || cell.restart(&mut context, &reason)),
-        | None => {
-          cell.restart(&mut context, &reason);
-          RunOutcome::Completed
-        },
-      }
+      run_actor_hook(catcher.as_deref(), false, || cell.restart(&mut context, &reason))
     };
     cell.restore_local_state(local);
     drop(frame);
     cell.restore_stack(stack);
     match restarted {
-      | RunOutcome::Completed => match self.check_receive_timeout(target.key(), true) {
+      | HookOutcome::Completed => match self.check_receive_timeout(target.key(), true) {
         | Ok(()) => {
           if self.is_debug_lifecycle() {
             self.publish_debug(&target, "restarted");
@@ -9220,7 +9183,7 @@ impl SharedTables {
           }
         },
       },
-      | RunOutcome::Failed { message, cause_type, payload } => {
+      | HookOutcome::Failed { message, cause_type, cause: restart_cause, .. } => {
         cell.mark_failed_fatally();
         cell.set_failed_message(None);
         drop(cell.take_stack());
@@ -9230,7 +9193,7 @@ impl SharedTables {
           cause_name: POST_RESTART_CAUSE,
           message,
           cause_type,
-          cause_payload: payload.map(ErrorCause::from_payload),
+          cause_payload: restart_cause,
           original_actor: None,
           initialization_path: None,
           restart_cause: Some(Box::new((target.path(), cause.clone()))),

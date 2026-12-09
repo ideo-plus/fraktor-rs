@@ -20,13 +20,16 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
-use crate::kernel::{actor::ActorContext, message::Message};
+use crate::kernel::{
+  actor::{supervision::ActorError, ActorContext},
+  message::Message,
+};
 
 /// One behaviour frame that can answer a message.
 ///
 /// It reads and writes the context of the delivery it handles, so it can
 /// `become` or `unbecome` again while it runs.
-pub(crate) type Frame = Box<dyn FnMut(&mut ActorContext<'_>, Message) + Send + 'static>;
+pub(crate) type Frame = Box<dyn FnMut(&mut ActorContext<'_>, Message) -> Result<(), ActorError> + Send + 'static>;
 
 /// The head a delivery runs, taken out of the stack so it can be called.
 ///

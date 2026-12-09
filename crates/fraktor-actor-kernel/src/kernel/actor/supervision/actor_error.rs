@@ -159,16 +159,8 @@ impl ActorError {
 
   /// Moves the underlying shared `Arc` directly into [`ErrorCause::Shared`]
   /// without allocating or locking.
-  #[cfg_attr(not(test), expect(dead_code, reason = "wired into classic Actor hooks in #2194 (PR 2)"))]
   pub(crate) fn into_error_cause(self) -> ErrorCause {
     ErrorCause::Shared(self.value)
-  }
-
-  /// Clones the underlying shared `Arc` into [`ErrorCause::Shared`] without
-  /// allocating or locking.
-  #[cfg_attr(not(test), expect(dead_code, reason = "wired into classic Actor hooks in #2194 (PR 2)"))]
-  pub(crate) fn to_error_cause(&self) -> ErrorCause {
-    ErrorCause::Shared(Arc::clone(&self.value))
   }
 }
 

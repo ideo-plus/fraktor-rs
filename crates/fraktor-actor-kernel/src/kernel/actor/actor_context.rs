@@ -27,7 +27,7 @@ use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::{ActorLogClass, Mdc};
 use crate::kernel::actor::scheduler::{Scheduler, TaskExecutor};
-use crate::kernel::actor::supervision::SupervisorStrategy;
+use crate::kernel::actor::supervision::{ActorError, SupervisorStrategy};
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::actor::Actor;
@@ -271,7 +271,7 @@ impl<'a> ActorContext<'a> {
   /// later `pop_behavior` reaches the frame that was below the replaced head.
   pub fn change_behavior<F>(&mut self, behavior: F)
   where
-    F: FnMut(&mut ActorContext<'_>, Message) + Send + 'static,
+    F: FnMut(&mut ActorContext<'_>, Message) -> Result<(), ActorError> + Send + 'static,
   {
     self.stack.change(Box::new(behavior));
   }
@@ -282,7 +282,7 @@ impl<'a> ActorContext<'a> {
   /// `pop_behavior` restores the behaviour below.
   pub fn push_behavior<F>(&mut self, behavior: F)
   where
-    F: FnMut(&mut ActorContext<'_>, Message) + Send + 'static,
+    F: FnMut(&mut ActorContext<'_>, Message) -> Result<(), ActorError> + Send + 'static,
   {
     self.stack.push(Box::new(behavior));
   }
@@ -303,23 +303,28 @@ impl<'a> ActorContext<'a> {
   /// so it may call `change_behavior`, `push_behavior`, or `pop_behavior` on
   /// the same stack through this context, and the stack it leaves behind is the
   /// one Pekko holds after the same calls.
-  pub(crate) fn run_behavior(&mut self, initial: &mut dyn Actor, message: Message) {
+  pub(crate) fn run_behavior(&mut self, initial: &mut dyn Actor, message: Message) -> Result<(), ActorError> {
     self.current_message = Some((message.clone(), self.shared.next_delivery_id()));
-    initial.enter_delivery(self, &message, DeliveryToken::new());
+    if let Err(error) = initial.enter_delivery(self, &message, DeliveryToken::new()) {
+      self.current_message = None;
+      self.delivery_mdc = None;
+      return Err(error);
+    }
     let running = self.stack.take_running();
-    // The taken frame goes back even when the behaviour panics: a
+    // The taken frame goes back even when the behaviour fails or panics: a
     // failure of one delivery must not silently drop the behaviour the
     // actor switched to, as Pekko's stack keeps the head it ran. The
-    // guard restores it on the unwind as on the normal return, and the
+    // guard restores it on error/unwind as on the normal return, and the
     // failure itself is handled exactly as before.
     let mut restore = RunningRestore::new(self.stack as *mut BehaviorStack, running);
-    match restore.running() {
+    let result = match restore.running() {
       | Running::Frame { frame, .. } => frame(self, message),
       | Running::Receive => initial.receive(self, message),
-    }
+    };
     drop(restore);
     self.current_message = None;
     self.delivery_mdc = None;
+    result
   }
 
   /// Puts the message being handled aside, with its sender, until

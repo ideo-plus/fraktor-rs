@@ -21,9 +21,18 @@ use fraktor_actor_kernel_domain::supervision::HookOutcomeResolution;
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 
 use crate::kernel::{
-  actor::supervision::{run_actor_hook, ActorError, FailureKind, HookOutcome},
+  actor::supervision::{run_actor_hook, ActorError, FailureCause, FailureKind, HookOutcome},
   tests::UnwindCatcher,
 };
+
+impl HookOutcome {
+  pub(crate) fn into_failure_cause(self, kind: FailureKind) -> Option<FailureCause> {
+    match self {
+      | Self::Completed => None,
+      | Self::Failed { message, cause, .. } => Some(FailureCause::thrown(kind, message, cause)),
+    }
+  }
+}
 
 mod actor_error_supervision_mbt_test;
 

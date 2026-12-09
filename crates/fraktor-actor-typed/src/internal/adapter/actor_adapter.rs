@@ -20,7 +20,7 @@ use alloc::{boxed::Box, format, sync::Arc};
 use core::{any::Any, convert::Infallible};
 
 use fraktor_actor_kernel::kernel::{
-  actor::supervision::SupervisorStrategy,
+  actor::supervision::{ActorError, FailureCause, SupervisorStrategy},
   actor::{
     dispatch_settings::DispatchSettings, Actor, ActorContext as ClassicActorContext, Props,
     Terminated as ClassicTerminated,
@@ -164,7 +164,7 @@ impl<T: Send + 'static> ActorAdapter<T> {
 }
 
 impl<T: Send + 'static> Actor for ActorAdapter<T> {
-  fn pre_start(&mut self, classic: &mut ClassicActorContext<'_>) {
+  fn pre_start(&mut self, classic: &mut ClassicActorContext<'_>) -> Result<(), ActorError> {
     if self.behavior.is_alive() {
       let initial = self.behavior.clone();
       let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
@@ -174,9 +174,10 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     if !self.behavior.is_alive() {
       classic.stop(&classic.self_ref());
     }
+    Ok(())
   }
 
-  fn receive(&mut self, classic: &mut ClassicActorContext<'_>, message: Message) {
+  fn receive(&mut self, classic: &mut ClassicActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(terminated) = message.downcast_ref::<ClassicTerminated>() {
       let signal = Self::terminated(classic, terminated);
       self.handle_signal(classic, &signal);
@@ -206,6 +207,7 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     } else {
       panic!("a typed actor cannot handle a message of type {}", message.payload_type_name());
     }
+    Ok(())
   }
 
   /// Sends `PreRestart` to the behavior, and leaves the children alone.
@@ -217,9 +219,9 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
   fn pre_restart(
     &mut self,
     classic: &mut ClassicActorContext<'_>,
-    _reason: &(dyn Any + Send),
+    _reason: &FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> Result<(), ActorError> {
     self.cancel_timers();
     self.install_behavior_on_failure();
     let current = self.behavior.clone();
@@ -227,9 +229,10 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure, &mut self.state, logger);
     current.interpret_signal(&mut context, &Signal::PreRestart);
     self.behavior = Behaviors::stopped();
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, classic: &mut ClassicActorContext<'_>) {
+  fn post_stop_with_context(&mut self, classic: &mut ClassicActorContext<'_>) -> Result<(), ActorError> {
     self.cancel_timers();
     self.install_behavior_on_failure();
     if !self.behavior.is_deferred() {
@@ -239,6 +242,7 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
       current.interpret_signal(&mut context, &Signal::PostStop);
     }
     self.behavior = Behaviors::stopped();
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {

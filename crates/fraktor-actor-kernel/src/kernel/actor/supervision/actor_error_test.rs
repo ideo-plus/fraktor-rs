@@ -22,6 +22,12 @@ use crate::kernel::actor::{
   supervision::{ActorError, CauseLink, ErrorCause, FailureCause, FailureKind},
 };
 
+impl ActorError {
+  pub(crate) fn to_error_cause(&self) -> ErrorCause {
+    ErrorCause::Shared(crate::kernel::sync::Arc::clone(&self.value))
+  }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct RootError(&'static str);
 

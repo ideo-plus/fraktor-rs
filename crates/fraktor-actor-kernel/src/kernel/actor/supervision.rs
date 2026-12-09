@@ -40,7 +40,6 @@ pub use failure_cause::FailureCause;
 pub use failure_descriptions::FailureDescriptions;
 pub use failure_kind::FailureKind;
 pub use guardian_supervisor_strategy::GuardianSupervisorStrategy;
-#[cfg_attr(not(test), expect(unused_imports, reason = "wired into classic Actor hooks in #2194 (PR 2)"))]
 pub(crate) use hook_outcome::{run_actor_hook, HookOutcome};
 pub use restart_limit::RestartLimit;
 pub use restart_window::RestartWindow;
