@@ -37,7 +37,12 @@ FIXTURE = Fixture(
     mutants=(
         Mutant(
             name="skip_pull_count",
-            edits=(("pullsDelivered' = pullsDelivered + 1,", "pullsDelivered' = pullsDelivered,"),),
+            edits=(
+                (
+                    "queued' = false,\n    chasedPush' = chasedPush,\n    chasedPull' = chasedPull,\n    pullsDelivered' = pullsDelivered + 1,",
+                    "queued' = false,\n    chasedPush' = chasedPush,\n    chasedPull' = chasedPull,\n    pullsDelivered' = pullsDelivered,",
+                ),
+            ),
             runs=("singleElementPullPushCompleteTest",),
         ),
     ),
