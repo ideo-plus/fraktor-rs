@@ -191,18 +191,23 @@ fn observe_unanswered_close() -> Vec<String> {
 /// How what the observer saw differs from the run's states, or `None`. Each
 /// state is what had happened by then, so each is a prefix of `seen`, and the
 /// last is all of it.
-fn difference(seen: &[String], states: &[State]) -> Option<String> {
-  if let Some(state) = states.iter().find(|state| !seen.starts_with(&state.log)) {
-    return Some(format!("the trace state {:?} is not what happened first: {seen:?}", state.log));
+fn difference(seen: &[String], states: &[State]) -> Result<(), String> {
+  for state in states {
+    if !seen.starts_with(&state.log) {
+      return Err(format!("the trace state {:?} is not what happened first: {seen:?}", state.log));
+    }
   }
   let last = &states.last().expect("the run has states").log;
-  (seen != last.as_slice()).then(|| format!("the run ends at {last:?}, the system at {seen:?}"))
+  if seen != last.as_slice() {
+    return Err(format!("the run ends at {last:?}, the system at {seen:?}"));
+  }
+  Ok(())
 }
 
 #[test]
 fn actor_system_close_replay_drives_to_the_end() {
   let traces = traces(include_str!("actor_system_close_traces.json"));
-  if let Some(difference) = difference(&observe_answered_close(), &traces.close_drives_to_the_end_test) {
+  if let Err(difference) = difference(&observe_answered_close(), &traces.close_drives_to_the_end_test) {
     panic!("closeDrivesToTheEndTest: {difference}");
   }
 }
@@ -210,7 +215,7 @@ fn actor_system_close_replay_drives_to_the_end() {
 #[test]
 fn actor_system_close_replay_times_out() {
   let traces = traces(include_str!("actor_system_close_traces.json"));
-  if let Some(difference) = difference(&observe_unanswered_close(), &traces.close_times_out_test) {
+  if let Err(difference) = difference(&observe_unanswered_close(), &traces.close_times_out_test) {
     panic!("closeTimesOutTest: {difference}");
   }
 }
@@ -223,7 +228,7 @@ fn actor_system_close_replay_times_out() {
 #[test]
 fn actor_system_close_replay_rejects_a_wait_that_does_not_drive() {
   let does_not_drive = traces(include_str!("actor_system_close_does_not_drive_traces.json"));
-  let rejected = difference(&observe_answered_close(), &does_not_drive.close_drives_to_the_end_test);
+  let rejected = difference(&observe_answered_close(), &does_not_drive.close_drives_to_the_end_test).err();
   assert!(rejected.as_deref().is_some_and(|text| text.starts_with("the trace state")), "does_not_drive: {rejected:?}");
 }
 
@@ -231,6 +236,6 @@ fn actor_system_close_replay_rejects_a_wait_that_does_not_drive() {
 #[test]
 fn actor_system_close_replay_rejects_a_wait_without_a_limit() {
   let never_times_out = traces(include_str!("actor_system_close_never_times_out_traces.json"));
-  let rejected = difference(&observe_unanswered_close(), &never_times_out.close_times_out_test);
+  let rejected = difference(&observe_unanswered_close(), &never_times_out.close_times_out_test).err();
   assert!(rejected.as_deref().is_some_and(|text| text.starts_with("the run ends at")), "never_times_out: {rejected:?}");
 }
