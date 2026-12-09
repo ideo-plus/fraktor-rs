@@ -77,13 +77,33 @@ def strip_comments(text: str) -> str:
 
 
 def extract_brace_body(text: str, open_end: int) -> str:
-    """Return the substring inside `{ ... }` starting right after the opening `{`."""
+    """Return the substring inside `{ ... }` starting after `{`, ignoring braces in string/char literals."""
     depth = 1
     cursor = open_end
-    while cursor < len(text) and depth > 0:
-        if text[cursor] == "{":
+    length = len(text)
+    while cursor < length and depth > 0:
+        ch = text[cursor]
+        if ch == '"':
+            cursor += 1
+            while cursor < length:
+                if text[cursor] == "\\":
+                    cursor += 2
+                elif text[cursor] == '"':
+                    cursor += 1
+                    break
+                else:
+                    cursor += 1
+            continue
+        if ch == "'" and cursor + 2 < length:
+            if text[cursor + 1] == "\\" and cursor + 3 < length and text[cursor + 3] == "'":
+                cursor += 4
+                continue
+            if text[cursor + 2] == "'":
+                cursor += 3
+                continue
+        if ch == "{":
             depth += 1
-        elif text[cursor] == "}":
+        elif ch == "}":
             depth -= 1
         cursor += 1
     return text[open_end:cursor - 1]

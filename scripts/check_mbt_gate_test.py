@@ -320,6 +320,16 @@ class MbtGateTests(unittest.TestCase):
         )
         self.assert_fails_with("MISSING_STEP_VERIFICATION", "crates/fraktor-actor/tests/sample_mbt_test.rs")
 
+        write_text(
+            self.root,
+            "crates/fraktor-actor/tests/sample_mbt_test.rs",
+            'use fraktor_actor::ActorSystem;\n'
+            '#[test]\nfn sample_replays_positive() { let _ = ActorSystem::new(); for _ in 0..1 { let _ = "}"; assert!(true); } }\n'
+            '#[test]\nfn sample_rejects_mutant() { assert!(true); }\n',
+        )
+        rc, err = run_cli(self.root)
+        self.assertEqual(rc, 0, f"braces in string literal must not truncate loop body: {err}")
+
     def test_13_io_adaptor_uncovered_stateful_file_and_method_name_collision(self) -> None:
         write_text(
             self.root,
