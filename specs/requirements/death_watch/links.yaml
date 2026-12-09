@@ -289,7 +289,10 @@ source_cases:
       reason: watchWith の終了のメッセージの登録は watch_with_registration.qnt が持つ（#1798 に不変条件の穴がある）
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: stash watchWith termination message correctly
-    gaps: [GAP-DW-010]
+    other_domain:
+      domain: watch_with_stash
+      spec: crates/fraktor-actor/specs/watch_with_stash.qnt
+      reason: watchWith の終了のメッセージの stash と unstashAll は watch_with_stash.qnt が持つ
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/UidClashTest.scala
     case: not arrive after restart
     scenarios: [SCN-DW-008, SCN-DW-013, SCN-DW-014]
@@ -310,10 +313,6 @@ gaps:
     kind: partial-in-quint
     issue: "#1836"
     note: 作り直しは親の再起動を契機に 1 回だけで、新しい世代の Terminated が届く証人が無い
-  - id: GAP-DW-010
-    kind: missing-in-quint
-    issue: "#1837"
-    note: watchWith の終了のメッセージの stash と unstashAll はどの .qnt にも無い（bounded_stash.qnt は watchWith を持たない）
   - id: GAP-DW-012
     ears_ids: [EARS-DW-012]
     kind: negative-control-gap
