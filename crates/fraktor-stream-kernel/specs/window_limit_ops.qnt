@@ -194,7 +194,7 @@ module window_limit_ops {
   }
 
   action idle: bool = all {
-    phase != 0,
+    (phase != 0 or emittedCount >= 4 or droppedCount >= 4 or intersperseInputCount >= 3),
     opMode' = opMode, phase' = phase, paramN' = paramN, paramStep' = paramStep,
     curWeight' = curWeight, bufLen' = bufLen, limitLeft' = limitLeft,
     emittedCount' = emittedCount, droppedCount' = droppedCount,

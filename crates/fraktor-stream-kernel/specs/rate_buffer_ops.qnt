@@ -24,6 +24,7 @@ module rate_buffer_ops {
   var batchLeft: int
   var hasAgg: bool
   var hasPending: bool
+  var pendingCost: int
   // Expand/Extrapolate state (Ops.scala:1254-1289)
   var expandIterRem: int
   var expanded: bool
@@ -45,6 +46,7 @@ module rate_buffer_ops {
       batchLeft' = 2,
       hasAgg' = false,
       hasPending' = false,
+      pendingCost' = 0,
       expandIterRem' = 0,
       expanded' = false,
       droppedPendingOnFlush' = false,
@@ -56,7 +58,7 @@ module rate_buffer_ops {
     opMode == 0, phase == 0, inPulled, outAvailable, bufLen == 0,
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = 0,
     outAvailable' = false, inPulled' = true, upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending, pendingCost' = pendingCost,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
@@ -77,7 +79,7 @@ module rate_buffer_ops {
       else if (overflow == 3 and bufLen + 1 >= 2) false
       else true,
     upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending, pendingCost' = pendingCost,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
@@ -91,7 +93,7 @@ module rate_buffer_ops {
     outAvailable' = if (bufLen == 0 and not(upstreamDone)) true else false,
     inPulled' = if (upstreamDone) false else true,
     upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending, pendingCost' = pendingCost,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
@@ -102,12 +104,12 @@ module rate_buffer_ops {
     opMode' = opMode, overflow' = overflow,
     phase' = if (bufLen == 0) 1 else 0,
     bufLen' = bufLen, outAvailable' = outAvailable, inPulled' = false,
-    upstreamDone' = true, batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    upstreamDone' = true, batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending, pendingCost' = pendingCost,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
 
-  // Ops.scala:1109-1195 — Batch seeds or aggregates with cost in {1, 3} (heavy element cost=3 > max=2).
+  // Ops.scala:1109-1195 — Batch seeds or aggregates with cost in {1, 3}; pulls while pending == null (Ops.scala:1165).
   action batchPushAggregate: bool = all {
     opMode == 1, phase == 0, inPulled, not(hasPending),
     nondet cost = oneOf(Set(1, 3))
@@ -115,16 +117,16 @@ module rate_buffer_ops {
       (not(hasAgg) or batchLeft >= cost),
       opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
       outAvailable' = outAvailable,
-      inPulled' = if (batchLeft - cost <= 0) false else true,
+      inPulled' = true,
       upstreamDone' = upstreamDone,
-      batchLeft' = if (batchLeft - cost < 0) 0 else batchLeft - cost,
-      hasAgg' = true, hasPending' = false,
+      batchLeft' = batchLeft - cost,
+      hasAgg' = true, hasPending' = false, pendingCost' = 0,
       expandIterRem' = expandIterRem, expanded' = expanded,
       droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
     },
   }
 
-  // Ops.scala:1160-1195 — Batch defers element to pending and backpressures when cost > left.
+  // Ops.scala:1160-1195 — Batch defers element (saving pendingCost) and backpressures when cost > left.
   action batchPushDeferPending: bool = all {
     opMode == 1, phase == 0, inPulled, hasAgg, not(hasPending),
     nondet cost = oneOf(Set(1, 3))
@@ -132,19 +134,19 @@ module rate_buffer_ops {
       cost > batchLeft,
       opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
       outAvailable' = outAvailable, inPulled' = false, upstreamDone' = upstreamDone,
-      batchLeft' = batchLeft, hasAgg' = true, hasPending' = true,
+      batchLeft' = batchLeft, hasAgg' = true, hasPending' = true, pendingCost' = cost,
       expandIterRem' = expandIterRem, expanded' = expanded,
       droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
     },
   }
 
-  // Ops.scala:1079-1105 — Batch flushes agg on pull and reseeds from pending if present.
+  // Ops.scala:1079-1105 — Batch flushes agg on pull and reseeds with left = max - pendingCost.
   action batchPullFlush: bool = all {
     opMode == 1, phase == 0, hasAgg,
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
     outAvailable' = false, inPulled' = true, upstreamDone' = upstreamDone,
-    batchLeft' = if (hasPending) 1 else 2,
-    hasAgg' = hasPending, hasPending' = false,
+    batchLeft' = if (hasPending) 2 - pendingCost else 2,
+    hasAgg' = hasPending, hasPending' = false, pendingCost' = 0,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
@@ -154,7 +156,7 @@ module rate_buffer_ops {
     opMode == 2, phase == 0, inPulled,
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
     outAvailable' = outAvailable, inPulled' = true, upstreamDone' = upstreamDone,
-    batchLeft' = 1, hasAgg' = true, hasPending' = false,
+    batchLeft' = 1, hasAgg' = true, hasPending' = false, pendingCost' = 0,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
@@ -164,7 +166,7 @@ module rate_buffer_ops {
     opMode == 2, phase == 0, hasAgg,
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
     outAvailable' = false, inPulled' = true, upstreamDone' = upstreamDone,
-    batchLeft' = 1, hasAgg' = false, hasPending' = false,
+    batchLeft' = 1, hasAgg' = false, hasPending' = false, pendingCost' = 0,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
@@ -174,7 +176,7 @@ module rate_buffer_ops {
     opMode == 3, phase == 0, inPulled, not(upstreamDone),
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
     outAvailable' = outAvailable, inPulled' = false, upstreamDone' = false,
-    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending, pendingCost' = pendingCost,
     expandIterRem' = 2, expanded' = false,
     droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
@@ -187,7 +189,7 @@ module rate_buffer_ops {
     bufLen' = bufLen, outAvailable' = false,
     inPulled' = if (not(expanded) and not(upstreamDone)) true else inPulled,
     upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending, pendingCost' = pendingCost,
     expandIterRem' = expandIterRem - 1,
     expanded' = true,
     droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
@@ -199,7 +201,7 @@ module rate_buffer_ops {
     opMode' = opMode, overflow' = overflow,
     phase' = if (expandIterRem > 0 and not(expanded)) 0 else 1,
     bufLen' = bufLen, outAvailable' = outAvailable, inPulled' = false,
-    upstreamDone' = true, batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    upstreamDone' = true, batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending, pendingCost' = pendingCost,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
@@ -208,7 +210,7 @@ module rate_buffer_ops {
     phase != 0,
     opMode' = opMode, overflow' = overflow, phase' = phase, bufLen' = bufLen,
     outAvailable' = outAvailable, inPulled' = inPulled, upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending, pendingCost' = pendingCost,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
@@ -270,7 +272,7 @@ module rate_buffer_ops {
     opMode == 0, outAvailable,
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen + 1,
     outAvailable' = true, inPulled' = true, upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending, pendingCost' = pendingCost,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = false, directBypassViolated' = true,
   }
@@ -279,7 +281,7 @@ module rate_buffer_ops {
     opMode == 0, overflow == 3, bufLen == 2,
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = 2,
     outAvailable' = false, inPulled' = true, upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending, pendingCost' = pendingCost,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = false, directBypassViolated' = false,
   }
@@ -288,7 +290,7 @@ module rate_buffer_ops {
     opMode == 0, bufLen > 0,
     opMode' = opMode, overflow' = overflow, phase' = 1, bufLen' = bufLen,
     outAvailable' = false, inPulled' = false, upstreamDone' = true,
-    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending, pendingCost' = pendingCost,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = false, directBypassViolated' = false,
   }
@@ -297,7 +299,7 @@ module rate_buffer_ops {
     opMode == 1, hasPending,
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
     outAvailable' = false, inPulled' = true, upstreamDone' = upstreamDone,
-    batchLeft' = 2, hasAgg' = false, hasPending' = false,
+    batchLeft' = 2, hasAgg' = false, hasPending' = false, pendingCost' = 0,
     expandIterRem' = expandIterRem, expanded' = expanded,
     droppedPendingOnFlush' = true, directBypassViolated' = false,
   }
@@ -306,7 +308,7 @@ module rate_buffer_ops {
     opMode == 3, expanded, expandIterRem > 0,
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
     outAvailable' = false, inPulled' = false, upstreamDone' = true,
-    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending, pendingCost' = pendingCost,
     expandIterRem' = expandIterRem, expanded' = true,
     droppedPendingOnFlush' = false, directBypassViolated' = false,
   }
@@ -317,7 +319,7 @@ module rate_buffer_ops {
     all {
       opMode' = 0, overflow' = 3, phase' = 0, bufLen' = 0,
       outAvailable' = false, inPulled' = true, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false, pendingCost' = 0,
       expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
@@ -335,7 +337,7 @@ module rate_buffer_ops {
     all {
       opMode' = 1, overflow' = 0, phase' = 0, bufLen' = 0,
       outAvailable' = false, inPulled' = true, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false, pendingCost' = 0,
       expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
@@ -349,7 +351,7 @@ module rate_buffer_ops {
     all {
       opMode' = 2, overflow' = 0, phase' = 0, bufLen' = 0,
       outAvailable' = false, inPulled' = true, upstreamDone' = false,
-      batchLeft' = 1, hasAgg' = false, hasPending' = false,
+      batchLeft' = 1, hasAgg' = false, hasPending' = false, pendingCost' = 0,
       expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
@@ -364,7 +366,7 @@ module rate_buffer_ops {
     all {
       opMode' = 3, overflow' = 0, phase' = 0, bufLen' = 0,
       outAvailable' = false, inPulled' = true, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false, pendingCost' = 0,
       expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
@@ -380,7 +382,7 @@ module rate_buffer_ops {
     all {
       opMode' = 0, overflow' = 0, phase' = 0, bufLen' = 0,
       outAvailable' = true, inPulled' = true, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false, pendingCost' = 0,
       expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
@@ -391,7 +393,7 @@ module rate_buffer_ops {
     all {
       opMode' = 0, overflow' = 3, phase' = 0, bufLen' = 2,
       outAvailable' = false, inPulled' = false, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false, pendingCost' = 0,
       expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
@@ -402,7 +404,7 @@ module rate_buffer_ops {
     all {
       opMode' = 0, overflow' = 0, phase' = 0, bufLen' = 1,
       outAvailable' = false, inPulled' = true, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false, pendingCost' = 0,
       expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
@@ -413,7 +415,7 @@ module rate_buffer_ops {
     all {
       opMode' = 1, overflow' = 0, phase' = 0, bufLen' = 0,
       outAvailable' = false, inPulled' = false, upstreamDone' = false,
-      batchLeft' = 0, hasAgg' = true, hasPending' = true,
+      batchLeft' = 0, hasAgg' = true, hasPending' = true, pendingCost' = 1,
       expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
@@ -424,7 +426,7 @@ module rate_buffer_ops {
     all {
       opMode' = 3, overflow' = 0, phase' = 0, bufLen' = 0,
       outAvailable' = false, inPulled' = true, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false, pendingCost' = 0,
       expandIterRem' = 1, expanded' = true,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
