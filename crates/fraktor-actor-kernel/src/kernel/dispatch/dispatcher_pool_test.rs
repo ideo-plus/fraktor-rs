@@ -121,3 +121,36 @@ fn a_ticket_parked_while_its_slot_is_removed_is_not_left_behind() {
     assert_eq!(pool.parked_total.load(Ordering::Acquire), 0);
   }
 }
+
+/// C6 (#1224, #2197): `DispatcherPool::publish_once` suppresses nested reentry
+/// on the same execution context while allowing independent concurrent reports
+/// from other execution contexts.
+#[test]
+fn publish_once_suppresses_same_context_reentry_but_allows_other_context() {
+  let pool = pool();
+  let same_count = AtomicUsize::new(0);
+  let other_count = AtomicUsize::new(0);
+  pool.publish_once_on(Some(11), || {
+    same_count.fetch_add(1, Ordering::AcqRel);
+    // Nested report on the same context must be suppressed.
+    pool.publish_once_on(Some(11), || {
+      same_count.fetch_add(1, Ordering::AcqRel);
+    });
+    // Independent report on another context must still run.
+    pool.publish_once_on(Some(22), || {
+      other_count.fetch_add(1, Ordering::AcqRel);
+    });
+  });
+  assert_eq!(same_count.load(Ordering::Acquire), 1, "same-context nested report is suppressed");
+  assert_eq!(other_count.load(Ordering::Acquire), 1, "different-context report is not suppressed");
+
+  // Unwinding releases the context so a later report on the same context runs again.
+  let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    pool.publish_once_on(Some(11), || panic!("report failure"));
+  }));
+  assert!(unwound.is_err());
+  pool.publish_once_on(Some(11), || {
+    same_count.fetch_add(1, Ordering::AcqRel);
+  });
+  assert_eq!(same_count.load(Ordering::Acquire), 2, "unwind freed context 11");
+}

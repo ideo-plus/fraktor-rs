@@ -965,7 +965,10 @@ pub(super) struct ExecutorState {
   pub(super) actors: BTreeMap<ActorKey, ActorEntry>,
   ref_parents: Vec<ParentEntry>,
   in_run_depth: usize,
-  run_returned: Option<Arc<AtomicBool>>,
+  /// Per-context stack of `UserGuardianFailure` completion flags for active
+  /// [`InRunGuard`] frames, keyed by execution context ID so concurrent runs
+  /// on different threads never steal each other's `after_run` signal (C2).
+  run_returned: BTreeMap<usize, Vec<Option<Arc<AtomicBool>>>>,
   /// The runs of calling-thread mailboxes parked while a test actor is being
   /// spawned, drained once it is registered (#259).
   held_calling_thread_runs: Vec<MailboxRun<ActorCell>>,
@@ -980,13 +983,15 @@ pub(super) struct ExecutorState {
   termination_callbacks: Vec<TerminationCallback>,
   termination_callback_queue: VecDeque<(ActorRef, Vec<TerminationCallback>)>,
   driving_termination_callbacks: bool,
-  /// The value the first termination callback that failed in the current
-  /// outermost call raised, kept until that call returns.
-  termination_callback_failure: Option<Box<dyn core::any::Any + Send>>,
+  /// The value the first termination callback that failed in each execution
+  /// context's outermost call raised, kept until that context's call returns (C3).
+  termination_callback_failures: BTreeMap<usize, Box<dyn core::any::Any + Send>>,
   system_termination_callbacks: SystemTerminationCallbacks,
   drained_system_callbacks: Vec<SystemTerminationCallback>,
   dead_letter_listener: Option<ActorRef>,
-  hook_child_creation_refused: bool,
+  /// Parents whose `child_terminated` hook attempted to spawn a child while
+  /// terminating, keyed per parent actor so concurrent hooks never interfere (C1).
+  hook_child_creation_refused: BTreeSet<ActorKey>,
   pub(super) clock: Option<Arc<dyn Clock>>,
   pub(super) clock_generation: ClockGeneration,
   dispatch_settings: DispatchSettings,
@@ -1011,7 +1016,7 @@ pub(super) struct ExecutorState {
   /// child-terminated hooks read it as Pekko reads `currentMessage`.
   user_guardian_last_sender: Option<ActorRef>,
   user_guardian_sender_generation: UserGuardianSenderGeneration,
-  pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
+  pending_unsubscriber_debug: VecDeque<PendingUnsubscriberDebug>,
   debug_lanes: Vec<DebugLane>,
   unsubscriber_deaths: Vec<UnsubscriberDeaths>,
   termination_hooks: Vec<ActorRef>,
@@ -1426,7 +1431,7 @@ impl Executor {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
       in_run_depth: 0,
-      run_returned: None,
+      run_returned: BTreeMap::new(),
       held_calling_thread_runs: Vec::new(),
       non_cell_watching: Vec::new(),
       non_cell_watched_by: Vec::new(),
@@ -1437,11 +1442,11 @@ impl Executor {
       termination_callbacks: Vec::new(),
       termination_callback_queue: VecDeque::new(),
       driving_termination_callbacks: false,
-      termination_callback_failure: None,
+      termination_callback_failures: BTreeMap::new(),
       system_termination_callbacks: SystemTerminationCallbacks::new(),
       drained_system_callbacks: Vec::new(),
       dead_letter_listener: None,
-      hook_child_creation_refused: false,
+      hook_child_creation_refused: BTreeSet::new(),
       clock: None,
       clock_generation: ClockGeneration::initial(),
       dispatch_settings: DispatchSettings::default(),
@@ -1462,7 +1467,7 @@ impl Executor {
       draining_user_guardian_watch_commands: false,
       user_guardian_last_sender: None,
       user_guardian_sender_generation: UserGuardianSenderGeneration::initial(),
-      pending_unsubscriber_debug: None,
+      pending_unsubscriber_debug: VecDeque::new(),
       debug_lanes: Vec::new(),
       unsubscriber_deaths: Vec::new(),
       termination_hooks: Vec::new(),
@@ -4957,7 +4962,7 @@ impl SharedTables {
         if let Some(parent_ref) = parent.as_ref() {
           if let Some(parent_entry) = s.parent_entry(parent_ref) {
             if parent_entry.is_terminating() {
-              s.hook_child_creation_refused = true;
+              s.hook_child_creation_refused.insert(parent_ref.key());
               return Err(IllegalStateException::terminating());
             }
           } else {
@@ -5034,7 +5039,9 @@ impl SharedTables {
     if self.builtin_user_guardian() == Some(parent) {
       let user_down = self.inner.with(|s| s.lifecycle.is_down(Guardian::User));
       if self.is_terminated() || user_down {
-        self.inner.with(|s| s.hook_child_creation_refused = true);
+        self.inner.with(|s| {
+          s.hook_child_creation_refused.insert(parent.key());
+        });
         return Err(IllegalStateException::terminating().into());
       }
       let guardian_strategy = self.inner.with(|s| s.guardian_strategy.clone());
@@ -5064,7 +5071,9 @@ impl SharedTables {
       return Err(IllegalStateException::terminating().into());
     }
     if self.is_terminated() || parent_terminating {
-      self.inner.with(|s| s.hook_child_creation_refused = true);
+      self.inner.with(|s| {
+        s.hook_child_creation_refused.insert(parent.key());
+      });
       return Err(IllegalStateException::terminating().into());
     }
     validate_actor_name(name)?;
@@ -6445,10 +6454,11 @@ impl SharedTables {
     let siblings = self.children_of(&parent);
     let mut stack = cell.take_stack();
     let mut local = cell.take_local_state();
-    // An outer hook on this thread (a calling-thread actor stopped from its
+    let parent_key = parent.key();
+    // An outer hook on the same parent (a calling-thread actor stopped from its
     // hook ends here, #259) keeps what it recorded: its record is put back.
     let (outer_refused, catcher) =
-      self.inner.with(|s| (core::mem::replace(&mut s.hook_child_creation_refused, false), s.catcher.clone()));
+      self.inner.with(|s| (s.hook_child_creation_refused.remove(&parent_key), s.catcher.clone()));
     let frame = self.enter_frame(&parent);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let outcome = {
@@ -6464,7 +6474,13 @@ impl SharedTables {
     cell.restore_local_state(local);
     drop(frame);
     cell.restore_stack(stack);
-    let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, outer_refused));
+    let refused = self.inner.with(|s| {
+      let refused = s.hook_child_creation_refused.remove(&parent_key);
+      if outer_refused {
+        s.hook_child_creation_refused.insert(parent_key);
+      }
+      refused
+    });
     match outcome {
       | RunOutcome::Failed { message, cause_type, payload } => Some((cause_type, cause_type, message, payload)),
       | RunOutcome::Completed if refused => Some((
@@ -6490,20 +6506,21 @@ impl SharedTables {
   /// guardian, which shuts the system down through the guardian failure
   /// path unless the guardian is already down.
   fn run_user_guardian_child_terminated_hook(&self, child: &ActorRef) {
-    // An outer hook on this thread keeps what it recorded, as in
+    let user = self.user_guardian().clone();
+    let user_key = user.key();
+    // An outer hook on the user guardian keeps what it recorded, as in
     // `run_child_terminated_hook`.
     let (outer_refused, recorded_sender, strategy, catcher) = self.inner.with(|s| {
       if !s.guardian_strategy.has_child_terminated() {
         return (false, None, None, None);
       }
-      let outer_refused = core::mem::replace(&mut s.hook_child_creation_refused, false);
+      let outer_refused = s.hook_child_creation_refused.remove(&user_key);
       (outer_refused, s.user_guardian_last_sender.clone(), Some(s.guardian_strategy.clone()), s.catcher.clone())
     });
     let Some(strategy) = strategy else {
       return;
     };
     let siblings = self.top_level_actors();
-    let user = self.user_guardian().clone();
     let mut stack = BehaviorStack::new();
     let mut local = super::actor_cell::CellLocalState::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited));
     let frame = self.enter_frame(&user);
@@ -6519,7 +6536,13 @@ impl SharedTables {
       }
     };
     drop(frame);
-    let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, outer_refused));
+    let refused = self.inner.with(|s| {
+      let refused = s.hook_child_creation_refused.remove(&user_key);
+      if outer_refused {
+        s.hook_child_creation_refused.insert(user_key);
+      }
+      refused
+    });
     let (cause_name, message, cause_payload) = match outcome {
       | RunOutcome::Failed { message, cause_type, payload } => {
         (cause_type, message, payload.map(ErrorCause::from_payload))
@@ -6874,10 +6897,12 @@ impl SharedTables {
         s.termination_callback_queue.push_back((target.clone(), callbacks));
       }
     });
-    self.drive_termination_callbacks();
+    if let Some((payload, catcher)) = self.drive_termination_callbacks() {
+      self.keep_termination_callback_failure(payload, catcher.as_ref());
+    }
   }
 
-  fn drive_termination_callbacks(&self) {
+  fn drive_termination_callbacks(&self) -> Option<(Box<dyn core::any::Any + Send>, Arc<dyn FailureCatcher>)> {
     let owns_queue = self.inner.with(|s| {
       if s.driving_termination_callbacks || s.termination_callback_queue.is_empty() {
         return false;
@@ -6886,10 +6911,11 @@ impl SharedTables {
       true
     });
     if !owns_queue {
-      return;
+      return None;
     }
     let mut driver = TerminationCallbackDriver { shared: self, armed: true };
     let catcher = self.inner.with(|s| s.catcher.clone());
+    let mut first_failure: Option<Box<dyn core::any::Any + Send>> = None;
     while let Some((target, callbacks)) = self.inner.with(|s| {
       let next = s.termination_callback_queue.pop_front();
       if next.is_none() {
@@ -6908,7 +6934,12 @@ impl SharedTables {
         match catcher.as_deref() {
           | Some(catcher) => {
             if let RunOutcome::Failed { message, payload, .. } = catcher.run(&mut || function(&target)) {
-              self.keep_termination_callback_failure(payload.unwrap_or_else(|| Box::new(message)), catcher);
+              let failure = payload.unwrap_or_else(|| Box::new(message));
+              if first_failure.is_none() {
+                first_failure = Some(failure);
+              } else {
+                Self::drop_caught(failure, catcher);
+              }
             }
           },
           | None => function(&target),
@@ -6916,17 +6947,19 @@ impl SharedTables {
       }
     }
     driver.armed = false;
+    first_failure.zip(catcher)
   }
 
-  /// Keeps `payload` as the failure to raise when the outermost call
-  /// returns, unless an earlier failure is kept already. A later value is
-  /// dropped by [`Self::drop_caught`], outside every lock, so its own `Drop`
+  /// Keeps `payload` for the current execution context's outermost call,
+  /// unless an earlier failure is kept for this context already. A later value
+  /// is dropped by [`Self::drop_caught`], outside every lock, so its own `Drop`
   /// cannot unwind through the stop.
   fn keep_termination_callback_failure(&self, payload: Box<dyn core::any::Any + Send>, catcher: &dyn FailureCatcher) {
-    let later = self.inner.with(|s| match s.termination_callback_failure {
-      | Some(_) => Some(payload),
-      | None => {
-        s.termination_callback_failure.get_or_insert(payload);
+    let context = crate::kernel::execution_host::context_id().unwrap_or(0);
+    let later = self.inner.with(|s| match s.termination_callback_failures.entry(context) {
+      | alloc::collections::btree_map::Entry::Occupied(_) => Some(payload),
+      | alloc::collections::btree_map::Entry::Vacant(slot) => {
+        slot.insert(payload);
         None
       },
     });
@@ -7410,7 +7443,7 @@ impl SharedTables {
         return;
       };
       self.run_task(task, None);
-      if self.inner.with(|s| s.pending_unsubscriber_debug.is_some()) {
+      if self.inner.with(|s| !s.pending_unsubscriber_debug.is_empty()) {
         return;
       }
     }
@@ -7435,15 +7468,15 @@ impl SharedTables {
         return;
       };
       self.run_task(task, None);
-      if self.inner.with(|s| s.pending_unsubscriber_debug.is_some()) {
+      if self.inner.with(|s| !s.pending_unsubscriber_debug.is_empty()) {
         return;
       }
     }
   }
 
-  /// Takes the unsubscriber debug event waiting to be published, if one is waiting.
+  /// Takes the next unsubscriber debug event waiting to be published, if one is waiting.
   pub(crate) fn take_unsubscriber_debug(&self) -> Option<PendingUnsubscriberDebug> {
-    self.inner.with(|s| s.pending_unsubscriber_debug.take())
+    self.inner.with(|s| s.pending_unsubscriber_debug.pop_front())
   }
 
   /// Completes the debug publication of `unsubscriber`.
@@ -7620,7 +7653,7 @@ impl SharedTables {
       if self.run_task(task, Some(Throughput::new(1))) {
         return true;
       }
-      if self.inner.with(|s| s.pending_unsubscriber_debug.is_some()) {
+      if self.inner.with(|s| !s.pending_unsubscriber_debug.is_empty()) {
         return false;
       }
     }
@@ -7662,8 +7695,7 @@ impl SharedTables {
         false
       },
       | ManualTask::ResumeDebug(work) => {
-        let old = self.inner.with(|s| s.pending_unsubscriber_debug.replace(work));
-        drop(old);
+        self.inner.with(|s| s.pending_unsubscriber_debug.push_back(work));
         false
       },
       | ManualTask::CompleteDebug(unsubscriber) => {
@@ -8955,11 +8987,10 @@ impl SharedTables {
       recipients: recipients.clone(),
       event: Message::new(Debug::new(String::from("eventStreamUnsubscriber"), 0, &text)),
     };
-    let old = self.inner.with(|s| {
+    self.inner.with(|s| {
       s.debug_lanes.push(DebugLane { follow_up, waiting: Vec::new(), recipients });
-      s.pending_unsubscriber_debug.replace(pending)
+      s.pending_unsubscriber_debug.push_back(pending);
     });
-    drop(old);
   }
 
   fn deliver(&self, recipient: ActorRef, message: Message, sender: ActorRef, budget: Option<Throughput>) -> bool {
@@ -9048,8 +9079,15 @@ impl SharedTables {
     if self.user_guardian_cannot_decide() {
       return;
     }
-    let after_run =
-      self.inner.with(|s| Arc::clone(s.run_returned.get_or_insert_with(|| Arc::new(AtomicBool::new(false)))));
+    let context = crate::kernel::execution_host::context_id().unwrap_or(0);
+    let after_run = self.inner.with(|s| {
+      let stack = s.run_returned.entry(context).or_default();
+      if stack.is_empty() {
+        stack.push(None);
+      }
+      let slot = stack.last_mut().expect("non-empty run_returned stack");
+      Arc::clone(slot.get_or_insert_with(|| Arc::new(AtomicBool::new(false))))
+    });
     drop(self.manual.enqueue_user_failure(ManualTask::UserGuardianFailure {
       failure: Box::new(failure),
       table_parent,
@@ -10395,7 +10433,8 @@ impl Executor {
     work: impl FnOnce(&Executor) -> R,
   ) -> R {
     let executor = gate.executor();
-    let failure_on_unwind = TerminationCallbackFailureOnUnwind { shared: executor };
+    let context = declared.or_else(crate::kernel::execution_host::context_id).unwrap_or(0);
+    let failure_on_unwind = TerminationCallbackFailureOnUnwind { shared: executor, context };
     let holder = gate.record_holder(declared);
     let result = match crate::kernel::execution_host::catch_unwind(|| {
       if executor.fatal.load(Ordering::Acquire) {
@@ -10411,7 +10450,7 @@ impl Executor {
     executor.finish_if_ready(&holder.settle_point());
     drop(holder);
     let (callbacks, catcher, pending_completion, callback_failure) = executor.inner.with(|s| {
-      let callback_failure = s.termination_callback_failure.take();
+      let callback_failure = s.termination_callback_failures.remove(&context);
       let callbacks = core::mem::take(&mut s.drained_system_callbacks);
       let catcher = s.catcher.clone();
       let pending_completion = s.lifecycle.take_deferred_completion();
@@ -10489,11 +10528,12 @@ impl Drop for TerminationCallbackDriver<'_> {
 /// unwind, so a later call never raises it.
 struct TerminationCallbackFailureOnUnwind<'a> {
   shared: &'a SharedTables,
+  context: usize,
 }
 
 impl Drop for TerminationCallbackFailureOnUnwind<'_> {
   fn drop(&mut self) {
-    if let Some(payload) = self.shared.inner.with(|s| s.termination_callback_failure.take()) {
+    if let Some(payload) = self.shared.inner.with(|s| s.termination_callback_failures.remove(&self.context)) {
       core::mem::forget(payload);
     }
   }
@@ -10539,17 +10579,18 @@ impl Drop for DeathReleaseGuard<'_> {
 
 struct InRunGuard<'a> {
   shared: &'a SharedTables,
-  outer_returned: Option<Arc<AtomicBool>>,
+  context: usize,
   finished: bool,
 }
 
 impl<'a> InRunGuard<'a> {
   fn enter(shared: &'a SharedTables) -> Self {
-    let outer_returned = shared.inner.with(|s| {
+    let context = crate::kernel::execution_host::context_id().unwrap_or(0);
+    shared.inner.with(|s| {
       s.in_run_depth += 1;
-      s.run_returned.take()
+      s.run_returned.entry(context).or_default().push(None);
     });
-    Self { shared, outer_returned, finished: false }
+    Self { shared, context, finished: false }
   }
 
   fn finish(mut self) -> bool {
@@ -10558,10 +10599,17 @@ impl<'a> InRunGuard<'a> {
   }
 
   fn leave(&mut self) -> bool {
-    let returned = self.shared.inner.with(|s| {
+    let (returned, empty_stack) = self.shared.inner.with(|s| {
       s.in_run_depth = s.in_run_depth.saturating_sub(1);
-      core::mem::replace(&mut s.run_returned, self.outer_returned.take())
+      let returned = s.run_returned.get_mut(&self.context).and_then(Vec::pop).flatten();
+      let empty_stack = if s.run_returned.get(&self.context).is_some_and(Vec::is_empty) {
+        s.run_returned.remove(&self.context)
+      } else {
+        None
+      };
+      (returned, empty_stack)
     });
+    drop(empty_stack);
     returned.is_some_and(|returned| self.shared.manual.return_run(&returned))
   }
 }
