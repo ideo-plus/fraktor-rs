@@ -18,7 +18,9 @@ RUNS = (
 
 
 def project(field: str, value: object) -> object:
-    """Integers as numbers, variant tags with their values, lists as lists."""
+    """Integers as numbers, variant tags with their values, queue map as occupied slot count."""
+    if field == "queues" and isinstance(value, dict):
+        return sum(1 for entry in value.values() if project("slot", entry) != 0)
     if isinstance(value, dict) and "#bigint" in value:
         return int(value["#bigint"])
     if isinstance(value, dict) and "tag" in value:
@@ -35,27 +37,27 @@ def project(field: str, value: object) -> object:
 
 FIXTURE = actor_fixture("control_aware_mailbox",
     runs=RUNS,
-    fields=("bounded", "controlCount", "normalCount", "lastDequeued", "lastOverflowed"),
+    fields=("bounded", "queues", "lastDequeued", "lastOverflowed"),
     project=project,
     mutants=(
         # `dequeue` takes a normal message while a control message waits
         # (bugNormalBeforeControlTest).
         Mutant("normal_before_control", (
-            ("    if (controlCount > 0) {\n      val id = minId(queues, IN_CONTROL)",
-             "    if (controlCount > 0 and normalCount == 0) {\n"
+            ("    if (hasSlot(queues, IN_CONTROL)) {\n      val id = minId(queues, IN_CONTROL)",
+             "    if (hasSlot(queues, IN_CONTROL) and not(hasSlot(queues, IN_NORMAL))) {\n"
              "      val id = minId(queues, IN_CONTROL)"),
         ), ("priorityAndFifoTest", "controlFifoTest")),
         # A bounded queue takes a control message past its capacity
         # (bugExceedsCapacityTest).
         Mutant("control_exceeds_capacity", (
             ("  action enqueueControl = {\n"
-             "    val accept = not(bounded) or totalQueued(controlCount, normalCount) < CAP",
+             "    val accept = not(bounded) or totalQueued(queues) < CAP",
              "  action enqueueControl = {\n    val accept = true"),
         ), ("boundedOverflowToDeadLettersTest",)),
         # `dequeue` takes the newest control message (bugControlLifoTest).
         Mutant("control_lifo", (
-            ("    if (controlCount > 0) {\n      val id = minId(queues, IN_CONTROL)",
-             "    if (controlCount > 0) {\n      val id = maxId(queues, IN_CONTROL)"),
+            ("    if (hasSlot(queues, IN_CONTROL)) {\n      val id = minId(queues, IN_CONTROL)",
+             "    if (hasSlot(queues, IN_CONTROL)) {\n      val id = maxId(queues, IN_CONTROL)"),
         ), ("controlFifoTest",)),
         # A control message goes in with the number of the message the full
         # queue refused just before (bugReusesRejectedIdTest).

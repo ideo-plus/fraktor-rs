@@ -29,10 +29,9 @@ module control_aware_mailbox {
 
   var bounded: bool
   // Message ids increase in send order, so the oldest message in each queue is
-  // the smallest id mapped to IN_CONTROL or IN_NORMAL.
+  // the smallest id mapped to IN_CONTROL or IN_NORMAL. Queue sizes are derived
+  // directly from `queues` so counters cannot drift from slot occupancy.
   var queues: QueueMap
-  var controlCount: int
-  var normalCount: int
   var nextId: int
   // What left the queue, kept small for Apalache: how many messages were
   // dequeued, the number of the last control and normal message dequeued, and
@@ -49,7 +48,22 @@ module control_aware_mailbox {
   var lastOverflowed: bool
   var lastAction: Action
 
-  pure def totalQueued(cc: int, nc: int): int = cc + nc
+  pure def hasSlot(q: QueueMap, target: int): bool =
+    q.p1 == target or q.p2 == target or q.p3 == target or q.p4 == target or q.p5 == target
+
+  pure def countSlot(q: QueueMap, target: int): int =
+    (if (q.p1 == target) 1 else 0)
+      + (if (q.p2 == target) 1 else 0)
+      + (if (q.p3 == target) 1 else 0)
+      + (if (q.p4 == target) 1 else 0)
+      + (if (q.p5 == target) 1 else 0)
+
+  pure def totalQueued(q: QueueMap): int =
+    (if (q.p1 != ABSENT) 1 else 0)
+      + (if (q.p2 != ABSENT) 1 else 0)
+      + (if (q.p3 != ABSENT) 1 else 0)
+      + (if (q.p4 != ABSENT) 1 else 0)
+      + (if (q.p5 != ABSENT) 1 else 0)
 
   pure def queueOf(q: QueueMap, id: int): int =
     if (id == 1) q.p1
@@ -83,8 +97,6 @@ module control_aware_mailbox {
   action init = all {
     bounded' = true,
     queues' = EMPTY_QUEUES,
-    controlCount' = 0,
-    normalCount' = 0,
     nextId' = 1,
     dequeuedCount' = 0,
     lastControlOut' = 0,
@@ -101,8 +113,6 @@ module control_aware_mailbox {
   action initUnbounded = all {
     bounded' = false,
     queues' = EMPTY_QUEUES,
-    controlCount' = 0,
-    normalCount' = 0,
     nextId' = 1,
     dequeuedCount' = 0,
     lastControlOut' = 0,
@@ -146,7 +156,7 @@ module control_aware_mailbox {
   }
 
   action enqueueControl = {
-    val accept = not(bounded) or totalQueued(controlCount, normalCount) < CAP
+    val accept = not(bounded) or totalQueued(queues) < CAP
     all {
       nextId <= MAX_ID,
       bounded' = bounded,
@@ -156,15 +166,13 @@ module control_aware_mailbox {
       lastDequeued' = NoMsg,
       lastAction' = EnqueueControl,
       queues' = if (accept) setQueue(queues, nextId, IN_CONTROL) else queues,
-      controlCount' = if (accept) controlCount + 1 else controlCount,
-      normalCount' = normalCount,
       deadCount' = if (accept) deadCount else deadCount + 1,
       lastOverflowed' = not(accept),
     }
   }
 
   action enqueueNormal = {
-    val accept = not(bounded) or totalQueued(controlCount, normalCount) < CAP
+    val accept = not(bounded) or totalQueued(queues) < CAP
     all {
       nextId <= MAX_ID,
       bounded' = bounded,
@@ -174,8 +182,6 @@ module control_aware_mailbox {
       lastDequeued' = NoMsg,
       lastAction' = EnqueueNormal,
       queues' = if (accept) setQueue(queues, nextId, IN_NORMAL) else queues,
-      controlCount' = controlCount,
-      normalCount' = if (accept) normalCount + 1 else normalCount,
       deadCount' = if (accept) deadCount else deadCount + 1,
       lastOverflowed' = not(accept),
     }
@@ -185,29 +191,23 @@ module control_aware_mailbox {
     bounded' = bounded,
     nextId' = nextId,
     deadCount' = deadCount,
-    hadControlBeforeDequeue' = controlCount > 0,
+    hadControlBeforeDequeue' = hasSlot(queues, IN_CONTROL),
     lastOverflowed' = false,
     lastAction' = Dequeue,
-    if (controlCount > 0) {
+    if (hasSlot(queues, IN_CONTROL)) {
       val id = minId(queues, IN_CONTROL)
       all {
         queues' = setQueue(queues, id, ABSENT),
-        controlCount' = controlCount - 1,
-        normalCount' = normalCount,
         takeOutControl(id),
       }
-    } else if (normalCount > 0) {
+    } else if (hasSlot(queues, IN_NORMAL)) {
       val id = minId(queues, IN_NORMAL)
       all {
         queues' = setQueue(queues, id, ABSENT),
-        controlCount' = controlCount,
-        normalCount' = normalCount - 1,
         takeOutNormal(id),
       }
     } else all {
       queues' = queues,
-      controlCount' = controlCount,
-      normalCount' = normalCount,
       keepOut,
       lastDequeued' = NoMsg,
     },
@@ -217,14 +217,12 @@ module control_aware_mailbox {
   action dequeueBugNormalFirst = {
     val id = minId(queues, IN_NORMAL)
     all {
-      normalCount > 0,
+      hasSlot(queues, IN_NORMAL),
       bounded' = bounded,
       nextId' = nextId,
       deadCount' = deadCount,
-      hadControlBeforeDequeue' = controlCount > 0,
+      hadControlBeforeDequeue' = hasSlot(queues, IN_CONTROL),
       queues' = setQueue(queues, id, ABSENT),
-      controlCount' = controlCount,
-      normalCount' = normalCount - 1,
       takeOutNormal(id),
       lastOverflowed' = false,
       lastAction' = Dequeue,
@@ -237,8 +235,6 @@ module control_aware_mailbox {
     bounded' = bounded,
     nextId' = nextId + 1,
     queues' = setQueue(queues, nextId, IN_CONTROL),
-    controlCount' = controlCount + 1,
-    normalCount' = normalCount,
     keepOut,
     deadCount' = deadCount,
     hadControlBeforeDequeue' = false,
@@ -254,12 +250,10 @@ module control_aware_mailbox {
   action enqueueControlBugReusesRejectedId = all {
     nextId <= MAX_ID,
     deadCount > 0,
-    not(bounded) or totalQueued(controlCount, normalCount) < CAP,
+    not(bounded) or totalQueued(queues) < CAP,
     bounded' = bounded,
     nextId' = nextId + 1,
     queues' = setQueue(queues, nextId - 1, IN_CONTROL),
-    controlCount' = controlCount + 1,
-    normalCount' = normalCount,
     keepOut,
     deadCount' = deadCount,
     hadControlBeforeDequeue' = false,
@@ -272,14 +266,12 @@ module control_aware_mailbox {
   action dequeueBugControlLifo = {
     val id = maxId(queues, IN_CONTROL)
     all {
-      controlCount >= 2,
+      countSlot(queues, IN_CONTROL) >= 2,
       bounded' = bounded,
       nextId' = nextId,
       deadCount' = deadCount,
       hadControlBeforeDequeue' = true,
       queues' = setQueue(queues, id, ABSENT),
-      controlCount' = controlCount - 1,
-      normalCount' = normalCount,
       takeOutControl(id),
       lastOverflowed' = false,
       lastAction' = Dequeue,
@@ -293,7 +285,7 @@ module control_aware_mailbox {
   }
 
   val sizeWithinCapacity =
-    bounded implies totalQueued(controlCount, normalCount) <= CAP
+    bounded implies totalQueued(queues) <= CAP
 
   val controlPriorityRespected =
     (lastAction == Dequeue and hadControlBeforeDequeue) implies match lastDequeued {
@@ -307,15 +299,15 @@ module control_aware_mailbox {
 
   // Every message sent is in exactly one place: a queue, dequeued, or the
   // dead letters. Because `queues` maps each id to at most one queue
-  // (IN_CONTROL or IN_NORMAL), the two queues are disjoint and duplicate-free
-  // by construction; no unsent id is queued and the counts add up.
+  // (IN_CONTROL or IN_NORMAL) and `totalQueued` counts occupied slots directly,
+  // the two queues are disjoint, duplicate-free, and cannot drift from counts.
   val noMessageLostOrDuplicated =
     (queues.p1 != ABSENT implies 1 < nextId)
       and (queues.p2 != ABSENT implies 2 < nextId)
       and (queues.p3 != ABSENT implies 3 < nextId)
       and (queues.p4 != ABSENT implies 4 < nextId)
       and (queues.p5 != ABSENT implies 5 < nextId)
-      and controlCount + normalCount + dequeuedCount + deadCount == nextId - 1
+      and totalQueued(queues) + dequeuedCount + deadCount == nextId - 1
 
   val enqueuedOwnNumber =
     (lastAction == EnqueueControl and not(lastOverflowed) implies
@@ -341,7 +333,7 @@ module control_aware_mailbox {
     .then(enqueueNormal)
     .then(enqueueNormal)
     .then(enqueueControl)
-    .expect(totalQueued(controlCount, normalCount) == 3 and invariant)
+    .expect(totalQueued(queues) == 3 and invariant)
     .then(dequeue)
     .expect(lastDequeued == Got({ kind: Control, id: 3 }) and invariant)
     .then(dequeue)
@@ -382,7 +374,7 @@ module control_aware_mailbox {
     .then(enqueueNormal)
     .then(enqueueNormal)
     .then(enqueueControl)
-    .expect(not(lastOverflowed) and totalQueued(controlCount, normalCount) == 4 and invariant)
+    .expect(not(lastOverflowed) and totalQueued(queues) == 4 and invariant)
     .then(dequeue)
     .expect(lastDequeued == Got({ kind: Control, id: 4 }) and invariant)
 
@@ -414,6 +406,6 @@ module control_aware_mailbox {
     .expect(lastOverflowed)
     .then(dequeue)
     .then(enqueueControlBugReusesRejectedId)
-    .expect(controlCount + normalCount + dequeuedCount + deadCount == nextId - 1
+    .expect(totalQueued(queues) + dequeuedCount + deadCount == nextId - 1
       and not(enqueuedOwnNumber) and not(invariant))
 }
