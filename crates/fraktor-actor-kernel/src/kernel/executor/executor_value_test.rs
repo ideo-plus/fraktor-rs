@@ -250,7 +250,7 @@ pub(super) fn observed_drain(executor: &Executor) {
     executor.run_task(task, None);
     observe_arrivals(executor);
     assert!(
-      executor.inner.with(|s| s.pending_unsubscriber_debug.is_none()),
+      executor.inner.with(|s| s.pending_unsubscriber_debug.is_empty()),
       "an unsubscriber debug event would leave the rest of the run unobserved"
     );
   }
@@ -10223,4 +10223,152 @@ fn settle_now(executor: &SharedTables) {
 fn stop_all_has_a_single_caller() {
   let source = include_str!("executor_value.rs");
   assert_eq!(source.matches("self.stop_all()").count(), 1, "only finish_termination may call stop_all");
+}
+
+mod parallel_isolation_c1_to_c4_tests {
+  use super::*;
+  use crate::kernel::event::EventStreamBus;
+
+  struct IdleActor;
+
+  impl Actor for IdleActor {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  }
+
+  fn new_executor(name: &str) -> Executor {
+    let root = ActorPath::from_root(crate::kernel::actor::actor_path::RootActorPath::new(
+      crate::kernel::actor::address::Address::new("pekko", name),
+    ));
+    Executor::new(root, Arc::new(ChannelBoundary::new()))
+  }
+
+  /// C1 (#1224, #2197): `hook_child_creation_refused` is tracked per parent
+  /// actor key so a refusal recorded for parent A never leaks into parent B.
+  #[test]
+  fn c1_hook_child_creation_refused_is_isolated_per_parent() {
+    let executor = new_executor("IsolationC1");
+    let parent_a = executor.try_spawn_user(Props::new(|| IdleActor), None).unwrap();
+    let parent_b = executor.try_spawn_user(Props::new(|| IdleActor), None).unwrap();
+    executor.run_until_idle();
+
+    let key_a = parent_a.key();
+    let key_b = parent_b.key();
+    assert_ne!(key_a, key_b);
+
+    executor.inner.with(|s| {
+      s.hook_child_creation_refused.insert(key_a);
+    });
+    assert!(
+      !executor.inner.with(|s| s.hook_child_creation_refused.remove(&key_b)),
+      "refusal on parent A must not mark parent B refused"
+    );
+    assert!(
+      executor.inner.with(|s| s.hook_child_creation_refused.remove(&key_a)),
+      "parent A keeps its own refusal mark until consumed"
+    );
+  }
+
+  /// C2 (#1224, #2197): `InRunGuard` tracks `run_returned` per execution
+  /// context so another thread finishing its run cannot steal an active
+  /// thread's `UserGuardianFailure` completion flag.
+  #[test]
+  fn c2_in_run_guard_run_returned_is_isolated_per_context() {
+    let executor = Arc::new(new_executor("IsolationC2"));
+    let guard_a = InRunGuard::enter(&executor);
+    let ctx_a = guard_a.context;
+    let flag_a = Arc::new(AtomicBool::new(false));
+    executor.inner.with(|s| {
+      let slot = s.run_returned.get_mut(&ctx_a).and_then(|stack| stack.last_mut()).expect("frame A exists");
+      *slot = Some(Arc::clone(&flag_a));
+    });
+
+    // Thread B enters and leaves its own InRunGuard while Thread A is still inside its frame.
+    let other = Arc::clone(&executor);
+    let b_released = std::thread::spawn(move || {
+      let guard_b = InRunGuard::enter(&other);
+      assert_ne!(guard_b.context, ctx_a, "distinct threads must have distinct context IDs");
+      guard_b.finish()
+    })
+    .join()
+    .expect("thread B completed");
+
+    assert!(!b_released, "thread B must not steal thread A's run_returned flag");
+    assert!(!flag_a.load(Ordering::Acquire), "thread A's after_run flag must remain false until A finishes");
+
+    let _a_released = guard_a.finish();
+    assert!(flag_a.load(Ordering::Acquire), "thread A's own finish must mark its after_run flag");
+  }
+
+  /// C3 (#1224, #2197): `termination_callback_failures` is keyed per execution
+  /// context so another thread exiting `with_permit` never takes or drops
+  /// another thread's kept termination callback panic payload.
+  #[test]
+  fn c3_termination_callback_failures_are_isolated_per_context() {
+    struct TestCatcher;
+    impl FailureCatcher for TestCatcher {
+      fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+          | Ok(()) => RunOutcome::Completed,
+          | Err(payload) => {
+            RunOutcome::Failed { message: Some(String::from("caught")), cause_type: "panic", payload: Some(payload) }
+          },
+        }
+      }
+    }
+
+    let executor = Arc::new(new_executor("IsolationC3"));
+    let ctx_a = crate::kernel::execution_host::context_id().unwrap_or(0);
+    executor.keep_termination_callback_failure(Box::new("panic-a"), &TestCatcher);
+
+    let other = Arc::clone(&executor);
+    let b_payload = std::thread::spawn(move || {
+      let ctx_b = crate::kernel::execution_host::context_id().unwrap_or(0);
+      assert_ne!(ctx_b, ctx_a);
+      other.keep_termination_callback_failure(Box::new("panic-b"), &TestCatcher);
+      other.inner.with(|s| s.termination_callback_failures.remove(&ctx_b))
+    })
+    .join()
+    .expect("thread B completed");
+
+    assert_eq!(b_payload.and_then(|p| p.downcast::<&str>().ok()).map(|b| *b), Some("panic-b"));
+    let a_payload = executor.inner.with(|s| s.termination_callback_failures.remove(&ctx_a));
+    assert_eq!(
+      a_payload.and_then(|p| p.downcast::<&str>().ok()).map(|b| *b),
+      Some("panic-a"),
+      "thread A's failure must survive thread B's independent capture and removal"
+    );
+  }
+
+  /// C4 (#1224, #2197): `pending_unsubscriber_debug` is a FIFO `VecDeque` so
+  /// two consecutive holds/resumes preserve both events without overwriting.
+  #[test]
+  fn c4_pending_unsubscriber_debug_preserves_two_consecutive_items() {
+    let executor = new_executor("IsolationC4");
+    let actor_a = executor.try_spawn_user(Props::new(|| IdleActor), None).unwrap();
+    let actor_b = executor.try_spawn_user(Props::new(|| IdleActor), None).unwrap();
+    executor.run_until_idle();
+
+    let bus = EventStreamBus::new();
+    executor.hold_unsubscriber_debug(
+      bus.clone(),
+      String::from("first"),
+      UnsubscriberFollowUp {
+        unsubscriber: actor_a.clone(),
+        subscriber: actor_a.clone(),
+        bus: bus.clone(),
+        register: true,
+      },
+    );
+    executor.hold_unsubscriber_debug(
+      bus.clone(),
+      String::from("second"),
+      UnsubscriberFollowUp { unsubscriber: actor_b.clone(), subscriber: actor_b.clone(), bus, register: true },
+    );
+
+    let first = executor.take_unsubscriber_debug().expect("first debug item preserved");
+    let second = executor.take_unsubscriber_debug().expect("second debug item preserved");
+    assert_eq!(first.unsubscriber, actor_a);
+    assert_eq!(second.unsubscriber, actor_b);
+    assert!(executor.take_unsubscriber_debug().is_none(), "queue is empty after draining both items");
+  }
 }
