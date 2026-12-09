@@ -25,7 +25,10 @@ import sys
 import yaml
 
 # 運用で育つ欄。状態保持モードでは既存ノードから引き継ぐ
-STATE_FIELDS = ("kind", "status", "triage", "needs", "cases", "rust", "goal", "verified_against")
+STATE_FIELDS = (
+    "kind", "status", "triage", "needs", "cases", "rust", "goal",
+    "verified_against", "conditional_exclusion",
+)
 
 
 def has_state(node: dict) -> bool:
@@ -35,7 +38,7 @@ def has_state(node: dict) -> bool:
     triage = node.get("triage") or {}
     if triage.get("kind") not in (None, "pending"):
         return True
-    if node.get("goal") or node.get("verified_against"):
+    if node.get("goal") or node.get("verified_against") or node.get("conditional_exclusion") is not None:
         return True
     cases = node.get("cases") or {}
     if cases.get("total") is not None or cases.get("excluded"):
