@@ -140,7 +140,7 @@ fn make_domain_error(tag: &str) -> Result<(ActorError, &'static str)> {
 }
 
 impl ActorErrorSupervisionDriver {
-  fn record_outcome(&mut self, outcome: HookOutcome, has_death_pact: bool) {
+  fn record_outcome(&mut self, outcome: HookOutcome) {
     match outcome {
       | HookOutcome::Completed => {
         self.last_resolution = "completed";
@@ -153,9 +153,7 @@ impl ActorErrorSupervisionDriver {
         self.supervision_entries += 1;
         let rebuilt = HookOutcome::Failed { resolution, message, cause_type, cause };
         let failure_cause = rebuilt.into_failure_cause(FailureKind::MessageHandling);
-        self.last_cause_type = if has_death_pact {
-          "none"
-        } else if let Some(fc) = failure_cause.as_ref() {
+        self.last_cause_type = if let Some(fc) = failure_cause.as_ref() {
           if fc.is::<DomainErrorA>() {
             "domainA"
           } else if fc.is::<DomainErrorB>() {
@@ -213,7 +211,7 @@ impl Driver for ActorErrorSupervisionDriver {
         self.last_action = "succeed";
         self.last_raised_tag = "none";
         self.last_death_pact = dp;
-        self.record_outcome(outcome, dp);
+        self.record_outcome(outcome);
       },
       | "failByErrorStep" => {
         let tag: String = pick_value(step, "tag")?;
@@ -224,7 +222,7 @@ impl Driver for ActorErrorSupervisionDriver {
         self.last_raised_tag = label;
         self.last_death_pact = dp;
         self.error_failure_count += 1;
-        self.record_outcome(outcome, dp);
+        self.record_outcome(outcome);
       },
       | "failByPanicStep" => {
         let dp = pick_bool(step, "dp")?;
@@ -235,7 +233,7 @@ impl Driver for ActorErrorSupervisionDriver {
         self.last_raised_tag = "panic";
         self.last_death_pact = dp;
         self.panic_failure_count += 1;
-        self.record_outcome(outcome, dp);
+        self.record_outcome(outcome);
       },
       | "failByPanicOverErrorStep" => {
         let tag: String = pick_value(step, "tag")?;
@@ -247,7 +245,7 @@ impl Driver for ActorErrorSupervisionDriver {
         self.last_raised_tag = "panic";
         self.last_death_pact = dp;
         self.panic_failure_count += 1;
-        self.record_outcome(outcome, dp);
+        self.record_outcome(outcome);
       },
       | action => {
         return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
@@ -273,23 +271,43 @@ fn actor_error_supervision_matches_quint_spec() {
 
 type Mutant = TraceMutant<'static, ActorErrorSupervisionState>;
 
-fn outcome_differs(model: &ActorErrorSupervisionState, rust: &ActorErrorSupervisionState) -> bool {
-  (model.last_resolution.as_str(), model.last_cause_type.as_str(), model.supervision_entries)
-    != (rust.last_resolution.as_str(), rust.last_cause_type.as_str(), rust.supervision_entries)
+fn no_catcher_drops_actor_error_differs(model: &ActorErrorSupervisionState, rust: &ActorErrorSupervisionState) -> bool {
+  model.last_action == "failByError"
+    && !model.has_catcher
+    && model.last_resolution == "completed"
+    && rust.last_resolution != "completed"
+    && model.supervision_entries + 1 == rust.supervision_entries
+}
+
+fn actor_error_loses_type_id_differs(model: &ActorErrorSupervisionState, rust: &ActorErrorSupervisionState) -> bool {
+  model.last_action == "failByError"
+    && model.last_resolution == rust.last_resolution
+    && model.supervision_entries == rust.supervision_entries
+    && model.last_cause_type == "none"
+    && rust.last_cause_type == model.last_raised_tag
 }
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn actor_error_supervision_rejects_each_mutant() {
-  let mutant = |name, to| Mutant { name, from: "initWith(\"fixed\")", to, differs: outcome_differs };
   assert_rejects_mutants(
     stringify!(actor_error_supervision_matches_quint_spec),
     SPEC,
     None,
     (SEED, SAMPLES, STEPS),
     &[
-      mutant("no-catcher-drops-actor-error", "initWith(\"noCatcherDropsActorError\")"),
-      mutant("actor-error-loses-type-id", "initWith(\"actorErrorLosesTypeId\")"),
+      Mutant {
+        name: "no-catcher-drops-actor-error",
+        from: "initWith(\"fixed\")",
+        to: "initWith(\"noCatcherDropsActorError\")",
+        differs: no_catcher_drops_actor_error_differs,
+      },
+      Mutant {
+        name: "actor-error-loses-type-id",
+        from: "initWith(\"fixed\")",
+        to: "initWith(\"actorErrorLosesTypeId\")",
+        differs: actor_error_loses_type_id_differs,
+      },
     ],
     ActorErrorSupervisionDriver::default,
   );

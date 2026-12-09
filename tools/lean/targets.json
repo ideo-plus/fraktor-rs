@@ -267,7 +267,9 @@
       ],
       "lean_paths": [
         "tools/lean/HookOutcomeResolution.lean",
-        "tools/lean/HookOutcomeResolution/*"
+        "tools/lean/HookOutcomeResolution/*",
+        "tools/lean/RestartHistory/Types.lean",
+        "tools/lean/RestartHistory/Funs.lean"
       ],
       "axioms_file": null,
       "extract": {

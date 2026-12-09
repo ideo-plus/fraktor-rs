@@ -1,3 +1,3 @@
 import HeavyQueueGuard
-import HookOutcomeResolution.Generated
+import RestartHistory.Funs
 import HookOutcomeResolution.Proofs

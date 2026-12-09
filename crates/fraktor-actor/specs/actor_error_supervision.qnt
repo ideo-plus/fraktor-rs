@@ -98,8 +98,7 @@ module actor_error_supervision {
     val dropped = mode == "noCatcherDropsActorError" and not(hasCatcher)
     val res = if (dropped) "completed" else resolveOutcome(false, true, hasDeathPact)
     val causeType =
-      if (dropped or hasDeathPact) "none"
-      else if (mode == "actorErrorLosesTypeId") "none"
+      if (dropped or mode == "actorErrorLosesTypeId") "none"
       else tag
     all {
       tag == "domainA" or tag == "domainB",
@@ -126,7 +125,7 @@ module actor_error_supervision {
       lastRaisedTag' = "panic",
       lastDeathPact' = hasDeathPact,
       lastResolution' = res,
-      lastCauseType' = if (hasDeathPact) "none" else "panic",
+      lastCauseType' = "panic",
       lastMessagePresent' = true,
       errorFailureCount' = errorFailureCount,
       panicFailureCount' = panicFailureCount + 1,
@@ -144,7 +143,7 @@ module actor_error_supervision {
       lastRaisedTag' = "panic",
       lastDeathPact' = hasDeathPact,
       lastResolution' = res,
-      lastCauseType' = if (hasDeathPact) "none" else "panic",
+      lastCauseType' = "panic",
       lastMessagePresent' = true,
       errorFailureCount' = errorFailureCount,
       panicFailureCount' = panicFailureCount + 1,
@@ -189,14 +188,16 @@ module actor_error_supervision {
     (lastAction == "failByError") implies all {
       lastResolution != "completed",
       lastMessagePresent,
+      lastCauseType == lastRaisedTag,
       if (lastDeathPact) lastResolution == "deathPact"
-      else lastResolution == "actorError" and lastCauseType == lastRaisedTag,
+      else lastResolution == "actorError",
     },
     (lastAction == "failByPanic" or lastAction == "failByPanicOverError") implies all {
       lastResolution != "completed",
       lastMessagePresent,
+      lastCauseType == "panic",
       if (lastDeathPact) lastResolution == "deathPact"
-      else lastResolution == "panic" and lastCauseType == "panic",
+      else lastResolution == "panic",
     },
   }
 

@@ -76,7 +76,18 @@ fn no_std_without_catcher_converges_actor_error_into_failed_outcome() {
   assert_eq!(failure_cause.with_ref::<DomainFailure, _>(|e| e.0).expect("shared never busy"), Some(11));
 
   let death_pact = run_actor_hook(None, true, || Err(ActorError::from(DomainFailure(12))));
-  assert!(matches!(death_pact, HookOutcome::Failed { resolution: HookOutcomeResolution::DeathPact, .. }));
+  match &death_pact {
+    | HookOutcome::Failed { resolution, message, cause_type, cause } => {
+      assert_eq!(*resolution, HookOutcomeResolution::DeathPact);
+      assert_eq!(message.as_deref(), Some("domain failure 12"));
+      assert_eq!(*cause_type, core::any::type_name::<DomainFailure>());
+      assert!(cause.as_ref().is_some_and(|c| c.is::<DomainFailure>()));
+    },
+    | HookOutcome::Completed => panic!("DeathPact must preserve failed outcome"),
+  }
+  let dp_cause = death_pact.into_failure_cause(FailureKind::DeathPact).expect("DeathPact carries FailureCause");
+  assert!(dp_cause.is::<DomainFailure>());
+  assert_eq!(dp_cause.with_ref::<DomainFailure, _>(|e| e.0).expect("shared never busy"), Some(12));
 }
 
 #[test]
@@ -119,5 +130,12 @@ fn std_catcher_converges_both_actor_error_and_panic_with_panic_precedence() {
   let panic_death_pact = run_actor_hook(Some(&catcher), true, || -> Result<(), ActorError> {
     panic!("death pact boom");
   });
-  assert!(matches!(panic_death_pact, HookOutcome::Failed { resolution: HookOutcomeResolution::DeathPact, .. }));
+  match &panic_death_pact {
+    | HookOutcome::Failed { resolution, message, cause, .. } => {
+      assert_eq!(*resolution, HookOutcomeResolution::DeathPact);
+      assert_eq!(message.as_deref(), Some("death pact boom"));
+      assert!(cause.as_ref().is_some_and(|c| c.is::<&'static str>()));
+    },
+    | HookOutcome::Completed => panic!("panic DeathPact must preserve failed outcome"),
+  }
 }

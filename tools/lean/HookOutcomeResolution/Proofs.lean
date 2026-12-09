@@ -1,5 +1,5 @@
 import HeavyQueueGuard
-import HookOutcomeResolution.Generated
+import RestartHistory.Funs
 
 /-! Proofs of `HookOutcomeResolution::resolve` and `HookOutcomeResolution::is_failed`
 in `crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs`
