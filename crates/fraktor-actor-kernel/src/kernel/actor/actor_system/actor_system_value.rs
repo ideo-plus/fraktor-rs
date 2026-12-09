@@ -190,7 +190,7 @@ impl ActorSystem {
     boundary: Arc<dyn ShardBoundary>,
     setup: ActorSystemSetup,
   ) -> Result<Self, ConfigurationException> {
-    Self::try_start(name, boundary, setup, None).map(Self::with_library_extensions)
+    Self::try_start(name, boundary, setup, None, None).map(Self::with_library_extensions)
   }
 
   /// Starts the system without creating any extension. Every public
@@ -206,7 +206,7 @@ impl ActorSystem {
     setup: ActorSystemSetup,
     guardian: Option<Props>,
   ) -> Self {
-    Self::try_start(name, boundary, setup, guardian).unwrap_or_else(|error| panic!("{error}"))
+    Self::try_start(name, boundary, setup, guardian, None).unwrap_or_else(|error| panic!("{error}"))
   }
 
   /// Starts the system without creating any extension, returning a
@@ -217,6 +217,7 @@ impl ActorSystem {
     boundary: Arc<dyn ShardBoundary>,
     setup: ActorSystemSetup,
     guardian: Option<Props>,
+    failure_catcher: Option<Arc<dyn FailureCatcher>>,
   ) -> Result<Self, ConfigurationException> {
     if let Err(error) = InvalidActorSystemNameException::check(name) {
       panic!("{error}");
@@ -230,7 +231,8 @@ impl ActorSystem {
     #[cfg(feature = "blocking-api")]
     let _deadline_timer = fraktor_actor_port::deadline_timer();
     let fatal_error_settings = setup.get::<FatalErrorSettings>().copied().unwrap_or_default();
-    let boundary_catcher = boundary.failure_catcher().map(|catcher| Self::described(catcher, &setup));
+    let failure_catcher =
+      failure_catcher.or_else(|| boundary.failure_catcher()).map(|catcher| Self::described(catcher, &setup));
     let boundary_weak = Arc::downgrade(&boundary);
     let scheduler_settings = setup
       .get::<crate::kernel::actor::SchedulerSettings>()
@@ -241,7 +243,7 @@ impl ActorSystem {
         Self::root_path(name),
         boundary,
         scheduler_settings,
-        boundary_catcher,
+        failure_catcher,
         fatal_error_settings,
         &setup,
         guardian,
@@ -361,10 +363,9 @@ impl ActorSystem {
     setup: ActorSystemSetup,
     catcher: Arc<dyn FailureCatcher>,
   ) -> Self {
-    let catcher = Self::described(catcher, &setup);
-    let system = Self::start(name, boundary, setup, None);
-    Executor::lend(&system.executor, |executor| executor.set_failure_catcher(catcher));
-    system.with_library_extensions()
+    Self::try_start(name, boundary, setup, None, Some(catcher))
+      .unwrap_or_else(|error| panic!("{error}"))
+      .with_library_extensions()
   }
 
   /// Wraps `catcher` so the failures it reports carry the text and the type

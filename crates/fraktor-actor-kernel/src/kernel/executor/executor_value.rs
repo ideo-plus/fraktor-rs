@@ -2771,12 +2771,6 @@ impl SharedTables {
     reference
   }
 
-  pub(crate) fn set_failure_catcher(&self, catcher: Arc<dyn FailureCatcher>) {
-    self.scheduler.set_failure_catcher(Some(Arc::clone(&catcher)));
-    let previous = self.inner.with(|s| s.catcher.replace(catcher));
-    drop(previous);
-  }
-
   pub(crate) fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
     self.inner.with(|state| state.catcher.clone())
   }
@@ -2802,7 +2796,7 @@ impl SharedTables {
   /// unwind to the caller instead of reaching a supervisor.
   #[cfg(feature = "test-support")]
   pub(crate) fn clear_failure_catcher(&self) {
-    self.scheduler.set_failure_catcher(None);
+    self.scheduler.clear_failure_catcher();
     let previous = self.inner.with(|s| s.catcher.take());
     drop(previous);
   }

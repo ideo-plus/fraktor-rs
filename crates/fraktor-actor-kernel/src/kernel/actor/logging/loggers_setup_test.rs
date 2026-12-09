@@ -297,3 +297,46 @@ fn start_default_loggers_unsubscribes_auto_started_default_logger() {
     "auto-started DefaultLogger must be unsubscribed when replaced by start_default_loggers",
   );
 }
+
+#[test]
+fn with_setup_and_failure_catcher_catches_panicking_configured_logger_during_startup() {
+  struct PanickingLogger;
+
+  impl Actor for PanickingLogger {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      assert!(!message.is::<InitializeLogger>(), "logger boom");
+    }
+  }
+
+  struct RecordingCatcher {
+    caught: Arc<AtomicBool>,
+  }
+
+  impl fraktor_actor_port::supervision::FailureCatcher for RecordingCatcher {
+    fn run(&self, body: &mut dyn FnMut()) -> fraktor_actor_port::supervision::RunOutcome {
+      let outcome = crate::kernel::tests::UnwindCatcher.run(body);
+      if matches!(outcome, fraktor_actor_port::supervision::RunOutcome::Failed { .. }) {
+        self.caught.store(true, Ordering::SeqCst);
+      }
+      outcome
+    }
+  }
+
+  let caught = Arc::new(AtomicBool::new(false));
+  let catcher = Arc::new(RecordingCatcher { caught: Arc::clone(&caught) });
+  let setup = ActorSystemSetup::empty()
+    .and(LoggingSettings::defaults().with_logger_startup_timeout(Duration::from_millis(20)))
+    .and(LoggersSetup::defaults().with_loggers(vec![LoggerSpec::new("Panicking", Props::new(|| PanickingLogger))]));
+
+  let outcome = crate::kernel::execution_host::catch_unwind(|| {
+    let _system = ActorSystem::with_setup_and_failure_catcher(
+      "PanickingLoggerBoot",
+      Arc::new(ChannelBoundary::new()),
+      setup,
+      catcher,
+    );
+  });
+
+  assert!(caught.load(Ordering::SeqCst), "explicit failure_catcher must be active before configured loggers start");
+  assert!(outcome.is_err(), "system startup must fail when the configured logger panics during initialization");
+}

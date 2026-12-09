@@ -61,6 +61,14 @@ impl Executor {
   }
 }
 
+impl SharedTables {
+  pub(crate) fn set_failure_catcher(&self, catcher: Arc<dyn FailureCatcher>) {
+    self.scheduler.set_failure_catcher(Some(Arc::clone(&catcher)));
+    let previous = self.inner.with(|s| s.catcher.replace(catcher));
+    drop(previous);
+  }
+}
+
 impl crate::kernel::executor::CellLocalState {
   pub(crate) fn unlimited() -> Self {
     Self::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
