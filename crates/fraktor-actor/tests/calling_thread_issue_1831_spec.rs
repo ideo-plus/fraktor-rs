@@ -89,18 +89,21 @@ impl Actor for RelayActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
     let target = self.target.clone();
     let target_log = Arc::clone(&self.target_log);
+    let (done_tx, done_rx) = channel();
     let handle = thread::spawn(move || {
       let sender_thread = thread::current().id();
       target.tell(1_i64, target.clone());
       let log = target_log.lock().unwrap();
-      RelayOutcome {
+      let _ = done_tx.send(RelayOutcome {
         messages_immediately_after_tell: log.messages.clone(),
         threads_immediately_after_tell: log.threads.clone(),
         sender_thread,
-      }
+      });
     });
-    let observed = handle.join().expect("relay sender thread must not panic or deadlock");
-    *self.outcome.lock().unwrap() = Some(observed);
+    if let Ok(observed) = done_rx.recv_timeout(WAIT) {
+      handle.join().expect("relay sender thread must not panic");
+      *self.outcome.lock().unwrap() = Some(observed);
+    }
   }
 }
 
@@ -177,10 +180,16 @@ impl Actor for FailingParent {
   }
 }
 
+struct SuspendedSendObservation {
+  sender_thread: ThreadId,
+  unprocessed_before_resume: bool,
+}
+
 struct ResumingGrandParent {
   target_log: SharedLog,
   target_slot: Arc<Mutex<Option<ActorRef>>>,
   parent_slot: Arc<Mutex<Option<ActorRef>>>,
+  suspended_send: Arc<Mutex<Option<SuspendedSendObservation>>>,
 }
 
 impl Actor for ResumingGrandParent {
@@ -204,12 +213,25 @@ impl Actor for ResumingGrandParent {
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     let target_slot = Arc::clone(&self.target_slot);
+    let target_log = Arc::clone(&self.target_log);
+    let suspended_send = Arc::clone(&self.suspended_send);
     SupervisorStrategy::one_for_one(10).with_decider(move |_, _| {
       // Target is currently suspended because its parent failed; enqueue 4
-      // before resuming so both the earlier deferred message (2) and this
-      // suspended-period message (4) must be drained on resume.
+      // from another thread before resuming and verify 4 stays unprocessed
+      // until resume drains it on the resuming thread
+      // (CallingThreadDispatcher.scala:152-160).
       if let Some(target) = target_slot.lock().unwrap().clone() {
-        target.tell(4_i64, target.clone());
+        let (done_tx, done_rx) = channel();
+        let handle = thread::spawn(move || {
+          let sender_thread = thread::current().id();
+          target.tell(4_i64, target.clone());
+          let _ = done_tx.send(sender_thread);
+        });
+        if let Ok(sender_thread) = done_rx.recv_timeout(WAIT) {
+          handle.join().expect("suspended sender thread must not panic");
+          let unprocessed_before_resume = !target_log.lock().unwrap().messages.contains(&4_i64);
+          *suspended_send.lock().unwrap() = Some(SuspendedSendObservation { sender_thread, unprocessed_before_resume });
+        }
       }
       Directive::Resume
     })
@@ -223,16 +245,19 @@ fn resume_after_deferral_and_suspend_drains_queued_messages_on_resuming_thread()
   let target_log = new_log();
   let target_slot = Arc::new(Mutex::new(None));
   let parent_slot = Arc::new(Mutex::new(None));
+  let suspended_send = Arc::new(Mutex::new(None));
 
   spec.system_mut().actor_of(
     Props::new({
       let target_log = Arc::clone(&target_log);
       let target_slot = Arc::clone(&target_slot);
       let parent_slot = Arc::clone(&parent_slot);
+      let suspended_send = Arc::clone(&suspended_send);
       move || ResumingGrandParent {
         target_log: Arc::clone(&target_log),
         target_slot: Arc::clone(&target_slot),
         parent_slot: Arc::clone(&parent_slot),
+        suspended_send: Arc::clone(&suspended_send),
       }
     })
     .with_dispatcher(CALLING_THREAD_DISPATCHER_ID),
@@ -250,7 +275,8 @@ fn resume_after_deferral_and_suspend_drains_queued_messages_on_resuming_thread()
   let target = target_slot.lock().unwrap().clone().expect("target started");
   let parent = parent_slot.lock().unwrap().clone().expect("parent started");
 
-  // Hold the system permit on another thread while sending 2 to target.
+  // Hold the system permit on another thread while a separate thread sends 2
+  // to target so this thread can always release the blocker without deadlocking.
   blocker.tell("block", blocker.clone());
   let system = spec.system().downgrade();
   let holder = thread::spawn(move || {
@@ -258,14 +284,24 @@ fn resume_after_deferral_and_suspend_drains_queued_messages_on_resuming_thread()
   });
   entered_rx.recv_timeout(WAIT).expect("blocker holds permit");
 
-  target.tell(2_i64, target.clone());
+  let (sent_two_tx, sent_two_rx) = channel();
+  let sender_two = thread::spawn({
+    let target = target.clone();
+    move || {
+      target.tell(2_i64, target.clone());
+      let _ = sent_two_tx.send(());
+    }
+  });
+  let sent_two_finished = sent_two_rx.recv_timeout(WAIT).is_ok();
 
   release_tx.send(()).unwrap();
   holder.join().expect("holder thread finished");
+  assert!(sent_two_finished, "sending 2 while another thread held the permit must not block");
+  sender_two.join().expect("sender thread for 2 finished");
 
-  // Trigger parent failure -> suspends target -> grandparent enqueues 4 and
-  // resumes parent -> parent resumes target, all on the current thread
-  // without driving the manual executor.
+  // Trigger parent failure -> suspends target -> grandparent enqueues 4 from
+  // another thread while suspended and resumes parent -> parent resumes
+  // target, all on the current thread without driving the manual executor.
   let resuming_thread = thread::current().id();
   parent.tell("fail", parent.clone());
 
@@ -273,17 +309,25 @@ fn resume_after_deferral_and_suspend_drains_queued_messages_on_resuming_thread()
     let log = target_log.lock().unwrap();
     (log.messages.clone(), log.threads.clone())
   };
+  let suspended_observation = suspended_send.lock().unwrap().take();
   spec.terminate();
 
+  let suspended_observation =
+    suspended_observation.expect("sending 4 from another thread while suspended must not deadlock");
+  assert!(
+    suspended_observation.unprocessed_before_resume,
+    "message 4 queued while suspended must remain unprocessed until resume"
+  );
   assert_eq!(
     messages_after_resume,
     vec![2_i64, 4_i64],
     "resume must drain queued messages immediately on the resuming thread (CallingThreadDispatcher.scala:152-160, 209-221)"
   );
+  assert_ne!(suspended_observation.sender_thread, resuming_thread);
   assert_eq!(
     threads_after_resume.last().copied(),
     Some(resuming_thread),
-    "message queued while suspended must run on the resuming thread"
+    "message queued by another thread while suspended must run on the resuming thread"
   );
 }
 
