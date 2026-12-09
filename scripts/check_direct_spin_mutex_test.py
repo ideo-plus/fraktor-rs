@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent
 REPO = SCRIPTS.parent
@@ -52,9 +53,24 @@ class DirectSpinMutexScannerTest(unittest.TestCase):
             "let _a = Mutex::new(1);\n"
             "let _b = sm::Mutex::new(2);\n"
             "let _c = sp::Mutex::new(3);\n"
+            "let _d = mutex::Mutex::new(4);\n"
+            "type G<'a> = mutex::MutexGuard<'a, u32>;\n"
         )
         occurrences, _ = checker.count_direct_spin_mutex(src)
-        self.assertEqual([occ.line for occ in occurrences], [4, 5, 6])
+        self.assertEqual([occ.line for occ in occurrences], [4, 5, 6, 7, 8])
+
+    def test_counts_paths_with_comments_spaces_and_newlines_around_colons(self) -> None:
+        src = (
+            "struct A(spin /* comment */ :: Mutex<u32>);\n"
+            "struct B(\n"
+            "  spin::\n"
+            "    Mutex<u32>\n"
+            ");\n"
+            "struct C(other :: spin :: Mutex<u32>);\n"
+            "struct D(:: spin :: mutex :: MutexGuard<'static, u32>);\n"
+        )
+        occurrences, _ = checker.count_direct_spin_mutex(src)
+        self.assertEqual([occ.line for occ in occurrences], [1, 3, 7])
 
     def test_ignores_non_spin_mutex_once_comments_and_strings(self) -> None:
         src = (
@@ -231,6 +247,15 @@ class DirectSpinMutexGateTest(unittest.TestCase):
         errors, _, _ = self.run_check(base="main")
         self.assertEqual(len(errors), 1)
         self.assertIn("基準 0 件", errors[0])
+
+    def test_effective_limit_short_circuits_zero_baseline_without_git_show(self) -> None:
+        with mock.patch.object(checker, "_git_show_text", wraps=checker._git_show_text) as show_mock:
+            errors, _, _ = self.run_check(base="main")
+        self.assertEqual(errors, [])
+        shown_paths = [call.args[2] for call in show_mock.call_args_list]
+        self.assertIn("scripts/direct-spin-mutex-baseline.json", shown_paths)
+        self.assertIn(f"{KERNEL}/existing.rs", shown_paths)
+        self.assertNotIn(f"{KERNEL}/lib.rs", shown_paths)
 
     def test_real_repository_passes_with_three_approved_exclusions(self) -> None:
         exclusions_raw = json.loads(

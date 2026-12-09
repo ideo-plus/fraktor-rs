@@ -194,6 +194,8 @@ def _effective_limit(
     base_baseline: dict[str, int] | None,
     file_exclusions: Counter[str] | None,
 ) -> int:
+    if baseline_limit == 0:
+        return 0
     if not base_ref or base_baseline is None:
         return baseline_limit
     base_text = _git_show_text(root, base_ref, rel)

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -189,7 +190,10 @@ def parse_spin_imports(stripped: str) -> tuple[SpinImports, str]:
             if rest == []:
                 if alias and IDENT_RE.match(alias):
                     root_aliases.add(alias)
-            elif rest in (["*"], ["mutex", "*"]):
+            elif rest == ["*"]:
+                type_names.update(SPIN_MUTEX_TYPES)
+                mutex_mod_aliases.add("mutex")
+            elif rest == ["mutex", "*"]:
                 type_names.update(SPIN_MUTEX_TYPES)
             elif rest == ["mutex"]:
                 target = alias or "mutex"
@@ -210,16 +214,41 @@ def parse_spin_imports(stripped: str) -> tuple[SpinImports, str]:
 
 def _build_occurrence_patterns(imports: SpinImports) -> tuple[re.Pattern[str], re.Pattern[str] | None]:
     roots = "|".join(re.escape(name) for name in sorted({"spin", *imports.root_aliases}))
-    mod_parts = [f"(?:{roots})::(?:mutex::)?(?:Mutex|MutexGuard)"]
+    mod_parts = [f"(?:{roots})\\s*::\\s*(?:mutex\\s*::\\s*)?(?:Mutex|MutexGuard)"]
     if imports.mutex_mod_aliases:
         mods = "|".join(re.escape(name) for name in sorted(imports.mutex_mod_aliases))
-        mod_parts.append(f"(?:{mods})::(?:Mutex|MutexGuard)")
-    qualified = re.compile(r"(?<![A-Za-z0-9_:])(?:::)?(?:" + "|".join(mod_parts) + r")\b")
+        mod_parts.append(f"(?:{mods})\\s*::\\s*(?:Mutex|MutexGuard)")
+    qualified = re.compile(r"(?<![A-Za-z0-9_])(?:::\s*)?(?:" + "|".join(mod_parts) + r")\b")
     bare: re.Pattern[str] | None = None
     if imports.type_names:
         names = "|".join(re.escape(name) for name in sorted(imports.type_names))
         bare = re.compile(r"(?<![A-Za-z0-9_:.])(?:" + names + r")\b")
     return qualified, bare
+
+
+def _prev_non_ws(text: str, pos: int) -> int:
+    index = pos - 1
+    while index >= 0 and text[index].isspace():
+        index -= 1
+    return index
+
+
+def _is_member_or_path_tail(text: str, start: int, match_text: str) -> bool:
+    prev = _prev_non_ws(text, start)
+    if prev < 0:
+        return False
+    if match_text.startswith("::"):
+        return text[prev].isalnum() or text[prev] == "_"
+    return text[prev] == "." or (prev >= 1 and text[prev - 1 : prev + 1] == "::")
+
+
+def _line_starts(text: str) -> list[int]:
+    starts = [0]
+    pos = text.find("\n")
+    while pos != -1:
+        starts.append(pos + 1)
+        pos = text.find("\n", pos + 1)
+    return starts
 
 
 def count_direct_spin_mutex(
@@ -231,23 +260,32 @@ def count_direct_spin_mutex(
     imports, body = parse_spin_imports(stripped)
     qualified_re, bare_re = _build_occurrence_patterns(imports)
     remaining = Counter(excluded_lines) if excluded_lines else Counter()
-    occurrences: list[Occurrence] = []
+    starts = _line_starts(body)
+    raw_lines = text.splitlines()
 
-    for line_no, (raw_line, code_line) in enumerate(zip(text.splitlines(), body.splitlines()), start=1):
-        matches: list[tuple[int, int, str]] = [
-            (m.start(), m.end(), m.group(0)) for m in qualified_re.finditer(code_line)
-        ]
-        if bare_re is not None:
-            for m in bare_re.finditer(code_line):
-                if not any(start <= m.start() < end for start, end, _ in matches):
-                    matches.append((m.start(), m.end(), m.group(0)))
-        if not matches:
-            continue
-        trimmed = raw_line.strip()
+    raw_matches: list[tuple[int, int, str]] = []
+    for match in qualified_re.finditer(body):
+        if not _is_member_or_path_tail(body, match.start(), match.group(0)):
+            raw_matches.append((match.start(), match.end(), match.group(0)))
+    if bare_re is not None:
+        for match in bare_re.finditer(body):
+            if any(start <= match.start() < end for start, end, _ in raw_matches):
+                continue
+            if not _is_member_or_path_tail(body, match.start(), match.group(0)):
+                raw_matches.append((match.start(), match.end(), match.group(0)))
+
+    by_line: dict[int, list[tuple[int, str]]] = {}
+    for start, _, token in raw_matches:
+        line_no = bisect_right(starts, start)
+        by_line.setdefault(line_no, []).append((start, " ".join(token.split())))
+
+    occurrences: list[Occurrence] = []
+    for line_no in sorted(by_line):
+        trimmed = raw_lines[line_no - 1].strip() if line_no <= len(raw_lines) else ""
         if remaining.get(trimmed, 0) > 0:
             remaining[trimmed] -= 1
             continue
-        for _, _, token in sorted(matches):
+        for _, token in sorted(by_line[line_no]):
             occurrences.append(Occurrence(line=line_no, token=token))
 
     unmatched = Counter({line: count for line, count in remaining.items() if count > 0})
