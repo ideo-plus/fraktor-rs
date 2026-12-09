@@ -26,7 +26,10 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
-  actor::{actor_ref::ActorRef, actor_system::ActorSystem, Actor, ActorContext, Props, Status},
+  actor::{
+    actor_ref::ActorRef, actor_system::ActorSystem, logging::LogLevel, setup::ActorSystemSetup, Actor, ActorContext,
+    LoggingSettings, Props, Status,
+  },
   message::Message,
   pattern::{AskError, StatusReply},
   timing::timeout::Timeout,
@@ -155,7 +158,8 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
   let (tx, rx) = mpsc::channel();
   let events = Arc::new(Mutex::new(tx));
 
-  let mut system = ActorSystem::new("request-response", Arc::new(ChannelBoundary::new()));
+  let setup = ActorSystemSetup::empty().and(LoggingSettings::defaults().with_log_level(LogLevel::Off));
+  let mut system = ActorSystem::with_setup("request-response", Arc::new(ChannelBoundary::new()), setup);
   let timeout = Timeout::new(Duration::from_secs(5));
 
   let echo = system.actor_of(Props::new(|| EchoActor));

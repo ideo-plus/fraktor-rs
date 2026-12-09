@@ -21,7 +21,10 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
-  actor::{actor_system::ActorSystem, Actor, ActorContext, ActorIdentity, Identify, Props, Terminated},
+  actor::{
+    actor_system::ActorSystem, logging::LogLevel, setup::ActorSystemSetup, Actor, ActorContext, ActorIdentity,
+    Identify, LoggingSettings, Props, Terminated,
+  },
   message::Message,
 };
 
@@ -140,7 +143,8 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
   let (tx, rx) = mpsc::channel();
   let events = Arc::new(Mutex::new(tx));
 
-  let mut system = ActorSystem::new("selection-identify", Arc::new(ChannelBoundary::new()));
+  let setup = ActorSystemSetup::empty().and(LoggingSettings::defaults().with_log_level(LogLevel::Off));
+  let mut system = ActorSystem::with_setup("selection-identify", Arc::new(ChannelBoundary::new()), setup);
 
   let _service_a = system
     .actor_of_named(ServiceActor::props(vec!["aggregator"], Arc::clone(&events)), "serviceA")

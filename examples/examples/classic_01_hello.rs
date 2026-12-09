@@ -22,7 +22,10 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
-  actor::{actor_ref::ActorRef, actor_system::ActorSystem, Actor, ActorContext, Props},
+  actor::{
+    actor_ref::ActorRef, actor_system::ActorSystem, logging::LogLevel, setup::ActorSystemSetup, Actor, ActorContext,
+    LoggingSettings, Props,
+  },
   message::Message,
 };
 
@@ -126,7 +129,8 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
   let (tx, rx) = mpsc::channel();
   let events = Arc::new(Mutex::new(tx));
 
-  let mut system = ActorSystem::new("mySystem", Arc::new(ChannelBoundary::new()));
+  let setup = ActorSystemSetup::empty().and(LoggingSettings::defaults().with_log_level(LogLevel::Off));
+  let mut system = ActorSystem::with_setup("mySystem", Arc::new(ChannelBoundary::new()), setup);
 
   let my_actor_events = Arc::clone(&events);
   let props1 = Props::new(move || MyActor { events: Arc::clone(&my_actor_events) });
