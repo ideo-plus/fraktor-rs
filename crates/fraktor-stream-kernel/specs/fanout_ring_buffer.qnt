@@ -358,10 +358,11 @@ module fanout_ring_buffer {
     }
   }
 
-  // SubscriberManagement.scala:235-247 — accept subscriber while running (including Completed with non-empty buffer); otherwise deliver terminal signal.
+  // SubscriberManagement.scala:235-247 — accept subscriber while running (including Completed with non-empty buffer) and bind cursor 2 when registering the second subscriber.
   action fanoutSubscribe: bool = all {
     subCount < 2,
     val canRegister = stageState == 0 and (upstreamState == 0 or (upstreamState == 1 and writeIx > readIx))
+    val initSecondCursor = canRegister and subCount == 1 and not(c2Active)
     all {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
@@ -373,11 +374,11 @@ module fanout_ring_buffer {
       readIx' = readIx,
       c1Active' = c1Active,
       c1Pos' = c1Pos,
-      c2Active' = c2Active,
-      c2Pos' = c2Pos,
+      c2Active' = if (initSecondCursor) true else c2Active,
+      c2Pos' = if (initSecondCursor) readIx else c2Pos,
       expectedUsed' = expectedUsed,
       expectedC1Rem' = expectedC1Rem,
-      expectedC2Rem' = expectedC2Rem,
+      expectedC2Rem' = if (initSecondCursor) writeIx - readIx else expectedC2Rem,
       fullWriteChecked' = fullWriteChecked,
       fullWriteAccepted' = fullWriteAccepted,
       upstreamState' = upstreamState,
@@ -692,6 +693,7 @@ module fanout_ring_buffer {
       .then(bufWrite)
       .then(all { assert(invariant), assert(subCount == 1), assert(stageState == 0), fanoutUpstreamComplete })
       .then(all { assert(invariant), assert(stageState == 0), bufReadCursor1 })
+      .then(bufReadCursor2)
       .then(bufModuloRebase)
       .then(fanoutCompleteAfterDrain)
       .then(fanoutSubscribe)
@@ -701,10 +703,9 @@ module fanout_ring_buffer {
     init
       .then(fanoutSubscribe)
       .then(bufWrite)
-      .then(bufAddSecondCursor)
       .then(fanoutUpstreamComplete)
       .then(fanoutSubscribe)
-      .then(all { assert(invariant), assert(subCount == 2), assert(stageState == 0), assert(lateSubOutcome == 0), bufReadCursor1 })
+      .then(all { assert(invariant), assert(subCount == 2), assert(c2Active), assert(c2Pos == readIx), assert(stageState == 0), assert(lateSubOutcome == 0), bufReadCursor1 })
       .then(bufReadCursor2)
       .then(fanoutCompleteAfterDrain)
       .then(all { assert(invariant), assert(stageState == 1), assert(writeIx == readIx), idle })
