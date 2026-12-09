@@ -221,42 +221,42 @@ struct Difference {
   actor_system: Observation,
 }
 
-fn first_difference(trace: &[Step]) -> Option<Difference> {
+fn first_difference(trace: &[Step]) -> Result<(), Difference> {
   let mut world = World::new();
   for step in trace {
     world.apply(step.action);
     let actual = world.observe();
     if actual != step.s.observed {
-      return Some(Difference { action: step.action, model: step.s.observed.clone(), actor_system: actual });
+      return Err(Difference { action: step.action, model: step.s.observed.clone(), actor_system: actual });
     }
   }
-  None
+  Ok(())
 }
 
 #[test]
 fn overflow_tells_match_quint() {
-  assert_eq!(first_difference(&traces().overflow_and_recovery_test), None);
+  assert_eq!(first_difference(&traces().overflow_and_recovery_test), Ok(()));
 }
 
 #[test]
 fn suppressed_overflow_tells_match_quint() {
-  assert_eq!(first_difference(&traces().suppressed_overflow_and_recovery_test), None);
+  assert_eq!(first_difference(&traces().suppressed_overflow_and_recovery_test), Ok(()));
 }
 
 #[test]
 fn stopped_tells_match_quint() {
-  assert_eq!(first_difference(&traces().tell_after_stop_test), None);
+  assert_eq!(first_difference(&traces().tell_after_stop_test), Ok(()));
 }
 
 #[test]
 fn suppressed_stopped_tells_match_quint() {
-  assert_eq!(first_difference(&traces().suppressed_tell_after_stop_test), None);
+  assert_eq!(first_difference(&traces().suppressed_tell_after_stop_test), Ok(()));
 }
 
 fn assert_missing_publication(trace: &[Step], action: Action, id: i64, stopped: bool) {
   assert_eq!(
     first_difference(trace),
-    Some(Difference {
+    Err(Difference {
       action,
       model: Observation { handled: Vec::new(), dead_letters: Vec::new(), stopped },
       actor_system: Observation {

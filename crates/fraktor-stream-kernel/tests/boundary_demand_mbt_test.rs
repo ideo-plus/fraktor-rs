@@ -17,9 +17,12 @@
 //! 1:1 MBT replay of `crates/fraktor-stream-kernel/specs/boundary_demand.qnt`
 //! against `BatchingActorInputBoundary`, `ActorOutputBoundary`, and `BoundaryDemand` (#1884).
 
-use std::sync::{
-  atomic::{AtomicBool, AtomicI64, Ordering},
-  Arc, Mutex,
+use std::{
+  collections::BTreeMap,
+  sync::{
+    atomic::{AtomicBool, AtomicI64, Ordering},
+    Arc, Mutex,
+  },
 };
 
 use fraktor_stream_kernel::kernel::{
@@ -27,6 +30,28 @@ use fraktor_stream_kernel::kernel::{
   error::StreamError,
 };
 use fraktor_stream_kernel_domain::boundary::{BoundaryDemand, BoundaryDemandError};
+use serde::Deserialize;
+
+const MODEL_MAX_DEMAND: i64 = 10;
+const SATURATING_HALF_PLUS_ONE: i64 = i64::MAX / 2 + 1;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TraceRow {
+  action: String,
+  in_subscribed: bool,
+  in_buf_count: u32,
+  in_total_requested: u64,
+  in_total_received: u64,
+  in_upstream_completed: bool,
+  in_downstream_cancelled: bool,
+  out_demand: i64,
+  out_saturated: bool,
+  out_delivered: u64,
+  out_downstream_cancelled: bool,
+  out_upstream_completed: bool,
+  out_failed: bool,
+}
 
 #[derive(Default)]
 struct RecordingSubscription {
@@ -76,68 +101,151 @@ impl CollectingSubscriber {
   }
 }
 
-#[test]
-fn boundary_demand_runs_replay() {
-  // Witness 1: singleSourceRequestOneDeliverAndCompleteTest (SCN-SBD-001)
-  let out1 = ActorOutputBoundary::<i32>::new();
-  let sub1 = Arc::new(CollectingSubscriber::default());
-  out1.subscribe(sub1.clone());
-  out1.offer_upstream(42);
-  out1.complete_upstream();
-  assert!(sub1.elements.lock().unwrap().is_empty(), "must not deliver before request(1)");
-  sub1.subscription().request(1);
-  assert_eq!(*sub1.elements.lock().unwrap(), vec![42]);
-  assert!(sub1.completed.load(Ordering::SeqCst));
-  assert_eq!(out1.remaining_demand(), 0);
-
-  // Witness 2: inputBoundaryPrefetchAndBatchReplenishTest (SCN-SBD-002)
+fn replay_run(run_name: &str, rows: &[TraceRow]) {
   let mut input = BatchingActorInputBoundary::<i32>::try_new(4).expect("power-of-two capacity");
   let upstream_sub = Arc::new(RecordingSubscription::default());
-  input.receive_subscribe(upstream_sub.clone());
-  assert_eq!(input.total_requested(), 4);
-  assert_eq!(upstream_sub.requested.load(Ordering::SeqCst), 4);
-  assert_eq!(input.budget().buffered, 0);
-  for elem in 1..=4 {
-    input.receive_next(elem).expect("within requested budget");
+  let out = ActorOutputBoundary::<i32>::new();
+  let sub = Arc::new(CollectingSubscriber::default());
+  out.subscribe(sub.clone());
+
+  let mut next_elem = 1_i32;
+  let mut next_expected_dequeue = 1_i32;
+
+  for (idx, row) in rows.iter().enumerate() {
+    match row.action.as_str() {
+      | "init" | "idle" => {},
+      | "inReceiveSubscribe" => {
+        input.receive_subscribe(upstream_sub.clone());
+      },
+      | "inReceiveNext" => {
+        input.receive_next(next_elem).expect("within requested budget");
+        next_elem += 1;
+      },
+      | "inDequeueToStage" => {
+        assert_eq!(
+          input.dequeue(),
+          Some(next_expected_dequeue),
+          "{run_name} step {idx}: expected FIFO element {next_expected_dequeue}"
+        );
+        next_expected_dequeue += 1;
+      },
+      | "inCompleteUpstream" => {
+        input.receive_complete();
+      },
+      | "inCancelDownstream" => {
+        input.cancel();
+      },
+      | "outRequestPositive(1)" => {
+        sub.subscription().request(1);
+      },
+      | "outRequestPositive(6)" => {
+        sub.subscription().request(SATURATING_HALF_PLUS_ONE);
+      },
+      | "outRequestNonPositive" => {
+        sub.subscription().request(0);
+      },
+      | "outDeliverNext" => {
+        out.offer_upstream(42);
+      },
+      | "outCompleteUpstream" => {
+        out.complete_upstream();
+      },
+      | "outCancelDownstream" => {
+        sub.subscription().cancel();
+      },
+      | other => panic!("{run_name} step {idx}: unexpected Quint action: {other}"),
+    }
+
+    assert_eq!(input.is_subscribed(), row.in_subscribed, "{run_name} step {idx} ({}) inSubscribed", row.action);
+    assert_eq!(input.budget().buffered, row.in_buf_count, "{run_name} step {idx} ({}) inBufCount", row.action);
+    assert_eq!(
+      input.total_requested(),
+      row.in_total_requested,
+      "{run_name} step {idx} ({}) inTotalRequested",
+      row.action
+    );
+    assert_eq!(
+      u64::try_from(upstream_sub.requested.load(Ordering::SeqCst)).expect("non-negative"),
+      row.in_total_requested,
+      "{run_name} step {idx} ({}) upstream requested",
+      row.action
+    );
+    assert_eq!(input.total_received(), row.in_total_received, "{run_name} step {idx} ({}) inTotalReceived", row.action);
+    assert_eq!(
+      input.budget().upstream_completed,
+      row.in_upstream_completed,
+      "{run_name} step {idx} ({}) inUpstreamCompleted",
+      row.action
+    );
+    assert_eq!(
+      input.is_downstream_cancelled(),
+      row.in_downstream_cancelled,
+      "{run_name} step {idx} ({}) inDownstreamCancelled",
+      row.action
+    );
+
+    let expected_demand = if row.out_saturated {
+      i64::MAX - (MODEL_MAX_DEMAND - row.out_demand)
+    } else if row.out_demand == 6 {
+      SATURATING_HALF_PLUS_ONE
+    } else {
+      row.out_demand
+    };
+    assert_eq!(out.remaining_demand(), expected_demand, "{run_name} step {idx} ({}) outDemand", row.action);
+    assert_eq!(out.delivered_count(), row.out_delivered, "{run_name} step {idx} ({}) outDelivered", row.action);
+    assert_eq!(
+      out.is_downstream_cancelled(),
+      row.out_downstream_cancelled,
+      "{run_name} step {idx} ({}) outDownstreamCancelled",
+      row.action
+    );
+    assert_eq!(
+      out.is_upstream_completed(),
+      row.out_upstream_completed,
+      "{run_name} step {idx} ({}) outUpstreamCompleted",
+      row.action
+    );
+    assert_eq!(
+      sub.completed.load(Ordering::SeqCst),
+      row.out_upstream_completed && !row.out_failed,
+      "{run_name} step {idx} ({}) subscriber on_complete delivered",
+      row.action
+    );
+    assert_eq!(out.is_failed(), row.out_failed, "{run_name} step {idx} ({}) outFailed", row.action);
+    assert_eq!(
+      !sub.errors.lock().unwrap().is_empty(),
+      row.out_failed,
+      "{run_name} step {idx} ({}) subscriber on_error delivered",
+      row.action
+    );
   }
-  assert_eq!(input.budget().buffered, 4);
-  assert_eq!(input.total_received(), 4);
-  assert_eq!(input.dequeue(), Some(1));
-  assert_eq!(input.total_requested(), 4, "first dequeue does not replenish yet (batch_size = 2)");
-  assert_eq!(input.dequeue(), Some(2));
-  assert_eq!(input.total_requested(), 6, "second dequeue replenishes batch_size = 2");
-  assert_eq!(upstream_sub.requested.load(Ordering::SeqCst), 6);
-  input.receive_complete();
-  assert_eq!(input.dequeue(), Some(3));
-  assert_eq!(input.dequeue(), Some(4));
-  assert_eq!(input.total_requested(), 6, "no further replenish after upstream complete");
+}
 
-  // Witness 3: outputDemandSaturatesAndDecrementsOnDeliveryTest (SCN-SBD-003)
-  let out3 = ActorOutputBoundary::<i32>::new();
-  let sub3 = Arc::new(CollectingSubscriber::default());
-  out3.subscribe(sub3.clone());
-  sub3.subscription().request(i64::MAX);
-  sub3.subscription().request(10);
-  assert_eq!(out3.remaining_demand(), i64::MAX);
-  out3.offer_upstream(7);
-  assert_eq!(*sub3.elements.lock().unwrap(), vec![7]);
-  assert_eq!(out3.remaining_demand(), i64::MAX - 1);
-  sub3.subscription().cancel();
-  assert!(out3.is_downstream_cancelled());
-  out3.offer_upstream(8);
-  assert_eq!(*sub3.elements.lock().unwrap(), vec![7], "no delivery after cancel");
-
-  // Witness 4: nonPositiveRequestCancelsAndFailsTest (SCN-SBD-004)
-  let out4 = ActorOutputBoundary::<i32>::new();
-  let sub4 = Arc::new(CollectingSubscriber::default());
-  out4.subscribe(sub4.clone());
-  sub4.subscription().request(0);
-  assert!(out4.is_downstream_cancelled());
-  assert_eq!(sub4.errors.lock().unwrap().len(), 1);
+#[test]
+fn boundary_demand_runs_replay() {
+  let traces: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("boundary_demand_traces.json")).expect("decode boundary_demand_traces.json");
+  assert!(!traces.is_empty());
+  for (run_name, rows) in &traces {
+    replay_run(run_name, rows);
+  }
 }
 
 #[test]
 fn boundary_demand_rejects_broken_modes() {
+  // Mutant fixture negative control: replay harness must reject a mutant trace that fails to
+  // decrement demand on delivery.
+  let mutant_traces: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("boundary_demand_keep_demand_traces.json"))
+      .expect("decode boundary_demand_keep_demand_traces.json");
+  assert!(!mutant_traces.is_empty());
+  for (run_name, rows) in &mutant_traces {
+    assert!(
+      std::panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
+      "{run_name}: replay harness must reject keep_demand mutant trace"
+    );
+  }
+
   // Negative control 1 (bugInputBufferOverrunTest): invalid capacity rejected & 5th element fails.
   assert!(BatchingActorInputBoundary::<i32>::try_new(0).is_err());
   assert!(BatchingActorInputBoundary::<i32>::try_new(3).is_err());

@@ -19,9 +19,12 @@
 
 extern crate fraktor_actor;
 
-use std::sync::{
-  atomic::{AtomicUsize, Ordering},
-  Arc, Mutex,
+use std::{
+  collections::BTreeMap,
+  sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+  },
 };
 
 use fraktor_stream_kernel::kernel::{
@@ -31,6 +34,48 @@ use fraktor_stream_kernel::kernel::{
   stage::{InHandler, OutHandler, StageContext, StageLogic},
 };
 use fraktor_stream_kernel_domain::port::{PortPhase, PortProtocolError, PortState};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TraceRow {
+  action: String,
+  in_ready: bool,
+  pulling: bool,
+  pushing: bool,
+  out_ready: bool,
+  in_closed: bool,
+  out_closed: bool,
+  in_failed: bool,
+  pulls_delivered: usize,
+  pushes_delivered: usize,
+  complete_delivered: usize,
+  fail_delivered: usize,
+  cancel_delivered: usize,
+}
+
+impl TraceRow {
+  fn expected(&self) -> ExpectedPort {
+    let phase = match (self.in_ready, self.pulling, self.pushing, self.out_ready) {
+      | (true, false, false, false) => PortPhase::InReady,
+      | (false, true, false, false) => PortPhase::Pulling,
+      | (false, false, true, false) => PortPhase::Pushing,
+      | (false, false, false, true) => PortPhase::OutReady,
+      | flags => panic!("invalid Quint phase flags for action {}: {flags:?}", self.action),
+    };
+    ExpectedPort {
+      phase,
+      in_closed: self.in_closed,
+      out_closed: self.out_closed,
+      in_failed: self.in_failed,
+      pulls_delivered: self.pulls_delivered,
+      pushes_delivered: self.pushes_delivered,
+      complete_delivered: self.complete_delivered,
+      fail_delivered: self.fail_delivered,
+      cancel_delivered: self.cancel_delivered,
+    }
+  }
+}
 
 #[derive(Clone, Debug, Default)]
 struct Counters {
@@ -166,12 +211,25 @@ impl Harness {
   }
 }
 
-fn replay(steps: &[(Action, ExpectedPort)]) -> Vec<i32> {
+fn replay_run(run_name: &str, rows: &[TraceRow]) -> Vec<i32> {
   let mut harness = Harness::new();
-  for (idx, (action, expected)) in steps.iter().enumerate() {
-    harness.apply(*action).unwrap_or_else(|err| panic!("step {idx} ({action:?}) unexpectedly failed: {err:?}"));
+  for (idx, row) in rows.iter().enumerate() {
+    match row.action.as_str() {
+      | "init" | "idle" => {},
+      | "pullIn" => harness.apply(Action::PullIn).expect("pullIn"),
+      | "deliverPull" => harness.apply(Action::DeliverPull).expect("deliverPull"),
+      | "pushOut" => harness.apply(Action::PushOut).expect("pushOut"),
+      | "completeOut" => harness.apply(Action::CompleteOut).expect("completeOut"),
+      | "failOut" => harness.apply(Action::FailOut).expect("failOut"),
+      | "cancelIn" => harness.apply(Action::CancelIn).expect("cancelIn"),
+      | "deliverPush" => harness.apply(Action::DeliverPush).expect("deliverPush"),
+      | "deliverCompleteOrFail" => harness.apply(Action::DeliverTerminal).expect("deliverCompleteOrFail"),
+      | "deliverCancel" => harness.apply(Action::DeliverCancel).expect("deliverCancel"),
+      | other => panic!("{run_name} step {idx}: unexpected Quint action: {other}"),
+    }
     let actual = harness.observe();
-    assert_eq!(actual, *expected, "state mismatch at step {idx} ({action:?})");
+    let expected = row.expected();
+    assert_eq!(actual, expected, "{run_name} step {idx} ({})", row.action);
   }
   let grabbed = harness.counters.grabbed_elements.lock().unwrap().clone();
   grabbed
@@ -179,220 +237,31 @@ fn replay(steps: &[(Action, ExpectedPort)]) -> Vec<i32> {
 
 #[test]
 fn port_protocol_runs_replay_on_interpreter() {
-  // Witness 1: singleElementPullPushCompleteTest (SCN-SPP-001)
-  let delivered1 = replay(&[
-    (
-      Action::PullIn,
-      ExpectedPort {
-        phase: PortPhase::Pulling,
-        in_closed: false,
-        out_closed: false,
-        in_failed: false,
-        pulls_delivered: 0,
-        pushes_delivered: 0,
-        complete_delivered: 0,
-        fail_delivered: 0,
-        cancel_delivered: 0,
-      },
-    ),
-    (
-      Action::DeliverPull,
-      ExpectedPort {
-        phase: PortPhase::OutReady,
-        in_closed: false,
-        out_closed: false,
-        in_failed: false,
-        pulls_delivered: 1,
-        pushes_delivered: 0,
-        complete_delivered: 0,
-        fail_delivered: 0,
-        cancel_delivered: 0,
-      },
-    ),
-    (
-      Action::PushOut,
-      ExpectedPort {
-        phase: PortPhase::Pushing,
-        in_closed: false,
-        out_closed: false,
-        in_failed: false,
-        pulls_delivered: 1,
-        pushes_delivered: 0,
-        complete_delivered: 0,
-        fail_delivered: 0,
-        cancel_delivered: 0,
-      },
-    ),
-    (
-      Action::CompleteOut,
-      ExpectedPort {
-        phase: PortPhase::Pushing,
-        in_closed: false,
-        out_closed: true,
-        in_failed: false,
-        pulls_delivered: 1,
-        pushes_delivered: 0,
-        complete_delivered: 0,
-        fail_delivered: 0,
-        cancel_delivered: 0,
-      },
-    ),
-    (
-      Action::DeliverPush,
-      ExpectedPort {
-        phase: PortPhase::InReady,
-        in_closed: false,
-        out_closed: true,
-        in_failed: false,
-        pulls_delivered: 1,
-        pushes_delivered: 1,
-        complete_delivered: 0,
-        fail_delivered: 0,
-        cancel_delivered: 0,
-      },
-    ),
-    (
-      Action::DeliverTerminal,
-      ExpectedPort {
-        phase: PortPhase::InReady,
-        in_closed: true,
-        out_closed: true,
-        in_failed: false,
-        pulls_delivered: 1,
-        pushes_delivered: 1,
-        complete_delivered: 1,
-        fail_delivered: 0,
-        cancel_delivered: 0,
-      },
-    ),
-  ]);
-
-  // Witness 2: failAfterPendingPushDeliversElementFirstTest (SCN-SPP-002)
-  assert_eq!(delivered1, vec![42_i32]);
-  let delivered2 = replay(&[
-    (
-      Action::PullIn,
-      ExpectedPort {
-        phase: PortPhase::Pulling,
-        in_closed: false,
-        out_closed: false,
-        in_failed: false,
-        pulls_delivered: 0,
-        pushes_delivered: 0,
-        complete_delivered: 0,
-        fail_delivered: 0,
-        cancel_delivered: 0,
-      },
-    ),
-    (
-      Action::DeliverPull,
-      ExpectedPort {
-        phase: PortPhase::OutReady,
-        in_closed: false,
-        out_closed: false,
-        in_failed: false,
-        pulls_delivered: 1,
-        pushes_delivered: 0,
-        complete_delivered: 0,
-        fail_delivered: 0,
-        cancel_delivered: 0,
-      },
-    ),
-    (
-      Action::PushOut,
-      ExpectedPort {
-        phase: PortPhase::Pushing,
-        in_closed: false,
-        out_closed: false,
-        in_failed: false,
-        pulls_delivered: 1,
-        pushes_delivered: 0,
-        complete_delivered: 0,
-        fail_delivered: 0,
-        cancel_delivered: 0,
-      },
-    ),
-    (
-      Action::FailOut,
-      ExpectedPort {
-        phase: PortPhase::Pushing,
-        in_closed: false,
-        out_closed: true,
-        in_failed: true,
-        pulls_delivered: 1,
-        pushes_delivered: 0,
-        complete_delivered: 0,
-        fail_delivered: 0,
-        cancel_delivered: 0,
-      },
-    ),
-    (
-      Action::DeliverPush,
-      ExpectedPort {
-        phase: PortPhase::InReady,
-        in_closed: false,
-        out_closed: true,
-        in_failed: true,
-        pulls_delivered: 1,
-        pushes_delivered: 1,
-        complete_delivered: 0,
-        fail_delivered: 0,
-        cancel_delivered: 0,
-      },
-    ),
-    (
-      Action::DeliverTerminal,
-      ExpectedPort {
-        phase: PortPhase::InReady,
-        in_closed: true,
-        out_closed: true,
-        in_failed: true,
-        pulls_delivered: 1,
-        pushes_delivered: 1,
-        complete_delivered: 0,
-        fail_delivered: 1,
-        cancel_delivered: 0,
-      },
-    ),
-  ]);
-
-  // Witness 3: cancelBeforePushDeliversCancelOnlyTest (SCN-SPP-003)
-  assert_eq!(delivered2, vec![42_i32]);
-  let delivered3 = replay(&[
-    (
-      Action::CancelIn,
-      ExpectedPort {
-        phase: PortPhase::InReady,
-        in_closed: true,
-        out_closed: false,
-        in_failed: false,
-        pulls_delivered: 0,
-        pushes_delivered: 0,
-        complete_delivered: 0,
-        fail_delivered: 0,
-        cancel_delivered: 0,
-      },
-    ),
-    (
-      Action::DeliverCancel,
-      ExpectedPort {
-        phase: PortPhase::InReady,
-        in_closed: true,
-        out_closed: true,
-        in_failed: false,
-        pulls_delivered: 0,
-        pushes_delivered: 0,
-        complete_delivered: 0,
-        fail_delivered: 0,
-        cancel_delivered: 1,
-      },
-    ),
-  ]);
-  assert!(delivered3.is_empty());
+  let traces: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("port_protocol_traces.json")).expect("decode port_protocol_traces.json");
+  assert!(!traces.is_empty());
+  for (run_name, rows) in &traces {
+    let delivered = replay_run(run_name, rows);
+    let expected_pushes = rows.last().map_or(0, |r| r.pushes_delivered);
+    assert_eq!(delivered, vec![42_i32; expected_pushes], "{run_name}: grabbed elements");
+  }
 }
 
 #[test]
 fn port_protocol_rejects_broken_modes() {
+  // Mutant fixture negative control: replay harness must reject a mutant trace that omits
+  // incrementing pullsDelivered.
+  let mutant_traces: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("port_protocol_skip_pull_count_traces.json"))
+      .expect("decode port_protocol_skip_pull_count_traces.json");
+  assert!(!mutant_traces.is_empty());
+  for (run_name, rows) in &mutant_traces {
+    assert!(
+      std::panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
+      "{run_name}: replay harness must reject skip_pull_count mutant trace"
+    );
+  }
+
   // Negative control 1 (bugDoublePullTest): second pull while Pulling is rejected.
   let mut h1 = Harness::new();
   assert!(h1.apply(Action::PullIn).is_ok());
