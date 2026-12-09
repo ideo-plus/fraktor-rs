@@ -143,7 +143,7 @@ scaladsl と javadsl は分けない。Rust の DSL は1つにする。
 
 **`crates/fraktor-testkit-typed`（std）**。原典の actor-testkit-typed に当たる。依存は `fraktor-actor-typed`、`fraktor-actor-kernel`、`fraktor-actor-port`、系を std で組むためのバンドル `fraktor-actor`（バンドルが定義している `adaptor` のモジュールを使う。再エクスポートではない）、`fraktor-testkit`。モジュールは `behavior_test_kit`（`BehaviorTestKit`、`TestInbox`、`Effect`、stub の context と系）、`actor_test_kit`、`test_probe`、`manual_time`、`logging_test_kit` に分ける。
 
-**試験の置き場所**。原典の actor-typed-tests の 120 ノードは `crates/fraktor-testkit-typed/tests/typed/` に、actor-testkit-typed の 26 ノードは同じ crate の `tests/testkit/` に置く。`fraktor-actor-typed` は試験のための dev-dependency でテストキットやバンドルに戻らない（#931 の kernel と同じ決まり）。
+**試験の置き場所**。原典の actor-typed-tests の 120 ノードと actor-testkit-typed の 26 ノードは、いずれも Cargo が自動検出する `crates/fraktor-testkit-typed/tests/` 直下に置く（#1830 で `Cargo.toml` の手動 `[[test]]` 競合をなくすためフラット化した）。`fraktor-actor-typed` は試験のための dev-dependency でテストキットやバンドルに戻らない（#931 の kernel と同じ決まり）。
 
 **旧実装（j5ik2o/fraktor-rs の `modules/actor-core-typed`）から学ぶこと**。読んだ範囲は `Cargo.toml`、`src/` の並び、`src/actor/typed_actor.rs`、`src/dsl/supervise.rs`、`docs/rfc/0008-actor-typed-layer.md`。
 

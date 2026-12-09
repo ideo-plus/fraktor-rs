@@ -6,7 +6,7 @@ from quint_fixtures import Fixture, Mutant
 
 FIXTURE = Fixture(
     spec="crates/fraktor-testkit-typed/specs/failure_description.qnt",
-    out="crates/fraktor-testkit-typed/tests/testkit/failure_description_traces.json",
+    out="crates/fraktor-testkit-typed/tests/failure_description_traces.json",
     runs=(
         "testExceptionTest",
         "unlistedTest",

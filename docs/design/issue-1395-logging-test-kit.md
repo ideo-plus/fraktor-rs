@@ -63,12 +63,12 @@ classic `EventFilter` と異なり、typed `LoggingTestKit` は以下の既定�
 
 | ファイル | 中身 |
 |---|---|
-| `tests/testkit/logging_test_kit_spec.rs` | 原典 `LoggingEventFilterSpec.scala`（クラス `LoggingTestKitSpec`）12件 |
-| `tests/testkit/test_appender_spec.rs` | 原典 `TestAppenderSpec.scala` 7件。SLF4J の logger は型名を送り手にした `LogPublisher`、`Future` の非同期は actor で写した |
-| `tests/testkit/logging_test_kit_test.rs` | 原典の Spec の外の契約：既定値、足りないとき・余るときの文面、入れ子の先頭一致、logger ごとの数え、`::` の logger 階層、ブロックが panic したあとに filter が残らないこと、投げる述語、typed actor の失敗の照合、原因の名前の階層、`expect` の後に述語を持ち続けないこと（`Weak::upgrade().is_none()`）、`Drop` で事象を出す述語、`dead_letters` |
-| `tests/testkit/logging_test_kit_mbt_test.rs` | `specs/logging_test_kit.qnt` の9つの run の再生と、変異3つ（全 filter が数える・余りを見逃す・終わった filter を残す）を退ける負の対照 |
-| `tests/typed/deferred_spec.rs` | must stop when exception from factory、must not allow setup(same) |
-| `tests/typed/stash_spec.rs` | signal PostStop to the latest unstashed behavior on failure（477）。PostStop が最後に unstash した振る舞いに届かない（#1713）ので `#[ignore]`。文字列でない panic の値の文面が空になる件（#1714）もこのケースが見る |
+| `tests/logging_test_kit_spec.rs` | 原典 `LoggingEventFilterSpec.scala`（クラス `LoggingTestKitSpec`）12件 |
+| `tests/test_appender_spec.rs` | 原典 `TestAppenderSpec.scala` 7件。SLF4J の logger は型名を送り手にした `LogPublisher`、`Future` の非同期は actor で写した |
+| `tests/logging_test_kit_test.rs` | 原典の Spec の外の契約：既定値、足りないとき・余るときの文面、入れ子の先頭一致、logger ごとの数え、`::` の logger 階層、ブロックが panic したあとに filter が残らないこと、投げる述語、typed actor の失敗の照合、原因の名前の階層、`expect` の後に述語を持ち続けないこと（`Weak::upgrade().is_none()`）、`Drop` で事象を出す述語、`dead_letters` |
+| `tests/logging_test_kit_mbt_test.rs` | `specs/logging_test_kit.qnt` の9つの run の再生と、変異3つ（全 filter が数える・余りを見逃す・終わった filter を残す）を退ける負の対照 |
+| `tests/deferred_spec.rs` | must stop when exception from factory、must not allow setup(same) |
+| `tests/stash_spec.rs` | signal PostStop to the latest unstashed behavior on failure（477）。PostStop が最後に unstash した振る舞いに届かない（#1713）ので `#[ignore]`。文字列でない panic の値の文面が空になる件（#1714）もこのケースが見る |
 
 ## 4. 検証コマンド
 

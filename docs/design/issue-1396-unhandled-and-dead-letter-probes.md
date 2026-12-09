@@ -43,7 +43,7 @@ kernel の `EventStream` は classic の `ActorRef` へ `UnhandledMessage` / `De
 
 ---
 
-## 3. 移植した 2 ケース（`crates/fraktor-testkit-typed/tests/typed/stash_spec.rs`）
+## 3. 移植した 2 ケース（`crates/fraktor-testkit-typed/tests/stash_spec.rs`）
 
 - `unstashing_must_deal_with_unhandled_the_same_way_as_normal_unhandled`（`StashSpec.scala:636-671`）
 - `unstashing_must_deal_with_stop`（`StashSpec.scala:688-710`）

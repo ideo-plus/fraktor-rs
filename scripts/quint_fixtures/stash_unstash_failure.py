@@ -21,7 +21,7 @@ def project(field: str, value: object) -> object:
 
 FIXTURE = Fixture(
     spec="crates/fraktor-actor-typed/specs/stash_unstash_failure.qnt",
-    out="crates/fraktor-testkit-typed/tests/typed/stash_unstash_failure_traces.json",
+    out="crates/fraktor-testkit-typed/tests/stash_unstash_failure_traces.json",
     runs=(
         "failWhileUnstashingTest",
         "failInNestedUnstashTest",

@@ -109,7 +109,7 @@ fixture は、原典の `Parent.init`（`BehaviorTestKitSpec.scala:70-188`）か
 
 数えるのは8件、数えずに書くのは1件。#1350 の3件と合わせ、台帳は ported 8、tests_not_counted 4 になる。
 
-負の対照は `tests/testkit/behavior_test_kit_effect_test.rs` に置いた。別の名前の子、等しく見える別の behavior の値、spawn の後の `NoEffects` を期待すると落ちること、名前の重複と子でない相手の `stop` が behavior を失敗させること（`stop` は失敗の前に `Stopped` を記録する）、別の型で子を読むと落ちること、匿名の子の名前が `$a`・`$b`・…・`$~`・`$ab` になることを確かめる。
+負の対照は `tests/behavior_test_kit_effect_test.rs` に置いた。別の名前の子、等しく見える別の behavior の値、spawn の後の `NoEffects` を期待すると落ちること、名前の重複と子でない相手の `stop` が behavior を失敗させること（`stop` は失敗の前に `Stopped` を記録する）、別の型で子を読むと落ちること、匿名の子の名前が `$a`・`$b`・…・`$~`・`$ab` になることを確かめる。
 
 `allow assertions using partial functions - no match` は、原典では `AssertionError` の文言が `expected matching effect but got: ` で始まることを確かめる。fraktor では panic の文言を `catch_unwind` で読んで同じことを確かめる。
 
