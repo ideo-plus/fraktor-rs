@@ -136,8 +136,7 @@ impl<'c, 's> Scan<'c, 's> {
       BindingKind::Value
     };
     let origin_param = if kind == BindingKind::Value {
-      let origins = self.param_origins();
-      section_drop::expr_carries_param(&init.expr, &origins)
+      section_drop::expr_carries_param(&init.expr, &|ident| self.resolve_origin(ident))
     } else {
       None
     };
@@ -145,14 +144,13 @@ impl<'c, 's> Scan<'c, 's> {
     if name.is_none() {
       self.shadow(&local.pat);
     }
-    self.bind(name, kind);
-    if let Some(binding) = self.bindings.last_mut() {
-      binding.origin_param = origin_param;
-    }
-    if matches!(kind, BindingKind::Guard | BindingKind::BorrowedGuard)
-      && let Some(binding) = self.bindings.last_mut()
-    {
-      binding.fields = guard_source_fields(&init.expr);
+    let fields = if matches!(kind, BindingKind::Guard | BindingKind::BorrowedGuard) {
+      guard_source_fields(&init.expr)
+    } else {
+      Vec::new()
+    };
+    if name.is_some() || kind != BindingKind::Value {
+      self.bindings.push(Binding { name, kind, fields, origin_param });
     }
   }
 
@@ -214,14 +212,18 @@ impl<'c, 's> Scan<'c, 's> {
     }
   }
 
-  fn bind(&mut self, name: Option<String>, kind: BindingKind) {
-    if name.is_some() || kind != BindingKind::Value {
-      self.bindings.push(Binding { name, kind, fields: Vec::new(), origin_param: None });
+  /// Resolves the originating function parameter for `name` in the current
+  /// lexical scope without rebuilding a map on every `let`.
+  fn resolve_origin(&self, name: &str) -> Option<String> {
+    if let Some(binding) = self.bindings.iter().rev().find(|binding| binding.name.as_deref() == Some(name)) {
+      return binding.origin_param.clone();
     }
+    self.cx.fn_params().iter().any(|(param, _)| param == name).then(|| name.to_string())
   }
 
   /// Maps every in-scope variable (parameters and local bindings carrying one)
-  /// to the function parameter it originated from.
+  /// to the function parameter it originated from. Called only when entering a
+  /// `with` section.
   fn param_origins(&self) -> BTreeMap<String, String> {
     let mut origins = BTreeMap::new();
     for (param, _) in self.cx.fn_params() {
@@ -274,10 +276,16 @@ impl<'c, 's> Scan<'c, 's> {
     // A borrow into a temporary guard lives only to the end of an assignment;
     // only a `let` extends it.
     let holds_guard = !matches!(assign.right.as_ref(), Expr::Reference(_)) && self.yields_guard(&assign.right);
+    let new_origin = section_drop::expr_carries_param(&assign.right, &|ident| self.resolve_origin(ident));
     let Some(index) = self.bindings.iter().rposition(|binding| binding.name.as_deref() == Some(name.as_str())) else {
       return;
     };
     let binding = &mut self.bindings[index];
+    if new_origin.is_some() {
+      binding.origin_param = new_origin;
+    } else if holds_no_guard(&assign.right) {
+      binding.origin_param = None;
+    }
     if binding.kind == BindingKind::ClosureLiteral && !matches!(assign.right.as_ref(), Expr::Closure(_)) {
       binding.kind = BindingKind::Value;
     }
@@ -505,11 +513,7 @@ impl<'c, 's> Scan<'c, 's> {
         continue;
       };
       let outside = self.bindings.clone();
-      let carried_locals: BTreeMap<String, String> = self
-        .param_origins()
-        .into_iter()
-        .filter(|(local, origin)| local != origin)
-        .collect();
+      let visible_origins = self.param_origins();
       for input in &closure.inputs {
         self.shadow(input);
       }
@@ -527,7 +531,7 @@ impl<'c, 's> Scan<'c, 's> {
       self.sections -= 1;
       let reported_here = core::mem::replace(&mut self.section_reported, outer_reported);
       self.bindings = outside;
-      for name in section_drop::check_section(closure, &fields, &carried_locals, &reported_here, self.cx) {
+      for name in section_drop::check_section(closure, &fields, &visible_origins, &reported_here, self.cx) {
         let what = format!("`with` の区間へ値で持ち込んだクロージャ `{name}` の `Drop`（持たせない道では区間の外へ返して落とす）");
         self.report_with(call.method.span(), Some(what));
       }
@@ -553,6 +557,11 @@ impl<'c, 's> Scan<'c, 's> {
 
   fn report_closure_arguments<'e>(&mut self, arguments: impl Iterator<Item = &'e Expr>) {
     for argument in arguments {
+      if self.sections > 0
+        && let Some(name) = user_call::passed_param(argument, self.cx).filter(|name| !self.shadows(name))
+      {
+        self.section_reported.insert(name);
+      }
       self.report_with(argument.span(), user_call::closure_argument(argument, self.cx));
     }
   }

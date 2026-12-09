@@ -225,13 +225,16 @@ impl<'a> FnContext<'a> {
     false
   }
 
-  /// Extracts the struct type name declared for a field named `field_name`,
-  /// unwrapping wrapper containers like `LockCell<T>`, `Mutex<T>`, `Option<T>`,
-  /// `Box<T>`, or `Arc<T>`.
-  pub(super) fn field_inner_struct_name(&self, field_name: &str) -> Option<String> {
+  /// Extracts the struct type name declared for `field`, unwrapping wrapper
+  /// containers like `LockCell<T>`, `Mutex<T>`, `Option<T>`, `Box<T>`, or
+  /// `Arc<T>`. When `field.on_self`, narrows lookup to the enclosing `impl`
+  /// target struct so unrelated structs with the same field name do not
+  /// interfere.
+  pub(super) fn field_inner_struct_name(&self, field: &FieldUse) -> Option<String> {
+    let owner = if field.on_self { self.self_struct() } else { None };
     let mut found: Option<String> = None;
     for decl in &self.facts.owned_fields {
-      if decl.name != field_name {
+      if decl.name != field.name || owner.is_some_and(|expected| expected != decl.owner) {
         continue;
       }
       let candidate = unwrap_wrapper_struct_name(&decl.ty)?;

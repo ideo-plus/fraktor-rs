@@ -78,7 +78,7 @@ pub(super) fn section_drop_judge(
   let mut aliases = AliasParts::default();
   let scope = cx.scope();
   let hidden: BTreeSet<String> = cx.generics().keys().cloned().collect();
-  let is_reference = is_reference_type(param_ty, scope, cx, 0);
+  let is_reference = is_reference_type(param_ty, scope, &[], &[], &hidden, cx, 0);
   let ty: Vec<TyNode> = parts(param_ty, scope, &[], &hidden, cx, &mut aliases, &mut names)
     .into_iter()
     .filter_map(|part| match part {
@@ -98,17 +98,52 @@ pub(super) fn section_drop_judge(
   section_drop::judge(&SECTION_DROP, &check).map(|id| names.name(id).to_string())
 }
 
-fn is_reference_type(ty: &Type, scope: &ResolveScope, cx: &FnContext<'_>, depth: usize) -> bool {
+fn is_reference_type(
+  ty: &Type,
+  scope: &ResolveScope,
+  params: &[String],
+  param_refs: &[bool],
+  hidden: &BTreeSet<String>,
+  cx: &FnContext<'_>,
+  depth: usize,
+) -> bool {
   match ty {
     | Type::Reference(_) => true,
-    | Type::Paren(paren) => is_reference_type(&paren.elem, scope, cx, depth),
-    | Type::Group(group) => is_reference_type(&group.elem, scope, cx, depth),
+    | Type::Paren(paren) => is_reference_type(&paren.elem, scope, params, param_refs, hidden, cx, depth),
+    | Type::Group(group) => is_reference_type(&group.elem, scope, params, param_refs, hidden, cx, depth),
     | Type::Path(path) if path.qself.is_none() && depth < 16 => {
-      if let Some((_, alias)) = cx.resolve_alias(scope, &path.path) {
-        is_reference_type(&alias.ty, &alias.scope, cx, depth + 1)
-      } else {
-        false
+      if let Some(ident) = path.path.get_ident() {
+        let name = ident.to_string();
+        if let Some(index) = params.iter().position(|param| param == &name) {
+          return param_refs.get(index).copied().unwrap_or(false);
+        }
       }
+      let is_hidden = path.path.leading_colon.is_none()
+        && path.path.segments.first().is_some_and(|segment| hidden.contains(&segment.ident.to_string()));
+      if is_hidden {
+        return false;
+      }
+      let Some((_, alias)) = cx.resolve_alias(scope, &path.path) else {
+        return false;
+      };
+      let Some(last) = path.path.segments.last() else {
+        return false;
+      };
+      let given = positional_args(&last.arguments);
+      let alias_params = param_names(alias);
+      let alias_hidden = param_set(alias);
+      let mut resolved_args = Vec::with_capacity(alias.params.len());
+      for (index, param) in alias.params.iter().enumerate() {
+        let is_ref = match (given.get(index), &param.default) {
+          | (Some(Some(arg)), _) => is_reference_type(arg, scope, params, param_refs, hidden, cx, depth + 1),
+          | (None, Some(default)) => {
+            is_reference_type(default, &alias.scope, &alias_params, &resolved_args, &alias_hidden, cx, depth + 1)
+          },
+          | _ => false,
+        };
+        resolved_args.push(is_ref);
+      }
+      is_reference_type(&alias.ty, &alias.scope, &alias_params, &resolved_args, &alias_hidden, cx, depth + 1)
     },
     | _ => false,
   }

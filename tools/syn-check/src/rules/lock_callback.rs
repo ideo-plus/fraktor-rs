@@ -115,7 +115,13 @@ impl FileFacts {
         },
       })
       .collect();
-    self.fn_bodies.entry(sig.ident.to_string()).or_default().push(FnBody { owner, params, body: body.clone() });
+    self.fn_bodies.entry(sig.ident.to_string()).or_default().push(FnBody {
+      module: self.module.clone(),
+      owner,
+      is_async: sig.asyncness.is_some(),
+      params,
+      body: body.clone(),
+    });
   }
 }
 
@@ -158,9 +164,11 @@ struct OwnedField {
 /// A function or method body in the same file, used to trace closure fate
 /// across helper calls inside `LockCell::with` (#1424).
 pub(super) struct FnBody {
-  pub(super) owner:  Option<String>,
-  pub(super) params: Vec<Option<String>>,
-  pub(super) body:   Block,
+  pub(super) module:   Vec<String>,
+  pub(super) owner:    Option<String>,
+  pub(super) is_async: bool,
+  pub(super) params:   Vec<Option<String>>,
+  pub(super) body:     Block,
 }
 
 /// A type alias: the scope where its body and defaults resolve, its type and

@@ -344,3 +344,11 @@ fn closures_dropped_inside_with_section_are_reported() {
   let found = violations("section_closure_drop.rs");
   assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![73, 92, 112, 137, 163]);
 }
+
+/// #1424 エッジケース回帰：修飾ヘルパ・`async fn`・型別名参照・呼出し結果・`let _ = ()`・
+/// 外側シャドウ・早期 `?`・`match` スクルーティニー・`.ok()` による `Err` 破棄・
+/// 区間内局所変数代入・同ファイル `push` 本体・`let _ = callback;` 場所読み。
+#[test]
+fn section_closure_drop_edge_cases() {
+  assert_eq!(lines("section_closure_drop_edges.rs"), vec![75, 90, 103, 119, 136, 144, 149, 157]);
+}
