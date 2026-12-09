@@ -148,7 +148,16 @@ fn system_with_guardian_strategy<F>(create: F) -> ActorSystem
 where
   F: Fn() -> SupervisorStrategy + Send + Sync + 'static,
 {
-  let setup = ActorSystemSetup::empty().with_setup(GuardianSupervisorStrategy::new(create));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(GuardianSupervisorStrategy::new(create))
+    .with_setup(
+      fraktor_actor_kernel::kernel::actor::LoggingSettings::defaults()
+        .with_stdout_log_level(fraktor_actor_kernel::kernel::actor::logging::LogLevel::Off),
+    )
+    .with_setup(
+      fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+        .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+    );
   ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), setup)
 }
 

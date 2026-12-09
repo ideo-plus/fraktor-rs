@@ -115,7 +115,10 @@ fn default_mailbox_kind_follows_actor_configuration() {
   let fifo = ["test", "test2", "ImportantMessage"];
   let control_first = ["ImportantMessage", "test", "test2"];
   for (settings, empty_dispatcher_order) in [(settings, control_first), (aliased_settings, fifo)] {
-    let setup = ActorSystemSetup::empty().with_setup(settings);
+    let setup = ActorSystemSetup::empty().with_setup(settings).with_setup(
+      fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+        .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+    );
     let mut system = ActorSystem::with_setup("DefaultMailboxKind", Arc::new(ChannelBoundary::new()), setup);
     system.register_control_message::<ImportantMessage>();
 

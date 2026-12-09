@@ -91,9 +91,47 @@ module child_terminated_siblings {
     state.running.intersect(state.stopped) == Set(),
   }
 
+  action parentRunBugRunningSiblingLeftOut: bool = all {
+    state.notices.length() > 0,
+    val res = handleAll(state.container.exclude(state.running), state.notices, state.calls)
+    val removed = state.notices.foldl(Set(), (s, c) => s.union(Set(c)))
+    state' = { ...state, input: "parent_run", target: "", container: state.container.exclude(removed), notices: [], calls: res._2 },
+  }
+
+  action parentRunBugQueuedSiblingLeftOut: bool = all {
+    state.notices.length() > 0,
+    val queued = state.notices.foldl(Set(), (s, c) => s.union(Set(c)))
+    val res = state.notices.foldl((state.container, state.calls), (acc, c) => {
+      val rem = acc._1.exclude(Set(c))
+      (rem, acc._2.append({ child: c, siblings: rem.exclude(queued) }))
+    })
+    state' = { ...state, input: "parent_run", target: "", container: res._1, notices: [], calls: res._2 },
+  }
+
+  action parentRunBugTerminatedChildKept: bool = all {
+    state.notices.length() > 0,
+    val res = state.notices.foldl((state.container, state.calls), (acc, c) => {
+      val rem = acc._1.exclude(Set(c))
+      (rem, acc._2.append({ child: c, siblings: acc._1 }))
+    })
+    state' = { ...state, input: "parent_run", target: "", container: res._1, notices: [], calls: res._2 },
+  }
+
   run runningSiblingTest = init.then(beginReceive("a")).then(stop("b")).then(parentRun).then(endReceive("a"))
     .expect(state.calls == [{ child: "b", siblings: Set("a") }] and invariant)
 
   run queuedSiblingTest = init.then(stop("a")).then(stop("b")).then(parentRun)
     .expect(state.calls == [{ child: "a", siblings: Set("b") }, { child: "b", siblings: Set() }] and invariant)
+
+  run bugRunningSiblingLeftOutBreaksInvariantTest =
+    init.then(beginReceive("a")).then(stop("b")).then(parentRunBugRunningSiblingLeftOut)
+      .expect(state.calls == [{ child: "b", siblings: Set() }] and not(invariant))
+
+  run bugQueuedSiblingLeftOutBreaksInvariantTest =
+    init.then(stop("a")).then(stop("b")).then(parentRunBugQueuedSiblingLeftOut)
+      .expect(state.calls == [{ child: "a", siblings: Set() }, { child: "b", siblings: Set() }] and not(invariant))
+
+  run bugTerminatedChildKeptBreaksInvariantTest =
+    init.then(beginReceive("a")).then(stop("b")).then(parentRunBugTerminatedChildKept)
+      .expect(state.calls == [{ child: "b", siblings: Set("a", "b") }] and not(invariant))
 }

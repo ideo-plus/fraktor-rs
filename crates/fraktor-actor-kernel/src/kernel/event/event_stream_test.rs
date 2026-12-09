@@ -24,26 +24,32 @@ use alloc::{
   vec,
   vec::Vec,
 };
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Barrier};
-use std::time::Duration;
+use std::{
+  process::Command,
+  sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Barrier,
+  },
+  time::Duration,
+};
 
 use super::EventStream;
-use crate::kernel::actor::actor_ref::ActorRef;
-use crate::kernel::actor::actor_system::ActorSystem;
-use crate::kernel::actor::logging::{
-  Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitializationException, LoggerInitialized,
-  StandardOutLogger, Warning,
+use crate::kernel::{
+  actor::{
+    actor_ref::ActorRef,
+    actor_system::ActorSystem,
+    logging::{
+      Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitializationException, LoggerInitialized,
+      StandardOutLogger, Warning,
+    },
+    setup::ActorSystemSetup,
+    Actor, ActorContext, DebugSettings, Props, UnhandledMessage,
+  },
+  event::EventClass,
+  message::Message,
+  sync::Arc,
+  tests::ChannelBoundary,
 };
-use crate::kernel::actor::setup::ActorSystemSetup;
-use crate::kernel::actor::DebugSettings;
-use crate::kernel::actor::UnhandledMessage;
-use crate::kernel::actor::{Actor, ActorContext, Props};
-use crate::kernel::event::EventClass;
-use crate::kernel::message::Message;
-use crate::kernel::sync::Arc;
-use crate::kernel::tests::ChannelBoundary;
 
 mod event_stream_init_mbt_test;
 mod event_stream_logging_mbt_test;
@@ -604,6 +610,7 @@ fn start_default_loggers_fails_on_a_logger_that_does_not_answer() {
   let silent = world.logger(None);
   let stdout_before = world.subscribed(&StandardOutLogger::actor_ref(), LogLevel::Warning);
   let level_before = world.stream.log_level();
+  let loggers_before = world.stream.setup.with(|setup| setup.loggers.clone());
   let name = String::from(silent.path().name());
 
   let failure =
@@ -618,7 +625,7 @@ fn start_default_loggers_fails_on_a_logger_that_does_not_answer() {
     vec![(source, format!("Logger {name} did not respond within Timeout(50 milliseconds) to InitializeLogger(bus)"))]
   );
   assert_eq!(world.stream.log_level(), level_before, "the level is kept");
-  assert!(world.stream.setup.with(|setup| setup.loggers.is_empty()), "the loggers are kept");
+  assert_eq!(world.stream.setup.with(|setup| setup.loggers.clone()), loggers_before, "the loggers are kept");
   assert!(!world.subscribed(&silent, LogLevel::Info), "the logger is not subscribed");
   assert_eq!(world.subscribed(&StandardOutLogger::actor_ref(), LogLevel::Warning), stdout_before);
 }
@@ -648,13 +655,14 @@ fn start_default_loggers_keeps_the_loggers_started_before_the_failing_one() {
   let answering = world.logger(Some("LoggerInitialized"));
   let silent = world.logger(None);
   let level_before = world.stream.log_level();
+  let loggers_before = world.stream.setup.with(|setup| setup.loggers.clone());
 
   let started = world.stream.start_default_loggers(&[answering.clone(), silent.clone()], LogLevel::Info);
 
   assert!(started.is_err());
   assert!(world.subscribed(&answering, LogLevel::Info), "the logger started first stays subscribed");
   assert!(!world.subscribed(&silent, LogLevel::Info));
-  assert!(world.stream.setup.with(|setup| setup.loggers.is_empty()));
+  assert_eq!(world.stream.setup.with(|setup| setup.loggers.clone()), loggers_before);
   assert_eq!(world.stream.log_level(), level_before);
 }
 

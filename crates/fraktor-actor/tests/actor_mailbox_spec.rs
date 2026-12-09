@@ -146,7 +146,10 @@ fn fixture() -> DispatchSettings {
 }
 
 fn system(settings: DispatchSettings, dispatchers: Dispatchers) -> ActorSystem {
-  let setup = ActorSystemSetup::empty().with_setup(settings).with_setup(dispatchers);
+  let setup = ActorSystemSetup::empty().with_setup(settings).with_setup(dispatchers).with_setup(
+    fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+      .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+  );
   let system = ActorSystem::with_setup("ActorMailboxSpec", Arc::new(ChannelBoundary::new()), setup);
   system.register_control_message::<Control>();
   system

@@ -93,6 +93,7 @@ if selected hygiene; then
   uv run python3 scripts/check_src_hygiene.py
   uv run python3 scripts/check_ignored_tests.py
   uv run python3 scripts/check_typed_actor_context_tests.py
+  uv run python3 scripts/check_direct_spin_mutex.py
 fi
 
 if selected aislop; then

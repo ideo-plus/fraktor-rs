@@ -36,6 +36,8 @@
 //   WindowOnlyUnlimited  : treats (None, Some(win)) as unlimited instead of 1 retry
 //   ZeroRetriesAllowsOne : allows 1 restart when maxNrOfRetries == Some(0)
 //   ResetWithoutWindow   : resets count after time advances even when withinTimeRange == None
+//   ImmortalCapsAtOne    : caps (None, None) at 1 retry instead of unlimited restarts
+//   DeadRevives          : allows a stopped child to crash again and revive
 module restart_window {
   type Retries = Unlimited | Bounded(int)
   type Window = NoWindow | Within(int)
@@ -48,6 +50,8 @@ module restart_window {
     | WindowOnlyUnlimited
     | ZeroRetriesAllowsOne
     | ResetWithoutWindow
+    | ImmortalCapsAtOne
+    | DeadRevives
 
   type StepResult = {
     allowed: bool,
@@ -231,11 +235,22 @@ module restart_window {
         }
       | Unlimited =>
         match x.window {
-          | NoWindow => {
-              allowed: true,
-              count: x.count,
-              windowStart: x.windowStart,
-              windowStarted: x.windowStarted,
+          | NoWindow =>
+            if (x.mode == ImmortalCapsAtOne) {
+              val nextCount = x.count + 1
+              {
+                allowed: nextCount <= 1,
+                count: nextCount,
+                windowStart: x.windowStart,
+                windowStarted: x.windowStarted,
+              }
+            } else {
+              {
+                allowed: true,
+                count: x.count,
+                windowStart: x.windowStart,
+                windowStarted: x.windowStarted,
+              }
             }
           | Within(win) =>
             if (x.mode == WindowOnlyUnlimited) {
@@ -329,7 +344,7 @@ module restart_window {
   }
 
   action crash: bool = all {
-    w.alive,
+    w.alive or w.mode == DeadRevives,
     w' = applyCrash(w),
   }
 
@@ -539,4 +554,21 @@ module restart_window {
       .then(tick(5))
       .then(crash)
       .expect(w.alive and not(lifetimeBoundWithoutWindow) and not(invariant))
+
+  // ImmortalCapsAtOne: caps (None, None) at 1 retry instead of unlimited restarts.
+  run immortalCapsAtOneViolatesInvariantTest =
+    initWith(ImmortalCapsAtOne, Unlimited, NoWindow)
+      .then(crash)
+      .then(crash)
+      .expect(not(w.alive) and w.stops == 1 and not(immortalNeverStops) and not(invariant))
+
+  // DeadRevives: allows a stopped child to crash again and revive after window expires.
+  run deadRevivesViolatesInvariantTest =
+    initWith(DeadRevives, Bounded(1), Within(2))
+      .then(crash)
+      .then(tick(1))
+      .then(crash)
+      .then(tick(3))
+      .then(crash)
+      .expect(w.alive and w.stops == 1 and not(deadStaysDead) and not(invariant))
 }

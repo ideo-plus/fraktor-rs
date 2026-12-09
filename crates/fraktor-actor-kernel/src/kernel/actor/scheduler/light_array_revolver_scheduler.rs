@@ -164,13 +164,6 @@ impl SchedulerInner {
     self.failure_catcher.with(|catcher| catcher.clone())
   }
 
-  fn set_failure_catcher(&self, catcher: Option<Arc<dyn FailureCatcher>>) {
-    // The replaced catcher is dropped after the lock is released, so a
-    // catcher whose drop reads this scheduler does not spin on this lock.
-    let replaced = self.failure_catcher.with(|slot| core::mem::replace(slot, catcher));
-    drop(replaced);
-  }
-
   fn clock_nanos(&self) -> i64 {
     self.clock.sample().0.as_nanos() as i64
   }
@@ -479,9 +472,11 @@ impl LightArrayRevolverScheduler {
     Self { inner: Arc::new(SchedulerInner::new(settings, clock, failure_catcher, true)) }
   }
 
-  /// Updates the [`FailureCatcher`] used to catch repeating task panics.
-  pub(crate) fn set_failure_catcher(&self, catcher: Option<Arc<dyn FailureCatcher>>) {
-    self.inner.set_failure_catcher(catcher);
+  /// Removes the [`FailureCatcher`] used to catch repeating task panics.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn clear_failure_catcher(&self) {
+    let replaced = self.inner.failure_catcher.with(Option::take);
+    drop(replaced);
   }
 
   /// Installs the log that a task run while the scheduler closes reports its
