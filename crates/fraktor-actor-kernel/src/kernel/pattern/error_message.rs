@@ -20,9 +20,21 @@ use alloc::string::String;
 use core::error::Error;
 use core::fmt;
 
-/// The concrete error carried by a text-based [status reply](super::StatusReply).
-#[derive(Debug)]
+/// The concrete error carried by a text-based `StatusReply`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ErrorMessage(pub(super) String);
+
+impl ErrorMessage {
+  /// Creates an error carrying `message`.
+  pub fn new(message: impl Into<String>) -> Self {
+    Self(message.into())
+  }
+
+  /// Returns the error message text.
+  pub fn message(&self) -> &str {
+    &self.0
+  }
+}
 
 impl fmt::Display for ErrorMessage {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

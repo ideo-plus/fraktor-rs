@@ -17,16 +17,17 @@
 //! Ported from Pekko v2.0.0 (`9fbd2283b1cf701c90a1223bf621942c191db61f`),
 //! `actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/ActorContextAskSpec.scala`.
 //!
-//! Covers the 5 `context.ask` cases. The 3 `askWithStatus` cases wait for
-//! `ask_with_status` in typed (#1981).
+//! Covers all 8 upstream cases (5 `context.ask` cases from #1942 and 3
+//! `context.askWithStatus` cases from #1981).
 
-use std::time::Duration;
+use std::{error::Error, fmt, sync::Arc, time::Duration};
 
-use fraktor_actor_kernel::kernel::routing::TimeoutException;
+use fraktor_actor_kernel::kernel::{pattern::ErrorMessage, routing::TimeoutException};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behaviors, Signal},
   context::ActorContext,
+  pattern::StatusReply,
 };
 use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
 
@@ -323,4 +324,180 @@ fn actor_context_ask_must_reach_live_target_in_another_actor_system_and_fail_aft
   caller.tell(CallerCmd::Ask);
   let err = result_probe.receive_message().expect_err("ask to stopped remote actor must fail immediately");
   assert!(err.contains("had already been terminated"), "unexpected failure message: {err}");
+}
+
+// The Scala DSL ActorContext must "unwrap successful StatusReply messages using askWithStatus"
+// (ActorContextAskSpec.scala:203-224).
+#[test]
+fn actor_context_ask_must_unwrap_successful_status_reply_messages_using_ask_with_status() {
+  #[derive(Clone, Debug)]
+  struct Ping {
+    reply_to: ActorRef<StatusReply<Pong>>,
+  }
+
+  #[derive(Clone, Debug, PartialEq, Eq)]
+  struct Pong;
+
+  #[derive(Clone, Debug)]
+  enum ProbeMsg {
+    Ping(Ping),
+    Text(String),
+  }
+
+  let kit = ActorTestKit::new("ActorContextAskSpec");
+  let probe = kit.create_test_probe::<ProbeMsg>();
+  let probe_ref = probe.actor_ref().clone();
+
+  kit.spawn(Behaviors::setup(move |ctx: &mut dyn ActorContext<Pong>| {
+    ctx.ask_with_status(
+      &probe_ref,
+      Duration::from_secs(3),
+      |reply_to| ProbeMsg::Ping(Ping { reply_to }),
+      |res: Result<Pong, Arc<dyn Error + Send + Sync>>| match res {
+        | Ok(Pong) => Pong,
+        | Err(ex) => panic!("unexpected ask_with_status error: {ex}"),
+      },
+    );
+
+    let reply_probe = probe_ref.clone();
+    Behaviors::receive_message(move |Pong| {
+      reply_probe.tell(ProbeMsg::Text("got pong".to_owned()));
+      Behaviors::same()
+    })
+  }));
+
+  let reply_to = match probe.receive_message() {
+    | ProbeMsg::Ping(ping) => ping.reply_to,
+    | other => panic!("expected Ping, got {other:?}"),
+  };
+  reply_to.tell(StatusReply::success(Pong));
+  match probe.receive_message() {
+    | ProbeMsg::Text(text) => assert_eq!(text, "got pong"),
+    | other => panic!("expected Text(\"got pong\"), got {other:?}"),
+  }
+}
+
+// The Scala DSL ActorContext must "unwrap error message StatusReply messages using askWithStatus"
+// (ActorContextAskSpec.scala:226-247).
+#[test]
+fn actor_context_ask_must_unwrap_error_message_status_reply_messages_using_ask_with_status() {
+  #[derive(Clone, Debug)]
+  struct Ping {
+    reply_to: ActorRef<StatusReply<Pong>>,
+  }
+
+  #[derive(Clone, Debug, PartialEq, Eq)]
+  struct Pong;
+
+  #[derive(Clone, Debug)]
+  enum ProbeMsg {
+    Ping(Ping),
+    ErrorReport { is_error_message: bool, message: String },
+  }
+
+  let kit = ActorTestKit::new("ActorContextAskSpec");
+  let probe = kit.create_test_probe::<ProbeMsg>();
+  let probe_ref = probe.actor_ref().clone();
+
+  kit.spawn(Behaviors::setup(move |ctx: &mut dyn ActorContext<Arc<dyn Error + Send + Sync>>| {
+    ctx.ask_with_status(
+      &probe_ref,
+      Duration::from_secs(3),
+      |reply_to| ProbeMsg::Ping(Ping { reply_to }),
+      |res: Result<Pong, Arc<dyn Error + Send + Sync>>| match res {
+        | Err(ex) => ex,
+        | Ok(wat) => panic!("Unexpected response {wat:?}"),
+      },
+    );
+
+    let reply_probe = probe_ref.clone();
+    Behaviors::receive_message(move |ex: Arc<dyn Error + Send + Sync>| {
+      reply_probe.tell(ProbeMsg::ErrorReport {
+        is_error_message: ex.downcast_ref::<ErrorMessage>().is_some(),
+        message: ex.to_string(),
+      });
+      Behaviors::same()
+    })
+  }));
+
+  let reply_to = match probe.receive_message() {
+    | ProbeMsg::Ping(ping) => ping.reply_to,
+    | other => panic!("expected Ping, got {other:?}"),
+  };
+  reply_to.tell(StatusReply::error_message("boho"));
+  match probe.receive_message() {
+    | ProbeMsg::ErrorReport { is_error_message, message } => {
+      assert!(is_error_message, "expected ErrorMessage error type");
+      assert_eq!(message, "boho");
+    },
+    | other => panic!("expected ErrorReport, got {other:?}"),
+  }
+}
+
+// The Scala DSL ActorContext must "unwrap error with custom exception StatusReply messages using askWithStatus"
+// (ActorContextAskSpec.scala:249-274).
+#[test]
+fn actor_context_ask_must_unwrap_error_with_custom_exception_status_reply_messages_using_ask_with_status() {
+  #[derive(Clone, Debug)]
+  struct Ping {
+    reply_to: ActorRef<StatusReply<Pong>>,
+  }
+
+  #[derive(Clone, Debug, PartialEq, Eq)]
+  struct Pong;
+
+  #[derive(Debug, PartialEq, Eq)]
+  struct TestException(&'static str);
+
+  impl fmt::Display for TestException {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+      formatter.write_str(self.0)
+    }
+  }
+
+  impl Error for TestException {}
+
+  #[derive(Clone, Debug)]
+  enum ProbeMsg {
+    Ping(Ping),
+    ErrorReport { is_test_exception: bool, message: String },
+  }
+
+  let kit = ActorTestKit::new("ActorContextAskSpec");
+  let probe = kit.create_test_probe::<ProbeMsg>();
+  let probe_ref = probe.actor_ref().clone();
+
+  kit.spawn(Behaviors::setup(move |ctx: &mut dyn ActorContext<Arc<dyn Error + Send + Sync>>| {
+    ctx.ask_with_status(
+      &probe_ref,
+      Duration::from_secs(3),
+      |reply_to| ProbeMsg::Ping(Ping { reply_to }),
+      |res: Result<Pong, Arc<dyn Error + Send + Sync>>| match res {
+        | Err(ex) => ex,
+        | Ok(wat) => panic!("Unexpected response {wat:?}"),
+      },
+    );
+
+    let reply_probe = probe_ref.clone();
+    Behaviors::receive_message(move |ex: Arc<dyn Error + Send + Sync>| {
+      reply_probe.tell(ProbeMsg::ErrorReport {
+        is_test_exception: ex.downcast_ref::<TestException>().is_some(),
+        message: ex.to_string(),
+      });
+      Behaviors::same()
+    })
+  }));
+
+  let reply_to = match probe.receive_message() {
+    | ProbeMsg::Ping(ping) => ping.reply_to,
+    | other => panic!("expected Ping, got {other:?}"),
+  };
+  reply_to.tell(StatusReply::error(TestException("boho")));
+  match probe.receive_message() {
+    | ProbeMsg::ErrorReport { is_test_exception, message } => {
+      assert!(is_test_exception, "expected TestException error type");
+      assert_eq!(message, "boho");
+    },
+    | other => panic!("expected ErrorReport, got {other:?}"),
+  }
 }
