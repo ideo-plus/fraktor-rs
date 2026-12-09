@@ -1,4 +1,4 @@
 import HeavyQueueGuard
-import FatalDelivery.Funs
+import RestartHistory.Funs
 import FatalDelivery.Spec
 import FatalDelivery.Proofs

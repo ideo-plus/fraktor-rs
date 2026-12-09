@@ -12,7 +12,7 @@ against the Spec translated from `crates/fraktor-actor/specs/parallel_executor_l
 | fatal priority over normal end | `fatal_priority_over_normal` |
 | `beginAdvanceEnd` / `finishSystem` | `rust_idle_when_active_or_callbacks` |
 -/
-import TerminationSettle.Funs
+import RestartHistory.Funs
 import TerminationSettle.Spec
 
 namespace TerminationSettle.Proofs
@@ -59,7 +59,7 @@ theorem decide_refines (input : RustInput) :
       cases hReq : input.end_requested <;>
       cases hRes : input.reserved <;>
       cases hEmpty : input.manual_empty <;>
-      simp [hActive, hVal, hCb, hFatal, hTerm, hReady, hReq, hRes, hEmpty, absDecision]
+      simp [*, absDecision]
 
 /- Informal: when `activeRuns > 0` or `drivingCallbacks = true`, the first guard of
 `decideTerminationSettle` triggers and returns `.idle`. -/

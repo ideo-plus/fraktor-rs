@@ -1,4 +1,4 @@
 import HeavyQueueGuard
-import CallingThreadLock.Funs
+import RestartHistory.Funs
 import CallingThreadLock.Spec
 import CallingThreadLock.Proofs

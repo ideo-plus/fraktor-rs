@@ -1,4 +1,4 @@
 import HeavyQueueGuard
-import TerminationSettle.Funs
+import RestartHistory.Funs
 import TerminationSettle.Spec
 import TerminationSettle.Proofs

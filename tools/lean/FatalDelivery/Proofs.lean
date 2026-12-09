@@ -14,7 +14,7 @@ against the Spec translated from `crates/fraktor-actor/specs/parallel_executor_l
 | `fatalState == FATAL_SHUTDOWN_REQUESTED` | `is_shutdown_requested_refines` |
 | full lifecycle cycle | `full_cycle_returns_to_idle` |
 -/
-import FatalDelivery.Funs
+import RestartHistory.Funs
 import FatalDelivery.Spec
 
 namespace FatalDelivery.Proofs

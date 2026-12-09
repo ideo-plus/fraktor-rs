@@ -47,6 +47,11 @@ module parallel_executor_lifecycle {
   pure val CT_WAIT_AND_RETRY = 2
   pure val CT_DONE = 3
 
+  // Child spawn outcome for distinguishing self-hook refusal vs unrelated actor success.
+  pure val SPAWN_NONE = 0
+  pure val SPAWN_OK = 1
+  pure val SPAWN_REFUSED = 2
+
   // Pure judgment: TerminationSettleDecision::decide.
   pure def decideTerminationSettle(
     activeRunsCount: int,
@@ -108,24 +113,37 @@ module parallel_executor_lifecycle {
   var ctDepth2: int
 
   // Per-thread state (threads 1 and 2).
+  // `tPrevAct*` holds the suspended outer actor when a thread synchronously enters
+  // a different idle CallingThread actor (Pekko CallingThreadDispatcher).
   var tAct1: int
   var tAct2: int
+  var tPrevAct1: int
+  var tPrevAct2: int
   var tWaitCt1: int
   var tWaitCt2: int
   var tUserFail1: bool
   var tUserFail2: bool
 
   // System-wide lifecycle and callback state.
+  // Callbacks are identified by 1..2 in registration order (`cbSlot1`, `cbSlot2`)
+  // and drained in reverse order (LIFO: `cbSlot2` before `cbSlot1`), recording
+  // the last executed callback ID in `lastCbRan`.
   var activeRuns: int
   var endState: int
   var termDriver: int
   var fatalState: int
   var cbClosed: bool
   var cbPending: int
+  var cbNextId: int
+  var cbSlot1: int
+  var cbSlot2: int
+  var lastCbRan: int
+  var cbOrderViolation: bool
   var cbRunning: int
   var whenTerminated: bool
 
-  // Violation witness flags for negative controls.
+  // Observable outcome and violation witness flags.
+  var lastSpawnResult: int
   var lateCbAccepted: bool
   var unrelatedHookRefused: bool
   var earlyUserFailRelease: bool
@@ -139,11 +157,12 @@ module parallel_executor_lifecycle {
   def ctDepthOf(a: int): int = if (a == 1) ctDepth1 else ctDepth2
 
   def tActOf(t: int): int = if (t == 1) tAct1 else tAct2
+  def tPrevActOf(t: int): int = if (t == 1) tPrevAct1 else tPrevAct2
   def tWaitCtOf(t: int): int = if (t == 1) tWaitCt1 else tWaitCt2
   def tUserFailOf(t: int): bool = if (t == 1) tUserFail1 else tUserFail2
 
   def threadIdle(t: int): bool =
-    tActOf(t) == 0 and tWaitCtOf(t) == 0 and termDriver != t and cbRunning != t
+    tActOf(t) == 0 and tPrevActOf(t) == 0 and tWaitCtOf(t) == 0 and termDriver != t and cbRunning != t
 
   def holdsAnyCtLock(t: int): bool = ctLock1 == t or ctLock2 == t
 
@@ -158,8 +177,20 @@ module parallel_executor_lifecycle {
 
   action keepThreads = all {
     tAct1' = tAct1, tAct2' = tAct2,
+    tPrevAct1' = tPrevAct1, tPrevAct2' = tPrevAct2,
     tWaitCt1' = tWaitCt1, tWaitCt2' = tWaitCt2,
     tUserFail1' = tUserFail1, tUserFail2' = tUserFail2,
+  }
+
+  action keepCallbacks = all {
+    cbClosed' = cbClosed,
+    cbPending' = cbPending,
+    cbNextId' = cbNextId,
+    cbSlot1' = cbSlot1,
+    cbSlot2' = cbSlot2,
+    lastCbRan' = lastCbRan,
+    cbOrderViolation' = cbOrderViolation,
+    cbRunning' = cbRunning,
   }
 
   action keepSystem = all {
@@ -167,13 +198,12 @@ module parallel_executor_lifecycle {
     endState' = endState,
     termDriver' = termDriver,
     fatalState' = fatalState,
-    cbClosed' = cbClosed,
-    cbPending' = cbPending,
-    cbRunning' = cbRunning,
+    keepCallbacks,
     whenTerminated' = whenTerminated,
   }
 
   action keepFlags = all {
+    lastSpawnResult' = lastSpawnResult,
     lateCbAccepted' = lateCbAccepted,
     unrelatedHookRefused' = unrelatedHookRefused,
     earlyUserFailRelease' = earlyUserFailRelease,
@@ -188,6 +218,7 @@ module parallel_executor_lifecycle {
     ctLock1' = 0, ctLock2' = 0,
     ctDepth1' = 0, ctDepth2' = 0,
     tAct1' = 0, tAct2' = 0,
+    tPrevAct1' = 0, tPrevAct2' = 0,
     tWaitCt1' = 0, tWaitCt2' = 0,
     tUserFail1' = false, tUserFail2' = false,
     activeRuns' = 0,
@@ -196,8 +227,14 @@ module parallel_executor_lifecycle {
     fatalState' = FATAL_IDLE,
     cbClosed' = false,
     cbPending' = 0,
+    cbNextId' = 1,
+    cbSlot1' = 0,
+    cbSlot2' = 0,
+    lastCbRan' = 0,
+    cbOrderViolation' = false,
     cbRunning' = 0,
     whenTerminated' = false,
+    lastSpawnResult' = SPAWN_NONE,
     lateCbAccepted' = false,
     unrelatedHookRefused' = false,
     earlyUserFailRelease' = false,
@@ -239,15 +276,14 @@ module parallel_executor_lifecycle {
     ctDepth1' = ctDepth1, ctDepth2' = ctDepth2,
     tAct1' = if (t == 1) a else tAct1,
     tAct2' = if (t == 2) a else tAct2,
+    tPrevAct1' = tPrevAct1, tPrevAct2' = tPrevAct2,
     tWaitCt1' = tWaitCt1, tWaitCt2' = tWaitCt2,
     tUserFail1' = tUserFail1, tUserFail2' = tUserFail2,
     activeRuns' = activeRuns + 1,
     endState' = endState,
     termDriver' = termDriver,
     fatalState' = fatalState,
-    cbClosed' = cbClosed,
-    cbPending' = cbPending,
-    cbRunning' = cbRunning,
+    keepCallbacks,
     whenTerminated' = whenTerminated,
     keepFlags,
   }
@@ -287,6 +323,7 @@ module parallel_executor_lifecycle {
   }
 
   // Spawn a child under actor `a`. Only actor `a`'s own hook flag refuses creation.
+  // Records `SPAWN_REFUSED` when refused and `SPAWN_OK` when allowed.
   // With `globalHookBug = true`, a single global flag refuses unrelated actors (C1 bug).
   action spawnChildWith(t: int, a: int, globalHookBug: bool): bool = all {
     tActOf(t) == a,
@@ -294,11 +331,15 @@ module parallel_executor_lifecycle {
     keepActors,
     keepThreads,
     keepSystem,
-    lateCbAccepted' = lateCbAccepted,
-    unrelatedHookRefused' =
-      if (globalHookBug and not(hookOf(a)) and (hook1 or hook2)) true else unrelatedHookRefused,
-    earlyUserFailRelease' = earlyUserFailRelease,
-    ctDeferredWhileActorIdle' = ctDeferredWhileActorIdle,
+    val ownRefused = hookOf(a)
+    val crossRefused = globalHookBug and not(ownRefused) and (hook1 or hook2)
+    all {
+      lastSpawnResult' = if (ownRefused or crossRefused) SPAWN_REFUSED else SPAWN_OK,
+      lateCbAccepted' = lateCbAccepted,
+      unrelatedHookRefused' = if (crossRefused) true else unrelatedHookRefused,
+      earlyUserFailRelease' = earlyUserFailRelease,
+      ctDeferredWhileActorIdle' = ctDeferredWhileActorIdle,
+    },
   }
 
   action spawnChild(t: int, a: int): bool = spawnChildWith(t, a, false)
@@ -312,6 +353,7 @@ module parallel_executor_lifecycle {
     not(tUserFailOf(t)),
     keepActors,
     tAct1' = tAct1, tAct2' = tAct2,
+    tPrevAct1' = tPrevAct1, tPrevAct2' = tPrevAct2,
     tWaitCt1' = tWaitCt1, tWaitCt2' = tWaitCt2,
     tUserFail1' = if (t == 1) true else tUserFail1,
     tUserFail2' = if (t == 2) true else tUserFail2,
@@ -341,6 +383,7 @@ module parallel_executor_lifecycle {
       ctDepth1' = ctDepth1, ctDepth2' = ctDepth2,
       tAct1' = if (t == 1) 0 else tAct1,
       tAct2' = if (t == 2) 0 else tAct2,
+      tPrevAct1' = tPrevAct1, tPrevAct2' = tPrevAct2,
       tWaitCt1' = tWaitCt1, tWaitCt2' = tWaitCt2,
       tUserFail1' = if (t == 1 or (stealsOther and other == 1)) false else tUserFail1,
       tUserFail2' = if (t == 2 or (stealsOther and other == 2)) false else tUserFail2,
@@ -348,10 +391,9 @@ module parallel_executor_lifecycle {
       endState' = endState,
       termDriver' = termDriver,
       fatalState' = fatalState,
-      cbClosed' = cbClosed,
-      cbPending' = cbPending,
-      cbRunning' = cbRunning,
+      keepCallbacks,
       whenTerminated' = whenTerminated,
+      lastSpawnResult' = lastSpawnResult,
       lateCbAccepted' = lateCbAccepted,
       unrelatedHookRefused' = unrelatedHookRefused,
       earlyUserFailRelease' = if (stealsOther) true else earlyUserFailRelease,
@@ -366,8 +408,10 @@ module parallel_executor_lifecycle {
   // CallingThread send from thread `t` to actor `a`.
   // Uses `decideCallingThreadLock`:
   // - Same-thread reentry: enqueue only (depth increments, never blocks).
-  // - Idle actor: acquire actor's `ctdLock` and run on sender thread regardless of other actors.
-  // - Same actor held by other thread: wait on actor `a`'s `ctdLock` (only if `t` holds no ctLock).
+  // - Idle actor: acquire actor's `ctdLock` and run on sender thread (even if `t` is
+  //   currently running another actor, saving the outer actor in `tPrevAct`).
+  // - Same actor held by other thread: enqueue the message first (Pekko dispatch contract)
+  //   and wait on actor `a`'s `ctdLock` (only if `t` holds no ctLock).
   // With `globalDeferBug = true`, defers when any other actor is active (#1831 bug).
   action callingThreadSendWith(t: int, a: int, globalDeferBug: bool): bool = all {
     endState != END_TERMINATED,
@@ -380,8 +424,8 @@ module parallel_executor_lifecycle {
       ctDepthOf(a) < 2,
       runner1' = runner1, runner2' = runner2,
       sched1' = sched1, sched2' = sched2,
-      q1' = if (a == 1 and q1 < 2) q1 + 1 else q1,
-      q2' = if (a == 2 and q2 < 2) q2 + 1 else q2,
+      q1' = if (a == 1 and q1 < 4) q1 + 1 else q1,
+      q2' = if (a == 2 and q2 < 4) q2 + 1 else q2,
       hook1' = hook1, hook2' = hook2,
       ctLock1' = ctLock1, ctLock2' = ctLock2,
       ctDepth1' = if (a == 1) ctDepth1 + 1 else ctDepth1,
@@ -390,11 +434,13 @@ module parallel_executor_lifecycle {
       keepSystem,
       keepFlags,
     } else if (decision == CT_ACQUIRE_AND_PROCESS) all {
-      tActOf(t) == 0,
+      // Allow top-level call or nested call from another actor on `t` (at most 1 nested frame).
+      tPrevActOf(t) == 0,
       if (globalDeferBug and activeRuns > 0) all {
         keepActors,
         keepThreads,
         keepSystem,
+        lastSpawnResult' = lastSpawnResult,
         lateCbAccepted' = lateCbAccepted,
         unrelatedHookRefused' = unrelatedHookRefused,
         earlyUserFailRelease' = earlyUserFailRelease,
@@ -403,8 +449,8 @@ module parallel_executor_lifecycle {
         runner1' = if (a == 1) t else runner1,
         runner2' = if (a == 2) t else runner2,
         sched1' = sched1, sched2' = sched2,
-        q1' = if (a == 1 and q1 < 2) q1 + 1 else q1,
-        q2' = if (a == 2 and q2 < 2) q2 + 1 else q2,
+        q1' = if (a == 1 and q1 < 4) q1 + 1 else q1,
+        q2' = if (a == 2 and q2 < 4) q2 + 1 else q2,
         hook1' = hook1, hook2' = hook2,
         ctLock1' = if (a == 1) t else ctLock1,
         ctLock2' = if (a == 2) t else ctLock2,
@@ -412,25 +458,34 @@ module parallel_executor_lifecycle {
         ctDepth2' = if (a == 2) 1 else ctDepth2,
         tAct1' = if (t == 1) a else tAct1,
         tAct2' = if (t == 2) a else tAct2,
+        tPrevAct1' = if (t == 1) tAct1 else tPrevAct1,
+        tPrevAct2' = if (t == 2) tAct2 else tPrevAct2,
         tWaitCt1' = tWaitCt1, tWaitCt2' = tWaitCt2,
         tUserFail1' = tUserFail1, tUserFail2' = tUserFail2,
         activeRuns' = activeRuns + 1,
         endState' = endState,
         termDriver' = termDriver,
         fatalState' = fatalState,
-        cbClosed' = cbClosed,
-        cbPending' = cbPending,
-        cbRunning' = cbRunning,
+        keepCallbacks,
         whenTerminated' = whenTerminated,
         keepFlags,
       },
     } else all {
-      // CT_WAIT_AND_RETRY: another thread holds actor `a`'s ctdLock; wait only if `t` holds no ctdLock.
+      // CT_WAIT_AND_RETRY: enqueue message first (Pekko CallingThreadDispatcher.dispatch),
+      // then wait on actor `a`'s ctdLock if `t` holds no ctdLock.
       tActOf(t) == 0,
+      tPrevActOf(t) == 0,
       ctLockOf(a) != 0,
       not(holdsAnyCtLock(t)),
-      keepActors,
+      runner1' = runner1, runner2' = runner2,
+      sched1' = sched1, sched2' = sched2,
+      q1' = if (a == 1 and q1 < 4) q1 + 1 else q1,
+      q2' = if (a == 2 and q2 < 4) q2 + 1 else q2,
+      hook1' = hook1, hook2' = hook2,
+      ctLock1' = ctLock1, ctLock2' = ctLock2,
+      ctDepth1' = ctDepth1, ctDepth2' = ctDepth2,
       tAct1' = tAct1, tAct2' = tAct2,
+      tPrevAct1' = tPrevAct1, tPrevAct2' = tPrevAct2,
       tWaitCt1' = if (t == 1) a else tWaitCt1,
       tWaitCt2' = if (t == 2) a else tWaitCt2,
       tUserFail1' = tUserFail1, tUserFail2' = tUserFail2,
@@ -444,6 +499,7 @@ module parallel_executor_lifecycle {
   action bugCallingThreadGlobalDefer(t: int, a: int): bool = callingThreadSendWith(t, a, true)
 
   // Complete a CallingThread run (or unwind one reentrant depth) on actor `a`.
+  // Restores `tPrevAct` if `t` entered `a` while running another actor.
   action finishCallingThread(t: int, a: int): bool = all {
     ctLockOf(a) == t,
     runnerOf(a) == t,
@@ -464,6 +520,7 @@ module parallel_executor_lifecycle {
     } else all {
       val other = 3 - t
       val wakesOther = tWaitCtOf(other) == a
+      val restoredAct = tPrevActOf(t)
       all {
         runner1' = if (a == 1) (if (wakesOther) other else 0) else runner1,
         runner2' = if (a == 2) (if (wakesOther) other else 0) else runner2,
@@ -475,19 +532,19 @@ module parallel_executor_lifecycle {
         ctLock2' = if (a == 2) (if (wakesOther) other else 0) else ctLock2,
         ctDepth1' = if (a == 1) (if (wakesOther) 1 else 0) else ctDepth1,
         ctDepth2' = if (a == 2) (if (wakesOther) 1 else 0) else ctDepth2,
-        tAct1' = if (t == 1) 0 else if (wakesOther and other == 1) a else tAct1,
-        tAct2' = if (t == 2) 0 else if (wakesOther and other == 2) a else tAct2,
+        tAct1' = if (t == 1) restoredAct else if (wakesOther and other == 1) a else tAct1,
+        tAct2' = if (t == 2) restoredAct else if (wakesOther and other == 2) a else tAct2,
+        tPrevAct1' = if (t == 1) 0 else tPrevAct1,
+        tPrevAct2' = if (t == 2) 0 else tPrevAct2,
         tWaitCt1' = if (wakesOther and other == 1) 0 else tWaitCt1,
         tWaitCt2' = if (wakesOther and other == 2) 0 else tWaitCt2,
-        tUserFail1' = if (t == 1) false else tUserFail1,
-        tUserFail2' = if (t == 2) false else tUserFail2,
+        tUserFail1' = if (t == 1 and restoredAct == 0) false else tUserFail1,
+        tUserFail2' = if (t == 2 and restoredAct == 0) false else tUserFail2,
         activeRuns' = if (wakesOther) activeRuns else activeRuns - 1,
         endState' = endState,
         termDriver' = termDriver,
         fatalState' = fatalState,
-        cbClosed' = cbClosed,
-        cbPending' = cbPending,
-        cbRunning' = cbRunning,
+        keepCallbacks,
         whenTerminated' = whenTerminated,
         keepFlags,
       },
@@ -503,9 +560,7 @@ module parallel_executor_lifecycle {
     endState' = END_RESERVED,
     termDriver' = termDriver,
     fatalState' = fatalState,
-    cbClosed' = cbClosed,
-    cbPending' = cbPending,
-    cbRunning' = cbRunning,
+    keepCallbacks,
     whenTerminated' = whenTerminated,
     keepFlags,
   }
@@ -519,9 +574,7 @@ module parallel_executor_lifecycle {
     endState' = END_REQUESTED,
     termDriver' = termDriver,
     fatalState' = fatalState,
-    cbClosed' = cbClosed,
-    cbPending' = cbPending,
-    cbRunning' = cbRunning,
+    keepCallbacks,
     whenTerminated' = whenTerminated,
     keepFlags,
   }
@@ -536,9 +589,7 @@ module parallel_executor_lifecycle {
     endState' = endState,
     termDriver' = termDriver,
     fatalState' = fatalRecordEscape(fatalState),
-    cbClosed' = cbClosed,
-    cbPending' = cbPending,
-    cbRunning' = cbRunning,
+    keepCallbacks,
     whenTerminated' = whenTerminated,
     keepFlags,
   }
@@ -551,9 +602,7 @@ module parallel_executor_lifecycle {
     endState' = endState,
     termDriver' = termDriver,
     fatalState' = fatalBeginHandling(fatalState),
-    cbClosed' = cbClosed,
-    cbPending' = cbPending,
-    cbRunning' = cbRunning,
+    keepCallbacks,
     whenTerminated' = whenTerminated,
     keepFlags,
   }
@@ -566,16 +615,15 @@ module parallel_executor_lifecycle {
     endState' = endState,
     termDriver' = termDriver,
     fatalState' = fatalRequestShutdown(fatalState),
-    cbClosed' = cbClosed,
-    cbPending' = cbPending,
-    cbRunning' = cbRunning,
+    keepCallbacks,
     whenTerminated' = whenTerminated,
     keepFlags,
   }
 
   // Register a termination callback (ActorSystem.scala:1335-1363).
   // Rejected once `cbClosed` is true.
-  action registerTerminationCallback(t: int): bool = all {
+  // With `acceptAfterClose = true`, models the bug of accepting a registration after close.
+  action registerTerminationCallbackWith(t: int, acceptAfterClose: bool): bool = all {
     keepActors,
     keepThreads,
     activeRuns' = activeRuns,
@@ -583,16 +631,34 @@ module parallel_executor_lifecycle {
     termDriver' = termDriver,
     fatalState' = fatalState,
     cbClosed' = cbClosed,
-    cbPending' = if (not(cbClosed) and cbPending < 2) cbPending + 1 else cbPending,
-    cbRunning' = cbRunning,
-    whenTerminated' = whenTerminated,
-    keepFlags,
+    val accepted = (not(cbClosed) or acceptAfterClose) and cbPending < 2
+    all {
+      cbPending' = if (accepted) cbPending + 1 else cbPending,
+      cbNextId' = if (accepted) cbNextId + 1 else cbNextId,
+      cbSlot1' = if (accepted and cbPending == 0) cbNextId else cbSlot1,
+      cbSlot2' = if (accepted and cbPending == 1) cbNextId else cbSlot2,
+      lastCbRan' = lastCbRan,
+      cbOrderViolation' = cbOrderViolation,
+      cbRunning' = cbRunning,
+      whenTerminated' = whenTerminated,
+      lastSpawnResult' = lastSpawnResult,
+      lateCbAccepted' = if (cbClosed and acceptAfterClose) true else lateCbAccepted,
+      unrelatedHookRefused' = unrelatedHookRefused,
+      earlyUserFailRelease' = earlyUserFailRelease,
+      ctDeferredWhileActorIdle' = ctDeferredWhileActorIdle,
+    },
   }
 
+  action registerTerminationCallback(t: int): bool = registerTerminationCallbackWith(t, false)
+
+  action bugRegisterLateCallback(t: int): bool = registerTerminationCallbackWith(t, true)
+
   // Begin driving termination (`advance_end` or fatal shutdown) using `decideTerminationSettle`.
+  // Never re-enters `END_TERMINATING` once `endState == END_TERMINATED`.
   action beginAdvanceEnd(t: int): bool = all {
     threadIdle(t),
     termDriver == 0,
+    endState != END_TERMINATED,
     val actionKind = decideTerminationSettle(
       activeRuns,
       cbRunning != 0,
@@ -612,9 +678,7 @@ module parallel_executor_lifecycle {
       termDriver' = t,
       fatalState' =
         if (actionKind == SETTLE_DRIVE_FATAL) fatalBeginShutdown(fatalState) else fatalState,
-      cbClosed' = cbClosed,
-      cbPending' = cbPending,
-      cbRunning' = cbRunning,
+      keepCallbacks,
       whenTerminated' = whenTerminated,
       keepFlags,
     },
@@ -632,6 +696,11 @@ module parallel_executor_lifecycle {
     fatalState' = if (fatalState == FATAL_HANDLING) fatalFinish(fatalState) else fatalState,
     cbClosed' = true,
     cbPending' = cbPending,
+    cbNextId' = cbNextId,
+    cbSlot1' = cbSlot1,
+    cbSlot2' = cbSlot2,
+    lastCbRan' = lastCbRan,
+    cbOrderViolation' = cbOrderViolation,
     cbRunning' = cbRunning,
     whenTerminated' = whenTerminated,
     keepFlags,
@@ -663,6 +732,11 @@ module parallel_executor_lifecycle {
     fatalState' = fatalState,
     cbClosed' = true,
     cbPending' = cbPending,
+    cbNextId' = cbNextId,
+    cbSlot1' = cbSlot1,
+    cbSlot2' = cbSlot2,
+    lastCbRan' = lastCbRan,
+    cbOrderViolation' = cbOrderViolation,
     cbRunning' = if (cbPending > 0) t else 0,
     whenTerminated' = if (completeBeforeCallbacks or cbPending == 0) true else false,
     keepFlags,
@@ -674,22 +748,31 @@ module parallel_executor_lifecycle {
 
   action bugCompleteBeforeCallbacks(t: int): bool = finishSystemWith(t, false, true)
 
-  // Execute one drained termination callback off-lock; complete `whenTerminated` after the last one.
+  // Execute one drained termination callback off-lock in reverse registration order (LIFO);
+  // complete `whenTerminated` after the last one.
   action runOneTerminationCallback(t: int): bool = all {
     cbRunning == t,
     endState == END_TERMINATED,
     cbPending > 0,
-    keepActors,
-    keepThreads,
-    activeRuns' = activeRuns,
-    endState' = endState,
-    termDriver' = termDriver,
-    fatalState' = fatalState,
-    cbClosed' = cbClosed,
-    cbPending' = cbPending - 1,
-    cbRunning' = if (cbPending == 1) 0 else t,
-    whenTerminated' = if (cbPending == 1) true else whenTerminated,
-    keepFlags,
+    val ranId = if (cbPending == 2) cbSlot2 else cbSlot1
+    all {
+      keepActors,
+      keepThreads,
+      activeRuns' = activeRuns,
+      endState' = endState,
+      termDriver' = termDriver,
+      fatalState' = fatalState,
+      cbClosed' = cbClosed,
+      cbPending' = cbPending - 1,
+      cbNextId' = cbNextId,
+      cbSlot1' = if (cbPending == 1) 0 else cbSlot1,
+      cbSlot2' = if (cbPending == 2) 0 else cbSlot2,
+      lastCbRan' = ranId,
+      cbOrderViolation' = if (lastCbRan != 0 and ranId >= lastCbRan) true else cbOrderViolation,
+      cbRunning' = if (cbPending == 1) 0 else t,
+      whenTerminated' = if (cbPending == 1) true else whenTerminated,
+      keepFlags,
+    },
   }
 
   action step = {
@@ -780,15 +863,31 @@ module parallel_executor_lifecycle {
     }
   }
 
+  action stepBugLateCallbackAccepted = {
+    nondet t = threads.oneOf()
+    any {
+      requestEnd(t),
+      beginAdvanceEnd(t),
+      completeEndStages(t),
+      bugRegisterLateCallback(t),
+    }
+  }
+
   // Safety invariants (flat scalar predicates for Apalache performance).
   val atMostOneRunnerPerActor =
     (runner1 == 0 or runner1 == 1 or runner1 == 2)
       and (runner2 == 0 or runner2 == 1 or runner2 == 2)
       and (tAct1 == 1 implies runner1 == 1)
       and (tAct1 == 2 implies runner2 == 1)
+      and (tPrevAct1 == 1 implies runner1 == 1)
+      and (tPrevAct1 == 2 implies runner2 == 1)
       and (tAct2 == 1 implies runner1 == 2)
       and (tAct2 == 2 implies runner2 == 2)
+      and (tPrevAct2 == 1 implies runner1 == 2)
+      and (tPrevAct2 == 2 implies runner2 == 2)
       and not(tAct1 != 0 and tAct1 == tAct2)
+      and not(tAct1 != 0 and tAct1 == tPrevAct1)
+      and not(tAct2 != 0 and tAct2 == tPrevAct2)
 
   val activeRunsMatchesRunners =
     activeRuns == (if (runner1 != 0) 1 else 0) + (if (runner2 != 0) 1 else 0)
@@ -802,6 +901,8 @@ module parallel_executor_lifecycle {
 
   val whenTerminatedAfterCallbacks =
     whenTerminated implies (endState == END_TERMINATED and cbClosed and cbPending == 0 and cbRunning == 0)
+
+  val callbacksRunInReverseOrder = not(cbOrderViolation)
 
   val noLateCallbackAccepted = not(lateCbAccepted)
 
@@ -823,6 +924,7 @@ module parallel_executor_lifecycle {
       and noFinishWhileActive
       and atMostOneTerminator
       and whenTerminatedAfterCallbacks
+      and callbacksRunInReverseOrder
       and noLateCallbackAccepted
       and noCrossActorHookRefusal
       and noEarlyUserFailRelease
@@ -838,17 +940,19 @@ module parallel_executor_lifecycle {
       .then(finishRun(1, 1)).expect(runner1 == 0 and runner2 == 2 and activeRuns == 1 and invariant)
       .then(finishRun(2, 2)).expect(runner1 == 0 and runner2 == 0 and activeRuns == 0 and invariant)
 
-  run terminationWaitsForActiveRunsAndCallbacksTest =
+  run terminationWaitsForActiveRunsAndReverseCallbacksTest =
     init
-      .then(registerTerminationCallback(1)).expect(cbPending == 1)
+      .then(registerTerminationCallback(1)).expect(cbPending == 1 and cbSlot1 == 1)
+      .then(registerTerminationCallback(2)).expect(cbPending == 2 and cbSlot2 == 2)
       .then(startRun(1, 1)).expect(activeRuns == 1)
       .then(requestEnd(2)).expect(endState == END_REQUESTED)
       .then(finishRun(1, 1)).expect(activeRuns == 0)
       .then(beginAdvanceEnd(2)).expect(endState == END_TERMINATING and termDriver == 2)
       .then(completeEndStages(2)).expect(endState == END_FINISH_READY and cbClosed)
-      .then(registerTerminationCallback(1)).expect(cbPending == 1 and invariant)
+      .then(registerTerminationCallback(1)).expect(cbPending == 2 and invariant)
       .then(finishSystem(2)).expect(endState == END_TERMINATED and not(whenTerminated) and cbRunning == 2)
-      .then(runOneTerminationCallback(2)).expect(whenTerminated and cbPending == 0 and cbRunning == 0 and invariant)
+      .then(runOneTerminationCallback(2)).expect(lastCbRan == 2 and cbPending == 1 and not(whenTerminated) and invariant)
+      .then(runOneTerminationCallback(2)).expect(lastCbRan == 1 and cbPending == 0 and whenTerminated and cbRunning == 0 and invariant)
 
   run fatalDeliveryLifecycleTest =
     init
@@ -861,14 +965,45 @@ module parallel_executor_lifecycle {
       .then(completeEndStages(2)).expect(endState == END_FINISH_READY and fatalState == FATAL_IDLE)
       .then(finishSystem(2)).expect(whenTerminated and invariant)
 
+  // Regression: after normal termination reaches END_TERMINATED with an unconsumed FATAL_ESCAPED,
+  // fatal shutdown cannot revert END_TERMINATED back to END_TERMINATING.
+  run noFatalRestartAfterTerminatedTest =
+    init
+      .then(startRun(1, 1))
+      .then(fatalEscape(1, 1)).expect(fatalState == FATAL_ESCAPED)
+      .then(finishRun(1, 1)).expect(activeRuns == 0)
+      .then(requestEnd(2))
+      .then(beginAdvanceEnd(2))
+      .then(completeEndStages(2))
+      .then(finishSystem(2)).expect(endState == END_TERMINATED and whenTerminated)
+      .then(fatalBeginHandle(2)).expect(fatalState == FATAL_HANDLING)
+      .then(fatalRequestShutdownStep(2)).expect(fatalState == FATAL_SHUTDOWN_REQUESTED and endState == END_TERMINATED and invariant)
+
+  // Per-actor child_terminated hook refuses only the hooked actor, not a concurrent unrelated actor.
+  run hookRefusesOnlyOwnActorTest =
+    init
+      .then(startRun(1, 1))
+      .then(startRun(2, 2))
+      .then(enterChildTerminatedHook(1, 1))
+      .then(spawnChild(1, 1)).expect(lastSpawnResult == SPAWN_REFUSED and invariant)
+      .then(spawnChild(2, 2)).expect(lastSpawnResult == SPAWN_OK and invariant)
+
+  // CallingThread reentry, waiting enqueue, handover, and nested call into an unrelated idle actor.
   run callingThreadReentryAndHandoverTest =
     init
       .then(callingThreadSend(1, 1)).expect(ctLock1 == 1 and ctDepth1 == 1 and activeRuns == 1)
       .then(callingThreadSend(1, 1)).expect(ctLock1 == 1 and ctDepth1 == 2 and activeRuns == 1)
-      .then(callingThreadSend(2, 1)).expect(tWaitCt2 == 1 and ctLock1 == 1 and invariant)
+      .then(callingThreadSend(2, 1)).expect(tWaitCt2 == 1 and ctLock1 == 1 and q1 == 4 and invariant)
       .then(finishCallingThread(1, 1)).expect(ctLock1 == 1 and ctDepth1 == 1)
-      .then(finishCallingThread(1, 1)).expect(ctLock1 == 2 and tAct2 == 1 and tWaitCt2 == 0 and activeRuns == 1)
+      .then(finishCallingThread(1, 1)).expect(ctLock1 == 2 and tAct2 == 1 and tWaitCt2 == 0 and activeRuns == 1 and q1 >= 1)
       .then(finishCallingThread(2, 1)).expect(ctLock1 == 0 and activeRuns == 0 and invariant)
+
+  run callingThreadNestedOtherActorTest =
+    init
+      .then(startRun(1, 1)).expect(tAct1 == 1 and activeRuns == 1)
+      .then(callingThreadSend(1, 2)).expect(tAct1 == 2 and tPrevAct1 == 1 and ctLock2 == 1 and activeRuns == 2 and invariant)
+      .then(finishCallingThread(1, 2)).expect(tAct1 == 1 and tPrevAct1 == 0 and ctLock2 == 0 and activeRuns == 1 and invariant)
+      .then(finishRun(1, 1)).expect(tAct1 == 0 and activeRuns == 0 and invariant)
 
   // Negative-control runs (each must break its target invariant).
   run negativeBugFinishWhileActiveTest =
@@ -910,4 +1045,12 @@ module parallel_executor_lifecycle {
       .then(startRun(1, 1))
       .then(bugCallingThreadGlobalDefer(2, 2))
       .expect(not(callingThreadRunsOnSenderWhenActorIdle))
+
+  run negativeBugLateCallbackAcceptedTest =
+    init
+      .then(requestEnd(1))
+      .then(beginAdvanceEnd(1))
+      .then(completeEndStages(1))
+      .then(bugRegisterLateCallback(1))
+      .expect(not(noLateCallbackAccepted))
 }

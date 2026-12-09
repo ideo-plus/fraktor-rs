@@ -12,7 +12,7 @@ against the Spec translated from `crates/fraktor-actor/specs/parallel_executor_l
 | wait only when held by other | `wait_only_when_busy_with_work` |
 | no work finishes immediately | `no_work_non_reentrant_is_done` |
 -/
-import CallingThreadLock.Funs
+import RestartHistory.Funs
 import CallingThreadLock.Spec
 
 namespace CallingThreadLock.Proofs
