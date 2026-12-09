@@ -1,0 +1,8 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/graph_interpreter.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "graph_interpreter_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "graph_interpreter_runs_replay"
+}

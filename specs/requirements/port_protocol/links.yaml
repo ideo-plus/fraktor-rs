@@ -53,9 +53,10 @@ scenarios:
     quint_runs: [chasedPushThenCompleteReenqueuesTest, chasedPushThenFailReenqueuesTest]
     quint_invariants: [noChasedPushWhenClosed, chaseMutuallyExclusiveWithQueue, pendingPushDeliveredBeforeClose]
     quint_actions: [pullInChased, deliverChasedPull, pushOutChased, deliverChasedPush, completeOut, failOut, deliverPush, deliverCompleteOrFail]
-    mbt_replays: []
-    mbt_excluded_reason: Stage 2A（chasing 追補）では quint test と Apalache で検証し、Stage 2B（#1886）で port_protocol_mbt_test.rs へ chasing 再生を追加する
-    rust_tests: []
+    mbt_replays: [mbt-replays/stream-port-protocol.json]
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/port_protocol_mbt_test.rs::port_protocol_rejects_broken_modes
+      - crates/fraktor-stream-testkit/tests/chasing_events_spec.rs::propagate_complete_if_enqueued_immediately_after_push
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:870-917
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/ChasingEventsSpec.scala:111-129
@@ -63,9 +64,10 @@ scenarios:
     quint_runs: [chasedPullThenCancelReenqueuesTest]
     quint_invariants: [noChasedPullWhenCancelled, chaseMutuallyExclusiveWithQueue, terminalSignalAtMostOnce]
     quint_actions: [pullInChased, cancelIn, deliverCancel]
-    mbt_replays: []
-    mbt_excluded_reason: Stage 2A（chasing 追補）では quint test と Apalache で検証し、Stage 2B（#1886）で port_protocol_mbt_test.rs へ chasing 再生を追加する
-    rust_tests: []
+    mbt_replays: [mbt-replays/stream-port-protocol.json]
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/port_protocol_mbt_test.rs::port_protocol_rejects_broken_modes
+      - crates/fraktor-stream-testkit/tests/chasing_events_spec.rs::propagate_cancel_if_enqueued_immediately_after_pull
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:877-882
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:920-935

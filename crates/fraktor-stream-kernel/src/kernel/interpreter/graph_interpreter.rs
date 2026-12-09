@@ -17,74 +17,200 @@
 //! Single-island `GraphInterpreter` driving `StageLogic` and `Connection`
 //! (`GraphInterpreter.scala`).
 
-use alloc::{collections::VecDeque, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, string::String, vec::Vec};
 
 use fraktor_actor_port::execution_host;
-use fraktor_stream_kernel_domain::port::{PortEvent, PortState};
+use fraktor_stream_kernel_domain::{
+  interpreter::{ChaseBudget, EventBudget},
+  port::{PortEvent, PortPhase, PortState},
+};
 
-use super::Connection;
+use super::{Connection, ConnectionSnapshotState, RunningInterpreterSnapshot};
 use crate::kernel::{
   error::StreamError,
+  shape::OutletId,
   stage::{StageContext, StageLogic},
 };
+
+const DEFAULT_CHASE_LIMIT: u32 = 16;
+
+type PushInstrumentationHook = Box<dyn FnMut(usize) + Send>;
 
 /// Single-threaded graph interpreter for one fused stream island.
 pub struct GraphInterpreter {
   stages: Vec<StageLogic>,
   connections: Vec<Connection>,
   event_queue: VecDeque<usize>,
+  chase_limit: u32,
+  chase_budget: ChaseBudget,
+  chased_push: Option<usize>,
+  chased_pull: Option<usize>,
+  active_stage: Option<usize>,
+  initialized_stages: usize,
   pending_finalizations: usize,
   initialized: bool,
+  finished: bool,
+  fuzzing_state: Option<u64>,
+  push_hook: Option<PushInstrumentationHook>,
 }
 
 impl GraphInterpreter {
-  /// Creates a new interpreter owning `stages` and `connections`.
+  /// Creates a new interpreter owning `stages` and `connections` with default `ChaseLimit = 16`.
   #[must_use]
   pub fn new(stages: Vec<StageLogic>, connections: Vec<Connection>) -> Self {
-    Self { stages, connections, event_queue: VecDeque::new(), pending_finalizations: 0, initialized: false }
+    Self {
+      stages,
+      connections,
+      event_queue: VecDeque::new(),
+      chase_limit: DEFAULT_CHASE_LIMIT,
+      chase_budget: ChaseBudget::new(0, 0),
+      chased_push: None,
+      chased_pull: None,
+      active_stage: None,
+      initialized_stages: 0,
+      pending_finalizations: 0,
+      initialized: false,
+      finished: false,
+      fuzzing_state: None,
+      push_hook: None,
+    }
   }
 
-  /// Runs `preStart` once on every stage (`GraphInterpreter.scala`).
+  /// Overrides the `ChaseLimit` (e.g. `0` to disable event chasing for `PortTestSetup(false)`).
+  #[must_use]
+  pub fn with_chase_limit(mut self, limit: u32) -> Self {
+    self.chase_limit = limit;
+    self
+  }
+
+  /// Enables deterministic fuzzing mode (`ChaseLimit = 0`, randomized queue dequeue with `seed`).
+  #[must_use]
+  pub fn with_fuzzing_seed(mut self, seed: u64) -> Self {
+    self.chase_limit = 0;
+    self.fuzzing_state = Some(if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed });
+    self
+  }
+
+  /// Registers a `processPush` instrumentation hook (Rust alternative to
+  /// `InstrumentationPointsSpec`).
+  pub fn set_push_instrumentation_hook(&mut self, hook: impl FnMut(usize) + Send + 'static) {
+    self.push_hook = Some(Box::new(hook));
+  }
+
+  /// Runs `preStart` once on every stage in order (`GraphInterpreter.scala:358-376`).
   pub fn init(&mut self) {
     if self.initialized {
       return;
     }
     self.initialized = true;
+    self.chase_budget = ChaseBudget::new(0, 0);
     for stage_id in 0..self.stages.len() {
       self.stages[stage_id].mark_started();
+      self.initialized_stages = stage_id + 1;
       if let Some(hook) = self.stages[stage_id].take_pre_start() {
         let outcome = self.run_stage_action(stage_id, |cx| hook(cx));
         if let Err(error) = outcome {
-          self.fail_stage(stage_id, error);
+          self.report_stage_error(stage_id, error);
         }
       }
       self.after_stage_has_run(stage_id);
     }
   }
 
-  /// Processes up to `event_limit` queued connection events and returns the number processed.
-  ///
-  /// Does not dispatch any events before [`Self::init`] has completed (`EARS-SSL-005`).
+  /// Processes up to `event_limit` queued events (plus bounded chasing) and returns the number of
+  /// top-level events processed (`GraphInterpreter.scala:491-580`).
   pub fn execute(&mut self, event_limit: usize) -> usize {
-    if !self.initialized {
+    if !self.initialized || self.finished {
       return 0;
     }
-    let mut processed = 0;
-    while processed < event_limit {
-      let Some(conn_id) = self.event_queue.pop_front() else {
+    let mut budget = EventBudget::new(u32::try_from(event_limit).unwrap_or(u32::MAX));
+    while let Some(next_budget) = budget.consume_one() {
+      let Some(conn_id) = self.dequeue_connection() else {
         break;
       };
-      self.connections[conn_id].set_queued(false);
+      budget = next_budget;
+      self.chase_budget = ChaseBudget::new(self.chase_limit, budget.remaining());
       self.process_event(conn_id);
-      processed += 1;
+      self.drain_chased_events();
     }
-    processed
+    self.chase_budget = self.chase_budget.abort();
+    budget.processed as usize
   }
 
-  /// Returns `true` when every stage has finalized (`GraphInterpreter.scala:349`).
+  /// Finalizes all remaining started stages and releases all stage/connection references
+  /// (`GraphInterpreter.scala:381-410`).
+  pub fn finish(&mut self) {
+    if self.finished {
+      return;
+    }
+    self.finished = true;
+    for stage_id in 0..self.stages.len() {
+      self.stages[stage_id].force_finalize();
+    }
+    self.active_stage = None;
+    self.pending_finalizations = 0;
+    self.event_queue.clear();
+    self.chased_push = None;
+    self.chased_pull = None;
+    self.chase_budget = self.chase_budget.abort();
+    for conn in &mut self.connections {
+      conn.clear_all();
+    }
+  }
+
+  /// Returns `true` when unprocessed events remain queued or chased (`GraphInterpreter.scala:344`).
+  #[must_use]
+  pub fn is_suspended(&self) -> bool {
+    !self.event_queue.is_empty() || self.chased_push.is_some() || self.chased_pull.is_some()
+  }
+
+  /// Returns `true` when all stages are finalized and no events remain
+  /// (`GraphInterpreter.scala:349`).
   #[must_use]
   pub fn is_completed(&self) -> bool {
-    self.stages.iter().all(StageLogic::is_finalized)
+    !self.is_suspended() && self.stages.iter().all(StageLogic::is_finalized)
+  }
+
+  /// Returns the currently executing stage id, if any (`GraphInterpreter.scala:246`).
+  #[must_use]
+  pub const fn active_stage(&self) -> Option<usize> {
+    self.active_stage
+  }
+
+  /// Returns whether `finish()` has been executed.
+  #[must_use]
+  pub const fn is_finished(&self) -> bool {
+    self.finished
+  }
+
+  /// Returns a diagnostic snapshot of the interpreter (`GraphInterpreter.scala:944-984`).
+  #[must_use]
+  pub fn to_snapshot(&self) -> RunningInterpreterSnapshot {
+    let stage_labels: Vec<String> = self
+      .stages
+      .iter()
+      .map(|stage| if stage.is_finalized() { String::from("<completed>") } else { String::from(stage.label()) })
+      .collect();
+    let label_for = |opt_id: Option<usize>| -> String {
+      opt_id.and_then(|id| stage_labels.get(id)).cloned().unwrap_or_else(|| String::from("<completed>"))
+    };
+    let connections = self
+      .connections
+      .iter()
+      .map(|conn| {
+        let ps = conn.port_state();
+        let state = if ps.in_closed || ps.out_closed {
+          ConnectionSnapshotState::Closed
+        } else if matches!(ps.phase, PortPhase::InReady | PortPhase::Pushing) {
+          ConnectionSnapshotState::ShouldPull
+        } else {
+          ConnectionSnapshotState::ShouldPush
+        };
+        (label_for(conn.snapshot_in_stage()), label_for(conn.snapshot_out_stage()), state)
+      })
+      .collect();
+    let running_stages = self.stages.iter().filter(|s| !s.is_finalized()).count();
+    RunningInterpreterSnapshot { stage_labels, connections, running_stages, is_suspended: self.is_suspended() }
   }
 
   /// Returns a read-only reference to stage `stage_id`.
@@ -105,26 +231,23 @@ impl GraphInterpreter {
     self.connections[conn_id].port_state()
   }
 
-  /// Runs an external operation inside `StageContext` for `stage_id` (e.g. boundary demand or MBT
-  /// step).
-  ///
-  /// Returns `None` without running `action` if `stage_id` is already finalized
-  /// (`stage_lifecycle.qnt`).
+  /// Runs an external operation inside `StageContext` for `stage_id`.
   pub fn with_stage_context<R>(
     &mut self,
     stage_id: usize,
     action: impl FnOnce(&mut StageContext<'_>) -> R,
   ) -> Option<R> {
-    if self.stages[stage_id].is_finalized() {
+    if self.finished || self.stages[stage_id].is_finalized() {
       return None;
     }
-    let (in_conns, out_conns, shutdown) = self.stages[stage_id].split_parts_mut();
+    let parts = self.stages[stage_id].split_parts_mut();
     let mut cx = StageContext::new(
       &mut self.connections,
       &mut self.event_queue,
-      in_conns,
-      out_conns,
-      shutdown,
+      &mut self.chase_budget,
+      &mut self.chased_push,
+      &mut self.chased_pull,
+      parts,
       &mut self.pending_finalizations,
     );
     let result = action(&mut cx);
@@ -132,7 +255,48 @@ impl GraphInterpreter {
     Some(result)
   }
 
+  fn dequeue_connection(&mut self) -> Option<usize> {
+    if self.event_queue.is_empty() {
+      return None;
+    }
+    if let Some(ref mut state) = self.fuzzing_state {
+      let mut x = *state;
+      x ^= x << 13;
+      x ^= x >> 7;
+      x ^= x << 17;
+      *state = x;
+      let idx = (x as usize) % self.event_queue.len();
+      self.event_queue.swap(0, idx);
+    }
+    let conn_id = self.event_queue.pop_front()?;
+    self.connections[conn_id].set_queued(false);
+    Some(conn_id)
+  }
+
+  fn drain_chased_events(&mut self) {
+    while let Some(conn_id) = self.chased_push.take() {
+      self.connections[conn_id].set_chased_push(false);
+      self.deliver_push(conn_id);
+    }
+    while let Some(conn_id) = self.chased_pull.take() {
+      self.connections[conn_id].set_chased_pull(false);
+      self.deliver_pull(conn_id);
+    }
+    if let Some(conn_id) = self.chased_push.take() {
+      self.connections[conn_id].set_chased_push(false);
+      self.enqueue_raw(conn_id);
+    }
+  }
+
+  fn enqueue_raw(&mut self, conn_id: usize) {
+    if !self.connections[conn_id].is_queued() {
+      self.connections[conn_id].set_queued(true);
+      self.event_queue.push_back(conn_id);
+    }
+  }
+
   fn process_event(&mut self, conn_id: usize) {
+    self.active_stage = None;
     match self.connections[conn_id].port_state().decode_event() {
       | PortEvent::Push | PortEvent::PushThenClose => self.deliver_push(conn_id),
       | PortEvent::Pull => self.deliver_pull(conn_id),
@@ -149,9 +313,11 @@ impl GraphInterpreter {
     };
     self.connections[conn_id].set_port_state(transition.state);
     self.connections[conn_id].deliver_slot();
-    if transition.enqueue && !self.connections[conn_id].is_queued() {
-      self.connections[conn_id].set_queued(true);
-      self.event_queue.push_back(conn_id);
+    if transition.enqueue {
+      self.enqueue_raw(conn_id);
+    }
+    if let Some(ref mut hook) = self.push_hook {
+      hook(conn_id);
     }
     if let Some((stage_id, in_idx)) = self.connections[conn_id].in_owner() {
       if self.stages[stage_id].is_finalized() {
@@ -161,7 +327,7 @@ impl GraphInterpreter {
         let outcome = self.run_stage_action(stage_id, |cx| handler.on_push(cx));
         self.stages[stage_id].restore_in_handler(in_idx, handler);
         if let Err(error) = outcome {
-          self.fail_stage(stage_id, error);
+          self.report_stage_error(stage_id, error);
         }
         self.after_stage_has_run(stage_id);
       }
@@ -177,11 +343,26 @@ impl GraphInterpreter {
       if self.stages[stage_id].is_finalized() {
         return;
       }
+      if let Some((elem, should_complete)) = self.stages[stage_id].pop_pending_emit(out_idx) {
+        let outcome = self.run_stage_action(stage_id, |cx| {
+          let outlet = OutletId::new(out_idx);
+          cx.push_any(outlet, elem).map_err(|_| StreamError::from_message("emit push protocol error"))?;
+          if should_complete {
+            cx.complete_now(outlet);
+          }
+          Ok(())
+        });
+        if let Err(error) = outcome {
+          self.report_stage_error(stage_id, error);
+        }
+        self.after_stage_has_run(stage_id);
+        return;
+      }
       if let Some(mut handler) = self.stages[stage_id].take_out_handler(out_idx) {
         let outcome = self.run_stage_action(stage_id, |cx| handler.on_pull(cx));
         self.stages[stage_id].restore_out_handler(out_idx, handler);
         if let Err(error) = outcome {
-          self.fail_stage(stage_id, error);
+          self.report_stage_error(stage_id, error);
         }
         self.after_stage_has_run(stage_id);
       }
@@ -205,7 +386,7 @@ impl GraphInterpreter {
         let outcome = self.run_stage_action(stage_id, |cx| handler.on_downstream_finish(cx, cause));
         self.stages[stage_id].restore_out_handler(out_idx, handler);
         if let Err(error) = outcome {
-          self.fail_stage(stage_id, error);
+          self.report_stage_error(stage_id, error);
         }
       }
       self.after_stage_has_run(stage_id);
@@ -228,7 +409,7 @@ impl GraphInterpreter {
         let outcome = self.run_stage_action(stage_id, |cx| handler.on_upstream_finish(cx));
         self.stages[stage_id].restore_in_handler(in_idx, handler);
         if let Err(error) = outcome {
-          self.fail_stage(stage_id, error);
+          self.report_stage_error(stage_id, error);
         }
       }
       self.after_stage_has_run(stage_id);
@@ -253,7 +434,7 @@ impl GraphInterpreter {
         let outcome = self.run_stage_action(stage_id, |cx| handler.on_upstream_failure(cx, error));
         self.stages[stage_id].restore_in_handler(in_idx, handler);
         if let Err(err) = outcome {
-          self.fail_stage(stage_id, err);
+          self.report_stage_error(stage_id, err);
         }
       }
       self.after_stage_has_run(stage_id);
@@ -265,13 +446,15 @@ impl GraphInterpreter {
     stage_id: usize,
     action: impl FnOnce(&mut StageContext<'_>) -> Result<(), StreamError>,
   ) -> Result<(), StreamError> {
-    let (in_conns, out_conns, shutdown) = self.stages[stage_id].split_parts_mut();
+    self.active_stage = Some(stage_id);
+    let parts = self.stages[stage_id].split_parts_mut();
     let mut cx = StageContext::new(
       &mut self.connections,
       &mut self.event_queue,
-      in_conns,
-      out_conns,
-      shutdown,
+      &mut self.chase_budget,
+      &mut self.chased_push,
+      &mut self.chased_pull,
+      parts,
       &mut self.pending_finalizations,
     );
     let mut action = Some(action);
@@ -281,23 +464,35 @@ impl GraphInterpreter {
         outcome = f(&mut cx);
       }
     });
+    self.active_stage = None;
     match caught {
       | Ok(()) => outcome,
       | Err(payload) => Err(StreamError::from_panic_payload(payload)),
     }
   }
 
-  fn fail_stage(&mut self, stage_id: usize, error: StreamError) {
-    let (in_conns, out_conns, shutdown) = self.stages[stage_id].split_parts_mut();
+  // GraphInterpreter.scala:454-485 — fail stage and abort chasing, re-enqueuing chased slots.
+  fn report_stage_error(&mut self, stage_id: usize, error: StreamError) {
+    let parts = self.stages[stage_id].split_parts_mut();
     let mut cx = StageContext::new(
       &mut self.connections,
       &mut self.event_queue,
-      in_conns,
-      out_conns,
-      shutdown,
+      &mut self.chase_budget,
+      &mut self.chased_push,
+      &mut self.chased_pull,
+      parts,
       &mut self.pending_finalizations,
     );
     cx.fail_stage(error);
+    self.chase_budget = self.chase_budget.abort();
+    if let Some(conn_id) = self.chased_push.take() {
+      self.connections[conn_id].set_chased_push(false);
+      self.enqueue_raw(conn_id);
+    }
+    if let Some(conn_id) = self.chased_pull.take() {
+      self.connections[conn_id].set_chased_pull(false);
+      self.enqueue_raw(conn_id);
+    }
   }
 
   fn record_stage_closed_port(&mut self, stage_id: usize) {
@@ -305,6 +500,19 @@ impl GraphInterpreter {
     *self.stages[stage_id].shutdown_mut() = next;
     if trigger {
       self.pending_finalizations += 1;
+    }
+  }
+
+  fn release_stage_connections(&mut self, stage_id: usize) {
+    let in_len = self.stages[stage_id].in_connections().len();
+    for i in 0..in_len {
+      let conn_id = self.stages[stage_id].in_connections()[i];
+      self.connections[conn_id].release_stage_owner(stage_id);
+    }
+    let out_len = self.stages[stage_id].out_connections().len();
+    for i in 0..out_len {
+      let conn_id = self.stages[stage_id].out_connections()[i];
+      self.connections[conn_id].release_stage_owner(stage_id);
     }
   }
 
@@ -317,15 +525,17 @@ impl GraphInterpreter {
         self.pending_finalizations -= 1;
       }
       self.stages[stage_id].finalize();
+      self.release_stage_connections(stage_id);
     }
     while self.pending_finalizations > 0 {
       self.pending_finalizations = 0;
-      for idx in 0..self.stages.len() {
+      for idx in 0..self.initialized_stages {
         if self.stages[idx].is_started()
           && !self.stages[idx].is_finalized()
           && self.stages[idx].shutdown_counter().is_completed()
         {
           self.stages[idx].finalize();
+          self.release_stage_connections(idx);
         }
       }
     }

@@ -38,9 +38,16 @@ abbrev BoundaryDemandError := boundary.boundary_demand_error.BoundaryDemandError
 abbrev InputBufferConfig := boundary.input_buffer_config.InputBufferConfig
 abbrev InputBufferBudget := boundary.input_buffer_budget.InputBufferBudget
 abbrev ShutdownCounter := lifecycle.shutdown_counter.ShutdownCounter
+abbrev EmittingLifecycleState := lifecycle.emitting_lifecycle_state.EmittingLifecycleState
 abbrev CancellationStrategyKind := lifecycle.cancellation_strategy_kind.CancellationStrategyKind
 abbrev CancelCauseKind := lifecycle.cancel_cause_kind.CancelCauseKind
 abbrev StageOutcome := lifecycle.stage_outcome.StageOutcome
+abbrev PortChaseState := port.port_chase_state.PortChaseState
+abbrev PortChaseTransition := port.port_chase_transition.PortChaseTransition
+abbrev EventBudget := interpreter.event_budget.EventBudget
+abbrev ChaseBudget := interpreter.chase_budget.ChaseBudget
+abbrev SupervisionDirective := supervision.supervision_directive.SupervisionDirective
+abbrev SupervisionOutcome := supervision.supervision_outcome.SupervisionOutcome
 
 -- ============================================================================
 -- 1. Port protocol (`port_protocol.qnt`)
@@ -227,5 +234,139 @@ theorem propagate_failure_distinguishes_normal_cancel :
     lifecycle.cancellation_strategy_kind.CancellationStrategyKind.resolve .PropagateFailure .StageWasCompleted = ok .Complete ∧
     lifecycle.cancellation_strategy_kind.CancellationStrategyKind.resolve .PropagateFailure .Failure = ok .Fail := by
   exact ⟨rfl, rfl, rfl⟩
+
+-- ============================================================================
+-- 4. Stage 2 port chasing (`port_protocol.qnt`, #1886)
+-- ============================================================================
+
+/- Informal: completing an outlet while `chased_push = true` always aborts chasing
+and requests ordinary queue re-enqueue (`GraphInterpreter.scala:890-892`). -/
+theorem complete_aborts_chased_push (s : PortChaseState) (tr : PortChaseTransition)
+    (hcp : s.chased_push = true)
+    (h : port.port_chase_state.PortChaseState.complete_out_with_chase s = ok tr) :
+    tr.state.chased_push = false ∧ tr.enqueue = true := by
+  cases s with | mk p cp cl =>
+  subst hcp
+  cases p with | mk ph ic oc inf =>
+  cases ph <;> cases ic <;> cases oc <;> cases inf <;>
+    simp [port.port_chase_state.PortChaseState.complete_out_with_chase,
+      port.port_state.PortState.complete_out] at h
+  all_goals (subst h; exact ⟨rfl, rfl⟩)
+
+/- Informal: failing an outlet while `chased_push = true` and `in_closed = false`
+always aborts chasing, re-enqueues, and marks `out_closed = true` and `in_failed = true`
+(`GraphInterpreter.scala:900-917`). -/
+theorem fail_aborts_chased_push (s : PortChaseState) (tr : PortChaseTransition)
+    (hcp : s.chased_push = true) (hic : s.port.in_closed = false) (hoc : s.port.out_closed = false)
+    (h : port.port_chase_state.PortChaseState.fail_out_with_chase s = ok tr) :
+    tr.state.chased_push = false ∧ tr.enqueue = true ∧
+      tr.state.port.out_closed = true ∧ tr.state.port.in_failed = true := by
+  cases s with | mk p cp cl =>
+  cases p with | mk ph ic oc inf =>
+  simp at hcp hic hoc
+  subst hcp; subst hic; subst hoc
+  cases ph <;> cases inf <;>
+    simp [port.port_chase_state.PortChaseState.fail_out_with_chase,
+      port.port_state.PortState.fail_out] at h
+  all_goals (subst h; exact ⟨rfl, rfl, rfl, rfl⟩)
+
+/- Informal: canceling an inlet while `chased_pull = true` and `out_closed = false`
+always aborts chasing, re-enqueues, and marks `in_closed = true`
+(`GraphInterpreter.scala:920-935`). -/
+theorem cancel_aborts_chased_pull (s : PortChaseState) (tr : PortChaseTransition)
+    (hcl : s.chased_pull = true) (hoc : s.port.out_closed = false)
+    (h : port.port_chase_state.PortChaseState.cancel_in_with_chase s = ok tr) :
+    tr.state.chased_pull = false ∧ tr.enqueue = true ∧ tr.state.port.in_closed = true := by
+  cases s with | mk p cp cl =>
+  cases p with | mk ph ic oc inf =>
+  simp at hcl hoc
+  subst hcl; subst hoc
+  cases ph <;> cases ic <;> cases inf <;>
+    simp [port.port_chase_state.PortChaseState.cancel_in_with_chase,
+      port.port_state.PortState.cancel_in] at h
+  all_goals (subst h; exact ⟨rfl, rfl, rfl⟩)
+
+-- ============================================================================
+-- 5. Stage 2 eventLimit and ChaseLimit budgets (`graph_interpreter.qnt`, #1886)
+-- ============================================================================
+
+/- Informal: `consume_one` succeeds only when `processed < limit` and preserves
+`next.processed ≤ next.limit`. -/
+theorem consume_never_exceeds_limit (b : EventBudget) :
+    interpreter.event_budget.EventBudget.consume_one b ⦃ r =>
+      match r with
+      | some next => next.processed.val ≤ next.limit.val
+      | none => True ⦄ := by
+  unfold interpreter.event_budget.EventBudget.consume_one
+  split
+  · step as ⟨ inc, hinc ⟩
+    scalar_tac
+  · simp only [WP.spec_ok]
+
+/- Informal: `ChaseBudget.new` initializes `remaining` to `min(chase_limit, events_remaining)`,
+so `remaining ≤ chase_limit` and `remaining ≤ events_remaining`. -/
+theorem chase_budget_bounded_by_both (chase_limit events_remaining : U32) :
+    interpreter.chase_budget.ChaseBudget.new chase_limit events_remaining ⦃ b =>
+      b.remaining.val ≤ chase_limit.val ∧ b.remaining.val ≤ events_remaining.val ⦄ := by
+  unfold interpreter.chase_budget.ChaseBudget.new
+  split
+  · simp only [WP.spec_ok]
+    constructor <;> scalar_tac
+  · simp only [WP.spec_ok]
+    constructor <;> scalar_tac
+
+/- Informal: when `chase_limit = 0` (fuzzing mode), `try_consume` always returns `none`. -/
+theorem fuzzing_zero_chase_never_consumes (events_remaining : U32) :
+    (do
+      let b ← interpreter.chase_budget.ChaseBudget.new 0#u32 events_remaining
+      interpreter.chase_budget.ChaseBudget.try_consume b) = ok none := by
+  unfold interpreter.chase_budget.ChaseBudget.new
+  have hle : 0#u32 ≤ events_remaining := by scalar_tac
+  simp [hle, interpreter.chase_budget.ChaseBudget.try_consume]
+
+-- ============================================================================
+-- 6. Stage 2 EmittingCompletion lifecycle (`stage_lifecycle.qnt`, #1886)
+-- ============================================================================
+
+/- Informal: `on_complete_stage` while `pending_emit = true` defers output closure. -/
+theorem complete_defers_while_emitting (s : EmittingLifecycleState) (hpe : s.pending_emit = true) :
+    lifecycle.emitting_lifecycle_state.EmittingLifecycleState.on_complete_stage s =
+      ok { pending_emit := true, deferred_complete := true, out_closed := false, out_failed := s.out_failed } := by
+  cases s with | mk pe dc oc of_ =>
+  simp at hpe; subst hpe
+  rfl
+
+/- Informal: `on_flush_emit` when both `pending_emit = true` and `deferred_complete = true`
+clears pending emission and closes the outlet. -/
+theorem flush_closes_when_deferred (s : EmittingLifecycleState)
+    (hpe : s.pending_emit = true) (hdc : s.deferred_complete = true) :
+    lifecycle.emitting_lifecycle_state.EmittingLifecycleState.on_flush_emit s =
+      ok { pending_emit := false, deferred_complete := false, out_closed := true, out_failed := s.out_failed } := by
+  cases s with | mk pe dc oc of_ =>
+  simp at hpe hdc; subst hpe; subst hdc
+  rfl
+
+/- Informal: `on_fail_stage` always aborts pending emission and closes the outlet as failed
+when it was not yet closed. -/
+theorem fail_aborts_emitting (s : EmittingLifecycleState) (hoc : s.out_closed = false) :
+    lifecycle.emitting_lifecycle_state.EmittingLifecycleState.on_fail_stage s =
+      ok { pending_emit := false, deferred_complete := false, out_closed := true, out_failed := true } := by
+  cases s with | mk pe dc oc of_ =>
+  simp at hoc; subst hoc
+  rfl
+
+-- ============================================================================
+-- 7. Stage 2 supervision outcome resolution (`graph_interpreter.qnt`, #1886)
+-- ============================================================================
+
+/- Informal: `Resume` resolves to `DropAndPull`, `Restart` to `ResetAndPull`, `Stop` to `FailStage`. -/
+theorem resume_keeps_stage_open :
+    supervision.supervision_outcome.SupervisionOutcome.resolve .Resume = ok .DropAndPull := rfl
+
+theorem restart_resets_and_keeps_open :
+    supervision.supervision_outcome.SupervisionOutcome.resolve .Restart = ok .ResetAndPull := rfl
+
+theorem stop_fails_stage :
+    supervision.supervision_outcome.SupervisionOutcome.resolve .Stop = ok .FailStage := rfl
 
 end StreamDomain.Proofs

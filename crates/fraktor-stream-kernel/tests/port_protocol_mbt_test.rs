@@ -30,7 +30,7 @@ use fraktor_stream_kernel::kernel::{
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
 };
-use fraktor_stream_kernel_domain::port::{PortPhase, PortProtocolError, PortState};
+use fraktor_stream_kernel_domain::port::{PortChaseState, PortPhase, PortProtocolError, PortState};
 
 #[derive(Clone, Debug, Default)]
 struct Counters {
@@ -433,4 +433,21 @@ fn port_protocol_rejects_broken_modes() {
   assert!(h6.apply(Action::PushOut).is_ok());
   let pre_grab = h6.interpreter.with_stage_context(1, |cx| cx.grab::<i32>(InletId::new(0))).expect("active");
   assert!(pre_grab.is_err(), "element must not be grabbable before deliver_push");
+
+  // Stage 2 chasing witnesses & negative controls (SCN-SPP-004, SCN-SPP-005).
+  let chased_pull = PortChaseState::new().pull_in_chased().expect("pull_in_chased").state;
+  assert!(chased_pull.chased_pull);
+  let cancel_tr = chased_pull.cancel_in_with_chase();
+  assert!(!cancel_tr.state.chased_pull && cancel_tr.enqueue && cancel_tr.state.port.in_closed);
+
+  let mut out_ready = PortChaseState::new();
+  out_ready.port = out_ready.port.pull_in().unwrap().state.deliver_pull().unwrap();
+  let chased_push = out_ready.push_out_chased().expect("push_out_chased").state;
+  assert!(chased_push.chased_push);
+  let comp_tr = chased_push.complete_out_with_chase();
+  assert!(!comp_tr.state.chased_push && comp_tr.enqueue && comp_tr.state.port.out_closed);
+  let fail_tr = chased_push.fail_out_with_chase();
+  assert!(
+    !fail_tr.state.chased_push && fail_tr.enqueue && fail_tr.state.port.out_closed && fail_tr.state.port.in_failed
+  );
 }

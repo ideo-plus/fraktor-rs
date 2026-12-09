@@ -16,3 +16,15 @@ import StreamDomain
 #print axioms StreamDomain.Proofs.complete_strategy_never_fails
 #print axioms StreamDomain.Proofs.fail_strategy_always_fails
 #print axioms StreamDomain.Proofs.propagate_failure_distinguishes_normal_cancel
+#print axioms StreamDomain.Proofs.complete_aborts_chased_push
+#print axioms StreamDomain.Proofs.fail_aborts_chased_push
+#print axioms StreamDomain.Proofs.cancel_aborts_chased_pull
+#print axioms StreamDomain.Proofs.consume_never_exceeds_limit
+#print axioms StreamDomain.Proofs.chase_budget_bounded_by_both
+#print axioms StreamDomain.Proofs.fuzzing_zero_chase_never_consumes
+#print axioms StreamDomain.Proofs.complete_defers_while_emitting
+#print axioms StreamDomain.Proofs.flush_closes_when_deferred
+#print axioms StreamDomain.Proofs.fail_aborts_emitting
+#print axioms StreamDomain.Proofs.resume_keeps_stage_open
+#print axioms StreamDomain.Proofs.restart_resets_and_keeps_open
+#print axioms StreamDomain.Proofs.stop_fails_stage

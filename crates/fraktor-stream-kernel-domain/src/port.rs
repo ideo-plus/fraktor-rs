@@ -16,12 +16,16 @@
 
 //! Pure port protocol state machine mirroring Pekko `GraphInterpreter` (#1884).
 
+mod port_chase_state;
+mod port_chase_transition;
 mod port_event;
 mod port_phase;
 mod port_protocol_error;
 mod port_state;
 mod port_transition;
 
+pub use port_chase_state::PortChaseState;
+pub use port_chase_transition::PortChaseTransition;
 pub use port_event::PortEvent;
 pub use port_phase::PortPhase;
 pub use port_protocol_error::PortProtocolError;
