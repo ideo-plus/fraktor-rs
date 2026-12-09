@@ -22,6 +22,7 @@ _COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
 _DECL_BOUNDARY = re.compile(r"^\s*(?:pure\s+)?(?:val|def|action|run|temporal|type|var|module|import)\b", re.M)
 _IDENT = re.compile(r"^[A-Za-z_]\w*$")
 _BINDING_PREFIX = re.compile(r"^\s*(?:nondet|val)\s+\w+\s*=\s*")
+_CONT_OPERATOR = re.compile(r"^(?:[.+*/-]|\b(?:and|or|implies)\b)")
 
 
 def _block_after(text: str, header: re.Pattern) -> str | None:
@@ -151,7 +152,7 @@ def _strip_bindings(term: str) -> str:
                 if depth == 0:
                     pos += 1
                     rest = s[pos:].lstrip()
-                    if rest and not rest.startswith((".", "+", "-", "*", "/", "and", "or", "implies")):
+                    if rest and not _CONT_OPERATOR.match(rest):
                         s = rest
                         break
                     continue

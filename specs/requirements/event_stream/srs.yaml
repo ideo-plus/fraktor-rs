@@ -30,7 +30,8 @@ requirements:
     description: LoggingBus の setLogLevel が複数文脈間で直列化され同一文脈からの再入を許し、UnhandledMessageForwarder が重複起動されないこと。
     status: reverse-draft
     sources:
-      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:180-290
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:51-90
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:163-176
       - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:137-170
   - id: SRS-ES-003
     parent: SRS-ES-000
@@ -43,7 +44,7 @@ requirements:
   - id: SRS-ES-004
     parent: SRS-ES-000
     title: EventStreamUnsubscriber の自動解除・解除順序・交差通知の整合
-    description: 購読アクター終了時や停止済み購読登録時に自動解除し、明示解除では Debug 発行より先に監視解除を送り、並行する登録・解除通知が交差しても最新の購読表と監視状態を一致させること。
+    description: 購読アクター終了時や停止済み購読登録時に自動解除し、明示解除では Debug 発行より先に監視解除を送り、並行する登録・解除通知が交差しても最新の購読表と監視状態を一致させること（原典 EventStreamUnsubscriber.scala:28-33 は逆転 Register による余分な監視を許容するが、本移植では監視表の残留を防ぐため Register・Unregister の双方で再確認する）。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/event/EventStream.scala:71-90
@@ -71,7 +72,7 @@ requirements:
   - id: SRS-ES-007
     parent: SRS-ES-000
     title: TestEventListener の DeadLetter 警告購読と停止後の解除
-    description: TestEventListener が稼働中の直接・経路経由の DeadLetter を警告し、停止時に購読を解除して停止後は警告を出さないこと。
+    description: TestEventListener が稼働中に Terminate 以外かつ EventFilter を通過した直接・経路経由の DeadLetter を警告し、停止時に購読を解除して停止後は警告を出さないこと。
     status: reverse-draft
     sources:
       - testkit/src/main/scala/org/apache/pekko/testkit/TestEventListener.scala:564-580

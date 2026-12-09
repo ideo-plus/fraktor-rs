@@ -23,18 +23,27 @@ SUBCLASS = re.compile(r'^\s*class\s+(\w+)\b[^\{]*\bextends\s+(\w+)\s*\(\s*"([^"]
 
 
 def _class_end(lines: list[str], start_idx: int) -> int:
-    """`start_idx` 行から始まるクラス定義の閉じ `}` の行番号（0 始まり）を返す。"""
-    depth, opened = 0, False
+    """`start_idx` 行から始まるクラス定義の閉じ `}` の行番号（0 始まり）を返す。波括弧の無い本体なしクラスは開始行を返す。"""
+    depth, paren, opened = 0, 0, False
     for idx in range(start_idx, len(lines)):
-        for ch in lines[idx]:
-            if ch == "{":
+        line = lines[idx]
+        if idx > start_idx and not opened and paren == 0:
+            stripped = line.lstrip()
+            if stripped and not stripped.startswith("{") and not stripped.startswith(("extends", "with")):
+                return start_idx
+        for ch in line:
+            if not opened and ch == "(":
+                paren += 1
+            elif not opened and ch == ")":
+                paren = max(0, paren - 1)
+            elif ch == "{":
                 depth += 1
                 opened = True
             elif ch == "}":
                 depth -= 1
                 if opened and depth == 0:
                     return idx
-    return len(lines) - 1
+    return start_idx if not opened else len(lines) - 1
 
 
 def spec_cases(text: str) -> list[dict]:

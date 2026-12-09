@@ -30,12 +30,13 @@ def review_hash(item: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
-def _quint_entries(quint: dict) -> tuple[bool, list[dict]]:
+def _quint_entries(quint: dict) -> tuple[bool, list[dict], list[int]]:
     """`quint.specs`（複数仕様・`<stem>::<name>` 修飾）と従来の単一 `quint.spec` の両方を正規化する。"""
     specs = quint.get("specs")
     if isinstance(specs, list):
-        return True, [e for e in specs if isinstance(e, dict)]
-    return False, [quint]
+        bad = [idx for idx, e in enumerate(specs) if not isinstance(e, dict)]
+        return True, [e for e in specs if isinstance(e, dict)], bad
+    return False, [quint], []
 
 
 class Context:
@@ -53,8 +54,9 @@ class Context:
         self.scenario_links: dict = domain.links.get("scenarios") or {}
         self.negative_controls: dict = domain.links.get("negative_control_runs") or {}
         self.gaps = {g["id"]: g for g in domain.links.get("gaps") or [] if "id" in g}
-        self.multi_spec, entries = _quint_entries(domain.quint)
+        self.multi_spec, entries, self.invalid_spec_entries = _quint_entries(domain.quint)
         self.spec_paths: set[str] = set()
+        self.run_specs: dict[str, str] = {}
         self.missing_specs: list[str] = []
         self.invalid_specs: list[str] = []
         self.model_internal: set[str] = set()
@@ -70,7 +72,10 @@ class Context:
                 self.invalid_specs.append(spec)
             parsed = quint_symbols(qnt, entry.get("invariant_root", "invariant"), entry.get("step_action", "step"))
             prefix = f"{Path(spec).stem}::" if self.multi_spec else ""
-            self.symbols.runs |= {f"{prefix}{n}" for n in parsed.runs}
+            for run_name in parsed.runs:
+                qualified = f"{prefix}{run_name}"
+                self.symbols.runs.add(qualified)
+                self.run_specs[qualified] = spec
             self.symbols.invariants |= {f"{prefix}{n}" for n in parsed.invariants}
             self.symbols.actions |= {f"{prefix}{n}" for n in parsed.actions}
             self.symbols.definitions |= {f"{prefix}{n}" for n in parsed.definitions}
@@ -91,6 +96,8 @@ QUINT_SPECS = re.compile(r"crates/[^/]+/specs/[^/]+\.qnt")
 def check_load(ctx: Context) -> Iterator[Finding]:
     for error in ctx.domain.load_errors:
         yield ctx.finding("load", error.split(" ")[0], error)
+    for idx in ctx.invalid_spec_entries:
+        yield ctx.finding("load", f"quint.specs[{idx}]", f"links.yaml の quint.specs の {idx} 番目の要素が対応表でない")
     for spec in ctx.missing_specs:
         key = f"spec.{spec}" if ctx.multi_spec else "spec"
         yield ctx.finding("quint-symbol", key, f"quint.spec {spec!r} が無い")

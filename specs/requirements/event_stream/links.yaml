@@ -85,7 +85,7 @@ scenarios:
     rust_tests:
       - crates/fraktor-actor/tests/event_stream_spec.rs::an_event_stream_must_manage_log_levels
     pekko_sources:
-      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:180-290
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:51-90
   SCN-ES-006:
     quint_runs: [event_stream_logging::sameContextEntersAgainTest]
     quint_invariants: [event_stream_logging::noSelfWait, event_stream_logging::guardMatchesCalls]
@@ -93,7 +93,7 @@ scenarios:
     mbt_replays: [mbt-replays/event-stream-logging.json]
     rust_tests: []
     pekko_sources:
-      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:180-290
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:51-90
   SCN-ES-007:
     quint_runs: [event_stream_logging::oneForwarderTest]
     quint_invariants: [event_stream_logging::oneForwarder]
@@ -102,7 +102,7 @@ scenarios:
     rust_tests:
       - crates/fraktor-actor/tests/event_stream_spec.rs::an_event_stream_must_be_able_to_log_unhandled_messages
     pekko_sources:
-      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:216-260
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:163-176
       - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:137-153
   SCN-ES-008:
     quint_runs: [event_stream_init::singleWinnerAndTwoLosersTest]
@@ -217,7 +217,7 @@ scenarios:
     rust_tests: []
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:279-320
-      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:216-260
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:163-176
   SCN-ES-020:
     quint_runs: [dead_letter_listener::limit4Test, dead_letter_listener::limit1Test, dead_letter_listener::limit2shortTest, dead_letter_listener::unlimitedTest]
     quint_invariants: [dead_letter_listener::countIsUnsuppressedSeen, dead_letter_listener::noLogWhileSuspended, dead_letter_listener::suspendAtLimit, dead_letter_listener::resumeResetsCount, dead_letter_listener::deadlineIsStrict, dead_letter_listener::resumeNotLoggedIsExact]
@@ -282,7 +282,8 @@ scenarios:
     mbt_replays: [mbt-replays/event-stream-subscriptions-start-debug.json]
     rust_tests: []
     pekko_sources:
-      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:216-260
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:177-177
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:216-243
   SCN-ES-027:
     quint_runs: [event_stream_init::debugDisabledSuppressesInitAndLoserDebugTest]
     quint_invariants: [event_stream_init::noDebugWhenDisabled]
@@ -523,13 +524,13 @@ source_cases:
     scenarios: [SCN-ES-015]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ActorEventBus: not allow to unsubscribe non-existing subscriber"
-    scenarios: [SCN-ES-015]
+    gaps: [GAP-ES-004]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ActorEventBus: not allow for the same subscriber to subscribe to the same channel twice"
     scenarios: [SCN-ES-015]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ActorEventBus: not allow for the same subscriber to unsubscribe to the same channel twice"
-    scenarios: [SCN-ES-015]
+    gaps: [GAP-ES-004]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ActorEventBus: allow to add multiple subscribers"
     scenarios: [SCN-ES-015]
@@ -722,7 +723,7 @@ gaps:
   - id: GAP-ES-004
     kind: partial-in-quint
     issue: "#1544"
-    note: ManagedActorClassification の複数購読全解除後の unregister Debug ログと細部の検証が actor_event_bus_order.qnt に不足している
+    note: ManagedActorClassification の未登録・二重 unsubscribe 時の false 戻り値契約および複数購読全解除後の unregister Debug ログ検証が actor_event_bus_order.qnt に不足している
   - id: GAP-ES-008
     kind: missing-in-quint
     issue: "#2094"

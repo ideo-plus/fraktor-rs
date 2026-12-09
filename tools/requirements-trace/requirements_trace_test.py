@@ -639,6 +639,36 @@ class MultiSpecAndSyntaxTests(unittest.TestCase):
         self.fx.save()
         self.assertIn(("quint-untraced", "run.extra::incTest"),
                       {(f.rule, f.key) for f in rt.findings(Tree(self.fx.root))})
+        # Dropping one spec's replay fails mbt even when another spec's replay remains
+        self.fx.links["scenarios"]["SCN-MN-001"]["quint_runs"].append("extra::incTest")
+        self.fx.links["scenarios"]["SCN-MN-001"]["mbt_replays"] = ["mbt-replays/mini.json"]
+        self.fx.save()
+        self.assertIn(("mbt", "SCN-MN-001.extra::incTest"),
+                      {(f.rule, f.key) for f in rt.findings(Tree(self.fx.root))})
+        # Excluding a bare run name in mini.json does not flag extra::incTest
+        self.fx.write("mbt-replays/mini.json", '{"spec": "crates/x/specs/mini.qnt", "excluded_runs": ["incTest"]}')
+        self.fx.links["scenarios"]["SCN-MN-001"]["mbt_replays"] = ["mbt-replays/mini.json", "mbt-replays/extra.json"]
+        self.fx.save()
+        self.assertEqual([f.render() for f in rt.findings(Tree(self.fx.root))], [])
+        # Non-dict entry in quint.specs is reported as a load error
+        self.fx.links["quint"]["specs"].append("crates/x/specs/bogus.qnt")
+        self.fx.save()
+        self.assertIn(("load", "quint.specs[2]"), {(f.rule, f.key) for f in rt.findings(Tree(self.fx.root))})
+
+    def test_single_line_binding_before_identifier_starting_with_operator_word(self):
+        from trace_quint import quint_symbols
+        qnt = """module m {
+  var x: int
+  action step = any {
+    { nondet k = Set(1).oneOf() order(k) },
+  }
+  val ok = x >= 0
+  val invariant = ok
+  run t = step
+}
+"""
+        sym = quint_symbols(qnt, "invariant", "step")
+        self.assertEqual(sym.actions, {"order"})
 
     def test_snapshot_expands_interpolated_and_abstract_subclass_cases(self):
         scala = '''
@@ -648,6 +678,7 @@ abstract class BaseSpec(name: String) {
     "base two" in {}
   }
 }
+class BodylessSpec extends BaseSpec("Bodyless")
 class AlphaSpec extends BaseSpec("Alpha") {
   "alpha only" in {}
 }
@@ -655,6 +686,7 @@ class BetaSpec extends BaseSpec("Beta") {}
 '''
         cases = [c["name"] for c in trace_snapshot.spec_cases(scala)]
         self.assertEqual(cases, [
+            "Bodyless: base one", "Bodyless: base two",
             "Alpha: base one", "Alpha: base two", "Alpha: alpha only",
             "Beta: base one", "Beta: base two",
         ])

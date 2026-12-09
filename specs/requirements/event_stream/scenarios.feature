@@ -48,7 +48,7 @@
 
   @SCN-ES-008 @EARS-ES-008 @status:reverse-draft
   シナリオ: 複数の呼び出し元が EventStreamUnsubscriber の初期化を競合すると先着 1 件だけが勝つ
-    前提 境界を持つ EventStream に既存購読者が 1 件登録されている
+    前提 debug が有効で境界を持つ EventStream に既存購読者が 1 件登録されている
     もし 3 つの呼び出し元が unsubscriber の初期化を競合する
     ならば 先着 1 件だけが登録されて初期化 Debug が 1 件、拒否 Debug が 2 件出て既存購読者が勝者に登録される
 
@@ -119,10 +119,10 @@
     ならば 登録表と強参照が解放される
 
   @SCN-ES-020 @EARS-ES-020 @status:reverse-draft
-  シナリオ: DeadLetterListener は件数上限で一時停止し期限経過後の最初のイベントで未出力件数を報告して再開する
+  シナリオ: DeadLetterListener は件数上限で一時停止し期限経過後の最初の非抑止イベントで未出力件数を報告して再開する
     前提 DeadLetterListener が上限設定または無制限設定で稼働している
     もし 非抑止および抑止のデッドレターを受け取り上限到達後に期限を経過させる
-    ならば 上限到達で一時停止し期限後の最初のイベントで未出力件数を報告して再開し無制限では停止しない
+    ならば 上限到達で一時停止し期限後の最初の非抑止イベントで未出力件数を報告して再開し無制限では停止しない
 
   @SCN-ES-021 @EARS-ES-021 @status:reverse-draft
   シナリオ: 無制限モードの停止済み Info 購読者やリスナー差し替え時の旧停止通知でも循環や誤停止が起きない
@@ -144,8 +144,8 @@
 
   @SCN-ES-024 @EARS-ES-024 @status:reverse-draft
   シナリオ: TestEventListener は稼働中の直接・経路経由の DeadLetter を警告し停止後は購読を解除する
-    前提 TestEventListener が開始されている
-    もし 稼働中に直接と経路経由の DeadLetter を送りその後停止してさらに DeadLetter を送る
+    前提 EventFilter 未設定の TestEventListener が開始されている
+    もし 稼働中に通常メッセージの直接と経路経由の DeadLetter を送りその後停止してさらに DeadLetter を送る
     ならば 稼働中の 2 件には警告が出て停止後は購読が解除され警告は増えない
 
   @SCN-ES-025 @EARS-ES-025 @status:reverse-draft

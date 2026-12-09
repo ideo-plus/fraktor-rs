@@ -41,7 +41,7 @@ requirements:
     text: ある実行文脈がログレベルを変更している状態の間、EventStream は別の実行文脈のログレベル変更を待機させ完了後にロガー購読を保存済みログレベルと一致させなければならない。
     status: reverse-draft
     sources:
-      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:180-290
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:51-90
       - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:155-170
   - id: EARS-ES-006
     parent: SRS-ES-002
@@ -49,19 +49,19 @@ requirements:
     text: ログレベル変更のガードを保持する同一実行文脈が再びログレベル変更を呼んだとき、EventStream は自己待機せず再入を許可しなければならない。
     status: reverse-draft
     sources:
-      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:180-290
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:51-90
   - id: EARS-ES-007
     parent: SRS-ES-002
     pattern: event_driven
     text: 複数の呼び出し元が UnhandledMessageForwarder の起動を試みたとき、EventStream は 1 つだけを起動して重複起動を防がなければならない。
     status: reverse-draft
     sources:
-      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:216-260
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:163-176
       - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:137-153
   - id: EARS-ES-008
     parent: SRS-ES-003
     pattern: event_driven
-    text: 複数の呼び出し元が EventStreamUnsubscriber の初期化を競合したとき、EventStream は先着の 1 件だけを登録し後続を拒否して初期化ログと拒否ログを過不足なく出さなければならない。
+    text: 複数の呼び出し元が EventStreamUnsubscriber の初期化を競合したとき、EventStream は先着の 1 件だけを登録して後続を拒否し debug が有効な場合に初期化ログと拒否ログを過不足なく出さなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/event/EventStream.scala:104-136
@@ -156,11 +156,11 @@ requirements:
     sources:
       - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:279-320
       - actor/src/main/scala/org/apache/pekko/event/ActorClassificationUnsubscriber.scala:20-60
-      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:216-260
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:163-176
   - id: EARS-ES-020
     parent: SRS-ES-006
     pattern: event_driven
-    text: 非抑止のデッドレター件数が pekko.log-dead-letters の上限に達したとき、DeadLetterListener はログ出力を一時停止し停止期間を過ぎた最初のイベントで未出力件数を報告して再開しなければならない。
+    text: 非抑止のデッドレター件数が pekko.log-dead-letters の上限に達したとき、DeadLetterListener はログ出力を一時停止し停止期間を過ぎた最初の非抑止イベントで未出力件数を報告して再開しなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/event/DeadLetterListener.scala:40-168
@@ -193,10 +193,10 @@ requirements:
   - id: EARS-ES-024
     parent: SRS-ES-007
     pattern: event_driven
-    text: TestEventListener が稼働中に直接または経路経由の DeadLetter を受けたとき、システムは警告を過不足なく出力し停止後は購読を解除して警告を出さないようにしなければならない。
+    text: TestEventListener が稼働中に Terminate 以外で EventFilter を通過した直接または経路経由の DeadLetter を受けたとき、システムは警告を過不足なく出力し停止後は購読を解除して警告を出さないようにしなければならない。
     status: reverse-draft
     sources:
-      - testkit/src/main/scala/org/apache/pekko/testkit/TestEventListener.scala:564-580
+      - testkit/src/main/scala/org/apache/pekko/testkit/TestEventListener.scala:564-581
   - id: EARS-ES-025
     parent: SRS-ES-001
     pattern: unwanted
@@ -210,7 +210,8 @@ requirements:
     text: ロガーが LoggerInitialized を返して開始を完了したとき、EventStream は logger started と Default Loggers started の Debug イベントを発行しなければならない。
     status: reverse-draft
     sources:
-      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:216-260
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:177-177
+      - actor/src/main/scala/org/apache/pekko/event/Logging.scala:216-243
   - id: EARS-ES-027
     parent: SRS-ES-003
     pattern: state_driven
