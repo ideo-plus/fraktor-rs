@@ -46,7 +46,7 @@ use super::executor_id::ExecutorId;
 use super::fsm_timers::{FsmScheduledTimer, FsmTimerSlot};
 #[cfg(feature = "test-support")]
 use super::gated_executor::CallingThreadHold;
-use super::gated_executor::{GatedExecutor, Permit, SettlePoint};
+use super::gated_executor::{GatedExecutor, Permit};
 use super::internal_task_executor::InternalTaskExecutor;
 use super::receive_timeout::{ReceiveTimeoutIndex, ReceiveTimeoutIndexed};
 use super::reply_address::ScatterGatherTimeout;
@@ -54,7 +54,7 @@ use super::reply_address::ScatterGatherTimeout;
 use super::reply_address::SYSTEM_BOUND_PRUNE_MIN;
 use super::routing::DeferredPool;
 use super::supervision_sends::SupervisionSends;
-use super::system_lifecycle::{FatalDelivery, Guardian, SystemGuardianPhase, SystemLifecycle, TerminationOrder};
+use super::system_lifecycle::{Guardian, SystemGuardianPhase, SystemLifecycle, TerminationOrder};
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
 use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
 #[cfg(feature = "blocking-api")]
@@ -116,6 +116,7 @@ use crate::kernel::{
   message::{Envelope, Message},
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
+use fraktor_actor_kernel_domain::executor::{FatalDeliveryState, TerminationSettleDecision, TerminationSettleInput};
 use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
@@ -953,7 +954,7 @@ struct SyncFrameEntry {
 pub(super) struct ExecutorState {
   pub(super) actors: BTreeMap<ActorKey, ActorEntry>,
   ref_parents: Vec<ParentEntry>,
-  in_run_depth: usize,
+  active_runs: usize,
   /// Per-context stack of `UserGuardianFailure` completion flags for active
   /// [`InRunGuard`] frames, keyed by execution context ID so concurrent runs
   /// on different threads never steal each other's `after_run` signal (C2).
@@ -1069,7 +1070,20 @@ enum ExecutorTimer {
 
 impl ExecutorState {
   fn can_settle_termination(&self) -> bool {
-    self.in_run_depth == 0 && !self.driving_termination_callbacks
+    self.active_runs == 0 && !self.driving_termination_callbacks
+  }
+
+  fn termination_settle_decision(&self, start_now: bool, manual_empty: bool) -> TerminationSettleDecision {
+    TerminationSettleDecision::decide(TerminationSettleInput {
+      active_runs: self.active_runs,
+      driving_callbacks: self.driving_termination_callbacks,
+      is_terminating: self.lifecycle.is_terminating(),
+      fatal_shutdown_requested: self.lifecycle.is_fatal_shutdown_requested(),
+      finish_ready: self.lifecycle.is_finish_ready() && self.termination_callback_queue.is_empty(),
+      end_requested: self.lifecycle.is_end_requested() || self.lifecycle.end().is_some(),
+      reserved: self.lifecycle.is_reserved(),
+      manual_empty: start_now || manual_empty,
+    })
   }
 
   fn next_timer(&self) -> Option<(Duration, ExecutorTimer)> {
@@ -1283,7 +1297,7 @@ impl Executor {
     let state = ExecutorState {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
-      in_run_depth: 0,
+      active_runs: 0,
       run_returned: BTreeMap::new(),
       held_calling_thread_runs: Vec::new(),
       non_cell_watching: Vec::new(),
@@ -7118,9 +7132,8 @@ impl SharedTables {
 
   /// Drives a requested fatal shutdown once no actor's cell is out.
   fn finish_requested_fatal_shutdown(&self) {
-    let fatal_shutdown = self.inner.with(|s| {
-      s.can_settle_termination() && s.lifecycle.is_fatal_shutdown_requested() && !s.lifecycle.is_terminating()
-    });
+    let fatal_shutdown =
+      self.inner.with(|s| s.termination_settle_decision(false, false) == TerminationSettleDecision::DriveFatalShutdown);
     if fatal_shutdown {
       self.finish_fatal_termination();
     }
@@ -7622,18 +7635,14 @@ impl SharedTables {
     // A run nested in an actor's `receive` or in a termination callback
     // leaves the end to the run that holds them, as no stage may stop what
     // the caller still runs.
-    if self.is_terminated() || !self.inner.with(|s| s.can_settle_termination()) {
+    if self.is_terminated() {
       return;
     }
     let started = self.inner.with(|s| {
-      if s.lifecycle.is_terminating() {
+      if s.termination_settle_decision(start_now, self.manual.is_empty()) != TerminationSettleDecision::AdvanceEnd {
         return None;
       }
       if s.lifecycle.end().is_none() {
-        let reserved_ready = s.lifecycle.is_reserved() && (start_now || self.manual.is_empty());
-        if !s.lifecycle.is_end_requested() && !reserved_ready {
-          return None;
-        }
         s.lifecycle.clear_reservation();
         let order = s.lifecycle.termination_order();
         let (first, listener) = match s.lifecycle.system_guardian_phase() {
@@ -7796,16 +7805,16 @@ impl SharedTables {
     }
   }
 
-  /// Closes the system at `_settle` once every stage of its end is done.
+  /// Closes the system once every stage of its end is done, no actor run is
+  /// active (`active_runs == 0`), and no termination callback is pending or
+  /// running.
   ///
   /// Pekko completes `whenTerminated` only after the actors have stopped and
   /// the termination callbacks have run (`ActorSystem.scala:1335-1363`).
-  /// The settle point is where the outermost holder's work has returned, so
-  /// no `receive` and no termination callback of this system is still on
-  /// the stack, and the notices the callbacks queued have run.
-  fn finish_if_ready(&self, _settle: &SettlePoint<'_>) {
+  fn finish_if_ready(&self) {
     let ready = self.inner.with(|s| {
-      s.termination_callback_queue.is_empty() && !s.driving_termination_callbacks && s.lifecycle.take_finish_ready()
+      s.termination_settle_decision(false, false) == TerminationSettleDecision::FinishSystem
+        && s.lifecycle.take_finish_ready()
     });
     if ready {
       self.finish_termination();
@@ -7988,7 +7997,7 @@ impl SharedTables {
     self.manual.clear_pending_dwms();
     let (dropped_rest, complete_now) = self.inner.with(|s| {
       let ref_parents = core::mem::take(&mut s.ref_parents);
-      s.in_run_depth = 0;
+      s.active_runs = 0;
       let nc_watched_by = core::mem::take(&mut s.non_cell_watched_by);
       let receive_timeouts = core::mem::take(&mut s.receive_timeouts);
       s.receive_timeout_index.clear();
@@ -8103,8 +8112,8 @@ impl SharedTables {
   /// reentrant drive leaves the shutdown request to the turn holding its cell.
   fn request_fatal_termination(&self) -> bool {
     let state = self.inner.with(|s| s.lifecycle.claim_escaped_delivery());
-    if state != FatalDelivery::Escaped {
-      return state == FatalDelivery::ShutdownRequested;
+    if state != FatalDeliveryState::Escaped {
+      return state == FatalDeliveryState::ShutdownRequested;
     }
     if self.exit_on_fatal_error() {
       crate::kernel::execution_host::ignore_unwind(|| self.boundary.exit_on_fatal_error());
@@ -9835,7 +9844,7 @@ impl Executor {
       | result => result,
     };
     executor.finish_fatal_termination();
-    executor.finish_if_ready(&holder.settle_point());
+    executor.finish_if_ready();
     drop(holder);
     let (callbacks, catcher, pending_completion, callback_failure) = executor.inner.with(|s| {
       let callback_failure = s.termination_callback_failures.remove(&context);
@@ -9988,7 +9997,7 @@ impl<'a> InRunGuard<'a> {
   fn enter(shared: &'a SharedTables) -> Self {
     let context = shared.effective_context_key();
     shared.inner.with(|s| {
-      s.in_run_depth += 1;
+      s.active_runs += 1;
       s.run_returned.entry(context).or_default().push(None);
     });
     Self { shared, context, finished: false }
@@ -10001,7 +10010,7 @@ impl<'a> InRunGuard<'a> {
 
   fn leave(&mut self) -> bool {
     let (returned, empty_stack) = self.shared.inner.with(|s| {
-      s.in_run_depth = s.in_run_depth.saturating_sub(1);
+      s.active_runs = s.active_runs.saturating_sub(1);
       let returned = s.run_returned.get_mut(&self.context).and_then(Vec::pop).flatten();
       let empty_stack = if s.run_returned.get(&self.context).is_some_and(Vec::is_empty) {
         s.run_returned.remove(&self.context)
