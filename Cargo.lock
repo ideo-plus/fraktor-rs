@@ -296,6 +296,8 @@ dependencies = [
  "fraktor-stream-kernel-domain",
  "portable-atomic",
  "portable-atomic-util",
+ "serde",
+ "serde_json",
  "spin",
 ]
 

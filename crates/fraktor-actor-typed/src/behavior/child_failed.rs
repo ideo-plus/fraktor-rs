@@ -18,10 +18,9 @@
 
 use core::convert::Infallible;
 
-use crate::{
-  actor_ref::ActorRef,
-  behavior::{FailureCause, Terminated},
-};
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
+
+use crate::{actor_ref::ActorRef, behavior::Terminated};
 
 /// Reports that a child actor stopped because it failed.
 ///

@@ -19,6 +19,8 @@
 use alloc::sync::Arc;
 use core::fmt;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+
 use crate::{
   behavior::{BehaviorInterceptor, ExtensibleBehavior, Signal},
   context::ActorContext,
@@ -26,7 +28,7 @@ use crate::{
 };
 
 /// Builds the behavior a deferred behavior stands for.
-type Factory<T> = Arc<dyn Fn(&mut dyn ActorContext<T>) -> Behavior<T> + Send + Sync>;
+type Factory<T> = Arc<dyn Fn(&mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> + Send + Sync>;
 
 /// How an actor reacts to its next message or signal.
 ///
@@ -138,18 +140,22 @@ impl<T: 'static> Behavior<T> {
   /// Mirrors `Behavior.canonicalize`: `same` and `unhandled` become
   /// `current`, and a deferred behavior is built, with itself as the current
   /// behavior of what it builds.
-  pub fn canonicalize(self, current: &Behavior<T>, ctx: &mut dyn ActorContext<T>) -> Behavior<T> {
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when a deferred behavior factory fails.
+  pub fn canonicalize(self, current: &Behavior<T>, ctx: &mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> {
     let mut behavior = self;
     let mut current = current.clone();
     loop {
       match &behavior.kind {
-        | Kind::Same | Kind::Unhandled => return current,
+        | Kind::Same | Kind::Unhandled => return Ok(current),
         | Kind::Deferred(factory) => {
-          let next = factory(ctx);
+          let next = factory(ctx)?;
           current = behavior;
           behavior = next;
         },
-        | _ => return behavior,
+        | _ => return Ok(behavior),
       }
     }
   }
@@ -158,22 +164,27 @@ impl<T: 'static> Behavior<T> {
   /// in an interceptor.
   ///
   /// Mirrors `Behavior.start`.
-  pub fn start(self, ctx: &mut dyn ActorContext<T>) -> Behavior<T> {
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when starting a deferred or intercepted behavior
+  /// fails.
+  pub fn start(self, ctx: &mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> {
     match &self.kind {
       | Kind::Deferred(factory) => {
-        let next = factory(ctx);
+        let next = factory(ctx)?;
         next.start(ctx)
       },
       | Kind::Intercepted(behavior) => {
         let nested = behavior.nested();
-        let started = nested.clone().start(ctx);
+        let started = nested.clone().start(ctx)?;
         if started.is_instance(nested) {
-          self
+          Ok(self)
         } else {
-          Behavior::intercepted(behavior.replace_nested(started))
+          Ok(Behavior::intercepted(behavior.replace_nested(started)))
         }
       },
-      | _ => self,
+      | _ => Ok(self),
     }
   }
 
@@ -181,11 +192,16 @@ impl<T: 'static> Behavior<T> {
   ///
   /// Mirrors `Behavior.interpretMessage`.
   ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when the behavior or its interceptor returns an
+  /// error.
+  ///
   /// # Panics
   ///
   /// Panics when this behavior is `same`, `unhandled` or deferred, which
   /// cannot handle an input before they are resolved or started.
-  pub fn interpret_message(&self, ctx: &mut dyn ActorContext<T>, message: T) -> Behavior<T> {
+  pub fn interpret_message(&self, ctx: &mut dyn ActorContext<T>, message: T) -> Result<Behavior<T>, ActorError> {
     self.interpret(ctx, Input::Message(message))
   }
 
@@ -193,36 +209,41 @@ impl<T: 'static> Behavior<T> {
   ///
   /// Mirrors `Behavior.interpretSignal`.
   ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when the signal handler or its interceptor returns
+  /// an error.
+  ///
   /// # Panics
   ///
   /// Panics as [`Self::interpret_message`] does, and when a `Terminated` (or
   /// `ChildFailed`) signal is left unhandled: that is the death pact.
-  pub fn interpret_signal(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Behavior<T> {
-    let result = self.interpret(ctx, Input::Signal(signal));
+  pub fn interpret_signal(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Result<Behavior<T>, ActorError> {
+    let result = self.interpret(ctx, Input::Signal(signal))?;
     if let Some(terminated) = signal.terminated() {
       assert!(!result.is_unhandled(), "death pact with {:?} was triggered", terminated.actor_ref());
     }
-    result
+    Ok(result)
   }
 
-  fn interpret(&self, ctx: &mut dyn ActorContext<T>, input: Input<'_, T>) -> Behavior<T> {
+  fn interpret(&self, ctx: &mut dyn ActorContext<T>, input: Input<'_, T>) -> Result<Behavior<T>, ActorError> {
     match &self.kind {
       | Kind::Same | Kind::Unhandled => panic!("cannot execute with [{self:?}] as behavior"),
       | Kind::Deferred(_) => panic!("deferred [{self:?}] should not be passed to interpreter"),
-      | Kind::Ignore => Behavior::same(),
-      | Kind::Stopped => self.clone(),
-      | Kind::Empty => Behavior::unhandled(),
+      | Kind::Ignore => Ok(Behavior::same()),
+      | Kind::Stopped => Ok(self.clone()),
+      | Kind::Empty => Ok(Behavior::unhandled()),
       | Kind::Extensible(behavior) => {
         let next = match input {
-          | Input::Message(message) => behavior.receive(ctx, message),
-          | Input::Signal(signal) => behavior.receive_signal(ctx, signal),
+          | Input::Message(message) => behavior.receive(ctx, message)?,
+          | Input::Signal(signal) => behavior.receive_signal(ctx, signal)?,
         };
         next.start(ctx)
       },
       | Kind::Intercepted(behavior) => {
         let next = match input {
-          | Input::Message(message) => behavior.receive(ctx, message),
-          | Input::Signal(signal) => behavior.receive_signal(ctx, signal),
+          | Input::Message(message) => behavior.receive(ctx, message)?,
+          | Input::Signal(signal) => behavior.receive_signal(ctx, signal)?,
         };
         next.start(ctx)
       },

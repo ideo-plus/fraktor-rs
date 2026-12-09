@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "fanin_merge_variants_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "fanin_merge_variants_runs_replay",
+  "selection_tracking_issue": 1891
+}

@@ -22,6 +22,7 @@ use std::{
   panic::{self, AssertUnwindSafe},
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Signal},
@@ -35,6 +36,8 @@ use crate::behavior_test_kit::{
   stubbed_actor_context::StubbedActorContext,
   test_inbox::{next_uid, TestInbox},
 };
+
+type StepOutcome<T> = Result<Result<(Behavior<T>, Behavior<T>), ActorError>, Box<dyn Any + Send>>;
 
 /// Runs a behavior synchronously on the calling thread, one message or signal
 /// at a time, without an actor system.
@@ -77,7 +80,11 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   fn started(initial_behavior: Behavior<T>, mut context: StubbedActorContext<T>) -> Self {
     let current = {
       let _guard = context.enter_actor_thread();
-      initial_behavior.clone().start(&mut context).validate_as_initial()
+      initial_behavior
+        .clone()
+        .start(&mut context)
+        .unwrap_or_else(|err| panic!("behavior failed to start: {err}"))
+        .validate_as_initial()
     };
     context.set_current_behavior(current.clone());
     Self { context, current, returned: initial_behavior }
@@ -87,16 +94,33 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   ///
   /// # Panics
   ///
-  /// Panics with the behavior's own panic, after the behavior is sent
-  /// `PostStop`, when it fails.
+  /// Panics with the behavior's own panic or error message, after the
+  /// behavior is sent `PostStop`, when it fails.
   pub fn run(&mut self, message: T) {
+    if let Err(err) = self.try_run(message) {
+      panic!("{err}");
+    }
+  }
+
+  /// Lets the behavior handle `message`, returning `Err(ActorError)` after
+  /// delivering `PostStop` when the behavior fails with an [`ActorError`].
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when the behavior or canonicalization returns an
+  /// error.
+  ///
+  /// # Panics
+  ///
+  /// Re-raises a panic after delivering `PostStop` when the behavior panics.
+  pub fn try_run(&mut self, message: T) -> Result<(), ActorError> {
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
       let _guard = self.context.enter_actor_thread();
-      let returned = self.current.interpret_message(&mut self.context, message);
-      let current = returned.clone().canonicalize(&self.current, &mut self.context);
-      (returned, current)
+      let returned = self.current.interpret_message(&mut self.context, message)?;
+      let current = returned.clone().canonicalize(&self.current, &mut self.context)?;
+      Ok((returned, current))
     }));
-    self.advance(outcome);
+    self.advance(outcome)
   }
 
   /// Lets the behavior handle the oldest message of its own inbox.
@@ -112,11 +136,13 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
           let _guard = self.context.enter_actor_thread();
           let message = self.context.adapt_registered(message_type, payload);
-          let returned = self.current.interpret_message(&mut self.context, message);
-          let current = returned.clone().canonicalize(&self.current, &mut self.context);
-          (returned, current)
+          let returned = self.current.interpret_message(&mut self.context, message)?;
+          let current = returned.clone().canonicalize(&self.current, &mut self.context)?;
+          Ok((returned, current))
         }));
-        self.advance(outcome);
+        if let Err(err) = self.advance(outcome) {
+          panic!("{err}");
+        }
       },
       | Err(raw) => {
         let message = TestInbox::<T>::unbox_raw(raw);
@@ -131,13 +157,30 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   ///
   /// Panics as [`Self::run`] does.
   pub fn signal(&mut self, signal: &Signal) {
+    if let Err(err) = self.try_signal(signal) {
+      panic!("{err}");
+    }
+  }
+
+  /// Lets the behavior handle `signal`, returning `Err(ActorError)` after
+  /// delivering `PostStop` when the behavior fails with an [`ActorError`].
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when the signal handler or canonicalization
+  /// returns an error.
+  ///
+  /// # Panics
+  ///
+  /// Re-raises a panic after delivering `PostStop` when the behavior panics.
+  pub fn try_signal(&mut self, signal: &Signal) -> Result<(), ActorError> {
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
       let _guard = self.context.enter_actor_thread();
-      let returned = self.current.interpret_signal(&mut self.context, signal);
-      let current = returned.clone().canonicalize(&self.current, &mut self.context);
-      (returned, current)
+      let returned = self.current.interpret_signal(&mut self.context, signal)?;
+      let current = returned.clone().canonicalize(&self.current, &mut self.context)?;
+      Ok((returned, current))
     }));
-    self.advance(outcome);
+    self.advance(outcome)
   }
 
   /// Returns the inbox of the actor's own reference.
@@ -304,20 +347,31 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
     self.context.clear_log();
   }
 
-  fn advance(&mut self, outcome: Result<(Behavior<T>, Behavior<T>), Box<dyn Any + Send>>) {
+  fn send_post_stop_on_failure(&mut self) {
+    let current = self.current.clone();
+    let stopped = panic::catch_unwind(AssertUnwindSafe(|| {
+      let _guard = self.context.enter_actor_thread();
+      if let Ok(next) = current.interpret_signal(&mut self.context, &Signal::PostStop) {
+        drop(next.canonicalize(&current, &mut self.context));
+      }
+    }));
+    drop(stopped);
+  }
+
+  fn advance(&mut self, outcome: StepOutcome<T>) -> Result<(), ActorError> {
     match outcome {
-      | Ok((returned, current)) => {
+      | Ok(Ok((returned, current))) => {
         self.returned = returned;
         self.context.set_current_behavior(current.clone());
         self.current = current;
+        Ok(())
+      },
+      | Ok(Err(err)) => {
+        self.send_post_stop_on_failure();
+        Err(err)
       },
       | Err(payload) => {
-        let current = self.current.clone();
-        let stopped = panic::catch_unwind(AssertUnwindSafe(|| {
-          let _guard = self.context.enter_actor_thread();
-          current.interpret_signal(&mut self.context, &Signal::PostStop).canonicalize(&current, &mut self.context)
-        }));
-        drop(stopped);
+        self.send_post_stop_on_failure();
         panic::resume_unwind(payload);
       },
     }

@@ -18,6 +18,8 @@
 
 use core::any::Any;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+
 use crate::{
   behavior::{Behavior, PreStartTarget, ReceiveTarget, Signal, SignalTarget},
   context::ActorContext,
@@ -34,19 +36,45 @@ pub trait BehaviorInterceptor<T: 'static>: Any + Send + Sync {
   /// Intercepts the start of the behavior.
   ///
   /// Mirrors `aroundStart`. The default starts the intercepted behavior.
-  fn around_start(&self, ctx: &mut dyn ActorContext<T>, target: &PreStartTarget<'_, T>) -> Behavior<T> {
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when starting the intercepted behavior fails.
+  fn around_start(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    target: &PreStartTarget<'_, T>,
+  ) -> Result<Behavior<T>, ActorError> {
     target.start(ctx)
   }
 
   /// Intercepts a message. Pass it on with `target`, or handle it here.
   ///
   /// Mirrors `aroundReceive`.
-  fn around_receive(&self, ctx: &mut dyn ActorContext<T>, message: T, target: &ReceiveTarget<'_, T>) -> Behavior<T>;
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when message interception or delegation fails.
+  fn around_receive(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    message: T,
+    target: &ReceiveTarget<'_, T>,
+  ) -> Result<Behavior<T>, ActorError>;
 
   /// Intercepts a signal.
   ///
   /// Mirrors `aroundSignal`. The default passes the signal on.
-  fn around_signal(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal, target: &SignalTarget<'_, T>) -> Behavior<T> {
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when signal interception or delegation fails.
+  fn around_signal(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    signal: &Signal,
+    target: &SignalTarget<'_, T>,
+  ) -> Result<Behavior<T>, ActorError> {
     target.apply(ctx, signal)
   }
 

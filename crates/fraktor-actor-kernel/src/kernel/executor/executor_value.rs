@@ -23,7 +23,6 @@
 //! The executor that owns one shard of actors and runs their messages.
 
 use alloc::{
-  borrow::Cow,
   boxed::Box,
   collections::{BTreeMap, BTreeSet, VecDeque},
   string::{String, ToString},
@@ -40,6 +39,7 @@ use super::boundary_gate::BoundaryGate;
 use super::child_names::ChildNames;
 use super::clock_generation::ClockGeneration;
 use super::dispatcher_execution_context::DispatcherExecutionContext;
+use super::dispatcher_mailbox::{DefaultExecutorFallback, DispatcherLookup};
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use super::end_stage::{EndStage, SystemDown};
 use super::executor_id::ExecutorId;
@@ -66,12 +66,11 @@ use crate::kernel::actor::test_support::ActorControl;
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::SyncSetStateReply;
-#[cfg(feature = "test-support")]
-use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::dispatch::CallingThreadRunner;
 use crate::kernel::dispatch::CauseOrigin;
 use crate::kernel::dispatch::InitializationWrapper;
-use crate::kernel::dispatch::UnstartedQueue;
+#[cfg(feature = "test-support")]
+use crate::kernel::dispatch::{AcquireCell, DispatcherKind};
 #[cfg(feature = "blocking-api")]
 use crate::kernel::executor::SystemBoundDeadline;
 #[cfg(not(target_has_atomic = "64"))]
@@ -90,24 +89,18 @@ use crate::kernel::{
   },
   actor::{
     deploy::Deployer,
-    dispatch_settings::{
-      CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, MailboxRequirement, MailboxSemantics,
-      DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
-    },
+    dispatch_settings::{CapacityLimit, DispatchSettings, MailboxKind},
     logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, LogEvent, Warning},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
-    AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLettersShared,
-    DeathPactException, DebugSettings, FunctionRef, Identify, IllegalStateException, InvalidActorNameException, Kill,
-    PoisonPill, Props, ReceiveTimeoutState, RegisterTerminationHook, SchedulerSettings, SharedTrampoline, Terminated,
-    TerminationHook, TerminationHookDone, TimerSchedulerImpl, UnhandledMessage, UnsupportedOperationException,
-    WatchNotice,
+    AnyDeadLetter, BehaviorStack, DeadLetter, DeadLetterSettings, DeadLettersShared, DeathPactException, DebugSettings,
+    FunctionRef, Identify, IllegalStateException, InvalidActorNameException, Kill, PoisonPill, Props,
+    ReceiveTimeoutState, RegisterTerminationHook, SchedulerSettings, SharedTrampoline, Terminated, TerminationHook,
+    TerminationHookDone, TimerSchedulerImpl, UnhandledMessage, UnsupportedOperationException, WatchNotice,
   },
   dispatch::{
-    ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
-    DispatcherPool, Dispatchers, ExecutionContextExecutor, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun,
-    ManualExecutor, ManualTask, MessageDispatcher, MessageQueue, Next, ReadyTask, ReservationTracker, RestartCause,
-    RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput, Ticket, UnboundedQueue, UserTurn,
-    DEFAULT_DISPATCHER_ID,
+    ActorInitializationException, Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor,
+    ManualTask, Next, ReadyTask, ReservationTracker, RestartCause, RunOutcome as MailboxOutcome, SystemMessage,
+    Throughput, UserTurn, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -123,7 +116,7 @@ use fraktor_actor_kernel_domain::executor::{
 use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
-use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
+use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutorFactory, PanicPayload};
 
 #[cfg(test)]
 #[path = "executor_value_test.rs"]
@@ -166,14 +159,6 @@ const ACTOR_KILLED_MESSAGE: &str = "Kill";
 /// The log class the ported tests pass for an event an actor raises.
 pub(crate) const ACTOR_LOG_CLASS: i32 = 3;
 
-/// Outcome of resolving a dispatcher name across `DispatchSettings` and
-/// `Dispatchers`.
-pub(super) enum DispatcherLookup<'a> {
-  Configured(&'a str),
-  Undefined,
-  Broken(DispatchResolutionError),
-}
-
 /// Returns the next number from the counter that names test actors without a
 /// name, which `TestActorRef` keeps for the whole process
 /// (`TestActorRef.scala:161-165`).
@@ -207,11 +192,11 @@ const HANDLE_CHILD_TERMINATED_FAILED_MESSAGE: &str = "handleChildTerminated fail
 
 /// The throughput of the dispatcher a test drives by hand, as Pekko's default
 /// (`reference.conf:622`).
-const MANUAL_THROUGHPUT: u32 = 5;
+pub(super) const MANUAL_THROUGHPUT: u32 = 5;
 /// The throughput of the default dispatcher when a `BootstrapSetup` gives
 /// its execution context, as `pekko.actor.default-dispatcher.throughput`
 /// (`reference.conf`).
-const DEFAULT_THROUGHPUT: u32 = 5;
+pub(super) const DEFAULT_THROUGHPUT: u32 = 5;
 
 /// How long a wait on a boundary without a wake signal polls the boundary
 /// before it looks at the mailboxes again.
@@ -759,32 +744,6 @@ pub(crate) struct UnsubscriberFollowUp {
 /// publication that is still being sent, without waiting for it.
 type DebugRecipients = Arc<LockCell<alloc::vec::IntoIter<ActorRef>>>;
 
-/// The mailbox and stash capacities an actor's mailbox was built with, and the mailbox.
-pub(super) type BuiltMailbox = ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>);
-
-/// The default executor factory, throughput, and optional pinned-capable
-/// factory inherited by configured dispatchers that do not register an
-/// executor of their own (#1753, #1754). The third element is `None` when the
-/// default executor is a `BootstrapSetup` `ExecutionContextExecutor`, which
-/// cannot guarantee a dedicated single thread per pinned actor.
-type DefaultExecutorFallback =
-  (Arc<dyn DispatcherExecutorFactory>, Throughput, Option<Arc<dyn DispatcherExecutorFactory>>);
-
-/// The pool of a system's dispatchers, the slot and throughput of each
-/// dispatcher with an executor of its own, how to make the executor of each
-/// actor of a pinned dispatcher, and the default executor fallback for
-/// config-only dispatchers (#256, #1753, #1754).
-type MadePool = (
-  DispatcherPool,
-  BTreeMap<String, (usize, Throughput)>,
-  BTreeMap<String, Arc<dyn DispatcherExecutorFactory>>,
-  Option<DefaultExecutorFallback>,
-);
-
-/// Where a mailbox runs among its system's pools: the slot of its executor,
-/// the throughput of its runs, and whether the executor is its own.
-type PoolPlace = (usize, Throughput, bool);
-
 /// One unsubscriber's debug publication in progress: the watch change
 /// it ends with, the notices of the same unsubscriber that wait
 /// behind it, and the recipients it still owes.
@@ -936,7 +895,7 @@ pub(super) struct ExecutorState {
   non_cell_watched_by: Vec<(ActorRef, ActorRef)>,
   function_refs: Vec<ActorRef>,
   pub(super) catcher: Option<Arc<dyn FailureCatcher>>,
-  event_stream: Option<EventStream>,
+  pub(super) event_stream: Option<EventStream>,
   running: Vec<ActorKey>,
   termination_callbacks: Vec<TerminationCallback>,
   termination_callback_queue: VecDeque<(ActorRef, Vec<TerminationCallback>)>,
@@ -952,8 +911,8 @@ pub(super) struct ExecutorState {
   hook_child_creation_refused: BTreeSet<ActorKey>,
   pub(super) clock: Option<Arc<dyn Clock>>,
   pub(super) clock_generation: ClockGeneration,
-  dispatch_settings: DispatchSettings,
-  deployer: Deployer,
+  pub(super) dispatch_settings: DispatchSettings,
+  pub(super) deployer: Deployer,
   pub(super) scheduler_tick_duration: Duration,
   /// The warning Pekko's scheduler logs when it raised the tick, held until
   /// the event stream is installed.
@@ -986,12 +945,12 @@ pub(super) struct ExecutorState {
   pub(super) dispatchers: Dispatchers,
   /// The slot among the pools of each dispatcher that has an executor of
   /// its own, and the throughput of its runs (#256).
-  pool_slots: BTreeMap<String, (usize, Throughput)>,
+  pub(super) pool_slots: BTreeMap<String, (usize, Throughput)>,
   /// How to make the executor of each actor of a pinned dispatcher (#256).
-  pinned_factories: BTreeMap<String, Arc<dyn DispatcherExecutorFactory>>,
+  pub(super) pinned_factories: BTreeMap<String, Arc<dyn DispatcherExecutorFactory>>,
   /// How to make a fallback executor for a configured dispatcher that has no
   /// explicit executor registration, matching `defaultDispatcherConfig` (#1753).
-  default_executor_factory: Option<DefaultExecutorFallback>,
+  pub(super) default_executor_factory: Option<DefaultExecutorFallback>,
   self_shared: Weak<SharedTables>,
   pub(super) receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
   pub(super) receive_timeout_index: ReceiveTimeoutIndex,
@@ -1115,18 +1074,18 @@ pub(crate) struct SharedTables {
   /// The system's uid, drawn at startup (Pekko's `provider.systemUid`).
   system_uid: crate::kernel::actor::actor_system::SystemUid,
   pub(super) boundary: Arc<dyn ShardBoundary>,
-  manual: Arc<ManualExecutor<ActorCell>>,
+  pub(super) manual: Arc<ManualExecutor<ActorCell>>,
   tree: Arc<ActorTree>,
   pub(super) arrivals: Option<Arc<ArrivalNotice>>,
-  root: ActorPath,
-  event_sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>,
-  control_messages: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
+  pub(super) root: ActorPath,
+  pub(super) event_sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>,
+  pub(super) control_messages: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   dead_letters: Arc<ActorRef>,
   dead_letters_shared: Arc<DeadLettersShared>,
   pub(super) scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
   dispatcher_task_executor: Arc<DispatcherTaskExecutor>,
-  dispatcher_execution_context: Arc<DispatcherExecutionContext>,
+  pub(super) dispatcher_execution_context: Arc<DispatcherExecutionContext>,
   internal_task_executor: Arc<InternalTaskExecutor>,
   pub(super) not_influence_receive_timeout: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   pub(super) routes_closed: Arc<AtomicBool>,
@@ -1146,9 +1105,9 @@ pub(crate) struct SharedTables {
   system_guardian: ActorRef,
   /// The weak handle of the system's gate, wired when the system builds its
   /// `GatedExecutor`.
-  self_handle: Weak<GatedExecutor>,
+  pub(super) self_handle: Weak<GatedExecutor>,
   termination: TerminationFuture,
-  reservations: Arc<ReservationTracker>,
+  pub(super) reservations: Arc<ReservationTracker>,
   pub(super) inner: LockCell<ExecutorState>,
 }
 
@@ -1167,7 +1126,7 @@ impl core::ops::Deref for Executor {
 
 /// Answers a `Watch` addressed to a target whose owning `SharedTables` has
 /// already been dropped.
-fn fallback_closed_system_message(message: SystemMessage) {
+pub(super) fn fallback_closed_system_message(message: SystemMessage) {
   if let SystemMessage::Watch { watchee, watcher } = message {
     if !watchee.is_dead_letters() && !watcher.is_dead_letters() {
       drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
@@ -1447,7 +1406,7 @@ impl SharedTables {
   }
 
   /// Returns a cloned weak handle to `SharedTables` from its weak self slot.
-  fn self_shared(&self) -> Weak<SharedTables> {
+  pub(super) fn self_shared(&self) -> Weak<SharedTables> {
     self.inner.with(|s| s.self_shared.clone())
   }
 
@@ -1537,7 +1496,7 @@ impl SharedTables {
   /// the watcher with a `DeathWatchNotification` that reports the target as
   /// not existing, an `Unwatch` is silent, and every other kind follows the
   /// dead letter rules.
-  fn route_closed_system_message(&self, message: SystemMessage, recipient: ActorRef) {
+  pub(super) fn route_closed_system_message(&self, message: SystemMessage, recipient: ActorRef) {
     if let SystemMessage::Supervise { child } = &message {
       self.abort_unstarted_child(child.key());
     }
@@ -2108,7 +2067,7 @@ impl SharedTables {
   /// letter mailbox does: a stopped cell keeps it (`AbstractDispatcher.scala:282`)
   /// and its `enqueue` tells `deadLetters`, which publishes whatever the
   /// system's state (`Mailboxes.scala:54-55`, `ActorRef.scala:705-714`, #2017).
-  fn dead_letter_route(&self) -> Arc<dyn Fn(Envelope) + Send + Sync> {
+  pub(super) fn dead_letter_route(&self) -> Arc<dyn Fn(Envelope) + Send + Sync> {
     let shared = self.dead_letters_shared.clone();
     let dead_letters = self.dead_letters.as_ref().clone();
     Arc::new(move |envelope: Envelope| {
@@ -2411,7 +2370,7 @@ impl SharedTables {
   }
 
   /// Fires the actor and scatter-gather timers that are due.
-  fn fire_due_timers(&self) {
+  pub(super) fn fire_due_timers(&self) {
     let Some(mut next) = self.inner.with(|state| state.next_timer()) else {
       return;
     };
@@ -2574,431 +2533,6 @@ impl SharedTables {
 
   pub(crate) fn event_sink(&self) -> Option<Arc<dyn EventSink>> {
     self.event_sink.with(|sink| sink.clone())
-  }
-
-  /// Takes the dispatchers of `setup`, with the default dispatcher run on
-  /// the execution context its `BootstrapSetup` gives, if any (#256).
-  ///
-  /// The default dispatcher is the one an actor that names none runs on: the
-  /// default id, or what an alias of it in the system's `DispatchSettings`
-  /// leads to. The context is registered for that dispatcher (#1630), unless
-  /// it is an alias's target with an executor of its own.
-  ///
-  /// # Panics
-  ///
-  /// Panics when the default dispatcher is a pinned one: the system's own
-  /// actors run on it and do not run pinned yet (#1566), as
-  /// [`Dispatchers::with_pinned`] refuses the default id itself. Panics when
-  /// an alias of the default dispatcher leads to the empty name, which names
-  /// no dispatcher: Pekko's `defaultGlobalDispatcher` throws
-  /// `ConfigurationException` when the system starts.
-  fn apply_dispatch_setup(&self, setup: &crate::kernel::actor::setup::ActorSystemSetup, waits: bool) {
-    let mut dispatchers = setup.get::<Dispatchers>().cloned().unwrap_or_default();
-    let default = self.default_dispatcher_under(&dispatchers);
-    assert!(!default.is_empty(), "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the empty dispatcher name");
-    let pinned =
-      dispatchers.executor_registrations().iter().any(|registration| registration.pinned && registration.id == default);
-    assert!(!pinned, "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the pinned dispatcher [{default}]");
-    // The dispatcher an alias of the default one leads to keeps an executor
-    // of its own, as Pekko gives the default execution context only to a
-    // dispatcher whose executor is the `default-executor`
-    // (`DefaultExecutorServiceConfigurator`). The default id itself takes the
-    // context over what `Dispatchers` registers for it, as before.
-    let has_executor = default != DEFAULT_DISPATCHER_ID
-      && dispatchers.executor_registrations().iter().any(|registration| registration.id == default);
-    let context = setup
-      .get::<crate::kernel::actor::setup::BootstrapSetup>()
-      .and_then(|bootstrap| bootstrap.default_execution_context())
-      .filter(|_| !has_executor);
-    let prior_default_factory = dispatchers
-      .executor_registrations()
-      .iter()
-      .find(|registration| !registration.pinned && registration.id == default)
-      .map(|registration| Arc::clone(&registration.factory));
-    let mut bootstrap_executor = None;
-    if let Some(context) = context {
-      let executor = Arc::new(ExecutionContextExecutor::new(Arc::clone(context)));
-      bootstrap_executor = Some(Arc::clone(&executor));
-      dispatchers = dispatchers.with_executor(&default, executor, Throughput::new(DEFAULT_THROUGHPUT));
-    }
-    self.install_dispatchers(dispatchers, bootstrap_executor.is_some(), prior_default_factory, waits);
-    if let Some(executor) = bootstrap_executor {
-      if let Some(pool) = self.manual.pool() {
-        pool.set_default_execution_context(executor);
-      }
-    }
-  }
-
-  /// Returns the dispatcher an actor that names none runs on when the system
-  /// has `dispatchers`: the default id, or the dispatcher an alias of it in
-  /// the system's `DispatchSettings` leads to, as
-  /// [`resolve_dispatcher_id_in`](Self::resolve_dispatcher_id_in) resolves
-  /// it once `dispatchers` is installed. An alias that leads nowhere leaves
-  /// the default id, which creation then refuses.
-  fn default_dispatcher_under(&self, dispatchers: &Dispatchers) -> String {
-    self.inner.with(|s| {
-      match s
-        .dispatch_settings
-        .resolve_dispatcher_with_fallback(DEFAULT_DISPATCHER_ID, |target| dispatchers.has_dispatcher(target))
-      {
-        | Ok(Some((resolved, _))) => resolved.to_string(),
-        | Ok(None) | Err(_) => DEFAULT_DISPATCHER_ID.to_string(),
-      }
-    })
-  }
-
-  /// Returns the dispatcher `id` names, following aliases, with the
-  /// throughput of its mailboxes (`Dispatchers.lookup`).
-  pub(crate) fn lookup_dispatcher(&self, id: &str) -> Result<MessageDispatcher, String> {
-    self.inner.with(|s| match Self::resolve_dispatcher_id_in(s, id) {
-      | DispatcherLookup::Configured(terminal) => {
-        let kind = s.dispatchers.kind_of(terminal);
-        let throughput = s
-          .pool_slots
-          .get(terminal)
-          .map(|(_, throughput)| *throughput)
-          .or_else(|| {
-            (s.pinned_factories.contains_key(terminal)
-              || (s.default_executor_factory.as_ref().is_some_and(|(_, _, pinned)| pinned.is_some())
-                && kind == Some(DispatcherKind::Pinned)))
-            .then(|| Throughput::new(u32::MAX))
-          })
-          .or_else(|| {
-            Self::inherits_default_executor(kind)
-              .then(|| s.default_executor_factory.as_ref().map(|(_, throughput, _)| *throughput))
-              .flatten()
-          })
-          .unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
-        Ok(MessageDispatcher::new(terminal.to_string(), throughput))
-      },
-      | DispatcherLookup::Undefined => Err(alloc::format!("Dispatcher [{id}] not configured")),
-      | DispatcherLookup::Broken(error) => Err(error.to_string()),
-    })
-  }
-
-  /// Installs the dispatcher registry that creation verifies against.
-  fn install_dispatchers(
-    &self,
-    dispatchers: Dispatchers,
-    bootstrap_context: bool,
-    prior_default_factory: Option<Arc<dyn DispatcherExecutorFactory>>,
-    waits: bool,
-  ) {
-    let pool = self.make_pool(&dispatchers, bootstrap_context, prior_default_factory, waits);
-    let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
-    drop(previous);
-    if let Some((pool, slots, pinned, default_fallback)) = pool {
-      let previous = self.inner.with(|s| {
-        (
-          core::mem::replace(&mut s.pool_slots, slots),
-          core::mem::replace(&mut s.pinned_factories, pinned),
-          core::mem::replace(&mut s.default_executor_factory, default_fallback),
-        )
-      });
-      drop(previous);
-      if pool.default_executor().is_some() {
-        self.dispatcher_execution_context.mark_pool_backed();
-      }
-      self.manual.install_pool(pool);
-    }
-  }
-
-  /// Makes the executor of each dispatcher of `dispatchers` that registers
-  /// one, its threads named `<system name>-<dispatcher id>` as Pekko's
-  /// `MonitorableThreadFactory` names them, and the pool that hands them
-  /// the system's tasks (#256).
-  ///
-  /// # Panics
-  ///
-  /// Panics when the system's setup does not hold `DispatcherPrerequisites`:
-  /// a pool thread that runs a mailbox must be able to wait for the permit.
-  fn make_pool(
-    &self,
-    dispatchers: &Dispatchers,
-    bootstrap_context: bool,
-    prior_default_factory: Option<Arc<dyn DispatcherExecutorFactory>>,
-    waits: bool,
-  ) -> Option<MadePool> {
-    let registrations = dispatchers.executor_registrations();
-    if registrations.is_empty() {
-      return None;
-    }
-    let gate = self.self_handle.clone();
-    assert!(waits, "a system whose dispatchers have executors needs DispatcherPrerequisites in its setup");
-    let system = self.root.root().address().system().to_string();
-    let mut executors: Vec<Arc<dyn DispatcherExecutor>> = Vec::new();
-    let mut slots = BTreeMap::new();
-    let pinned = registrations
-      .iter()
-      .filter(|registration| registration.pinned)
-      .map(|registration| (registration.id.clone(), Arc::clone(&registration.factory)))
-      .collect();
-    for registration in registrations.iter().filter(|registration| !registration.pinned) {
-      slots.insert(registration.id.clone(), (executors.len(), registration.throughput));
-      executors.push(Arc::from(registration.factory.create(&alloc::format!("{system}-{}", registration.id))));
-    }
-    // The work of no mailbox, such as the user guardian's turns, runs where
-    // an actor that names no dispatcher runs (#1630).
-    let default_id = self.default_dispatcher_under(dispatchers);
-    let default_slot = slots.get(default_id.as_str()).map(|(slot, _)| *slot);
-    let default_fallback = registrations
-      .iter()
-      .find(|registration| !registration.pinned && registration.id == default_id)
-      .map(|registration| {
-        let pinned_factory =
-          if bootstrap_context { prior_default_factory.clone() } else { Some(Arc::clone(&registration.factory)) };
-        (Arc::clone(&registration.factory), registration.throughput, pinned_factory)
-      });
-    let ticket_gate = gate.clone();
-    let ticket = Box::new(move |slot: usize| -> Ticket {
-      let gate = ticket_gate.clone();
-      Box::new(move || {
-        if let Some(gate) = gate.upgrade() {
-          Executor::run_pooled_ticket(&gate, slot);
-        }
-      })
-    });
-    let rejected = Box::new(move || {
-      if let Some(gate) = gate.upgrade() {
-        Executor::lend(&gate, |executor| {
-          if let Some(pool) = executor.manual.pool() {
-            pool.publish_once(executor.effective_context_id(), || executor.publish_rejected_registration());
-          }
-        });
-      }
-    });
-    Some((DispatcherPool::new(executors, default_slot, ticket, rejected), slots, pinned, default_fallback))
-  }
-
-  /// Runs the first runnable task of the executor `slot` of the pools, on a
-  /// thread of that executor (#256).
-  fn run_ticket(&self, slot: usize) {
-    self.fire_due_timers();
-    match self.manual.pop_for(slot) {
-      | Some(task) => {
-        self.run_task(task, None);
-      },
-      | None => self.manual.park_ticket(slot),
-    }
-  }
-
-  /// Publishes that an executor refused a mailbox twice, as Pekko's
-  /// `Dispatcher.registerForExecution` publishes
-  /// `Error(e, getClass.getName, getClass, "registerForExecution was rejected twice!")`.
-  fn publish_rejected_registration(&self) {
-    let error = Error::new(
-      String::from("org.apache.pekko.dispatch.Dispatcher"),
-      ACTOR_LOG_CLASS,
-      "registerForExecution was rejected twice!",
-    );
-    let stream = self.inner.with(|s| s.event_stream.clone());
-    if let Some(stream) = stream {
-      stream.publish(error.clone());
-    }
-    let sink = self.event_sink.with(|sink| sink.clone());
-    if let Some(sink) = sink {
-      sink.publish(&error);
-    }
-  }
-
-  /// Returns whether a dispatcher of `kind` inherits the system's shared
-  /// default executor fallback. `Manual`, `CallingThread`, and `Pinned`
-  /// dispatchers never fall back to a shared pool.
-  fn inherits_default_executor(kind: Option<DispatcherKind>) -> bool {
-    !matches!(kind, Some(DispatcherKind::Manual | DispatcherKind::CallingThread | DispatcherKind::Pinned))
-  }
-
-  /// Returns whether `id` is configured either in `Dispatchers` or as a
-  /// deployment `pool-dispatcher` section in `Deployer` (#1754).
-  fn has_configured_dispatcher_in(state: &ExecutorState, id: &str) -> bool {
-    state.dispatchers.has_dispatcher(id) || state.deployer.has_pool_dispatcher(id)
-  }
-
-  /// Resolves `id` against `DispatchSettings` (allowing alias chains to
-  /// terminate at a dispatcher registered in `Dispatchers` or a deployment
-  /// `pool-dispatcher`) and then against `Dispatchers` / `Deployer` directly.
-  fn resolve_dispatcher_id_in<'a>(state: &'a ExecutorState, id: &'a str) -> DispatcherLookup<'a> {
-    match state
-      .dispatch_settings
-      .resolve_dispatcher_with_fallback(id, |target| Self::has_configured_dispatcher_in(state, target))
-    {
-      | Ok(Some((resolved, _))) => return DispatcherLookup::Configured(resolved),
-      | Ok(None) => {},
-      | Err(error) => return DispatcherLookup::Broken(error),
-    }
-    if Self::has_configured_dispatcher_in(state, id) {
-      DispatcherLookup::Configured(id)
-    } else {
-      DispatcherLookup::Undefined
-    }
-  }
-
-  fn has_mailbox_in(state: &ExecutorState, id: Option<&str>) -> bool {
-    let Some(id) = id.filter(|id| !id.is_empty()) else {
-      return true;
-    };
-    id == DEFAULT_MAILBOX_ID || state.dispatch_settings.resolve_mailbox(id).is_ok_and(|definition| definition.is_some())
-  }
-
-  /// Resolves the dispatcher a recipe names for verification.
-  ///
-  /// An explicit empty name first resolves the raw empty key of the
-  /// system's `DispatchSettings`, so a definition or alias registered
-  /// under the empty key takes precedence even when the default id is
-  /// broken. Only when the empty key is undefined does the name fall
-  /// back to the default id, which is the port's treatment of "no
-  /// dispatcher". An omitted name uses the default id directly. The
-  /// capacity resolution still receives the raw name, so this check
-  /// never changes which capacities a valid recipe selects.
-  pub(super) fn lookup_dispatcher_in<'a>(state: &'a ExecutorState, id: Option<&'a str>) -> DispatcherLookup<'a> {
-    match id {
-      | None => Self::resolve_dispatcher_id_in(state, DEFAULT_DISPATCHER_ID),
-      | Some(id) if id.is_empty() => {
-        match state
-          .dispatch_settings
-          .resolve_dispatcher_with_fallback(id, |target| Self::has_configured_dispatcher_in(state, target))
-        {
-          | Ok(Some((resolved, _))) => DispatcherLookup::Configured(resolved),
-          | Err(error) => DispatcherLookup::Broken(error),
-          | Ok(None) => Self::resolve_dispatcher_id_in(state, DEFAULT_DISPATCHER_ID),
-        }
-      },
-      | Some(id) => Self::resolve_dispatcher_id_in(state, id),
-    }
-  }
-
-  /// Returns the kind of the dispatcher `id` names. An alias that leads to
-  /// the calling-thread dispatcher is followed to it (#259); any other name
-  /// keeps the kind of the name itself, as before, so that an alias to a
-  /// dispatcher the settings define reads as the default one.
-  #[cfg(feature = "test-support")]
-  fn dispatcher_kind_in(state: &ExecutorState, id: Option<&str>) -> Option<DispatcherKind> {
-    let resolved = match Self::lookup_dispatcher_in(state, id) {
-      | DispatcherLookup::Configured(terminal) => state.dispatchers.kind_of(terminal),
-      | _ => None,
-    };
-    match resolved {
-      | Some(DispatcherKind::CallingThread) => resolved,
-      | _ => state.dispatchers.kind_of(Self::effective_dispatcher(id)),
-    }
-  }
-
-  /// Returns the dispatcher id a name selects, treating the empty
-  /// string as the default id Pekko uses for an unspecified name.
-  pub(super) fn effective_dispatcher(id: Option<&str>) -> &str {
-    match id {
-      | Some(id) if !id.is_empty() => id,
-      | _ => DEFAULT_DISPATCHER_ID,
-    }
-  }
-
-  /// Returns the mailbox id a name selects, treating the empty string
-  /// as the default id Pekko uses for an unspecified name.
-  pub(super) fn effective_mailbox(id: Option<&str>) -> &str {
-    match id {
-      | Some(id) if !id.is_empty() => id,
-      | _ => DEFAULT_MAILBOX_ID,
-    }
-  }
-
-  /// Builds the outer `ConfigurationException` matching
-  /// `ActorRefProvider.scala:723-725` with `inner` attached as its source.
-  pub(super) fn configuration_problem(
-    path: &ActorPath,
-    dispatcher: &str,
-    mailbox: &str,
-    inner: String,
-  ) -> ConfigurationException {
-    ConfigurationException::with_source(
-      alloc::format!(
-        "configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]"
-      ),
-      ConfigurationException::new(inner),
-    )
-  }
-
-  /// Builds the message of `ActorRefProvider.scala:723-725` for a queue
-  /// factory that threw while creating the actor at `path`.
-  pub(super) fn queue_problem(path: &ActorPath, props: &Props) -> String {
-    let dispatcher = Self::effective_dispatcher(props.dispatcher());
-    let mailbox = Self::effective_mailbox(props.mailbox());
-    alloc::format!(
-      "configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]"
-    )
-  }
-
-  /// Answers a queue factory that threw while creating an actor: the
-  /// creation is refused with a `ConfigurationException` that keeps the
-  /// thrown value as its cause (`ActorRefProvider.scala:720-725`).
-  pub(super) fn refuse_queue(problem: String, payload: PanicPayload) -> ConfigurationException {
-    ConfigurationException::with_thrown(problem, ErrorCause::from_payload(payload))
-  }
-
-  /// Verifies the configuration of a creation at `path`, in Pekko's
-  /// order: the dispatcher, then the mailbox, then a router left to be
-  /// taken from a deployment that names none.
-  pub(super) fn verify_configuration(&self, props: &Props, path: &ActorPath) -> Result<(), ConfigurationException> {
-    self.inner.with(|s| {
-      let routee = props.dispatcher();
-      let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
-      let mailbox = props.mailbox();
-      let mailbox_name = Self::effective_mailbox(mailbox);
-      let head = props
-        .router()
-        .map(|router| router.router_dispatcher.as_deref())
-        .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()))
-        .or_else(|| props.router_from_config().map(|from_config| from_config.router_dispatcher.as_deref()))
-        .or_else(|| props.custom_router().map(|_| None));
-      if props.group_router().is_none() {
-        match Self::lookup_dispatcher_in(s, routee) {
-          | DispatcherLookup::Configured(_) => {},
-          | DispatcherLookup::Undefined => {
-            let target = if head.is_some() { "routees of" } else { "path" };
-            return Err(ConfigurationException::new(alloc::format!(
-              "Dispatcher [{routee_name}] not configured for {target} {path}"
-            )));
-          },
-          | DispatcherLookup::Broken(error) => {
-            return Err(Self::configuration_problem(path, routee_name, mailbox_name, error.to_string()));
-          },
-        }
-      }
-      if let Some(head) = head {
-        Self::verify_router_dispatcher(s, head, routee, mailbox_name, path)?;
-      }
-      if !Self::has_mailbox_in(s, mailbox) {
-        let mailbox = mailbox.unwrap_or_default();
-        return Err(Self::configuration_problem(
-          path,
-          Self::effective_dispatcher(routee),
-          mailbox,
-          alloc::format!("Mailbox Type [{mailbox}] not configured"),
-        ));
-      }
-      if let Some(head) = head {
-        let head = Some(head.unwrap_or(DEFAULT_DISPATCHER_ID));
-        Self::verify_mailbox_configuration(s, head, mailbox, None, path)?;
-      }
-      if props.group_router().is_none() {
-        Self::verify_mailbox_configuration(s, routee, mailbox, props.mailbox_requirement(), path)?;
-      }
-      if props.router_from_config().is_some() {
-        return Err(Self::missing_router_configuration(path, head.flatten(), routee, mailbox_name));
-      }
-      Ok(())
-    })
-  }
-
-  fn verify_mailbox_configuration(
-    state: &ExecutorState,
-    dispatcher: Option<&str>,
-    mailbox: Option<&str>,
-    requirement: Option<&MailboxRequirement>,
-    path: &ActorPath,
-  ) -> Result<(), ConfigurationException> {
-    Self::select_actor_mailbox(state, dispatcher, mailbox, requirement).map(|_| ()).map_err(|error| {
-      Self::configuration_problem(path, Self::effective_dispatcher(dispatcher), Self::effective_mailbox(mailbox), error)
-    })
   }
 
   /// Resolves `path` to a handle, as `ActorRefProvider.resolveActorRef` does.
@@ -4025,275 +3559,6 @@ impl SharedTables {
         }
       },
     }
-  }
-
-  pub(super) fn build_actor_mailbox(
-    &self,
-    dispatcher: Option<&str>,
-    mailbox_name: Option<&str>,
-    requirement: Option<&MailboxRequirement>,
-    deferred: bool,
-  ) -> Result<BuiltMailbox, PanicPayload> {
-    self.build_placed_mailbox(dispatcher, mailbox_name, requirement, deferred, false)
-  }
-
-  /// Builds the mailbox of an actor of `dispatcher`, run on that
-  /// dispatcher's executor when it has one: the shared one of a pool, or
-  /// one of its own for a pinned dispatcher (#256).
-  fn build_placed_mailbox(
-    &self,
-    dispatcher: Option<&str>,
-    mailbox_name: Option<&str>,
-    requirement: Option<&MailboxRequirement>,
-    deferred: bool,
-    attached: bool,
-  ) -> Result<BuiltMailbox, PanicPayload> {
-    let (capacities, kind, pool, pinned, fallback, calling_thread) = self.inner.with(|s| {
-      let (kind, capacities) =
-        Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
-      let (pool, pinned, fallback, calling_thread) = match Self::lookup_dispatcher_in(s, dispatcher) {
-        | DispatcherLookup::Configured(terminal) => {
-          let kind = s.dispatchers.kind_of(terminal);
-          let pool = s.pool_slots.get(terminal).copied();
-          let pinned = s
-            .pinned_factories
-            .get(terminal)
-            .cloned()
-            .or_else(|| {
-              (pool.is_none() && kind == Some(DispatcherKind::Pinned))
-                .then(|| {
-                  s.default_executor_factory
-                    .as_ref()
-                    .and_then(|(_, _, pinned_factory)| pinned_factory.as_ref().map(Arc::clone))
-                })
-                .flatten()
-            })
-            .map(|factory| (terminal.to_string(), factory));
-          let fallback = if pool.is_none() && pinned.is_none() && Self::inherits_default_executor(kind) {
-            s.default_executor_factory
-              .as_ref()
-              .map(|(factory, throughput, _)| (terminal.to_string(), Arc::clone(factory), *throughput))
-          } else {
-            None
-          };
-          let calling_thread = kind == Some(DispatcherKind::CallingThread);
-          (pool, pinned, fallback, calling_thread)
-        },
-        | _ => (None, None, None, false),
-      };
-      (capacities, kind.into_owned(), pool, pinned, fallback, calling_thread)
-    });
-    if let (Some((id, factory)), Some(pool)) = (pinned, self.manual.pool()) {
-      let system = self.root.root().address().system().to_string();
-      let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&alloc::format!("{system}-{id}")));
-      let slot = pool.add(executor);
-      let place = Some((slot, Throughput::new(u32::MAX), true));
-      let built = self.build_mailbox_for(capacities, kind, deferred, attached, place, false);
-      if built.is_err() {
-        pool.remove(slot);
-      }
-      return built;
-    }
-    let place = match (pool, fallback, self.manual.pool()) {
-      | (Some((slot, throughput)), _, _) => Some((slot, throughput, false)),
-      | (None, Some((id, factory, throughput)), Some(dispatcher_pool)) => {
-        Some(self.ensure_fallback_pool(dispatcher_pool, id, factory, throughput))
-      },
-      | _ => None,
-    };
-    self.build_mailbox_for(capacities, kind, deferred, attached, place, calling_thread)
-  }
-
-  /// Lazily creates and caches a shared executor for a configured dispatcher
-  /// `id` that inherited the system's default executor factory (#1753, #1754).
-  fn ensure_fallback_pool(
-    &self,
-    pool: &DispatcherPool,
-    id: String,
-    factory: Arc<dyn DispatcherExecutorFactory>,
-    throughput: Throughput,
-  ) -> PoolPlace {
-    let system = self.root.root().address().system().to_string();
-    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create(&alloc::format!("{system}-{id}")));
-    let slot = pool.add(executor);
-    let (chosen, duplicate) = self.inner.with(|s| {
-      if let Some(&existing) = s.pool_slots.get(&id) {
-        (existing, true)
-      } else {
-        s.pool_slots.insert(id, (slot, throughput));
-        ((slot, throughput), false)
-      }
-    });
-    if duplicate {
-      pool.remove(slot);
-    }
-    (chosen.0, chosen.1, false)
-  }
-
-  /// Builds a mailbox of `kind`. The queue of an `attached` actor is built
-  /// later, in its guardian's turn ([`UnstartedQueue`]). The mailbox runs on
-  /// the executor `pool` names, with its throughput, or by hand when it
-  /// names none.
-  fn build_mailbox_for(
-    &self,
-    mut capacities: (CapacityLimit, CapacityLimit),
-    kind: MailboxKind,
-    deferred: bool,
-    attached: bool,
-    pool: Option<PoolPlace>,
-    calling_thread: bool,
-  ) -> Result<BuiltMailbox, PanicPayload> {
-    let bounded_capacity = match capacities.0 {
-      | CapacityLimit::Limited(bound) => bound.get(),
-      | CapacityLimit::Unlimited => DEFAULT_BOUNDED_MAILBOX_CAPACITY,
-    };
-    match &kind {
-      | MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::BoundedControlAware => {
-        if capacities.0 == CapacityLimit::Unlimited {
-          capacities.0 = CapacityLimit::from_count(DEFAULT_BOUNDED_MAILBOX_CAPACITY);
-        }
-      },
-      | MailboxKind::Unbounded
-      | MailboxKind::UnboundedDeque
-      | MailboxKind::UnboundedControlAware
-      | MailboxKind::Logger => {
-        capacities.0 = CapacityLimit::Unlimited;
-      },
-      | MailboxKind::Custom(_, _) => {},
-    }
-    let is_logger_queue = matches!(kind, MailboxKind::Logger);
-    let has_bounded_deque = matches!(
-      kind,
-      MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::Custom(_, MailboxSemantics::BoundedDeque)
-    );
-    let control = Arc::clone(&self.control_messages);
-    let build = move || Self::new_queue(&kind, bounded_capacity, &control);
-    let (queue, unstarted) = if attached {
-      let unstarted = Arc::new(UnstartedQueue::new(Box::new(build)));
-      (Arc::clone(&unstarted) as Arc<dyn MessageQueue>, Some(unstarted))
-    } else {
-      (crate::kernel::execution_host::catch_unwind(build)?, None)
-    };
-    let limits = if calling_thread {
-      RunLimits::calling_thread()
-    } else {
-      RunLimits::new(pool.map_or(Throughput::new(MANUAL_THROUGHPUT), |(_, throughput, _)| throughput))
-    };
-    let mailbox =
-      Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route());
-    let mailbox = match unstarted {
-      | Some(unstarted) => mailbox.with_unstarted_queue(unstarted),
-      | None => mailbox,
-    };
-    let mailbox = match pool {
-      | Some((slot, _, true)) => mailbox.with_pinned_slot(slot),
-      | place => mailbox.with_pool_slot(place.map(|(slot, _, _)| slot)),
-    };
-    Ok((capacities, self.finish_mailbox(mailbox, deferred, is_logger_queue, has_bounded_deque)))
-  }
-
-  /// Builds the queue a mailbox of `kind` names. A queue factory of the
-  /// user's may throw.
-  fn new_queue(
-    kind: &MailboxKind,
-    bounded_capacity: usize,
-    control: &Arc<LockCell<BTreeSet<core::any::TypeId>>>,
-  ) -> Arc<dyn MessageQueue> {
-    match kind {
-      | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
-      | MailboxKind::Bounded | MailboxKind::BoundedDeque => {
-        Arc::new(BoundedQueue::new(bounded_capacity, &SpinLockFactory))
-      },
-      | MailboxKind::UnboundedControlAware => {
-        let table = Arc::clone(control);
-        Arc::new(ControlAwareQueue::new(
-          move |message| table.with(|table| table.contains(&message.payload_type_id())),
-          &SpinLockFactory,
-        ))
-      },
-      | MailboxKind::BoundedControlAware => {
-        let table = Arc::clone(control);
-        Arc::new(BoundedControlAwareQueue::new(
-          bounded_capacity,
-          move |message| table.with(|table| table.contains(&message.payload_type_id())),
-          &SpinLockFactory,
-        ))
-      },
-      | MailboxKind::Logger => Arc::new(LoggerQueue::new(&SpinLockFactory)),
-      | MailboxKind::Custom(factory, _) => factory.create_queue(&SpinLockFactory),
-    }
-  }
-
-  /// Gives a new mailbox the routes and the reservation tracker of this
-  /// system.
-  fn finish_mailbox(
-    &self,
-    mailbox: Mailbox<ActorCell>,
-    deferred: bool,
-    is_logger_queue: bool,
-    has_bounded_deque: bool,
-  ) -> Arc<Mailbox<ActorCell>> {
-    let weak_shared = self.self_shared();
-    let refused_system_route: Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync> =
-      Arc::new(move |message, recipient| {
-        if let Some(shared) = weak_shared.upgrade() {
-          shared.route_closed_system_message(message, recipient);
-        } else {
-          fallback_closed_system_message(message);
-        }
-      });
-    let mailbox = mailbox
-      .with_deferred_start(deferred)
-      .with_reservations(Arc::clone(&self.reservations))
-      .with_refused_system_route(refused_system_route)
-      .with_logger_queue(is_logger_queue)
-      .with_bounded_deque(has_bounded_deque);
-    Arc::new(mailbox)
-  }
-
-  /// Builds the mailbox of an actor created through `origin`. An attached
-  /// actor waits with an unstarted queue, and its guardian builds the queue
-  /// its mailbox type names in its turn, as `newCell` does inside `point`
-  /// (`RepointableActorRef.scala:112-121`).
-  pub(super) fn build_spawn_mailbox(
-    &self,
-    dispatcher: Option<&str>,
-    mailbox_name: Option<&str>,
-    requirement: Option<&MailboxRequirement>,
-    origin: SpawnOrigin,
-  ) -> Result<BuiltMailbox, PanicPayload> {
-    if origin != SpawnOrigin::Attach {
-      return self.build_actor_mailbox(dispatcher, mailbox_name, requirement, origin.is_deferred());
-    }
-    self.build_placed_mailbox(dispatcher, mailbox_name, requirement, true, true)
-  }
-
-  fn select_actor_mailbox<'a>(
-    state: &'a ExecutorState,
-    dispatcher: Option<&str>,
-    mailbox_name: Option<&str>,
-    actor_requirement: Option<&MailboxRequirement>,
-  ) -> Result<(Cow<'a, MailboxKind>, (CapacityLimit, CapacityLimit)), String> {
-    let settings = &state.dispatch_settings;
-    let (capacity, stash_capacity) = settings
-      .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| {
-        Self::has_configured_dispatcher_in(state, target)
-      })
-      .map_err(|error| error.to_string())?;
-    let dispatcher_kind = dispatcher.and_then(|name| match Self::resolve_dispatcher_id_in(state, name) {
-      | DispatcherLookup::Configured(terminal) => settings.dispatcher_mailbox_kind(terminal),
-      | _ => None,
-    });
-    let dispatcher_requirement = match Self::lookup_dispatcher_in(state, dispatcher) {
-      | DispatcherLookup::Configured(terminal) => settings.dispatcher_mailbox_requirement(
-        terminal,
-        state.dispatchers.kind_of(terminal) == Some(DispatcherKind::Balancing),
-      )?,
-      | _ => None,
-    };
-    let (kind, capacity) =
-      settings.select_mailbox(mailbox_name, dispatcher_kind, actor_requirement, dispatcher_requirement, capacity)?;
-    Ok((kind, (capacity, stash_capacity)))
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -6344,7 +5609,7 @@ impl SharedTables {
   /// Returns the effective execution context ID, preferring the execution host
   /// and falling back to the shard boundary's reentry context ID (matching
   /// `GatedExecutor::declared_context`).
-  fn effective_context_id(&self) -> Option<usize> {
+  pub(super) fn effective_context_id(&self) -> Option<usize> {
     crate::kernel::execution_host::context_id()
       .or_else(|| self.boundary_reentry_context_id())
       .filter(|context| *context != usize::MAX)
@@ -7077,7 +6342,7 @@ impl SharedTables {
 
   /// Runs one piece of work and returns whether it handed a normal message to
   /// an actor or delivered an envelope.
-  fn run_task(&self, (task, user_turn): ReadyTask<ActorCell>, budget: Option<Throughput>) -> bool {
+  pub(super) fn run_task(&self, (task, user_turn): ReadyTask<ActorCell>, budget: Option<Throughput>) -> bool {
     let fatal = FatalOnUnwind::delivery(self);
     let in_run = InRunGuard::enter(self);
     let delivered = match task {
@@ -9732,7 +8997,7 @@ impl Executor {
   /// system's waiting permit and cannot wait for this system's permit (W1),
   /// parks the ticket on the pool instead of panicking; once this system's
   /// permit is released, the holder hands the parked ticket over (#1630).
-  fn run_pooled_ticket(gate: &GatedExecutor, slot: usize) {
+  pub(super) fn run_pooled_ticket(gate: &GatedExecutor, slot: usize) {
     let declared = gate.declared_context();
     let run = |executor: &Executor| {
       executor.run_ticket(slot);

@@ -331,7 +331,8 @@ impl Script {
                 Self::push(&mut script.decisions, ROOT, rd);
               }
             },
-            | _ => {},
+            | Some("Terminate" | "SelfStopAfterRestart" | "SupervisorStop" | "Resume" | "Suspend") | None => {},
+            | Some(other) => panic!("unexpected sys message: {other}"),
           }
         },
         // The catch of a run that threw tells the parent, or, for a top-level
@@ -351,7 +352,17 @@ impl Script {
             Self::push(&mut script.decisions, ROOT, Answer::parse(&args[1]));
           }
         },
-        | _ => {},
+        | "spawn"
+        | "send"
+        | "stop"
+        | "killGuardian"
+        | "rootIsAFunctionRef"
+        | "tellRest"
+        | "assertBugGoesOnRestarting"
+        | "unwindBugEndsTheProcess"
+        | "init" => {},
+        | other if other.starts_with("initWith") => {},
+        | other => panic!("unexpected action: {other}"),
       }
     }
     script
