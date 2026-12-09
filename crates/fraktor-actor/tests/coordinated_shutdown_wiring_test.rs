@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_adaptor_std::{CondvarSignal, CondvarSignalFactory, ThreadPoolExecutorFactory};
+use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
 use fraktor_actor_kernel::kernel::actor::actor_system::coordinated_shutdown::{
   CoordinatedShutdownConfig, CoordinatedShutdownId, CoordinatedShutdownSettings, ShutdownPhaseConfig, UnknownReason,
 };
@@ -33,9 +33,7 @@ use fraktor_actor_kernel::kernel::actor::setup::{ActorSystemSetup, BootstrapSetu
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_port::{
-  DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution, WakeSignal, WakeSignalFactory,
-};
+use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
 
 fn new_system(config: CoordinatedShutdownConfig) -> ActorSystem {
   let settings = CoordinatedShutdownSettings::try_from(config).expect("the config is valid");
@@ -497,42 +495,15 @@ fn coordinated_shutdown_task_calling_terminate_does_not_spin_on_itself() {
   assert!(system.when_terminated().is_completed());
 }
 
-// #1229: On a pooled system with `WaitingPermit`, an actor calling
-// `ActorSystem::terminate()` inside `receive` (holding the system permit) must
-// not spin in `drain_and_wait` waiting for a pool thread's internal task that
-// is itself blocked waiting for that same permit.
+// #1229 / #1224: On a pooled system, an actor calling `ActorSystem::terminate()`
+// inside `receive` must not deadlock with an active pool shutdown task calling
+// back into the system.
 #[test]
-fn coordinated_shutdown_terminate_while_holding_permit_does_not_deadlock_with_active_pool_task() {
-  struct ReportingSignals {
-    waits: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
-  }
-
-  struct ReportingSignal {
-    signal: CondvarSignal,
-    waits: std::sync::mpsc::Sender<()>,
-  }
-
-  impl WakeSignal for ReportingSignal {
-    fn notify(&self) {
-      self.signal.notify();
-    }
-
-    fn wait(&self, max: Duration) -> bool {
-      let _ = self.waits.send(());
-      self.signal.wait(max)
-    }
-  }
-
-  impl WakeSignalFactory for ReportingSignals {
-    fn new_signal(&self) -> Box<dyn WakeSignal> {
-      Box::new(ReportingSignal { signal: CondvarSignal::new(), waits: self.waits.lock().unwrap().clone() })
-    }
-  }
-
+fn coordinated_shutdown_terminate_in_receive_does_not_deadlock_with_active_pool_task() {
   struct TerminateInReceiveActor {
     slot: Arc<std::sync::Mutex<Option<ActorSystem>>>,
     proceed_tx: Option<std::sync::mpsc::Sender<()>>,
-    permit_wait_rx: Option<std::sync::mpsc::Receiver<()>>,
+    task_stopped_rx: Option<std::sync::mpsc::Receiver<()>>,
     done_tx: Option<std::sync::mpsc::Sender<()>>,
   }
 
@@ -545,8 +516,8 @@ fn coordinated_shutdown_terminate_while_holding_permit_does_not_deadlock_with_ac
       if let Some(tx) = self.proceed_tx.take() {
         let _ = tx.send(());
       }
-      if let Some(rx) = self.permit_wait_rx.take() {
-        rx.recv_timeout(Duration::from_secs(5)).expect("shutdown task entered WaitingPermit wait");
+      if let Some(rx) = self.task_stopped_rx.take() {
+        rx.recv_timeout(Duration::from_secs(5)).expect("shutdown task ran stop on pool concurrently");
       }
       let mut sys = self.slot.lock().unwrap().take().expect("system is available inside receive");
       drop(sys.terminate());
@@ -560,11 +531,11 @@ fn coordinated_shutdown_terminate_while_holding_permit_does_not_deadlock_with_ac
 
   let (done_tx, done_rx) = std::sync::mpsc::channel();
   let worker = std::thread::spawn(move || {
-    let (permit_wait_tx, permit_wait_rx) = std::sync::mpsc::channel();
-    let signals = Arc::new(ReportingSignals { waits: std::sync::Mutex::new(permit_wait_tx) });
     let pool = Arc::new(ThreadPoolExecutorFactory::new(std::num::NonZeroUsize::new(2).unwrap()));
     let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5));
-    let setup = ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(signals)).with_setup(dispatchers);
+    let setup = ActorSystemSetup::empty()
+      .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+      .with_setup(dispatchers);
     let mut system =
       ActorSystem::with_setup("CoordinatedShutdownPermitDeadlock", Arc::new(ChannelBoundary::new()), setup);
     let weak = system.downgrade();
@@ -573,18 +544,19 @@ fn coordinated_shutdown_terminate_while_holding_permit_does_not_deadlock_with_ac
     let target = system.actor_of(Props::new(|| Idle));
 
     let (task_started_tx, task_started_rx) = std::sync::mpsc::channel();
+    let (task_stopped_tx, task_stopped_rx) = std::sync::mpsc::channel();
     let (proceed_tx, proceed_rx) = std::sync::mpsc::channel();
     let (receive_done_tx, receive_done_rx) = std::sync::mpsc::channel();
     let slot: Arc<std::sync::Mutex<Option<ActorSystem>>> = Arc::new(std::sync::Mutex::new(None));
 
     let actor_slot = Arc::clone(&slot);
     let actor_proceed = std::sync::Mutex::new(Some(proceed_tx));
-    let actor_wait_rx = std::sync::Mutex::new(Some(permit_wait_rx));
+    let actor_stopped_rx = std::sync::Mutex::new(Some(task_stopped_rx));
     let actor_done = std::sync::Mutex::new(Some(receive_done_tx));
     let caller = system.actor_of(Props::new(move || TerminateInReceiveActor {
       slot: Arc::clone(&actor_slot),
       proceed_tx: actor_proceed.lock().unwrap().take(),
-      permit_wait_rx: actor_wait_rx.lock().unwrap().take(),
+      task_stopped_rx: actor_stopped_rx.lock().unwrap().take(),
       done_tx: actor_done.lock().unwrap().take(),
     }));
     system.run_until_idle();
@@ -592,10 +564,11 @@ fn coordinated_shutdown_terminate_while_holding_permit_does_not_deadlock_with_ac
     let task_weak = weak.clone();
     let task_target = target.clone();
     let proceed_rx = std::sync::Mutex::new(proceed_rx);
-    co.add_task("service-stop", "stop-target-needs-permit", move || {
+    co.add_task("service-stop", "stop-target-concurrently", move || {
       let _ = task_started_tx.send(());
       let _ = proceed_rx.lock().unwrap().recv();
       task_weak.stop(&task_target);
+      let _ = task_stopped_tx.send(());
       ready(Ok(()))
     })
     .unwrap();
@@ -610,7 +583,7 @@ fn coordinated_shutdown_terminate_while_holding_permit_does_not_deadlock_with_ac
 
     receive_done_rx
       .recv_timeout(Duration::from_secs(5))
-      .expect("calling terminate() while holding permit deadlocked with active pool task");
+      .expect("calling terminate() inside receive deadlocked with active pool task");
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !result.is_completed() || !when_terminated.is_completed() {

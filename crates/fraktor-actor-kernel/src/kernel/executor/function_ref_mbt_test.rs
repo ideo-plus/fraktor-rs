@@ -46,7 +46,6 @@ use super::{death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus,
 use crate::kernel::{
   actor::{DeadLetter, FunctionRef, Terminated},
   event::EventClass,
-  executor::GatedExecutor,
   sync::{Arc, Weak},
   tests::{
     assert_rejects_run_mutants, pick_bool, pick_i64, rejected_as_named, run_mbt, run_mbt_with_step, RunMutant,
@@ -258,7 +257,7 @@ impl PartialEq for FunctionRefState {
 }
 
 struct FunctionRefDriver {
-  gate: Arc<GatedExecutor>,
+  gate: Arc<Executor>,
   _dead_letter_bus: EventStreamBus,
   actor1: ActorRef,
   actor2: ActorRef,
@@ -334,7 +333,7 @@ impl FunctionRefDriver {
       .expect("spawn probe actor");
     executor.run_until_idle();
 
-    let gate = Arc::new(GatedExecutor::new(executor));
+    let gate = Arc::new(executor);
     let script = Arc::new(spin::Mutex::new(None));
     install_stop_script(&gate, &script);
 
@@ -362,7 +361,7 @@ impl FunctionRefDriver {
   }
 
   fn executor(&self) -> &Executor {
-    self.gate.executor()
+    &self.gate
   }
 
   fn actor_ref(&self, id: i64) -> Result<&ActorRef> {
@@ -477,10 +476,10 @@ fn observe_ends(executor: &Executor, ref_ids: &Arc<spin::Mutex<RefIds>>, ended_r
 /// the first stops the scripted references once the given one has ended,
 /// and the second panics on the scripted end. Outside a stepped stop the
 /// script is empty and both do nothing.
-fn install_stop_script(gate: &Arc<GatedExecutor>, script: &Arc<spin::Mutex<Option<StopScript>>>) {
-  let weak_gate: Weak<GatedExecutor> = Arc::downgrade(gate);
+fn install_stop_script(gate: &Arc<Executor>, script: &Arc<spin::Mutex<Option<StopScript>>>) {
+  let weak_gate: Weak<Executor> = Arc::downgrade(gate);
   let stops = Arc::clone(script);
-  gate.executor().on_termination(move |stopped: &ActorRef| {
+  gate.on_termination(move |stopped: &ActorRef| {
     let targets = stops.lock().as_mut().map(|script| script.take_after(stopped)).unwrap_or_default();
     if targets.is_empty() {
       return;
@@ -495,7 +494,7 @@ fn install_stop_script(gate: &Arc<GatedExecutor>, script: &Arc<spin::Mutex<Optio
     });
   });
   let failures = Arc::clone(script);
-  gate.executor().on_termination(move |stopped: &ActorRef| {
+  gate.on_termination(move |stopped: &ActorRef| {
     let fails = failures.lock().as_mut().is_some_and(|script| script.take_failure(stopped));
     if fails {
       std::panic::panic_any(CallbackFailure);
@@ -509,7 +508,7 @@ impl Default for FunctionRefDriver {
     let dead_letter_bus = EventStreamBus::new();
     let placeholder = executor.try_spawn_user(Props::new(|| super::Guardian), None).expect("placeholder");
     let mut driver = Self {
-      gate: Arc::new(GatedExecutor::new(executor)),
+      gate: Arc::new(executor),
       _dead_letter_bus: dead_letter_bus,
       actor1: placeholder.clone(),
       actor2: placeholder.clone(),

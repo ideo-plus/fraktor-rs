@@ -27,7 +27,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_adaptor_std::CondvarSignal;
+use fraktor_actor_adaptor_std::CondvarSignalFactory;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::{ActorSystem, TerminationFuture, WeakActorSystem};
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent};
@@ -38,12 +38,8 @@ use fraktor_actor_kernel::kernel::actor::{
 };
 use fraktor_actor_kernel::kernel::dispatch::DispatcherPrerequisites;
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
-use fraktor_actor_kernel::kernel::executor::ShardBoundary;
-use fraktor_actor_kernel::kernel::message::{Envelope, Message};
-use fraktor_actor_port::supervision::FailureCatcher;
-use fraktor_actor_port::{WakeSignal, WakeSignalFactory};
+use fraktor_actor_kernel::kernel::message::Message;
 
-const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
 const HANG_LIMIT: Duration = Duration::from_secs(10);
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -167,7 +163,7 @@ fn spawn_and_stop_from_receive_take_effect_before_the_receive_returns() {
 }
 
 #[test]
-fn another_thread_is_refused_while_a_receive_drives_the_system() {
+fn another_thread_runs_concurrently_while_a_receive_drives_the_system() {
   let mut system = ActorSystem::new("ReentryOtherThread", Arc::new(ChannelBoundary::new()));
   let log: Log = Log::default();
   let outer_log = log.clone();
@@ -181,66 +177,33 @@ fn another_thread_is_refused_while_a_receive_drives_the_system() {
   system.run_until_idle();
   outer.tell("go", system.dead_letters());
   system.run_until_idle();
-  assert_eq!(entries(&log), [ALREADY_BORROWED]);
+  assert_eq!(entries(&log), ["accepted"]);
 }
 
-/// Makes signals that report on `waits` each time a caller starts waiting
-/// for the permit.
-struct ReportingSignals {
-  waits: Mutex<mpsc::Sender<()>>,
-}
-
-/// A signal that reports when a caller waits on it.
-struct ReportingSignal {
-  signal: CondvarSignal,
-  waits: mpsc::Sender<()>,
-}
-
-impl WakeSignal for ReportingSignal {
-  fn notify(&self) {
-    self.signal.notify();
-  }
-
-  fn wait(&self, max: Duration) -> bool {
-    self.waits.send(()).ok();
-    self.signal.wait(max)
-  }
-}
-
-impl WakeSignalFactory for ReportingSignals {
-  fn new_signal(&self) -> Box<dyn WakeSignal> {
-    Box::new(ReportingSignal { signal: CondvarSignal::new(), waits: self.waits.lock().unwrap().clone() })
-  }
-}
-
-/// A system whose setup holds `DispatcherPrerequisites` lets a call from
-/// another thread wait for the thread that drives it instead of refusing it
-/// (#256). The receive keeps the permit until the other thread is seen
-/// waiting on a signal of the system.
+/// #1224: Without a system-wide execution permit, another thread calling into
+/// a system with `DispatcherPrerequisites` runs immediately without waiting
+/// for an unrelated actor's `receive` to return.
 #[test]
-fn another_thread_waits_while_a_receive_drives_a_system_with_prerequisites() {
-  let (waits, waited) = mpsc::channel();
-  let signals = Arc::new(ReportingSignals { waits: Mutex::new(waits) });
-  let setup = ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(signals));
-  let mut system = ActorSystem::with_setup("ReentryOtherThreadWaits", Arc::new(ChannelBoundary::new()), setup);
+fn another_thread_does_not_wait_for_an_unrelated_receive_on_a_system_with_prerequisites() {
+  let setup = ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)));
+  let mut system = ActorSystem::with_setup("ReentryOtherThreadConcurrent", Arc::new(ChannelBoundary::new()), setup);
   let log: Log = Log::default();
-  let caller: Arc<Mutex<Option<std::thread::JoinHandle<Option<String>>>>> = Arc::default();
-  let waited = Arc::new(Mutex::new(waited));
   let outer_log = log.clone();
-  let outer_caller = Arc::clone(&caller);
   let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
     let system = context.system();
-    *outer_caller.lock().unwrap() =
-      Some(std::thread::spawn(move || catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text)));
-    let seen = waited.lock().unwrap().recv_timeout(HANG_LIMIT).is_ok();
-    record(&outer_log, if seen { "the other thread waits" } else { "the other thread never waited" });
+    let (done_tx, done_rx) = mpsc::channel();
+    let caller = std::thread::spawn(move || {
+      let outcome = catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text);
+      done_tx.send(outcome).ok();
+    });
+    let outcome = done_rx.recv_timeout(HANG_LIMIT).expect("concurrent call must not block on unrelated receive");
+    caller.join().unwrap();
+    record(&outer_log, outcome.unwrap_or_else(|| "completed concurrently".to_string()));
   }));
   system.run_until_idle();
   outer.tell("go", system.dead_letters());
   system.run_until_idle();
-  let refused = caller.lock().unwrap().take().expect("the receive ran").join().unwrap();
-  assert_eq!(entries(&log), ["the other thread waits"]);
-  assert_eq!(refused, None, "the call from the other thread waited instead of being refused");
+  assert_eq!(entries(&log), ["completed concurrently"]);
 }
 
 /// A thread that is not driving the system asks the guardian to stop a
@@ -273,59 +236,6 @@ fn another_thread_asks_the_guardian_to_stop_while_a_receive_drives_the_system() 
 fn a_target_outside_the_guardians_is_not_stopped_through_a_guardian() {
   let system = ActorSystem::new("StopThroughGuardianOutside", Arc::new(ChannelBoundary::new()));
   assert!(!system.downgrade().stop_through_guardian(&system.dead_letters()));
-}
-
-/// A boundary that names one execution context for every caller (#689).
-struct OneContextBoundary(ChannelBoundary);
-
-impl ShardBoundary for OneContextBoundary {
-  fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
-    self.0.failure_catcher()
-  }
-
-  fn post(&self, envelope: Envelope) {
-    self.0.post(envelope);
-  }
-
-  fn poll(&self) -> Option<Envelope> {
-    self.0.poll()
-  }
-
-  fn poll_within(&self, max: Duration) -> Option<Envelope> {
-    self.0.poll_within(max)
-  }
-
-  fn has_pending(&self) -> bool {
-    self.0.has_pending()
-  }
-
-  fn close(&self) {
-    self.0.close();
-  }
-
-  fn reentry_context_id(&self) -> Option<usize> {
-    Some(7)
-  }
-}
-
-/// The `std` build ignores the context a boundary names: a constant does
-/// not let another thread through (#689), and D5 holds until stage 5 (#256).
-#[test]
-fn a_boundary_naming_one_context_does_not_let_another_thread_through() {
-  let mut system = ActorSystem::new("ReentryOneContext", Arc::new(OneContextBoundary(ChannelBoundary::new())));
-  let log: Log = Log::default();
-  let outer_log = log.clone();
-  let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
-    let system = context.system();
-    let refused = std::thread::scope(|scope| {
-      scope.spawn(|| catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text)).join().unwrap()
-    });
-    record(&outer_log, refused.unwrap_or_else(|| "accepted".to_string()));
-  }));
-  system.run_until_idle();
-  outer.tell("go", system.dead_letters());
-  system.run_until_idle();
-  assert_eq!(entries(&log), [ALREADY_BORROWED]);
 }
 
 #[test]

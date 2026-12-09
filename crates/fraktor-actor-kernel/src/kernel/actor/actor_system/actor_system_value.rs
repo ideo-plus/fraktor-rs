@@ -52,7 +52,7 @@ use crate::kernel::{
     Dropped, FunctionRef, NotInfluenceReceiveTimeout, Props, SuppressedDeadLetter, UnhandledMessage,
   },
   event::{EventClass, EventStream},
-  executor::{Executor, GatedExecutor, ShardBoundary},
+  executor::{Executor, ShardBoundary},
   sync::{Arc, Weak},
 };
 
@@ -91,7 +91,7 @@ const LOCAL_PROTOCOL: &str = "pekko";
 /// way as this value.
 pub struct ActorSystem {
   name: String,
-  pub(super) executor: Arc<GatedExecutor>,
+  pub(super) executor: Arc<Executor>,
   when_terminated: TerminationFuture,
   pub(super) boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
@@ -239,7 +239,7 @@ impl ActorSystem {
       .copied()
       .unwrap_or_else(crate::kernel::actor::SchedulerSettings::defaults);
     let executor = Arc::new_cyclic(|self_handle| {
-      let executor = Executor::new_for_system(
+      Executor::new_for_system(
         Self::root_path(name),
         boundary,
         scheduler_settings,
@@ -248,8 +248,7 @@ impl ActorSystem {
         &setup,
         guardian,
         self_handle.clone(),
-      );
-      GatedExecutor::for_setup(&setup, executor)
+      )
     });
     let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
     let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
@@ -459,7 +458,7 @@ impl ActorSystem {
   /// internal; the port makes it public so that a logger in another crate can
   /// put it in its output as `Slf4jLogger` puts `pekkoUid`.
   pub fn uid(&self) -> i64 {
-    self.executor.executor().system_uid()
+    self.executor.system_uid()
   }
 
   /// Returns the name the system was created with.
@@ -481,7 +480,7 @@ impl ActorSystem {
   /// Mirrors `ActorSystem.Settings.JvmExitOnFatalError`. This reads the
   /// setting fixed at construction, including after the system terminates.
   pub fn exit_on_fatal_error(&self) -> bool {
-    self.executor.executor().exit_on_fatal_error()
+    self.executor.exit_on_fatal_error()
   }
 
   /// Starts the actor a recipe describes and returns a handle to it.
@@ -814,8 +813,8 @@ impl ActorSystem {
   /// runs, and the calling-thread actors it reaches.
   pub fn run_one(&mut self) -> bool {
     self.scheduler.fire_due_tasks();
-    self.executor.executor().drain_internal_tasks();
-    super::WeakActorSystem::drive_one(&self.executor, true).unwrap_or(false)
+    self.executor.drain_internal_tasks();
+    super::WeakActorSystem::drive_one(&self.executor)
   }
 
   /// Like [`Self::run_one`], except it returns `None` without waiting when
@@ -824,7 +823,7 @@ impl ActorSystem {
   /// waiting for the permit held by a pool worker).
   #[cfg(feature = "test-support")]
   pub fn try_run_one(&mut self) -> Option<bool> {
-    super::WeakActorSystem::drive_one(&self.executor, false)
+    Some(super::WeakActorSystem::drive_one(&self.executor))
   }
 
   /// Waits at most `max` for work for the system: a mailbox with a message
@@ -839,7 +838,7 @@ impl ActorSystem {
   pub(super) fn next_async_wait(&self) -> Option<Duration> {
     // Only read timer state here. Lending the executor can also drive a
     // reserved termination and run its callbacks.
-    let timer = self.executor.executor().time_until_next_timer();
+    let timer = self.executor.time_until_next_timer();
     timer.into_iter().chain(self.scheduler.time_until_next_tick()).min()
   }
 
@@ -881,7 +880,7 @@ impl ActorSystem {
         | Some(coordinated) => {
           let (_future, started) = coordinated.run_from_reporting_start(ActorSystemTerminateReason, None);
           if started {
-            self.executor.executor().drain_internal_tasks();
+            self.executor.drain_internal_tasks();
           }
         },
         | None => self.final_terminate(),
@@ -953,11 +952,11 @@ impl Drop for ActorSystem {
       || {
         self.terminate();
         self.final_terminate();
-        self.executor.executor().clear_pending_internal_tasks();
+        self.executor.clear_pending_internal_tasks();
         self.drain_executor(|executor| executor.run_end_until_idle());
       },
       || {
-        let _settled = Executor::try_lend(&executor, |_| ());
+        Executor::lend(&executor, |_| ());
       },
     );
   }

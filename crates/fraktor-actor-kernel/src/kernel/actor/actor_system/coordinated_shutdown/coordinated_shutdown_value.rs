@@ -548,12 +548,28 @@ impl Shared {
   }
 
   /// Dispatches [`drive`](Self::drive) onto `self.executor`, resetting
-  /// `driver.driving` if `execute` itself unwinds before accepting the task.
+  /// `driver.driving` if `execute` itself unwinds before accepting the task or
+  /// if the executor drops the queued task without running it (e.g. during
+  /// shutdown).
   fn schedule_drive(&self) {
+    struct DroppedTaskGuard {
+      this: Weak<Shared>,
+      ran: bool,
+    }
+    impl Drop for DroppedTaskGuard {
+      fn drop(&mut self) {
+        if !self.ran {
+          if let Some(shared) = self.this.upgrade() {
+            shared.driver.with(|driver| driver.driving = false);
+          }
+        }
+      }
+    }
     let mut guard = DrivingGuard { driver: &self.driver, armed: true };
-    let this = self.this.clone();
+    let mut task_guard = DroppedTaskGuard { this: self.this.clone(), ran: false };
     self.executor.execute(Box::new(move || {
-      if let Some(shared) = this.upgrade() {
+      task_guard.ran = true;
+      if let Some(shared) = task_guard.this.upgrade() {
         shared.drive();
       }
     }));
