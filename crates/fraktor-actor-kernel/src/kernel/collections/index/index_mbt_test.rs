@@ -25,10 +25,7 @@
 //! is present, and `UserCode::run` intercepts the first call of each attempt.
 
 use alloc::{collections::BTreeSet, format};
-use core::{
-  cmp::Ordering,
-  sync::atomic::{AtomicBool, Ordering as AtomicOrdering},
-};
+use core::cmp::Ordering;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 
 use quint_connect::{Driver, Result, State, Step};
@@ -92,9 +89,20 @@ enum Ack {
 
 type Probed = Index<u8, u8>;
 
+enum ArmMode {
+  Disarmed,
+  Armed,
+  SkipThenArm(usize),
+}
+
+struct ArmState {
+  mode: ArmMode,
+  active_key: u8,
+}
+
 /// The worker's side of the comparator.
 struct UserCode {
-  armed: AtomicBool,
+  arm: spin::Mutex<ArmState>,
   index: spin::Once<Weak<Probed>>,
   cmd_rx: spin::Mutex<Receiver<Cmd>>,
   ack_tx: spin::Mutex<Sender<Ack>>,
@@ -109,18 +117,56 @@ impl UserCode {
     self.cmd_rx.lock().recv().ok()
   }
 
+  fn arm_for(&self, key: u8) {
+    let mut state = self.arm.lock();
+    state.mode = ArmMode::Armed;
+    state.active_key = key;
+  }
+
+  fn disarm(&self) {
+    self.arm.lock().mode = ArmMode::Disarmed;
+  }
+
+  fn take_turn(&self) -> Option<u8> {
+    let mut state = self.arm.lock();
+    match state.mode {
+      | ArmMode::Disarmed => None,
+      | ArmMode::SkipThenArm(remaining) => {
+        state.mode = if remaining <= 1 { ArmMode::Armed } else { ArmMode::SkipThenArm(remaining - 1) };
+        None
+      },
+      | ArmMode::Armed => {
+        state.mode = ArmMode::Disarmed;
+        Some(state.active_key)
+      },
+    }
+  }
+
   /// Runs the nested calls the driver sends, when armed; disarmed, the
   /// comparator only compares.
-  fn run(&self) {
-    if !self.armed.swap(false, AtomicOrdering::SeqCst) {
+  fn run(&self, target: u8) {
+    let Some(active_key) = self.take_turn() else {
       return;
-    }
+    };
     let Some(index) = self.index.get().and_then(Weak::upgrade) else {
       return;
     };
     // The probe's own guard is dropped before the ack, so the driver never
     // sees it as the caller's lock.
-    let holds_lock = index.table.try_with(|_| ()).is_none();
+    let seen_table = index.table.try_with(|table| Arc::clone(table));
+    let holds_lock = seen_table.is_none();
+    let remaining_in_attempt = seen_table
+      .as_ref()
+      .and_then(|table| table.get(&active_key))
+      .map(|values| {
+        let mut total_calls = 0usize;
+        let _ = values.binary_search_by(|candidate| {
+          total_calls += 1;
+          (**candidate).cmp(&target)
+        });
+        total_calls.saturating_sub(1)
+      })
+      .unwrap_or(0);
     self.ack(Ack::InUserCode { holds_lock });
     while let Some(cmd) = self.recv() {
       match cmd {
@@ -133,7 +179,14 @@ impl UserCode {
           self.ack(Ack::Cleared);
         },
         | Cmd::Return { arm_again } => {
-          self.armed.store(arm_again, AtomicOrdering::SeqCst);
+          let next_mode = if !arm_again {
+            ArmMode::Disarmed
+          } else if remaining_in_attempt == 0 {
+            ArmMode::Armed
+          } else {
+            ArmMode::SkipThenArm(remaining_in_attempt)
+          };
+          self.arm.lock().mode = next_mode;
           return;
         },
         | Cmd::Outer(..) => panic!("an outer write was sent while the worker is in user code"),
@@ -163,14 +216,14 @@ impl IndexDriver {
     let (cmd_tx, cmd_rx) = channel::<Cmd>();
     let (ack_tx, ack_rx) = channel::<Ack>();
     let user_code = Arc::new(UserCode {
-      armed: AtomicBool::new(false),
+      arm: spin::Mutex::new(ArmState { mode: ArmMode::Disarmed, active_key: 0 }),
       index: spin::Once::new(),
       cmd_rx: spin::Mutex::new(cmd_rx),
       ack_tx: spin::Mutex::new(ack_tx),
     });
     let in_comparator = Arc::clone(&user_code);
     let index = Arc::new(Index::new(2, move |a: &u8, b: &u8| -> Ordering {
-      in_comparator.run();
+      in_comparator.run(*b);
       a.cmp(b)
     }));
     user_code.index.call_once(|| Arc::downgrade(&index));
@@ -231,7 +284,7 @@ impl IndexDriver {
         self.holds_lock = holds_lock;
       },
       | Ack::Finished(answer) => {
-        self.user_code.armed.store(false, AtomicOrdering::SeqCst);
+        self.user_code.disarm();
         self.phase = Phase::Idle;
         self.last_result = answer;
       },
@@ -310,7 +363,7 @@ impl Driver for IndexDriver {
         let kind: OpKind = pick_enum(step, "kind")?;
         let key: u8 = pick_value(step, "key")?;
         let value: u8 = pick_value(step, "value")?;
-        self.user_code.armed.store(true, AtomicOrdering::SeqCst);
+        self.user_code.arm_for(key);
         let ack = self.exchange(Cmd::Outer(kind, key, value), "begin")?;
         self.outer(ack, "begin")
       },
@@ -456,4 +509,98 @@ fn index_mbt_rejects_each_mutant() {
     ],
     IndexDriver::default,
   );
+}
+
+#[test]
+fn retry_skips_second_comparison_of_current_attempt_when_key_is_removed() {
+  let mut driver = IndexDriver::default();
+  driver.user_code.arm_for(1);
+  let ack = driver.exchange(Cmd::Outer(OpKind::Put, 1, 1), "put 1,1").expect("put 1,1");
+  driver.outer(ack, "put 1,1").expect("outer put 1,1");
+  assert_eq!(driver.phase, Phase::Idle);
+
+  driver.user_code.arm_for(1);
+  let ack = driver.exchange(Cmd::Outer(OpKind::Put, 1, 2), "put 1,2").expect("put 1,2");
+  driver.outer(ack, "put 1,2").expect("outer put 1,2");
+  assert_eq!(driver.phase, Phase::InUserCode);
+  let ack = driver.exchange(Cmd::Return { arm_again: false }, "finish put 1,2").expect("finish put 1,2");
+  driver.outer(ack, "finish put 1,2").expect("outer finish put 1,2");
+  assert_eq!(driver.phase, Phase::Idle);
+
+  driver.user_code.arm_for(1);
+  let ack = driver.exchange(Cmd::Outer(OpKind::Remove, 1, 1), "remove 1,1").expect("remove 1,1");
+  driver.outer(ack, "remove 1,1").expect("outer remove 1,1");
+  assert_eq!(driver.phase, Phase::InUserCode);
+
+  let removed = driver.exchange(Cmd::RemoveKey(1), "nested removeKey 1").expect("nested removeKey 1");
+  assert!(matches!(removed, Ack::NestedRemoved(Some(ref vals)) if vals == &[1, 2]));
+
+  let ack = driver.exchange(Cmd::Return { arm_again: true }, "retry").expect("retry");
+  driver.outer(ack, "retry").expect("outer retry");
+  assert_eq!(driver.phase, Phase::Idle);
+  assert!(!driver.last_result);
+  let state = IndexState::from_driver(&driver).expect("state");
+  assert!(state.entries.is_empty());
+}
+
+#[test]
+fn retry_arms_first_comparison_of_next_attempt_on_two_value_key() {
+  let mut driver = IndexDriver::default();
+  driver.user_code.arm_for(1);
+  let ack = driver.exchange(Cmd::Outer(OpKind::Put, 1, 1), "put 1,1").expect("put 1,1");
+  driver.outer(ack, "put 1,1").expect("outer put 1,1");
+
+  driver.user_code.arm_for(1);
+  let ack = driver.exchange(Cmd::Outer(OpKind::Put, 1, 2), "put 1,2").expect("put 1,2");
+  driver.outer(ack, "put 1,2").expect("outer put 1,2");
+  let ack = driver.exchange(Cmd::Return { arm_again: false }, "finish put 1,2").expect("finish put 1,2");
+  driver.outer(ack, "finish put 1,2").expect("outer finish put 1,2");
+
+  driver.user_code.arm_for(1);
+  let ack = driver.exchange(Cmd::Outer(OpKind::Remove, 1, 1), "remove 1,1").expect("remove 1,1");
+  driver.outer(ack, "remove 1,1").expect("outer remove 1,1");
+  assert_eq!(driver.phase, Phase::InUserCode);
+
+  assert!(driver.nested(Cmd::Write(OpKind::Put, 2, 1), "nested put 2,1").expect("nested put 2,1"));
+
+  let ack = driver.exchange(Cmd::Return { arm_again: true }, "retry").expect("retry");
+  driver.outer(ack, "retry").expect("outer retry");
+  assert_eq!(driver.phase, Phase::InUserCode);
+
+  let ack = driver.exchange(Cmd::Return { arm_again: false }, "finish").expect("finish");
+  assert!(!matches!(ack, Ack::InUserCode { .. }), "`finish` must not re-enter comparator");
+  driver.outer(ack, "finish").expect("outer finish");
+  assert_eq!(driver.phase, Phase::Idle);
+  assert!(driver.last_result);
+  let state = IndexState::from_driver(&driver).expect("state");
+  assert_eq!(state.entries, BTreeSet::from([(1, 2), (2, 1)]));
+}
+
+#[test]
+fn retry_skips_second_comparison_of_current_attempt_after_nested_clear() {
+  let mut driver = IndexDriver::default();
+  driver.user_code.arm_for(1);
+  let ack = driver.exchange(Cmd::Outer(OpKind::Put, 1, 1), "put 1,1").expect("put 1,1");
+  driver.outer(ack, "put 1,1").expect("outer put 1,1");
+
+  driver.user_code.arm_for(1);
+  let ack = driver.exchange(Cmd::Outer(OpKind::Put, 1, 2), "put 1,2").expect("put 1,2");
+  driver.outer(ack, "put 1,2").expect("outer put 1,2");
+  let ack = driver.exchange(Cmd::Return { arm_again: false }, "finish put 1,2").expect("finish put 1,2");
+  driver.outer(ack, "finish put 1,2").expect("outer finish put 1,2");
+
+  driver.user_code.arm_for(1);
+  let ack = driver.exchange(Cmd::Outer(OpKind::Remove, 1, 1), "remove 1,1").expect("remove 1,1");
+  driver.outer(ack, "remove 1,1").expect("outer remove 1,1");
+  assert_eq!(driver.phase, Phase::InUserCode);
+
+  let cleared = driver.exchange(Cmd::Clear, "nested clear").expect("nested clear");
+  assert!(matches!(cleared, Ack::Cleared));
+
+  let ack = driver.exchange(Cmd::Return { arm_again: true }, "retry").expect("retry");
+  driver.outer(ack, "retry").expect("outer retry");
+  assert_eq!(driver.phase, Phase::Idle);
+  assert!(!driver.last_result);
+  let state = IndexState::from_driver(&driver).expect("state");
+  assert!(state.entries.is_empty());
 }
