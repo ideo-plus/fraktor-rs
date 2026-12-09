@@ -32,14 +32,15 @@ ROOT = Path(__file__).resolve().parents[1]
 ACTOR_CONTEXT_REL = Path("crates/fraktor-actor-typed/src/context/actor_context.rs")
 TESTKIT_CARGO_REL = Path("crates/fraktor-testkit-typed/Cargo.toml")
 TESTKIT_TESTS_REL = Path("crates/fraktor-testkit-typed/tests")
-SUGGESTED_TEST_FILE = "crates/fraktor-testkit-typed/tests/typed/actor_context_real_system_test.rs"
+SUGGESTED_TEST_FILE = "crates/fraktor-testkit-typed/tests/actor_context_real_system_test.rs"
 
 TRAIT_HEADER = re.compile(r"\bpub\s+trait\s+ActorContext\b")
 DYN_IMPL_HEADER = re.compile(r"\bimpl\b[^{};]*\bdyn\s+ActorContext\b[^{};]*\{")
 FN_DECL = re.compile(r"\b(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<|\()")
 PUB_FN_DECL = re.compile(r"\bpub\s+(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<|\()")
 SELF_CALL = re.compile(r"\bself\s*\.\s*([A-Za-z_]\w*)\s*(?:::<|\()")
-TEST_ENTRY_PATH = re.compile(r'^\s*path\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
+TEST_ENTRY_PATH = re.compile(r'^\s*path\s*=\s*"([^"]+)"\s*$')
+AUTOTESTS_FALSE = re.compile(r"^\s*autotests\s*=\s*false\s*(?:#.*)?$")
 ATTR_TEST = re.compile(r"#\[\s*(?:core::prelude::v\d::|std::prelude::v\d::)?test\s*\]")
 FN_START = re.compile(r"\b(?:async\s+)?fn\s+[A-Za-z_]\w*\s*(?:<|\()")
 FN_NAMED = re.compile(r"\b(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<|\()")
@@ -139,26 +140,33 @@ def extract_surface(source: str) -> ActorContextSurface:
 
 
 def registered_test_files(root: Path) -> list[Path]:
-    """Return Rust test files under crates/fraktor-testkit-typed/tests/."""
+    """Return Rust integration test files Cargo discovers under crates/fraktor-testkit-typed/tests/."""
     cargo_toml = root / TESTKIT_CARGO_REL
+    tests_dir = root / TESTKIT_TESTS_REL
     if not cargo_toml.is_file():
-        tests_dir = root / TESTKIT_TESTS_REL
         return sorted(tests_dir.rglob("*.rs")) if tests_dir.is_dir() else []
 
     crate_dir = cargo_toml.parent
     files: list[Path] = []
-    in_test_section = False
+    autotests = True
+    section = ""
     for line in cargo_toml.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
         if stripped.startswith("["):
-            in_test_section = stripped == "[[test]]"
+            section = stripped
             continue
-        match = TEST_ENTRY_PATH.match(line) if in_test_section else None
-        if not match:
-            continue
-        candidate = crate_dir / match.group(1)
-        if candidate.is_file() and candidate.suffix == ".rs":
-            files.append(candidate)
+        if section == "[package]" and AUTOTESTS_FALSE.match(line):
+            autotests = False
+        elif section == "[[test]]":
+            match = TEST_ENTRY_PATH.match(line)
+            if match:
+                candidate = crate_dir / match.group(1)
+                if candidate.is_file() and candidate.suffix == ".rs":
+                    files.append(candidate)
+
+    if autotests and tests_dir.is_dir():
+        files.extend(path for path in tests_dir.glob("*.rs") if path.is_file())
+        files.extend(path for path in tests_dir.glob("*/main.rs") if path.is_file())
     return sorted(set(files))
 
 

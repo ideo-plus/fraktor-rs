@@ -35,10 +35,6 @@ SAMPLE_CARGO_TOML = """\
 [package]
 name = "fraktor-testkit-typed"
 version = "0.0.0"
-
-[[test]]
-name = "real_system_test"
-path = "tests/typed/real_system_test.rs"
 """
 
 SAMPLE_REAL_TEST = """\
@@ -74,7 +70,7 @@ class TypedActorContextTestsGateTest(unittest.TestCase):
         cargo_path.parent.mkdir(parents=True, exist_ok=True)
         cargo_path.write_text(cargo_toml, encoding="utf-8")
 
-        for rel, body in (tests if tests is not None else {"typed/real_system_test.rs": SAMPLE_REAL_TEST}).items():
+        for rel, body in (tests if tests is not None else {"real_system_test.rs": SAMPLE_REAL_TEST}).items():
             path = root / checker.TESTKIT_TESTS_REL / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body, encoding="utf-8")
@@ -127,7 +123,7 @@ class TypedActorContextTestsGateTest(unittest.TestCase):
 
     def test_behavior_test_kit_only_file_does_not_count(self) -> None:
         stub_only = SAMPLE_REAL_TEST.replace("ActorTestKit", "BehaviorTestKit")
-        root = self.make_workspace(tests={"typed/real_system_test.rs": stub_only})
+        root = self.make_workspace(tests={"real_system_test.rs": stub_only})
         code, _stdout, stderr = self.run_cli(root)
         self.assertEqual(code, 1)
         self.assertIn("ActorContext::self_ref", stderr)
@@ -155,7 +151,7 @@ fn stub_calls_spawn() {
   kit.run(());
 }
 """
-        root = self.make_workspace(tests={"typed/real_system_test.rs": mixed})
+        root = self.make_workspace(tests={"real_system_test.rs": mixed})
         code, _stdout, stderr = self.run_cli(root)
         self.assertEqual(code, 1)
         self.assertNotIn("ActorContext::self_ref", stderr)
@@ -184,7 +180,7 @@ fn ignored_calls_spawn() {
   }));
 }
 """
-        root = self.make_workspace(tests={"typed/real_system_test.rs": ignored})
+        root = self.make_workspace(tests={"real_system_test.rs": ignored})
         code, _stdout, stderr = self.run_cli(root)
         self.assertEqual(code, 1)
         self.assertNotIn("ActorContext::self_ref", stderr)
@@ -202,7 +198,7 @@ fn only_kit_spawn_and_commented_self_ref() {
   let _ = kit.spawn(Behaviors::ignore());
 }
 """
-        root = self.make_workspace(tests={"typed/real_system_test.rs": tricky})
+        root = self.make_workspace(tests={"real_system_test.rs": tricky})
         code, _stdout, stderr = self.run_cli(root)
         self.assertEqual(code, 1)
         self.assertIn("ActorContext::self_ref", stderr)
@@ -211,7 +207,17 @@ fn only_kit_spawn_and_commented_self_ref() {
     def test_unregistered_test_file_does_not_count(self) -> None:
         root = self.make_workspace(
             cargo_toml='[package]\nname = "fraktor-testkit-typed"\nversion = "0.0.0"\n',
-            tests={"typed/unregistered_test.rs": SAMPLE_REAL_TEST},
+            tests={"subdir/unregistered_test.rs": SAMPLE_REAL_TEST},
+        )
+        code, _stdout, stderr = self.run_cli(root)
+        self.assertEqual(code, 1)
+        self.assertIn("ActorContext::self_ref", stderr)
+        self.assertIn("ActorContext::spawn", stderr)
+
+    def test_autotests_false_ignores_unregistered_top_level_test(self) -> None:
+        root = self.make_workspace(
+            cargo_toml='[package]\nname = "fraktor-testkit-typed"\nversion = "0.0.0"\nautotests = false\n',
+            tests={"real_system_test.rs": SAMPLE_REAL_TEST},
         )
         code, _stdout, stderr = self.run_cli(root)
         self.assertEqual(code, 1)
@@ -237,13 +243,13 @@ fn runs_helper() {
   let _ = kit;
 }
 """
-        root = self.make_workspace(tests={"typed/real_system_test.rs": with_helper})
+        root = self.make_workspace(tests={"real_system_test.rs": with_helper})
         code, _stdout, stderr = self.run_cli(root)
         self.assertEqual(code, 0, stderr)
 
         # Negative control: removing the helper call leaves the helper unused and must fail.
         without_call = with_helper.replace("  helper_behavior();\n", "")
-        root_unused = self.make_workspace(tests={"typed/real_system_test.rs": without_call})
+        root_unused = self.make_workspace(tests={"real_system_test.rs": without_call})
         code_unused, _stdout_unused, stderr_unused = self.run_cli(root_unused)
         self.assertEqual(code_unused, 1)
         self.assertIn("ActorContext::self_ref", stderr_unused)
@@ -265,13 +271,13 @@ fn spawns_via_function_value() {
   let _ = kit.spawn(Behaviors::setup(build_behavior));
 }
 """
-        root = self.make_workspace(tests={"typed/real_system_test.rs": with_fn_value})
+        root = self.make_workspace(tests={"real_system_test.rs": with_fn_value})
         code, _stdout, stderr = self.run_cli(root)
         self.assertEqual(code, 0, stderr)
 
         # Negative control: test not referencing `build_behavior` must not count it.
         unreferenced = with_fn_value.replace("Behaviors::setup(build_behavior)", "Behaviors::ignore()")
-        root_unref = self.make_workspace(tests={"typed/real_system_test.rs": unreferenced})
+        root_unref = self.make_workspace(tests={"real_system_test.rs": unreferenced})
         code_unref, _stdout_unref, stderr_unref = self.run_cli(root_unref)
         self.assertEqual(code_unref, 1)
         self.assertIn("ActorContext::self_ref", stderr_unref)
@@ -296,7 +302,7 @@ fn binds_local_variable_with_same_name() {
   let _ = Option::Some(build_behavior);
 }
 """
-        root = self.make_workspace(tests={"typed/real_system_test.rs": local_var_same_name})
+        root = self.make_workspace(tests={"real_system_test.rs": local_var_same_name})
         code, _stdout, stderr = self.run_cli(root)
         self.assertEqual(code, 1)
         self.assertIn("ActorContext::self_ref", stderr)
@@ -332,7 +338,7 @@ fn stub_test_calls_stub_helper() {
   stub_helper();
 }
 """
-        root = self.make_workspace(tests={"typed/real_system_test.rs": mixed_helpers})
+        root = self.make_workspace(tests={"real_system_test.rs": mixed_helpers})
         code, _stdout, stderr = self.run_cli(root)
         self.assertEqual(code, 1)
         self.assertNotIn("ActorContext::self_ref", stderr)
@@ -411,7 +417,7 @@ fn ignored_multiline_before() {
         }
         for name, body in cases.items():
             with self.subTest(case=name):
-                root = self.make_workspace(tests={"typed/real_system_test.rs": body})
+                root = self.make_workspace(tests={"real_system_test.rs": body})
                 code, _stdout, stderr = self.run_cli(root)
                 self.assertEqual(code, 1)
                 self.assertNotIn("ActorContext::self_ref", stderr)
@@ -436,7 +442,7 @@ fn non_actor_test_kit_test() {
   });
 }
 """
-        root = self.make_workspace(tests={"typed/real_system_test.rs": only_in_ignored})
+        root = self.make_workspace(tests={"real_system_test.rs": only_in_ignored})
         code, _stdout, stderr = self.run_cli(root)
         self.assertEqual(code, 1)
         self.assertIn("ActorContext::self_ref", stderr)

@@ -21,7 +21,7 @@ def project(field: str, value: object) -> object:
 
 FIXTURE = Fixture(
     spec="crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt",
-    out="crates/fraktor-testkit-typed/tests/typed/stash_buffer_lending_traces.json",
+    out="crates/fraktor-testkit-typed/tests/stash_buffer_lending_traces.json",
     runs=(
         "takeLentHeadTest",
         "lendAgainTest",

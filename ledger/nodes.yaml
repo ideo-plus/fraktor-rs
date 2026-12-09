@@ -77,7 +77,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/testkit/actor_test_kit_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/actor_test_kit_spec.rs
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/ActorTestKitTest.java
   name: actor-testkit-typed:ActorTestKitTest
@@ -104,7 +104,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/testkit/actor_test_kit_java_test.rs
+    test_file: crates/fraktor-testkit-typed/tests/actor_test_kit_java_test.rs
   goal: null
 - id: actor-testkit-typed/src/test/scala/docs/org/apache/pekko/actor/testkit/typed/scaladsl/AsyncTestingExampleSpec.scala
   name: actor-testkit-typed:AsyncTestingExampleSpec
@@ -183,7 +183,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/testkit/behavior_test_kit_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/behavior_test_kit_spec.rs
     tests_not_counted:
     - test: stubbed_actor_context_must_start_child_setup_immediately_on_spawn
       kind: auxiliary
@@ -484,7 +484,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/testkit/logging_test_kit_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/logging_test_kit_spec.rs
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/LoggingTestKitTest.java
   name: actor-testkit-typed:LoggingTestKitTest
@@ -721,7 +721,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/testkit/test_appender_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/test_appender_spec.rs
   goal: null
 - id: actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/TestProbeSpec.scala
   name: actor-testkit-typed:TestProbeSpec
@@ -748,7 +748,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/testkit/test_probe_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/test_probe_spec.rs
   goal: null
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/TestProbeTest.java
   name: actor-testkit-typed:TestProbeTest
@@ -774,7 +774,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/testkit/test_probe_test.rs
+    test_file: crates/fraktor-testkit-typed/tests/test_probe_test.rs
   goal: null
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/AbstractActorPreRestartFinalSpec.scala
@@ -6797,7 +6797,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/actor_context_ask_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/actor_context_ask_spec.rs
     tests_not_counted:
     - test: actor_context_ask_must_reach_live_target_in_another_actor_system_and_fail_after_stop
       kind: auxiliary
@@ -6935,7 +6935,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/actor_context_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/actor_context_spec.rs
     tests_not_counted:
     - test: an_actor_context_must_signal_post_stop_after_voluntary_termination
       kind: deferred
@@ -7156,7 +7156,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/typed_actor_system_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/typed_actor_system_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/internal/ActorSystemSpec.scala
   name: actor-typed-tests:ActorSystemSpec
@@ -7182,7 +7182,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/actor_system_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/actor_system_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/ActorSystemTest.java
   name: actor-typed-tests:ActorSystemTest
@@ -7209,7 +7209,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/actor_system_test.rs
+    test_file: crates/fraktor-testkit-typed/tests/actor_system_test.rs
   goal: null
   verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/ActorThreadSpec.scala
@@ -7477,7 +7477,7 @@ nodes:
       approved_at: 2026-12-06
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/behavior_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/behavior_spec.rs
     tests_not_counted:
     - test: lifecycle_must_react_to_post_stop
       kind: deferred
@@ -7732,7 +7732,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/deferred_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/deferred_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/DispatcherSelectorSpec.scala
   name: actor-typed-tests:DispatcherSelectorSpec
@@ -8868,7 +8868,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/message_adapter_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/message_adapter_spec.rs
     tests_not_counted:
     - test: message_adapters_must_stop_spawned_adapter_via_context_stop
       kind: auxiliary
@@ -9008,7 +9008,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/on_signal_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/on_signal_spec.rs
   goal: null
   verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/OrElseSpec.scala
@@ -9035,7 +9035,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/or_else_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/or_else_spec.rs
   goal: null
   verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/internal/routing/PoolRouterSpec.scala
@@ -9193,7 +9193,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/receive_partial_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/receive_partial_spec.rs
   goal: null
   verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/receptionist/ReceptionistApiSpec.scala
@@ -9641,7 +9641,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/stash_buffer_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/stash_buffer_spec.rs
   goal: null
   verified_against: v2.0.0
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/StashBufferTest.java
@@ -9756,7 +9756,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/stash_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/stash_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StopSpec.scala
   name: actor-typed-tests:StopSpec
@@ -9861,7 +9861,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/terminated_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/terminated_spec.rs
   goal: null
   verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TimerSpec.scala
@@ -9889,7 +9889,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/timer_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/timer_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TransformMessagesSpec.scala
   name: actor-typed-tests:TransformMessagesSpec
@@ -10021,7 +10021,7 @@ nodes:
     excluded: []
   rust:
     crate: fraktor-testkit-typed
-    test_file: crates/fraktor-testkit-typed/tests/typed/watch_spec.rs
+    test_file: crates/fraktor-testkit-typed/tests/watch_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/WatchTest.java
   name: actor-typed-tests:WatchTest
