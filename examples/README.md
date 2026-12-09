@@ -30,6 +30,9 @@ uv run python3 scripts/check_examples_output.py
 | 番号 | サンプル名 | 題材 | 難易度 | 区分 | Pekko v2.0.0 原典パス |
 |---|---|---|---|---|---|
 | 00 | `smoke_hello` | 最小疎通（`ActorSystem` 起動・送受信・終了） | 入門 | classic | Pekko 原典なし（fraktor の拡張） |
+| 01 | `classic_01_hello` | アクター生成・`Props`・`actor_of`・`tell` | 入門 | classic | `docs/src/test/scala/docs/actor/ActorDocSpec.scala`（`#my-actor`, `#creating-props`, `#props-factory`, `#system-actorOf`, `#context-actorOf`, `#tell`） |
+| 02 | `classic_02_request_response_ask` | `sender` 返信・`forward`・`ask_with_timeout`・`pipe_to`・`Status::failure`・`StatusReply` | 初級 | classic | `docs/src/test/scala/docs/actor/ActorDocSpec.scala`（`#reply-with-sender`, `#ask-pipeTo`, `#forward`, `#using-explicit-timeout`, `#reply-exception`）、`docs/src/test/scala/docs/future/FutureDocSpec.scala`（`#pipe-to-usage`） |
+| 03 | `classic_03_selection_identify` | `ActorSelection`・ワイルドカード・`Identify` / `ActorIdentity` | 初級 | classic | `docs/src/test/scala/docs/actor/ActorDocSpec.scala`（`#selection-local`, `#selection-wildcard`, `#identify`） |
 
 後続のサンプル追加 PR では、`01` 以降の番号を順に追記してください。
 原典が存在しないサンプルには「Pekko 原典なし（fraktor の拡張）」と記載します。

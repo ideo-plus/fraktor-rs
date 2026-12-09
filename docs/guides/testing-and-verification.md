@@ -60,6 +60,18 @@
 - PR 本文に見出し `## 未然に防げなかった理由（シフトレフト）` を設け、閉じる bug ごとに `段 #N:` と、`足す検査 #N:`（PR 差分のファイルパスをバッククォートで囲むか、別 issue 番号）または `足さない理由 #N:` を記載する（`scripts/bug_pr_shift_left.py` で機械検査される）。
   - 出どころ：オーナー（2026-12-06「バグはその問題だけに閉じるのではなく、シフトレフトすることで未然に防げなかったのかを考えてください」）
 
+## 4.5. 形式検証で未然に防いだ不具合件数（N/M）の記録と集計
+
+定義・スキーマ・除外基準の正本は [docs/design/formal-verification-catches.md](../design/formal-verification-catches.md) にある。
+
+- **記録単位**：並行 PR で競合しないよう、`ledger/formal-verification-catches/<id>.json` に 1 件 1 ファイルで記録する（単一ファイルへの追記は禁止）。意図的な負の対照テスト（`is_negative_control: true`）・タイムアウト・ランナー障害・単なる構文整形ミスは `N`・`M` のいずれにも混ぜない。
+- **記録のタイミング**：開発中（`dev`）・PR CI（`ci-pr`）・マージキュー（`ci-merge-group`）で形式検証（`quint-test` / `quint-run` / `quint-verify` / `mbt` / `lean`）が実欠陥を捕捉したとき、およびマージ後に欠陥が発覚したとき（`post-merge`、`prevented_before_merge: false`）に、一次証拠（コミット SHA・CI run/job URL・再現コマンド・テスト名等）付きで追加する。
+- **検証・集計・候補抽出コマンド**：
+  - スキーマ検証（`scripts/check_fast_gates.sh` 連動）：`uv run python3 scripts/formal_verification_catches.py check`
+  - 定期報告・PR 添付用の `N/M` 集計：`uv run python3 scripts/formal_verification_catches.py report --format markdown`（機械処理は `--format json`、期間指定は `--since YYYY-MM-DD --until YYYY-MM-DD`）
+  - CI 失敗 run からの候補抽出：`uv run python3 scripts/formal_verification_catches.py extract-candidates --repo ideo-plus/fraktor-rs --limit 30 --format markdown`
+  - 出どころ：オーナー直接指示（2026-12-09 09:15 JST、#2155）
+
 ## 5. ライセンスヘッダーと原典の帰属
 
 - 新しい `crates/**/*.rs` には `Apache-2.0` の SPDX ヘッダーを付ける。Pekko の原典を参照するファイルは `uv run python3 tools/license-headers/license_headers.py --apply --kind pekko --source <原典パス> <path>` で付け、原典を参照しない自作ファイルは `--source` を省く。`MIT` を含む式は書かない。

@@ -79,6 +79,9 @@ def generate(fixture: Fixture, source: str, runs: tuple[str, ...], mutant: str |
     with tempfile.TemporaryDirectory() as out:
         spec = Path(out, Path(fixture.spec).name)
         spec.write_text(source)
+        for sibling in (ROOT / fixture.spec).parent.glob("*.qnt"):
+            if sibling.name != spec.name:
+                Path(out, sibling.name).symlink_to(sibling)
         subprocess.run(
             [str(ROOT / "node_modules/.bin/quint"), "test", f"--seed={SEED}", f"--out-itf={out}/{{test}}.itf.json",
              f"--match=^({'|'.join(runs)})$", str(spec)],
