@@ -1,9 +1,8 @@
 {
-  "spec": "crates/fraktor-actor/specs/virtual_publisher.qnt",
+  "spec": "crates/fraktor-stream-kernel/specs/virtual_publisher.qnt",
   "package": "fraktor-stream-kernel",
   "target": "virtual_publisher_mbt_test",
   "job": "check",
   "step": "cargo test",
-  "test": "virtual_publisher_runs_replay",
-  "selection_tracking_issue": 1884
+  "test": "virtual_publisher_runs_replay"
 }

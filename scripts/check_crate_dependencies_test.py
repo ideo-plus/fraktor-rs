@@ -35,6 +35,14 @@ def workspace(adaptor: dict, port: dict | None = None, *, bundle: dict | None = 
             ),
             package("fraktor-testkit", ("fraktor-actor", None)),
             package("fraktor-actor-typed", ("fraktor-actor-kernel", None)),
+            package("fraktor-stream-kernel-domain"),
+            package(
+                "fraktor-stream-kernel",
+                ("fraktor-actor-port", None),
+                ("fraktor-actor-kernel", None),
+                ("fraktor-stream-kernel-domain", None),
+            ),
+            package("fraktor-stream-testkit", ("fraktor-stream-kernel", None), ("fraktor-actor", None)),
             package("fraktor-testkit-typed", ("fraktor-actor-kernel", None), ("fraktor-actor-typed", None)),
         ]
     }
@@ -89,6 +97,9 @@ class CrateDependenciesTest(unittest.TestCase):
                 "fraktor-actor-kernel is missing from Cargo metadata",
                 "fraktor-actor-kernel-domain is missing from Cargo metadata",
                 "fraktor-actor-typed is missing from Cargo metadata",
+                "fraktor-stream-kernel is missing from Cargo metadata",
+                "fraktor-stream-kernel-domain is missing from Cargo metadata",
+                "fraktor-stream-testkit is missing from Cargo metadata",
                 "fraktor-testkit-typed is missing from Cargo metadata",
             ],
         )

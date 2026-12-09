@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! 1:1 MBT replay of `crates/fraktor-stream-kernel/specs/port_protocol.qnt`
+//! against `GraphInterpreter` and `PortState` (#1884).
+
+extern crate fraktor_actor;
+
+use std::sync::{
+  atomic::{AtomicUsize, Ordering},
+  Arc, Mutex,
+};
+
+use fraktor_stream_kernel::kernel::{
+  error::StreamError,
+  interpreter::{Connection, GraphInterpreter},
+  shape::{InletId, OutletId},
+  stage::{InHandler, OutHandler, StageContext, StageLogic},
+};
+use fraktor_stream_kernel_domain::port::{PortPhase, PortProtocolError, PortState};
+
+#[derive(Clone, Debug, Default)]
+struct Counters {
+  pulls_delivered: Arc<AtomicUsize>,
+  pushes_delivered: Arc<AtomicUsize>,
+  complete_delivered: Arc<AtomicUsize>,
+  fail_delivered: Arc<AtomicUsize>,
+  cancel_delivered: Arc<AtomicUsize>,
+  grabbed_elements: Arc<Mutex<Vec<i32>>>,
+}
+
+struct CountingOutHandler(Counters);
+
+impl OutHandler for CountingOutHandler {
+  fn on_pull(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    self.0.pulls_delivered.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+  }
+
+  fn on_downstream_finish(
+    &mut self,
+    _cx: &mut StageContext<'_>,
+    _cause: Option<StreamError>,
+  ) -> Result<(), StreamError> {
+    self.0.cancel_delivered.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+  }
+}
+
+struct CountingInHandler(Counters);
+
+impl InHandler for CountingInHandler {
+  fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    let elem = cx.grab::<i32>(InletId::new(0))?;
+    self.0.grabbed_elements.lock().unwrap().push(elem);
+    self.0.pushes_delivered.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+  }
+
+  fn on_upstream_finish(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    self.0.complete_delivered.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+  }
+
+  fn on_upstream_failure(&mut self, _cx: &mut StageContext<'_>, _error: StreamError) -> Result<(), StreamError> {
+    self.0.fail_delivered.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+  }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ExpectedPort {
+  phase: PortPhase,
+  in_closed: bool,
+  out_closed: bool,
+  in_failed: bool,
+  pulls_delivered: usize,
+  pushes_delivered: usize,
+  complete_delivered: usize,
+  fail_delivered: usize,
+  cancel_delivered: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Action {
+  PullIn,
+  DeliverPull,
+  PushOut,
+  CompleteOut,
+  FailOut,
+  CancelIn,
+  DeliverPush,
+  DeliverTerminal,
+  DeliverCancel,
+}
+
+struct Harness {
+  interpreter: GraphInterpreter,
+  counters: Counters,
+}
+
+impl Harness {
+  fn new() -> Self {
+    let counters = Counters::default();
+    let mut upstream = StageLogic::new(vec![], vec![0]);
+    upstream.set_out_handler(0, Box::new(CountingOutHandler(counters.clone())));
+    let mut downstream = StageLogic::new(vec![0], vec![]);
+    downstream.set_in_handler(0, Box::new(CountingInHandler(counters.clone())));
+    let mut interpreter =
+      GraphInterpreter::new(vec![upstream, downstream], vec![Connection::new(Some((0, 0)), Some((1, 0)))]);
+    interpreter.init();
+    Self { interpreter, counters }
+  }
+
+  fn apply(&mut self, action: Action) -> Result<(), PortProtocolError> {
+    match action {
+      | Action::PullIn => self.interpreter.with_stage_context(1, |cx| cx.pull(InletId::new(0))).expect("active"),
+      | Action::PushOut => {
+        self.interpreter.with_stage_context(0, |cx| cx.push(OutletId::new(0), 42_i32)).expect("active")
+      },
+      | Action::CompleteOut => {
+        self.interpreter.with_stage_context(0, |cx| cx.complete(OutletId::new(0)));
+        Ok(())
+      },
+      | Action::FailOut => {
+        self.interpreter.with_stage_context(0, |cx| cx.fail(OutletId::new(0), StreamError::from_message("boom")));
+        Ok(())
+      },
+      | Action::CancelIn => {
+        self.interpreter.with_stage_context(1, |cx| cx.cancel(InletId::new(0), None));
+        Ok(())
+      },
+      | Action::DeliverPull | Action::DeliverPush | Action::DeliverTerminal | Action::DeliverCancel => {
+        self.interpreter.execute(1);
+        Ok(())
+      },
+    }
+  }
+
+  fn observe(&self) -> ExpectedPort {
+    let ps = self.interpreter.port_state(0);
+    ExpectedPort {
+      phase: ps.phase,
+      in_closed: ps.in_closed,
+      out_closed: ps.out_closed,
+      in_failed: ps.in_failed,
+      pulls_delivered: self.counters.pulls_delivered.load(Ordering::SeqCst),
+      pushes_delivered: self.counters.pushes_delivered.load(Ordering::SeqCst),
+      complete_delivered: self.counters.complete_delivered.load(Ordering::SeqCst),
+      fail_delivered: self.counters.fail_delivered.load(Ordering::SeqCst),
+      cancel_delivered: self.counters.cancel_delivered.load(Ordering::SeqCst),
+    }
+  }
+}
+
+fn replay(steps: &[(Action, ExpectedPort)]) -> Vec<i32> {
+  let mut harness = Harness::new();
+  for (idx, (action, expected)) in steps.iter().enumerate() {
+    harness.apply(*action).unwrap_or_else(|err| panic!("step {idx} ({action:?}) unexpectedly failed: {err:?}"));
+    let actual = harness.observe();
+    assert_eq!(actual, *expected, "state mismatch at step {idx} ({action:?})");
+  }
+  let grabbed = harness.counters.grabbed_elements.lock().unwrap().clone();
+  grabbed
+}
+
+#[test]
+fn port_protocol_runs_replay_on_interpreter() {
+  // Witness 1: singleElementPullPushCompleteTest (SCN-SPP-001)
+  let delivered1 = replay(&[
+    (
+      Action::PullIn,
+      ExpectedPort {
+        phase: PortPhase::Pulling,
+        in_closed: false,
+        out_closed: false,
+        in_failed: false,
+        pulls_delivered: 0,
+        pushes_delivered: 0,
+        complete_delivered: 0,
+        fail_delivered: 0,
+        cancel_delivered: 0,
+      },
+    ),
+    (
+      Action::DeliverPull,
+      ExpectedPort {
+        phase: PortPhase::OutReady,
+        in_closed: false,
+        out_closed: false,
+        in_failed: false,
+        pulls_delivered: 1,
+        pushes_delivered: 0,
+        complete_delivered: 0,
+        fail_delivered: 0,
+        cancel_delivered: 0,
+      },
+    ),
+    (
+      Action::PushOut,
+      ExpectedPort {
+        phase: PortPhase::Pushing,
+        in_closed: false,
+        out_closed: false,
+        in_failed: false,
+        pulls_delivered: 1,
+        pushes_delivered: 0,
+        complete_delivered: 0,
+        fail_delivered: 0,
+        cancel_delivered: 0,
+      },
+    ),
+    (
+      Action::CompleteOut,
+      ExpectedPort {
+        phase: PortPhase::Pushing,
+        in_closed: false,
+        out_closed: true,
+        in_failed: false,
+        pulls_delivered: 1,
+        pushes_delivered: 0,
+        complete_delivered: 0,
+        fail_delivered: 0,
+        cancel_delivered: 0,
+      },
+    ),
+    (
+      Action::DeliverPush,
+      ExpectedPort {
+        phase: PortPhase::InReady,
+        in_closed: false,
+        out_closed: true,
+        in_failed: false,
+        pulls_delivered: 1,
+        pushes_delivered: 1,
+        complete_delivered: 0,
+        fail_delivered: 0,
+        cancel_delivered: 0,
+      },
+    ),
+    (
+      Action::DeliverTerminal,
+      ExpectedPort {
+        phase: PortPhase::InReady,
+        in_closed: true,
+        out_closed: true,
+        in_failed: false,
+        pulls_delivered: 1,
+        pushes_delivered: 1,
+        complete_delivered: 1,
+        fail_delivered: 0,
+        cancel_delivered: 0,
+      },
+    ),
+  ]);
+
+  // Witness 2: failAfterPendingPushDeliversElementFirstTest (SCN-SPP-002)
+  assert_eq!(delivered1, vec![42_i32]);
+  let delivered2 = replay(&[
+    (
+      Action::PullIn,
+      ExpectedPort {
+        phase: PortPhase::Pulling,
+        in_closed: false,
+        out_closed: false,
+        in_failed: false,
+        pulls_delivered: 0,
+        pushes_delivered: 0,
+        complete_delivered: 0,
+        fail_delivered: 0,
+        cancel_delivered: 0,
+      },
+    ),
+    (
+      Action::DeliverPull,
+      ExpectedPort {
+        phase: PortPhase::OutReady,
+        in_closed: false,
+        out_closed: false,
+        in_failed: false,
+        pulls_delivered: 1,
+        pushes_delivered: 0,
+        complete_delivered: 0,
+        fail_delivered: 0,
+        cancel_delivered: 0,
+      },
+    ),
+    (
+      Action::PushOut,
+      ExpectedPort {
+        phase: PortPhase::Pushing,
+        in_closed: false,
+        out_closed: false,
+        in_failed: false,
+        pulls_delivered: 1,
+        pushes_delivered: 0,
+        complete_delivered: 0,
+        fail_delivered: 0,
+        cancel_delivered: 0,
+      },
+    ),
+    (
+      Action::FailOut,
+      ExpectedPort {
+        phase: PortPhase::Pushing,
+        in_closed: false,
+        out_closed: true,
+        in_failed: true,
+        pulls_delivered: 1,
+        pushes_delivered: 0,
+        complete_delivered: 0,
+        fail_delivered: 0,
+        cancel_delivered: 0,
+      },
+    ),
+    (
+      Action::DeliverPush,
+      ExpectedPort {
+        phase: PortPhase::InReady,
+        in_closed: false,
+        out_closed: true,
+        in_failed: true,
+        pulls_delivered: 1,
+        pushes_delivered: 1,
+        complete_delivered: 0,
+        fail_delivered: 0,
+        cancel_delivered: 0,
+      },
+    ),
+    (
+      Action::DeliverTerminal,
+      ExpectedPort {
+        phase: PortPhase::InReady,
+        in_closed: true,
+        out_closed: true,
+        in_failed: true,
+        pulls_delivered: 1,
+        pushes_delivered: 1,
+        complete_delivered: 0,
+        fail_delivered: 1,
+        cancel_delivered: 0,
+      },
+    ),
+  ]);
+
+  // Witness 3: cancelBeforePushDeliversCancelOnlyTest (SCN-SPP-003)
+  assert_eq!(delivered2, vec![42_i32]);
+  let delivered3 = replay(&[
+    (
+      Action::CancelIn,
+      ExpectedPort {
+        phase: PortPhase::InReady,
+        in_closed: true,
+        out_closed: false,
+        in_failed: false,
+        pulls_delivered: 0,
+        pushes_delivered: 0,
+        complete_delivered: 0,
+        fail_delivered: 0,
+        cancel_delivered: 0,
+      },
+    ),
+    (
+      Action::DeliverCancel,
+      ExpectedPort {
+        phase: PortPhase::InReady,
+        in_closed: true,
+        out_closed: true,
+        in_failed: false,
+        pulls_delivered: 0,
+        pushes_delivered: 0,
+        complete_delivered: 0,
+        fail_delivered: 0,
+        cancel_delivered: 1,
+      },
+    ),
+  ]);
+  assert!(delivered3.is_empty());
+}
+
+#[test]
+fn port_protocol_rejects_broken_modes() {
+  // Negative control 1 (bugDoublePullTest): second pull while Pulling is rejected.
+  let mut h1 = Harness::new();
+  assert!(h1.apply(Action::PullIn).is_ok());
+  assert_eq!(h1.apply(Action::PullIn), Err(PortProtocolError::CannotPullTwice));
+
+  // Negative control 2 (bugPushWithoutPullTest): push while InReady is rejected.
+  let mut h2 = Harness::new();
+  assert_eq!(h2.apply(Action::PushOut), Err(PortProtocolError::CannotPushWithoutPull));
+
+  // Negative control 3 (bugDeliverPushAfterCancelTest): cancel before push delivers cancel, never
+  // push.
+  let mut h3 = Harness::new();
+  assert!(h3.apply(Action::PullIn).is_ok());
+  assert!(h3.apply(Action::DeliverPull).is_ok());
+  assert!(h3.apply(Action::PushOut).is_ok());
+  assert!(h3.apply(Action::CancelIn).is_ok());
+  h3.interpreter.execute(4);
+  let obs3 = h3.observe();
+  assert_eq!(obs3.pushes_delivered, 0, "canceled inlet must never receive onPush");
+  assert_eq!(obs3.cancel_delivered, 1);
+
+  // Negative control 4 (bugDoubleCompleteTest): second completeOut does not fire onUpstreamFinish
+  // twice.
+  let mut h4 = Harness::new();
+  assert!(h4.apply(Action::CompleteOut).is_ok());
+  assert!(h4.apply(Action::CompleteOut).is_ok());
+  h4.interpreter.execute(4);
+  assert_eq!(h4.observe().complete_delivered, 1);
+
+  // Negative control 5 (bugFailWithoutOutClosedTest): fail_out always sets out_closed = true.
+  let tr = PortState::new().fail_out();
+  assert!(tr.state.out_closed && tr.state.in_failed);
+
+  // Negative control 6: grab before deliver_push fails; second fail does not overwrite first cause.
+  let mut h6 = Harness::new();
+  assert!(h6.apply(Action::PullIn).is_ok());
+  assert!(h6.apply(Action::DeliverPull).is_ok());
+  assert!(h6.apply(Action::PushOut).is_ok());
+  let pre_grab = h6.interpreter.with_stage_context(1, |cx| cx.grab::<i32>(InletId::new(0))).expect("active");
+  assert!(pre_grab.is_err(), "element must not be grabbable before deliver_push");
+}

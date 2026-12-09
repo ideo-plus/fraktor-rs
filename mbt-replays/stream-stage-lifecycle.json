@@ -1,9 +1,8 @@
 {
-  "spec": "crates/fraktor-actor/specs/stage_lifecycle.qnt",
+  "spec": "crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt",
   "package": "fraktor-stream-kernel",
   "target": "stage_lifecycle_mbt_test",
   "job": "check",
   "step": "cargo test",
-  "test": "stage_lifecycle_runs_replay_on_interpreter",
-  "selection_tracking_issue": 1884
+  "test": "stage_lifecycle_runs_replay_on_interpreter"
 }

@@ -2,7 +2,7 @@
 domain: stage_lifecycle
 domain_code: SSL
 quint:
-  spec: crates/fraktor-actor/specs/stage_lifecycle.qnt
+  spec: crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt
   invariant_root: invariant
   step_action: step
   model_internal: [init, step, idle]
@@ -18,7 +18,8 @@ scenarios:
     quint_invariants: [preStartAtMostOnce, postStopAtMostOnce, postStopRequiresPreStart, noHandlerBeforeStartOrAfterStop]
     quint_actions: [preStartStage, closeInPort, closeOutPort, finalizeStageAction]
     mbt_replays: [mbt-replays/stream-stage-lifecycle.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/stage_lifecycle_mbt_test.rs::stage_lifecycle_runs_replay_on_interpreter
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:1684-1690
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:752-781
@@ -28,7 +29,8 @@ scenarios:
     quint_invariants: [noFinalizationWhilePortsOpenOrKeepGoing]
     quint_actions: [preStartStage, enableKeepGoing, closeInPort, closeOutPort, disableKeepGoing, finalizeStageAction]
     mbt_replays: [mbt-replays/stream-stage-lifecycle.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/stage_lifecycle_mbt_test.rs::stage_lifecycle_runs_replay_on_interpreter
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:904-905
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:845-857
@@ -37,7 +39,8 @@ scenarios:
     quint_invariants: [postStopAtMostOnce, noFinalizationWhilePortsOpenOrKeepGoing]
     quint_actions: [preStartStage, enableKeepGoing, completeStageAction, finalizeStageAction]
     mbt_replays: [mbt-replays/stream-stage-lifecycle.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/stage_lifecycle_mbt_test.rs::stage_lifecycle_runs_replay_on_interpreter
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:925-926
       - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:963-975
@@ -46,7 +49,8 @@ scenarios:
     quint_invariants: [failStageMarksOutClosed]
     quint_actions: [preStartStage, failStageAction, finalizeStageAction]
     mbt_replays: [mbt-replays/stream-stage-lifecycle.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/stage_lifecycle_mbt_test.rs::stage_lifecycle_runs_replay_on_interpreter
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:957-975
 

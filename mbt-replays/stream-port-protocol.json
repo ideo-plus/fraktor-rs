@@ -1,9 +1,8 @@
 {
-  "spec": "crates/fraktor-actor/specs/port_protocol.qnt",
+  "spec": "crates/fraktor-stream-kernel/specs/port_protocol.qnt",
   "package": "fraktor-stream-kernel",
   "target": "port_protocol_mbt_test",
   "job": "check",
   "step": "cargo test",
-  "test": "port_protocol_runs_replay_on_interpreter",
-  "selection_tracking_issue": 1884
+  "test": "port_protocol_runs_replay_on_interpreter"
 }
