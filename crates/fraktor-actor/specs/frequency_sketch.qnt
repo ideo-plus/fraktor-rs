@@ -25,7 +25,7 @@
 //
 // `Bug` selects a broken variant for the negative controls in
 // frequency_sketch_test.qnt: "none" is the code.
-module frequency_sketch {
+module frequency_sketch_model {
   // The number of rows (`SketchDepth`).
   const Depth: int
   // The number of counters per row (`SketchWidth`), a positive power of two.
@@ -221,4 +221,15 @@ module frequency_sketch {
     frequencyIsTheSmallestCounter,
     noUnderestimateWhileUnsaturated,
   }
+}
+
+module frequency_sketch {
+  import frequency_sketch_model(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "none").*
+
+  val invariant = inv
+
+  run incrementSmokeTest =
+    init
+      .then(increment(0))
+      .expect(inv)
 }

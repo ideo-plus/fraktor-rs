@@ -543,7 +543,29 @@ impl World {
             | other => panic!("{action} outside a call into user code: {other}"),
           }
         },
-        | _ => {},
+        | "init"
+        | "request(Individual)"
+        | "requestDeferredReply"
+        | "request(System)"
+        | "terminateStarts"
+        | "driveEnd"
+        | "request(SystemFailure)"
+        | "request(RootFailure)"
+        | "stopSystemChild"
+        | "postStop"
+        | "closeRef"
+        | "enterSgTerminating"
+        | "completeSgHooks"
+        | "settleReserved"
+        | "flushDeferredReply"
+        | "completeWhenTerminated" => {},
+        | _ if action.starts_with("registerCallback(")
+          || action.starts_with("registerHook(")
+          || action.starts_with("hookDieBeforeUser(")
+          || action.starts_with("hookDieWhileWaiting(")
+          || action.starts_with("hookFinish(")
+          || action.starts_with("finish(") => {},
+        | other => panic!("unknown system termination action {other}"),
       }
     }
   }

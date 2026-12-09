@@ -308,7 +308,7 @@ fn replay_listener_scenario(test: &str) {
   let config = Config {
     test_name: test.to_string(),
     gen_config: TestConfig {
-      spec: "../../docs/design/specs/dead_letter_listener_test.qnt".to_string(),
+      spec: SPEC.to_string(),
       main: Some("dead_letter_listener_test".to_string()),
       test: test.to_string(),
       max_samples: Some(1),

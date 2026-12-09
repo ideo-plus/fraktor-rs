@@ -15,7 +15,7 @@
 // a handle was looked up by its node number alone, so the number of the list
 // that made it was ignored. With `IgnoreList = true`, `handlesNameExactlyTheGhostNodes`
 // is violated (the negative control in double_linked_list_test.qnt).
-module double_linked_list {
+module double_linked_list_model {
   const IgnoreList: bool
 
   pure val Lists: Set[int] = Set(0, 1)
@@ -419,4 +419,16 @@ module double_linked_list {
     handlesAreNeverReused,
     resultsMatchTheGhost,
   }
+}
+
+module double_linked_list {
+  import double_linked_list_model(IgnoreList = false).*
+
+  val invariant = inv
+
+  run appendAndRemoveTest =
+    init
+      .then(appendValue(0, 1))
+      .then(removeNode(0, { list: 0, n: 0 }))
+      .expect(inv)
 }

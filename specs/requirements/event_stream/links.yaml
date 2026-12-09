@@ -219,7 +219,7 @@ scenarios:
       - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:279-320
       - actor/src/main/scala/org/apache/pekko/event/Logging.scala:163-176
   SCN-ES-020:
-    quint_runs: [dead_letter_listener::limit4Test, dead_letter_listener::limit1Test, dead_letter_listener::limit2shortTest, dead_letter_listener::unlimitedTest]
+    quint_runs: [dead_letter_listener::limit4Test, dead_letter_listener::limit1Test, dead_letter_listener::limit2shortTest, dead_letter_listener::unlimitedTest, dead_letter_listener::resetAfterDeadlineTest, dead_letter_listener::suppressedEventTest, dead_letter_listener::noLogWhileSuspendedTest, dead_letter_listener::staysSuspendedAtDeadlineTest, dead_letter_listener::resumeNotLoggedCountTest]
     quint_invariants: [dead_letter_listener::countIsUnsuppressedSeen, dead_letter_listener::noLogWhileSuspended, dead_letter_listener::suspendAtLimit, dead_letter_listener::resumeResetsCount, dead_letter_listener::deadlineIsStrict, dead_letter_listener::resumeNotLoggedIsExact]
     quint_actions: [dead_letter_listener::receiveDeadLetter, dead_letter_listener::receiveDropped, dead_letter_listener::receiveUnhandled, dead_letter_listener::receiveSuppressed, dead_letter_listener::tick]
     mbt_replays: [mbt-replays/dead-letter-listener.json]
@@ -392,6 +392,26 @@ negative_control_runs:
     ears_ids: [EARS-ES-018]
     breaks: [actor_event_bus_order::publishFromNoSender]
     mbt_replays: [mbt-replays/actor-event-bus-order-publish-from-subscriber.json]
+  dead_letter_listener::noResetBreaksResumeTest:
+    ears_ids: [EARS-ES-020]
+    breaks: [dead_letter_listener::resumeResetsCount]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  dead_letter_listener::countsSuppressedBreaksCountTest:
+    ears_ids: [EARS-ES-020]
+    breaks: [dead_letter_listener::countIsUnsuppressedSeen]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  dead_letter_listener::logsWhileSuspendedBreaksNoLogTest:
+    ears_ids: [EARS-ES-020]
+    breaks: [dead_letter_listener::noLogWhileSuspended]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  dead_letter_listener::resumeAtDeadlineBreaksStrictTest:
+    ears_ids: [EARS-ES-020]
+    breaks: [dead_letter_listener::deadlineIsStrict]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  dead_letter_listener::offByOneBreaksNotLoggedTest:
+    ears_ids: [EARS-ES-020]
+    breaks: [dead_letter_listener::resumeNotLoggedIsExact]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
   dead_letter_listener::bugUnlimitedStoppedSubscriberCycleTest:
     ears_ids: [EARS-ES-021]
     breaks: [dead_letter_listener::noLifecycleCycle]
