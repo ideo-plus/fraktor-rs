@@ -460,12 +460,14 @@ fn build_dispatcher_system() -> ActorSystem {
         .with_executor(SHARED_DISPATCHER, shared_pool, Throughput::new(5))
         .with_pinned(PINNED_DISPATCHER, pinned_pool),
     );
-  ActorSystem::with_setup_and_failure_catcher(
+  let system = ActorSystem::with_setup_and_failure_catcher(
     DISP_SYSTEM_NAME,
     Arc::new(ChannelBoundary::new()),
     setup,
     Arc::new(UnwindCatcher),
-  )
+  );
+  fraktor_actor::adaptor::attach_wait_driver(&system);
+  system
 }
 
 #[derive(Default)]
@@ -965,7 +967,7 @@ impl Harness {
 
   fn finish(mut self) {
     let end = self.disp_system.terminate_and_run();
-    assert!(end.is_completed(), "dispatcher system must terminate cleanly");
+    end.await_result(TIMEOUT).expect("dispatcher system must terminate cleanly");
     self.pre_creation_spec.terminate();
     self.spec.terminate();
   }
