@@ -185,6 +185,18 @@ fn block_tail(block: &Block) -> Option<&Expr> {
   }
 }
 
+/// Returns true when `expr` is a place expression (e.g. `callback`, `s.f`,
+/// `*p`, `a[i]`) that `&expr` borrows without creating a temporary value.
+pub(super) fn is_place_expr(expr: &Expr) -> bool {
+  match strip_parens(expr) {
+    | Expr::Path(_) => true,
+    | Expr::Field(field) => is_place_expr(&field.base),
+    | Expr::Index(index) => is_place_expr(&index.expr),
+    | Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Deref(_)) => is_place_expr(&unary.expr),
+    | _ => false,
+  }
+}
+
 pub(super) fn call_last_ident(call: &ExprCall) -> Option<String> {
   let Expr::Path(path) = strip_parens(&call.func) else {
     return None;
@@ -332,7 +344,7 @@ impl<'ast> syn::visit::Visit<'ast> for ScopeFinder {
   }
 
   fn visit_expr_reference(&mut self, reference: &'ast syn::ExprReference) {
-    if self.include_refs {
+    if self.include_refs || !is_place_expr(&reference.expr) {
       syn::visit::visit_expr_reference(self, reference);
     }
   }

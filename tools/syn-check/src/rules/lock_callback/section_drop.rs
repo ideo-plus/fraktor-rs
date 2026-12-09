@@ -3,8 +3,8 @@ mod capture;
 use std::collections::{BTreeMap, BTreeSet};
 
 use capture::{
-  captures_by_value, closure_param_names, collect_pat_names, is_known_non_locking_with, is_wrapper_callee,
-  mentions_any, mentions_any_block, remove_pat_names, single_pat_ident,
+  captures_by_value, closure_param_names, collect_pat_names, is_known_non_locking_with, is_place_expr,
+  is_wrapper_callee, mentions_any, mentions_any_block, remove_pat_names, single_pat_ident,
 };
 use syn::{Block, Expr, ExprCall, ExprClosure, ExprIf, ExprMatch, ExprMethodCall, Member, Pat, Path, Stmt};
 use syn_check_judge::section_drop::{PathFate, discard_fate, join_fate};
@@ -271,7 +271,15 @@ impl<'c> Evaluator<'c> {
         let fields = expr_struct.fields.iter().map(|field| &field.expr).chain(expr_struct.rest.as_deref());
         self.eval_compound(fields, tracked, live, early)
       },
-      | Expr::Reference(_) => EvalOutcome { fate: ExprFate::None, live, diverges: false },
+      | Expr::Reference(reference) => {
+        if is_place_expr(&reference.expr) {
+          EvalOutcome { fate: ExprFate::None, live, diverges: false }
+        } else {
+          let out = self.eval_expr(&reference.expr, tracked, live, early);
+          let next_live = apply_discarded_stmt(out, early);
+          EvalOutcome { fate: ExprFate::None, live: next_live, diverges: out.diverges }
+        }
+      },
       | Expr::Unary(unary) => self.eval_expr(&unary.expr, tracked, live, early),
       | Expr::Field(field) => self.eval_expr(&field.base, tracked, live, early),
       | Expr::Binary(binary) => {
@@ -405,6 +413,9 @@ impl<'c> Evaluator<'c> {
       if is_storing {
         return EvalOutcome { fate: ExprFate::Stored, live: false, diverges: false };
       }
+      if method == "ok_or" {
+        return EvalOutcome { fate: ExprFate::Returned(ReturnSlots::ERR), live: false, diverges: false };
+      }
       return EvalOutcome { fate: ExprFate::Dropped, live: false, diverges: false };
     }
     if let ExprFate::Returned(slots) = recv.fate {
@@ -458,11 +469,11 @@ impl<'c> Evaluator<'c> {
     if callee == "Err" {
       return EvalOutcome { fate: ExprFate::Returned(ReturnSlots::ERR), live: false, diverges: false };
     }
-    if is_wrapper_callee(&callee) {
-      return EvalOutcome { fate: ExprFate::Returned(ReturnSlots::OTHER), live: false, diverges: false };
-    }
     if let Some(summary) = self.eval_free_helper(&func_path.path, &callee, call.args.len(), pos) {
       return EvalOutcome { fate: summary_to_expr_fate(summary), live: false, diverges: false };
+    }
+    if is_wrapper_callee(&callee) {
+      return EvalOutcome { fate: ExprFate::Returned(ReturnSlots::OTHER), live: false, diverges: false };
     }
     EvalOutcome { fate: ExprFate::Dropped, live: false, diverges: false }
   }
