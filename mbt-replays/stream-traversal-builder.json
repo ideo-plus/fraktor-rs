@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/traversal_builder.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "traversal_builder_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "traversal_builder_runs_replay",
+  "selection_tracking_issue": 1888
+}

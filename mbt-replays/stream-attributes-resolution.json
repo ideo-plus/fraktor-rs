@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/attributes_resolution.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "attributes_resolution_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "attributes_resolution_runs_replay",
+  "selection_tracking_issue": 1888
+}
