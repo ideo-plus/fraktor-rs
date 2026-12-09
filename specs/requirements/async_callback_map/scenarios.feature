@@ -9,7 +9,7 @@
     もし 開始前 invoke・onStart フラッシュ・実行中 invoke・停止・停止後 invokeWithFeedback を順に実行する
     ならば 開始前事象が先に配送され停止後にハンドラは実行されず detached 失敗が記録される
 
-  @SCN-SAM-002 @EARS-SAM-003 @EARS-SAM-004 @EARS-SAM-005 @EARS-SAM-007 @status:reverse-draft
+  @SCN-SAM-002 @EARS-SAM-003 @EARS-SAM-004 @EARS-SAM-005 @EARS-SAM-007 @EARS-SAM-008 @status:reverse-draft
   シナリオ: MapAsync と FoldAsync/ScanAsync が並列上限・順序・パーティション排他・完了待機を守る
     前提 MapAsync とパーティション状態は空である
     もし 別パーティションの 2 要素を投入し後続完了・先頭完了・順序放出・ScanAsync 初期値・FoldAsync 完了を実行する

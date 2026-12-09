@@ -10,6 +10,15 @@
 module throttle_token_bucket {
   pure val BURST_CAP = 2
 
+  // Throttle.scala:46-59 — rate validation and AutomaticMaximumBurst domain rules
+  pure def isValidThrottleRate(cost: int, perNanos: int): bool =
+    (cost > 0) and (perNanos > 0) and (perNanos >= cost)
+
+  pure def autoMaxBurst(nanosBetweenTokens: int): int =
+    if (nanosBetweenTokens > 0 and (100000000 / nanosBetweenTokens) >= 1)
+      (100000000 / nanosBetweenTokens)
+    else 1
+
   // mode: 0 = Shaping, 1 = Enforcing
   var mode: int
   var tokens: int
@@ -282,6 +291,10 @@ module throttle_token_bucket {
       .then(onTimerEmit)
       .expect(and {
         invariant,
+        isValidThrottleRate(1, 1000),
+        not(isValidThrottleRate(0, 1000)),
+        autoMaxBurst(50000000) == 2,
+        autoMaxBurst(200000000) == 1,
         emittedCount == 3,
         stageCompleted,
         not(hasDelayedElem),

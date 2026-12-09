@@ -104,7 +104,7 @@ negative_control_runs:
       Rust 負の対照へ接続する
   bugDelayExceedsCapWithoutFailTest:
     ears_ids:
-    - EARS-STT-003
+    - EARS-STT-005
     breaks:
     - delayFailRespectsCap
     mbt_excluded_reason: 壊れたモード。段 6A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 6B〜6G（#1893）で

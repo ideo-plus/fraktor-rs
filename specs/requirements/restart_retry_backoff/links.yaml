@@ -20,11 +20,13 @@ scenarios:
   SCN-SRR-001:
     quint_runs:
     - restartWindowResetAndLimitTest
+    - restartUpstreamFinishInBackoffTest
     quint_invariants:
     - restartCountNeverExceedsMax
     - noRestartWhenFinishingOrLimit
     quint_actions:
     - beginFinishing
+    - upstreamFinishInBackoff
     - innerFailScheduleRestart
     - restartTimerFire
     - markResetDeadlineOverdue

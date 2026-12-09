@@ -55,3 +55,10 @@ requirements:
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/Ops.scala:660-756
+- id: EARS-SAM-008
+  parent: SRS-SAM-003
+  pattern: ubiquitous
+  text: ScanAsync は、常に最初の通常結果を放出するより前に初期値 zero を下流へ放出しなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/Ops.scala:468-589

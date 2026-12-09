@@ -12,6 +12,9 @@ module async_callback_map {
   pure val MAX_PARALLELISM = 2
   pure val MAX_PRESTART = 2
 
+  // Ops.scala:1357 — parallelism configuration domain rule
+  pure def isValidParallelism(p: int): bool = p >= 1
+
   // AsyncCallback lifecycle: 0 = PreStart, 1 = Initialized, 2 = Stopped
   var cbPhase: int
   var preStartQueued: int
@@ -488,6 +491,39 @@ module async_callback_map {
     upstreamDone' = upstreamDone,
   }
 
+  // Ops.scala:1503-1620 — Unordered emit of head slot (opMode == 1), without ordered-sequence check
+  action emitHeadUnordered: bool = all {
+    not(stageFailed),
+    opMode == 1,
+    inFlight >= 1,
+    headReady,
+    cbPhase' = cbPhase,
+    preStartQueued' = preStartQueued,
+    preStartDelivered' = preStartDelivered,
+    runningDelivered' = runningDelivered,
+    handlerCalledAfterStop' = handlerCalledAfterStop,
+    runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
+    detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
+    inFlight' = inFlight - 1,
+    headPart' = if (inFlight == 2) secondPart else -1,
+    secondPart' = -1,
+    headSeq' = if (inFlight == 2) secondSeq else 0,
+    secondSeq' = 0,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
+    headReady' = if (inFlight == 2) secondReady else false,
+    secondReady' = false,
+    samePartConcurrent' = samePartConcurrent,
+    emittedOutOfOrder' = emittedOutOfOrder,
+    deciderEvaluationsForHead' = 0,
+    stageFailed' = stageFailed,
+    scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
+    foldFinalEmitted' = foldFinalEmitted,
+    upstreamDone' = upstreamDone,
+  }
+
   // Ops.scala:1329-1337,1403-1408 — Fail-fast on Stop with single cached decider evaluation
   action failSlotStop: bool = all {
     not(stageFailed),
@@ -627,6 +663,7 @@ module async_callback_map {
     completeHeadSlot,
     emitHeadOrdered,
     emitUnordered,
+    emitHeadUnordered,
     failSlotStop,
     emitScanZero,
     completeUpstreamAndFold,
@@ -950,9 +987,14 @@ module async_callback_map {
       .then(mapPushPartition1)
       .then(completeSecondSlot)
       .then(emitUnordered)
+      .then(completeHeadSlot)
+      .then(emitHeadUnordered)
+      .then(mapPushPartition0)
       .then(failSlotStop)
       .expect(and {
         invariant,
+        isValidParallelism(MAX_PARALLELISM),
+        not(isValidParallelism(0)),
         stageFailed,
         deciderEvaluationsForHead == 1,
       })

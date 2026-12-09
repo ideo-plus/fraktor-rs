@@ -15,7 +15,7 @@
     もし 要素投入・タイマーフラッシュ・連続投入による閾値フラッシュ・TakeWithin 完了を実行する
     ならば 空グループは放出されずバッファは上限未満に保たれ TakeWithin 後は放出されない
 
-  @SCN-STT-003 @EARS-STT-001 @status:reverse-draft
+  @SCN-STT-003 @EARS-STT-001 @EARS-STT-005 @status:reverse-draft
   シナリオ: タイムアウト満了でタイマーを閉じてステージ失敗へ遷移する
     前提 タイマーが予約済みである
     もし タイムアウト満了を実行する

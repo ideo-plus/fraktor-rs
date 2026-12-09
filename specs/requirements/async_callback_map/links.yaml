@@ -76,7 +76,9 @@ scenarios:
     - mapPushPartition0
     - mapPushPartition1
     - completeSecondSlot
+    - completeHeadSlot
     - emitUnordered
+    - emitHeadUnordered
     - failSlotStop
     mbt_replays:
     - mbt-replays/stream-async-callback-map.json
@@ -136,7 +138,7 @@ negative_control_runs:
       Rust 負の対照へ接続する
   bugScanEmitBeforeZeroTest:
     ears_ids:
-    - EARS-SAM-007
+    - EARS-SAM-008
     breaks:
     - scanZeroBeforeElems
     mbt_excluded_reason: 壊れたモード。段 6A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 6B〜6G（#1893）で

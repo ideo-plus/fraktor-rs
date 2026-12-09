@@ -13,6 +13,10 @@ module restart_retry_backoff {
   pure val MAX_RESTARTS = 2
   pure val MAX_RETRIES = 2
 
+  // RestartFlow.scala:305-312 — unlimited (maxR < 0) never reaches max restarts
+  pure def isMaxRestartsReached(count: int, maxR: int): bool =
+    (maxR >= 0) and (count >= maxR)
+
   // RestartWithBackoffLogic state
   var restartCount: int
   var resetDeadlineOverdue: bool
@@ -64,8 +68,9 @@ module restart_retry_backoff {
     }
   }
 
-  // RestartFlow.scala:292-299 — external upstream closes -> enters finishing (not yet terminated)
+  // RestartFlow.scala:292-299 — external upstream closes while running -> enters finishing (not yet terminated)
   action beginFinishing: bool = all {
+    not(inBackoff),
     not(finishing),
     not(restartTerminated),
     restartCount' = restartCount,
@@ -73,6 +78,24 @@ module restart_retry_backoff {
     inBackoff' = inBackoff,
     finishing' = true,
     restartTerminated' = restartTerminated,
+    restartedAfterLimitOrFinish' = restartedAfterLimitOrFinish,
+    elemInProgress' = elemInProgress,
+    retryNo' = retryNo,
+    extUpstreamClosed' = extUpstreamClosed,
+    retryStageFailed' = retryStageFailed,
+    retryStageCompleted' = retryStageCompleted,
+    completedWhileRetryInProgress' = completedWhileRetryInProgress,
+  }
+
+  // RestartFlow.scala:123-125 — EagerTerminateInput during backoff terminates stage immediately
+  action upstreamFinishInBackoff: bool = all {
+    inBackoff,
+    not(restartTerminated),
+    restartCount' = restartCount,
+    resetDeadlineOverdue' = resetDeadlineOverdue,
+    inBackoff' = false,
+    finishing' = true,
+    restartTerminated' = true,
     restartedAfterLimitOrFinish' = restartedAfterLimitOrFinish,
     elemInProgress' = elemInProgress,
     retryNo' = retryNo,
@@ -261,6 +284,7 @@ module restart_retry_backoff {
 
   action step: bool = any {
     beginFinishing,
+    upstreamFinishInBackoff,
     innerFailScheduleRestart,
     restartTimerFire,
     markResetDeadlineOverdue,
@@ -346,7 +370,20 @@ module restart_retry_backoff {
       .then(innerFailTerminate)
       .expect(and {
         invariant,
+        not(isMaxRestartsReached(100, -1)),
+        isMaxRestartsReached(MAX_RESTARTS, MAX_RESTARTS),
         restartCount == 1,
+        finishing,
+        restartTerminated,
+      })
+
+  run restartUpstreamFinishInBackoffTest =
+    init
+      .then(innerFailScheduleRestart)
+      .then(upstreamFinishInBackoff)
+      .expect(and {
+        invariant,
+        not(inBackoff),
         finishing,
         restartTerminated,
       })
