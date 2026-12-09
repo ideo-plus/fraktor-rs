@@ -27,15 +27,19 @@ scenarios:
   SCN-CIO-001:
     quint_runs:
     - concatSequentialSwitchTest
+    - concatAndInterleaveUpstreamFailTest
     - interleaveSegmentSwitchAndFinishTest
+    - interleaveUpstreamFailTest
     quint_invariants:
     - concatNeverPullsFutureStream
     - interleaveCounterBoundedAndWraps
     quint_actions:
     - concatPush
     - concatActiveFinish
+    - concatUpstreamFail
     - interleavePush
     - interleaveActiveFinish
+    - interleaveUpstreamFail
     mbt_replays:
     - mbt-replays/stream-concat-interleave-orelse.json
     rust_tests: []

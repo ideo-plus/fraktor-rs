@@ -26,7 +26,7 @@ requirements:
 - id: EARS-ZUA-004
   parent: SRS-ZUA-002
   pattern: state_driven
-  text: Unzip でいずれかの下流出力が未要求の間、Unzip ステージは上流を pull せず片側キャンセル時に即キャンセルしなければならない。
+  text: Unzip で稼働中の下流出力に未要求が残る状態の間、Unzip ステージは上流を pull せず全下流出力がキャンセルされたときにのみステージをキャンセルしなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Graph.scala:1202-1238

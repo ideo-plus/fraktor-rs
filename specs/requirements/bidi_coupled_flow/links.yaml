@@ -23,7 +23,7 @@ scenarios:
   SCN-BCF-001:
     quint_runs:
     - uncoupledBidiIndependentChannelsTest
-    - coupledReverseFailAndCancelWitnessTest
+    - uncoupledFailAndCancelIndependentTest
     quint_invariants:
     - uncoupledChannelsStayIndependent
     quint_actions:
@@ -40,7 +40,7 @@ scenarios:
     quint_runs:
     - coupledCompletePropagatesTest
     - coupledFailPropagatesTest
-    - coupledCancelPropagatesTest
+    - coupledCancelCompletesOppositeOutputTest
     quint_invariants:
     - coupledAnyCompleteCompletesBoth
     - coupledAnyFailOrCancelPropagates
@@ -98,8 +98,8 @@ source_cases:
   - SCN-BCF-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/BidiFlowSpec.scala
   case: materialize to its value
-  scenarios:
-  - SCN-BCF-001
+  gaps:
+  - GAP-BCF-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/BidiFlowSpec.scala
   case: combine materialization values
   scenarios:
@@ -160,4 +160,8 @@ source_cases:
   case: allow for interleave cycle
   scenarios:
   - SCN-BCF-001
-gaps: []
+gaps:
+- id: GAP-BCF-001
+  kind: missing-in-quint
+  issue: '#1891'
+  note: BidiFlowSpec の materialized value 検証など終端独立性以外のケースは段 5B の Pekko Spec 移植で検証する

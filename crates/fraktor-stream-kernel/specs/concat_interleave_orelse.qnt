@@ -6,7 +6,7 @@
 // Sources:
 //   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Graph.scala:440-542,1364-1546
 //   - stream/src/main/scala/org/apache/pekko/stream/impl/{Single,Repeat,Failed,Iterable}Concat.scala
-//   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Flow.scala:3414-3495,3657-3915
+//   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Flow.scala:3414-3915
 module concat_interleave_orelse {
   // opKind fixed at init: 0 = Concat, 1 = Interleave, 2 = OrElse
   var opKind: int
@@ -89,6 +89,25 @@ module concat_interleave_orelse {
     orElseSwitchedOnError' = orElseSwitchedOnError,
   }
 
+  // Graph.scala:1432-1448 — Concat fails immediately when any upstream (including non-active) fails.
+  action concatUpstreamFail: bool = all {
+    opKind == 0,
+    stageState == 0,
+    not(in0Closed) or not(in1Closed),
+    opKind' = opKind,
+    eagerClose' = eagerClose,
+    segSize' = segSize,
+    segCount' = segCount,
+    activeIdx' = activeIdx,
+    in0Closed' = true,
+    in1Closed' = true,
+    primaryPushed' = primaryPushed,
+    secondaryCancelled' = secondaryCancelled,
+    stageState' = 2,
+    concatPulledFuture' = concatPulledFuture,
+    orElseSwitchedOnError' = orElseSwitchedOnError,
+  }
+
   // Graph.scala:514-518 — Interleave pushes and switches when counter == segmentSize.
   action interleavePush: bool = all {
     opKind == 1,
@@ -137,6 +156,25 @@ module concat_interleave_orelse {
       concatPulledFuture' = concatPulledFuture,
       orElseSwitchedOnError' = orElseSwitchedOnError,
     }
+  }
+
+  // Graph.scala:511-531 — Interleave fails immediately when any upstream fails.
+  action interleaveUpstreamFail: bool = all {
+    opKind == 1,
+    stageState == 0,
+    not(in0Closed) or not(in1Closed),
+    opKind' = opKind,
+    eagerClose' = eagerClose,
+    segSize' = segSize,
+    segCount' = segCount,
+    activeIdx' = activeIdx,
+    in0Closed' = true,
+    in1Closed' = true,
+    primaryPushed' = primaryPushed,
+    secondaryCancelled' = secondaryCancelled,
+    stageState' = 2,
+    concatPulledFuture' = concatPulledFuture,
+    orElseSwitchedOnError' = orElseSwitchedOnError,
   }
 
   // Graph.scala:1511-1518 — OrElse primary pushes first element and cancels secondary.
@@ -240,8 +278,10 @@ module concat_interleave_orelse {
   action step: bool = any {
     concatPush,
     concatActiveFinish,
+    concatUpstreamFail,
     interleavePush,
     interleaveActiveFinish,
+    interleaveUpstreamFail,
     orElsePrimaryPush,
     orElsePrimaryFinish,
     orElsePrimaryFail,
@@ -252,7 +292,7 @@ module concat_interleave_orelse {
   // --- Invariants ---
 
   val concatNeverPullsFutureStream =
-    not(concatPulledFuture) and ((opKind == 0 and activeIdx == 1) implies in0Closed)
+    not(concatPulledFuture) and ((opKind == 0 and activeIdx == 1 and stageState != 2) implies in0Closed)
 
   val interleaveCounterBoundedAndWraps =
     (opKind == 1) implies (segCount >= 0 and segCount < segSize)
@@ -365,12 +405,22 @@ module concat_interleave_orelse {
       .then(concatActiveFinish)
       .expect(invariant and stageState == 1)
 
+  run concatAndInterleaveUpstreamFailTest =
+    initOp(0, false, 1)
+      .then(concatUpstreamFail)
+      .expect(invariant and stageState == 2)
+
   run interleaveSegmentSwitchAndFinishTest =
     initOp(1, false, 2)
       .then(interleavePush)
       .then(interleavePush)
       .then(interleaveActiveFinish)
       .expect(invariant and activeIdx == 0 and segCount == 0)
+
+  run interleaveUpstreamFailTest =
+    initOp(1, false, 2)
+      .then(interleaveUpstreamFail)
+      .expect(invariant and stageState == 2)
 
   run orElsePrimaryCancelsSecondaryTest =
     initOp(2, false, 1)

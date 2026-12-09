@@ -7,6 +7,8 @@
 //   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Graph.scala:1086-1362
 //   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Flow.scala:3222-3395
 //   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ZipWithIndex.scala:24-67
+//   - stream/src/main/boilerplate/org/apache/pekko/stream/scaladsl/UnzipWithApply.scala.template:60-103
+//   - stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphUnzipSpec.scala:86-107
 module zip_unzip_alignment {
   // opKind fixed at init: 0 = Zip/ZipWith/ZipN, 1 = ZipAll, 2 = ZipLatest, 3 = Unzip
   var opKind: int
@@ -108,9 +110,9 @@ module zip_unzip_alignment {
     unzipPulledEarly' = unzipPulledEarly,
   }
 
-  // Graph.scala:1293-1362 — Zip emits iff both inputs available.
+  // Graph.scala:1293-1362, Flow.scala:3235-3260 — Zip and ZipAll emit normal pair when both available.
   action zipEmitPair: bool = all {
-    opKind == 0,
+    opKind == 0 or opKind == 1,
     stageState == 0,
     in0Avail,
     in1Avail,
@@ -127,7 +129,9 @@ module zip_unzip_alignment {
     out0Closed' = out0Closed,
     out1Closed' = out1Closed,
     upPulled' = upPulled,
-    stageState' = if (in0Closed or in1Closed) 1 else 0,
+    stageState' = if (opKind == 0 and (in0Closed or in1Closed)) 1
+                  else if (opKind == 1 and in0Closed and in1Closed) 1
+                  else 0,
     emitCount' = emitCount + 1,
     zipEmittedIncomplete' = zipEmittedIncomplete,
     unzipPulledEarly' = unzipPulledEarly,
@@ -157,7 +161,7 @@ module zip_unzip_alignment {
     unzipPulledEarly' = unzipPulledEarly,
   }
 
-  // Flow.scala:3235-3260 — ZipAll: one side closes, stage stays running until both close.
+  // Flow.scala:3235-3260 — ZipAll: side 0 closes; completes iff both closed and no buffered elements.
   action zipAllClose0: bool = all {
     opKind == 1,
     stageState == 0,
@@ -175,17 +179,41 @@ module zip_unzip_alignment {
     out0Closed' = out0Closed,
     out1Closed' = out1Closed,
     upPulled' = upPulled,
-    stageState' = if (in1Closed) 1 else 0,
+    stageState' = if (in1Closed and not(in0Avail) and not(in1Avail)) 1 else 0,
     emitCount' = emitCount,
     zipEmittedIncomplete' = zipEmittedIncomplete,
     unzipPulledEarly' = unzipPulledEarly,
   }
 
+  // Flow.scala:3235-3260 — ZipAll: side 1 closes; completes iff both closed and no buffered elements.
+  action zipAllClose1: bool = all {
+    opKind == 1,
+    stageState == 0,
+    not(in1Closed),
+    opKind' = opKind,
+    eagerComplete' = eagerComplete,
+    in0Avail' = in0Avail,
+    in1Avail' = in1Avail,
+    in0Closed' = in0Closed,
+    in1Closed' = true,
+    in0Seen' = in0Seen,
+    in1Seen' = in1Seen,
+    out0Pulled' = out0Pulled,
+    out1Pulled' = out1Pulled,
+    out0Closed' = out0Closed,
+    out1Closed' = out1Closed,
+    upPulled' = upPulled,
+    stageState' = if (in0Closed and not(in0Avail) and not(in1Avail)) 1 else 0,
+    emitCount' = emitCount,
+    zipEmittedIncomplete' = zipEmittedIncomplete,
+    unzipPulledEarly' = unzipPulledEarly,
+  }
+
+  // Flow.scala:3235-3260 — ZipAll padded emit when one side is closed & drained and other has an element.
   action zipAllEmitPadded: bool = all {
     opKind == 1,
     stageState == 0,
-    in0Closed,
-    in1Avail,
+    (in0Closed and not(in0Avail) and in1Avail) or (in1Closed and not(in1Avail) and in0Avail),
     opKind' = opKind,
     eagerComplete' = eagerComplete,
     in0Avail' = false,
@@ -199,7 +227,7 @@ module zip_unzip_alignment {
     out0Closed' = out0Closed,
     out1Closed' = out1Closed,
     upPulled' = upPulled,
-    stageState' = stageState,
+    stageState' = if (in0Closed and in1Closed) 1 else 0,
     emitCount' = emitCount + 1,
     zipEmittedIncomplete' = zipEmittedIncomplete,
     unzipPulledEarly' = unzipPulledEarly,
@@ -225,13 +253,61 @@ module zip_unzip_alignment {
     out0Closed' = out0Closed,
     out1Closed' = out1Closed,
     upPulled' = upPulled,
-    stageState' = stageState,
+    stageState' = if (in0Closed and in1Closed) 1 else 0,
     emitCount' = emitCount + 1,
     zipEmittedIncomplete' = zipEmittedIncomplete,
     unzipPulledEarly' = unzipPulledEarly,
   }
 
-  // Graph.scala:1202-1238 — Unzip pulls upstream only when both outputs pulled.
+  // GraphZipLatestWithSpec:121-184 — ZipLatest input 0 closes; completes if eagerComplete,
+  // or if input 0 never emitted, or if both inputs closed.
+  action zipLatestClose0: bool = all {
+    opKind == 2,
+    stageState == 0,
+    not(in0Closed),
+    opKind' = opKind,
+    eagerComplete' = eagerComplete,
+    in0Avail' = in0Avail,
+    in1Avail' = in1Avail,
+    in0Closed' = true,
+    in1Closed' = in1Closed,
+    in0Seen' = in0Seen,
+    in1Seen' = in1Seen,
+    out0Pulled' = out0Pulled,
+    out1Pulled' = out1Pulled,
+    out0Closed' = out0Closed,
+    out1Closed' = out1Closed,
+    upPulled' = upPulled,
+    stageState' = if (eagerComplete or not(in0Seen) or in1Closed) 1 else 0,
+    emitCount' = emitCount,
+    zipEmittedIncomplete' = zipEmittedIncomplete,
+    unzipPulledEarly' = unzipPulledEarly,
+  }
+
+  action zipLatestClose1: bool = all {
+    opKind == 2,
+    stageState == 0,
+    not(in1Closed),
+    opKind' = opKind,
+    eagerComplete' = eagerComplete,
+    in0Avail' = in0Avail,
+    in1Avail' = in1Avail,
+    in0Closed' = in0Closed,
+    in1Closed' = true,
+    in0Seen' = in0Seen,
+    in1Seen' = in1Seen,
+    out0Pulled' = out0Pulled,
+    out1Pulled' = out1Pulled,
+    out0Closed' = out0Closed,
+    out1Closed' = out1Closed,
+    upPulled' = upPulled,
+    stageState' = if (eagerComplete or not(in1Seen) or in0Closed) 1 else 0,
+    emitCount' = emitCount,
+    zipEmittedIncomplete' = zipEmittedIncomplete,
+    unzipPulledEarly' = unzipPulledEarly,
+  }
+
+  // UnzipWithApply.scala.template:76-82 — Unzip pulls upstream only when all open outputs have pulled.
   action unzipPull0: bool = all {
     opKind == 3,
     stageState == 0,
@@ -249,7 +325,7 @@ module zip_unzip_alignment {
     out1Pulled' = out1Pulled,
     out0Closed' = out0Closed,
     out1Closed' = out1Closed,
-    upPulled' = if (out1Pulled) true else upPulled,
+    upPulled' = if (out1Pulled or out1Closed) true else upPulled,
     stageState' = stageState,
     emitCount' = emitCount,
     zipEmittedIncomplete' = zipEmittedIncomplete,
@@ -273,14 +349,15 @@ module zip_unzip_alignment {
     out1Pulled' = true,
     out0Closed' = out0Closed,
     out1Closed' = out1Closed,
-    upPulled' = if (out0Pulled) true else upPulled,
+    upPulled' = if (out0Pulled or out0Closed) true else upPulled,
     stageState' = stageState,
     emitCount' = emitCount,
     zipEmittedIncomplete' = zipEmittedIncomplete,
     unzipPulledEarly' = unzipPulledEarly,
   }
 
-  // Graph.scala:1202-1238 — Unzip cancels stage as soon as any downstream cancels.
+  // UnzipWithApply.scala.template:84-90, GraphUnzipSpec:86-107 —
+  // Unzip cancels stage ONLY when all downstreams have cancelled; single downstream cancel keeps other open.
   action unzipCancel1: bool = all {
     opKind == 3,
     stageState == 0,
@@ -293,12 +370,35 @@ module zip_unzip_alignment {
     in1Closed' = in1Closed,
     in0Seen' = in0Seen,
     in1Seen' = in1Seen,
-    out0Pulled' = false,
+    out0Pulled' = out0Pulled,
     out1Pulled' = false,
     out0Closed' = out0Closed,
     out1Closed' = true,
-    upPulled' = false,
-    stageState' = 2,
+    upPulled' = if (out0Closed) false else if (out0Pulled) true else upPulled,
+    stageState' = if (out0Closed) 2 else 0,
+    emitCount' = emitCount,
+    zipEmittedIncomplete' = zipEmittedIncomplete,
+    unzipPulledEarly' = unzipPulledEarly,
+  }
+
+  action unzipCancel0: bool = all {
+    opKind == 3,
+    stageState == 0,
+    not(out0Closed),
+    opKind' = opKind,
+    eagerComplete' = eagerComplete,
+    in0Avail' = in0Avail,
+    in1Avail' = in1Avail,
+    in0Closed' = in0Closed,
+    in1Closed' = in1Closed,
+    in0Seen' = in0Seen,
+    in1Seen' = in1Seen,
+    out0Pulled' = false,
+    out1Pulled' = out1Pulled,
+    out0Closed' = true,
+    out1Closed' = out1Closed,
+    upPulled' = if (out1Closed) false else if (out1Pulled) true else upPulled,
+    stageState' = if (out1Closed) 2 else 0,
     emitCount' = emitCount,
     zipEmittedIncomplete' = zipEmittedIncomplete,
     unzipPulledEarly' = unzipPulledEarly,
@@ -330,10 +430,14 @@ module zip_unzip_alignment {
     zipEmitPair,
     zipUpstream0Finish,
     zipAllClose0,
+    zipAllClose1,
     zipAllEmitPadded,
     zipLatestEmit,
+    zipLatestClose0,
+    zipLatestClose1,
     unzipPull0,
     unzipPull1,
+    unzipCancel0,
     unzipCancel1,
     idle,
   }
@@ -348,10 +452,12 @@ module zip_unzip_alignment {
   val zipLatestWaitsInitialAllInputs =
     (opKind == 2 and emitCount > 0) implies (in0Seen and in1Seen)
 
+  // Unzip pulls upstream only when all OPEN outputs have pulled, and cancels stage only when ALL outputs closed.
   val unzipRequiresAllOutputsPulled =
     not(unzipPulledEarly) and
-    ((opKind == 3 and stageState == 0 and upPulled) implies (out0Pulled and out1Pulled)) and
-    ((opKind == 3 and (out0Closed or out1Closed)) implies stageState == 2)
+    ((opKind == 3 and stageState == 0 and upPulled) implies
+      ((out0Pulled or out0Closed) and (out1Pulled or out1Closed))) and
+    ((opKind == 3 and out0Closed and out1Closed) implies stageState == 2)
 
   val invariant = and {
     zipNeverEmitsWithoutAllInputs,
@@ -438,6 +544,7 @@ module zip_unzip_alignment {
     opKind == 3,
     stageState == 0,
     not(out1Pulled),
+    not(out1Closed),
     opKind' = opKind,
     eagerComplete' = eagerComplete,
     in0Avail' = in0Avail,
@@ -478,27 +585,41 @@ module zip_unzip_alignment {
       .then(zipUpstream0Finish)
       .expect(invariant and emitCount == 1 and stageState == 1)
 
-  run zipAllContinuesWithPaddingTest =
+  run zipAllNormalPairThenPadAndCompleteTest =
     initOp(1, false)
+      .then(zipPush0)
+      .then(zipPush1)
+      .then(zipEmitPair)
       .then(zipAllClose0)
       .then(zipPush1)
       .then(zipAllEmitPadded)
-      .expect(invariant and stageState == 0 and emitCount == 1)
+      .then(zipAllClose1)
+      .expect(invariant and stageState == 1 and emitCount == 2)
 
-  run zipLatestEmitsAfterBothSeenTest =
+  run zipLatestNonEagerAndEagerCloseTest =
     initOp(2, false)
       .then(zipPush0)
       .then(zipPush1)
       .then(zipLatestEmit)
-      .expect(invariant and emitCount == 1)
+      .then(zipLatestClose0)
+      .then(zipPush1)
+      .then(zipLatestEmit)
+      .then(zipLatestClose1)
+      .expect(invariant and stageState == 1 and emitCount == 2)
 
-  run unzipSyncPullAndCancelTest =
+  run unzipContinuesAfterOneCancelAndCancelsOnBothTest =
+    initOp(3, false)
+      .then(unzipCancel1)
+      .then(unzipPull0)
+      .then(unzipCancel0)
+      .then(idle)
+      .expect(invariant and stageState == 2)
+
+  run unzipBothOutputsPullSyncTest =
     initOp(3, false)
       .then(unzipPull0)
       .then(unzipPull1)
-      .then(unzipCancel1)
-      .then(idle)
-      .expect(invariant and stageState == 2)
+      .expect(invariant and upPulled and stageState == 0)
 
   // --- Negative-control runs ---
 

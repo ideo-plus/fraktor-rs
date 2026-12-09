@@ -22,7 +22,7 @@ requirements:
 - id: SRS-BCF-002
   parent: SRS-BCF-000
   title: CoupledTerminationBidi の双方向終端即伝播
-  description: CoupledTerminationBidi はいずれかのチャネルが完了・失敗・キャンセルされた瞬間に他方チャネルへ同一終端を伝播すること。
+  description: CoupledTerminationBidi はいずれかの入力が完了・失敗したとき他方へ完了・失敗を伝播し、通常の下流キャンセル時は残る入力をキャンセルし残る出力を完了すること。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/CoupledTerminationFlow.scala:21-51

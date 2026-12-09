@@ -10,7 +10,7 @@
     ならば 未揃い放出がなく ZipAll は片側完了のみで終了しない
 
   @SCN-ZUA-002 @EARS-ZUA-003 @EARS-ZUA-004 @status:reverse-draft
-  シナリオ: ZipLatest は両側初回到着後に放出し Unzip は両出力 pull 後に上流 pull し片側キャンセルで即終了する
+  シナリオ: ZipLatest は両側初回到着後に放出し Unzip は片側キャンセル後も残存出力を継続し全出力キャンセルで終了する
     前提 ZipLatest または Unzip が稼働している
-    もし ZipLatest で両側到着後に放出し Unzip で両出力 pull 後に片側キャンセルする
-    ならば 初回未揃い放出がなく Unzip の同期 pull と即キャンセルが守られる
+    もし ZipLatest で両側到着後に放出して完了し Unzip で片側キャンセル後に残存出力を pull して全出力キャンセルする
+    ならば 初回未揃い放出がなく Unzip の稼働全出力同期 pull と全出力キャンセル終了が守られる

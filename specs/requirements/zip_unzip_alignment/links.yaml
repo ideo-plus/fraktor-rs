@@ -32,7 +32,7 @@ scenarios:
   SCN-ZUA-001:
     quint_runs:
     - zipSyncPairAndCompleteTest
-    - zipAllContinuesWithPaddingTest
+    - zipAllNormalPairThenPadAndCompleteTest
     quint_invariants:
     - zipNeverEmitsWithoutAllInputs
     - zipAllCompletesOnlyWhenBothClosed
@@ -42,6 +42,7 @@ scenarios:
     - zipEmitPair
     - zipUpstream0Finish
     - zipAllClose0
+    - zipAllClose1
     - zipAllEmitPadded
     mbt_replays:
     - mbt-replays/stream-zip-unzip-alignment.json
@@ -51,8 +52,9 @@ scenarios:
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Flow.scala:3235-3260
   SCN-ZUA-002:
     quint_runs:
-    - zipLatestEmitsAfterBothSeenTest
-    - unzipSyncPullAndCancelTest
+    - zipLatestNonEagerAndEagerCloseTest
+    - unzipContinuesAfterOneCancelAndCancelsOnBothTest
+    - unzipBothOutputsPullSyncTest
     quint_invariants:
     - zipLatestWaitsInitialAllInputs
     - unzipRequiresAllOutputsPulled
@@ -60,8 +62,11 @@ scenarios:
     - zipPush0
     - zipPush1
     - zipLatestEmit
+    - zipLatestClose0
+    - zipLatestClose1
     - unzipPull0
     - unzipPull1
+    - unzipCancel0
     - unzipCancel1
     mbt_replays:
     - mbt-replays/stream-zip-unzip-alignment.json

@@ -21,8 +21,9 @@ requirements:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Flow.scala:3235-3260
 - id: SRS-ZUA-002
   parent: SRS-ZUA-000
-  title: ZipLatest の初回全揃いと Unzip の全出力同期 pull・即キャンセル
-  description: ZipLatest は初回全揃い後のみ放出し、Unzip は全出力 pull で上流を pull し片側キャンセルで即キャンセルすること。
+  title: ZipLatest の初回全揃いと Unzip の稼働全出力同期 pull・全出力キャンセル終了
+  description: ZipLatest は初回全揃い後のみ放出し eagerComplete に従って終了し、Unzip は稼働中の全出力 pull で上流を
+    pull し全出力がキャンセルされたときにステージをキャンセルすること。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Graph.scala:1111-1238

@@ -11,6 +11,8 @@ quint:
   - idle
   - mutantStep
   - initOp
+  - arrive0With
+  - arrive1With
 pekko:
   ref: v2.0.0
   commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
@@ -28,6 +30,7 @@ scenarios:
   SCN-FMV-001:
     quint_runs:
     - mergeEagerCompleteTest
+    - mergeNormalBothFinishTest
     - mergePreferredSelectsPrimaryTest
     - mergePrioritizedSelectsAvailableTest
     quint_invariants:
@@ -40,6 +43,7 @@ scenarios:
     - mergePreferredPick
     - mergePrioritizedPick
     - upstream0Finish
+    - upstream1Finish
     mbt_replays:
     - mbt-replays/stream-fanin-merge-variants.json
     rust_tests: []
@@ -47,9 +51,9 @@ scenarios:
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Graph.scala:100-435
   SCN-FMV-002:
     quint_runs:
-    - mergeLatestWaitsBothInputsTest
+    - mergeLatestEmitsEachUpdateAfterAllReadyTest
     - mergeSequenceOrdersAndFailsOnAnomalyTest
-    - mergeSortedEmitsMinTest
+    - mergeSortedComparesAndPassesThroughTest
     quint_invariants:
     - mergeLatestEmitsOnlyAfterAllReady
     - mergeSequenceStrictMonotonicOrFails
