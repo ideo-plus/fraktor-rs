@@ -38,8 +38,8 @@ impl SupervisorDecision {
   /// For plain `Restart` (`is_backoff == false`):
   /// - Unlimited restarts (`max_restarts == None`) or zero limit (`Some(0)`) propagate immediately to
   ///   prevent an infinite synchronous restart loop.
-  /// - A finite limit `Some(m)` with `count.saturating_add(1) >= m` propagates unconditionally
-  ///   (even when the time window expired) so synchronous start retries always terminate.
+  /// - A finite limit `Some(m)` with `count >= m` propagates unconditionally (even when the time
+  ///   window expired) so synchronous start retries allow exactly `m` restarts and always terminate.
   /// - Otherwise prepares a restart.
   ///
   /// For `Backoff` (`is_backoff == true`): stops with `FailStopped` once
@@ -60,7 +60,7 @@ impl SupervisorDecision {
     match max_restarts {
       | None | Some(0) => Self::Propagate,
       | Some(limit) => {
-        if count.saturating_add(1) >= limit {
+        if count >= limit {
           Self::Propagate
         } else {
           Self::PrepareRestart

@@ -62,8 +62,7 @@ def
         ok
           internal.supervision.supervisor_decision.SupervisorDecision.Propagate
       | _ =>
-        let i ← lift (core.num.U32.saturating_add count 1#u32)
-        if i >= limit
+        if count >= limit
         then
           ok
             internal.supervision.supervisor_decision.SupervisorDecision.Propagate

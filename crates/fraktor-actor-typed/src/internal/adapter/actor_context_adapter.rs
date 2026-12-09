@@ -194,12 +194,12 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     T: PartialEq,
   {
     let target = Self::to_classic(other);
+    self.classic.watch_with(&target, CarriedMessage::new(message));
     let removed = {
       let mut watched = self.state.watched_refs.lock();
       watched.iter().position(|existing| existing == &target).map(|idx| watched.swap_remove(idx))
     };
     drop(removed);
-    self.classic.watch_with(&target, CarriedMessage::new(message));
   }
 
   fn log(&self) -> &dyn ActorLogger {

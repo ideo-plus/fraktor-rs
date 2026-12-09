@@ -574,7 +574,8 @@ fn live_restart_with_tiny_window_start_failure_terminates_without_overflow() {
   );
   let probe = kit.create_test_probe::<()>();
   probe.expect_terminated(&actor);
-  assert_eq!(starts.load(Ordering::SeqCst), 2);
+  // 1 initial start + 2 restarts allowed by with_limit(2, 1ns).
+  assert_eq!(starts.load(Ordering::SeqCst), 3);
 }
 
 #[test]
@@ -584,6 +585,7 @@ fn live_outer_resume_on_inner_backoff_start_failure_clears_restarting_state() {
   let starts_c = Arc::clone(&starts);
   let started_probe = kit.create_test_probe::<usize>();
   let started_reply = started_probe.actor_ref().clone();
+  let unhandled_probe = kit.create_unhandled_message_probe();
 
   let inner = Behaviors::supervise(Behaviors::try_setup::<&'static str, _>(move |_ctx| {
     let gen = starts_c.fetch_add(1, Ordering::SeqCst) + 1;
@@ -608,9 +610,13 @@ fn live_outer_resume_on_inner_backoff_start_failure_clears_restarting_state() {
   assert_eq!(started_probe.receive_message(), 1);
   actor.tell("fail1");
   assert_eq!(started_probe.receive_message(), 2);
-  // After outer Resume handles Exc2, inner must no longer be stuck in restarting/stashing state.
+  // After outer Resume handles Exc2, inner must no longer be stuck in restarting/stashing state:
+  // all three follow-up messages pass through to the resumed empty behavior (3 UnhandledMessages)
+  // rather than being swallowed or dropped by the restart stash buffer.
   actor.tell("after-1");
   actor.tell("after-2");
   actor.tell("after-3");
+  let unhandled = unhandled_probe.receive_messages(3);
+  assert_eq!(unhandled.len(), 3);
   started_probe.expect_no_message_within(Duration::from_millis(50));
 }
