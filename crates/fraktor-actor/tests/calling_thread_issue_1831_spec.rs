@@ -64,8 +64,11 @@ struct RecordingActor {
 }
 
 impl Actor for RecordingActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(&value) = message.downcast_ref::<i64>() {
+      // Exercise a reentrant system API call (`Executor::lend`) while running
+      // under per-actor `ctdLock` (even when another thread holds the permit).
+      assert!(!context.system().is_actor_terminated(&context.self_ref()));
       let mut log = self.log.lock().unwrap();
       log.messages.push(value);
       log.threads.push(thread::current().id());

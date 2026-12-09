@@ -3943,7 +3943,7 @@ impl SharedTables {
     let parent_mailbox =
       self.inner.with(|s| Self::commit_actor_entry(s, Some(&parent), &label, &self_ref, &strategy, origin, entry));
     if !deferred {
-      self.finish_installed_actor(&mailbox, Some(parent), parent_mailbox, &parent_path, &self_ref);
+      self.finish_installed_actor(&mailbox, Some(parent), parent_mailbox, &parent_path, &self_ref, None);
     }
     self_ref
   }
@@ -3985,6 +3985,7 @@ impl SharedTables {
     parent_mailbox: Option<Arc<Mailbox<ActorCell>>>,
     parent_path: &ActorPath,
     self_ref: &ActorRef,
+    spawn_ctd_guard: Option<CtdLockGuard<'_>>,
   ) {
     // The inherited suspends are queued behind `Create` before the mailbox
     // is scheduled, as Pekko's `makeChild` suspends the child before
@@ -3999,6 +4000,9 @@ impl SharedTables {
         mailbox.system_enqueue(SystemMessage::Suspend).ok();
       }
     }
+    // Release the per-actor spawn ctdLock guard only after `ActorHandle`
+    // attachment and `Create` + inherited `Suspend` enqueues have completed.
+    drop(spawn_ctd_guard);
     Mailbox::schedule(mailbox);
     // Pekko's `ActorCell.init` sends the parent `Supervise` after `Create`.
     // The child's mailbox is already pointed, so the parent's turn only logs
@@ -4361,6 +4365,19 @@ impl SharedTables {
       deferred_pool: None,
       child_names: ChildNames::default(),
     };
+    // Hold only THIS new CallingThread test actor's `ctdLock` across name
+    // publication until `ActorHandle` attachment and `Create` enqueue finish,
+    // so concurrent `ActorSelection` sends cannot run the actor before `Create`
+    // while unrelated CallingThread actors stay unblocked (#2224).
+    #[cfg(feature = "test-support")]
+    let spawn_ctd_guard = if test_handle.is_some() && mailbox.runs_on_calling_thread() {
+      let context = self.effective_context_key();
+      mailbox.ctd_lock.try_acquire(context).then_some(CtdLockGuard { mailbox: &mailbox, context })
+    } else {
+      None
+    };
+    #[cfg(not(feature = "test-support"))]
+    let spawn_ctd_guard: Option<CtdLockGuard<'_>> = None;
     if require_unique_name {
       if self.tree.try_insert_cell(&parent_path, label.clone(), self_ref.clone()).is_err() {
         drop(mailbox.close());
@@ -4417,7 +4434,9 @@ impl SharedTables {
       drop(mailbox.attach_handle(handle));
     }
     if !deferred {
-      self.finish_installed_actor(&mailbox, parent, parent_mailbox, &parent_path, &self_ref);
+      self.finish_installed_actor(&mailbox, parent, parent_mailbox, &parent_path, &self_ref, spawn_ctd_guard);
+    } else {
+      drop(spawn_ctd_guard);
     }
     Ok(self_ref)
   }
@@ -9833,6 +9852,7 @@ impl Executor {
     let context = declared.filter(|c| *c != usize::MAX).or_else(|| executor.effective_context_id()).unwrap_or(0);
     let failure_on_unwind = TerminationCallbackFailureOnUnwind { shared: executor, context };
     let holder = permit.is_some().then(|| gate.record_holder(declared));
+    let ct_context = permit.is_none().then(|| gate.record_calling_thread_context(declared));
     let result = match crate::kernel::execution_host::catch_unwind(|| {
       if executor.fatal.load(Ordering::Acquire) {
         executor.finish_termination();
@@ -9845,6 +9865,7 @@ impl Executor {
     };
     executor.finish_fatal_termination();
     executor.finish_if_ready();
+    drop(ct_context);
     drop(holder);
     let (callbacks, catcher, pending_completion, callback_failure) = executor.inner.with(|s| {
       let callback_failure = s.termination_callback_failures.remove(&context);

@@ -40,6 +40,7 @@ mod tests;
 /// the permit. A boundary that names a context with this value is treated
 /// as one that cannot tell contexts apart.
 const NO_HOLDER: usize = usize::MAX;
+const MAX_CT_CONTEXTS: usize = 8;
 
 /// The longest a waiter sleeps on its signal before it looks again whether
 /// the permit was handed over. The hand-over raises the signal, so this
@@ -94,6 +95,26 @@ pub(crate) struct GatedExecutor {
   calling_thread_entries: AtomicUsize,
   /// How many callers wait for a calling-thread run to give the permit back.
   calling_thread_waiters: AtomicUsize,
+  /// Execution contexts currently running a calling-thread actor under a
+  /// per-actor `ctdLock` without holding the system permit (`holder` stays
+  /// owned by the permit holder). Enables reentrant system API calls on those
+  /// threads without deadlocking against the permit holder (#2224).
+  calling_thread_contexts: [AtomicUsize; MAX_CT_CONTEXTS],
+}
+
+/// Keeps a permit-less calling-thread execution context registered for
+/// reentrant `Executor::lend` checks until the calling-thread run ends (#2224).
+pub(crate) struct CallingThreadContextGuard<'a> {
+  gate: &'a GatedExecutor,
+  slot: Option<usize>,
+}
+
+impl Drop for CallingThreadContextGuard<'_> {
+  fn drop(&mut self) {
+    if let Some(slot) = self.slot {
+      self.gate.calling_thread_contexts[slot].store(NO_HOLDER, Ordering::Release);
+    }
+  }
 }
 
 /// Marks a run of a calling-thread mailbox that takes the permit of its
@@ -227,6 +248,7 @@ impl GatedExecutor {
       calling_thread_runs: AtomicUsize::new(0),
       calling_thread_entries: AtomicUsize::new(0),
       calling_thread_waiters: AtomicUsize::new(0),
+      calling_thread_contexts: [const { AtomicUsize::new(NO_HOLDER) }; MAX_CT_CONTEXTS],
     }
   }
 
@@ -308,15 +330,17 @@ impl GatedExecutor {
     loop {
       let entries = self.calling_thread_entries.load(Ordering::SeqCst);
       let runs = self.calling_thread_runs.load(Ordering::SeqCst);
-      if let Some(guard) = self.permit.try_lock() {
-        // Counted until the permit is taken, so that no one finds it free
-        // ahead of this waiter.
-        drop(waiting);
-        return Permit::Refusing { _guard: guard };
-      }
-      if runs == 0 && self.calling_thread_entries.load(Ordering::SeqCst) == entries {
-        drop(waiting);
-        panic!("already borrowed: re-entrant or concurrent use");
+      if runs == 0 {
+        if let Some(guard) = self.permit.try_lock() {
+          // Counted until the permit is taken, so that no one finds it free
+          // ahead of this waiter.
+          drop(waiting);
+          return Permit::Refusing { _guard: guard };
+        }
+        if self.calling_thread_entries.load(Ordering::SeqCst) == entries {
+          drop(waiting);
+          panic!("already borrowed: re-entrant or concurrent use");
+        }
       }
       if waiting.is_none() {
         waiting = Some(CallingThreadWaiter::join(self));
@@ -397,9 +421,30 @@ impl GatedExecutor {
   }
 
   /// Returns whether `context` holds the permit further out on its call
-  /// stack. No context, `None`, never does.
+  /// stack, or is currently inside a permit-less calling-thread run. No
+  /// context, `None`, never does.
   pub(crate) fn is_held_by(&self, context: Option<usize>) -> bool {
-    context.is_some_and(|context| context != NO_HOLDER && self.holder.load(Ordering::Acquire) == context)
+    context.is_some_and(|context| {
+      context != NO_HOLDER
+        && (self.holder.load(Ordering::Acquire) == context
+          || self.calling_thread_contexts.iter().any(|slot| slot.load(Ordering::Acquire) == context))
+    })
+  }
+
+  /// Registers `context` as an active permit-less calling-thread runner
+  /// without overwriting `holder`, so reentrant `Executor::lend` calls from
+  /// that handler reuse executor access without deadlocking on the permit
+  /// holder (#2224).
+  pub(crate) fn record_calling_thread_context(&self, context: Option<usize>) -> CallingThreadContextGuard<'_> {
+    let Some(context) = context.filter(|context| *context != NO_HOLDER) else {
+      return CallingThreadContextGuard { gate: self, slot: None };
+    };
+    for (idx, slot) in self.calling_thread_contexts.iter().enumerate() {
+      if slot.compare_exchange(NO_HOLDER, context, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+        return CallingThreadContextGuard { gate: self, slot: Some(idx) };
+      }
+    }
+    CallingThreadContextGuard { gate: self, slot: None }
   }
 
   /// Records `context` as the holder of the permit just taken, for as long
