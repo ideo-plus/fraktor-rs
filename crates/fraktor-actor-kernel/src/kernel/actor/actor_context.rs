@@ -317,7 +317,7 @@ impl<'a> ActorContext<'a> {
       | Running::Frame { frame, .. } => frame(self, message),
       | Running::Receive => initial.receive(self, message),
     }
-    restore.finish();
+    drop(restore);
     self.current_message = None;
     self.delivery_mdc = None;
   }
@@ -915,32 +915,26 @@ impl<'a> ActorContext<'a> {
 /// it was taken from, and the stack outlives both.
 struct RunningRestore {
   stack: *mut BehaviorStack,
-  running: Option<Running>,
+  running: core::mem::ManuallyDrop<Running>,
 }
 
 impl RunningRestore {
   fn new(stack: *mut BehaviorStack, running: Running) -> Self {
-    Self { stack, running: Some(running) }
+    Self { stack, running: core::mem::ManuallyDrop::new(running) }
   }
 
   fn running(&mut self) -> &mut Running {
-    self.running.as_mut().expect("the taken head is held until the delivery ends")
-  }
-
-  /// Puts the head back into its slot, as
-  /// [`BehaviorStack::finish_running`] does at the end of a delivery.
-  fn finish(&mut self) {
-    if let Some(running) = self.running.take() {
-      // SAFETY: the pointer names the stack of the context this guard
-      // was taken from, which outlives the guard, and no other borrow
-      // of that stack is alive here.
-      unsafe { &mut *self.stack }.finish_running(running);
-    }
+    &mut self.running
   }
 }
 
 impl Drop for RunningRestore {
   fn drop(&mut self) {
-    self.finish();
+    // SAFETY: `drop` runs once and `self.running` is never accessed after this take.
+    let running = unsafe { core::mem::ManuallyDrop::take(&mut self.running) };
+    // SAFETY: the pointer names the stack of the context this guard
+    // was taken from, which outlives the guard, and no other borrow
+    // of that stack is alive here.
+    unsafe { &mut *self.stack }.finish_running(running);
   }
 }

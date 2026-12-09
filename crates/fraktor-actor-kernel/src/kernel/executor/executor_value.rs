@@ -1310,7 +1310,6 @@ struct ExecutorState {
   /// How to make a fallback executor for a configured dispatcher that has no
   /// explicit executor registration, matching `defaultDispatcherConfig` (#1753).
   default_executor_factory: Option<DefaultExecutorFallback>,
-  self_handle: Option<Weak<GatedExecutor>>,
   self_shared: Weak<SharedTables>,
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
   receive_timeout_index: ReceiveTimeoutIndex,
@@ -1512,10 +1511,13 @@ pub(crate) struct SharedTables {
   /// the system termination can deliver them before the next branch stops.
   queued_notices: AtomicUsize,
   root_guardian: ActorRef,
-  /// The `/user` handle: the built-in guardian's handle, set at creation, or
-  /// the cell of a provided guardian, set once by `install_user_guardian`.
-  user_guardian: spin::Once<ActorRef>,
+  /// The `/user` handle: the built-in guardian's handle, or the cell of a
+  /// provided guardian installed while the executor is built.
+  user_guardian: ActorRef,
   system_guardian: ActorRef,
+  /// The weak handle of the system's gate, wired when the system builds its
+  /// `GatedExecutor`.
+  self_handle: Weak<GatedExecutor>,
   termination: TerminationFuture,
   reservations: Arc<ReservationTracker>,
   inner: LockCell<ExecutorState>,
@@ -1637,14 +1639,18 @@ fn fallback_closed_system_message(message: SystemMessage) {
 }
 
 impl Executor {
-  pub(crate) fn new_with_scheduler(
+  #[allow(clippy::too_many_arguments)]
+  pub(crate) fn new_for_system(
     root: ActorPath,
     boundary: Arc<dyn ShardBoundary>,
     scheduler_settings: SchedulerSettings,
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
     fatal_error_settings: FatalErrorSettings,
-    user_guardian_provided: bool,
+    setup: &crate::kernel::actor::setup::ActorSystemSetup,
+    guardian: Option<Props>,
+    self_handle: Weak<GatedExecutor>,
   ) -> Self {
+    let user_guardian_provided = guardian.is_some();
     let (scheduler_settings, _tick_nanos, tick_duration_warning) = scheduler_settings.verified();
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
     dead_letters_shared.set_dead_letter_trampoline(Arc::new(SharedTrampoline::new()));
@@ -1765,7 +1771,6 @@ impl Executor {
       pool_slots: BTreeMap::new(),
       pinned_factories: BTreeMap::new(),
       default_executor_factory: None,
-      self_handle: None,
       self_shared: Weak::new(),
       receive_timeouts: BTreeMap::new(),
       receive_timeout_index: BTreeMap::new(),
@@ -1793,63 +1798,82 @@ impl Executor {
     };
     let tree = Arc::new(ActorTree::new(&SpinLockFactory));
     tree.insert_guardian(None, None, root_guardian.clone());
-    let user_guardian_slot = spin::Once::new();
     if !user_guardian_provided {
       tree.insert_guardian(Some(&root), Some(String::from("user")), user_guardian.clone());
-      user_guardian_slot.call_once(|| user_guardian);
     }
     tree.insert_guardian(Some(&root), Some(String::from("system")), system_guardian.clone());
     tree.insert_function_ref(&root, String::from("deadLetters"), dead_letters.as_ref().clone());
-    let shared = Arc::new(SharedTables {
-      id: ExecutorId::next(),
-      system_uid: crate::kernel::actor::actor_system::SystemUid::draw(),
-      boundary,
-      manual,
-      tree,
-      arrivals,
-      root,
-      event_sink,
-      control_messages: Arc::new(LockCell::new(
-        SpinLockFactory.new_lock(),
-        "SharedTables::control_messages",
-        BTreeSet::new(),
-      )),
-      dead_letters,
-      dead_letters_shared,
-      scheduler,
-      default_task_executor,
-      dispatcher_task_executor,
-      dispatcher_execution_context,
-      internal_task_executor,
-      not_influence_receive_timeout: Arc::new(LockCell::new(
-        SpinLockFactory.new_lock(),
-        "SharedTables::not_influence_receive_timeout",
-        BTreeSet::new(),
-      )),
-      routes_closed,
-      fatal: AtomicBool::new(false),
-      fatal_error_settings,
-      #[cfg(target_has_atomic = "64")]
-      next_delivery: AtomicU64::new(0),
-      #[cfg(not(target_has_atomic = "64"))]
-      next_delivery: IdAllocator::new(0),
-      queued_notices: AtomicUsize::new(0),
-      root_guardian,
-      user_guardian: user_guardian_slot,
-      system_guardian,
-      termination,
-      reservations: Arc::new(ReservationTracker::new()),
-      inner: LockCell::new(SpinLockFactory.new_lock(), "SharedTables::inner", state),
-    });
-    let weak_shared = Arc::downgrade(&shared);
-    owner.call_once(|| weak_shared.clone());
-    let log_owner = weak_shared.clone();
-    shared.scheduler.set_timer_task_log(Arc::new(move |message, cause_type, payload| {
-      if let Some(shared) = log_owner.upgrade() {
-        shared.publish_timer_task_failure(message, cause_type, payload);
+    let runner = self_handle.clone();
+    manual
+      .install_calling_thread(CallingThreadRunner::new(move |run| SharedTables::run_on_calling_thread(&runner, run)));
+    let waits = setup.get::<crate::kernel::dispatch::DispatcherPrerequisites>().is_some();
+    let shared = Arc::new_cyclic(|weak_shared| {
+      owner.call_once(|| weak_shared.clone());
+      let log_owner = weak_shared.clone();
+      scheduler.set_timer_task_log(Arc::new(move |message, cause_type, payload| {
+        if let Some(shared) = log_owner.upgrade() {
+          shared.publish_timer_task_failure(message, cause_type, payload);
+        }
+      }));
+      let mut state = state;
+      state.self_shared = weak_shared.clone();
+      let mut shared = SharedTables {
+        id: ExecutorId::next(),
+        system_uid: crate::kernel::actor::actor_system::SystemUid::draw(),
+        boundary,
+        manual,
+        tree,
+        arrivals,
+        root,
+        event_sink,
+        control_messages: Arc::new(LockCell::new(
+          SpinLockFactory.new_lock(),
+          "SharedTables::control_messages",
+          BTreeSet::new(),
+        )),
+        dead_letters,
+        dead_letters_shared,
+        scheduler,
+        default_task_executor,
+        dispatcher_task_executor,
+        dispatcher_execution_context,
+        internal_task_executor,
+        not_influence_receive_timeout: Arc::new(LockCell::new(
+          SpinLockFactory.new_lock(),
+          "SharedTables::not_influence_receive_timeout",
+          BTreeSet::new(),
+        )),
+        routes_closed,
+        fatal: AtomicBool::new(false),
+        fatal_error_settings,
+        #[cfg(target_has_atomic = "64")]
+        next_delivery: AtomicU64::new(0),
+        #[cfg(not(target_has_atomic = "64"))]
+        next_delivery: IdAllocator::new(0),
+        queued_notices: AtomicUsize::new(0),
+        root_guardian,
+        user_guardian,
+        system_guardian,
+        self_handle,
+        termination,
+        reservations: Arc::new(ReservationTracker::new()),
+        inner: LockCell::new(SpinLockFactory.new_lock(), "SharedTables::inner", state),
+      };
+      if let Some(settings) = setup.get::<DispatchSettings>() {
+        shared.set_dispatch_settings(settings.clone());
       }
-    }));
-    shared.inner.with(|s| s.self_shared = weak_shared);
+      if let Some(guardian_strategy) = setup.get::<crate::kernel::actor::supervision::GuardianSupervisorStrategy>() {
+        shared.set_guardian_strategy(guardian_strategy.create());
+      }
+      shared.apply_dispatch_setup(setup, waits);
+      if let Some(deployer) = setup.get::<Deployer>() {
+        shared.set_deployer(deployer.clone());
+      }
+      if let Some(guardian) = guardian {
+        shared.install_user_guardian(guardian);
+      }
+      shared
+    });
     Self { shared }
   }
 }
@@ -1861,13 +1885,8 @@ impl SharedTables {
   }
 
   /// Returns the `/user` handle.
-  ///
-  /// # Panics
-  ///
-  /// Panics when a provided guardian has not been installed yet; the system
-  /// installs it before anything reaches `/user`.
   pub(crate) fn user_guardian(&self) -> &ActorRef {
-    self.user_guardian.get().expect("the /user guardian is installed while the system starts")
+    &self.user_guardian
   }
 
   /// Returns the `/user` handle while it is the built-in guardian, whose
@@ -1887,14 +1906,9 @@ impl SharedTables {
     self.user_guardian().mailbox_endpoint().is_some()
   }
 
-  /// Returns a cloned strong handle to `SharedTables` from its weak self slot.
+  /// Returns a cloned weak handle to `SharedTables` from its weak self slot.
   fn self_shared(&self) -> Weak<SharedTables> {
     self.inner.with(|s| s.self_shared.clone())
-  }
-
-  /// Returns a strong handle to `SharedTables` for running a mailbox.
-  fn shared_arc(&self) -> Arc<SharedTables> {
-    self.self_shared().upgrade().expect("SharedTables is alive while borrowed")
   }
 
   /// Returns whether `target` currently has an entry in the actor table.
@@ -2417,15 +2431,6 @@ impl SharedTables {
     Arc::downgrade(&self.dead_letters)
   }
 
-  /// Records the weak handle of the system this executor runs, which
-  /// the system hands in once it has built the executor's shared cell.
-  pub(crate) fn set_self_handle(&self, handle: Weak<GatedExecutor>) {
-    let runner = handle.clone();
-    self.manual.install_calling_thread(CallingThreadRunner::new(move |run| Self::run_on_calling_thread(&runner, run)));
-    let previous = self.inner.with(|s| s.self_handle.replace(handle));
-    drop(previous);
-  }
-
   /// Runs `run`, a reserved run of a calling-thread mailbox, on the current
   /// thread when it can hold the permit of the system behind `gate`, as
   /// `CallingThreadDispatcher.runQueue` runs on the sender's thread
@@ -2477,7 +2482,7 @@ impl SharedTables {
     while let Some(run) = next.take() {
       let fatal = FatalOnUnwind::delivery(self);
       let in_run = InRunGuard::enter(self);
-      let mut env = self.shared_arc();
+      let mut env = self;
       let report = run.run(&mut env, None);
       if let MailboxOutcome::Again(again) = report.outcome {
         next = Some(again);
@@ -2498,17 +2503,10 @@ impl SharedTables {
   }
 
   /// Returns a non-owning handle to the system this executor runs.
-  ///
-  /// # Panics
-  ///
-  /// Panics when the system never handed its handle in, which no
-  /// system built through `ActorSystem` does.
   pub(crate) fn weak_system(&self) -> crate::kernel::actor::actor_system::WeakActorSystem {
-    let handle =
-      self.inner.with(|s| s.self_handle.clone()).expect("the actor system handed its handle to its executor");
     crate::kernel::actor::actor_system::WeakActorSystem::new(
       self.root.root().name().to_string(),
-      handle,
+      self.self_handle.clone(),
       Arc::downgrade(&self.boundary),
       self.dead_letters_weak(),
       self.scheduler_weak(),
@@ -2662,7 +2660,7 @@ impl SharedTables {
   /// [`start_user_guardian`](Self::start_user_guardian) starts it once the
   /// system has been built, as Pekko's guardian starts on its dispatcher
   /// apart from the construction of the system.
-  pub(crate) fn install_user_guardian(&self, props: Props) {
+  fn install_user_guardian(&mut self, props: Props) {
     let path = self.root.with_child("user");
     // `LocalActorRefProvider.guardian` looks the guardian's mailbox up with
     // `mailboxes.lookup(props.mailbox)` (`ActorRefProvider.scala:578-585`),
@@ -2683,22 +2681,18 @@ impl SharedTables {
     let guardian = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox))
       .with_kind(ActorRefKind::Child)
       .with_parent(&self.root_guardian);
-    self.user_guardian.call_once(|| guardian.clone());
+    self.user_guardian = guardian.clone();
     let root_strategy = SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Stop);
-    self
-      .install_actor(
-        guardian,
-        mailbox,
-        path,
-        props,
-        Some(self.root_guardian.clone()),
-        root_strategy,
-        SpawnOrigin::External,
-        ActorRefKind::Child,
-        false,
-        capacities,
-      )
-      .expect("a starting system has no other actor named /user");
+    self.install_system_actor(
+      guardian,
+      mailbox,
+      path,
+      self.root_guardian.clone(),
+      root_strategy,
+      SpawnOrigin::External,
+      props,
+      capacities,
+    );
   }
 
   /// Starts the guardian the system was given: its `Create` is queued, so the
@@ -2739,18 +2733,17 @@ impl SharedTables {
     });
     let path = self.root.with_child("system").with_child("deadLetterListener");
     let parent = self.system_guardian.clone();
-    let listener = self
-      .try_spawn_at_with_capacities(
-        props,
-        path,
-        Some(parent),
-        strategy,
-        SpawnOrigin::Inherited,
-        ActorRefKind::Child,
-        false,
-        (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
-      )
-      .expect("system dead letter listener spawn cannot conflict on child name");
+    self.assert_running();
+    let capacities = (CapacityLimit::Unlimited, CapacityLimit::Unlimited);
+    let (capacities, mailbox) =
+      match self.build_mailbox_for(capacities, MailboxKind::Unbounded, false, false, self.default_place(), false) {
+        | Ok(built) => built,
+        | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
+      };
+    let self_ref =
+      ActorRef::for_mailbox(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&mailbox));
+    let listener =
+      self.install_system_actor(self_ref, mailbox, path, parent, strategy, SpawnOrigin::Inherited, props, capacities);
     let previous = self.inner.with(|s| s.dead_letter_listener.replace(listener.clone()));
     drop(previous);
     listener
@@ -3680,7 +3673,7 @@ impl SharedTables {
   /// an alias of the default dispatcher leads to the empty name, which names
   /// no dispatcher: Pekko's `defaultGlobalDispatcher` throws
   /// `ConfigurationException` when the system starts.
-  pub(crate) fn apply_dispatch_setup(&self, setup: &crate::kernel::actor::setup::ActorSystemSetup) {
+  fn apply_dispatch_setup(&self, setup: &crate::kernel::actor::setup::ActorSystemSetup, waits: bool) {
     let mut dispatchers = setup.get::<Dispatchers>().cloned().unwrap_or_default();
     let default = self.default_dispatcher_under(&dispatchers);
     assert!(!default.is_empty(), "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the empty dispatcher name");
@@ -3709,7 +3702,7 @@ impl SharedTables {
       bootstrap_executor = Some(Arc::clone(&executor));
       dispatchers = dispatchers.with_executor(&default, executor, Throughput::new(DEFAULT_THROUGHPUT));
     }
-    self.install_dispatchers(dispatchers, bootstrap_executor.is_some(), prior_default_factory);
+    self.install_dispatchers(dispatchers, bootstrap_executor.is_some(), prior_default_factory, waits);
     if let Some(executor) = bootstrap_executor {
       if let Some(pool) = self.manual.pool() {
         pool.set_default_execution_context(executor);
@@ -3770,8 +3763,9 @@ impl SharedTables {
     dispatchers: Dispatchers,
     bootstrap_context: bool,
     prior_default_factory: Option<Arc<dyn DispatcherExecutorFactory>>,
+    waits: bool,
   ) {
-    let pool = self.make_pool(&dispatchers, bootstrap_context, prior_default_factory);
+    let pool = self.make_pool(&dispatchers, bootstrap_context, prior_default_factory, waits);
     let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
     drop(previous);
     if let Some((pool, slots, pinned, default_fallback)) = pool {
@@ -3804,16 +3798,14 @@ impl SharedTables {
     dispatchers: &Dispatchers,
     bootstrap_context: bool,
     prior_default_factory: Option<Arc<dyn DispatcherExecutorFactory>>,
+    waits: bool,
   ) -> Option<MadePool> {
     let registrations = dispatchers.executor_registrations();
     if registrations.is_empty() {
       return None;
     }
-    let gate = self.inner.with(|s| s.self_handle.clone()).expect("the actor system handed its handle to its executor");
-    assert!(
-      gate.upgrade().is_some_and(|gate| gate.waits()),
-      "a system whose dispatchers have executors needs DispatcherPrerequisites in its setup"
-    );
+    let gate = self.self_handle.clone();
+    assert!(waits, "a system whose dispatchers have executors needs DispatcherPrerequisites in its setup");
     let system = self.root.root().address().system().to_string();
     let mut executors: Vec<Arc<dyn DispatcherExecutor>> = Vec::new();
     let mut slots = BTreeMap::new();
@@ -5429,26 +5421,109 @@ impl SharedTables {
   }
 
   #[allow(clippy::too_many_arguments)]
-  fn try_spawn_at_with_capacities(
+  fn install_system_actor(
     &self,
-    props: Props,
+    self_ref: ActorRef,
+    mailbox: Arc<Mailbox<ActorCell>>,
     path: ActorPath,
-    parent: Option<ActorRef>,
+    parent: ActorRef,
     strategy: SupervisorStrategy,
     origin: SpawnOrigin,
-    kind: ActorRefKind,
-    require_unique_name: bool,
+    props: Props,
     capacities: (CapacityLimit, CapacityLimit),
-  ) -> Result<ActorRef, ActorCreationError> {
-    self.assert_running();
-    let (capacities, mailbox) =
-      match self.build_mailbox_for(capacities, MailboxKind::Unbounded, false, false, self.default_place(), false) {
-        | Ok(built) => built,
-        | Err(payload) => crate::kernel::execution_host::resume_panic(payload),
-      };
-    let self_ref =
-      ActorRef::for_mailbox(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&mailbox));
-    self.install_actor(self_ref, mailbox, path, props, parent, strategy, origin, kind, require_unique_name, capacities)
+  ) -> ActorRef {
+    let self_ref = self_ref.with_kind(ActorRefKind::Child).with_parent(&parent);
+    let label = path.name().to_string();
+    let parent_path = parent.path();
+    let deferred = origin.is_deferred();
+    let log_class = props.actor_log_class();
+    let cell = ActorCell::pending(self_ref.clone(), Some(parent.clone()), props, capacities);
+    #[cfg(feature = "test-support")]
+    let cell = cell.with_strategy(strategy.clone());
+    mailbox.put_back_cell(Box::new(cell));
+    let entry = ActorEntry {
+      self_ref: self_ref.clone(),
+      mailbox: Arc::clone(&mailbox),
+      log_class,
+      supervision: None,
+      restart_history: RestartHistory::new(),
+      deferred_pool: None,
+      child_names: ChildNames::default(),
+    };
+    self.tree.insert_cell(&parent_path, label.clone(), self_ref.clone());
+    let parent_mailbox =
+      self.inner.with(|s| Self::commit_actor_entry(s, Some(&parent), &label, &self_ref, &strategy, origin, entry));
+    if !deferred {
+      self.finish_installed_actor(&mailbox, Some(parent), parent_mailbox, &parent_path, &self_ref);
+    }
+    self_ref
+  }
+
+  fn commit_actor_entry(
+    s: &mut ExecutorState,
+    parent: Option<&ActorRef>,
+    label: &str,
+    self_ref: &ActorRef,
+    strategy: &SupervisorStrategy,
+    origin: SpawnOrigin,
+    mut entry: ActorEntry,
+  ) -> Option<Arc<Mailbox<ActorCell>>> {
+    if let Some(parent_ref) = parent {
+      if s.parent_entry(parent_ref).is_none() {
+        s.insert_parent_entry(ParentEntry::new(parent_ref.clone(), strategy.clone()));
+      }
+      if let Some(parent_entry) = s.parent_entry_mut(parent_ref) {
+        let spawn_strategy = if origin == SpawnOrigin::Inherited { None } else { Some(strategy.clone()) };
+        parent_entry.children.push(ChildRecord {
+          name: label.to_string(),
+          child: self_ref.clone(),
+          history: RestartHistory::new(),
+          spawn_strategy,
+        });
+      }
+    }
+    if let Some(names) = s.entryless_child_names.remove(&self_ref.key()) {
+      entry.child_names = names;
+    }
+    s.actors.insert(self_ref.key(), entry);
+    parent.and_then(|parent_ref| s.entry(parent_ref).map(|entry| Arc::clone(&entry.mailbox)))
+  }
+
+  fn finish_installed_actor(
+    &self,
+    mailbox: &Arc<Mailbox<ActorCell>>,
+    parent: Option<ActorRef>,
+    parent_mailbox: Option<Arc<Mailbox<ActorCell>>>,
+    parent_path: &ActorPath,
+    self_ref: &ActorRef,
+  ) {
+    // The inherited suspends are queued behind `Create` before the mailbox
+    // is scheduled, as Pekko's `makeChild` suspends the child before
+    // `actor.start()` (`dungeon/Children.scala:339-349`): a calling-thread
+    // child runs on this thread at once, and must not take a message
+    // before it is suspended (#259).
+    mailbox.system_enqueue(SystemMessage::Create).ok();
+    let parent_has_cell = parent_mailbox.is_some();
+    if let Some(parent_mailbox) = parent_mailbox {
+      let inherited = parent_mailbox.suspend_count();
+      for _ in 0..inherited {
+        mailbox.system_enqueue(SystemMessage::Suspend).ok();
+      }
+    }
+    Mailbox::schedule(mailbox);
+    // Pekko's `ActorCell.init` sends the parent `Supervise` after `Create`.
+    // The child's mailbox is already pointed, so the parent's turn only logs
+    // it; a guardian has no turn and logs it here.
+    match parent {
+      | Some(parent) if parent_has_cell => {
+        self.send_system(&parent, SystemMessage::Supervise { child: self_ref.clone() });
+      },
+      | _ => {
+        if let Some(guardian) = self.guardian_at(parent_path) {
+          self.publish_now_supervising(&guardian, self_ref);
+        }
+      },
+    }
   }
 
   fn build_actor_mailbox(
@@ -5757,7 +5832,7 @@ impl SharedTables {
     #[cfg(feature = "test-support")]
     let cell = cell.with_strategy(strategy.clone());
     mailbox.put_back_cell(Box::new(cell));
-    let mut entry = ActorEntry {
+    let entry = ActorEntry {
       self_ref: self_ref.clone(),
       mailbox: Arc::clone(&mailbox),
       log_class,
@@ -5807,25 +5882,7 @@ impl SharedTables {
           return Err(IllegalStateException::terminating());
         }
       }
-      if let Some(parent_ref) = parent.as_ref() {
-        if s.parent_entry(parent_ref).is_none() {
-          s.insert_parent_entry(ParentEntry::new(parent_ref.clone(), strategy.clone()));
-        }
-        if let Some(parent_entry) = s.parent_entry_mut(parent_ref) {
-          let spawn_strategy = if origin == SpawnOrigin::Inherited { None } else { Some(strategy.clone()) };
-          parent_entry.children.push(ChildRecord {
-            name: label.clone(),
-            child: self_ref.clone(),
-            history: RestartHistory::new(),
-            spawn_strategy,
-          });
-        }
-      }
-      if let Some(names) = s.entryless_child_names.remove(&self_ref.key()) {
-        entry.child_names = names;
-      }
-      s.actors.insert(self_ref.key(), entry);
-      Ok(parent.as_ref().and_then(|parent_ref| s.entry(parent_ref).map(|entry| Arc::clone(&entry.mailbox))))
+      Ok(Self::commit_actor_entry(s, parent.as_ref(), &label, &self_ref, &strategy, origin, entry))
     });
     let parent_mailbox = match commit_result {
       | Ok(parent_mailbox) => parent_mailbox,
@@ -5836,33 +5893,7 @@ impl SharedTables {
       },
     };
     if !deferred {
-      // The inherited suspends are queued behind `Create` before the mailbox
-      // is scheduled, as Pekko's `makeChild` suspends the child before
-      // `actor.start()` (`dungeon/Children.scala:339-349`): a calling-thread
-      // child runs on this thread at once, and must not take a message
-      // before it is suspended (#259).
-      mailbox.system_enqueue(SystemMessage::Create).ok();
-      let parent_has_cell = parent_mailbox.is_some();
-      if let Some(parent_mailbox) = parent_mailbox {
-        let inherited = parent_mailbox.suspend_count();
-        for _ in 0..inherited {
-          mailbox.system_enqueue(SystemMessage::Suspend).ok();
-        }
-      }
-      Mailbox::schedule(&mailbox);
-      // Pekko's `ActorCell.init` sends the parent `Supervise` after `Create`.
-      // The child's mailbox is already pointed, so the parent's turn only logs
-      // it; a guardian has no turn and logs it here.
-      match parent {
-        | Some(parent) if parent_has_cell => {
-          self.send_system(&parent, SystemMessage::Supervise { child: self_ref.clone() });
-        },
-        | _ => {
-          if let Some(guardian) = self.guardian_at(&parent_path) {
-            self.publish_now_supervising(&guardian, &self_ref);
-          }
-        },
-      }
+      self.finish_installed_actor(&mailbox, parent, parent_mailbox, &parent_path, &self_ref);
     }
     Ok(self_ref)
   }
@@ -6071,10 +6102,9 @@ impl SharedTables {
     // `dispatch` runs it on the sender's thread
     // (`CallingThreadDispatcher.scala:232-246`): a temporary difference,
     // #1831.
-    let (weak_gate, calling_thread) = self.inner.with(|s| {
-      (s.self_handle.clone(), Self::dispatcher_kind_in(s, props.dispatcher()) == Some(DispatcherKind::CallingThread))
-    });
-    let weak_gate = weak_gate.filter(|_| calling_thread);
+    let calling_thread =
+      self.inner.with(|s| Self::dispatcher_kind_in(s, props.dispatcher()) == Some(DispatcherKind::CallingThread));
+    let weak_gate = calling_thread.then(|| self.self_handle.clone());
     let gate = weak_gate.as_ref().and_then(Weak::upgrade);
     let mut hold = gate.as_deref().map(|gate| ParkedRunsHold::new(self, gate));
     let spawned = self.try_spawn_registered_test_actor(supervisor, props, name, handle);
@@ -6329,7 +6359,7 @@ impl SharedTables {
       let run_calling_thread =
         kind == Some(DispatcherKind::CallingThread) && !mailbox.is_suspended() && !self.is_waiting(target);
       if run_calling_thread {
-        let mut env = self.shared_arc();
+        let mut env = self;
         mailbox.process_all_system_messages(&mut cell, &mut env);
       }
       drop(mailbox.release_cell(cell));
@@ -6977,7 +7007,7 @@ impl SharedTables {
         })
         .unwrap_or_default()
     });
-    let mut env = self.shared_arc();
+    let mut env = self;
     for child_key in children {
       let Some(mailbox) = self.inner.with(|s| s.actors.get(&child_key).map(|entry| Arc::clone(&entry.mailbox))) else {
         continue;
@@ -8603,7 +8633,7 @@ impl SharedTables {
 
   /// Runs one mailbox, then does what the run left.
   fn run_mailbox(&self, run: MailboxRun<ActorCell>, budget: Option<Throughput>) -> bool {
-    let mut env = self.shared_arc();
+    let mut env = self;
     let report = run.run(&mut env, budget);
     // The rest waits for the next drive, also for a calling-thread mailbox:
     // a run with a budget (`run_one`) stops after it (#259).
@@ -8619,7 +8649,7 @@ impl SharedTables {
   /// reused one further out on its stack (#256). A caller that sleeps while
   /// it holds the permit would keep every waiter asleep with it.
   fn sleep_released<R>(&self, sleep: impl FnOnce() -> R) -> R {
-    match self.inner.with(|s| s.self_handle.as_ref().and_then(Weak::upgrade)) {
+    match self.self_handle.upgrade() {
       | Some(gate) => gate.sleep_released(sleep),
       | None => sleep(),
     }
@@ -8631,7 +8661,7 @@ impl SharedTables {
   /// others; each sleep is kept short so that the others look again for
   /// work (#256).
   fn arrival_sleep(&self, wait: Duration) -> Duration {
-    let shared = self.inner.with(|s| s.self_handle.as_ref().and_then(Weak::upgrade)).is_some_and(|gate| gate.waits());
+    let shared = self.self_handle.upgrade().is_some_and(|gate| gate.waits());
     if shared {
       wait.min(SHARED_ARRIVAL_SLICE)
     } else {
@@ -11628,19 +11658,19 @@ impl Drop for FinishOnDrop {
 }
 
 impl MailboxCell for ActorCell {
-  type Env = Arc<SharedTables>;
+  type Env<'a> = &'a SharedTables;
 
-  fn invoke(&mut self, shared: &mut Arc<SharedTables>, mailbox: &Mailbox<Self>, envelope: Envelope) -> Next {
+  fn invoke(&mut self, shared: &mut &SharedTables, mailbox: &Mailbox<Self>, envelope: Envelope) -> Next {
     shared.invoke(self, mailbox, envelope)
   }
 
-  fn system_invoke(&mut self, shared: &mut Arc<SharedTables>, mailbox: &Mailbox<Self>, message: SystemMessage) {
+  fn system_invoke(&mut self, shared: &mut &SharedTables, mailbox: &Mailbox<Self>, message: SystemMessage) {
     shared.system_invoke(self, mailbox, message);
   }
 
   fn route_closed_system_message(
     &mut self,
-    shared: &mut Arc<SharedTables>,
+    shared: &mut &SharedTables,
     _mailbox: &Mailbox<Self>,
     message: SystemMessage,
   ) {

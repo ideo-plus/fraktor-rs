@@ -54,7 +54,7 @@ struct Keeper {
 }
 
 impl MailboxCell for Keeper {
-  type Env = ();
+  type Env<'a> = ();
 
   fn invoke(&mut self, _env: &mut (), _mailbox: &Mailbox<Self>, envelope: Envelope) -> Next {
     self.handled.push(number(&envelope));
@@ -287,13 +287,18 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
   struct BurstCell;
 
   impl MailboxCell for BurstCell {
-    type Env = (usize, usize);
+    type Env<'a> = (usize, usize);
 
-    fn invoke(&mut self, _seen: &mut Self::Env, _mailbox: &Mailbox<Self>, _envelope: Envelope) -> Next {
+    fn invoke(&mut self, _seen: &mut Self::Env<'_>, _mailbox: &Mailbox<Self>, _envelope: Envelope) -> Next {
       panic!("only system messages were sent");
     }
 
-    fn system_invoke(&mut self, (attempts, last): &mut Self::Env, _mailbox: &Mailbox<Self>, message: SystemMessage) {
+    fn system_invoke(
+      &mut self,
+      (attempts, last): &mut Self::Env<'_>,
+      _mailbox: &Mailbox<Self>,
+      message: SystemMessage,
+    ) {
       *attempts += 1;
       match message {
         | SystemMessage::Suspend => assert!(*attempts < BURST_SIZE - 1),

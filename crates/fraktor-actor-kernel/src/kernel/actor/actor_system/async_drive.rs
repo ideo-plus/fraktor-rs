@@ -15,6 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 use core::future::{poll_fn, Future};
+use core::mem::ManuallyDrop;
 use core::pin::{pin, Pin};
 use core::task::Poll;
 use core::time::Duration;
@@ -100,21 +101,22 @@ enum DriveTurn<D: FnOnce(ActorSystem)> {
 }
 
 struct DrivenSystem<D: FnOnce(ActorSystem)> {
-  owned: Option<(ActorSystem, D)>,
+  owned: ManuallyDrop<(ActorSystem, D)>,
 }
 
 impl<D: FnOnce(ActorSystem)> DrivenSystem<D> {
   fn new(system: ActorSystem, detached_drop: D) -> Self {
-    Self { owned: Some((system, detached_drop)) }
+    Self { owned: ManuallyDrop::new((system, detached_drop)) }
   }
 
   fn next_async_wait(&self) -> Option<Duration> {
-    let (system, _) = self.owned.as_ref().expect("the idle driver owns its system");
-    system.next_async_wait()
+    self.owned.0.next_async_wait()
   }
 
-  fn drive_turn(mut self, start_shutdown: bool) -> DriveTurn<D> {
-    let (mut system, detached_drop) = self.owned.take().expect("a drive turn owns its system");
+  fn drive_turn(self, start_shutdown: bool) -> DriveTurn<D> {
+    let mut this = ManuallyDrop::new(self);
+    // SAFETY: `this` is wrapped in `ManuallyDrop`, so `Drop::drop` will not run.
+    let (mut system, detached_drop) = unsafe { ManuallyDrop::take(&mut this.owned) };
     if start_shutdown {
       system.terminate();
     }
@@ -131,8 +133,8 @@ impl<D: FnOnce(ActorSystem)> DrivenSystem<D> {
 
 impl<D: FnOnce(ActorSystem)> Drop for DrivenSystem<D> {
   fn drop(&mut self) {
-    if let Some((system, detached_drop)) = self.owned.take() {
-      detached_drop(system);
-    }
+    // SAFETY: `drop` runs once and `self.owned` is never accessed after this take.
+    let (system, detached_drop) = unsafe { ManuallyDrop::take(&mut self.owned) };
+    detached_drop(system);
   }
 }

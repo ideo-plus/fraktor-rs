@@ -43,7 +43,6 @@ use crate::kernel::actor::actor_system::InvalidActorSystemNameException;
 use crate::kernel::actor::actor_system::RejectedExecutionException;
 use crate::kernel::actor::actor_system::SystemPlatform;
 use crate::kernel::actor::address::Address;
-use crate::kernel::actor::dispatch_settings::DispatchSettings;
 use crate::kernel::actor::extension::{ExtensionEntry, LibraryExtension};
 use crate::kernel::actor::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
 use crate::kernel::actor::setup::ActorSystemSetup;
@@ -167,7 +166,7 @@ impl ActorSystem {
   ///
   /// Mirrors `ActorSystem(name, setup)`. Most setups only keep their
   /// values for later reads, but a setup can affect how the system
-  /// runs: a [`DispatchSettings`] in the setup is installed on the
+  /// runs: a [`DispatchSettings`](crate::kernel::actor::dispatch_settings::DispatchSettings) in the setup is installed on the
   /// executor, whose spawn-time resolution then bounds the stash and
   /// mailbox capacities of the actors it names.
   ///
@@ -211,15 +210,19 @@ impl ActorSystem {
       .get::<crate::kernel::actor::SchedulerSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::SchedulerSettings::defaults);
-    let executor = Executor::new_with_scheduler(
-      Self::root_path(name),
-      boundary,
-      scheduler_settings,
-      boundary_catcher,
-      fatal_error_settings,
-      guardian.is_some(),
-    );
-    let executor = Arc::new(GatedExecutor::for_setup(&setup, executor));
+    let executor = Arc::new_cyclic(|self_handle| {
+      let executor = Executor::new_for_system(
+        Self::root_path(name),
+        boundary,
+        scheduler_settings,
+        boundary_catcher,
+        fatal_error_settings,
+        &setup,
+        guardian,
+        self_handle.clone(),
+      );
+      GatedExecutor::for_setup(&setup, executor)
+    });
     let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
     let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
     let scheduler = Executor::lend(&executor, |executor| executor.revolver_scheduler());
@@ -233,8 +236,6 @@ impl ActorSystem {
       Arc::downgrade(&scheduler),
       Arc::downgrade(&default_task_executor),
     );
-    let self_handle = Arc::downgrade(&executor);
-    Executor::lend(&executor, |executor| executor.set_self_handle(self_handle));
     let debug = setup
       .get::<crate::kernel::actor::DebugSettings>()
       .copied()
@@ -253,20 +254,6 @@ impl ActorSystem {
     // the standard out logger off (`event/Logging.scala:120-178`).
     event_stream.end_startup_logging(logging.log_level());
     event_stream.apply_logging_filter_setup(&setup);
-    if let Some(settings) = setup.get::<DispatchSettings>() {
-      Executor::lend(&executor, |executor| executor.set_dispatch_settings(settings.clone()));
-    }
-    if let Some(guardian_strategy) = setup.get::<crate::kernel::actor::supervision::GuardianSupervisorStrategy>() {
-      let created = guardian_strategy.create();
-      Executor::lend(&executor, |executor| executor.set_guardian_strategy(created));
-    }
-    Executor::lend(&executor, |executor| executor.apply_dispatch_setup(&setup));
-    if let Some(deployer) = setup.get::<crate::kernel::actor::deploy::Deployer>() {
-      Executor::lend(&executor, |executor| executor.set_deployer(deployer.clone()));
-    }
-    if let Some(guardian) = guardian {
-      Executor::lend(&executor, |executor| executor.install_user_guardian(guardian));
-    }
     Executor::lend(&executor, |executor| executor.set_debug_settings(debug));
     Executor::lend(&executor, |executor| executor.set_dead_letter_bus(event_stream.downgrade()));
     // The four dead letter classes are subclasses of the AllDeadLetters
