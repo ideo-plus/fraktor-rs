@@ -29,6 +29,7 @@ use crate::kernel::actor::logging::log_level::LogLevel;
 use crate::kernel::actor::logging::ActorLogClass;
 use crate::kernel::actor::logging::LogMarker;
 use crate::kernel::actor::logging::Mdc;
+use crate::kernel::actor::supervision::FailureCause;
 
 /// A warning event.
 ///
@@ -96,21 +97,15 @@ impl Warning {
     }
   }
 
-  /// Creates a warning event whose cause is named `cause_name` with type
-  /// `cause_type_id` and optional `cause_message`.
-  pub fn with_cause_info(
-    cause_name: &str,
-    cause_type_id: TypeId,
-    cause_message: Option<String>,
-    log_source: String,
-    log_class: i32,
-    message: &str,
-  ) -> Self {
+  /// Creates a warning event carrying the cause metadata and type from `cause`.
+  pub fn with_failure_cause(cause: &FailureCause, log_source: String, log_class: i32, message: &str) -> Self {
+    let cause_name = cause.cause_type().or_else(|| cause.message()).map(ToString::to_string);
+    let cause_message = cause.message().map(ToString::to_string);
     Self {
       origin: EventOrigin::now(),
-      cause: Some(cause_name.to_string()),
+      cause: cause_name,
       cause_message,
-      cause_type_id: Some(cause_type_id),
+      cause_type_id: cause.type_id(),
       log_source,
       log_class,
       actor_log_class: None,

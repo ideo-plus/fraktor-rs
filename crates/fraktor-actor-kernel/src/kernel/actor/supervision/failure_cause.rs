@@ -16,13 +16,16 @@
 
 //! The value a failure raised, as a supervisor sees it.
 
-use alloc::{string::String, vec::Vec};
-use core::any::Any;
+use alloc::{
+  string::{String, ToString},
+  vec::Vec,
+};
+use core::any::{Any, TypeId};
 use core::fmt;
 
 use crate::kernel::{
   actor::actor_path::ActorPath,
-  actor::supervision::{CauseReadBusy, ErrorCause, FailureKind},
+  actor::supervision::{ActorError, CauseReadBusy, ErrorCause, FailureKind},
   sync::Arc,
 };
 
@@ -67,6 +70,7 @@ pub struct FailureCause {
 pub(crate) struct CauseLink {
   kind: FailureKind,
   message: Option<String>,
+  cause_type: Option<&'static str>,
   value: Option<ErrorCause>,
   actor_path: Option<ActorPath>,
   cause: Option<FailureCause>,
@@ -75,17 +79,44 @@ pub(crate) struct CauseLink {
 impl CauseLink {
   /// Returns the link for a value the actor raised itself.
   pub(crate) fn thrown(kind: FailureKind, message: Option<String>, value: Option<ErrorCause>) -> Self {
-    Self { kind, message, value, actor_path: None, cause: None }
+    Self { kind, message, cause_type: None, value, actor_path: None, cause: None }
+  }
+
+  /// Returns the link for a value the actor raised with a known concrete type name.
+  pub(crate) fn thrown_with_type(
+    kind: FailureKind,
+    message: Option<String>,
+    cause_type: Option<&'static str>,
+    value: Option<ErrorCause>,
+  ) -> Self {
+    Self { kind, message, cause_type, value, actor_path: None, cause: None }
   }
 
   /// Returns the link for the wrapper Pekko raises around `cause` for the
   /// actor at `actor_path`.
   pub(crate) fn wrapping(kind: FailureKind, message: String, actor_path: ActorPath, cause: FailureCause) -> Self {
-    Self { kind, message: Some(message), value: None, actor_path: Some(actor_path), cause: Some(cause) }
+    Self {
+      kind,
+      message: Some(message),
+      cause_type: None,
+      value: None,
+      actor_path: Some(actor_path),
+      cause: Some(cause),
+    }
   }
 }
 
 impl FailureCause {
+  /// Builds a [`FailureCause`] directly from an [`ActorError`] without
+  /// allocating or locking its shared cause value.
+  pub fn from_actor_error(error: ActorError) -> Self {
+    let message = Some(error.to_string());
+    let cause_type = Some(error.cause_type());
+    let value = Some(ErrorCause::from_actor_error(error));
+    Self::from_chain(alloc::vec![
+      CauseLink::thrown_with_type(FailureKind::MessageHandling, message, cause_type, value,)
+    ])
+  }
   /// Returns the cause for a value the actor raised itself.
   pub(crate) fn thrown(kind: FailureKind, message: Option<String>, value: Option<ErrorCause>) -> Self {
     Self::from_chain(alloc::vec![CauseLink::thrown(kind, message, value)])
@@ -151,12 +182,43 @@ impl FailureCause {
     (next < self.chain.len()).then(|| Self { chain: Arc::clone(&self.chain), at: next })
   }
 
+  /// Returns the concrete type name (`core::any::type_name`) recorded on this
+  /// cause link, when known.
+  pub fn cause_type(&self) -> Option<&'static str> {
+    self.link().cause_type
+  }
+
+  /// Returns the runtime [`TypeId`] of the underlying concrete cause value,
+  /// without locking.
+  pub fn type_id(&self) -> Option<TypeId> {
+    self.link().value.as_ref().map(ErrorCause::type_id)
+  }
+
+  /// Returns the underlying [`ErrorCause`] carried by this link, if any.
+  pub(crate) fn value(&self) -> Option<&ErrorCause> {
+    self.link().value.as_ref()
+  }
+
   /// Returns the actor a wrapper names (`ActorInitializationException.getActor`),
   /// as its path.
   pub fn actor_path(&self) -> Option<&ActorPath> {
     self.link().actor_path.as_ref()
   }
 }
+
+impl From<ActorError> for FailureCause {
+  fn from(error: ActorError) -> Self {
+    Self::from_actor_error(error)
+  }
+}
+
+impl PartialEq for FailureCause {
+  fn eq(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.chain, &other.chain) && self.at == other.at
+  }
+}
+
+impl Eq for FailureCause {}
 
 impl fmt::Debug for FailureCause {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -25,12 +25,13 @@ use std::{
 use fraktor_actor_kernel::kernel::{
   actor::actor_ref::ActorRef as ClassicActorRef,
   actor::logging::{Debug, Error, Info, LogEvent, LogLevel as KernelLogLevel, Warning},
+  actor::supervision::{ActorError, FailureCause},
   event::EventClass,
   message::Message,
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
-  behavior::{Behavior, Behaviors, FailureCause, Signal},
+  behavior::{Behavior, Behaviors, Signal},
   context::ActorContext,
   logging::LogLevel as TypedLogLevel,
 };
@@ -72,7 +73,8 @@ fn log_actor() -> Behavior<Command> {
           Behaviors::same()
         },
         | Command::Log { level, marker, has_cause, ack } => {
-          let cause = if has_cause { Some(FailureCause::new(TestException::new("boom"))) } else { None };
+          let cause =
+            if has_cause { Some(FailureCause::from(ActorError::from(TestException::new("boom")))) } else { None };
           ctx.log().log(level, "mbt-log", cause, marker.as_deref());
           ack.tell("ok".to_owned());
           Behaviors::same()

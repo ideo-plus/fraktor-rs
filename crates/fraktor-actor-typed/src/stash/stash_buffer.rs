@@ -19,6 +19,7 @@
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use core::fmt;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use spin::{Mutex, MutexGuard};
 
 use crate::{behavior::Behavior, context::ActorContext, stash::StashOverflowException};
@@ -204,8 +205,21 @@ impl<T: 'static> StashBuffer<T> {
   where
     T: Clone,
   {
+    self.try_unstash_all(ctx, behavior).unwrap_or_else(|err| panic!("unstashed behavior failed: {err}"))
+  }
+
+  /// Lets `behavior` handle every message the buffer holds now, oldest first,
+  /// propagating [`ActorError`] when a message handler fails.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when starting or interpreting `behavior` fails.
+  pub fn try_unstash_all(&self, ctx: &mut dyn ActorContext<T>, behavior: Behavior<T>) -> Result<Behavior<T>, ActorError>
+  where
+    T: Clone,
+  {
     let size = self.size();
-    self.unstash(ctx, behavior, size, |message| message)
+    self.try_unstash(ctx, behavior, size, |message| message)
   }
 
   /// Lets `behavior` handle at most `number_of_messages` messages, oldest
@@ -248,8 +262,33 @@ impl<T: 'static> StashBuffer<T> {
   where
     T: Clone,
   {
+    self
+      .try_unstash(ctx, behavior, number_of_messages, wrap)
+      .unwrap_or_else(|err| panic!("unstashed behavior failed: {err}"))
+  }
+
+  /// Lets `behavior` handle at most `number_of_messages` messages, oldest
+  /// first, each passed through `wrap`, propagating [`ActorError`] when a
+  /// behavior fails.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when starting, interpreting, or canonicalizing a
+  /// behavior fails. When message handling returns `Err`, the active behavior
+  /// remains registered via `keep_behavior_on_failure` for `PreRestart` /
+  /// `PostStop` delivery.
+  pub fn try_unstash(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    behavior: Behavior<T>,
+    number_of_messages: usize,
+    wrap: impl Fn(T) -> T,
+  ) -> Result<Behavior<T>, ActorError>
+  where
+    T: Clone,
+  {
     if self.is_empty() {
-      return behavior;
+      return Ok(behavior);
     }
     let _progress = UnstashProgress::enter(self);
     let count = number_of_messages.min(self.size());
@@ -262,12 +301,12 @@ impl<T: 'static> StashBuffer<T> {
     behavior: Behavior<T>,
     count: usize,
     wrap: &dyn Fn(T) -> T,
-  ) -> Behavior<T>
+  ) -> Result<Behavior<T>, ActorError>
   where
     T: Clone,
   {
     let mut remaining = count;
-    let started = behavior.start(ctx);
+    let started = behavior.start(ctx)?;
     assert!(!started.is_unhandled(), "Cannot unstash with unhandled as starting behavior");
     let initial = if started.is_same() {
       let unstashing = self.lock().unstashing.clone();
@@ -277,23 +316,23 @@ impl<T: 'static> StashBuffer<T> {
     };
     if !initial.is_alive() {
       self.send_rest_to_dead_letters(ctx, remaining, wrap);
-      return started;
+      return Ok(started);
     }
     let mut current = initial;
     loop {
-      let started = current.start(ctx);
+      let started = current.start(ctx)?;
       let previous = self.lock().unstashing.replace(started.clone());
       drop(previous);
       if !started.is_alive() || remaining == 0 {
-        return started;
+        return Ok(started);
       }
       let Some(stashed) = self.take_head() else {
-        return started;
+        return Ok(started);
       };
       remaining -= 1;
       let message = wrap(stashed);
       let kept = ctx.keep_behavior_on_failure(&started);
-      let result = started.interpret_message(ctx, message.clone());
+      let result = started.interpret_message(ctx, message.clone())?;
       if kept {
         ctx.forget_behavior_on_failure();
       }
@@ -307,9 +346,9 @@ impl<T: 'static> StashBuffer<T> {
       };
       if !next.is_alive() {
         self.send_rest_to_dead_letters(ctx, remaining, wrap);
-        return next;
+        return Ok(next);
       }
-      current = next.canonicalize(&started, ctx);
+      current = next.canonicalize(&started, ctx)?;
     }
   }
 

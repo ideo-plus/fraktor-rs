@@ -90,51 +90,62 @@ impl<T: Send + 'static> ActorAdapter<T> {
     }
   }
 
-  fn handle_message(&mut self, classic: &mut ClassicActorContext<'_>, message: T) {
+  fn handle_message(&mut self, classic: &mut ClassicActorContext<'_>, message: T) -> Result<(), ActorError> {
     let current = self.behavior.clone();
     let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
     let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure, &mut self.state, logger);
-    let next = current.interpret_message(&mut context, message);
+    let next = current.interpret_message(&mut context, message)?;
     if next.is_unhandled() {
       classic.unhandled(CarriedMessage::<T>::empty());
-      return;
+      return Ok(());
     }
-    self.next(classic, &current, next);
+    self.next(classic, &current, next)
   }
 
-  fn adapt_and_handle(&mut self, classic: &mut ClassicActorContext<'_>, payload: Box<dyn Any + Send>) {
+  fn adapt_and_handle(
+    &mut self,
+    classic: &mut ClassicActorContext<'_>,
+    payload: Box<dyn Any + Send>,
+  ) -> Result<(), ActorError> {
     let message_type = (*payload).type_id();
     let adapter = self.state.message_adapters.iter().find(|(ty, _)| *ty == message_type).map(|(_, f)| Arc::clone(f));
     if let Some(adapt) = adapter {
       let adapted = adapt(payload);
-      self.handle_message(classic, adapted);
+      self.handle_message(classic, adapted)?;
     } else {
       classic.unhandled(CarriedMessage::new(payload));
     }
+    Ok(())
   }
 
-  fn handle_signal(&mut self, classic: &mut ClassicActorContext<'_>, signal: &Signal) {
+  fn handle_signal(&mut self, classic: &mut ClassicActorContext<'_>, signal: &Signal) -> Result<(), ActorError> {
     let current = self.behavior.clone();
     let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
     let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure, &mut self.state, logger);
-    let next = current.interpret_signal(&mut context, signal);
+    let next = current.interpret_signal(&mut context, signal)?;
     if next.is_unhandled() {
-      return;
+      return Ok(());
     }
-    self.next(classic, &current, next);
+    self.next(classic, &current, next)
   }
 
   /// Moves on to `next`, the behavior `current` returned for an input.
   ///
   /// Mirrors `ActorAdapter.next`.
-  fn next(&mut self, classic: &mut ClassicActorContext<'_>, current: &Behavior<T>, next: Behavior<T>) {
+  fn next(
+    &mut self,
+    classic: &mut ClassicActorContext<'_>,
+    current: &Behavior<T>,
+    next: Behavior<T>,
+  ) -> Result<(), ActorError> {
     if !next.is_alive() {
       classic.stop(&classic.self_ref());
-      return;
+      return Ok(());
     }
     let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
     let mut context = ActorContextAdapter::new(classic, current, &mut self.on_failure, &mut self.state, logger);
-    self.behavior = next.canonicalize(current, &mut context);
+    self.behavior = next.canonicalize(current, &mut context)?;
+    Ok(())
   }
 
   /// Cancels every timer of the actor.
@@ -169,7 +180,7 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
       let initial = self.behavior.clone();
       let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
       let mut context = ActorContextAdapter::new(classic, &initial, &mut self.on_failure, &mut self.state, logger);
-      self.behavior = initial.clone().start(&mut context).validate_as_initial();
+      self.behavior = initial.clone().start(&mut context)?.validate_as_initial();
     }
     if !self.behavior.is_alive() {
       classic.stop(&classic.self_ref());
@@ -180,13 +191,13 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
   fn receive(&mut self, classic: &mut ClassicActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(terminated) = message.downcast_ref::<ClassicTerminated>() {
       let signal = Self::terminated(classic, terminated);
-      self.handle_signal(classic, &signal);
+      self.handle_signal(classic, &signal)?;
     } else if let Some(timer) = message.downcast_ref::<TimerMsg>() {
       // Mirrors `ActorAdapter.handleMessage`, which asks the timers before the
       // behavior sees a `TimerMsg` and drops one they no longer stand for.
       let message = self.state.timers.as_ref().and_then(|timers| timers.intercept(timer));
       if let Some(message) = message {
-        self.handle_message(classic, message);
+        self.handle_message(classic, message)?;
       }
     } else if let Some(adapt) = message.downcast_ref::<AdaptMessage<T>>() {
       if let Some(reply) = adapt.take_completed_reply() {
@@ -194,15 +205,15 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
       }
       if let Some(run) = adapt.take() {
         let adapted = run();
-        self.handle_message(classic, adapted);
+        self.handle_message(classic, adapted)?;
       }
     } else if let Some(registered) = message.downcast_ref::<AdaptWithRegisteredMessageAdapter>() {
       if let Some(payload) = registered.take() {
-        self.adapt_and_handle(classic, payload);
+        self.adapt_and_handle(classic, payload)?;
       }
     } else if let Some(carried) = message.downcast_ref::<CarriedMessage<T>>() {
       if let Some(message) = carried.take() {
-        self.handle_message(classic, message);
+        self.handle_message(classic, message)?;
       }
     } else {
       panic!("a typed actor cannot handle a message of type {}", message.payload_type_name());
@@ -227,22 +238,24 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     let current = self.behavior.clone();
     let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
     let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure, &mut self.state, logger);
-    current.interpret_signal(&mut context, &Signal::PreRestart);
+    let result = current.interpret_signal(&mut context, &Signal::PreRestart);
     self.behavior = Behaviors::stopped();
-    Ok(())
+    result.map(|_| ())
   }
 
   fn post_stop_with_context(&mut self, classic: &mut ClassicActorContext<'_>) -> Result<(), ActorError> {
     self.cancel_timers();
     self.install_behavior_on_failure();
-    if !self.behavior.is_deferred() {
+    let result = if !self.behavior.is_deferred() {
       let current = self.behavior.clone();
       let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
       let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure, &mut self.state, logger);
-      current.interpret_signal(&mut context, &Signal::PostStop);
-    }
+      current.interpret_signal(&mut context, &Signal::PostStop)
+    } else {
+      Ok(Behaviors::stopped())
+    };
     self.behavior = Behaviors::stopped();
-    Ok(())
+    result.map(|_| ())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {

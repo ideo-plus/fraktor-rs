@@ -16,6 +16,8 @@
 
 //! The intercepted behavior, seen from `around_start`.
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+
 use crate::{behavior::Behavior, context::ActorContext};
 
 /// Starts the intercepted behavior on behalf of an interceptor.
@@ -31,7 +33,11 @@ impl<'a, T: 'static> PreStartTarget<'a, T> {
   }
 
   /// Starts the intercepted behavior, and returns the started behavior.
-  pub fn start(&self, ctx: &mut dyn ActorContext<T>) -> Behavior<T> {
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when starting the nested behavior fails.
+  pub fn start(&self, ctx: &mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> {
     self.nested.clone().start(ctx)
   }
 }

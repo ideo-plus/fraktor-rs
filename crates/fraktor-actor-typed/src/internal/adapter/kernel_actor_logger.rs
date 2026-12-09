@@ -24,15 +24,13 @@ use alloc::{
 use fraktor_actor_kernel::kernel::{
   actor::{
     logging::{ActorLogClass, Debug, Error, Info, LogMarker, Mdc, MdcValue, Warning},
+    supervision::FailureCause,
     ActorContext as ClassicActorContext,
   },
   event::EventStream,
 };
 
-use crate::{
-  behavior::FailureCause,
-  logging::{ActorLogger, LogLevel},
-};
+use crate::logging::{ActorLogger, LogLevel};
 
 const TYPED_ACTOR_LOG_CLASS: i32 = 3;
 const PEKKO_SOURCE_KEY: &str = "pekkoSource";
@@ -86,13 +84,7 @@ impl KernelActorLogger {
 
   fn publish_error(&self, stream: &EventStream, message: &str, cause: Option<FailureCause>, marker: Option<LogMarker>) {
     let mut event = match cause {
-      | Some(cause) => Error::with_erased_cause(
-        cause.value(),
-        cause.type_name(),
-        self.log_source.clone(),
-        TYPED_ACTOR_LOG_CLASS,
-        message,
-      ),
+      | Some(cause) => Error::with_failure_cause(&cause, self.log_source.clone(), TYPED_ACTOR_LOG_CLASS, message),
       | None => Error::new(self.log_source.clone(), TYPED_ACTOR_LOG_CLASS, message),
     }
     .with_diagnostics(self.base_mdc(), self.actor_log_class);
@@ -113,14 +105,7 @@ impl KernelActorLogger {
     marker: Option<LogMarker>,
   ) {
     let mut event = match cause {
-      | Some(cause) => Warning::with_cause_info(
-        cause.type_name(),
-        cause.type_id(),
-        cause.message(),
-        self.log_source.clone(),
-        TYPED_ACTOR_LOG_CLASS,
-        message,
-      ),
+      | Some(cause) => Warning::with_failure_cause(&cause, self.log_source.clone(), TYPED_ACTOR_LOG_CLASS, message),
       | None => Warning::new(self.log_source.clone(), TYPED_ACTOR_LOG_CLASS, message),
     }
     .with_diagnostics(self.base_mdc(), self.actor_log_class);

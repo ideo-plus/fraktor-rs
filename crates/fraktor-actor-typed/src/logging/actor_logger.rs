@@ -16,7 +16,9 @@
 
 //! Object-safe logger trait for typed actor contexts.
 
-use crate::{behavior::FailureCause, logging::LogLevel};
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
+
+use crate::logging::LogLevel;
 
 /// Logger exposed by [`ActorContext::log`](crate::context::ActorContext::log).
 ///

@@ -16,6 +16,8 @@
 
 //! A behavior that handles its inputs itself.
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+
 use crate::{
   behavior::{Behavior, Signal},
   context::ActorContext,
@@ -28,8 +30,16 @@ use crate::{
 /// `unhandled` or a deferred one; the interpreter resolves it.
 pub trait ExtensibleBehavior<T: 'static>: Send + Sync {
   /// Handles `message`, and returns the next behavior.
-  fn receive(&self, ctx: &mut dyn ActorContext<T>, message: T) -> Behavior<T>;
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when message handling fails.
+  fn receive(&self, ctx: &mut dyn ActorContext<T>, message: T) -> Result<Behavior<T>, ActorError>;
 
   /// Handles `signal`, and returns the next behavior.
-  fn receive_signal(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Behavior<T>;
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when signal handling fails.
+  fn receive_signal(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Result<Behavior<T>, ActorError>;
 }

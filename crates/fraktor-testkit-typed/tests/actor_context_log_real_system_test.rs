@@ -31,13 +31,14 @@ use fraktor_actor_kernel::kernel::{
     ActorLogClass, Debug, Error, Info, LogEvent, LogLevel as KernelLogLevel, LoggingFilter, LoggingFilterSetup, Warning,
   },
   actor::setup::ActorSystemSetup,
+  actor::supervision::{ActorError, FailureCause},
   event::EventClass,
   message::Message,
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   actor_system::ActorSystem,
-  behavior::{Behaviors, FailureCause, Signal},
+  behavior::{Behaviors, Signal},
   logging::LogLevel as TypedLogLevel,
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, TestException};
@@ -112,8 +113,12 @@ fn typed_context_log_supports_all_levels_markers_causes_and_mdc() {
   let actor = kit.spawn_named(
     Behaviors::receive(|ctx, kind: String| {
       match kind.as_str() {
-        | "error-cause" => ctx.log().error_with_cause("err-msg", FailureCause::new(TestException::new("e"))),
-        | "warn-cause" => ctx.log().warn_with_cause("warn-msg", FailureCause::new(TestException::new("w"))),
+        | "error-cause" => {
+          ctx.log().error_with_cause("err-msg", FailureCause::from(ActorError::from(TestException::new("e"))));
+        },
+        | "warn-cause" => {
+          ctx.log().warn_with_cause("warn-msg", FailureCause::from(ActorError::from(TestException::new("w"))));
+        },
         | "warn-marker" => ctx.log().log_with_marker(TypedLogLevel::Warn, "M_WARN", "warn-marked"),
         | "debug-marker" => ctx.log().log_with_marker(TypedLogLevel::Debug, "M_DBG", "dbg-marked"),
         | _ => ctx.log().info(&kind),
@@ -338,8 +343,8 @@ fn typed_context_log_populates_mdc_pekko_source_and_string_cause_messages() {
   let actor = kit.spawn_named(
     Behaviors::receive(|ctx, reply_to: ActorRef<String>| {
       ctx.log().info("mdc-direct");
-      ctx.log().error_with_cause("err-str", FailureCause::new("err-failure-text"));
-      ctx.log().warn_with_cause("warn-str", FailureCause::new(String::from("warn-failure-text")));
+      ctx.log().error_with_cause("err-str", FailureCause::from(ActorError::custom("err-failure-text")));
+      ctx.log().warn_with_cause("warn-str", FailureCause::from(ActorError::custom("warn-failure-text")));
       reply_to.tell("done".to_owned());
       Behaviors::same()
     }),
