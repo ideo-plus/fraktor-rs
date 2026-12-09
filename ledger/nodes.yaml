@@ -27722,7 +27722,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -27739,6 +27739,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/AttributesSpec.scala"
+        description: "対応する scaladsl Spec 移植で 6 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/BidiFlowSpec.scala
   name: stream-tests:BidiFlowSpec
   kind: test
@@ -28063,7 +28075,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-3-jvm-specific・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -28079,6 +28091,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-3-jvm-specific
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundles3-5-jvm-specific.md"
+    reason: "Scala/Java 二言語 DSL のリフレクション網羅検査（2 ケース）。Rust は単一 DSL のため段 4〜9 の各演算子 Spec と scripts/pub_api_diff.py で公開演算子整合を検証する条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "段 4〜9 各演算子 Spec + scripts/pub_api_diff.py"
+        description: "DslConsistencySpec 全 2 ケース相当の公開演算子（transforming / materializing）一覧整合を確認"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/DslFactoriesConsistencySpec.scala
   name: stream-tests:DslFactoriesConsistencySpec
   kind: test
@@ -28089,7 +28113,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-3-jvm-specific・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -28105,6 +28129,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-3-jvm-specific
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundles3-5-jvm-specific.md"
+    reason: "Scala/Java 二言語 DSL のファクトリリフレクション網羅検査（1 ケース）。Rust 単一 DSL の段 4 ファクトリ網羅テスト完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "段 4 Source/Flow/Sink ファクトリ網羅テスト"
+        description: "DslFactoriesConsistencySpec 1 ケース相当の期待ファクトリ名・型一覧を明示照合する網羅テストを実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/EagerFutureSinkSpec.scala
   name: stream-tests:EagerFutureSinkSpec
   kind: test
@@ -29650,7 +29686,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -29667,6 +29703,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: compile_test
+        target: "crates/fraktor-stream"
+        description: "コンパイル専用テスト（@Test 0 件）: Rust 単一 DSL で Flow::log_with_marker 相当の型結合を検証（段 4〜6）"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowMapAsyncSpec.scala
   name: stream-tests:FlowMapAsyncSpec
   kind: test
@@ -30535,7 +30583,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec', 'test-kit', 'expect-msg', 'expect-no-message', 'expect-terminated', 'receive-n', 'stream-testkit']
     premise_flags: []
@@ -30552,6 +30600,22 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "impl/TimeoutsSpec.scala, scaladsl/BidiFlowSpec.scala, scaladsl/CoupledTerminationFlowSpec.scala, scaladsl/FlowAlsoToAllSpec.scala, scaladsl/FlowAlsoToSpec.scala, scaladsl/FlowAppendSpec.scala, scaladsl/FlowBatchSpec.scala, scaladsl/FlowBatchWeightedSpec.scala, scaladsl/FlowCollectFirstSpec.scala, scaladsl/FlowCollectSpec.scala, scaladsl/FlowCollectTypeSpec.scala, scaladsl/FlowCollectWhileSpec.scala, scaladsl/FlowCompileSpec.scala, scaladsl/FlowConcatAllLazySpec.scala, scaladsl/FlowConcatSpec.scala, scaladsl/FlowConflateSpec.scala, scaladsl/FlowDispatcherSpec.scala, scaladsl/FlowDoOnCancelSpec.scala, scaladsl/FlowDoOnFirstSpec.scala, scaladsl/FlowDropWhileSpec.scala, scaladsl/FlowExpandSpec.scala, scaladsl/FlowFilterSpec.scala, scaladsl/FlowFlatMapPrefixSpec.scala, scaladsl/FlowFlattenMergeSpec.scala, scaladsl/FlowFoldWhileSpec.scala, scaladsl/FlowGroupBySpec.scala, scaladsl/FlowGroupedAdjacentByWeightedSpec.scala, scaladsl/FlowIdleInjectSpec.scala, scaladsl/FlowIntersperseSpec.scala, scaladsl/FlowIteratorSpec.scala, scaladsl/FlowMapAsyncPartitionedSpec.scala, scaladsl/FlowMapAsyncSpec.scala, scaladsl/FlowMapAsyncUnorderedSpec.scala, scaladsl/FlowMapSpec.scala, scaladsl/FlowMapWithResourceSpec.scala, scaladsl/FlowMergeSpec.scala, scaladsl/FlowOnCompleteSpec.scala, scaladsl/FlowOnErrorCompleteSpec.scala, scaladsl/FlowOnErrorContinueSpec.scala, scaladsl/FlowPrefixAndTailSpec.scala, scaladsl/FlowRecoverWithSpec.scala, scaladsl/FlowSpec.scala, scaladsl/FlowSplitAfterSpec.scala, scaladsl/FlowSplitWhenSpec.scala, scaladsl/FlowStatefulMapConcatSpec.scala, scaladsl/FlowStatefulMapSpec.scala, scaladsl/FlowTakeWhileSpec.scala, scaladsl/FlowWatchTerminationSpec.scala, scaladsl/FlowZipAllSpec.scala, scaladsl/FlowZipSpec.scala, scaladsl/FlowZipWithIndexSpec.scala"
+        description: "対応する scaladsl Spec 移植で 96 ケースを検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "stream-javadsl-rust-candidates:javadsl/FlowTest.java"
+        description: "Rust 型の代替試験（独自 2 ケース: shouldBePossibleToCreateFromFunction, mustAcceptFunctionsOverWiderAndNarrowerTypes）を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowThrottleSpec.scala
   name: stream-tests:FlowThrottleSpec
   kind: test
@@ -30588,7 +30652,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -30605,6 +30669,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/FlowThrottleSpec.scala"
+        description: "対応する scaladsl Spec 移植で 1 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/FlowUnfoldAsyncTest.java
   name: stream-tests:FlowUnfoldAsyncTest
   kind: test
@@ -30615,7 +30691,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -30632,6 +30708,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "scaladsl/SourceSpec.scala (Unfold Source) + Source::unfold_async 代替試験"
+        description: "Source::unfold_async の非同期状態更新・0〜9 生成・終了と合計 45 を検証する代替試験を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowWatchSpec.scala
   name: stream-tests:FlowWatchSpec
   kind: test
@@ -30772,7 +30860,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -30789,6 +30877,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/FlowWithContextLogSpec.scala, scaladsl/FlowWithContextSpec.scala, scaladsl/FlowWithContextThrottleSpec.scala"
+        description: "対応する scaladsl Spec 移植で 4 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowWithContextThrottleSpec.scala
   name: stream-tests:FlowWithContextThrottleSpec
   kind: test
@@ -30825,7 +30925,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -30842,6 +30942,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/FlowThrottleSpec.scala"
+        description: "対応する scaladsl Spec 移植で 1 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowZipAllSpec.scala
   name: stream-tests:FlowZipAllSpec
   kind: test
@@ -30956,7 +31068,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-3-jvm-specific・代替未完了のため unported 維持）"
   needs:
     testkit: ['extends-stream-spec', 'stream-testkit']
     premise_flags: []
@@ -30972,6 +31084,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-3-jvm-specific
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundles3-5-jvm-specific.md"
+    reason: "Scala for 内包表記コンパイル検証（7 ケース）。段 4・段 7 の Source/Flow メソッドチェーン（filter/map/flat_map_concat/to/to_mat）型・動作テスト 7 件相当完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "段 4・段 7 Source/Flow メソッドチェーン型・動作テスト（7 件相当）"
+        description: "Source/Flow の .filter/.map/.flat_map_concat/.via/.to/.to_mat メソッドチェーン全 7 ケース相当を検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
   name: stream-tests:FramingSpec
   kind: test
@@ -31008,7 +31132,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -31025,6 +31149,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/FramingSpec.scala"
+        description: "対応する scaladsl Spec 移植で 1 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FromMaterializationSpec.scala
   name: stream-tests:FromMaterializationSpec
   kind: test
@@ -31217,7 +31353,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -31234,6 +31370,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "impl/fusing/GraphInterpreterSpec.scala, scaladsl/GraphBroadcastSpec.scala, scaladsl/GraphConcatSpec.scala, scaladsl/GraphDSLCompileSpec.scala, scaladsl/GraphOpsIntegrationSpec.scala, scaladsl/GraphWireTapSpec.scala"
+        description: "対応する scaladsl Spec 移植で 11 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreterFailureModesSpec.scala
   name: stream-tests:GraphInterpreterFailureModesSpec
   kind: test
@@ -32051,7 +32199,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -32069,6 +32217,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "io/InputStreamSinkSpec.scala"
+        description: "対応する scaladsl Spec 移植で 1 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSourceSpec.scala
   name: stream-tests:InputStreamSourceSpec
   kind: test
@@ -32183,7 +32343,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -32200,6 +32360,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "stream-javadsl-rust-candidates:javadsl/JavaFlowSupportCompileTest.java"
+        description: "Rust 型の代替試験（独自 1 ケース: shouldCompile）を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   name: stream-tests:JsonFramingSpec
   kind: test
@@ -32236,7 +32408,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -32253,6 +32425,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/JsonFramingSpec.scala"
+        description: "対応する scaladsl Spec 移植で 1 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/KeepGoingStageSpec.scala
   name: stream-tests:KeepGoingStageSpec
   kind: test
@@ -32289,7 +32473,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec', 'stream-testkit']
     premise_flags: []
@@ -32305,6 +32489,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/FlowKillSwitchSpec.scala"
+        description: "対応する scaladsl Spec 移植で 3 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/LastSinkSpec.scala
   name: stream-tests:LastSinkSpec
   kind: test
@@ -32368,7 +32564,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -32384,6 +32580,22 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/LazyFlowSpec.scala"
+        description: "対応する scaladsl Spec 移植で 2 ケースを検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "stream-javadsl-rust-candidates:javadsl/LazyAndFutureFlowTest.java"
+        description: "Rust 型の代替試験（独自 1 ケース: completionStageFlow）を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/LazyAndFutureSourcesTest.java
   name: stream-tests:LazyAndFutureSourcesTest
   kind: test
@@ -32394,7 +32606,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -32411,6 +32623,22 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/LazySourceSpec.scala"
+        description: "対応する scaladsl Spec 移植で 2 ケースを検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "stream-javadsl-rust-candidates:javadsl/LazyAndFutureSourcesTest.java"
+        description: "Rust 型の代替試験（独自 4 ケース: completionStage, completionStageSource, lazyCompletionStage, lazyCompletionStageSource）を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/LazyFlowSpec.scala
   name: stream-tests:LazyFlowSpec
   kind: test
@@ -32655,7 +32883,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -32673,6 +32901,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "io/OutputStreamSinkSpec.scala"
+        description: "OutputStreamSinkSpec 移植で 6 バイト書込みの 3 バイト後失敗と IOOperationIncompleteException／元原因の伝搬を検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSourceSpec.scala
   name: stream-tests:OutputStreamSourceSpec
   kind: test
@@ -32709,7 +32949,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['test-kit', 'receive-one']
     premise_flags: []
@@ -32727,6 +32967,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "io/OutputStreamSourceSpec.scala"
+        description: "対応する scaladsl Spec 移植で 1 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/PublisherSinkSpec.scala
   name: stream-tests:PublisherSinkSpec
   kind: test
@@ -32893,7 +33145,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec', 'stream-testkit']
     premise_flags: []
@@ -32910,6 +33162,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/RetryFlowSpec.scala"
+        description: "対応する scaladsl Spec 移植で 4 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ReverseArrowSpec.scala
   name: stream-tests:ReverseArrowSpec
   kind: test
@@ -32972,7 +33236,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -32990,6 +33254,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "stream-javadsl-rust-candidates:javadsl/RunnableGraphTest.java"
+        description: "Rust 型の代替試験（独自 2 ケース: beAbleToConvertFromJavaToScala, beAbleToConvertFromScalaToJava）を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SeqSinkSpec.scala
   name: stream-tests:SeqSinkSpec
   kind: test
@@ -33053,7 +33329,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -33070,6 +33346,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/FromMaterializationSpec.scala"
+        description: "対応する scaladsl Spec 移植で 3 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/java/org/apache/pekko/stream/io/SinkAsJavaSourceTest.java
   name: stream-tests:SinkAsJavaSourceTest
   kind: test
@@ -33080,7 +33368,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -33097,6 +33385,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "stream-javadsl-rust-candidates:io/SinkAsJavaSourceTest.java"
+        description: "Rust 型の代替試験（独自 1 ケース: mustBeAbleToUseAsJavaStream）を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SinkAsJavaStreamSpec.scala
   name: stream-tests:SinkAsJavaStreamSpec
   kind: test
@@ -33107,7 +33407,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-3-jvm-specific・代替未完了のため unported 維持）"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'expect-msg', 'stream-testkit']
     premise_flags: []
@@ -33123,6 +33423,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-3-jvm-specific
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundles3-5-jvm-specific.md"
+    reason: "java.util.stream.Stream 同期 pull 消費（7 ケース）。段 10 fraktor-stream-adaptor-std の Sink::as_iterator（Iterator/FromIterator/Drop/dispatcher Attributes）std 統合テスト 7 件完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "段 10 fraktor-stream-adaptor-std (Sink::as_iterator std 統合テスト 7 件)"
+        description: "happy case・上流失敗伝搬・FromIterator 集約・空ストリーム・無限ストリーム take+Drop・Attributes dispatcher 上書き・既定 blocking-io dispatcher の全 7 ケース相当を検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SinkFoldSpec.scala
   name: stream-tests:SinkFoldSpec
   kind: test
@@ -33238,7 +33550,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec', 'test-kit', 'expect-msg', 'stream-testkit']
     premise_flags: []
@@ -33256,6 +33568,22 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/ActorRefBackpressureSinkSpec.scala, scaladsl/ActorRefSinkSpec.scala, scaladsl/CollectionSinkSpec.scala, scaladsl/EagerFutureSinkSpec.scala, scaladsl/PublisherSinkSpec.scala, scaladsl/SinkFoldSpec.scala, scaladsl/SinkForeachAsyncSpec.scala, scaladsl/SinkSpec.scala, typed/scaladsl/ActorSourceSinkSpec.scala"
+        description: "対応する scaladsl Spec 移植で 22 ケースを検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "stream-javadsl-rust-candidates:javadsl/SinkTest.java"
+        description: "Rust 型の代替試験（独自 3 ケース: mustBeAbleToUseCollector, mustBeAbleToConvertToJavaInJava, mustAcceptFunctionsOverWiderAndNarrowerTypes）を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SourceFromPublisherSpec.scala
   name: stream-tests:SourceFromPublisherSpec
   kind: test
@@ -33292,7 +33620,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-3-jvm-specific・代替未完了のため unported 維持）"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
@@ -33308,6 +33636,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-3-jvm-specific
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundles3-5-jvm-specific.md"
+    reason: "JVM Scala ラムダ SourceLocation NPE 防止（1 ケース）。Rust は #[track_caller] + core::panic::Location::caller() で non-null を型保証し、段 3 Attributes 単体テスト完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "段 3 Attributes #[track_caller] + core::panic::Location::caller() 単体テスト"
+        description: "#[track_caller] で取得した Location が Attributes に格納・読出できる単体テスト（1 ケース相当）を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/SourceRunWithTest.java
   name: stream-tests:SourceRunWithTest
   kind: test
@@ -33318,7 +33658,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -33335,6 +33675,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: compile_test
+        target: "crates/fraktor-stream"
+        description: "コンパイル専用テスト（@Test 0 件）: Rust 単一 DSL で Source::run_with の型結合・実体化値型推論を検証（段 4）"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SourceSinkSpec.scala
   name: stream-tests:SourceSinkSpec
   kind: test
@@ -33397,7 +33749,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec', 'test-kit', 'expect-msg', 'expect-no-message', 'receive-n', 'stream-testkit']
     premise_flags: []
@@ -33415,6 +33767,22 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "impl/TimeoutsSpec.scala, io/FileSourceSpec.scala, scaladsl/ActorRefBackpressureSourceSpec.scala, scaladsl/ActorRefSourceSpec.scala, scaladsl/BoundedSourceQueueSpec.scala, scaladsl/FailedSourceSpec.scala, scaladsl/FlowCollectTypeSpec.scala, scaladsl/FlowFilterSpec.scala, scaladsl/FlowGroupBySpec.scala, scaladsl/FlowOnErrorContinueSpec.scala, scaladsl/LazySourceSpec.scala, scaladsl/NeverSourceSpec.scala, scaladsl/QueueSourceSpec.scala, scaladsl/SourceSinkSpec.scala, scaladsl/SourceSpec.scala, scaladsl/SourceWithContextSpec.scala, scaladsl/TickSourceSpec.scala, scaladsl/UnfoldResourceSourceSpec.scala"
+        description: "対応する scaladsl Spec 移植で 118 ケースを検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "stream-javadsl-rust-candidates:javadsl/SourceTest.java"
+        description: "Rust 型の代替試験（独自 9 ケース: mustBeAbleToUseCallableInput, mustCompileMethodsWithJavaDuration, mustBeAbleToConvertToJavaInJava, mustBeAbleToOnErrorCompleteWithPredicate, mustBeAbleToOnErrorContinueWithPredicate, mustBeAbleToOnErrorResumeWithPredicate, mustAcceptFunctionsOverWiderAndNarrowerTypes, mustAcceptAsyncFunctionsReturningCompletionStagesOfSubtypes, mustAcceptFunctionsReturningOptionalsAndIterablesOfSubtypes）を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/SourceUnfoldTest.java
   name: stream-tests:SourceUnfoldTest
   kind: test
@@ -33425,7 +33793,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -33442,6 +33810,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: compile_test
+        target: "crates/fraktor-stream"
+        description: "コンパイル専用テスト（@Test 0 件）: Rust 単一 DSL で Source::unfold / unfold_async の型結合を検証（段 4・段 6）"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SourceWithContextSpec.scala
   name: stream-tests:SourceWithContextSpec
   kind: test
@@ -33478,7 +33858,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -33495,6 +33875,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/FlowWithContextThrottleSpec.scala"
+        description: "対応する scaladsl Spec 移植で 1 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StageActorRefSpec.scala
   name: stream-tests:StageActorRefSpec
   kind: test
@@ -33531,7 +33923,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -33549,6 +33941,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "stream-javadsl-rust-candidates:stage/StageTest.java"
+        description: "Rust 型の代替試験（独自 1 ケース: javaStageUsage）を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/StreamAttributeDocSpec.scala
   name: stream-tests:StreamAttributeDocSpec
   kind: test
@@ -33559,7 +33963,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-3-jvm-specific・代替未完了のため unported 維持）"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
@@ -33575,6 +33979,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-3-jvm-specific
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundles3-5-jvm-specific.md"
+    reason: "Scala ドキュメント掲載用 Attributes サンプル（1 ケース）。段 3 RunnableGraph::with_attributes の rustdoc doc-test 完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_doc_test
+        target: "段 3 RunnableGraph::with_attributes rustdoc doc-test"
+        description: "RunnableGraph::with_attributes の rustdoc 例（doc-test）で同等の実行確認（1 ケース相当）を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/java/org/apache/pekko/stream/StreamAttributeDocTest.java
   name: stream-tests:StreamAttributeDocTest
   kind: test
@@ -33585,7 +34001,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec']
     premise_flags: []
@@ -33602,6 +34018,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "StreamAttributeDocSpec.scala"
+        description: "対応する scaladsl Spec 移植で 1 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StreamConvertersSpec.scala
   name: stream-tests:StreamConvertersSpec
   kind: test
@@ -33612,7 +34040,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-3-jvm-specific・代替未完了のため unported 維持）"
   needs:
     testkit: ['extends-stream-spec', 'default-timeout']
     premise_flags: []
@@ -33628,6 +34056,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-3-jvm-specific
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundles3-5-jvm-specific.md"
+    reason: "java.util.stream.Stream/Collector・InputStream/OutputStream 変換（25 ケース）。段 10 fraktor-stream-adaptor-std の Iterator/FromIterator（22 件）＋std::io::Read/Write（3 件）計 25 件相当 std 統合テスト完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "段 10 fraktor-stream-adaptor-std (Source::from_iterator / Sink::collect 22 件 + std::io::Read/Write 3 件)"
+        description: "StreamConvertersSpec 全 25 ケース相当（Iterator/FromIterator 22 件＋std::io::Read/Write 変換 3 件）を std 統合テストで検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/StreamDispatcherSpec.scala
   name: stream-tests:StreamDispatcherSpec
   kind: test
@@ -33690,7 +34130,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -33707,6 +34147,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit"
+        description: "抽象基底クラス（@Test 0 件）の共通テストハーネス相当を fraktor-stream-testkit で提供（段 1〜4）"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/SubInletOutletSpec.scala
   name: stream-tests:SubInletOutletSpec
   kind: test
@@ -33847,7 +34299,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-3-jvm-specific・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -33863,6 +34315,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-3-jvm-specific
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundles3-5-jvm-specific.md"
+    reason: "JDK javax.net.ssl.SSLParameters 固有型（5 ケース）。段 10 Rust TLS 設定ビルダー単体テスト 5 件相当完了をもって閉じる条件付き除外（※TLS 残 83 件は段 10 試行後のため今回の除外対象外）"
+    alternatives:
+      - kind: rust_test
+        target: "段 10 Rust TLS 設定ビルダー単体テスト（5 件相当）"
+        description: "既定値・SSLParameters 相当・TLSClientAuth Need/None/Want の全 5 ケース相当を単体テストで検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/TakeLastSinkSpec.scala
   name: stream-tests:TakeLastSinkSpec
   kind: test
@@ -33926,7 +34390,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec', 'test-kit', 'event-filter']
     premise_flags: []
@@ -33944,6 +34408,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "io/TcpSpec.scala"
+        description: "対応する scaladsl Spec 移植で 3 ケースを検証"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/TickSourceSpec.scala
   name: stream-tests:TickSourceSpec
   kind: test
@@ -34136,7 +34612,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: null
     premise_flags: null
@@ -34152,6 +34628,22 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "scaladsl/SourceWithContextSpec.scala"
+        description: "対応する scaladsl Spec 移植で 2 ケースを検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "stream-javadsl-rust-candidates:javadsl/SourceWithContextTest.java"
+        description: "Rust 型の代替試験（独自 1 ケース: mustConnectPairTypedOutletToJavaSinkInGraphDsl）を実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/MaterializerWithAttributesSpec.scala
   name: stream-tests:MaterializerWithAttributesSpec
   kind: test
@@ -34214,7 +34706,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-4-instrumentation・代替未完了のため unported 維持）"
   needs:
     testkit: null
     premise_flags: null
@@ -34230,6 +34722,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-4-instrumentation
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundles3-5-jvm-specific.md"
+    reason: "OpenTelemetry Java Agent の JVM バイトコード計装点検証（1 ケース）。段 2（#1886）GraphInterpreter push/pull 境界の tracing span/event 検証テスト完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: rust_test
+        target: "段 2（#1886）GraphInterpreter push/pull 境界 tracing span/event 検証テスト"
+        description: "GraphInterpreter の push/pull 境界で tracing span/event が出力される検証テストを実装・通過"
+        fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/TlsGraphStageCancellationSpec.scala
   name: stream-tests:TlsGraphStageCancellationSpec
   kind: test
@@ -34500,7 +35004,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-5-tls-engine-selection・代替未完了のため unported 維持）"
   needs:
     testkit: null
     premise_flags: null
@@ -34516,6 +35020,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-5-tls-engine-selection
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundles3-5-jvm-specific.md"
+    reason: "JVM System.setProperty による TLS エンジン選択（2 ケース）。段 10（#1900）環境変数／設定ファイル／Cargo feature 設定優先解決単体テスト 2 件完了をもって閉じる条件付き除外（※TLS 残 83 件は段 10 試行後のため今回の除外対象外）"
+    alternatives:
+      - kind: rust_test
+        target: "段 10（#1900）TLS 設定優先解決単体テスト（2 件相当）"
+        description: "空白値無視と非空白値上書きの 2 ケース相当を設定優先解決単体テストで検証（TLS 残 83 件は段 10 試行後に改めて判断）"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/CancelledSinkSubscriberTest.scala
   name: stream-tests-tck:CancelledSinkSubscriberTest
   kind: test
@@ -34526,7 +35042,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34542,6 +35058,26 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoSubscriberBlackboxVerification・継承 @Test 26 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec201-spec213, spec301/308/310/311/314-316) + graph_interpreter.qnt"
+        description: "PekkoSubscriberBlackboxVerification（継承 @Test 26 件: Rule 2.x 19・Rule 3.x 7）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscriber_rules_test.rs"
+        description: "Reactive Streams Rule 2.x Subscriber 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/ConcatTest.scala
   name: stream-tests-tck:ConcatTest
   kind: test
@@ -34552,7 +35088,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34568,6 +35104,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/EmptyPublisherTest.scala
   name: stream-tests-tck:EmptyPublisherTest
   kind: test
@@ -34578,7 +35138,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34595,6 +35155,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/FanoutPublisherTest.scala
   name: stream-tests-tck:FanoutPublisherTest
   kind: test
@@ -34605,7 +35189,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34621,6 +35205,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/FilePublisherTest.scala
   name: stream-tests-tck:FilePublisherTest
   kind: test
@@ -34631,7 +35239,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: ['pekko-spec', 'event-filter']
     premise_flags: []
@@ -34647,6 +35255,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/FlatMapConcatDoubleSubscriberTest.scala
   name: stream-tests-tck:FlatMapConcatDoubleSubscriberTest
   kind: test
@@ -34657,7 +35289,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34673,6 +35305,26 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoSubscriberBlackboxVerification・継承 @Test 26 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec201-spec213, spec301/308/310/311/314-316) + graph_interpreter.qnt"
+        description: "PekkoSubscriberBlackboxVerification（継承 @Test 26 件: Rule 2.x 19・Rule 3.x 7）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscriber_rules_test.rs"
+        description: "Reactive Streams Rule 2.x Subscriber 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/FlatMapPrefixTest.scala
   name: stream-tests-tck:FlatMapPrefixTest
   kind: test
@@ -34683,7 +35335,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34699,6 +35351,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/FlattenTest.scala
   name: stream-tests-tck:FlattenTest
   kind: test
@@ -34709,7 +35385,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34725,6 +35401,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/FoldSinkSubscriberTest.scala
   name: stream-tests-tck:FoldSinkSubscriberTest
   kind: test
@@ -34735,7 +35435,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34751,6 +35451,26 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoSubscriberBlackboxVerification・継承 @Test 26 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec201-spec213, spec301/308/310/311/314-316) + graph_interpreter.qnt"
+        description: "PekkoSubscriberBlackboxVerification（継承 @Test 26 件: Rule 2.x 19・Rule 3.x 7）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscriber_rules_test.rs"
+        description: "Reactive Streams Rule 2.x Subscriber 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/ForeachSinkSubscriberTest.scala
   name: stream-tests-tck:ForeachSinkSubscriberTest
   kind: test
@@ -34761,7 +35481,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34777,6 +35497,26 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoSubscriberBlackboxVerification・継承 @Test 26 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec201-spec213, spec301/308/310/311/314-316) + graph_interpreter.qnt"
+        description: "PekkoSubscriberBlackboxVerification（継承 @Test 26 件: Rule 2.x 19・Rule 3.x 7）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscriber_rules_test.rs"
+        description: "Reactive Streams Rule 2.x Subscriber 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/FusableProcessorTest.scala
   name: stream-tests-tck:FusableProcessorTest
   kind: test
@@ -34787,7 +35527,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34803,6 +35543,34 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoIdentityProcessorVerification・継承 @Test 68 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec317) + graph_interpreter.qnt"
+        description: "PekkoIdentityProcessorVerification（継承 @Test 68 件: Rule 1.x 21・Rule 2.x 19・Rule 3.x 21・他 7）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscriber_rules_test.rs"
+        description: "Reactive Streams Rule 2.x Subscriber 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Reactive Streams IdentityProcessor 規約テスト（上流 onError 即時伝搬・過去需要伝搬等）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/FuturePublisherTest.scala
   name: stream-tests-tck:FuturePublisherTest
   kind: test
@@ -34813,7 +35581,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34829,6 +35597,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/GroupByTest.scala
   name: stream-tests-tck:GroupByTest
   kind: test
@@ -34839,7 +35631,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34855,6 +35647,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/InputStreamSourceTest.scala
   name: stream-tests-tck:InputStreamSourceTest
   kind: test
@@ -34865,7 +35681,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34881,6 +35697,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/IterablePublisherTest.scala
   name: stream-tests-tck:IterablePublisherTest
   kind: test
@@ -34891,7 +35731,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34907,6 +35747,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/IterablePublisherViaJavaFlowPublisherTest.scala
   name: stream-tests-tck:IterablePublisherViaJavaFlowPublisherTest
   kind: test
@@ -34917,7 +35781,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34933,6 +35797,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/MapTest.scala
   name: stream-tests-tck:MapTest
   kind: test
@@ -34943,7 +35831,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34960,6 +35848,34 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoIdentityProcessorVerification・継承 @Test 68 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec317) + graph_interpreter.qnt"
+        description: "PekkoIdentityProcessorVerification（継承 @Test 68 件: Rule 1.x 21・Rule 2.x 19・Rule 3.x 21・他 7）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscriber_rules_test.rs"
+        description: "Reactive Streams Rule 2.x Subscriber 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Reactive Streams IdentityProcessor 規約テスト（上流 onError 即時伝搬・過去需要伝搬等）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/MaybeSourceTest.scala
   name: stream-tests-tck:MaybeSourceTest
   kind: test
@@ -34970,7 +35886,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -34986,6 +35902,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/PrefixAndTailTest.scala
   name: stream-tests-tck:PrefixAndTailTest
   kind: test
@@ -34996,7 +35936,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -35012,6 +35952,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/SingleElementSourceTest.scala
   name: stream-tests-tck:SingleElementSourceTest
   kind: test
@@ -35022,7 +35986,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -35038,6 +36002,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/SinkholeSubscriberTest.scala
   name: stream-tests-tck:SinkholeSubscriberTest
   kind: test
@@ -35048,7 +36036,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -35064,6 +36052,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（SubscriberWhiteboxVerification・継承 @Test 27 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec201-spec213, spec301/308/310/311/314-316) + graph_interpreter.qnt"
+        description: "SubscriberWhiteboxVerification（継承 @Test 27 件: Rule 2.x 19・Rule 3.x 7・他 1）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscriber_rules_test.rs"
+        description: "Reactive Streams Rule 2.x Subscriber Whitebox 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Whitebox happy path 検証を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/SplitWhenTest.scala
   name: stream-tests-tck:SplitWhenTest
   kind: test
@@ -35074,7 +36086,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -35090,6 +36102,30 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoPublisherVerification・継承 @Test 38 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec111, spec302-spec317) + graph_interpreter.qnt"
+        description: "PekkoPublisherVerification（継承 @Test 38 件: Rule 1.x 20・Rule 3.x 14・他 4）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Publisher ハーネス検証（1/3 要素生成・maxElements・再帰上限）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/TransformProcessorTest.scala
   name: stream-tests-tck:TransformProcessorTest
   kind: test
@@ -35100,7 +36136,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -35116,6 +36152,34 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoIdentityProcessorVerification・継承 @Test 68 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec317) + graph_interpreter.qnt"
+        description: "PekkoIdentityProcessorVerification（継承 @Test 68 件: Rule 1.x 21・Rule 2.x 19・Rule 3.x 21・他 7）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscriber_rules_test.rs"
+        description: "Reactive Streams Rule 2.x Subscriber 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Reactive Streams IdentityProcessor 規約テスト（上流 onError 即時伝搬・過去需要伝搬等）を実装・通過"
+        fulfilled: false
 - id: stream-tests-tck/src/test/scala/org/apache/pekko/stream/tck/VirtualPublisherTest.scala
   name: stream-tests-tck:VirtualPublisherTest
   kind: test
@@ -35126,7 +36190,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-2-tck・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -35142,6 +36206,34 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-2-tck
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md"
+    reason: "JVM TestNG Reactive Streams 1.0.4 TCK（PekkoIdentityProcessorVerification・継承 @Test 68 件）。spec101〜spec317 ごとの Quint 不変条件（boundary_demand.qnt）＋Rust 規約試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: quint_invariant
+        target: "boundary_demand.qnt (spec101-spec317) + graph_interpreter.qnt"
+        description: "PekkoIdentityProcessorVerification（継承 @Test 68 件: Rule 1.x 21・Rule 2.x 19・Rule 3.x 21・他 7）の不変条件を Quint で検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_publisher_rules_test.rs"
+        description: "Reactive Streams Rule 1.x Publisher 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscriber_rules_test.rs"
+        description: "Reactive Streams Rule 2.x Subscriber 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_subscription_rules_test.rs"
+        description: "Reactive Streams Rule 3.x Subscription 規約テストを実装・通過"
+        fulfilled: false
+      - kind: rust_test
+        target: "crates/fraktor-stream-testkit/tests/rs_processor_rules_test.rs"
+        description: "Reactive Streams IdentityProcessor 規約テスト（上流 onError 即時伝搬・過去需要伝搬等）を実装・通過"
+        fulfilled: false
 - id: stream-typed/src/test/java/docs/javadsl/ActorFlowCompileTest.java
   name: stream-typed:ActorFlowCompileTest
   kind: test
@@ -35152,7 +36244,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -35170,6 +36262,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: compile_test
+        target: "crates/fraktor-stream-typed"
+        description: "コンパイル専用テスト（@Test 0 件）: Rust 単一 DSL で typed ActorFlow の型結合を検証（段 12）"
+        fulfilled: false
 - id: stream-typed/src/test/scala/docs/scaladsl/ActorFlowSpec.scala
   name: stream-typed:ActorFlowSpec
   kind: test
@@ -35206,7 +36310,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: []
     premise_flags: []
@@ -35223,6 +36327,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: compile_test
+        target: "crates/fraktor-stream-typed"
+        description: "コンパイル専用テスト（@Test 0 件）: Rust 単一 DSL で typed ActorSource / ActorSink の型結合を検証（段 12）"
+        fulfilled: false
 - id: stream-typed/src/test/scala/org/apache/pekko/stream/typed/scaladsl/ActorSourceSinkSpec.scala
   name: stream-typed:ActorSourceSinkSpec
   kind: test
@@ -35259,7 +36375,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-1-javadsl・代替未完了のため unported 維持）"
   needs:
     testkit: ['test-probe', 'expect-message']
     premise_flags: []
@@ -35277,6 +36393,22 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: bundle-1-javadsl
+    decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
+    approved_by: "owner (元帥項目 2387 e51068・案 A)"
+    approved_at: "2026-12-09"
+    inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
+    reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
+    alternatives:
+      - kind: scaladsl_port
+        target: "ActorMaterializerSpec.scala"
+        description: "対応する scaladsl Spec 移植で 1 ケースを検証"
+        fulfilled: false
+      - kind: rust_test
+        target: "stream-javadsl-rust-candidates:typed/javadsl/CustomGuardianAndMaterializerTest.java"
+        description: "Rust 型の代替試験（独自 2 ケース: useSystemWideMaterialiser, createCustomSystemLevelMaterialiser）を実装・通過"
+        fulfilled: false
 - id: stream-typed/src/test/scala/org/apache/pekko/stream/typed/scaladsl/MaterializerForTypedSpec.scala
   name: stream-typed:MaterializerForTypedSpec
   kind: test

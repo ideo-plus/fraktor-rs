@@ -41,6 +41,7 @@ from pathlib import Path
 
 import yaml
 
+from conditional_exclusion import conditional_exclusion_problems
 from excluded_approvals import is_valid_case_record, ledger_loader
 from ledger_case_fields import green_count_problems
 from ledger_ignored_cases import carried_names, ignored_counted_tests
@@ -208,7 +209,8 @@ def count_problems(node: dict) -> list[str]:
 
 def is_done(node: dict, repo_root: Path = REPO_ROOT) -> bool:
     return (node.get("status") in DONE_STATUSES and not not_built_problems(node)
-            and not count_problems(node) and not ignore_problems(node, repo_root))
+            and not count_problems(node) and not ignore_problems(node, repo_root)
+            and not conditional_exclusion_problems(node, repo_root))
 
 
 def case_counts(test_nodes: list[dict]) -> dict:
@@ -298,10 +300,15 @@ def main() -> int:
         f"作らない={cases['not_built']}（記録 {cases['not_built_recorded']}）"
         f"  ※除外・作らないは承認記録の有効な件数、括弧内は台帳に書かれた件数"
     )
+    ce_errors = []
     for n in nodes:
         problems = not_built_problems(n)
         if problems:
             print(f"  作らない区分の記録が不足: {n['id']}: {'; '.join(problems)}")
+        ce_probs = conditional_exclusion_problems(n, repo_root)
+        if ce_probs:
+            ce_errors.append((n["id"], ce_probs))
+            print(f"  条件付き除外の記録が不正または未充足: {n['id']}: {'; '.join(ce_probs)}")
     retired = load_retired(args.ledger)
     lineage = lineage_problems(nodes, retired)
     print(f"  退役: {len(retired) if isinstance(retired, list) else 0} 件（集計の対象外）")
@@ -348,14 +355,15 @@ def main() -> int:
             for n in pending:
                 problems = not_built_problems(n)
                 detail = f"、作らない区分の記録が不足: {'; '.join(problems)}" if problems else ""
-                ignored = ignore_problems(n, repo_root) + count_problems(n)
+                ignored = (ignore_problems(n, repo_root) + count_problems(n)
+                           + conditional_exclusion_problems(n, repo_root))
                 detail += f"、{'; '.join(ignored)}" if ignored else ""
                 print(f"    - {n['id']} ({n.get('status')}{detail})")
             return 1
         print(f"  完了: 全ノードが green か do_not_port か not_built")
         return 0
-    # ゴールを指定しない全体の検査では、退役と引き継ぎの記録の不正を 0 以外の終了値で知らせる。
-    return 1 if lineage else 0
+    # ゴールを指定しない全体の検査では、退役と引き継ぎ・条件付き除外の記録の不正を 0 以外の終了値で知らせる。
+    return 1 if (lineage or ce_errors) else 0
 
 
 if __name__ == "__main__":
