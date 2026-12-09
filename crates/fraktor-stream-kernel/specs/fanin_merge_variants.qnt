@@ -371,7 +371,7 @@ module fanin_merge_variants {
     all {
       opKind' = opKind,
       eagerComplete' = eagerComplete,
-      eagerClosing' = eagerClosing or willEagerClose,
+      eagerClosing' = if (willEagerClose) true else eagerClosing,
       in0Open' = false,
       in1Open' = if (willEagerClose) false else in1Open,
       in0Avail' = in0Avail,
@@ -401,7 +401,7 @@ module fanin_merge_variants {
     all {
       opKind' = opKind,
       eagerComplete' = eagerComplete,
-      eagerClosing' = eagerClosing or willEagerClose,
+      eagerClosing' = if (willEagerClose) true else eagerClosing,
       in0Open' = if (willEagerClose) false else in0Open,
       in1Open' = false,
       in0Avail' = in0Avail,
