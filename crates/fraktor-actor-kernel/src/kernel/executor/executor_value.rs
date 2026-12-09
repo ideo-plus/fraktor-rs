@@ -43,10 +43,12 @@ use super::dispatcher_execution_context::DispatcherExecutionContext;
 use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use super::end_stage::{EndStage, SystemDown};
 use super::executor_id::ExecutorId;
+use super::fsm_timers::{FsmScheduledTimer, FsmTimerSlot};
 #[cfg(feature = "test-support")]
 use super::gated_executor::CallingThreadHold;
 use super::gated_executor::{GatedExecutor, Permit, SettlePoint};
 use super::internal_task_executor::InternalTaskExecutor;
+use super::receive_timeout::{ReceiveTimeoutIndex, ReceiveTimeoutIndexed};
 use super::reply_address::ScatterGatherTimeout;
 #[cfg(feature = "blocking-api")]
 use super::reply_address::SYSTEM_BOUND_PRUNE_MIN;
@@ -60,7 +62,6 @@ use crate::kernel::actor::actor_system::WaitDrivers;
 use crate::kernel::actor::actor_system::{
   FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome,
 };
-use crate::kernel::actor::check_max_delay;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorControl;
 #[cfg(feature = "test-support")]
@@ -84,9 +85,7 @@ use crate::kernel::{
   },
   actor::actor_system::RejectedExecutionException,
   actor::address::{ActorPathExtractor, RelativeActorPath},
-  actor::scheduler::{
-    fixed_rate_next_deadline, wheel_deadline_rounded, LightArrayRevolverScheduler, Scheduler, TaskExecutor,
-  },
+  actor::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   actor::supervision::{CauseLink, Directive, ErrorCause, FailureCause, FailureKind, SupervisorStrategy},
   actor::{
     deploy::Deployer,
@@ -97,11 +96,10 @@ use crate::kernel::{
     logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, LogEvent, Warning},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLettersShared,
-    DeathPactException, DebugSettings, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
-    InvalidActorNameException, Kill, NotInfluenceReceiveTimeoutTimerMsg, PoisonPill, Props, ReceiveTimeout,
-    ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook, SchedulerSettings, SharedTrampoline,
-    Terminated, TerminationHook, TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
-    UnsupportedOperationException, WatchNotice,
+    DeathPactException, DebugSettings, FunctionRef, Identify, IllegalStateException, InvalidActorNameException, Kill,
+    PoisonPill, Props, ReceiveTimeoutState, RegisterTerminationHook, SchedulerSettings, SharedTrampoline, Terminated,
+    TerminationHook, TerminationHookDone, TimerSchedulerImpl, UnhandledMessage, UnsupportedOperationException,
+    WatchNotice,
   },
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
@@ -152,7 +150,7 @@ const PRE_RESTART_CAUSE: &str = "PreRestartException";
 const POST_RESTART_CAUSE: &str = "PostRestartException";
 
 /// The cause name Pekko reports for a rejected timer delay.
-const ILLEGAL_ARGUMENT_CAUSE: &str = "IllegalArgumentException";
+pub(super) const ILLEGAL_ARGUMENT_CAUSE: &str = "IllegalArgumentException";
 
 /// The cause name Pekko reports when one of its own `assert`s fails in an
 /// actor's run.
@@ -244,7 +242,7 @@ impl SpawnOrigin {
 /// supervision record, restart history for a child without a parent record,
 /// and routee configuration for a pool that has yet to start.
 pub(super) struct ActorEntry {
-  self_ref: ActorRef,
+  pub(super) self_ref: ActorRef,
   mailbox: Arc<Mailbox<ActorCell>>,
   log_class: ActorLogClass,
   supervision: Option<ParentEntry>,
@@ -731,15 +729,6 @@ pub(crate) fn validate_actor_name(name: &str) -> Result<(), InvalidActorNameExce
 /// one fact here lets every entry that starts a new actor, including the ones
 /// that reach the executor through a weak handle, refuse the request with the
 /// same cause as Pekko.
-/// The receive timeout deadline index: `(deadline, seq)` to the
-/// actor and the version of its timeout state. The `seq` is drawn
-/// from the counter the FSM timer index shares, so the two kinds of
-/// rows stand in one scheduling order.
-type ReceiveTimeoutIndex = BTreeMap<(Duration, u64), (ActorKey, u32)>;
-
-/// The reverse of [`ReceiveTimeoutIndex`]: the row an actor stands in.
-type ReceiveTimeoutIndexed = BTreeMap<ActorKey, (Duration, u64)>;
-
 /// The watch change a published unsubscriber debug event carries,
 /// applied under a fresh borrow once the event has been published.
 ///
@@ -991,7 +980,7 @@ pub(super) struct ExecutorState {
   pub(super) clock_generation: ClockGeneration,
   dispatch_settings: DispatchSettings,
   deployer: Deployer,
-  scheduler_tick_duration: Duration,
+  pub(super) scheduler_tick_duration: Duration,
   /// The warning Pekko's scheduler logs when it raised the tick, held until
   /// the event stream is installed.
   tick_duration_warning: Option<String>,
@@ -1030,13 +1019,13 @@ pub(super) struct ExecutorState {
   /// explicit executor registration, matching `defaultDispatcherConfig` (#1753).
   default_executor_factory: Option<DefaultExecutorFallback>,
   self_shared: Weak<SharedTables>,
-  receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
-  receive_timeout_index: ReceiveTimeoutIndex,
-  receive_timeout_indexed: ReceiveTimeoutIndexed,
-  fsm_timers: BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>,
-  fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
+  pub(super) receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
+  pub(super) receive_timeout_index: ReceiveTimeoutIndex,
+  pub(super) receive_timeout_indexed: ReceiveTimeoutIndexed,
+  pub(super) fsm_timers: BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>,
+  pub(super) fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
   #[cfg(feature = "test-support")]
-  fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
+  pub(super) fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   pub(super) scatter_gather_timeouts: BTreeMap<(Duration, ScatterGatherTimeoutKey), ScatterGatherTimeout>,
   pub(super) scatter_gather_timeout_deadlines: BTreeMap<ScatterGatherTimeoutKey, Duration>,
   /// The keys of the scatter-gather deadlines the system's termination
@@ -1054,7 +1043,7 @@ pub(super) struct ExecutorState {
   pub(super) system_bound_prune_at: usize,
   pub(super) timer_seq: u64,
   #[cfg(feature = "test-support")]
-  next_fsm_state_extra: u64,
+  pub(super) next_fsm_state_extra: u64,
   #[cfg(feature = "test-support")]
   sync_frame_seq: u64,
   #[cfg(feature = "test-support")]
@@ -1130,54 +1119,6 @@ impl ExecutorState {
       | None => self.ref_parents.push(record),
     }
   }
-
-  fn sync_receive_timeout_index(&mut self, key: ActorKey) {
-    if let Some((old_deadline, old_seq)) = self.receive_timeout_indexed.remove(&key) {
-      self.receive_timeout_index.remove(&(old_deadline, old_seq));
-    }
-    if let Some(state) = self.receive_timeouts.get(&key) {
-      if let Some((deadline, _)) = state.scheduled() {
-        self.timer_seq += 1;
-        let seq = self.timer_seq;
-        self.receive_timeout_index.insert((deadline, seq), (key, state.version()));
-        self.receive_timeout_indexed.insert(key, (deadline, seq));
-      }
-    }
-  }
-
-  fn remove_fsm_timer(&mut self, key: ActorKey, slot: &FsmTimerSlot) -> Option<FsmScheduledTimer> {
-    let old = self.fsm_timers.remove(&(key, slot.clone()));
-    if let Some(ref removed) = old {
-      self.fsm_timer_index.remove(&(removed.deadline, removed.seq));
-    }
-    #[cfg(feature = "test-support")]
-    if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
-      self.untrack_state_extra(key, slot);
-    }
-    old
-  }
-
-  #[cfg(feature = "test-support")]
-  fn track_state_extra(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
-    let slots = self.fsm_state_extra_slots.entry(key).or_default();
-    if !slots.contains(slot) {
-      slots.push(slot.clone());
-    }
-  }
-
-  #[cfg(feature = "test-support")]
-  fn untrack_state_extra(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
-    let empty = match self.fsm_state_extra_slots.get_mut(&key) {
-      | Some(slots) => {
-        slots.retain(|held| held != slot);
-        slots.is_empty()
-      },
-      | None => false,
-    };
-    if empty {
-      self.fsm_state_extra_slots.remove(&key);
-    }
-  }
 }
 
 /// Thread-safe shared tables of one actor system, lent by shared reference to
@@ -1186,7 +1127,7 @@ pub(crate) struct SharedTables {
   id: ExecutorId,
   /// The system's uid, drawn at startup (Pekko's `provider.systemUid`).
   system_uid: crate::kernel::actor::actor_system::SystemUid,
-  boundary: Arc<dyn ShardBoundary>,
+  pub(super) boundary: Arc<dyn ShardBoundary>,
   manual: Arc<ManualExecutor<ActorCell>>,
   tree: Arc<ActorTree>,
   pub(super) arrivals: Option<Arc<ArrivalNotice>>,
@@ -1195,12 +1136,12 @@ pub(crate) struct SharedTables {
   control_messages: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   dead_letters: Arc<ActorRef>,
   dead_letters_shared: Arc<DeadLettersShared>,
-  scheduler: Arc<LightArrayRevolverScheduler>,
+  pub(super) scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
   dispatcher_task_executor: Arc<DispatcherTaskExecutor>,
   dispatcher_execution_context: Arc<DispatcherExecutionContext>,
   internal_task_executor: Arc<InternalTaskExecutor>,
-  not_influence_receive_timeout: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
+  pub(super) not_influence_receive_timeout: Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   pub(super) routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
   fatal_error_settings: FatalErrorSettings,
@@ -1235,94 +1176,6 @@ impl core::ops::Deref for Executor {
   fn deref(&self) -> &Self::Target {
     &self.shared
   }
-}
-
-/// The slot of one FSM timer of one actor in the executor's FSM table.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum FsmTimerSlot {
-  /// The state timer.
-  State,
-  /// One more state timer armed beside the standing one by a
-  /// synchronous `set_state`, told apart from every other such
-  /// reservation by the number the executor handed it.
-  #[cfg(feature = "test-support")]
-  StateExtra {
-    /// The number that tells this reservation apart.
-    id: u64,
-  },
-  /// A named timer, keyed by the instance that armed it as well as
-  /// by its name: a restarted instance's timers run apart from the
-  /// old instance's timers of the same name, as Pekko's `timers`
-  /// table is per instance.
-  Named {
-    /// The instance that armed the timer.
-    instance_id: u64,
-    /// The name the timer runs under.
-    name: String,
-  },
-}
-
-impl FsmTimerSlot {
-  /// Returns the name of a named timer, and `None` for a state timer.
-  fn timer_name(&self) -> Option<&str> {
-    match self {
-      | Self::State => None,
-      #[cfg(feature = "test-support")]
-      | Self::StateExtra { .. } => None,
-      | Self::Named { name, .. } => Some(name),
-    }
-  }
-}
-
-/// The monotonic time source of an executor, read by a handler that
-/// wants to record when it asked for a timer.
-///
-/// It holds only the cloned handles of the executor's clock and
-/// boundary, so reading it takes no lock and needs no `std`. The read
-/// order is the one the executor itself uses when it arms a timer:
-/// the installed clock first, the boundary otherwise, and nothing when
-/// neither exists.
-#[derive(Clone)]
-pub(crate) struct FsmClockSource {
-  clock: Option<Arc<dyn Clock>>,
-  boundary: Arc<dyn ShardBoundary>,
-}
-
-impl FsmClockSource {
-  pub(crate) fn now_opt(&self) -> Option<Duration> {
-    self.clock.as_ref().map(|clock| clock.monotonic()).or_else(|| self.boundary.monotonic_time())
-  }
-}
-
-/// One FSM timer registration, before the executor assigns its
-/// deadline and sequence.
-pub(crate) struct FsmTimerRequest {
-  pub(crate) mode: FsmTimerMode,
-  pub(crate) message: Message,
-  pub(crate) delay: Duration,
-  /// When the handler asked for the timer, when it recorded it: the
-  /// deadline counts from here instead of from the moment the request
-  /// reaches the executor. A state timer arms at once and leaves it
-  /// empty.
-  pub(crate) started_at: Option<Duration>,
-  pub(crate) instance_id: u64,
-  pub(crate) generation: u64,
-}
-
-/// One FSM timer the executor holds for an actor.
-struct FsmScheduledTimer {
-  deadline: Duration,
-  delay: Duration,
-  expected_run_nanos: i128,
-  seq: u64,
-  mode: FsmTimerMode,
-  message: Message,
-  instance_id: u64,
-  generation: u64,
-  /// The actor this timer fires at, kept so that a timer left behind
-  /// by a stopped actor can still be sent to it once, which the
-  /// system's dead letters then report.
-  target: ActorRef,
 }
 
 /// Answers a `Watch` addressed to a target whose owning `SharedTables` has
@@ -2523,46 +2376,8 @@ impl SharedTables {
       let mut dropped = Vec::new();
       if let Some(previous_now) = previous_now {
         let delta_nanos = (installed_now.as_nanos() as i128).saturating_sub(previous_now.as_nanos() as i128);
-        let keys: alloc::vec::Vec<ActorKey> = s.receive_timeout_indexed.keys().copied().collect();
-        for key in keys {
-          let moved = match s.receive_timeouts.get_mut(&key) {
-            | Some(state) => match state.scheduled() {
-              | Some((deadline, _)) => {
-                let remaining = deadline.saturating_sub(previous_now);
-                match installed_now.checked_add(remaining) {
-                  | Some(new_deadline) => state.move_deadline(new_deadline),
-                  | None => state.cancel_task(),
-                }
-                true
-              },
-              | None => false,
-            },
-            | None => false,
-          };
-          if moved {
-            s.sync_receive_timeout_index(key);
-          }
-        }
-        let rows: Vec<((ActorKey, FsmTimerSlot), Duration, u64)> =
-          s.fsm_timers.iter().map(|(id, timer)| (id.clone(), timer.deadline, timer.seq)).collect();
-        for ((key, slot), deadline, seq) in rows {
-          let remaining = deadline.saturating_sub(previous_now);
-          match installed_now.checked_add(remaining) {
-            | Some(new_deadline) => {
-              s.fsm_timer_index.remove(&(deadline, seq));
-              if let Some(timer) = s.fsm_timers.get_mut(&(key, slot.clone())) {
-                timer.deadline = new_deadline;
-                timer.expected_run_nanos = timer.expected_run_nanos.saturating_add(delta_nanos);
-              }
-              s.fsm_timer_index.insert((new_deadline, seq), (key, slot));
-            },
-            | None => {
-              if let Some(old) = s.remove_fsm_timer(key, &slot) {
-                dropped.push(old);
-              }
-            },
-          }
-        }
+        s.rebase_receive_timeouts(previous_now, installed_now);
+        s.rebase_fsm_timers(previous_now, installed_now, delta_nanos, &mut dropped);
         s.rebase_scatter_gather_timeouts(previous_now, installed_now);
       }
       (old_clock, old_scheduler_clock, dropped)
@@ -2589,342 +2404,9 @@ impl SharedTables {
     clock.map(Clock::monotonic).or_else(|| self.boundary.monotonic_time())
   }
 
-  /// Returns the time source a handler reads to record when it asked
-  /// for a timer.
-  pub(crate) fn fsm_clock_source(&self) -> FsmClockSource {
-    let clock = self.inner.with(|s| s.clock.clone());
-    FsmClockSource { clock, boundary: self.boundary.clone() }
-  }
-
-  /// Panics when a finite receive timeout cannot be timed.
-  pub(crate) fn require_receive_timeout_clock(&self) {
-    assert!(self.now_opt().is_some(), "a finite receive timeout needs a monotonic clock, but this system has none");
-  }
-
-  /// Registers a payload type whose messages do not influence the receive
-  /// timeout, as `register_dead_letter_suppression` does for its table.
-  pub(crate) fn register_not_influence_receive_timeout(&self, id: core::any::TypeId) {
-    self.not_influence_receive_timeout.with(|table| table.insert(id));
-  }
-
   /// Registers a payload type prioritized by control-aware mailboxes.
   pub(crate) fn register_control_message(&self, id: core::any::TypeId) {
     self.control_messages.with(|table| table.insert(id));
-  }
-
-  /// Returns whether `message` does not influence the receive timeout.
-  pub(crate) fn is_not_influence_receive_timeout(&self, message: &Message) -> bool {
-    message.is::<Identify>()
-      || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
-      || self.not_influence_receive_timeout.with(|table| table.contains(&message.payload_type_id()))
-  }
-
-  /// Returns a shared predicate checking whether a user message does not
-  /// influence the receive timeout.
-  pub(crate) fn not_influence_check(&self) -> Arc<dyn Fn(&Message) -> bool + Send + Sync> {
-    let registry = Arc::clone(&self.not_influence_receive_timeout);
-    Arc::new(move |message: &Message| {
-      message.is::<Identify>()
-        || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
-        || registry.with(|table| table.contains(&message.payload_type_id()))
-    })
-  }
-
-  /// Records the receive timeout `key`'s actor set last.
-  pub(crate) fn set_receive_timeout(&self, key: ActorKey, timeout: ReceiveTimeoutSetting) {
-    self.inner.with(|s| {
-      match s.receive_timeouts.get_mut(&key) {
-        | Some(state) => state.set_receive_timeout(timeout),
-        | None => {
-          s.receive_timeouts.insert(key, ReceiveTimeoutState::new(timeout));
-        },
-      }
-      s.sync_receive_timeout_index(key);
-    });
-  }
-
-  /// Returns the receive timeout `key`'s actor set last, or
-  /// [`ReceiveTimeoutSetting::Undefined`] when it never set one.
-  pub(crate) fn receive_timeout_setting(&self, key: ActorKey) -> ReceiveTimeoutSetting {
-    self.inner.with(|s| s.receive_timeouts.get(&key).map_or(ReceiveTimeoutSetting::Undefined, |state| state.setting()))
-  }
-
-  /// Runs `cancelReceiveTimeoutIfNeeded` for the handling of one message
-  /// of `key`'s actor and returns the version from before the handling.
-  fn receive_timeout_before(&self, key: ActorKey, influences: bool) -> u32 {
-    self.inner.with(|s| {
-      let version = match s.receive_timeouts.get_mut(&key) {
-        | Some(state) => {
-          if influences {
-            state.cancel_task();
-          }
-          state.version()
-        },
-        | None => 0,
-      };
-      s.sync_receive_timeout_index(key);
-      version
-    })
-  }
-
-  /// Runs `checkReceiveTimeoutIfNeeded` after one handling of `key`'s actor.
-  fn receive_timeout_after(&self, key: ActorKey, influences: bool, before: u32) -> Result<(), String> {
-    let (present, changed) = self.inner.with(|s| {
-      let changed = s.receive_timeouts.get(&key).map_or(0, |state| state.version()) != before;
-      (s.receive_timeouts.contains_key(&key), changed)
-    });
-    if present || changed {
-      self.check_receive_timeout(key, influences || changed)
-    } else {
-      Ok(())
-    }
-  }
-
-  /// Runs `checkReceiveTimeout` for `key`'s actor.
-  fn check_receive_timeout(&self, key: ActorKey, reschedule: bool) -> Result<(), String> {
-    let (zero_timeout, finite) = self.inner.with(|s| {
-      let setting = s.receive_timeouts.get(&key).map(|state| state.setting());
-      (
-        matches!(setting, Some(ReceiveTimeoutSetting::Finite(timeout)) if timeout == Duration::ZERO),
-        matches!(setting, Some(ReceiveTimeoutSetting::Finite(_))),
-      )
-    });
-    if zero_timeout {
-      let send_target = self.inner.with(|s| {
-        let send_now = match s.receive_timeouts.get_mut(&key) {
-          | Some(state) => state.check_zero_timeout(reschedule),
-          | None => false,
-        };
-        s.sync_receive_timeout_index(key);
-        if send_now {
-          s.actors.get(&key).map(|entry| entry.self_ref.clone())
-        } else {
-          None
-        }
-      });
-      if let Some(target) = send_target {
-        let sender = self.dead_letters();
-        target.send_message(Message::new(ReceiveTimeout::new(Duration::ZERO)), sender);
-      }
-      return Ok(());
-    }
-    let now = if finite {
-      match self.now_opt() {
-        | Some(now) => now,
-        | None => return Ok(()),
-      }
-    } else {
-      Duration::ZERO
-    };
-    self.inner.with(|s| {
-      let mut rejection = None;
-      let mut scheduled_timeout = None;
-      let tick_duration = s.scheduler_tick_duration;
-      if let Some(state) = s.receive_timeouts.get_mut(&key) {
-        if state.needs_schedule(reschedule) {
-          state.clear_scheduled();
-          let timeout = match state.setting() {
-            | ReceiveTimeoutSetting::Finite(timeout) => timeout,
-            | _ => Duration::ZERO,
-          };
-          if let Err(message) = check_max_delay(tick_duration, timeout) {
-            rejection = Some(message);
-          } else {
-            scheduled_timeout = Some(timeout);
-          }
-        }
-      }
-      if let Some(message) = rejection {
-        s.sync_receive_timeout_index(key);
-        return Err(message);
-      }
-      let deadline = scheduled_timeout.and_then(|timeout| {
-        let origin = self.scheduler.wheel_origin_nanos(now);
-        wheel_deadline_rounded(origin, now, timeout, tick_duration)
-      });
-      if let Some(state) = s.receive_timeouts.get_mut(&key) {
-        state.check(reschedule, deadline);
-      }
-      s.sync_receive_timeout_index(key);
-      Ok(())
-    })
-  }
-
-  /// Reports a receive timeout the scheduler rejected after `cell` handled
-  /// a message.
-  fn report_receive_timeout_rejection(&self, cell: &ActorCell, message: String) {
-    let has_catcher = self.inner.with(|s| s.catcher.is_some());
-    if has_catcher {
-      self.publish_child_failure(&cell.self_ref(), ILLEGAL_ARGUMENT_CAUSE, Some(&message), None);
-    } else {
-      panic!("{message}");
-    }
-  }
-
-  /// Drops the receive timeout state of `key`'s actor.
-  fn clear_receive_timeout(&self, key: ActorKey) {
-    self.inner.with(|s| {
-      s.receive_timeouts.remove(&key);
-      s.sync_receive_timeout_index(key);
-    });
-  }
-
-  fn insert_fsm_timer(
-    &self,
-    key: ActorKey,
-    slot: FsmTimerSlot,
-    request: FsmTimerRequest,
-  ) -> Result<(), alloc::string::String> {
-    let FsmTimerRequest { mode, message, delay, started_at, instance_id, generation } = request;
-    let old = self.inner.with(|s| s.remove_fsm_timer(key, &slot));
-    drop(old);
-    let Some(now) = self.now_opt() else {
-      return Err(alloc::string::String::from(
-        "FSM timer: a finite FSM timer needs a monotonic clock, but this system has none",
-      ));
-    };
-    if delay == Duration::ZERO {
-      let target = self.inner.with(|s| s.actors.get(&key).map(|entry| entry.self_ref.clone()));
-      let Some(target) = target else {
-        return Ok(());
-      };
-      if message.is::<PoisonPill>() || message.is::<Kill>() || message.is::<Identify>() {
-        let sender = self.dead_letters();
-        target.send_message(message, sender);
-        return Ok(());
-      }
-      let mark = match slot.timer_name() {
-        | None => FsmTimerMark::StateTimeout { instance_id, generation },
-        | Some(name) => FsmTimerMark::Named { instance_id, name: String::from(name), generation },
-      };
-      let sender = match slot.timer_name() {
-        | None => target.clone(),
-        | Some(_) => self.dead_letters(),
-      };
-      target.send_message(Message::new(mark), sender);
-      return Ok(());
-    }
-    let base_time = started_at.unwrap_or(now);
-    let expected_run_nanos = (base_time.as_nanos() as i128).saturating_add(delay.as_nanos() as i128);
-    let replaced = self.inner.with(|s| {
-      let entry = s.actors.get(&key)?;
-      let target = entry.self_ref.clone();
-      let origin = self.scheduler.wheel_origin_nanos(base_time);
-      let deadline = wheel_deadline_rounded(origin, base_time, delay, s.scheduler_tick_duration)?;
-      s.timer_seq += 1;
-      let seq = s.timer_seq;
-      let prev = s.fsm_timers.insert(
-        (key, slot.clone()),
-        FsmScheduledTimer { deadline, delay, expected_run_nanos, seq, mode, message, instance_id, generation, target },
-      );
-      s.fsm_timer_index.insert((deadline, seq), (key, slot.clone()));
-      #[cfg(feature = "test-support")]
-      if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
-        s.track_state_extra(key, &slot);
-      }
-      prev
-    });
-    drop(replaced);
-    Ok(())
-  }
-
-  /// Registers a named FSM timer of `key`'s actor.
-  pub(crate) fn schedule_fsm_named_timer(
-    &self,
-    key: ActorKey,
-    name: &str,
-    request: FsmTimerRequest,
-  ) -> Result<(), alloc::string::String> {
-    let slot = FsmTimerSlot::Named { instance_id: request.instance_id, name: name.to_string() };
-    self.insert_fsm_timer(key, slot, request)
-  }
-
-  /// Registers the state timer of `key`'s actor.
-  pub(crate) fn schedule_fsm_state_timer(
-    &self,
-    key: ActorKey,
-    generation: u64,
-    delay: Duration,
-    instance_id: u64,
-  ) -> Result<(), alloc::string::String> {
-    let request = FsmTimerRequest {
-      mode: FsmTimerMode::Single,
-      message: Message::new(crate::kernel::actor::StateTimeout),
-      delay,
-      started_at: None,
-      instance_id,
-      generation,
-    };
-    self.insert_fsm_timer(key, FsmTimerSlot::State, request)
-  }
-
-  /// Registers one more state timer of `key`'s actor beside the one
-  /// that already stands, for a synchronous `set_state`.
-  #[cfg(feature = "test-support")]
-  pub(crate) fn schedule_fsm_state_timer_additional(
-    &self,
-    key: ActorKey,
-    generation: u64,
-    delay: Duration,
-    instance_id: u64,
-  ) -> Result<(), alloc::string::String> {
-    let request = FsmTimerRequest {
-      mode: FsmTimerMode::Single,
-      message: Message::new(crate::kernel::actor::StateTimeout),
-      delay,
-      started_at: None,
-      instance_id,
-      generation,
-    };
-    let id = self.inner.with(|s| {
-      s.next_fsm_state_extra += 1;
-      s.next_fsm_state_extra
-    });
-    self.insert_fsm_timer(key, FsmTimerSlot::StateExtra { id }, request)
-  }
-
-  /// Cancels a named FSM timer of `key`'s actor.
-  /// Returns the names of the named FSM timers of `target`'s actor that the
-  /// executor holds a deadline for, sorted, whichever instance armed them.
-  #[cfg(feature = "test-support")]
-  pub(crate) fn scheduled_fsm_timer_names(&self, target: &ActorRef) -> Vec<String> {
-    let key = target.key();
-    let mut names: Vec<String> = self.inner.with(|s| {
-      s.fsm_timers
-        .keys()
-        .filter(|(owner, _)| *owner == key)
-        .filter_map(|(_, slot)| slot.timer_name().map(String::from))
-        .collect()
-    });
-    names.sort();
-    names.dedup();
-    names
-  }
-
-  pub(crate) fn cancel_fsm_named_timer(&self, key: ActorKey, name: &str, instance_id: u64) {
-    let removed =
-      self.inner.with(|s| s.remove_fsm_timer(key, &FsmTimerSlot::Named { instance_id, name: name.to_string() }));
-    drop(removed);
-  }
-
-  /// Cancels the state timer of `key`'s actor.
-  pub(crate) fn cancel_fsm_state_timer(&self, key: ActorKey) {
-    let removed = self.inner.with(|s| {
-      #[cfg(feature = "test-support")]
-      if let Some(extras) = s.fsm_state_extra_slots.get(&key).cloned() {
-        let mut latest: Option<(u64, FsmTimerSlot)> = None;
-        for slot in core::iter::once(FsmTimerSlot::State).chain(extras) {
-          if let Some(timer) = s.fsm_timers.get(&(key, slot.clone())) {
-            if latest.as_ref().is_none_or(|(seq, _)| timer.seq > *seq) {
-              latest = Some((timer.seq, slot));
-            }
-          }
-        }
-        return latest.and_then(|(_, slot)| s.remove_fsm_timer(key, &slot));
-      }
-      s.remove_fsm_timer(key, &FsmTimerSlot::State)
-    });
-    drop(removed);
   }
 
   fn earliest_timer_deadline(&self) -> Option<Duration> {
@@ -2968,85 +2450,6 @@ impl SharedTables {
       };
       next = timer;
     }
-  }
-
-  /// Fires the earliest FSM timer when its deadline has come by `now`.
-  fn fire_one_fsm_timer(&self, now: Duration) -> bool {
-    let outcome = self.inner.with(|s| {
-      let (&(deadline, seq), _) = s.fsm_timer_index.iter().next()?;
-      if deadline > now {
-        return None;
-      }
-      let (key, slot) = s.fsm_timer_index.remove(&(deadline, seq))?;
-      #[cfg(feature = "test-support")]
-      if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
-        s.untrack_state_extra(key, &slot);
-      }
-      let Some(timer) = s.fsm_timers.remove(&(key, slot.clone())) else {
-        return Some(None);
-      };
-      let alive = s.actors.contains_key(&key);
-      if alive {
-        let origin = self.scheduler.wheel_origin_nanos(now);
-        let tick_duration = s.scheduler_tick_duration;
-        let next_schedule = match timer.mode {
-          | FsmTimerMode::Single => None,
-          | FsmTimerMode::FixedDelay => {
-            wheel_deadline_rounded(origin, now, timer.delay, tick_duration).map(|d| (d, timer.expected_run_nanos))
-          },
-          | FsmTimerMode::FixedRate => {
-            fixed_rate_next_deadline(origin, now, timer.delay, timer.expected_run_nanos, tick_duration)
-          },
-        };
-        if let Some((next, next_expected_run_nanos)) = next_schedule {
-          s.timer_seq += 1;
-          let new_seq = s.timer_seq;
-          s.fsm_timer_index.insert((next, new_seq), (key, slot.clone()));
-          s.fsm_timers.insert(
-            (key, slot.clone()),
-            FsmScheduledTimer {
-              deadline: next,
-              delay: timer.delay,
-              expected_run_nanos: next_expected_run_nanos,
-              seq: new_seq,
-              mode: timer.mode,
-              message: timer.message.clone(),
-              instance_id: timer.instance_id,
-              generation: timer.generation,
-              target: timer.target.clone(),
-            },
-          );
-          #[cfg(feature = "test-support")]
-          if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
-            s.track_state_extra(key, &slot);
-          }
-        }
-      }
-      Some(Some((slot, timer)))
-    });
-    let Some(entry) = outcome else {
-      return false;
-    };
-    let Some((slot, timer)) = entry else {
-      return true;
-    };
-    let mark = match slot.timer_name() {
-      | None => FsmTimerMark::StateTimeout { instance_id: timer.instance_id, generation: timer.generation },
-      | Some(name) => {
-        FsmTimerMark::Named { instance_id: timer.instance_id, name: String::from(name), generation: timer.generation }
-      },
-    };
-    if timer.message.is::<PoisonPill>() || timer.message.is::<Kill>() || timer.message.is::<Identify>() {
-      let sender = self.dead_letters();
-      timer.target.send_message(timer.message, sender);
-      return true;
-    }
-    let sender = match slot.timer_name() {
-      | None => timer.target.clone(),
-      | Some(_) => self.dead_letters(),
-    };
-    timer.target.send_message(Message::new(mark), sender);
-    true
   }
 
   /// Returns the text a log event carries for a failure's `message`.
@@ -3163,38 +2566,6 @@ impl SharedTables {
   /// Returns the live child of `parent` named `name`, if any.
   pub(crate) fn child_of(&self, parent: &ActorRef, name: &str) -> Option<ActorRef> {
     self.tree.child_of(&parent.path(), name)
-  }
-
-  /// Fires the earliest receive timeout when its deadline has come by `now`.
-  fn fire_one_receive_timeout(&self, now: Duration) -> bool {
-    let outcome = self.inner.with(|s| {
-      let (&(deadline, seq), &(key, version)) = s.receive_timeout_index.iter().next()?;
-      if deadline > now {
-        return None;
-      }
-      s.receive_timeout_index.remove(&(deadline, seq));
-      s.receive_timeout_indexed.remove(&key);
-      let fired = match s.receive_timeouts.get_mut(&key) {
-        | Some(state) => match state.scheduled() {
-          | Some((scheduled_deadline, timeout)) if scheduled_deadline == deadline && state.version() == version => {
-            state.mark_fired();
-            Some(timeout)
-          },
-          | _ => None,
-        },
-        | None => None,
-      };
-      let send = fired.and_then(|timeout| s.actors.get(&key).map(|entry| (entry.self_ref.clone(), timeout)));
-      Some(send)
-    });
-    let Some(send) = outcome else {
-      return false;
-    };
-    if let Some((target, timeout)) = send {
-      let sender = self.dead_letters();
-      target.send_message(Message::new(ReceiveTimeout::new(timeout)), sender);
-    }
-    true
   }
 
   /// Installs the event stream the system publishes its own events to.
@@ -9838,7 +9209,7 @@ impl SharedTables {
   /// event is built once and published to the system's event stream, which is
   /// the destination Pekko names; an installed sink is a test-side tap that
   /// receives the same single event.
-  fn publish_child_failure(
+  pub(super) fn publish_child_failure(
     &self,
     target: &ActorRef,
     cause_name: &str,
