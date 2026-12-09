@@ -233,3 +233,43 @@ fn source_from_publisher_retains_and_releases_ephemeral_boundary() {
   drop(probe);
   assert!(weak_boundary.upgrade().is_none(), "released boundary must be freed without Arc cycle");
 }
+
+/// A rejected second subscriber on `Source::from_publisher` must not release the accepted first
+/// subscriber's retained boundary.
+#[test]
+fn rejected_second_subscriber_on_from_publisher_keeps_first_alive() {
+  use fraktor_stream_kernel::kernel::boundary::ActorOutputBoundary;
+
+  let mat = StreamMaterializer::new(StreamAttributes::default());
+  let boundary = ActorOutputBoundary::<i32>::new();
+  boundary.offer_upstream(7);
+  boundary.complete_upstream();
+  let weak_boundary = Arc::downgrade(&boundary);
+
+  let c1 = TestSubscriber::manual_probe();
+  let c2 = TestSubscriber::manual_probe();
+  let sink = Sink::from_materializer({
+    let c1 = c1.clone();
+    let c2 = c2.clone();
+    move |publisher, _mat| {
+      publisher.subscribe(c1);
+      publisher.subscribe(c2);
+    }
+  });
+  let () = Source::from_publisher(boundary).run_with(sink, &mat);
+
+  let sub1 = c1.expect_subscription();
+  let sub2 = c2.expect_subscription();
+  let _err2 = c2.expect_error();
+  sub2.cancel();
+  assert_eq!(mat.retained_count(), 1, "first subscriber's boundary must remain retained");
+
+  sub1.request(1);
+  c1.expect_next(7).expect_complete();
+  assert_eq!(mat.retained_count(), 0);
+  drop(sub1);
+  drop(sub2);
+  drop(c1);
+  drop(c2);
+  assert!(weak_boundary.upgrade().is_none());
+}

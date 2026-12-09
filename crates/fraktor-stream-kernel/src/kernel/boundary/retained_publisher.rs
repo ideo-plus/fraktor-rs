@@ -17,12 +17,13 @@
 //! `RetainedPublisher` keeping `Source::from_publisher` boundaries alive until termination/cancel.
 
 use alloc::boxed::Box;
+use core::any::Any;
 
 use super::{Publisher, Subscriber, Subscription};
 use crate::kernel::{
   error::StreamError,
   materializer::RetainedRegistry,
-  sync::{Arc, Weak},
+  sync::{Arc, LockCell, Weak},
 };
 
 struct ReleasingSubscription {
@@ -76,26 +77,35 @@ impl<T: Send + 'static> Subscriber<T> for ReleasingSubscriber<T> {
   }
 }
 
-/// Adapts an external [`Publisher`] so its retention in [`StreamMaterializer`] is released on
-/// terminal signals or downstream cancellation without forming an `Arc` cycle.
+/// Adapts an external [`Publisher`] so each subscription owns its own retention token in
+/// [`StreamMaterializer`](crate::kernel::materializer::StreamMaterializer), ensuring a rejected
+/// second subscriber cannot release an accepted subscriber's boundary.
 pub(crate) struct RetainedPublisher<T> {
   inner: Arc<dyn Publisher<T>>,
   registry: Weak<RetainedRegistry>,
-  token: u64,
+  initial_token: LockCell<Option<u64>>,
 }
 
 impl<T: Send + 'static> RetainedPublisher<T> {
-  /// Wraps `inner` with the retention `registry` and `token`.
+  /// Wraps `inner` with the retention `registry` and initial `token`.
   #[must_use]
   pub(crate) fn new(inner: Arc<dyn Publisher<T>>, registry: Weak<RetainedRegistry>, token: u64) -> Self {
-    Self { inner, registry, token }
+    Self { inner, registry, initial_token: LockCell::new(Some(token)) }
   }
 }
 
 impl<T: Send + 'static> Publisher<T> for RetainedPublisher<T> {
   fn subscribe(&self, subscriber: Arc<dyn Subscriber<T>>) {
+    let token = if let Some(first_token) = self.initial_token.with(Option::take) {
+      first_token
+    } else if let Some(reg) = self.registry.upgrade() {
+      let holder: Box<dyn Any + Send + Sync> = Box::new(self.inner.clone());
+      reg.retain(Arc::from(holder))
+    } else {
+      0
+    };
     let wrapped: Box<dyn Subscriber<T>> =
-      Box::new(ReleasingSubscriber { inner: subscriber, registry: self.registry.clone(), token: self.token });
+      Box::new(ReleasingSubscriber { inner: subscriber, registry: self.registry.clone(), token });
     self.inner.subscribe(Arc::from(wrapped));
   }
 }
