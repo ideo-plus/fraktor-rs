@@ -8,18 +8,19 @@
 //   - stream/src/main/scala/org/apache/pekko/stream/impl/Buffers.scala:41-150
 //   - stream/src/main/scala/org/apache/pekko/stream/impl/ResizableMultiReaderRingBuffer.scala:30-185
 //   - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:45-246
-//   - stream/src/main/scala/org/apache/pekko/stream/impl/SubscriberManagement.scala:205-221
+//   - stream/src/main/scala/org/apache/pekko/stream/impl/SubscriberManagement.scala:205-247
 //
 // Model bounds:
-//   - Buffer selection inputs: selSize in {16, 256}, selMaxFixed = 128, selKind in {0=FixedSize, 1=Bounded}
+//   - Buffer selection inputs: selSize in {0, 16, 256}, selMaxFixed = 128, selKind in {-1=Rejected, 0=FixedSize, 1=Bounded}
 //   - Ring buffer: initial cap = 2, maxCap = 4, writeIx/readIx in 0..8, 2 cursors (c1, c2)
 //   - Fanout subscribers: 0..2, timeoutEvent: 0 = None, 1 = CancelFired, 2 = WarnFired
 //   - Out of scope: arbitrary large buffer sizes (power-of-two arithmetic proved in Lean 4).
 module fanout_ring_buffer {
-  // Buffer selection inputs and chosen kind (0 = FixedSizeBuffer, 1 = BoundedBuffer)
+  // Buffer selection inputs and chosen kind (0 = FixedSizeBuffer, 1 = BoundedBuffer, -1 = Rejected)
   var selSize: int
   var selMaxFixed: int
   var selKind: int
+  var selRejected: bool
 
   // Ring buffer state + ghost counters for exact count/offset preservation across growth & rebase
   var cap: int
@@ -33,6 +34,8 @@ module fanout_ring_buffer {
   var expectedUsed: int
   var expectedC1Rem: int
   var expectedC2Rem: int
+  var fullWriteChecked: bool
+  var fullWriteAccepted: bool
 
   // FanoutPublisherBridgeStage state
   // upstreamState:  0 = Active, 1 = Completed, 2 = Failed
@@ -56,6 +59,7 @@ module fanout_ring_buffer {
     selSize' = 16,
     selMaxFixed' = 128,
     selKind' = 0,
+    selRejected' = false,
     cap' = 2,
     maxCap' = 4,
     writeIx' = 0,
@@ -67,6 +71,8 @@ module fanout_ring_buffer {
     expectedUsed' = 0,
     expectedC1Rem' = 0,
     expectedC2Rem' = 0,
+    fullWriteChecked' = false,
+    fullWriteAccepted' = false,
     upstreamState' = 0,
     subCount' = 0,
     everSubscribed' = false,
@@ -80,6 +86,7 @@ module fanout_ring_buffer {
     selSize' = 256,
     selMaxFixed' = 128,
     selKind' = 1,
+    selRejected' = false,
     cap' = cap,
     maxCap' = maxCap,
     writeIx' = writeIx,
@@ -91,6 +98,35 @@ module fanout_ring_buffer {
     expectedUsed' = expectedUsed,
     expectedC1Rem' = expectedC1Rem,
     expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
+    upstreamState' = upstreamState,
+    subCount' = subCount,
+    everSubscribed' = everSubscribed,
+    stageState' = stageState,
+    lateSubOutcome' = lateSubOutcome,
+    timeoutEvent' = timeoutEvent,
+  }
+
+  // Buffers.scala:67-70 — Buffer(0, maxFixed) rejects size < 1.
+  action selectZeroSizeBuffer: bool = all {
+    selSize' = 0,
+    selMaxFixed' = 128,
+    selKind' = -1,
+    selRejected' = true,
+    cap' = cap,
+    maxCap' = maxCap,
+    writeIx' = writeIx,
+    readIx' = readIx,
+    c1Active' = c1Active,
+    c1Pos' = c1Pos,
+    c2Active' = c2Active,
+    c2Pos' = c2Pos,
+    expectedUsed' = expectedUsed,
+    expectedC1Rem' = expectedC1Rem,
+    expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
     upstreamState' = upstreamState,
     subCount' = subCount,
     everSubscribed' = everSubscribed,
@@ -114,6 +150,7 @@ module fanout_ring_buffer {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
       selKind' = selKind,
+      selRejected' = selRejected,
       cap' = nextCap,
       maxCap' = maxCap,
       writeIx' = nextWrite,
@@ -125,6 +162,8 @@ module fanout_ring_buffer {
       expectedUsed' = expectedUsed + 1,
       expectedC1Rem' = if (c1Active) expectedC1Rem + 1 else 0,
       expectedC2Rem' = if (c2Active) expectedC2Rem + 1 else 0,
+      fullWriteChecked' = false,
+      fullWriteAccepted' = false,
       upstreamState' = upstreamState,
       subCount' = subCount,
       everSubscribed' = everSubscribed,
@@ -134,12 +173,41 @@ module fanout_ring_buffer {
     }
   }
 
+  // ResizableMultiReaderRingBuffer.scala:98-125 — write when size == maxCap returns false without modifying buffer.
+  action bufWriteRejectedFull: bool = all {
+    writeIx - readIx == maxCap,
+    selSize' = selSize,
+    selMaxFixed' = selMaxFixed,
+    selKind' = selKind,
+    selRejected' = selRejected,
+    cap' = cap,
+    maxCap' = maxCap,
+    writeIx' = writeIx,
+    readIx' = readIx,
+    c1Active' = c1Active,
+    c1Pos' = c1Pos,
+    c2Active' = c2Active,
+    c2Pos' = c2Pos,
+    expectedUsed' = expectedUsed,
+    expectedC1Rem' = expectedC1Rem,
+    expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = true,
+    fullWriteAccepted' = false,
+    upstreamState' = upstreamState,
+    subCount' = subCount,
+    everSubscribed' = everSubscribed,
+    stageState' = stageState,
+    lateSubOutcome' = lateSubOutcome,
+    timeoutEvent' = timeoutEvent,
+  }
+
   // ResizableMultiReaderRingBuffer.scala:89-92 — register second cursor starting at readIx.
   action bufAddSecondCursor: bool = all {
     not(c2Active),
     selSize' = selSize,
     selMaxFixed' = selMaxFixed,
     selKind' = selKind,
+    selRejected' = selRejected,
     cap' = cap,
     maxCap' = maxCap,
     writeIx' = writeIx,
@@ -151,6 +219,8 @@ module fanout_ring_buffer {
     expectedUsed' = expectedUsed,
     expectedC1Rem' = expectedC1Rem,
     expectedC2Rem' = writeIx - readIx,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
     upstreamState' = upstreamState,
     subCount' = subCount,
     everSubscribed' = everSubscribed,
@@ -169,6 +239,7 @@ module fanout_ring_buffer {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
       selKind' = selKind,
+      selRejected' = selRejected,
       cap' = cap,
       maxCap' = maxCap,
       writeIx' = writeIx,
@@ -180,6 +251,41 @@ module fanout_ring_buffer {
       expectedUsed' = writeIx - nextRead,
       expectedC1Rem' = expectedC1Rem - 1,
       expectedC2Rem' = expectedC2Rem,
+      fullWriteChecked' = false,
+      fullWriteAccepted' = false,
+      upstreamState' = upstreamState,
+      subCount' = subCount,
+      everSubscribed' = everSubscribed,
+      stageState' = stageState,
+      lateSubOutcome' = lateSubOutcome,
+      timeoutEvent' = timeoutEvent,
+    }
+  }
+
+  // ResizableMultiReaderRingBuffer.scala — advance cursor 2 and update readIx to oldest active cursor.
+  action bufReadCursor2: bool = all {
+    c2Active,
+    c2Pos < writeIx,
+    val nextC2 = c2Pos + 1
+    val nextRead = minActiveCursor(c1Active, c1Pos, true, nextC2, writeIx)
+    all {
+      selSize' = selSize,
+      selMaxFixed' = selMaxFixed,
+      selKind' = selKind,
+      selRejected' = selRejected,
+      cap' = cap,
+      maxCap' = maxCap,
+      writeIx' = writeIx,
+      readIx' = nextRead,
+      c1Active' = c1Active,
+      c1Pos' = c1Pos,
+      c2Active' = c2Active,
+      c2Pos' = nextC2,
+      expectedUsed' = writeIx - nextRead,
+      expectedC1Rem' = expectedC1Rem,
+      expectedC2Rem' = expectedC2Rem - 1,
+      fullWriteChecked' = false,
+      fullWriteAccepted' = false,
       upstreamState' = upstreamState,
       subCount' = subCount,
       everSubscribed' = everSubscribed,
@@ -198,6 +304,7 @@ module fanout_ring_buffer {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
       selKind' = selKind,
+      selRejected' = selRejected,
       cap' = cap,
       maxCap' = maxCap,
       writeIx' = writeIx,
@@ -209,6 +316,8 @@ module fanout_ring_buffer {
       expectedUsed' = writeIx - nextRead,
       expectedC1Rem' = 0,
       expectedC2Rem' = expectedC2Rem,
+      fullWriteChecked' = false,
+      fullWriteAccepted' = false,
       upstreamState' = upstreamState,
       subCount' = subCount,
       everSubscribed' = everSubscribed,
@@ -226,6 +335,7 @@ module fanout_ring_buffer {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
       selKind' = selKind,
+      selRejected' = selRejected,
       cap' = cap,
       maxCap' = maxCap,
       writeIx' = writeIx - shift,
@@ -237,6 +347,8 @@ module fanout_ring_buffer {
       expectedUsed' = expectedUsed,
       expectedC1Rem' = expectedC1Rem,
       expectedC2Rem' = expectedC2Rem,
+      fullWriteChecked' = fullWriteChecked,
+      fullWriteAccepted' = fullWriteAccepted,
       upstreamState' = upstreamState,
       subCount' = subCount,
       everSubscribed' = everSubscribed,
@@ -246,29 +358,35 @@ module fanout_ring_buffer {
     }
   }
 
-  // FanoutPublisherBridgeStage.scala:59-81 — subscribe while active, or deliver terminal signal to late subscriber.
+  // SubscriberManagement.scala:235-247 — accept subscriber while running (including Completed with non-empty buffer); otherwise deliver terminal signal.
   action fanoutSubscribe: bool = all {
     subCount < 2,
-    selSize' = selSize,
-    selMaxFixed' = selMaxFixed,
-    selKind' = selKind,
-    cap' = cap,
-    maxCap' = maxCap,
-    writeIx' = writeIx,
-    readIx' = readIx,
-    c1Active' = c1Active,
-    c1Pos' = c1Pos,
-    c2Active' = c2Active,
-    c2Pos' = c2Pos,
-    expectedUsed' = expectedUsed,
-    expectedC1Rem' = expectedC1Rem,
-    expectedC2Rem' = expectedC2Rem,
-    upstreamState' = upstreamState,
-    subCount' = if (stageState == 0 and upstreamState == 0) subCount + 1 else subCount,
-    everSubscribed' = true,
-    stageState' = stageState,
-    lateSubOutcome' = if (stageState != 0) stageState else if (upstreamState != 0) upstreamState else lateSubOutcome,
-    timeoutEvent' = timeoutEvent,
+    val canRegister = stageState == 0 and (upstreamState == 0 or (upstreamState == 1 and writeIx > readIx))
+    all {
+      selSize' = selSize,
+      selMaxFixed' = selMaxFixed,
+      selKind' = selKind,
+      selRejected' = selRejected,
+      cap' = cap,
+      maxCap' = maxCap,
+      writeIx' = writeIx,
+      readIx' = readIx,
+      c1Active' = c1Active,
+      c1Pos' = c1Pos,
+      c2Active' = c2Active,
+      c2Pos' = c2Pos,
+      expectedUsed' = expectedUsed,
+      expectedC1Rem' = expectedC1Rem,
+      expectedC2Rem' = expectedC2Rem,
+      fullWriteChecked' = fullWriteChecked,
+      fullWriteAccepted' = fullWriteAccepted,
+      upstreamState' = upstreamState,
+      subCount' = if (canRegister) subCount + 1 else subCount,
+      everSubscribed' = true,
+      stageState' = stageState,
+      lateSubOutcome' = if (canRegister) lateSubOutcome else if (stageState != 0) stageState else upstreamState,
+      timeoutEvent' = timeoutEvent,
+    }
   }
 
   // FanoutPublisherBridgeStage.scala:78-81 — partial cancel keeps remaining alive; last cancel shuts down normally.
@@ -281,6 +399,7 @@ module fanout_ring_buffer {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
       selKind' = selKind,
+      selRejected' = selRejected,
       cap' = cap,
       maxCap' = maxCap,
       writeIx' = writeIx,
@@ -292,6 +411,8 @@ module fanout_ring_buffer {
       expectedUsed' = expectedUsed,
       expectedC1Rem' = expectedC1Rem,
       expectedC2Rem' = expectedC2Rem,
+      fullWriteChecked' = fullWriteChecked,
+      fullWriteAccepted' = fullWriteAccepted,
       upstreamState' = upstreamState,
       subCount' = nextSub,
       everSubscribed' = everSubscribed,
@@ -310,6 +431,7 @@ module fanout_ring_buffer {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
       selKind' = selKind,
+      selRejected' = selRejected,
       cap' = cap,
       maxCap' = maxCap,
       writeIx' = writeIx,
@@ -321,6 +443,8 @@ module fanout_ring_buffer {
       expectedUsed' = expectedUsed,
       expectedC1Rem' = expectedC1Rem,
       expectedC2Rem' = expectedC2Rem,
+      fullWriteChecked' = fullWriteChecked,
+      fullWriteAccepted' = fullWriteAccepted,
       upstreamState' = 1,
       subCount' = if (hasUnread) subCount else 0,
       everSubscribed' = everSubscribed,
@@ -338,6 +462,7 @@ module fanout_ring_buffer {
     selSize' = selSize,
     selMaxFixed' = selMaxFixed,
     selKind' = selKind,
+    selRejected' = selRejected,
     cap' = cap,
     maxCap' = maxCap,
     writeIx' = writeIx,
@@ -349,6 +474,8 @@ module fanout_ring_buffer {
     expectedUsed' = expectedUsed,
     expectedC1Rem' = expectedC1Rem,
     expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
     upstreamState' = upstreamState,
     subCount' = 0,
     everSubscribed' = everSubscribed,
@@ -364,6 +491,7 @@ module fanout_ring_buffer {
     selSize' = selSize,
     selMaxFixed' = selMaxFixed,
     selKind' = selKind,
+    selRejected' = selRejected,
     cap' = cap,
     maxCap' = maxCap,
     writeIx' = writeIx,
@@ -375,6 +503,8 @@ module fanout_ring_buffer {
     expectedUsed' = expectedUsed,
     expectedC1Rem' = expectedC1Rem,
     expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
     upstreamState' = 2,
     subCount' = 0,
     everSubscribed' = everSubscribed,
@@ -390,6 +520,7 @@ module fanout_ring_buffer {
     selSize' = selSize,
     selMaxFixed' = selMaxFixed,
     selKind' = selKind,
+    selRejected' = selRejected,
     cap' = cap,
     maxCap' = maxCap,
     writeIx' = writeIx,
@@ -401,6 +532,8 @@ module fanout_ring_buffer {
     expectedUsed' = expectedUsed,
     expectedC1Rem' = expectedC1Rem,
     expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
     upstreamState' = 2,
     subCount' = 0,
     everSubscribed' = everSubscribed,
@@ -416,6 +549,7 @@ module fanout_ring_buffer {
     selSize' = selSize,
     selMaxFixed' = selMaxFixed,
     selKind' = selKind,
+    selRejected' = selRejected,
     cap' = cap,
     maxCap' = maxCap,
     writeIx' = writeIx,
@@ -427,6 +561,8 @@ module fanout_ring_buffer {
     expectedUsed' = expectedUsed,
     expectedC1Rem' = expectedC1Rem,
     expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
     upstreamState' = upstreamState,
     subCount' = subCount,
     everSubscribed' = everSubscribed,
@@ -439,6 +575,7 @@ module fanout_ring_buffer {
     selSize' = selSize,
     selMaxFixed' = selMaxFixed,
     selKind' = selKind,
+    selRejected' = selRejected,
     cap' = cap,
     maxCap' = maxCap,
     writeIx' = writeIx,
@@ -450,6 +587,8 @@ module fanout_ring_buffer {
     expectedUsed' = expectedUsed,
     expectedC1Rem' = expectedC1Rem,
     expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
     upstreamState' = upstreamState,
     subCount' = subCount,
     everSubscribed' = everSubscribed,
@@ -460,9 +599,12 @@ module fanout_ring_buffer {
 
   action step: bool = any {
     selectBufferKind,
+    selectZeroSizeBuffer,
     bufWrite,
+    bufWriteRejectedFull,
     bufAddSecondCursor,
     bufReadCursor1,
+    bufReadCursor2,
     bufRemoveCursor1,
     bufModuloRebase,
     fanoutSubscribe,
@@ -475,17 +617,21 @@ module fanout_ring_buffer {
     idle,
   }
 
-  // EARS-SFB-001: actual boundary inputs (selSize, selMaxFixed) must match selected buffer kind.
+  // EARS-SFB-001: size == 0 is rejected; positive inputs match FixedSize vs Bounded selection.
   val bufferSelectionMatchesPekko: bool =
-    selSize > 0 and
-    ((selSize < 128 or selSize < selMaxFixed) implies selKind == 0) and
-    ((selSize >= 128 and selSize >= selMaxFixed) implies selKind == 1)
+    (selSize == 0 implies selRejected) and
+    (selSize > 0 implies (
+      not(selRejected) and
+      ((selSize < 128 or selSize < selMaxFixed) implies selKind == 0) and
+      ((selSize >= 128 and selSize >= selMaxFixed) implies selKind == 1)
+    ))
 
-  // EARS-SFB-003
+  // EARS-SFB-003, EARS-SFB-004: bounded size, cursor order, and full-buffer write rejection.
   val ringSizeWithinMaxAndCursorOrder: bool =
     0 <= writeIx - readIx and writeIx - readIx <= maxCap and
     (c1Active implies (readIx <= c1Pos and c1Pos <= writeIx)) and
-    (c2Active implies (readIx <= c2Pos and c2Pos <= writeIx))
+    (c2Active implies (readIx <= c2Pos and c2Pos <= writeIx)) and
+    (fullWriteChecked implies not(fullWriteAccepted))
 
   // EARS-SFB-002, EARS-SFB-004: used count and per-cursor remaining counts preserved across growth & rebase.
   val ringGrowthPreservesCount: bool =
@@ -528,6 +674,16 @@ module fanout_ring_buffer {
       .then(bufRemoveCursor1)
       .then(all { assert(invariant), assert(readIx == c2Pos), idle })
 
+  run ringBufferRejectsWriteWhenFullTest =
+    init
+      .then(selectZeroSizeBuffer)
+      .then(all { assert(invariant), assert(selRejected), bufWrite })
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(bufWriteRejectedFull)
+      .then(all { assert(invariant), assert(fullWriteChecked), assert(not(fullWriteAccepted)), idle })
+
   run fanoutPartialCancelAndLateSubscriberTest =
     init
       .then(fanoutSubscribe)
@@ -540,6 +696,18 @@ module fanout_ring_buffer {
       .then(fanoutCompleteAfterDrain)
       .then(fanoutSubscribe)
       .then(all { assert(invariant), assert(stageState == 1), assert(lateSubOutcome == 1), idle })
+
+  run fanoutBothCursorsDrainAndLateSubWhileNonEmptyTest =
+    init
+      .then(fanoutSubscribe)
+      .then(bufWrite)
+      .then(bufAddSecondCursor)
+      .then(fanoutUpstreamComplete)
+      .then(fanoutSubscribe)
+      .then(all { assert(invariant), assert(subCount == 2), assert(stageState == 0), assert(lateSubOutcome == 0), bufReadCursor1 })
+      .then(bufReadCursor2)
+      .then(fanoutCompleteAfterDrain)
+      .then(all { assert(invariant), assert(stageState == 1), assert(writeIx == readIx), idle })
 
   run fanoutLastSubscriberCancelShutsDownTest =
     init
@@ -571,6 +739,7 @@ module fanout_ring_buffer {
         selSize' = 256,
         selMaxFixed' = 128,
         selKind' = 0,
+        selRejected' = false,
         cap' = cap,
         maxCap' = maxCap,
         writeIx' = writeIx,
@@ -582,6 +751,38 @@ module fanout_ring_buffer {
         expectedUsed' = expectedUsed,
         expectedC1Rem' = expectedC1Rem,
         expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
+        upstreamState' = upstreamState,
+        subCount' = subCount,
+        everSubscribed' = everSubscribed,
+        stageState' = stageState,
+        lateSubOutcome' = lateSubOutcome,
+        timeoutEvent' = timeoutEvent,
+      })
+      .expect(not(bufferSelectionMatchesPekko))
+
+  // EARS-SFB-001: accepting size == 0 instead of rejecting breaks bufferSelectionMatchesPekko.
+  run bugZeroSizeBufferAcceptedTest =
+    init
+      .then(all {
+        selSize' = 0,
+        selMaxFixed' = 128,
+        selKind' = 0,
+        selRejected' = false,
+        cap' = cap,
+        maxCap' = maxCap,
+        writeIx' = writeIx,
+        readIx' = readIx,
+        c1Active' = c1Active,
+        c1Pos' = c1Pos,
+        c2Active' = c2Active,
+        c2Pos' = c2Pos,
+        expectedUsed' = expectedUsed,
+        expectedC1Rem' = expectedC1Rem,
+        expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
         upstreamState' = upstreamState,
         subCount' = subCount,
         everSubscribed' = everSubscribed,
@@ -602,6 +803,7 @@ module fanout_ring_buffer {
         selSize' = selSize,
         selMaxFixed' = selMaxFixed,
         selKind' = selKind,
+        selRejected' = selRejected,
         cap' = cap,
         maxCap' = maxCap,
         writeIx' = writeIx + 1,
@@ -613,6 +815,42 @@ module fanout_ring_buffer {
         expectedUsed' = expectedUsed + 1,
         expectedC1Rem' = expectedC1Rem + 1,
         expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
+        upstreamState' = upstreamState,
+        subCount' = subCount,
+        everSubscribed' = everSubscribed,
+        stageState' = stageState,
+        lateSubOutcome' = lateSubOutcome,
+        timeoutEvent' = timeoutEvent,
+      })
+      .expect(not(ringSizeWithinMaxAndCursorOrder))
+
+  // EARS-SFB-004: reporting write success when buffer is already at maxCap breaks ringSizeWithinMaxAndCursorOrder.
+  run bugFullWriteReportsSuccessTest =
+    init
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(all {
+        selSize' = selSize,
+        selMaxFixed' = selMaxFixed,
+        selKind' = selKind,
+        selRejected' = selRejected,
+        cap' = cap,
+        maxCap' = maxCap,
+        writeIx' = writeIx,
+        readIx' = readIx,
+        c1Active' = c1Active,
+        c1Pos' = c1Pos,
+        c2Active' = c2Active,
+        c2Pos' = c2Pos,
+        expectedUsed' = expectedUsed,
+        expectedC1Rem' = expectedC1Rem,
+        expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = true,
+        fullWriteAccepted' = true,
         upstreamState' = upstreamState,
         subCount' = subCount,
         everSubscribed' = everSubscribed,
@@ -632,6 +870,7 @@ module fanout_ring_buffer {
         selSize' = selSize,
         selMaxFixed' = selMaxFixed,
         selKind' = selKind,
+        selRejected' = selRejected,
         cap' = cap,
         maxCap' = maxCap,
         writeIx' = 0,
@@ -643,6 +882,8 @@ module fanout_ring_buffer {
         expectedUsed' = expectedUsed,
         expectedC1Rem' = expectedC1Rem,
         expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
         upstreamState' = upstreamState,
         subCount' = subCount,
         everSubscribed' = everSubscribed,
@@ -661,6 +902,7 @@ module fanout_ring_buffer {
         selSize' = selSize,
         selMaxFixed' = selMaxFixed,
         selKind' = selKind,
+        selRejected' = selRejected,
         cap' = cap,
         maxCap' = maxCap,
         writeIx' = writeIx,
@@ -672,6 +914,8 @@ module fanout_ring_buffer {
         expectedUsed' = expectedUsed,
         expectedC1Rem' = expectedC1Rem,
         expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
         upstreamState' = 0,
         subCount' = 1,
         everSubscribed' = true,
@@ -689,6 +933,7 @@ module fanout_ring_buffer {
         selSize' = selSize,
         selMaxFixed' = selMaxFixed,
         selKind' = selKind,
+        selRejected' = selRejected,
         cap' = cap,
         maxCap' = maxCap,
         writeIx' = writeIx,
@@ -700,6 +945,8 @@ module fanout_ring_buffer {
         expectedUsed' = expectedUsed,
         expectedC1Rem' = expectedC1Rem,
         expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
         upstreamState' = 2,
         subCount' = 0,
         everSubscribed' = true,
@@ -716,6 +963,7 @@ module fanout_ring_buffer {
         selSize' = selSize,
         selMaxFixed' = selMaxFixed,
         selKind' = selKind,
+        selRejected' = selRejected,
         cap' = cap,
         maxCap' = maxCap,
         writeIx' = writeIx,
@@ -727,6 +975,8 @@ module fanout_ring_buffer {
         expectedUsed' = expectedUsed,
         expectedC1Rem' = expectedC1Rem,
         expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
         upstreamState' = 0,
         subCount' = 0,
         everSubscribed' = false,

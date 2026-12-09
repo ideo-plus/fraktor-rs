@@ -21,15 +21,19 @@ scenarios:
   SCN-SFB-001:
     quint_runs:
     - ringBufferGrowCursorAndRebaseTest
+    - ringBufferRejectsWriteWhenFullTest
     quint_invariants:
     - bufferSelectionMatchesPekko
     - ringSizeWithinMaxAndCursorOrder
     - ringGrowthPreservesCount
     quint_actions:
     - selectBufferKind
+    - selectZeroSizeBuffer
     - bufWrite
+    - bufWriteRejectedFull
     - bufAddSecondCursor
     - bufReadCursor1
+    - bufReadCursor2
     - bufModuloRebase
     - bufRemoveCursor1
     mbt_replays:
@@ -43,6 +47,7 @@ scenarios:
   SCN-SFB-002:
     quint_runs:
     - fanoutPartialCancelAndLateSubscriberTest
+    - fanoutBothCursorsDrainAndLateSubWhileNonEmptyTest
     quint_invariants:
     - partialCancelKeepsRemainingAlive
     - lateSubscriberReceivesTerminalSignal
@@ -83,12 +88,24 @@ negative_control_runs:
     breaks:
     - bufferSelectionMatchesPekko
     mbt_excluded_reason: 壊れたモード。Stage 3A では quint test が不変条件破綻を検証し、Stage 3B（#1888）で Rust 負の対照へ接続する
+  bugZeroSizeBufferAcceptedTest:
+    ears_ids:
+    - EARS-SFB-001
+    breaks:
+    - bufferSelectionMatchesPekko
+    mbt_excluded_reason: 壊れたモード。Stage 3A では quint test がサイズ 0 受理による不変条件破綻を検証し、Stage 3B（#1888）で Rust 負の対照へ接続する
   bugRingWriteOverflowsMaxCapTest:
     ears_ids:
     - EARS-SFB-003
     breaks:
     - ringSizeWithinMaxAndCursorOrder
     mbt_excluded_reason: 壊れたモード。Stage 3A では quint test と Apalache ミュータントが不変条件破綻を検証し、Stage 3B（#1888）で Rust 負の対照へ接続する
+  bugFullWriteReportsSuccessTest:
+    ears_ids:
+    - EARS-SFB-004
+    breaks:
+    - ringSizeWithinMaxAndCursorOrder
+    mbt_excluded_reason: 壊れたモード。Stage 3A では quint test が満杯時書込受理による不変条件破綻を検証し、Stage 3B（#1888）で Rust 負の対照へ接続する
   bugRebaseDropsCursorOffsetTest:
     ears_ids:
     - EARS-SFB-002
