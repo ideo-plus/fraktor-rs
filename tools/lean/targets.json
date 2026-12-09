@@ -178,6 +178,88 @@
       }
     },
     {
+      "name": "TerminationSettle",
+      "lake_target": "TerminationSettle",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/executor.rs",
+        "crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs",
+        "crates/fraktor-actor-kernel-domain/src/executor/termination_settle_input.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/TerminationSettle.lean",
+        "tools/lean/TerminationSettle/*",
+        "tools/lean/RestartHistory/Types.lean",
+        "tools/lean/RestartHistory/Funs.lean"
+      ],
+      "axioms_file": "TerminationSettle/Axioms.lean",
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::executor::termination_settle_decision::TerminationSettleDecision::decide",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "TerminationSettle.llbc",
+        "aeneas_flags": ["-split-files"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/TerminationSettle/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/TerminationSettle/Funs.lean"}
+        ]
+      }
+    },
+    {
+      "name": "FatalDelivery",
+      "lake_target": "FatalDelivery",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/executor.rs",
+        "crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/FatalDelivery.lean",
+        "tools/lean/FatalDelivery/*",
+        "tools/lean/RestartHistory/Types.lean",
+        "tools/lean/RestartHistory/Funs.lean"
+      ],
+      "axioms_file": "FatalDelivery/Axioms.lean",
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::executor::fatal_delivery_state::FatalDeliveryState::record_escape,crate::executor::fatal_delivery_state::FatalDeliveryState::begin_handling,crate::executor::fatal_delivery_state::FatalDeliveryState::request_shutdown,crate::executor::fatal_delivery_state::FatalDeliveryState::begin_shutdown,crate::executor::fatal_delivery_state::FatalDeliveryState::finish,crate::executor::fatal_delivery_state::FatalDeliveryState::is_shutdown_requested",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "FatalDelivery.llbc",
+        "aeneas_flags": ["-split-files"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/FatalDelivery/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/FatalDelivery/Funs.lean"}
+        ]
+      }
+    },
+    {
+      "name": "CallingThreadLock",
+      "lake_target": "CallingThreadLock",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/executor.rs",
+        "crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/CallingThreadLock.lean",
+        "tools/lean/CallingThreadLock/*",
+        "tools/lean/RestartHistory/Types.lean",
+        "tools/lean/RestartHistory/Funs.lean"
+      ],
+      "axioms_file": "CallingThreadLock/Axioms.lean",
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::executor::calling_thread_lock_decision::CallingThreadLockDecision::decide",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "CallingThreadLock.llbc",
+        "aeneas_flags": ["-split-files"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/CallingThreadLock/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/CallingThreadLock/Funs.lean"}
+        ]
+      }
+    },
+    {
       "name": "SynCheck",
       "lake_target": "SynCheck",
       "rust_paths": [
