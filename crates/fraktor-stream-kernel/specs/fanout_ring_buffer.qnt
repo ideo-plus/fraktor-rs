@@ -295,8 +295,9 @@ module fanout_ring_buffer {
     }
   }
 
-  // ResizableMultiReaderRingBuffer.scala — remove cursor 1 and advance readIx to remaining oldest cursor.
+  // ResizableMultiReaderRingBuffer.scala — standalone ring-buffer cursor removal (outside fanout subscriber lifecycle).
   action bufRemoveCursor1: bool = all {
+    not(everSubscribed),
     c1Active,
     c2Active,
     val nextRead = minActiveCursor(false, 0, true, c2Pos, writeIx)
@@ -396,7 +397,7 @@ module fanout_ring_buffer {
     subCount > 0,
     val nextSub = subCount - 1
     val nextStage = if (nextSub == 0) 1 else 0
-    val dropC2 = subCount == 2 and c2Active
+    val dropC2 = subCount == 2 and c2Active and c1Active
     val nextC2Active = if (dropC2) false else c2Active
     val nextC2Pos = if (dropC2) 0 else c2Pos
     val nextRead = minActiveCursor(c1Active, c1Pos, nextC2Active, nextC2Pos, writeIx)
