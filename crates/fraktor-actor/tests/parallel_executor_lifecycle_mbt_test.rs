@@ -347,14 +347,21 @@ impl Replay {
       return;
     }
     self.actor1.tell("fatal_now", self.actor1.clone());
-    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+    let run_res = panic::catch_unwind(AssertUnwindSafe(|| {
       self.weak.run_until_idle();
     }));
+    assert!(run_res.is_ok(), "post-termination fatal_now must be dead-lettered without panicking");
     let mut guard = self.system.lock().expect("shared system");
     if let Some(sys) = guard.as_mut() {
       drop(sys.terminate());
       sys.run_until_idle();
     }
+    drop(guard);
+    assert!(self.future.is_completed(), "post-termination fatal attempt must keep system terminated");
+    assert!(
+      self.weak.register_on_termination(|| {}).is_err(),
+      "post-termination fatal attempt must not reopen callback registration"
+    );
   }
 
   fn run_one_callback(&mut self) {
@@ -482,6 +489,9 @@ fn replay(rows: &[Row]) -> Result<(), Diverged> {
     let actual = driver.observe();
     if actual != expected {
       return Err(Diverged { step: row.action.clone(), expected, actual });
+    }
+    if row.end_state == END_TERMINATED && row.cb_pending == 0 {
+      assert!(actual.when_terminated, "system must remain terminated at {}", row.action);
     }
   }
   Ok(())
