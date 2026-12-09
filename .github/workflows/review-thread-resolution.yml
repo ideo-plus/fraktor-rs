@@ -411,7 +411,7 @@ jobs:
   review-bots-recheck-selected-after-rerun:
     name: Hold selected PR head for review bots after rerun
     needs: [sync-selected-pr-ci, refresh-selected-after-rerun]
-    if: ${{ !cancelled() && needs.refresh-selected-after-rerun.result == 'success' && needs.sync-selected-pr-ci.outputs.reran_numbers != '' && needs.sync-selected-pr-ci.outputs.reran_numbers != '[]' }}
+    if: ${{ !cancelled() && needs.refresh-selected-after-rerun.result != 'skipped' && needs.sync-selected-pr-ci.outputs.reran_numbers != '' && needs.sync-selected-pr-ci.outputs.reran_numbers != '[]' }}
     strategy:
       fail-fast: false
       max-parallel: 4

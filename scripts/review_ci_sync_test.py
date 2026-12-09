@@ -289,6 +289,31 @@ class NoChangeResolutionRerunTests(unittest.TestCase):
         self.assertEqual(rerun_outcome.reran_ids, (822,))
         self.assertEqual(rerun_outcome.failed_ids, (821,))
 
+    def test_preserves_accumulated_reran_ids_when_mid_loop_pr_state_read_fails(self):
+        class FlakyStateGitHub(FakeGitHub):
+            def __init__(self, states: list[PrState], runs: list[WorkflowRun]):
+                super().__init__(states, runs)
+                self._calls = 0
+
+            def pr_state(self, pr_number: int) -> PrState:
+                self._calls += 1
+                if self._calls == 3:
+                    raise subprocess.CalledProcessError(1, ["gh"], stderr="502 Bad Gateway")
+                return super().pr_state(pr_number)
+
+        github = FlakyStateGitHub(
+            states=[make_pr(unresolved_threads=0, total_threads=1)],
+            runs=[
+                make_run(831, path=".github/workflows/main-pr-ci.yml", status="completed", conclusion="cancelled", run_attempt=1),
+                make_run(832, path=".github/workflows/quint-verify.yml", status="completed", conclusion="cancelled", run_attempt=1),
+            ],
+        )
+        with redirect_stdout(io.StringIO()):
+            outcome = sync_pr(github, 42, allow_rerun=True)
+        self.assertEqual(outcome.reran_ids, (831,))
+        self.assertEqual(github.reran, [831])
+        self.assertEqual(outcome.skipped_reason, "PR state read failed during rerun")
+
 
 class CliAndApiTests(unittest.TestCase):
     def test_main_writes_reran_output_for_single_pr_and_batch(self):

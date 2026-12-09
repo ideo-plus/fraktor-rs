@@ -1567,6 +1567,17 @@ class ReviewCiSyncWorkflow(unittest.TestCase):
         }
         self.assertFalse(evaluate(condition, ctx_daily_empty))
 
+    def test_selected_post_rerun_recheck_runs_even_if_another_matrix_leg_failed(self):
+        condition = str(self.workflow["jobs"]["review-bots-recheck-selected-after-rerun"]["if"]).replace("!cancelled()", "true")
+        ctx = {
+            "github": {"event_name": "schedule", "event": {}},
+            "needs": {
+                "refresh-selected-after-rerun": {"result": "failure"},
+                "sync-selected-pr-ci": {"outputs": {"reran_numbers": '["42","43"]'}},
+            },
+        }
+        self.assertTrue(evaluate(condition, ctx))
+
     def test_rerun_deterministically_finalizes_status_without_waiting_for_other_checks(self):
         self.assertEqual(rerun_finalize_problems(self.workflow), [])
         # Negative control: leaving wait_for_other_checks="true" is caught.

@@ -191,7 +191,11 @@ def sync_pr(github: GitHubClient, pr_number: int, allow_rerun: bool) -> SyncOutc
         failed: list[int] = []
         latest_head = pr.head_sha
         for run in cancel_candidates:
-            fresh_pr = github.pr_state(pr_number)
+            try:
+                fresh_pr = github.pr_state(pr_number)
+            except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+                print(f"::warning::PR #{pr_number} state re-check failed before cancel {run.id}: {error}")
+                return SyncOutcome(pr_number, latest_head, tuple(cancelled), (), "PR state read failed during cancel", tuple(failed))
             latest_head = fresh_pr.head_sha
             if not is_cancelable_run(fresh_pr, run):
                 if not cancelled and not failed:
@@ -212,7 +216,11 @@ def sync_pr(github: GitHubClient, pr_number: int, allow_rerun: bool) -> SyncOutc
             failed = []
             latest_head = pr.head_sha
             for run in rerun_candidates:
-                fresh_pr = github.pr_state(pr_number)
+                try:
+                    fresh_pr = github.pr_state(pr_number)
+                except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+                    print(f"::warning::PR #{pr_number} state re-check failed before rerun {run.id}: {error}")
+                    return SyncOutcome(pr_number, latest_head, (), tuple(reran), "PR state read failed during rerun", tuple(failed))
                 latest_head = fresh_pr.head_sha
                 if not runs_to_rerun(fresh_pr, [run]):
                     if not reran and not failed:
