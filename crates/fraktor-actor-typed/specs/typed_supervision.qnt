@@ -6,7 +6,8 @@
 //
 // Models `Resume`, `Stop`, `Restart`, and `Backoff` across both `std`
 // (`catcherEnabled = true`) and `no_std` (`catcherEnabled = false`,
-// `via = "ActorError"`).
+// `via = "ActorError"`). Finite start-failure retries count monotonically
+// and stop once `restartCount >= maxRestarts` (matching `SupervisorDecision::decide_restart_on_start`).
 
 module typed_supervision {
   pure val MaxRestarts: int = 2
@@ -204,7 +205,7 @@ module typed_supervision {
     val matched = caught and matchesTarget(targetErr, err)
     val unlimitedRestartLoop = strategy == "Restart" and maxRestarts == -1
     val restartLimitReached =
-      strategy == "Restart" and maxRestarts >= 0 and (maxRestarts == 0 or (windowActive and restartCount + 1 >= maxRestarts))
+      strategy == "Restart" and maxRestarts >= 0 and restartCount >= maxRestarts
     val backoffLimitReached =
       strategy == "Backoff" and maxRestarts >= 0 and restartCount >= maxRestarts
     val shouldPropagate = not(matched) or unlimitedRestartLoop or restartLimitReached
@@ -254,7 +255,7 @@ module typed_supervision {
         preRestartCount' = preRestartCount,
         lastAction' = "startFailedResumeInvalid",
       } else {
-        val nextCount = if (strategy == "Backoff" or windowActive) restartCount + 1 else 1
+        val nextCount = restartCount + 1
         val nextWindow = if (strategy == "Restart") true else windowActive
         val toStop = if (stopChildren) activeChildren else 0
         val immediate = strategy == "Restart" and toStop == 0
