@@ -19,7 +19,8 @@
 //! - Logical operator sequences: `+1` for each contiguous sequence of identical
 //!   `&&` or `||` operators, and `+1` whenever the operator changes
 //! - Labeled `break 'lbl` and `continue 'lbl`: `+1`
-//! - Direct recursion (free call or method call matching the enclosing function name): `+1`
+//! - Direct recursion: free call `f(...)` inside free `fn f`, `Self::m(...)` or
+//!   `Type::m(...)` inside `impl Type`, or `self.m(...)` inside `impl Type`: `+1`
 
 use std::path::Path;
 
@@ -30,8 +31,10 @@ use syn::{
 };
 
 use super::{
-  scope::{crate_name_for_path, file_scope, has_cfg_test, has_test_attr},
-  types::{FileAnalysis, FileMetric, FunctionMetric, Scope},
+  file_analysis::FileAnalysis,
+  file_metric::FileMetric,
+  function_metric::FunctionMetric,
+  scope::{Scope, crate_name_for_path, file_scope, has_cfg_test, has_test_attr},
 };
 use crate::ast;
 
@@ -42,20 +45,90 @@ enum LogicalOp {
 }
 
 /// Analyzes one parsed Rust source file and returns its file and function metrics.
-pub fn analyze_file(path: &Path, text: &str, syntax: &syn::File) -> FileAnalysis {
-  let crate_name = crate_name_for_path(path);
-  let root_scope = file_scope(path, &syntax.attrs);
+///
+/// `classify_path` is used for `crate_name` and `prod`/`test` scope detection so
+/// absolute paths with ancestor directories like `/tmp/tests/` do not skew
+/// classification, while `display_path` is stored in the report.
+pub fn analyze_file(display_path: &Path, classify_path: &Path, text: &str, syntax: &syn::File) -> FileAnalysis {
+  let crate_name = crate_name_for_path(classify_path);
+  let root_scope = file_scope(classify_path, &syntax.attrs);
   let file_metric = FileMetric {
-    file: path.to_path_buf(),
+    file: display_path.to_path_buf(),
     crate_name: crate_name.clone(),
     scope: root_scope,
     lines: text.lines().count(),
+    sloc: count_sloc(text),
   };
 
-  let mut collector = ItemCollector { path, crate_name, functions: Vec::new() };
+  let mut collector = ItemCollector { path: display_path, crate_name, functions: Vec::new() };
   collector.visit_items(&syntax.items, root_scope, None);
 
   FileAnalysis { file_metric, functions: collector.functions }
+}
+
+/// Counts Source Lines of Code (non-blank, non-comment-only lines) in Rust source.
+pub fn count_sloc(text: &str) -> usize {
+  let mut sloc = 0;
+  let mut block_depth: usize = 0;
+  let mut in_string = false;
+
+  for line in text.lines() {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut has_code = false;
+
+    while i < bytes.len() {
+      if in_string {
+        has_code = true;
+        if bytes[i] == b'\\' {
+          i += 2;
+          continue;
+        }
+        if bytes[i] == b'"' {
+          in_string = false;
+        }
+        i += 1;
+        continue;
+      }
+
+      if block_depth > 0 {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+          block_depth += 1;
+          i += 2;
+        } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+          block_depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+        continue;
+      }
+
+      if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+        break;
+      }
+      if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        block_depth += 1;
+        i += 2;
+        continue;
+      }
+      if bytes[i] == b'"' {
+        in_string = true;
+        has_code = true;
+        i += 1;
+        continue;
+      }
+      if !bytes[i].is_ascii_whitespace() {
+        has_code = true;
+      }
+      i += 1;
+    }
+
+    if has_code {
+      sloc += 1;
+    }
+  }
+  sloc
 }
 
 struct ItemCollector<'a> {
@@ -70,8 +143,9 @@ impl<'a> ItemCollector<'a> {
       match item {
         | Item::Fn(item_fn) => {
           let fn_scope = effective_fn_scope(scope, &item_fn.attrs);
-          let name = qualify_name(type_prefix, &item_fn.sig.ident.to_string());
-          self.record_fn(item_fn, &name, &item_fn.sig.ident.to_string(), fn_scope, &item_fn.block);
+          let raw_name = item_fn.sig.ident.to_string();
+          let name = qualify_name(type_prefix, &raw_name);
+          self.record_fn(item_fn, &name, &raw_name, type_prefix, fn_scope, &item_fn.block);
         },
         | Item::Mod(item_mod) => self.visit_mod(item_mod, scope),
         | Item::Impl(item_impl) => self.visit_impl(item_impl, scope),
@@ -96,7 +170,7 @@ impl<'a> ItemCollector<'a> {
         let fn_scope = effective_fn_scope(impl_scope, &method.attrs);
         let raw_name = method.sig.ident.to_string();
         let name = qualify_name(Some(&prefix), &raw_name);
-        self.record_fn(method, &name, &raw_name, fn_scope, &method.block);
+        self.record_fn(method, &name, &raw_name, Some(&prefix), fn_scope, &method.block);
       }
     }
   }
@@ -111,13 +185,21 @@ impl<'a> ItemCollector<'a> {
         let fn_scope = effective_fn_scope(trait_scope, &method.attrs);
         let raw_name = method.sig.ident.to_string();
         let name = qualify_name(Some(&prefix), &raw_name);
-        self.record_fn(method, &name, &raw_name, fn_scope, block);
+        self.record_fn(method, &name, &raw_name, Some(&prefix), fn_scope, block);
       }
     }
   }
 
-  fn record_fn<T: ToTokens>(&mut self, node: &T, display_name: &str, ident_name: &str, scope: Scope, block: &Block) {
-    let mut visitor = BodyComplexityVisitor::new(ident_name);
+  fn record_fn<T: ToTokens>(
+    &mut self,
+    node: &T,
+    display_name: &str,
+    ident_name: &str,
+    enclosing_type: Option<&str>,
+    scope: Scope,
+    block: &Block,
+  ) {
+    let mut visitor = BodyComplexityVisitor::new(ident_name, enclosing_type);
     visitor.visit_block(block);
     let start_line = ast::decl_start(node).line;
     let end_line = ast::end_line(node);
@@ -154,14 +236,15 @@ fn impl_type_name(item_impl: &ItemImpl) -> String {
 
 struct BodyComplexityVisitor<'a> {
   fn_name: &'a str,
+  enclosing_type: Option<&'a str>,
   cyclomatic: usize,
   cognitive: usize,
   nesting: usize,
 }
 
 impl<'a> BodyComplexityVisitor<'a> {
-  fn new(fn_name: &'a str) -> Self {
-    Self { fn_name, cyclomatic: 1, cognitive: 0, nesting: 0 }
+  fn new(fn_name: &'a str, enclosing_type: Option<&'a str>) -> Self {
+    Self { fn_name, enclosing_type, cyclomatic: 1, cognitive: 0, nesting: 0 }
   }
 
   fn visit_if(&mut self, expr_if: &ExprIf, is_else_if: bool) {
@@ -280,13 +363,13 @@ impl<'ast> Visit<'ast> for BodyComplexityVisitor<'_> {
         }
       },
       | Expr::Call(expr_call) => {
-        if is_direct_call(&expr_call.func, self.fn_name) {
+        if is_direct_recursive_call(&expr_call.func, self.fn_name, self.enclosing_type) {
           self.cognitive += 1;
         }
         visit::visit_expr_call(self, expr_call);
       },
       | Expr::MethodCall(expr_method) => {
-        if expr_method.method == self.fn_name {
+        if is_direct_recursive_method_call(expr_method, self.fn_name, self.enclosing_type) {
           self.cognitive += 1;
         }
         visit::visit_expr_method_call(self, expr_method);
@@ -327,9 +410,37 @@ fn collect_logical_side<'ast>(expr: &'ast Expr, ops: &mut Vec<LogicalOp>, leaves
   }
 }
 
-fn is_direct_call(func: &Expr, fn_name: &str) -> bool {
+fn is_direct_recursive_call(func: &Expr, fn_name: &str, enclosing_type: Option<&str>) -> bool {
   let Expr::Path(expr_path) = func else {
     return false;
   };
-  expr_path.path.segments.last().is_some_and(|seg| seg.ident == fn_name)
+  let segments: Vec<&syn::PathSegment> = expr_path.path.segments.iter().collect();
+  let Some(last) = segments.last() else {
+    return false;
+  };
+  if last.ident != fn_name {
+    return false;
+  }
+  match (enclosing_type, segments.len()) {
+    | (None, 1) => expr_path.path.leading_colon.is_none(),
+    | (Some(ty), n) if n >= 2 => {
+      let qualifier = &segments[n - 2].ident;
+      qualifier == "Self" || qualifier == ty
+    },
+    | _ => false,
+  }
+}
+
+fn is_direct_recursive_method_call(
+  expr_method: &syn::ExprMethodCall,
+  fn_name: &str,
+  enclosing_type: Option<&str>,
+) -> bool {
+  if enclosing_type.is_none() || expr_method.method != fn_name {
+    return false;
+  }
+  matches!(
+    expr_method.receiver.as_ref(),
+    Expr::Path(path) if path.path.is_ident("self")
+  )
 }

@@ -146,7 +146,7 @@ fn main() -> ExitCode {
           | MetricsFormat::Json => println!("{}", report.to_json()),
           | MetricsFormat::Prometheus => print!("{}", report.to_prometheus()),
         }
-        ExitCode::SUCCESS
+        if report.parse_failures.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) }
       },
       | Err(error) => {
         eprintln!("syn-check: {error}");

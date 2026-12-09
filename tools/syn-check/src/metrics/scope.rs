@@ -6,8 +6,24 @@ use std::path::Path;
 
 use syn::{Attribute, Meta};
 
-use super::types::Scope;
 use crate::{ast, paths};
+
+/// Whether code belongs to production sources or test/example/benchmark sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Scope {
+  Prod,
+  Test,
+}
+
+impl Scope {
+  /// Stable string label used in JSON and Prometheus output.
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      | Self::Prod => "prod",
+      | Self::Test => "test",
+    }
+  }
+}
 
 /// Classifies a file path as `Scope::Test` or `Scope::Prod`.
 ///
@@ -26,12 +42,16 @@ pub fn is_test_path(path: &Path) -> bool {
 }
 
 /// Infers a stable crate name from `path`.
+///
+/// Prefers the rightmost `crates/<name>` segment so ancestor directories named
+/// `tools` or `crates` outside the repository cannot shadow the real crate.
 pub fn crate_name_for_path(path: &Path) -> String {
   let components: Vec<&str> = path.components().filter_map(|c| c.as_os_str().to_str()).collect();
-  for window in components.windows(2) {
-    if window[0] == "crates" || window[0] == "tools" {
-      return window[1].to_string();
-    }
+  if let Some(name) = last_segment_after(&components, "crates") {
+    return name.to_string();
+  }
+  if let Some(name) = last_segment_after(&components, "tools") {
+    return name.to_string();
   }
   if components.contains(&"examples") {
     return "examples".to_string();
@@ -42,7 +62,11 @@ pub fn crate_name_for_path(path: &Path) -> String {
   "root".to_string()
 }
 
-/// Whether `attrs` contains a `#[cfg(test)]` (or `all(test, ...)` / `any(test, ...)`) guard.
+fn last_segment_after<'a>(components: &[&'a str], anchor: &str) -> Option<&'a str> {
+  components.windows(2).rev().find(|window| window[0] == anchor).map(|window| window[1])
+}
+
+/// Whether `attrs` contains a `#[cfg(...)]` guard that requires `test`.
 pub fn has_cfg_test(attrs: &[Attribute]) -> bool {
   attrs.iter().any(attr_is_cfg_test)
 }
@@ -65,8 +89,10 @@ fn attr_is_cfg_test(attr: &Attribute) -> bool {
 fn meta_requires_test(meta: &Meta) -> bool {
   match meta {
     | Meta::Path(path) => path.is_ident("test"),
-    | Meta::List(list) if list.path.is_ident("all") || list.path.is_ident("any") => {
-      ast::meta_arguments(list).iter().any(meta_requires_test)
+    | Meta::List(list) if list.path.is_ident("all") => ast::meta_arguments(list).iter().any(meta_requires_test),
+    | Meta::List(list) if list.path.is_ident("any") => {
+      let args = ast::meta_arguments(list);
+      !args.is_empty() && args.iter().all(meta_requires_test)
     },
     | _ => false,
   }

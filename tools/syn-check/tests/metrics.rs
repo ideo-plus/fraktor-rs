@@ -293,7 +293,101 @@ fn report_renders_valid_json_and_prometheus_with_bounded_labels() {
   assert!(prom.contains(r#"fraktor_code_cyclomatic_max{repo="fraktor-rs",crate="demo-crate",scope="prod"} 3"#));
   assert!(prom.contains(r#"fraktor_code_cognitive_max{repo="fraktor-rs",crate="demo-crate",scope="prod"} 3"#));
   assert!(prom.contains(r#"fraktor_code_functions_total{repo="fraktor-rs",crate="demo-crate",scope="test"} 1"#));
+  assert!(prom.contains(r#"fraktor_code_sloc_total{repo="fraktor-rs",crate="demo-crate",scope="prod"} 1"#));
+  assert_eq!(json["totals"]["prod"]["total_sloc"], 1);
   assert!(!prom.contains("function="), "Prometheus labels must not contain high-cardinality function names");
 
   let _ = fs::remove_dir_all(PathBuf::from(&dir));
+}
+
+#[test]
+fn same_name_calls_on_other_types_or_fields_are_not_counted_as_recursion() {
+  let src = r#"
+    pub struct TimerKey(String);
+    impl From<&str> for TimerKey {
+      fn from(s: &str) -> Self {
+        Self(String::from(s))
+      }
+    }
+
+    pub struct Props {
+      inner: String,
+    }
+    impl Clone for Props {
+      fn clone(&self) -> Self {
+        Self { inner: self.inner.clone() }
+      }
+    }
+
+    pub struct Counter;
+    impl Counter {
+      pub fn step(n: u32) -> u32 {
+        if n == 0 { 0 } else { Self::step(n - 1) }
+      }
+    }
+  "#;
+  let metrics = analyze_source(Path::new("crates/demo/src/lib.rs"), src);
+  assert_eq!(metric_for(&metrics.functions, "TimerKey::from").cognitive, 0);
+  assert_eq!(metric_for(&metrics.functions, "Props::clone").cognitive, 0);
+  assert_eq!(metric_for(&metrics.functions, "Counter::step").cognitive, 3);
+}
+
+#[test]
+fn cfg_any_with_test_and_feature_stays_prod_while_cfg_all_is_test() {
+  let src = r#"
+    #[cfg(any(test, feature = "std"))]
+    pub fn available_in_std() -> i32 {
+      if true { 1 } else { 0 }
+    }
+
+    #[cfg(all(test, feature = "std"))]
+    pub fn only_in_test_with_std() -> i32 {
+      if true { 1 } else { 0 }
+    }
+  "#;
+  let metrics = analyze_source(Path::new("crates/demo/src/lib.rs"), src);
+  assert_eq!(metric_for(&metrics.functions, "available_in_std").scope, Scope::Prod);
+  assert_eq!(metric_for(&metrics.functions, "only_in_test_with_std").scope, Scope::Test);
+}
+
+#[test]
+fn sloc_excludes_blank_and_comment_only_lines() {
+  let src = "\n// line comment\n/* block\n   /* nested */\n   comment */\npub fn a() -> i32 { // trailing\n  let s = \"/* not comment */\";\n  let _ = s;\n  1\n}\n";
+  let metrics = analyze_source(Path::new("crates/demo/src/lib.rs"), src);
+  assert_eq!(metrics.file_metric.lines, 10);
+  assert_eq!(metrics.file_metric.sloc, 5);
+}
+
+#[test]
+fn absolute_paths_with_tests_or_tools_ancestors_classify_using_root_relative_path() {
+  let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+  let dir = std::env::temp_dir().join(format!("tests/tools/repo_{nanos}"));
+  let prod_file = dir.join("crates/demo-crate/src/lib.rs");
+  fs::create_dir_all(prod_file.parent().unwrap()).unwrap();
+  fs::write(&prod_file, "pub fn ok() -> i32 { 1 }\n").unwrap();
+
+  let report = run(&[dir.clone()], &MetricsOptions::default()).unwrap();
+  assert_eq!(report.summaries.len(), 1);
+  assert_eq!(report.summaries[0].crate_name, "demo-crate");
+  assert_eq!(report.summaries[0].scope, Scope::Prod);
+
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn metrics_cli_exits_nonzero_on_parse_failure() {
+  let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+  let dir = std::env::temp_dir().join(format!("syn_check_metrics_bad_{nanos}"));
+  let bad_file = dir.join("crates/demo/src/bad.rs");
+  fs::create_dir_all(bad_file.parent().unwrap()).unwrap();
+  fs::write(&bad_file, "pub fn broken( {\n").unwrap();
+
+  let status = std::process::Command::new(env!("CARGO_BIN_EXE_syn-check"))
+    .args(["metrics", "--format", "json"])
+    .arg(&dir)
+    .status()
+    .unwrap();
+  assert_eq!(status.code(), Some(1));
+
+  let _ = fs::remove_dir_all(&dir);
 }

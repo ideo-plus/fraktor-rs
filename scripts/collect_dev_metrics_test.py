@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import http.server
 import json
+import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
@@ -175,6 +177,29 @@ class CollectDevMetricsTest(unittest.TestCase):
             self.assertEqual(code, 0)
             content = out_path.read_text(encoding="utf-8")
             self.assertIn('quint_specs_total{repo="fraktor-rs"} 2', content)
+
+    def test_run_syn_check_metrics_resolves_relative_repo_root(self) -> None:
+        captured: dict[str, object] = {}
+
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            captured["cmd"] = cmd
+            captured["cwd"] = kwargs.get("cwd")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with mock.patch.object(subprocess, "run", side_effect=fake_run):
+            collector.run_syn_check_metrics(Path("."), ["crates"], "prometheus", "fraktor-rs", 20)
+
+        resolved_cwd = captured["cwd"]
+        self.assertIsInstance(resolved_cwd, Path)
+        assert isinstance(resolved_cwd, Path)
+        self.assertTrue(resolved_cwd.is_absolute())
+        cmd = captured["cmd"]
+        assert isinstance(cmd, list)
+        manifest_idx = cmd.index("--manifest-path") + 1
+        self.assertEqual(
+            Path(cmd[manifest_idx]),
+            resolved_cwd / "tools" / "syn-check" / "Cargo.toml",
+        )
 
 
 if __name__ == "__main__":

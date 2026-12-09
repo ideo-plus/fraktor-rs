@@ -4,7 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use super::types::{BucketSummary, ComplexityStats, FileMetric, FunctionMetric, Scope};
+use super::{
+  bucket_summary::BucketSummary, complexity_stats::ComplexityStats, file_metric::FileMetric,
+  function_metric::FunctionMetric, scope::Scope,
+};
 
 /// Computes `(crate, scope)` summaries and overall `prod` / `test` totals.
 pub fn aggregate(
@@ -69,6 +72,7 @@ fn build_bucket(
   let max_file_lines = files.iter().map(|f| f.lines).max().unwrap_or(0);
   let files_over_1000 = files.iter().filter(|f| f.lines > 1000).count();
   let total_lines = files.iter().map(|f| f.lines).sum();
+  let total_sloc = files.iter().map(|f| f.sloc).sum();
 
   BucketSummary {
     crate_name,
@@ -79,6 +83,7 @@ fn build_bucket(
     max_file_lines,
     files_over_1000,
     total_lines,
+    total_sloc,
   }
 }
 

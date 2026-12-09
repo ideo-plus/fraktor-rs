@@ -208,13 +208,14 @@ def run_syn_check_metrics(
     syn_check_bin: Path | None = None,
 ) -> str:
     """Invoke `syn-check metrics` and return its stdout."""
+    resolved_root = repo_root.resolve()
     if syn_check_bin is not None:
-        cmd = [str(syn_check_bin)]
+        cmd = [str(syn_check_bin.resolve())]
     else:
-        manifest = repo_root / "tools" / "syn-check" / "Cargo.toml"
+        manifest = resolved_root / "tools" / "syn-check" / "Cargo.toml"
         cmd = ["cargo", "run", "--quiet", "--locked", "--manifest-path", str(manifest), "--"]
     cmd.extend(["metrics", "--format", output_format, "--repo", repo, "--top", str(top), *paths])
-    result = subprocess.run(cmd, cwd=repo_root, check=True, capture_output=True, text=True)
+    result = subprocess.run(cmd, cwd=resolved_root, check=True, capture_output=True, text=True)
     return result.stdout
 
 
