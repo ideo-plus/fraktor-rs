@@ -27,7 +27,7 @@ use crate::kernel::{
 };
 
 struct OutputBoundaryState<T> {
-  subscriber: Option<Weak<dyn Subscriber<T>>>,
+  subscriber: Option<Arc<dyn Subscriber<T>>>,
   subscribing: bool,
   draining: bool,
   demand: BoundaryDemand,
@@ -49,20 +49,18 @@ enum DrainItem<T> {
 }
 
 struct OutputBoundarySubscription<T> {
-  boundary: LockCell<Option<Arc<ActorOutputBoundary<T>>>>,
+  boundary: Weak<ActorOutputBoundary<T>>,
 }
 
 impl<T: Send + 'static> Subscription for OutputBoundarySubscription<T> {
   fn request(&self, n: i64) {
-    let boundary = self.boundary.with(|slot| slot.clone());
-    if let Some(boundary) = boundary {
+    if let Some(boundary) = self.boundary.upgrade() {
       boundary.request_more(n);
     }
   }
 
   fn cancel(&self) {
-    let boundary = self.boundary.with(Option::take);
-    if let Some(boundary) = boundary {
+    if let Some(boundary) = self.boundary.upgrade() {
       boundary.cancel_downstream();
     }
   }
@@ -70,9 +68,11 @@ impl<T: Send + 'static> Subscription for OutputBoundarySubscription<T> {
 
 /// Output boundary publisher backed by [`BoundaryDemand`] and closed-section [`LockCell`].
 ///
-/// Holds only a [`Weak`] reference to the attached [`Subscriber`] so that dropping both ends
-/// without `request` or `cancel` never leaks an `Arc` cycle. All subscriber notifications are
-/// serialized through a single non-reentrant `drain` loop strictly outside the lock.
+/// The subscription handle holds only a [`Weak`] reference back to this boundary while
+/// [`StreamMaterializer`](crate::kernel::materializer::StreamMaterializer) owns the boundary,
+/// keeping the attached [`Subscriber`] alive without forming an `Arc` cycle. All subscriber
+/// notifications are serialized through a single non-reentrant `drain` loop strictly outside
+/// the lock.
 pub struct ActorOutputBoundary<T> {
   self_ref: LockCell<Option<Weak<Self>>>,
   state: LockCell<OutputBoundaryState<T>>,
@@ -253,22 +253,20 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
 
     loop {
       let (next, dropped_sub) = self.state.with(|st| {
-        if st.subscribing || st.terminal_sent {
+        if st.subscribing || st.terminal_sent || st.subscriber.is_none() {
           st.draining = false;
           return (None, None);
         }
-        let Some(sub) = st.subscriber.as_ref().and_then(Weak::upgrade) else {
-          st.draining = false;
-          return (None, None);
-        };
         if st.failed && (!st.fail_after_drain || st.pending_elements.is_empty()) {
           st.terminal_sent = true;
-          let dropped = st.subscriber.take();
+          let sub = st.subscriber.take();
           if let Some(err) = st.upstream_error.take() {
-            return (Some((sub, DrainItem::Error(err))), dropped);
+            if let Some(sub) = sub {
+              return (Some((sub, DrainItem::Error(err))), None);
+            }
           }
           st.draining = false;
-          return (None, dropped);
+          return (None, sub);
         }
         if st.downstream_cancelled {
           st.draining = false;
@@ -282,6 +280,10 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
             };
             st.demand = next_demand;
             st.delivered += 1;
+            let Some(sub) = st.subscriber.clone() else {
+              st.draining = false;
+              return (None, None);
+            };
             return (Some((sub, DrainItem::Next(elem))), None);
           }
           st.draining = false;
@@ -289,11 +291,14 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
         }
         if st.upstream_completed {
           st.terminal_sent = true;
-          let dropped = st.subscriber.take();
+          let Some(sub) = st.subscriber.take() else {
+            st.draining = false;
+            return (None, None);
+          };
           if let Some(err) = st.upstream_error.take() {
-            return (Some((sub, DrainItem::Error(err))), dropped);
+            return (Some((sub, DrainItem::Error(err))), None);
           }
-          return (Some((sub, DrainItem::Complete)), dropped);
+          return (Some((sub, DrainItem::Complete)), None);
         }
         st.draining = false;
         (None, None)
@@ -314,22 +319,22 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
 
 impl<T: Send + 'static> Publisher<T> for ActorOutputBoundary<T> {
   fn subscribe(&self, subscriber: Arc<dyn Subscriber<T>>) {
-    let weak_sub = Arc::downgrade(&subscriber);
+    let mut pending_sub = Some(subscriber.clone());
     let (accepted, prev_subscriber) = self.state.with(|st| {
       if st.subscriber.is_none() && !st.subscribing && !st.downstream_cancelled && !st.terminal_sent {
         st.subscribing = true;
-        let prev = st.subscriber.replace(weak_sub);
+        let prev = pending_sub.take().and_then(|s| st.subscriber.replace(s));
         (true, prev)
       } else {
         (false, None)
       }
     });
+    drop(pending_sub);
     drop(prev_subscriber);
     if accepted {
-      let boundary = self.self_ref.with(|slot| slot.as_ref().and_then(Weak::upgrade));
-      if let Some(boundary) = boundary {
-        let sub: Box<dyn Subscription> =
-          Box::new(OutputBoundarySubscription { boundary: LockCell::new(Some(boundary)) });
+      let weak = self.self_ref.with(|slot| slot.clone());
+      if let Some(boundary) = weak {
+        let sub: Box<dyn Subscription> = Box::new(OutputBoundarySubscription { boundary });
         subscriber.on_subscribe(Arc::from(sub));
       }
       self.state.with(|st| {

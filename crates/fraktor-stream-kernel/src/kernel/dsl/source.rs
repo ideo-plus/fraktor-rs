@@ -40,10 +40,11 @@ impl<Out: Send + 'static> Source<Out> {
   #[must_use]
   pub fn single(element: Out) -> Self {
     Self {
-      build: Box::new(|_mat| {
+      build: Box::new(|mat| {
         let boundary = ActorOutputBoundary::new();
         boundary.offer_upstream(element);
         boundary.complete_upstream();
+        mat.retain(boundary.clone());
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),
@@ -54,12 +55,13 @@ impl<Out: Send + 'static> Source<Out> {
   #[must_use]
   pub fn from_vec(elements: Vec<Out>) -> Self {
     Self {
-      build: Box::new(|_mat| {
+      build: Box::new(|mat| {
         let boundary = ActorOutputBoundary::new();
         for element in elements {
           boundary.offer_upstream(element);
         }
         boundary.complete_upstream();
+        mat.retain(boundary.clone());
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),
@@ -70,12 +72,13 @@ impl<Out: Send + 'static> Source<Out> {
   #[must_use]
   pub fn from_vec_then_fail(elements: Vec<Out>, error: StreamError) -> Self {
     Self {
-      build: Box::new(|_mat| {
+      build: Box::new(|mat| {
         let boundary = ActorOutputBoundary::new();
         for element in elements {
           boundary.offer_upstream(element);
         }
         boundary.fail_after_pending_elements(error);
+        mat.retain(boundary.clone());
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),
@@ -86,9 +89,10 @@ impl<Out: Send + 'static> Source<Out> {
   #[must_use]
   pub fn failed(error: StreamError) -> Self {
     Self {
-      build: Box::new(|_mat| {
+      build: Box::new(|mat| {
         let boundary = ActorOutputBoundary::new();
         boundary.fail_upstream(error);
+        mat.retain(boundary.clone());
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),

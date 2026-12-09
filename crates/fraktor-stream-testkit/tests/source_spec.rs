@@ -159,3 +159,51 @@ fn test_subscriber_awaits_async_publisher_from_other_thread() {
   assert_eq!(probe.to_strict(), vec![10, 20]);
   producer.join().expect("producer thread completes");
 }
+
+/// Ownership transfer: `Sink::from_subscriber` retains the subscriber until stream termination
+/// even when the caller drops its own `Arc<Subscriber>` and only drives the `Subscription`.
+#[test]
+fn sink_from_subscriber_delivers_after_caller_drops_subscriber_arc() {
+  use std::sync::{mpsc, Mutex};
+
+  use fraktor_stream_kernel::kernel::boundary::{Subscriber, Subscription};
+
+  struct ForwardingSub {
+    sub_tx: Mutex<Option<mpsc::Sender<Arc<dyn Subscription>>>>,
+    elem_tx: mpsc::Sender<i32>,
+    done: Arc<AtomicBool>,
+  }
+
+  impl Subscriber<i32> for ForwardingSub {
+    fn on_subscribe(&self, subscription: Arc<dyn Subscription>) {
+      if let Some(tx) = self.sub_tx.lock().unwrap().take() {
+        let _ = tx.send(subscription);
+      }
+    }
+
+    fn on_next(&self, element: i32) {
+      let _ = self.elem_tx.send(element);
+    }
+
+    fn on_error(&self, error: StreamError) {
+      panic!("unexpected error: {error}");
+    }
+
+    fn on_complete(&self) {
+      self.done.store(true, Ordering::SeqCst);
+    }
+  }
+
+  let mat = StreamMaterializer::new(StreamAttributes::default());
+  let (sub_tx, sub_rx) = mpsc::channel();
+  let (elem_tx, elem_rx) = mpsc::channel();
+  let done = Arc::new(AtomicBool::new(false));
+  let ephemeral: Arc<dyn Subscriber<i32>> =
+    Arc::new(ForwardingSub { sub_tx: Mutex::new(Some(sub_tx)), elem_tx, done: done.clone() });
+  let () = Source::single(99).run_with(Sink::from_subscriber(ephemeral), &mat);
+
+  let subscription = sub_rx.recv().expect("subscription received");
+  subscription.request(1);
+  assert_eq!(elem_rx.recv().expect("element delivered"), 99);
+  assert!(done.load(Ordering::SeqCst), "completion delivered");
+}

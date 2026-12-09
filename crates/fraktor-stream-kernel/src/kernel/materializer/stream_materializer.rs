@@ -16,25 +16,31 @@
 
 //! Stage 1 single-island stream materializer (`SystemMaterializer.scala`).
 
-use crate::kernel::attributes::StreamAttributes;
+use alloc::vec::Vec;
+use core::any::Any;
 
-/// Materializer configuring and driving Stage 1 fused stream islands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use crate::kernel::{
+  attributes::StreamAttributes,
+  sync::{Arc, LockCell},
+};
+
+/// Materializer configuring and owning Stage 1 materialized stream boundaries.
 pub struct StreamMaterializer {
   attributes: StreamAttributes,
+  retained: LockCell<Vec<Arc<dyn Any + Send + Sync>>>,
 }
 
 impl StreamMaterializer {
   /// Creates a materializer with explicit `attributes`.
   #[must_use]
-  pub const fn new(attributes: StreamAttributes) -> Self {
-    Self { attributes }
+  pub fn new(attributes: StreamAttributes) -> Self {
+    Self { attributes, retained: LockCell::new(Vec::new()) }
   }
 
   /// Creates a materializer with Pekko v2.0.0 default attributes.
   #[must_use]
   pub fn defaults() -> Self {
-    Self { attributes: StreamAttributes::defaults() }
+    Self::new(StreamAttributes::defaults())
   }
 
   /// Returns the effective [`StreamAttributes`].
@@ -42,10 +48,22 @@ impl StreamMaterializer {
   pub const fn attributes(&self) -> &StreamAttributes {
     &self.attributes
   }
+
+  /// Retains ownership of a materialized boundary until this materializer is dropped.
+  pub(crate) fn retain(&self, resource: Arc<dyn Any + Send + Sync>) {
+    self.retained.with(|items| items.push(resource));
+  }
 }
 
 impl Default for StreamMaterializer {
   fn default() -> Self {
     Self::defaults()
+  }
+}
+
+impl Drop for StreamMaterializer {
+  fn drop(&mut self) {
+    let items = self.retained.with(core::mem::take);
+    drop(items);
   }
 }
