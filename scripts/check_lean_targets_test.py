@@ -89,6 +89,17 @@ class CheckLeanTargetsTests(unittest.TestCase):
             errors = check_lean_targets.check_lean_import_dependencies(root, manifest)
             self.assertTrue(any("PermitAcquire" in e and "RestartHistory" in e for e in errors), errors)
 
+    def test_nested_lean_file_cross_target_import_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            copy_minimal_repo(root)
+            nested = root / "tools/lean/syn-check/SynCheck/Spec.lean"
+            nested.parent.mkdir(parents=True, exist_ok=True)
+            nested.write_text("import RestartHistory.Funs\n", encoding="utf-8")
+            manifest = json.loads((root / "tools/lean/targets.json").read_text(encoding="utf-8"))
+            errors = check_lean_targets.check_lean_import_dependencies(root, manifest)
+            self.assertTrue(any("SynCheck" in e and "RestartHistory" in e for e in errors), errors)
+
     def test_invalid_targets_json_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

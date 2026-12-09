@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+from fnmatch import fnmatchcase
 import re
 import sys
 from pathlib import Path
@@ -138,21 +139,30 @@ def check_workflow_ssot(root: Path) -> list[str]:
 
 def check_lean_import_dependencies(root: Path, manifest: dict) -> list[str]:
     lib_to_name = {target["lake_target"]: target["name"] for target in manifest["targets"]}
+    lean_root = root / "tools/lean"
+    all_lean_files = [
+        (path.relative_to(root).as_posix(), path)
+        for path in lean_root.rglob("*.lean")
+        if path.is_file() and ".lake" not in path.parts and ".aeneas" not in path.parts
+    ] if lean_root.is_dir() else []
     errors: list[str] = []
     for target in manifest["targets"]:
         name = target["name"]
         declared = set(target.get("depends_on", []))
+        own_patterns = [
+            pattern for pattern in target["lean_paths"]
+            if pattern.startswith(f"tools/lean/{target['lake_target']}")
+            or pattern.startswith("tools/lean/syn-check")
+            or pattern.startswith("tools/lean/ledger-domain")
+        ]
         imported_targets: set[str] = set()
-        for pattern in target["lean_paths"]:
-            if not pattern.startswith(f"tools/lean/{target['lake_target']}") and not pattern.startswith("tools/lean/syn-check") and not pattern.startswith("tools/lean/ledger-domain"):
+        for rel, path in all_lean_files:
+            if not any(fnmatchcase(rel, pattern) for pattern in own_patterns):
                 continue
-            for path in root.glob(pattern):
-                if not path.is_file() or path.suffix != ".lean":
-                    continue
-                for match in LEAN_IMPORT_RE.finditer(path.read_text(encoding="utf-8")):
-                    dep_name = lib_to_name.get(match.group(1))
-                    if dep_name and dep_name != name:
-                        imported_targets.add(dep_name)
+            for match in LEAN_IMPORT_RE.finditer(path.read_text(encoding="utf-8")):
+                dep_name = lib_to_name.get(match.group(1))
+                if dep_name and dep_name != name:
+                    imported_targets.add(dep_name)
         for missing in sorted(imported_targets - declared):
             errors.append(f"targets.json: target {name!r} imports {missing!r} without declaring depends_on")
     return errors
