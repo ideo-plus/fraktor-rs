@@ -1226,10 +1226,7 @@ module graph_interpreter {
   }
 
   action idle: bool = all {
-    runningStages == 0,
-    queuedEvents == 0,
-    not(chasedPush),
-    not(chasedPull),
+    finished or (runningStages == 0 and queuedEvents == 0 and not(chasedPush) and not(chasedPull)),
     eventsProcessed' = eventsProcessed,
     chaseCounter' = chaseCounter,
     queuedEvents' = queuedEvents,
