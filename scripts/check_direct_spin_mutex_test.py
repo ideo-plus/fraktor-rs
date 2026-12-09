@@ -68,9 +68,26 @@ class DirectSpinMutexScannerTest(unittest.TestCase):
             ");\n"
             "struct C(other :: spin :: Mutex<u32>);\n"
             "struct D(:: spin :: mutex :: MutexGuard<'static, u32>);\n"
+            "impl Local for ::spin::Mutex<u32> {}\n"
+            "fn ret() -> ::spin::Mutex<u32> { return ::spin::Mutex::new(0); }\n"
         )
         occurrences, _ = checker.count_direct_spin_mutex(src)
-        self.assertEqual([occ.line for occ in occurrences], [1, 3, 7])
+        self.assertEqual([occ.line for occ in occurrences], [1, 3, 7, 8, 9, 9])
+
+    def test_sibling_module_imports_do_not_leak_across_scopes(self) -> None:
+        src = (
+            "pub mod api {\n"
+            "  pub use spin::*;\n"
+            "  fn inside() { let _ = mutex::Mutex::new(1); }\n"
+            "}\n"
+            "pub mod other {\n"
+            "  pub mod mutex { pub struct Mutex<T>(pub T); }\n"
+            "  pub struct B(pub mutex::Mutex<()>);\n"
+            "  pub struct C(pub Mutex<()>);\n"
+            "}\n"
+        )
+        occurrences, _ = checker.count_direct_spin_mutex(src)
+        self.assertEqual([occ.line for occ in occurrences], [3])
 
     def test_ignores_non_spin_mutex_once_comments_and_strings(self) -> None:
         src = (
