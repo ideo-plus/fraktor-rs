@@ -22,6 +22,7 @@
 use std::{
   any::Any,
   io::{self, Write},
+  panic::resume_unwind,
   sync::{Arc, Mutex},
   time::Duration,
 };
@@ -132,7 +133,9 @@ impl Actor for PreStartInitActor {
 
   fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) {
     if let Some(cmd) = message.downcast_ref::<&'static str>() {
-      assert!(*cmd != "fail", "simulated restart");
+      if *cmd == "fail" {
+        resume_unwind(Box::new("simulated restart"));
+      }
     }
   }
 }
