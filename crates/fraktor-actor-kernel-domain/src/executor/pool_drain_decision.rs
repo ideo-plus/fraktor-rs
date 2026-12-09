@@ -30,13 +30,17 @@ pub enum PoolDrainDecision {
   /// a popped internal task or deferred termination completion; wait without
   /// holding the system permit and re-check.
   WaitForWorkers,
-  /// The queue is empty and no other worker is in-flight; draining is idle.
+  /// A worker completed an internal task or deferred completion since the
+  /// caller's last executor drive; re-drive the executor before declaring idle.
+  Redrive,
+  /// The queue is empty, no other worker is in-flight, and no worker completed
+  /// new work since the last executor drive; draining is idle.
   Idle,
 }
 
 impl PoolDrainDecision {
   /// Decides whether pool-backed draining should drain queued tasks, wait for
-  /// in-flight workers, or finish as idle.
+  /// in-flight workers, re-drive the executor, or finish as idle.
   ///
   /// - `queue_empty`: whether the internal task queue currently holds no tasks.
   /// - `in_flight_workers`: number of other worker contexts executing popped
@@ -44,12 +48,21 @@ impl PoolDrainDecision {
   /// - `deferred_completions`: number of other worker contexts finishing
   ///   deferred termination callbacks / completion publication outside the
   ///   system permit.
+  /// - `worker_completed_since_drive`: whether any worker finished an internal
+  ///   task or deferred completion since the caller's last executor drive.
   #[must_use]
-  pub const fn decide(queue_empty: bool, in_flight_workers: usize, deferred_completions: usize) -> Self {
+  pub const fn decide(
+    queue_empty: bool,
+    in_flight_workers: usize,
+    deferred_completions: usize,
+    worker_completed_since_drive: bool,
+  ) -> Self {
     if !queue_empty {
       Self::DrainQueued
     } else if in_flight_workers > 0 || deferred_completions > 0 {
       Self::WaitForWorkers
+    } else if worker_completed_since_drive {
+      Self::Redrive
     } else {
       Self::Idle
     }

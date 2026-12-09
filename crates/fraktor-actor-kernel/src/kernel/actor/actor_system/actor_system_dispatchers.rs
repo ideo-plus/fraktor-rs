@@ -76,8 +76,10 @@ impl ActorSystem {
       run(executor);
       executor.take_unsubscriber_debug()
     };
+    let holds_outer_permit = self.executor.is_held_by(self.executor.declared_context());
     loop {
       self.executor.executor().drain_internal_tasks();
+      let observed_epoch = self.executor.executor().pool_drain_epoch();
       let mut pending = Executor::lend(&self.executor, drain);
       while let Some(publication) = pending {
         if !publication.publish(Some(&self.executor)) {
@@ -86,11 +88,11 @@ impl ActorSystem {
         }
         pending = Executor::try_lend(&self.executor, drain).flatten();
       }
-      if wait_for_workers {
-        match self.executor.executor().pool_drain_decision() {
-          | PoolDrainDecision::DrainQueued => continue,
+      if wait_for_workers && !holds_outer_permit {
+        match self.executor.executor().pool_drain_decision(observed_epoch) {
+          | PoolDrainDecision::DrainQueued | PoolDrainDecision::Redrive => continue,
           | PoolDrainDecision::WaitForWorkers => {
-            self.executor.executor().wait_for_pool_workers();
+            self.executor.executor().wait_for_pool_workers(observed_epoch);
             continue;
           },
           | PoolDrainDecision::Idle => return,

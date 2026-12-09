@@ -10,18 +10,22 @@
 //
 // In fixed mode (`init`), `decidePoolDrain` matches
 // `fraktor_actor_kernel_domain::executor::PoolDrainDecision::decide`:
-// draining returns `Idle` only when the internal queue is empty AND no other
-// worker is executing a popped internal task or deferred completion.
+// draining returns `Idle` only when the internal queue is empty, no other
+// worker is executing a popped internal task or deferred completion, AND no
+// worker completed since the caller's last executor drive (`completedEpoch == observedEpoch`).
 //
-// Broken modes (`initIgnoreInFlight`, `initIgnoreDeferred`) model the pre-fix
-// bugs where `drain_executor` checked only `queueLen == 0` and returned early
-// with `terminationCompleted == false`.
+// Broken modes (`initIgnoreInFlight`, `initIgnoreDeferred`, `initIgnoreEpoch`)
+// model the pre-fix bugs and the `callerRunEnd -> workerFinishInternal -> callerCheckDrain`
+// race where `terminate_and_run` returned early with `terminationCompleted == false`.
 
 module pool_drain_idle {
   var mode: str
   var queueLen: int
   var inFlight: int
   var deferred: int
+  var completedEpoch: int
+  var observedEpoch: int
+  var hasDriven: bool
   var terminateRequested: bool
   var terminateStarted: bool
   var terminationCompleted: bool
@@ -29,11 +33,19 @@ module pool_drain_idle {
   var lastAction: str
   var lastDecision: str
 
-  pure def decidePoolDrain(m: str, queueEmpty: bool, inFlightWorkers: int, deferredCompletions: int): str =
+  pure def decidePoolDrain(
+    m: str,
+    queueEmpty: bool,
+    inFlightWorkers: int,
+    deferredCompletions: int,
+    workerCompletedSinceDrive: bool
+  ): str =
     if (not(queueEmpty)) "DrainQueued"
     else if (m == "fixed" and (inFlightWorkers > 0 or deferredCompletions > 0)) "WaitForWorkers"
     else if (m == "ignoreInFlight" and deferredCompletions > 0) "WaitForWorkers"
     else if (m == "ignoreDeferred" and inFlightWorkers > 0) "WaitForWorkers"
+    else if (m == "ignoreEpoch" and (inFlightWorkers > 0 or deferredCompletions > 0)) "WaitForWorkers"
+    else if (m != "ignoreEpoch" and workerCompletedSinceDrive) "Redrive"
     else "Idle"
 
   action initWith(m: str): bool = all {
@@ -41,6 +53,9 @@ module pool_drain_idle {
     queueLen' = 0,
     inFlight' = 0,
     deferred' = 0,
+    completedEpoch' = 0,
+    observedEpoch' = 0,
+    hasDriven' = false,
     terminateRequested' = false,
     terminateStarted' = false,
     terminationCompleted' = false,
@@ -55,6 +70,8 @@ module pool_drain_idle {
 
   action initIgnoreDeferred = initWith("ignoreDeferred")
 
+  action initIgnoreEpoch = initWith("ignoreEpoch")
+
   action startTerminate = all {
     not(callerReturned),
     not(terminateRequested),
@@ -62,6 +79,9 @@ module pool_drain_idle {
     queueLen' = queueLen + 1,
     inFlight' = inFlight,
     deferred' = deferred,
+    completedEpoch' = completedEpoch,
+    observedEpoch' = observedEpoch,
+    hasDriven' = hasDriven,
     terminateRequested' = true,
     terminateStarted' = terminateStarted,
     terminationCompleted' = terminationCompleted,
@@ -76,6 +96,9 @@ module pool_drain_idle {
     queueLen' = queueLen - 1,
     inFlight' = inFlight + 1,
     deferred' = deferred,
+    completedEpoch' = completedEpoch,
+    observedEpoch' = observedEpoch,
+    hasDriven' = hasDriven,
     terminateRequested' = terminateRequested,
     terminateStarted' = terminateStarted,
     terminationCompleted' = terminationCompleted,
@@ -90,6 +113,9 @@ module pool_drain_idle {
     queueLen' = queueLen,
     inFlight' = inFlight - 1,
     deferred' = deferred,
+    completedEpoch' = completedEpoch + 1,
+    observedEpoch' = observedEpoch,
+    hasDriven' = hasDriven,
     terminateRequested' = terminateRequested,
     terminateStarted' = true,
     terminationCompleted' = terminationCompleted,
@@ -105,6 +131,9 @@ module pool_drain_idle {
     queueLen' = queueLen - 1,
     inFlight' = inFlight,
     deferred' = deferred,
+    completedEpoch' = completedEpoch,
+    observedEpoch' = observedEpoch,
+    hasDriven' = false,
     terminateRequested' = terminateRequested,
     terminateStarted' = true,
     terminationCompleted' = terminationCompleted,
@@ -121,6 +150,9 @@ module pool_drain_idle {
     queueLen' = queueLen,
     inFlight' = inFlight,
     deferred' = 1,
+    completedEpoch' = completedEpoch,
+    observedEpoch' = observedEpoch,
+    hasDriven' = hasDriven,
     terminateRequested' = terminateRequested,
     terminateStarted' = terminateStarted,
     terminationCompleted' = terminationCompleted,
@@ -135,6 +167,9 @@ module pool_drain_idle {
     queueLen' = queueLen,
     inFlight' = inFlight,
     deferred' = deferred - 1,
+    completedEpoch' = completedEpoch + 1,
+    observedEpoch' = observedEpoch,
+    hasDriven' = hasDriven,
     terminateRequested' = terminateRequested,
     terminateStarted' = terminateStarted,
     terminationCompleted' = true,
@@ -143,6 +178,8 @@ module pool_drain_idle {
     lastDecision' = lastDecision,
   }
 
+  // Mirrors `drain_executor_with_wait`: snapshots `observedEpoch = completedEpoch`
+  // right before `Executor::lend(run_end_until_idle)`.
   action callerRunEnd = all {
     not(callerReturned),
     terminateRequested,
@@ -150,6 +187,9 @@ module pool_drain_idle {
     queueLen' = queueLen,
     inFlight' = inFlight,
     deferred' = deferred,
+    completedEpoch' = completedEpoch,
+    observedEpoch' = completedEpoch,
+    hasDriven' = true,
     terminateRequested' = terminateRequested,
     terminateStarted' = terminateStarted,
     terminationCompleted' = if (terminateStarted and deferred == 0) true else terminationCompleted,
@@ -158,19 +198,22 @@ module pool_drain_idle {
     lastDecision' = lastDecision,
   }
 
+  // Runs strictly after `callerRunEnd` (`hasDriven`), with NO artificial guard
+  // excluding `callerRunEnd -> workerFinishInternal -> callerCheckDrain`.
   action callerCheckDrain = all {
     not(callerReturned),
     terminateRequested,
-    // `callerCheckDrain` runs after `callerRunEnd` has driven the executor:
-    // if termination has started and no deferred completion is in-flight,
-    // `callerRunEnd` has already completed termination.
-    not(terminateStarted and deferred == 0 and not(terminationCompleted)),
-    val decision = decidePoolDrain(mode, queueLen == 0, inFlight, deferred)
+    hasDriven,
+    val stale = completedEpoch != observedEpoch
+    val decision = decidePoolDrain(mode, queueLen == 0, inFlight, deferred, stale)
     all {
       mode' = mode,
       queueLen' = queueLen,
       inFlight' = inFlight,
       deferred' = deferred,
+      completedEpoch' = completedEpoch,
+      observedEpoch' = observedEpoch,
+      hasDriven' = false,
       terminateRequested' = terminateRequested,
       terminateStarted' = terminateStarted,
       terminationCompleted' = terminationCompleted,
@@ -185,6 +228,9 @@ module pool_drain_idle {
     queueLen' = queueLen,
     inFlight' = inFlight,
     deferred' = deferred,
+    completedEpoch' = completedEpoch,
+    observedEpoch' = observedEpoch,
+    hasDriven' = hasDriven,
     terminateRequested' = terminateRequested,
     terminateStarted' = terminateStarted,
     terminationCompleted' = terminationCompleted,
@@ -225,6 +271,18 @@ module pool_drain_idle {
       .then(callerCheckDrain)
       .expect(callerReturned and terminationCompleted and lastDecision == "Idle" and invariant)
 
+  run fixedRedrivesWhenWorkerFinishesBetweenRunEndAndCheckTest =
+    init
+      .then(startTerminate)
+      .then(workerPopInternal)
+      .then(callerRunEnd)
+      .then(workerFinishInternal)
+      .then(callerCheckDrain)
+      .expect(not(callerReturned) and lastDecision == "Redrive" and invariant)
+      .then(callerRunEnd)
+      .then(callerCheckDrain)
+      .expect(callerReturned and terminationCompleted and lastDecision == "Idle" and invariant)
+
   run fixedWaitsForDeferredCompletionTest =
     init
       .then(startTerminate)
@@ -252,6 +310,15 @@ module pool_drain_idle {
       .then(callerDrainQueued)
       .then(workerFinishTerminationDeferred)
       .then(callerRunEnd)
+      .then(callerCheckDrain)
+      .expect(callerReturned and not(terminationCompleted) and not(invariant))
+
+  run brokenIgnoreEpochViolatesInvariantTest =
+    initIgnoreEpoch
+      .then(startTerminate)
+      .then(workerPopInternal)
+      .then(callerRunEnd)
+      .then(workerFinishInternal)
       .then(callerCheckDrain)
       .expect(callerReturned and not(terminationCompleted) and not(invariant))
 }

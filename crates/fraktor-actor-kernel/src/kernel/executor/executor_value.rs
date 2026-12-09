@@ -1219,8 +1219,11 @@ impl Executor {
       Arc::clone(&event_sink),
       boundary.default_dispatcher_executor_factory(),
     ));
-    let internal_task_executor =
-      InternalTaskExecutor::new(Arc::downgrade(&manual), Arc::downgrade(&dispatcher_task_executor));
+    let internal_task_executor = InternalTaskExecutor::new(
+      Arc::clone(&boundary),
+      Arc::downgrade(&manual),
+      Arc::downgrade(&dispatcher_task_executor),
+    );
     let state = ExecutorState {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
@@ -2659,15 +2662,20 @@ impl SharedTables {
     self.internal_task_executor.set_signals(signals);
   }
 
+  /// Snapshots the monotonic worker-completion epoch before an executor drive.
+  pub(crate) fn pool_drain_epoch(&self) -> u64 {
+    self.internal_task_executor.completion_epoch()
+  }
+
   /// Decides whether pool-backed draining should drain queued tasks, wait for
-  /// in-flight workers, or finish as idle.
-  pub(crate) fn pool_drain_decision(&self) -> PoolDrainDecision {
-    self.internal_task_executor.drain_decision()
+  /// in-flight workers, re-drive the executor, or finish as idle.
+  pub(crate) fn pool_drain_decision(&self, observed_epoch: u64) -> PoolDrainDecision {
+    self.internal_task_executor.drain_decision(observed_epoch)
   }
 
   /// Waits outside the system permit for in-flight pool workers to complete.
-  pub(crate) fn wait_for_pool_workers(&self) {
-    self.internal_task_executor.wait_for_workers();
+  pub(crate) fn wait_for_pool_workers(&self, observed_epoch: u64) {
+    self.internal_task_executor.wait_for_workers(observed_epoch);
   }
 
   fn enter_deferred_completion(&self) -> DeferredCompletionGuard {

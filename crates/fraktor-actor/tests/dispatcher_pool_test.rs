@@ -948,6 +948,7 @@ impl Drop for SendOnDrop {
 struct ReleaseOnWaitSignal {
   inner: Box<dyn WakeSignal>,
   armed: Arc<AtomicBool>,
+  reached_wait: Arc<AtomicBool>,
   release: Arc<Mutex<Option<mpsc::Sender<()>>>>,
 }
 
@@ -958,6 +959,7 @@ impl WakeSignal for ReleaseOnWaitSignal {
 
   fn wait(&self, max: Duration) -> bool {
     if self.armed.load(Ordering::Acquire) {
+      self.reached_wait.store(true, Ordering::Release);
       if let Some(tx) = self.release.lock().unwrap().take() {
         let _ = tx.send(());
       }
@@ -968,6 +970,7 @@ impl WakeSignal for ReleaseOnWaitSignal {
 
 struct ReleaseOnWaitFactory {
   armed: Arc<AtomicBool>,
+  reached_wait: Arc<AtomicBool>,
   release: Arc<Mutex<Option<mpsc::Sender<()>>>>,
 }
 
@@ -976,6 +979,7 @@ impl WakeSignalFactory for ReleaseOnWaitFactory {
     Box::new(ReleaseOnWaitSignal {
       inner: CondvarSignalFactory.new_signal(),
       armed: Arc::clone(&self.armed),
+      reached_wait: Arc::clone(&self.reached_wait),
       release: Arc::clone(&self.release),
     })
   }
@@ -992,10 +996,14 @@ fn terminate_and_run_waits_for_in_flight_internal_task_on_pool_worker() {
   let (release_tx, release_rx) = mpsc::channel();
   let _cleanup = SendOnDrop(Some(release_tx.clone()));
   let wait_armed = Arc::new(AtomicBool::new(false));
+  let reached_wait = Arc::new(AtomicBool::new(false));
   let release_slot = Arc::new(Mutex::new(Some(release_tx)));
 
-  let signal_factory =
-    Arc::new(ReleaseOnWaitFactory { armed: Arc::clone(&wait_armed), release: Arc::clone(&release_slot) });
+  let signal_factory = Arc::new(ReleaseOnWaitFactory {
+    armed: Arc::clone(&wait_armed),
+    reached_wait: Arc::clone(&reached_wait),
+    release: Arc::clone(&release_slot),
+  });
   let dispatchers =
     Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
   let setup =
@@ -1019,12 +1027,12 @@ fn terminate_and_run_waits_for_in_flight_internal_task_on_pool_worker() {
 
   drop(shutdown.run(ActorSystemTerminateReason));
   entered_rx.recv_timeout(WAIT).expect("pool worker popped internal task and entered CoordinatedShutdown");
-  // Wait for any log task from `shutdown.run` to finish before arming.
-  system.run_until_idle();
+  assert!(!system.is_terminated());
   wait_armed.store(true, Ordering::Release);
 
   let end = system.terminate_and_run();
 
+  assert!(reached_wait.load(Ordering::Acquire), "terminate_and_run must reach wait_for_workers");
   assert!(end.is_completed(), "the end is complete when terminate_and_run returns");
 }
 
@@ -1038,10 +1046,14 @@ fn terminate_and_run_waits_for_deferred_termination_callbacks_on_pool_worker() {
   let (release_tx, release_rx) = mpsc::channel();
   let _cleanup = SendOnDrop(Some(release_tx.clone()));
   let wait_armed = Arc::new(AtomicBool::new(false));
+  let reached_wait = Arc::new(AtomicBool::new(false));
   let release_slot = Arc::new(Mutex::new(Some(release_tx)));
 
-  let signal_factory =
-    Arc::new(ReleaseOnWaitFactory { armed: Arc::clone(&wait_armed), release: Arc::clone(&release_slot) });
+  let signal_factory = Arc::new(ReleaseOnWaitFactory {
+    armed: Arc::clone(&wait_armed),
+    reached_wait: Arc::clone(&reached_wait),
+    release: Arc::clone(&release_slot),
+  });
   let dispatchers =
     Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
   let setup =
@@ -1074,5 +1086,6 @@ fn terminate_and_run_waits_for_deferred_termination_callbacks_on_pool_worker() {
 
   let end = system.terminate_and_run();
 
+  assert!(reached_wait.load(Ordering::Acquire), "terminate_and_run must reach wait_for_workers");
   assert!(end.is_completed(), "the end is complete when terminate_and_run returns");
 }

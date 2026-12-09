@@ -36,6 +36,9 @@ struct PoolDrainIdleState {
   queue_len: i64,
   in_flight: i64,
   deferred: i64,
+  completed_epoch: i64,
+  observed_epoch: i64,
+  has_driven: bool,
   terminate_requested: bool,
   terminate_started: bool,
   termination_completed: bool,
@@ -48,6 +51,9 @@ struct PoolDrainIdleDriver {
   queue_len: i64,
   in_flight: i64,
   deferred: i64,
+  completed_epoch: i64,
+  observed_epoch: i64,
+  has_driven: bool,
   terminate_requested: bool,
   terminate_started: bool,
   termination_completed: bool,
@@ -62,6 +68,9 @@ impl Default for PoolDrainIdleDriver {
       queue_len: 0,
       in_flight: 0,
       deferred: 0,
+      completed_epoch: 0,
+      observed_epoch: 0,
+      has_driven: false,
       terminate_requested: false,
       terminate_started: false,
       termination_completed: false,
@@ -76,6 +85,7 @@ fn decision_name(decision: PoolDrainDecision) -> &'static str {
   match decision {
     | PoolDrainDecision::DrainQueued => "DrainQueued",
     | PoolDrainDecision::WaitForWorkers => "WaitForWorkers",
+    | PoolDrainDecision::Redrive => "Redrive",
     | PoolDrainDecision::Idle => "Idle",
   }
 }
@@ -85,7 +95,7 @@ impl Driver for PoolDrainIdleDriver {
 
   fn step(&mut self, step: &Step) -> Result<()> {
     match step.action_taken.as_str() {
-      | "init" | "initWith" | "initIgnoreInFlight" | "initIgnoreDeferred" => {
+      | "init" | "initWith" | "initIgnoreInFlight" | "initIgnoreDeferred" | "initIgnoreEpoch" => {
         *self = Self::default();
       },
       | "startTerminate" => {
@@ -100,11 +110,13 @@ impl Driver for PoolDrainIdleDriver {
       },
       | "workerFinishInternal" => {
         self.in_flight -= 1;
+        self.completed_epoch += 1;
         self.terminate_started = true;
         self.last_action = "workerFinishInternal";
       },
       | "callerDrainQueued" => {
         self.queue_len -= 1;
+        self.has_driven = false;
         self.terminate_started = true;
         self.last_action = "callerDrainQueued";
         self.last_decision = "DrainQueued";
@@ -115,10 +127,13 @@ impl Driver for PoolDrainIdleDriver {
       },
       | "workerCompleteDeferred" => {
         self.deferred -= 1;
+        self.completed_epoch += 1;
         self.termination_completed = true;
         self.last_action = "workerCompleteDeferred";
       },
       | "callerRunEnd" => {
+        self.observed_epoch = self.completed_epoch;
+        self.has_driven = true;
         if self.terminate_started && self.deferred == 0 {
           self.termination_completed = true;
         }
@@ -129,7 +144,9 @@ impl Driver for PoolDrainIdleDriver {
           self.queue_len == 0,
           usize::try_from(self.in_flight).expect("non-negative in_flight"),
           usize::try_from(self.deferred).expect("non-negative deferred"),
+          self.completed_epoch != self.observed_epoch,
         );
+        self.has_driven = false;
         self.caller_returned = decision == PoolDrainDecision::Idle;
         self.last_decision = decision_name(decision);
         self.last_action = "callerCheckDrain";
@@ -151,6 +168,9 @@ impl State<PoolDrainIdleDriver> for PoolDrainIdleState {
       queue_len: driver.queue_len,
       in_flight: driver.in_flight,
       deferred: driver.deferred,
+      completed_epoch: driver.completed_epoch,
+      observed_epoch: driver.observed_epoch,
+      has_driven: driver.has_driven,
       terminate_requested: driver.terminate_requested,
       terminate_started: driver.terminate_started,
       termination_completed: driver.termination_completed,
@@ -181,18 +201,26 @@ fn ignore_in_flight_differs(model: &PoolDrainIdleState, rust: &PoolDrainIdleStat
   model.last_action == "callerCheckDrain"
     && model.queue_len == 0
     && model.in_flight > 0
-    && model.last_decision == "Idle"
+    && model.last_decision != "WaitForWorkers"
     && rust.last_decision == "WaitForWorkers"
-    && model.caller_returned
-    && !rust.caller_returned
 }
 
 fn ignore_deferred_differs(model: &PoolDrainIdleState, rust: &PoolDrainIdleState) -> bool {
   model.last_action == "callerCheckDrain"
     && model.queue_len == 0
     && model.deferred > 0
-    && model.last_decision == "Idle"
+    && model.last_decision != "WaitForWorkers"
     && rust.last_decision == "WaitForWorkers"
+}
+
+fn ignore_epoch_differs(model: &PoolDrainIdleState, rust: &PoolDrainIdleState) -> bool {
+  model.last_action == "callerCheckDrain"
+    && model.queue_len == 0
+    && model.in_flight == 0
+    && model.deferred == 0
+    && model.completed_epoch != model.observed_epoch
+    && model.last_decision == "Idle"
+    && rust.last_decision == "Redrive"
     && model.caller_returned
     && !rust.caller_returned
 }
@@ -217,6 +245,12 @@ fn pool_drain_idle_rejects_each_mutant() {
         from: "initWith(\"fixed\")",
         to: "initWith(\"ignoreDeferred\")",
         differs: ignore_deferred_differs,
+      },
+      Mutant {
+        name: "ignore-epoch",
+        from: "initWith(\"fixed\")",
+        to: "initWith(\"ignoreEpoch\")",
+        differs: ignore_epoch_differs,
       },
     ],
     PoolDrainIdleDriver::default,
