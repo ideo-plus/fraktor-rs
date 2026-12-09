@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/async_island_boundary.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "async_island_boundary_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "async_island_boundary_runs_replay",
+  "selection_tracking_issue": 1888
+}
