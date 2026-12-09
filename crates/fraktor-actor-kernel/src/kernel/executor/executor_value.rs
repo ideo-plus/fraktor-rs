@@ -44,8 +44,6 @@ use super::dispatcher_task_executor::DispatcherTaskExecutor;
 use super::end_stage::{EndStage, SystemDown};
 use super::executor_id::ExecutorId;
 use super::fsm_timers::{FsmScheduledTimer, FsmTimerSlot};
-#[cfg(feature = "test-support")]
-use super::gated_executor::CallingThreadHold;
 use super::gated_executor::{GatedExecutor, Permit};
 use super::internal_task_executor::InternalTaskExecutor;
 use super::receive_timeout::{ReceiveTimeoutIndex, ReceiveTimeoutIndexed};
@@ -116,7 +114,9 @@ use crate::kernel::{
   message::{Envelope, Message},
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
-use fraktor_actor_kernel_domain::executor::{FatalDeliveryState, TerminationSettleDecision, TerminationSettleInput};
+use fraktor_actor_kernel_domain::executor::{
+  CallingThreadLockDecision, FatalDeliveryState, TerminationSettleDecision, TerminationSettleInput,
+};
 use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
@@ -850,53 +850,16 @@ impl Drop for PublicationGuard {
   }
 }
 
-/// Holds back the runs of calling-thread mailboxes on the sender's thread
-/// while a calling-thread test actor is spawned (#259), and then runs the
-/// runs it parked. A spawn or a parked run that unwinds queues the runs left
-/// instead of running them inside the unwind, so that none keeps its
-/// mailbox's scheduled bit without a run to clear it.
-#[cfg(feature = "test-support")]
-struct ParkedRunsHold<'a> {
-  executor: &'a SharedTables,
-  gate: &'a GatedExecutor,
-  hold: Option<CallingThreadHold<'a>>,
-  parked: VecDeque<MailboxRun<ActorCell>>,
+/// Releases a mailbox's per-actor `CallingThreadDispatcher` lock (`ctdLock`)
+/// when the calling-thread run returns or unwinds (#1224, #2224).
+struct CtdLockGuard<'a> {
+  mailbox: &'a Mailbox<ActorCell>,
+  context: usize,
 }
 
-#[cfg(feature = "test-support")]
-impl<'a> ParkedRunsHold<'a> {
-  fn new(executor: &'a SharedTables, gate: &'a GatedExecutor) -> Self {
-    Self { executor, gate, hold: Some(gate.hold_calling_thread_runs()), parked: VecDeque::new() }
-  }
-
-  /// Ends the hold and takes the runs parked under it, unless another spawn
-  /// still holds them back.
-  fn release(&mut self) {
-    drop(self.hold.take());
-    self.parked.extend(self.executor.take_parked_calling_thread_runs(self.gate));
-  }
-
-  /// Ends the hold and runs the parked runs on this thread, as the sends
-  /// that reserved them would have.
-  fn run_parked(&mut self, weak_gate: &Weak<GatedExecutor>) {
-    self.release();
-    while let Some(run) = self.parked.pop_front() {
-      if let Some(run) = SharedTables::run_on_calling_thread(weak_gate, run) {
-        self.executor.manual.submit_queued(ManualTask::Run(run));
-      }
-    }
-  }
-}
-
-#[cfg(feature = "test-support")]
-impl Drop for ParkedRunsHold<'_> {
+impl Drop for CtdLockGuard<'_> {
   fn drop(&mut self) {
-    if self.hold.is_some() {
-      self.release();
-    }
-    for run in self.parked.drain(..) {
-      self.executor.manual.submit_queued(ManualTask::Run(run));
-    }
+    self.mailbox.ctd_lock.release(self.context);
   }
 }
 
@@ -959,9 +922,6 @@ pub(super) struct ExecutorState {
   /// [`InRunGuard`] frames, keyed by execution context ID so concurrent runs
   /// on different threads never steal each other's `after_run` signal (C2).
   run_returned: BTreeMap<usize, Vec<Option<Arc<AtomicBool>>>>,
-  /// The runs of calling-thread mailboxes parked while a test actor is being
-  /// spawned, drained once it is registered (#259).
-  held_calling_thread_runs: Vec<MailboxRun<ActorCell>>,
   /// The registrations of watchers without a cell: their `watching` table.
   non_cell_watching: Vec<NonCellWatch>,
   /// The watchers of a watched actor without a cell: its `watched_by` table.
@@ -1299,7 +1259,6 @@ impl Executor {
       ref_parents: Vec::new(),
       active_runs: 0,
       run_returned: BTreeMap::new(),
-      held_calling_thread_runs: Vec::new(),
       non_cell_watching: Vec::new(),
       non_cell_watched_by: Vec::new(),
       function_refs,
@@ -2004,45 +1963,51 @@ impl SharedTables {
     Arc::downgrade(&self.dead_letters)
   }
 
-  /// Runs `run`, a reserved run of a calling-thread mailbox, on the current
-  /// thread when it can hold the permit of the system behind `gate`, as
-  /// `CallingThreadDispatcher.runQueue` runs on the sender's thread
-  /// (`CallingThreadDispatcher.scala:258-338`). Hands `run` back when
-  /// another thread holds the permit: waiting for it could wait for a thread
-  /// that waits for this one (#1257). The run then waits for the next
-  /// thread that drives the system, where Pekko's sender waits for the actor
-  /// and runs it itself (`CallingThreadDispatcher.scala:144-150`, `:310-330`):
-  /// a temporary difference, #1831.
+  /// Runs `run`, a reserved run of a calling-thread mailbox, synchronously on
+  /// the current thread under that actor's per-actor `ctdLock` driven by
+  /// [`CallingThreadLockDecision`] (`CallingThreadDispatcher.scala:144-160`,
+  /// `:258-338`, #1224, #1831, #2224).
+  ///
+  /// When another thread holds the system's permit for an unrelated actor,
+  /// this actor's `ctdLock` is still free so the sender processes `run`
+  /// immediately without waiting for the unrelated actor's permit (avoiding
+  /// #1257 deadlocks). When another thread holds *this* actor's `ctdLock`,
+  /// the caller waits and retries until the lock is free. Same-thread reentry
+  /// returns `EnqueueOnly` so the outer frame drains the mailbox.
   fn run_on_calling_thread(gate: &Weak<GatedExecutor>, run: MailboxRun<ActorCell>) -> Option<MailboxRun<ActorCell>> {
     let Some(gate) = gate.upgrade() else {
       return Some(run);
     };
-    // Checked and parked under one lock, which the spawn that releases the
-    // hold also takes to collect the parked runs: a run parked after that
-    // collection would wait for the next spawn.
-    let run = gate.executor().inner.with(|s| {
-      if gate.calling_thread_runs_held() {
-        s.held_calling_thread_runs.push(run);
-        None
-      } else {
-        Some(run)
+    let executor = gate.executor();
+    let context = executor.effective_context_key();
+    let mailbox = Arc::clone(run.mailbox());
+    let mut pending_run = Some(run);
+    loop {
+      match mailbox.ctd_lock.decision(context, pending_run.is_some()) {
+        | CallingThreadLockDecision::AcquireAndProcess => {
+          if mailbox.ctd_lock.try_acquire(context) {
+            let ctd_guard = CtdLockGuard { mailbox: &mailbox, context };
+            let slot = core::cell::Cell::new(pending_run.take());
+            let publication = Executor::lend_calling_thread_under_ctd_lock(&gate, |executor| {
+              if let Some(run) = slot.take() {
+                executor.drain_calling_thread(run);
+              }
+              executor.take_unsubscriber_debug()
+            });
+            drop(ctd_guard);
+            if let Some(publication) = publication {
+              publication.publish(Some(&gate));
+            }
+            return None;
+          }
+          core::hint::spin_loop();
+        },
+        | CallingThreadLockDecision::WaitAndRetry => {
+          core::hint::spin_loop();
+        },
+        | CallingThreadLockDecision::EnqueueOnly => return pending_run,
+        | CallingThreadLockDecision::Done => return None,
       }
-    })?;
-    let slot = core::cell::Cell::new(Some(run));
-    let pending = Executor::try_lend_calling_thread(&gate, |executor| {
-      if let Some(run) = slot.take() {
-        executor.drain_calling_thread(run);
-      }
-      executor.take_unsubscriber_debug()
-    });
-    match pending {
-      | Some(publication) => {
-        if let Some(publication) = publication {
-          publication.publish(Some(&gate));
-        }
-        None
-      },
-      | None => slot.take(),
     }
   }
 
@@ -3872,6 +3837,43 @@ impl SharedTables {
     Ok(installed)
   }
 
+  #[cfg(feature = "test-support")]
+  #[allow(clippy::too_many_arguments)]
+  fn try_spawn_test_at(
+    &self,
+    props: Props,
+    path: ActorPath,
+    parent: Option<ActorRef>,
+    strategy: SupervisorStrategy,
+    origin: SpawnOrigin,
+    require_unique_name: bool,
+    handle: ActorHandle,
+  ) -> Result<ActorRef, ActorCreationError> {
+    let built = self.build_spawn_mailbox(props.dispatcher(), props.mailbox(), props.mailbox_requirement(), origin);
+    let (capacities, mailbox) = match built {
+      | Ok(built) => built,
+      | Err(payload) => {
+        let problem = Self::queue_problem(&path, &props);
+        return Err(Self::refuse_queue(problem, payload).into());
+      },
+    };
+    let self_ref =
+      ActorRef::for_mailbox(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&mailbox));
+    self.install_actor_inner(
+      self_ref,
+      mailbox,
+      path,
+      props,
+      parent,
+      strategy,
+      origin,
+      ActorRefKind::TestActor,
+      require_unique_name,
+      capacities,
+      Some(handle),
+    )
+  }
+
   /// Returns where a mailbox of the default dispatcher runs: its executor's
   /// slot and throughput, or `None` when a caller drives it by hand.
   /// The default dispatcher is resolved as for an actor that names none, so
@@ -4296,6 +4298,37 @@ impl SharedTables {
     require_unique_name: bool,
     capacities: (CapacityLimit, CapacityLimit),
   ) -> Result<ActorRef, ActorCreationError> {
+    self.install_actor_inner(
+      self_ref,
+      mailbox,
+      path,
+      props,
+      parent,
+      strategy,
+      origin,
+      kind,
+      require_unique_name,
+      capacities,
+      #[cfg(feature = "test-support")]
+      None,
+    )
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn install_actor_inner(
+    &self,
+    self_ref: ActorRef,
+    mailbox: Arc<Mailbox<ActorCell>>,
+    path: ActorPath,
+    props: Props,
+    parent: Option<ActorRef>,
+    strategy: SupervisorStrategy,
+    origin: SpawnOrigin,
+    kind: ActorRefKind,
+    require_unique_name: bool,
+    capacities: (CapacityLimit, CapacityLimit),
+    #[cfg(feature = "test-support")] test_handle: Option<ActorHandle>,
+  ) -> Result<ActorRef, ActorCreationError> {
     // A top-level actor is created without a parent handle; the user
     // guardian is the parent that creates it.
     let creator = parent.as_ref().unwrap_or_else(|| self.user_guardian());
@@ -4379,6 +4412,10 @@ impl SharedTables {
         return Err(error.into());
       },
     };
+    #[cfg(feature = "test-support")]
+    if let Some(handle) = test_handle {
+      drop(mailbox.attach_handle(handle));
+    }
     if !deferred {
       self.finish_installed_actor(&mailbox, parent, parent_mailbox, &parent_path, &self_ref);
     }
@@ -4583,41 +4620,12 @@ impl SharedTables {
     name: Option<&str>,
     handle: ActorHandle,
   ) -> Result<ActorRef, ActorCreationError> {
-    // A calling-thread actor starts once it is registered with its handle,
-    // on this thread, as `CallingThreadDispatcher.register` runs the queue
-    // after `super.register` (`CallingThreadDispatcher.scala:183-191`, #259).
-    // Only a calling-thread test actor holds the runs back: another test
-    // actor's sends run as they would without the spawn. The hold covers
-    // every calling-thread mailbox of the system, so a send to another one
-    // from inside the spawn returns before it is handled, where Pekko's
-    // `dispatch` runs it on the sender's thread
-    // (`CallingThreadDispatcher.scala:232-246`): a temporary difference,
-    // #1831.
-    let calling_thread =
-      self.inner.with(|s| Self::dispatcher_kind_in(s, props.dispatcher()) == Some(DispatcherKind::CallingThread));
-    let weak_gate = calling_thread.then(|| self.self_handle.clone());
-    let gate = weak_gate.as_ref().and_then(Weak::upgrade);
-    let mut hold = gate.as_deref().map(|gate| ParkedRunsHold::new(self, gate));
-    let spawned = self.try_spawn_registered_test_actor(supervisor, props, name, handle);
-    if let (Some(hold), Some(weak_gate)) = (hold.as_mut(), weak_gate.as_ref()) {
-      hold.run_parked(weak_gate);
-    }
-    drop(hold);
-    spawned
-  }
-
-  /// Takes the runs parked while calling-thread runs were held back, once no
-  /// spawn holds them back any more. The check and the take share one lock
-  /// with the parking (`run_on_calling_thread`).
-  #[cfg(feature = "test-support")]
-  fn take_parked_calling_thread_runs(&self, gate: &GatedExecutor) -> Vec<MailboxRun<ActorCell>> {
-    self.inner.with(|s| {
-      if gate.calling_thread_runs_held() {
-        Vec::new()
-      } else {
-        core::mem::take(&mut s.held_calling_thread_runs)
-      }
-    })
+    // A calling-thread test actor attaches its `ActorHandle` to its own
+    // mailbox right before `finish_installed_actor` schedules `Create`, so it
+    // starts with its handle attached without holding back unrelated
+    // calling-thread actors (`CallingThreadDispatcher.scala:183-191`, `:232-246`,
+    // #1224, #1831, #2224).
+    self.try_spawn_registered_test_actor(supervisor, props, name, handle)
   }
 
   /// Spawns the test actor of [`try_spawn_test_actor`](Self::try_spawn_test_actor)
@@ -4662,17 +4670,15 @@ impl SharedTables {
       self.verify_configuration(&props, &path)?;
       handle.set_dispatcher_kind(dispatcher_kind);
       handle.set_dead_letters(self.dead_letters());
-      let child = self.try_spawn_at(
+      return self.try_spawn_test_at(
         props,
         path,
         None,
         SupervisorStrategy::default_strategy(),
         SpawnOrigin::Explicit,
-        ActorRefKind::TestActor,
         name.is_some(),
-      )?;
-      self.attach_test_handle(&child, handle);
-      return Ok(child);
+        handle,
+      );
     }
     let parent_check = self.inner.with(|s| match s.parent_entry(&parent) {
       | Some(entry) => {
@@ -4739,21 +4745,7 @@ impl SharedTables {
       | None => ChildNames::test_actor_name(next_test_actor_number()),
     };
     let path = parent.path().with_child(&label);
-    let child =
-      self.try_spawn_at(props, path, Some(parent), strategy, origin, ActorRefKind::TestActor, name.is_some())?;
-    self.attach_test_handle(&child, handle);
-    Ok(child)
-  }
-
-  /// Attaches `handle` to the cell of `child`, which `spawn_at` has
-  /// just put into its mailbox.
-  #[cfg(feature = "test-support")]
-  fn attach_test_handle(&self, child: &ActorRef, handle: ActorHandle) {
-    let refused = match self.mailbox_of(child) {
-      | Some(mailbox) => mailbox.attach_handle(handle),
-      | None => Some(handle),
-    };
-    drop(refused);
+    self.try_spawn_test_at(props, path, Some(parent), strategy, origin, name.is_some(), handle)
   }
 
   /// Runs `target`'s behaviour once with `message`, outside its mailbox.
@@ -7974,9 +7966,6 @@ impl SharedTables {
       held.push(entry.mailbox.close());
     }
     let tasks = self.manual.close();
-    // Runs a spawn held back that no one ran; dropped outside the lock.
-    let parked = self.inner.with(|s| core::mem::take(&mut s.held_calling_thread_runs));
-    drop(parked);
     if let Some(pool) = self.manual.pool() {
       pool.shutdown();
     }
@@ -9733,20 +9722,22 @@ impl Executor {
     })
   }
 
-  /// Runs `work`, a run of a calling-thread mailbox, as [`try_lend`](Self::try_lend)
-  /// does, and marks the permit it takes as one a calling-thread run holds,
-  /// so that a caller from another context waits for it instead of being
-  /// refused (#259).
-  pub(crate) fn try_lend_calling_thread<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> Option<R> {
+  /// Runs `work` for a calling-thread actor whose per-actor `ctdLock` is
+  /// already held by the current thread (#1224, #1831, #2224).
+  ///
+  /// Reuses the system permit if the current thread already holds it;
+  /// otherwise tries to take the permit so external manual drivers wait for
+  /// this run, and if another thread already holds the permit for an unrelated
+  /// actor, executes directly under the actor's `ctdLock` without blocking on
+  /// the unrelated actor's permit.
+  fn lend_calling_thread_under_ctd_lock<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> R {
     let declared = gate.declared_context();
     if gate.is_held_by(declared) {
-      return Some(Self::with_reused_permit(gate, work));
+      return Self::with_reused_permit(gate, work);
     }
-    // The mark outlives the permit: a waiter that sees it gone finds the
-    // permit given back, not still held.
     let _run = gate.enter_calling_thread_run();
-    let permit = gate.try_take_permit()?;
-    Some(Self::with_permit(gate, permit, declared, work))
+    let permit = gate.try_take_permit();
+    Self::with_optional_permit(gate, permit, declared, work)
   }
 
   /// Hands any parked dispatcher tickets over to their executors once the
@@ -9829,10 +9820,19 @@ impl Executor {
     declared: Option<usize>,
     work: impl FnOnce(&Executor) -> R,
   ) -> R {
+    Self::with_optional_permit(gate, Some(permit), declared, work)
+  }
+
+  fn with_optional_permit<R>(
+    gate: &GatedExecutor,
+    permit: Option<Permit<'_>>,
+    declared: Option<usize>,
+    work: impl FnOnce(&Executor) -> R,
+  ) -> R {
     let executor = gate.executor();
     let context = declared.filter(|c| *c != usize::MAX).or_else(|| executor.effective_context_id()).unwrap_or(0);
     let failure_on_unwind = TerminationCallbackFailureOnUnwind { shared: executor, context };
-    let holder = gate.record_holder(declared);
+    let holder = permit.is_some().then(|| gate.record_holder(declared));
     let result = match crate::kernel::execution_host::catch_unwind(|| {
       if executor.fatal.load(Ordering::Acquire) {
         executor.finish_termination();

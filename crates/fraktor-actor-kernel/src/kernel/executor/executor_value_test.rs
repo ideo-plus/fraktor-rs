@@ -987,7 +987,7 @@ mod death_watch_delivery_order {
   ) {
     let handle = ActorHandle::new();
     handle.set_dispatcher_kind(Some(DispatcherKind::CallingThread));
-    executor.attach_test_handle(watcher, handle);
+    drop(executor.mailbox_of(watcher).unwrap().attach_handle(handle));
     executor.watch_with(watcher, watchee, value);
 
     // Let the direct receive drain the queued system message instead of the reserved run.
@@ -10375,6 +10375,23 @@ mod parallel_isolation_c1_to_c4_tests {
 
 mod active_runs_termination_c7_tests {
   use super::*;
+
+  impl Executor {
+    /// Runs `work`, a run of a calling-thread mailbox, as [`try_lend`](Self::try_lend)
+    /// does, and marks the permit it takes as one a calling-thread run holds,
+    /// so that a caller from another context waits for it instead of being
+    /// refused (#259). Kept for `execution_permit.qnt` / `gated_executor_test`
+    /// until PR 6 removes `GatedExecutor`.
+    pub(crate) fn try_lend_calling_thread<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> Option<R> {
+      let declared = gate.declared_context();
+      if gate.is_held_by(declared) {
+        return Some(Self::with_reused_permit(gate, work));
+      }
+      let _run = gate.enter_calling_thread_run();
+      let permit = gate.try_take_permit()?;
+      Some(Self::with_permit(gate, permit, declared, work))
+    }
+  }
 
   fn new_executor(name: &str) -> Executor {
     let root = ActorPath::from_root(crate::kernel::actor::actor_path::RootActorPath::new(

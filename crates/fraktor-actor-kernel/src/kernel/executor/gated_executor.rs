@@ -94,26 +94,6 @@ pub(crate) struct GatedExecutor {
   calling_thread_entries: AtomicUsize,
   /// How many callers wait for a calling-thread run to give the permit back.
   calling_thread_waiters: AtomicUsize,
-  /// How many spawns of test actors are in progress. While one is, a run of a
-  /// calling-thread mailbox is queued instead of run on the sender's thread,
-  /// so that the actor starts once it is fully registered, as
-  /// `CallingThreadDispatcher.register` runs the queue after
-  /// `super.register` (`CallingThreadDispatcher.scala:183-191`).
-  calling_thread_holds: AtomicUsize,
-}
-
-#[cfg(feature = "test-support")]
-/// Holds back the runs of calling-thread mailboxes on the sender's thread,
-/// while it lives.
-pub(crate) struct CallingThreadHold<'a> {
-  gate: &'a GatedExecutor,
-}
-
-#[cfg(feature = "test-support")]
-impl Drop for CallingThreadHold<'_> {
-  fn drop(&mut self) {
-    self.gate.calling_thread_holds.fetch_sub(1, Ordering::AcqRel);
-  }
 }
 
 /// Marks a run of a calling-thread mailbox that takes the permit of its
@@ -247,7 +227,6 @@ impl GatedExecutor {
       calling_thread_runs: AtomicUsize::new(0),
       calling_thread_entries: AtomicUsize::new(0),
       calling_thread_waiters: AtomicUsize::new(0),
-      calling_thread_holds: AtomicUsize::new(0),
     }
   }
 
@@ -354,19 +333,6 @@ impl GatedExecutor {
     self.calling_thread_runs.fetch_add(1, Ordering::SeqCst);
     self.calling_thread_entries.fetch_add(1, Ordering::SeqCst);
     CallingThreadRun { gate: self, held }
-  }
-
-  #[cfg(feature = "test-support")]
-  /// Queues the runs of calling-thread mailboxes instead of running them on
-  /// the sender's thread, for as long as the returned record lives.
-  pub(crate) fn hold_calling_thread_runs(&self) -> CallingThreadHold<'_> {
-    self.calling_thread_holds.fetch_add(1, Ordering::AcqRel);
-    CallingThreadHold { gate: self }
-  }
-
-  /// Returns whether the runs of calling-thread mailboxes are held back.
-  pub(crate) fn calling_thread_runs_held(&self) -> bool {
-    self.calling_thread_holds.load(Ordering::Acquire) > 0
   }
 
   /// Takes the permit when no other caller holds it or waits for it.

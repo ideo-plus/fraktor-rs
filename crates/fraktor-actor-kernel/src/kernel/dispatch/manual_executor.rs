@@ -208,14 +208,11 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// takes its runs under the same lock, so a run reserved before the close
   /// and handed over after it cannot stay behind.
   ///
-  /// A run of a calling-thread mailbox goes on this thread instead, when it
-  /// can hold the system's permit (`CallingThreadDispatcher.dispatch`,
-  /// `CallingThreadDispatcher.scala:232-246`); a send from inside the
-  /// actor's own run never gets here, because that run holds the mailbox's
-  /// scheduled bit. When another thread holds the permit, the run is queued
-  /// for the next thread that drives the system, where Pekko's sender waits
-  /// for the actor and runs it itself (`CallingThreadDispatcher.scala:144-150`,
-  /// `:310-330`): a temporary difference, #1831.
+  /// A run of a calling-thread mailbox runs synchronously on this thread under
+  /// that actor's per-actor `ctdLock` (`CallingThreadDispatcher.dispatch`,
+  /// `CallingThreadDispatcher.scala:144-160`, `:232-246`, `:310-336`, #1831,
+  /// #2224); a send from inside the actor's own run never gets here, because
+  /// that run holds the mailbox's scheduled bit.
   pub(crate) fn submit(&self, task: ManualTask<C>) {
     let task = match (task, self.calling_thread.get()) {
       // A direct receive (`TestActorRef.receive`) has the cell out on this

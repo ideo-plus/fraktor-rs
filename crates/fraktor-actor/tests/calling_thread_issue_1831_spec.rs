@@ -108,7 +108,6 @@ impl Actor for RelayActor {
 }
 
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1831"]
 fn tell_while_another_thread_holds_permit_runs_synchronously_on_sender_thread_without_deadlock() {
   let mut spec = FraktorSpec::new("CallingThreadIssue1831PermitTell");
   let target_log = new_log();
@@ -239,7 +238,6 @@ impl Actor for ResumingGrandParent {
 }
 
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1831"]
 fn resume_after_deferral_and_suspend_drains_queued_messages_on_resuming_thread() {
   let mut spec = FraktorSpec::new("CallingThreadIssue1831ResumeAfterDeferral");
   let target_log = new_log();
@@ -364,7 +362,6 @@ impl EventSink for SendDuringSpawnSink {
 }
 
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1831"]
 fn tell_to_other_calling_thread_actor_during_test_actor_spawn_runs_synchronously() {
   let setup = ActorSystemSetup::empty().and(DebugSettings::defaults().with_lifecycle(true));
   let mut spec = FraktorSpec::with_setup("CallingThreadIssue1831SpawnTell", setup);
