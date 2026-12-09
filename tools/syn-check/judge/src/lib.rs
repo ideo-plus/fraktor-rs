@@ -9,3 +9,4 @@
 //! traits or strings.
 
 pub mod replaced_drop;
+pub mod section_drop;
