@@ -5,22 +5,25 @@
 使い方:
     uv run --with pyyaml python3 scripts/check_pekko_differences.py
     uv run --with pyyaml python3 scripts/check_pekko_differences.py \
-      --differences docs/pekko-differences.md --ledger ledger/nodes.yaml
+      --differences docs/pekko-differences --ledger ledger/nodes.yaml
+    uv run --with pyyaml python3 scripts/check_pekko_differences.py --render
 
-`docs/pekko-differences.md` の表から、区分が「一時的」の行の issue 番号を読む。台帳
-（`ledger/nodes.yaml`）のノードのうち、その issue 番号を参照していて（ノードの記述に
+`docs/pekko-differences/*.yaml` から、区分が「一時的」で状態が `open` の issue 番号を読む。
+旧単一ファイル `docs/pekko-differences.md` が存在する場合は exit 2 で拒否する（#1827）。
+台帳（`ledger/nodes.yaml`）のノードのうち、その issue 番号を参照していて（ノードの記述に
 `#N` か `issues/N` を含む。値・引用・コメントのどれでもよい）、移植済みのものを一覧に
 する。移植済みは `status: green` とする（`docs/decisions/ledger-schema-draft.md` の
 「移植済みをもって green とする」）。
 
-1件でも食い違えば一覧を出して exit 1、無ければ exit 0。表の形が崩れている、
-または入力ファイルを読めない場合は exit 2。台帳は直さない（直すかは人間が決める）。
+1件でも食い違えば一覧を出して exit 1、無ければ exit 0。エントリの形が崩れている、
+旧単一ファイルが残っている、または入力を読めない場合は exit 2。台帳は直さない。
 """
 from __future__ import annotations
 
 import argparse
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -36,11 +39,21 @@ TABLE_COLUMNS = (
     "戻す段・入る PR",
     "状態",
 )
+ENTRY_FIELDS = (
+    "category",
+    "topic",
+    "pekko_source",
+    "current_behavior",
+    "issue",
+    "resolution_plan",
+    "status",
+)
+NON_EMPTY_FIELDS = ("category", "topic", "current_behavior", "issue", "status")
+ENTRY_FILENAME = re.compile(r"^[a-z0-9][a-z0-9-]*\.yaml$")
 TEMPORARY_PREFIX = "一時的"
 CLOSED_STATUS_PREFIX = "closed"
 PORTED_STATUS = "green"
 
-SEPARATOR_CELL = re.compile(r":?-+:?")
 ISSUE_CELL = re.compile(r"#(\d+)")
 # `#311` と `issues/311`（URL の中も）を受ける。先行の境界は ASCII の英数字と
 # アンダースコアだけで見るので、日本語の直後の `直すのは#311` も受ける。`#3110` や
@@ -49,95 +62,155 @@ REFERENCE = re.compile(r"(?<![A-Za-z0-9_])#(\d+)(?!\d)|(?<![A-Za-z0-9_])issues/(
 
 
 class InputError(Exception):
-    """表か台帳を読めない、または表の形が崩れている。"""
+    """差の一覧か台帳を読めない、または形式が崩れている。"""
 
 
-def split_row(line: str) -> list[str] | None:
-    """Markdown の表の1行を欄に分ける。表の行でなければ None。
+@dataclass(frozen=True)
+class DifferenceEntry:
+    filename: str
+    category: str
+    topic: str
+    pekko_source: str
+    current_behavior: str
+    issue: str
+    resolution_plan: str
+    status: str
 
-    エスケープした `\\|` は欄の区切りにせず、欄の中の `|` として読む。
-    """
-    stripped = line.strip()
-    if not stripped.startswith("|"):
-        return None
-    inner = stripped[1:-1] if stripped.endswith("|") else stripped[1:]
-    return [cell.strip() for cell in split_cells(inner)]
+    def sort_key(self) -> tuple[int, str]:
+        match = ISSUE_CELL.search(self.issue)
+        number = int(match.group(1)) if match is not None else sys.maxsize
+        return (number, self.filename)
 
 
-def split_cells(inner: str) -> list[str]:
-    """エスケープされていない `|` だけで欄に分ける。"""
-    cells: list[str] = []
-    current: list[str] = []
-    index = 0
-    while index < len(inner):
-        char = inner[index]
-        if char == "\\" and index + 1 < len(inner) and inner[index + 1] == "|":
-            current.append("|")
-            index += 2
+def check_no_legacy_file(differences: Path) -> None:
+    """旧単一ファイル `docs/pekko-differences.md` の存在を拒否する。"""
+    legacy_path = differences.with_suffix(".md")
+    if differences.is_file():
+        raise InputError(
+            f"単一ファイル `{differences}` は使えない。"
+            "`docs/pekko-differences/<issue>-<slug>.yaml` に1件1ファイルで配置してください（#1827）"
+        )
+    if legacy_path.exists():
+        raise InputError(
+            f"旧単一ファイル `{legacy_path}` は廃止済みのため置けない。"
+            "`docs/pekko-differences/<issue>-<slug>.yaml` に1件1ファイルで書いて削除してください（#1827）"
+        )
+
+
+def load_entry(path: Path) -> DifferenceEntry:
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise InputError(f"差エントリを読めない（{path}）: {error}") from error
+    try:
+        doc = yaml.safe_load(raw_text)
+    except yaml.YAMLError as error:
+        raise InputError(f"差エントリの YAML を読めない（{path}）: {error}") from error
+    if not isinstance(doc, dict):
+        raise InputError(f"差エントリが YAML マッピングでない: {path}")
+
+    keys = set(doc.keys())
+    expected = set(ENTRY_FIELDS)
+    missing = sorted(expected - keys)
+    extra = sorted(keys - expected)
+    if missing or extra:
+        raise InputError(
+            f"差エントリのキーが不正（{path}）: 不足={missing}, 余剰={extra}"
+        )
+
+    values: dict[str, str] = {}
+    for field in ENTRY_FIELDS:
+        val = doc[field]
+        if not isinstance(val, str):
+            raise InputError(
+                f"差エントリの `{field}` は文字列でなければならない（{path}）: {type(val).__name__}"
+            )
+        values[field] = val.strip()
+    for field in NON_EMPTY_FIELDS:
+        if not values[field]:
+            raise InputError(f"差エントリの `{field}` が空: {path}")
+    if values["status"].lower().startswith(CLOSED_STATUS_PREFIX):
+        raise InputError(
+            f"解消済み（status={values['status']!r}）の差エントリは残せない（{path}）。"
+            "履歴は Git に任せ、該当 YAML ファイルを削除してください（#1827）"
+        )
+
+    return DifferenceEntry(filename=path.name, **values)
+
+
+def load_entries(differences: Path) -> list[DifferenceEntry]:
+    """ディレクトリから全差エントリを読み、決定的な順序で返す。"""
+    check_no_legacy_file(differences)
+    if not differences.is_dir():
+        raise InputError(f"差の一覧ディレクトリが見つからない: {differences}")
+
+    entries: list[DifferenceEntry] = []
+    for child in sorted(differences.iterdir(), key=lambda p: p.name):
+        if child.name == "README.md" and child.is_file():
             continue
-        if char == "|":
-            cells.append("".join(current))
-            current = []
-        else:
-            current.append(char)
-        index += 1
-    cells.append("".join(current))
-    return cells
+        if not child.is_file() or not ENTRY_FILENAME.fullmatch(child.name):
+            raise InputError(
+                f"差の一覧ディレクトリに不正なファイルまたはディレクトリがある: {child}"
+                "（`README.md` と `[a-z0-9][a-z0-9-]*.yaml` のみ許可）"
+            )
+        entries.append(load_entry(child))
+
+    entries.sort(key=lambda entry: entry.sort_key())
+    return entries
 
 
-def parse_temporary_issues(text: str) -> list[tuple[int, str]]:
-    """差の一覧の表から、区分が「一時的」の行の (issue 番号, 話題) を順に返す。"""
-    lines = text.splitlines()
-    header_index = None
-    for index, line in enumerate(lines):
-        cells = split_row(line)
-        if cells is not None and tuple(cells) == TABLE_COLUMNS:
-            header_index = index
-            break
-    if header_index is None:
-        raise InputError("差の一覧の表の見出しが見つからない（見出しの欄: " + "・".join(TABLE_COLUMNS) + "）")
-
-    separator = split_row(lines[header_index + 1]) if header_index + 1 < len(lines) else None
-    if separator is None or len(separator) != len(TABLE_COLUMNS) or not all(
-        SEPARATOR_CELL.fullmatch(cell) for cell in separator
-    ):
-        raise InputError("差の一覧の表の見出しの次の行が区切りの行になっていない")
-
+def parse_temporary_issues(differences: Path) -> list[tuple[int, str]]:
+    """差の一覧ディレクトリから、区分が「一時的」で状態が `open` の (issue 番号, 話題) を返す。"""
+    entries = load_entries(differences)
     temporary: list[tuple[int, str]] = []
     seen_entries: set[tuple[int, str]] = set()
-    for line in lines[header_index + 2 :]:
-        cells = split_row(line)
-        if cells is None:
-            break
-        if len(cells) != len(TABLE_COLUMNS):
-            raise InputError(f"表の行の欄が {len(TABLE_COLUMNS)} 個でない: {line}")
-        if not cells[0]:
-            raise InputError(f"表の行の区分が空: {line}")
-        if not cells[0].startswith(TEMPORARY_PREFIX):
+    for entry in entries:
+        if not entry.category.startswith(TEMPORARY_PREFIX):
             continue
-        state = cells[6]
-        # 状態が `closed` で始まる行（`closed`・`closed（#385）`）は、ずれが戻った行なので数えない。
-        # 一時的でない行は、これまでどおり区分だけで外す（状態は見ない）。
-        if state.startswith(CLOSED_STATUS_PREFIX):
-            continue
-        if not state.startswith("open"):
+        if not entry.status.startswith("open"):
             raise InputError(
-                f"「一時的」の行の状態が `open` または `closed...` でない（状態={state!r}。"
-                f"未解消なら `open`、解消済みなら `closed（#PR）` へ修正してください）: {line}"
+                f"「一時的」のエントリの状態が `open` でない（{entry.filename}, "
+                f"状態={entry.status!r}。未解消なら `open` にし、解消済みなら YAML ファイルを削除してください）"
             )
-        match = ISSUE_CELL.fullmatch(cells[4])
+        match = ISSUE_CELL.fullmatch(entry.issue)
         if match is None:
-            raise InputError(f"「一時的」の行の issue の欄が #N でない: {line}")
-        issue_number = int(match.group(1))
-        entry = (issue_number, cells[1])
-        if entry in seen_entries:
             raise InputError(
-                f"「一時的」の未解決行に同じ issue #{issue_number}・話題が重複している"
-                f"（docs/pekko-differences.md で 1 行に統合するか、解消済み行の状態を `closed（#PR）` へ更新してください）: {line}"
+                f"「一時的」のエントリの issue が `#N` 形式でない（{entry.filename}）: {entry.issue!r}"
             )
-        seen_entries.add(entry)
-        temporary.append(entry)
+        issue_number = int(match.group(1))
+        key = (issue_number, entry.topic)
+        if key in seen_entries:
+            raise InputError(
+                f"「一時的」の未解決エントリに同じ issue #{issue_number}・話題が重複している（{entry.filename}。"
+                "1ファイルに統合するか、解消済みなら該当 YAML ファイルを削除してください）"
+            )
+        seen_entries.add(key)
+        temporary.append(key)
     return temporary
+
+
+def escape_cell(value: str) -> str:
+    return value.replace("\n", " ").replace("|", "\\|")
+
+
+def render_markdown_table(entries: list[DifferenceEntry]) -> str:
+    """全エントリを Markdown の表として決定的な順序で描画する。"""
+    lines = [
+        "| " + " | ".join(TABLE_COLUMNS) + " |",
+        "|" + "|".join(":---" for _ in TABLE_COLUMNS) + "|",
+    ]
+    for entry in entries:
+        cells = (
+            entry.category,
+            entry.topic,
+            entry.pekko_source,
+            entry.current_behavior,
+            entry.issue,
+            entry.resolution_plan,
+            entry.status,
+        )
+        lines.append("| " + " | ".join(escape_cell(cell) for cell in cells) + " |")
+    return "\n".join(lines) + "\n"
 
 
 def strings(value) -> list[str]:
@@ -183,11 +256,7 @@ def yaml_scalar(raw: str) -> str:
 
 
 def node_blocks(text: str) -> dict[str, str]:
-    """台帳の生の行を、`- id:` で始まるノードごとに分ける。
-
-    id は YAML のスカラーとして読み、引用符つき・行内のコメントつき・インデントされた
-    `- id:` でも、解析後のノードの id と対応させる。
-    """
+    """台帳の生の行を、`- id:` で始まるノードごとに分ける。"""
     blocks: dict[str, str] = {}
     current: str | None = None
     lines: list[str] = []
@@ -233,11 +302,7 @@ def find_conflicts(
 
 
 def run(differences: Path, ledger: Path) -> int:
-    try:
-        text = differences.read_text(encoding="utf-8")
-    except OSError as error:
-        raise InputError(f"差の一覧を読めない: {error}") from error
-    temporary = parse_temporary_issues(text)
+    temporary = parse_temporary_issues(differences)
     try:
         ledger_text = ledger.read_text(encoding="utf-8")
     except OSError as error:
@@ -256,7 +321,7 @@ def run(differences: Path, ledger: Path) -> int:
     for issue, topic, node_id in conflicts:
         print(f"  - issue #{issue}（{topic}）: {node_id}")
     print(
-        "  hint: 差異を解消済みなら docs/pekko-differences.md の状態を `closed（#PR）` へ更新し、"
+        "  hint: 差異を解消済みなら該当の docs/pekko-differences/<file>.yaml を削除し、"
         "未解消なら ledger/nodes.yaml の status / 参照を見直してください。"
         "再確認: uv run --with pyyaml python3 scripts/check_pekko_differences.py"
     )
@@ -265,11 +330,15 @@ def run(differences: Path, ledger: Path) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="台帳が差の一覧の一時的なずれを移植済みに数えていないか検査する")
-    parser.add_argument("--differences", type=Path, default=ROOT / "docs/pekko-differences.md")
+    parser.add_argument("--differences", type=Path, default=ROOT / "docs/pekko-differences")
     parser.add_argument("--ledger", type=Path, default=ROOT / "ledger/nodes.yaml")
+    parser.add_argument("--render", action="store_true", help="全件を Markdown 表として標準出力へ描画する")
     args = parser.parse_args(argv)
 
     try:
+        if args.render:
+            sys.stdout.write(render_markdown_table(load_entries(args.differences)))
+            return 0
         return run(args.differences, args.ledger)
     except InputError as error:
         print(f"ERROR {error}", file=sys.stderr)

@@ -19,7 +19,7 @@ from trace_rules import Context
 
 LEDGER = "ledger/nodes.yaml"
 BINDINGS = ("scenarios", "gaps", "other_domain", "excluded")
-APPROVAL_PLACES = ("ledger/nodes.yaml", "docs/pekko-differences.md")
+DIFFERENCES_PREFIX = "docs/pekko-differences/"
 def ledger_nodes(tree: Tree) -> dict[str, dict]:
     """台帳のノードを id で引く表。同じ木は1度だけ読む（1300 ノードある）。"""
     cached = getattr(tree, "ledger_cache", None)
@@ -84,17 +84,17 @@ def _check_entry(ctx: Context, entry: dict, nodes: dict[str, dict]) -> Iterator[
     if excluded and not (isinstance(excluded, dict) and excluded.get("reason")
                          and _approved(ctx, nodes.get(node_id) or {}, name, str(excluded.get("approval", "")))):
         yield ctx.finding("source-case", key, "外した行に理由が無いか、承認の記録が無い（ledger/nodes.yaml の "
-                          "cases.excluded に approved_by つきの同じケースの行か、docs/pekko-differences.md に"
+                          "cases.excluded に approved_by つきの同じケースの行か、docs/pekko-differences/<id>.yaml に"
                           "そのケースの名前を書いた行が要る）")
 
 
 def _approved(ctx: Context, node: dict, case: str, approval: str) -> bool:
     """承認の場所に、そのケースを承認した記録が実在するか。場所の名前だけでは通さない。"""
-    ledger, differences = APPROVAL_PLACES
-    if approval == ledger:
+    if approval == LEDGER:
         return case in _ledger_excluded(node)
-    if approval == differences:
-        return case in (ctx.tree.read(differences) or "")
+    if (approval.startswith(DIFFERENCES_PREFIX) and approval.endswith(".yaml")
+            and ".." not in approval.split("/")):
+        return case in (ctx.tree.read(approval) or "")
     return False
 
 

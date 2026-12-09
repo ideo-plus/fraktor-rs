@@ -218,10 +218,10 @@ class FindingsTests(unittest.TestCase):
         self.fx.links["source_cases"].append({"node": SPEC_PATH, "case": "uses the JVM", "excluded": {"reason": "Java"}})
         self.fx.save()
         self.assertFails("source-case")
-        self.fx.links["source_cases"][-1]["excluded"]["approval"] = "docs/pekko-differences.md"
+        self.fx.links["source_cases"][-1]["excluded"]["approval"] = "docs/pekko-differences/336-no-std-catcher.yaml"
         self.fx.save()
         self.assertFails("source-case")
-        self.fx.write("docs/pekko-differences.md", "| uses the JVM | Java 固有 | 承認 |\n")
+        self.fx.write("docs/pekko-differences/336-no-std-catcher.yaml", "topic: uses the JVM\ncategory: Java 固有\n")
         self.assertEqual(self.fx.rules(), set())
 
     def test_an_excluded_row_naming_the_ledger_needs_the_ledger_row(self):

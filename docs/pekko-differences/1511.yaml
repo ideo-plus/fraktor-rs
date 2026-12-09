@@ -1,0 +1,7 @@
+category: 一時的（原典どおりに戻す）
+topic: 未対応の組み込み dispatcher（`internal-dispatcher`・`default-blocking-io-dispatcher`）と親 dispatcher 継承（`..`）
+pekko_source: '`Dispatchers.scala:71・77・136`、`reference.conf:638-676`、`Deployer.scala:36`、`ActorRefProvider.scala:686-709`'
+current_behavior: 専用実行器と実行器レベルの親継承が未実装のため、未登録時は `ConfigurationException` で拒否する（`#247` から分離。`Dispatchers` と `DispatchSettings` の統合および `BlockingBoundedQueue` と併せて対応）
+issue: '#1511'
+resolution_plan: '#1511（#256 段5a で dispatcher の実行器の登録を入れた残り）'
+status: open

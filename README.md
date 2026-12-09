@@ -9,11 +9,11 @@ English | [日本語](README.ja.md)
 [![Rust: stable](https://img.shields.io/badge/rust-stable-orange.svg)](rust-toolchain.toml)
 [![no_std](https://img.shields.io/badge/no__std-kernel-lightgrey.svg)](https://doc.rust-lang.org/reference/names/preludes.html#the-no_std-attribute)
 
-> **Development in progress.** The crates are not on crates.io yet (every crate has `publish = false`), and the port is still closing the differences from Pekko listed in [docs/pekko-differences.md](docs/pekko-differences.md). The kernel builds without `std` (checked against `thumbv7em-none-eabihf` in CI).
+> **Development in progress.** The crates are not on crates.io yet (every crate has `publish = false`), and the port is still closing the differences from Pekko listed in [docs/pekko-differences/](docs/pekko-differences/README.md). The kernel builds without `std` (checked against `thumbv7em-none-eabihf` in CI).
 
 ## Highlights
 
-- **Follows Pekko v2.0.0 semantics.** Behavior is decided case by case against the Pekko v2.0.0 source, and every place where this port still differs is recorded in [docs/pekko-differences.md](docs/pekko-differences.md).
+- **Follows Pekko v2.0.0 semantics.** Behavior is decided case by case against the Pekko v2.0.0 source, and every place where this port still differs is recorded in [docs/pekko-differences/](docs/pekko-differences/README.md).
 - **The actor kernel is `no_std`.** The kernel builds without the standard library and reaches its environment only through ports, so the same code can run on a standard-library host or an embedded target.
 - **Port & Adaptor split.** The kernel talks to the outside world through traits in `fraktor-actor-port`. The standard library and Tokio each provide their own adaptor, and the final binary links exactly one of them.
 - **Progress is tracked in a ledger.** Each Pekko test class is a node in [ledger/nodes.yaml](ledger/nodes.yaml), so what is ported and what is not is recorded in one place.
@@ -105,7 +105,7 @@ The bundle `fraktor-actor` takes the `std` feature by default and also offers `t
 
 - Developer guides (porting, testing/Quint/MBT, Lean 4/Aeneas, GitHub workflow): [docs/guides/README.md](docs/guides/README.md)
 - Design decisions: [docs/decisions/](docs/decisions/)
-- Differences from Pekko v2.0.0: [docs/pekko-differences.md](docs/pekko-differences.md)
+- Differences from Pekko v2.0.0: [docs/pekko-differences/](docs/pekko-differences/README.md)
 - The actor-typed porting plan: [docs/design/actor-typed-plan.md](docs/design/actor-typed-plan.md)
 - The stream porting plan: [docs/design/stream-port-plan.md](docs/design/stream-port-plan.md)
 - The progress ledger: [ledger/README.md](ledger/README.md)
@@ -114,7 +114,7 @@ The bundle `fraktor-actor` takes the `std` feature by default and also offers `t
 ## Getting help
 
 - Issues: https://github.com/ideo-plus/fraktor-rs/issues
-- Before reporting a difference from Pekko, check [docs/pekko-differences.md](docs/pekko-differences.md). If it is already listed, the place to restore it is written there.
+- Before reporting a difference from Pekko, check [docs/pekko-differences/](docs/pekko-differences/README.md). If it is already listed, the place to restore it is written there.
 
 ## Contributing
 

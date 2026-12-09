@@ -1,0 +1,7 @@
+category: 一時的（原典どおりに戻す）
+topic: '`LoggingTestKit.trace` が無い'
+pekko_source: '`actor-testkit-typed/src/main/scala/org/apache/pekko/actor/testkit/typed/scaladsl/LoggingTestKit.scala`（`trace`）'
+current_behavior: 原典の typed は SLF4J の TRACE で書けて `LoggingTestKit.trace` で照合できる。fraktor の `LogLevel` は classic の4段（Error・Warning・Info・Debug）だけで TRACE の事象が出ないので、`LoggingTestKit` に `trace` を置いていない。#1719 で typed の層に TRACE の事象を出す口を足し、`trace` を移してこの行の状態を `closed（#PR）` にする
+issue: '#1719'
+resolution_plan: '#1719'
+status: open

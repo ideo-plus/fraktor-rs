@@ -53,7 +53,7 @@ class SelectRustScopeTest(unittest.TestCase):
     def test_non_rust_changes_select_nothing(self) -> None:
         self.assertEqual(
             scope_for_paths([
-                "docs/pekko-differences.md", "ledger/nodes.yaml", "scripts/check_pr.sh",
+                "docs/pekko-differences/1511.yaml", "ledger/nodes.yaml", "scripts/check_pr.sh",
                 "docs/design/issue-206-file-origin.tsv", "docs/baseline/v2.0.0-undocumented-nodes.tsv",
                 "quint-verify/switch.json", "mbt-replays/stash-overflow.json", "ledger/mbt-targets/bug-708.json",
                 "tools/kernel-loom-tests/src/lib.rs", "NOTICE",
