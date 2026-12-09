@@ -60,7 +60,12 @@ class Inventory:
 
 
 def strip_qnt_comments(text: str) -> str:
-    without_block = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.DOTALL)
+    without_block = re.sub(
+        r"/\*.*?\*/",
+        lambda m: "\n" * m.group(0).count("\n") if "\n" in m.group(0) else " ",
+        text,
+        flags=re.DOTALL,
+    )
     return re.sub(r"//[^\n]*", "", without_block)
 
 
@@ -74,6 +79,8 @@ def strip_lean_comments(text: str) -> str:
                 i += 1
             continue
         if pair == "/-":
+            if depth == 0:
+                out.append(" ")
             depth += 1
             i += 2
             continue

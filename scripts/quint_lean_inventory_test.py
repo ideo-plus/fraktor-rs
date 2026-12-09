@@ -143,6 +143,13 @@ theorem inv_ok : True := by
         errors, _ = qli.check_coverage(self.root, self.doc)
         self.assertTrue(any("sorry/admit" in err for err in errors), errors)
 
+        self._write(
+            "tools/lean/Demo/Proofs.lean",
+            "theorem inv_ok : True := by/- 説明 -/sorry\n",
+        )
+        errors_inline, _ = qli.check_coverage(self.root, self.doc)
+        self.assertTrue(any("sorry/admit" in err for err in errors_inline), errors_inline)
+
     def test_negative_missing_rust_path_for_planned_row(self) -> None:
         broken = VALID_DOC.replace(
             "`crates/demo/src/lib.rs` | #1702",
