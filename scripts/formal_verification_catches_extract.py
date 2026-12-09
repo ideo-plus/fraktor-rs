@@ -191,15 +191,24 @@ def classify_ci_failure(run: dict[str, Any], log_text: str = "") -> Candidate | 
     """Return a Candidate if `run` is a formal-verification failure, else None."""
     workflow = str(run.get("workflowName") or run.get("name") or "")
     jobs = failed_job_names(run)
-    haystack = "\n".join([run_haystack(run), log_text])
-    method = detect_method(haystack)
+    excluded_jobs, kept_jobs, exclusion = split_failed_jobs(run, log_text)
+    if kept_jobs:
+        sections = {job: job_log_section(log_text, job, jobs) for job in jobs}
+        sectioned = any(sections.values())
+        kept_logs = (
+            [sections[job] for job in kept_jobs if sections[job]]
+            if sectioned
+            else ([log_text] if log_text else [])
+        )
+        method = detect_method("\n".join([workflow, str(run.get("name") or ""), *kept_jobs, *kept_logs]))
+    else:
+        method = detect_method("\n".join([run_haystack(run), log_text]))
     if method is None:
         return None
     event = str(run.get("event") or "unknown")
     event_stage = detection_stage(run)
     created_at = str(run.get("createdAt") or "")
     detected_at = created_at[:10] if len(created_at) >= 10 else ""
-    excluded_jobs, kept_jobs, exclusion = split_failed_jobs(run, log_text)
     raw_id = run.get("databaseId")
     run_id = raw_id if isinstance(raw_id, int) else None
     return Candidate(

@@ -490,6 +490,7 @@ class ExclusionAndStageRegressionTests(unittest.TestCase):
         self.assertEqual(report["excluded_count"], 0)
         candidate = report["candidates"][0]
         self.assertFalse(candidate["excluded"])
+        self.assertEqual(candidate["detection_method"], "quint-test")
         self.assertEqual(candidate["excluded_jobs"], ["Run CI / quint (mbt)"])
         self.assertEqual(candidate["kept_jobs"], ["Run CI / quint (specs)"])
 
