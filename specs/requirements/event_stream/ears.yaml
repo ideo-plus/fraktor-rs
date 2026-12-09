@@ -227,3 +227,20 @@ requirements:
     sources:
       - testkit/src/main/scala/org/apache/pekko/testkit/TestEventListener.scala:564-580
       - testkit/src/test/scala/org/apache/pekko/testkit/TestEventListenerSpec.scala:24-84
+  - id: EARS-ES-029
+    parent: SRS-ES-001
+    pattern: unwanted
+    text: もし null の購読者で subscribe・unsubscribe・全解除のいずれかが呼ばれた場合、EventStream は購読表を変更せずに拒否しなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/event/EventStream.scala:56-103
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:124-135
+  - id: EARS-ES-030
+    parent: SRS-ES-001
+    pattern: event_driven
+    text: 複数継承のサブチャネル階層で個別解除または全解除が行われたとき、EventStream は対象チャネルとその配下の該当枝から購読者を外しつつ無関係な親枝や別枝経由の購読を保ち有効購読者集合どおりに配信しなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/util/SubclassifiedIndex.scala:1-231
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:221-263
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:281-301

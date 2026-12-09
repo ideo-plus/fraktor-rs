@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # language: ja
 機能: EventStream・EventBus・DeadLetterListener・TestEventListener の購読・配信・解除・ログ制御・抑止
-  event_stream 領域の 9 本の .qnt の不変条件・遷移・証人からリバースで起こした受け入れの具体例（reverse-draft）。
+  event_stream 領域の 10 本の .qnt の不変条件・遷移・証人からリバースで起こした受け入れの具体例（reverse-draft）。
   壊した版で不変条件が破れる run（負の対照）はシナリオにせず、links.yaml の negative_control_runs で EARS に結ぶ。
 
   @SCN-ES-001 @EARS-ES-001 @status:reverse-draft
@@ -171,3 +171,33 @@
     前提 TestEventListener が開始されている
     もし ClassicError・TypedAnError・NoCauseError・ClassicWarning の各フィルタを設定してログイベントを送る
     ならば 各フィルタの一致規則どおりに一致件数と通過件数が記録される
+
+  @SCN-ES-029 @EARS-ES-029 @status:reverse-draft
+  シナリオ: null 購読者による subscribe は購読表を変更せず拒否される
+    前提 EventStream で購読者 A1 が Cc チャネルを購読している
+    もし null 購読者で Cc チャネルへの subscribe を呼ぶ
+    ならば subscribe は拒否され購読表は変わらず Cc への発行は A1 へ届く
+
+  @SCN-ES-030 @EARS-ES-029 @status:reverse-draft
+  シナリオ: null 購読者による個別解除と全解除は購読表を変更せず拒否される
+    前提 EventStream で購読者 A1 が Cc チャネルを購読している
+    もし null 購読者で Cc チャネルの unsubscribe と全解除の unsubscribe を呼ぶ
+    ならば いずれの解除も拒否され購読表は変わらず Cc と CcAtBt への発行は A1 へ届く
+
+  @SCN-ES-031 @EARS-ES-030 @status:reverse-draft
+  シナリオ: サブチャネルの親チャネルを個別解除すると該当親枝の子チャネル購読も外れ他の親枝の購読は残る
+    前提 購読者 A1・A2・A3・A4 がそれぞれ At・Bt・Cc・CcAtBt を購読している
+    もし A3 を Cc から個別解除して Cc と CcAtBt へ発行する
+    ならば Cc へは誰も受け取らず CcAtBt へは A1・A2・A4 が受け取る
+
+  @SCN-ES-032 @EARS-ES-030 @status:reverse-draft
+  シナリオ: サブチャネルの全解除を行うと親チャネルと配下サブチャネルの両方から外れる
+    前提 購読者 A1・A2・A3・A4 がそれぞれ At・Bt・Cc・CcAtBt を購読している
+    もし A3 に対して全解除の unsubscribe を呼んで Cc と CcAtBt へ発行する
+    ならば Cc へは誰も受け取らず CcAtBt へは A1・A2・A4 が受け取る
+
+  @SCN-ES-033 @EARS-ES-030 @status:reverse-draft
+  シナリオ: クラスとトレイトの複数継承サブチャネルで一方の親枝や子チャネルだけを解除しても無関係な親枝と親チャネル購読は保たれる
+    前提 複数継承の CcAtBt を子に持つ At・Bt・Cc に対して A1・A2・A3 がクラスとトレイトを組み合わせて購読している
+    もし A2 を Cc から解除し A3 を CcAtBt から解除し未購読親の解除や再購読による枝分離を検証する
+    ならば A2 は Bt 経由で CcAtBt を受け取り続け A3 は Cc の購読を保ったまま CcAtBt から外れ別枝は干渉しない

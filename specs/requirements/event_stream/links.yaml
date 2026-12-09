@@ -9,6 +9,8 @@ quint:
       model_internal: [init, initWith, step]
     - spec: crates/fraktor-actor/specs/event_stream_subscriptions.qnt
       model_internal: [init, step]
+    - spec: crates/fraktor-actor/specs/event_stream_subchannel.qnt
+      model_internal: [init, step]
     - spec: crates/fraktor-actor/specs/event_stream_logging.qnt
       model_internal: [init, initWith, step]
     - spec: crates/fraktor-actor/specs/event_stream_unsubscribe_order.qnt
@@ -301,6 +303,65 @@ scenarios:
     pekko_sources:
       - testkit/src/main/scala/org/apache/pekko/testkit/TestEventListener.scala:564-580
       - testkit/src/test/scala/org/apache/pekko/testkit/TestEventListenerSpec.scala:24-84
+  SCN-ES-029:
+    quint_runs: [event_stream_subchannel::rejectNullSubscriberTest]
+    quint_invariants: [event_stream_subchannel::nullArgumentsAreRejected, event_stream_subchannel::publishDeliversExactEffectiveSubscribers]
+    quint_actions: [event_stream_subchannel::subscribe, event_stream_subchannel::publish]
+    mbt_replays: [mbt-replays/event-stream-subchannel.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/event_stream_spec.rs::an_event_stream_must_not_allow_null_as_subscriber
+      - crates/fraktor-actor/tests/event_stream_subchannel_mbt_test.rs::event_stream_subchannel_replays_positive_runs
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/event/EventStream.scala:56-103
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:124-128
+  SCN-ES-030:
+    quint_runs: [event_stream_subchannel::rejectNullUnsubscriberTest]
+    quint_invariants: [event_stream_subchannel::nullArgumentsAreRejected, event_stream_subchannel::publishDeliversExactEffectiveSubscribers]
+    quint_actions: [event_stream_subchannel::subscribe, event_stream_subchannel::unsubscribe, event_stream_subchannel::unsubscribeAll, event_stream_subchannel::publish]
+    mbt_replays: [mbt-replays/event-stream-subchannel.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/event_stream_spec.rs::an_event_stream_must_not_allow_null_as_unsubscriber
+      - crates/fraktor-actor/tests/event_stream_subchannel_mbt_test.rs::event_stream_subchannel_replays_positive_runs
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/event/EventStream.scala:56-103
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:130-135
+  SCN-ES-031:
+    quint_runs: [event_stream_subchannel::subchannelUpdateOnUnsubscribeTest]
+    quint_invariants: [event_stream_subchannel::inheritedSubclassBoundedBySuper, event_stream_subchannel::targetChannelClearedOnUnsubscribe, event_stream_subchannel::unrelatedBranchesPreservedOnUnsubscribe, event_stream_subchannel::publishDeliversExactEffectiveSubscribers]
+    quint_actions: [event_stream_subchannel::subscribe, event_stream_subchannel::unsubscribe, event_stream_subchannel::publish]
+    mbt_replays: [mbt-replays/event-stream-subchannel.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/event_stream_spec.rs::an_event_stream_must_manage_sub_channels_using_classes_and_traits_update_on_unsubscribe
+      - crates/fraktor-actor/tests/event_stream_subchannel_mbt_test.rs::event_stream_subchannel_replays_positive_runs
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/util/SubclassifiedIndex.scala:1-231
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:221-241
+  SCN-ES-032:
+    quint_runs: [event_stream_subchannel::subchannelUpdateOnUnsubscribeAllTest]
+    quint_invariants: [event_stream_subchannel::inheritedSubclassBoundedBySuper, event_stream_subchannel::unsubscribeAllClearsSubscriber, event_stream_subchannel::publishDeliversExactEffectiveSubscribers]
+    quint_actions: [event_stream_subchannel::subscribe, event_stream_subchannel::unsubscribe, event_stream_subchannel::unsubscribeAll, event_stream_subchannel::publish]
+    mbt_replays: [mbt-replays/event-stream-subchannel.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/event_stream_spec.rs::an_event_stream_must_manage_sub_channels_using_classes_and_traits_update_on_unsubscribe_all
+      - crates/fraktor-actor/tests/event_stream_subchannel_mbt_test.rs::event_stream_subchannel_replays_positive_runs
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/util/SubclassifiedIndex.scala:1-231
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:243-263
+  SCN-ES-033:
+    quint_runs: [event_stream_subchannel::subchannelUnsubscribeClassesWithTraitTest, event_stream_subchannel::subchannelMultiParentBranchIsolationTest]
+    quint_invariants: [event_stream_subchannel::inheritedSubclassBoundedBySuper, event_stream_subchannel::targetChannelClearedOnUnsubscribe, event_stream_subchannel::unrelatedBranchesPreservedOnUnsubscribe, event_stream_subchannel::superclassPreservedOnSubclassUnsubscribe, event_stream_subchannel::publishDeliversExactEffectiveSubscribers]
+    quint_actions: [event_stream_subchannel::subscribe, event_stream_subchannel::unsubscribe, event_stream_subchannel::publish]
+    mbt_replays: [mbt-replays/event-stream-subchannel.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/event_stream_spec.rs::an_event_stream_must_manage_sub_channels_using_classes_and_traits_unsubscribe_classes_used_with_trait
+      - crates/fraktor-actor/tests/event_stream_subchannel_mbt_test.rs::event_stream_subchannel_replays_positive_runs
+      - crates/fraktor-actor/tests/event_stream_subchannel_mbt_test.rs::event_stream_unsubscribe_any_clears_child_after_late_parent_declaration
+      - crates/fraktor-actor/tests/event_stream_subchannel_mbt_test.rs::event_stream_diamond_confluence_preserves_descendant_via_remaining_branch
+      - crates/fraktor-actor/tests/event_stream_subchannel_mbt_test.rs::event_stream_self_subclass_declaration_preserves_any_delivery
+      - crates/fraktor-actor/tests/event_stream_subchannel_mbt_test.rs::event_stream_late_parent_declaration_propagates_removed_any_branch_to_descendants
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/util/SubclassifiedIndex.scala:1-231
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:281-301
 
 # 壊した版（FaultMode / bug*）で不変条件が破れる run。シナリオにせず EARS に直接結ぶ。
 negative_control_runs:
@@ -476,6 +537,42 @@ negative_control_runs:
     ears_ids: [EARS-ES-028]
     breaks: [dead_letter_warning_subscription::filterDecisionMatchesSpec]
     mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  event_stream_subchannel::bugAcceptNullSubscribeBreaksInvariantTest:
+    ears_ids: [EARS-ES-029]
+    breaks: [event_stream_subchannel::nullArgumentsAreRejected]
+    mbt_replays: [mbt-replays/event-stream-subchannel-accept-null-subscribe.json]
+  event_stream_subchannel::bugAcceptNullUnsubscribeBreaksInvariantTest:
+    ears_ids: [EARS-ES-029]
+    breaks: [event_stream_subchannel::nullArgumentsAreRejected]
+    mbt_replays: [mbt-replays/event-stream-subchannel-accept-null-unsubscribe.json]
+  event_stream_subchannel::bugAcceptNullUnsubscribeAllBreaksInvariantTest:
+    ears_ids: [EARS-ES-029]
+    breaks: [event_stream_subchannel::nullArgumentsAreRejected]
+    mbt_replays: [mbt-replays/event-stream-subchannel-accept-null-unsubscribe-all.json]
+  event_stream_subchannel::bugUnsubscribeKeepsSubclassBreaksInvariantTest:
+    ears_ids: [EARS-ES-030]
+    breaks: [event_stream_subchannel::inheritedSubclassBoundedBySuper]
+    mbt_replays: [mbt-replays/event-stream-subchannel-unsubscribe-keeps-subclass.json]
+  event_stream_subchannel::bugUnsubscribeKeepsTargetBreaksInvariantTest:
+    ears_ids: [EARS-ES-030]
+    breaks: [event_stream_subchannel::targetChannelClearedOnUnsubscribe]
+    mbt_replays: [mbt-replays/event-stream-subchannel-unsubscribe-keeps-target.json]
+  event_stream_subchannel::bugUnsubscribeRemovesOtherBranchBreaksInvariantTest:
+    ears_ids: [EARS-ES-030]
+    breaks: [event_stream_subchannel::unrelatedBranchesPreservedOnUnsubscribe]
+    mbt_replays: [mbt-replays/event-stream-subchannel-unsubscribe-removes-other-branch.json]
+  event_stream_subchannel::bugUnsubscribeSubclassRemovesSuperBreaksInvariantTest:
+    ears_ids: [EARS-ES-030]
+    breaks: [event_stream_subchannel::superclassPreservedOnSubclassUnsubscribe]
+    mbt_replays: [mbt-replays/event-stream-subchannel-unsubscribe-subclass-removes-super.json]
+  event_stream_subchannel::bugUnsubscribeAllKeepsSubclassBreaksInvariantTest:
+    ears_ids: [EARS-ES-030]
+    breaks: [event_stream_subchannel::unsubscribeAllClearsSubscriber, event_stream_subchannel::inheritedSubclassBoundedBySuper]
+    mbt_replays: [mbt-replays/event-stream-subchannel-unsubscribe-all-keeps-subclass.json]
+  event_stream_subchannel::bugPublishDeliversStaleBreaksInvariantTest:
+    ears_ids: [EARS-ES-030]
+    breaks: [event_stream_subchannel::publishDeliversExactEffectiveSubscribers]
+    mbt_replays: [mbt-replays/event-stream-subchannel-publish-delivers-stale.json]
 
 # 原典のケース（ledger/nodes.yaml のノード ID とケース名を親にする）。
 source_cases:
@@ -488,10 +585,10 @@ source_cases:
     scenarios: [SCN-ES-003, SCN-ES-012]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala
     case: not allow null as subscriber
-    gaps: [GAP-ES-008]
+    scenarios: [SCN-ES-029]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala
     case: not allow null as unsubscriber
-    gaps: [GAP-ES-008]
+    scenarios: [SCN-ES-030]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala
     case: be able to log unhandled messages
     scenarios: [SCN-ES-007, SCN-ES-019]
@@ -506,16 +603,16 @@ source_cases:
     scenarios: [SCN-ES-001]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala
     case: manage sub-channels using classes and traits (update on unsubscribe)
-    gaps: [GAP-ES-009]
+    scenarios: [SCN-ES-031]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala
     case: manage sub-channels using classes and traits (update on unsubscribe all)
-    gaps: [GAP-ES-009]
+    scenarios: [SCN-ES-032]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala
     case: manage sub-channels using classes and traits (update on publish)
     scenarios: [SCN-ES-001]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala
     case: manage sub-channels using classes and traits (unsubscribe classes used with trait)
-    gaps: [GAP-ES-009]
+    scenarios: [SCN-ES-033]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala
     case: manage sub-channels using classes and traits (subscribe after publish)
     scenarios: [SCN-ES-001]
@@ -744,14 +841,6 @@ gaps:
     kind: partial-in-quint
     issue: "#1544"
     note: ManagedActorClassification の未登録・二重 unsubscribe 時の false 戻り値契約および複数購読全解除後の unregister Debug ログ検証が actor_event_bus_order.qnt に不足している
-  - id: GAP-ES-008
-    kind: missing-in-quint
-    issue: "#2094"
-    note: EventStreamSpec の null 購読者・null 解除者拒否（EventStreamSpec.scala:124-135）がどの .qnt にも無い
-  - id: GAP-ES-009
-    kind: missing-in-quint
-    issue: "#2094"
-    note: EventStreamSpec のサブチャネル個別解除・全解除・クラスとトレイト組合せ解除（EventStreamSpec.scala:221-263, 281-301）が event_stream_subscriptions.qnt に無い
   - id: GAP-ES-010
     ears_ids: [EARS-ES-001]
     kind: negative-control-gap
