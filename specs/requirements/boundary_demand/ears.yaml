@@ -31,10 +31,11 @@ requirements:
       - stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/TestPublisherSubscriberSpec.scala:72-82
   - id: EARS-SBD-004
     parent: SRS-SBD-002
-    pattern: state_driven
-    text: 下流要求数が上限で飽和した状態の間、ActorOutputBoundary は要素配送後も要求数を飽和上限のまま維持しなければならない。
+    pattern: event_driven
+    text: 下流要求数の加算が上限を超えるとき、ActorOutputBoundary は要求数を負に溢れさせず上限値で飽和させ配送時は毎回要求数を 1 減算しなければならない。
     status: reverse-draft
     sources:
+      - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala:457-461
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala:589-592
   - id: EARS-SBD-005
     parent: SRS-SBD-002

@@ -45,7 +45,8 @@ requirements:
   - id: EARS-SSL-006
     parent: SRS-SSL-002
     pattern: event_driven
-    text: ステージが failStage を実行したとき、GraphInterpreter は全入力ポートを閉じ全出力ポートを失敗かつ閉鎖状態へ遷移させなければならない。
+    text: ステージが failStage を実行したとき、GraphInterpreter は全入力ポートを閉じ未閉鎖の出力ポートを失敗かつ閉鎖状態へ遷移させなければならない。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:957-975
+      - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:900-916

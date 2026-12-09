@@ -3,8 +3,11 @@
 // (Pekko v2.0.0, commit 9fbd2283b1cf701c90a1223bf621942c191db61f).
 //
 // Sources:
-//   - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:904-975,1684-1690
-//   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:60-61,752-781,825-868
+//   - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:904-975,1241-1246,1684-1690
+//   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:60-61,752-781,825-868,900-916
+//
+// Stage 1 scope note: assumes no pending Emitting handler on completeStage
+// (deferred EmittingCompletion at GraphStage.scala:971-974,1241-1246 is expanded in Stage 2 #1886).
 module stage_lifecycle {
   var started: bool
   var preStartCount: int
@@ -139,7 +142,8 @@ module stage_lifecycle {
     handlerAfterStop' = handlerAfterStop,
   }
 
-  // GraphStage.scala:957,963-975 — failStage cancels inputs, fails outputs, clears keepGoing.
+  // GraphStage.scala:957,963-975, GraphInterpreter.scala:900-916 — failStage cancels inputs,
+  // marks only not-yet-closed outputs as failed (already OutClosed outputs stay non-failed), clears keepGoing.
   action failStageAction: bool = all {
     started,
     not(finalized),
@@ -148,7 +152,7 @@ module stage_lifecycle {
     postStopCount' = postStopCount,
     inPortClosed' = true,
     outPortClosed' = true,
-    outPortFailed' = true,
+    outPortFailed' = if (not(outPortClosed)) true else outPortFailed,
     keepGoing' = false,
     pendingFinalization' = true,
     finalized' = finalized,

@@ -31,7 +31,7 @@ requirements:
   - id: EARS-SPP-004
     parent: SRS-SPP-002
     pattern: event_driven
-    text: 未配送の push が存在する接続で上流が complete または fail を呼んだとき、GraphInterpreter は保留中の push を先に配送してから完了または失敗を配送しなければならない。
+    text: 入力ポートが未キャンセルかつ未配送の push が存在する接続で上流が complete または fail を呼んだとき、GraphInterpreter は保留中の push を先に配送してから完了または失敗を配送しなければならない。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:674-694

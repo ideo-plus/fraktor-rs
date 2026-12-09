@@ -16,8 +16,8 @@
     ならば keepGoing が解除されるまでステージは終了せず解除後に postStop が 1 回実行される
 
   @SCN-SSL-003 @EARS-SSL-002 @EARS-SSL-004 @status:reverse-draft
-  シナリオ: completeStage は keepGoing 中であっても全ポートを閉鎖し正常終了させる
-    前提 ステージが開始済みで keepGoing が有効である
+  シナリオ: completeStage は保留 emit が無い前提で keepGoing 中であっても全ポートを閉鎖し正常終了させる
+    前提 ステージが開始済みで keepGoing が有効かつ保留中の Emitting ハンドラが無い
     もし completeStage が実行され終了処理が走る
     ならば 入出力ポートが閉鎖され失敗フラグを立てずに postStop が 1 回実行される
 

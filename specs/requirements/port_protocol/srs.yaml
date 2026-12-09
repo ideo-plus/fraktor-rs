@@ -26,7 +26,7 @@ requirements:
   - id: SRS-SPP-002
     parent: SRS-SPP-000
     title: 終端信号の配送順序と一回性
-    description: 未配送の push がある状態で complete または fail が呼ばれたときは push を先に配送してから終端信号を届け、cancel 後に push を配送せず、終端信号は高々 1 回だけ配送すること。
+    description: 未キャンセルかつ未配送の push がある状態で complete または fail が呼ばれたときは push を先に配送してから終端信号を届け、cancel 後は保留 push を含めて onPush を配送せず、終端信号は高々 1 回だけ配送すること。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:646-695

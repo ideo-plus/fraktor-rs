@@ -26,7 +26,7 @@ requirements:
   - id: SRS-SBD-002
     parent: SRS-SBD-000
     title: 出力境界の要求先行配送・飽和・キャンセルおよび非正要求拒否
-    description: 出力境界は要求数以上に要素を配送せず、飽和後は無制限として維持し、キャンセル後に配送せず、1 未満の要求でキャンセルと失敗を通知すること。
+    description: 出力境界は要求数以上に要素を配送せず、要求加算の溢れを上限値（Long.MaxValue）で飽和させ配送ごとに要求数を 1 減算し、キャンセル後に配送せず、1 未満の要求でキャンセルと失敗を通知すること。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala:457-461

@@ -24,7 +24,7 @@ requirements:
   - id: SRS-SVP-002
     parent: SRS-SVP-000
     title: 購読タイムアウト時の打ち切りと警告動作
-    description: CancelTermination による購読タイムアウト発火後は利用者の購読を受け付けず、WarnTermination は警告のみで後続の購読を妨げないこと。
+    description: CancelTermination による購読タイムアウトで CancellingSubscriber が購読枠を取得した場合は後の利用者購読を受け付けず（利用者が先に CAS で枠を取得した場合は後続の registerPublisher で接続される競合結果を保持し）、WarnTermination は警告のみで後続の購読を妨げないこと。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/StreamLayout.scala:520-533

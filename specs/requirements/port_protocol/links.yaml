@@ -17,7 +17,7 @@ scenarios:
     quint_runs: [singleElementPullPushCompleteTest]
     quint_invariants: [atMostOneActivePhase, noPushWithoutPull, pendingPushDeliveredBeforeClose, terminalSignalAtMostOnce]
     quint_actions: [pullIn, deliverPull, pushOut, completeOut, deliverPush, deliverCompleteOrFail]
-    mbt_excluded_reason: Stage 1B（#1884）で crates/fraktor-stream-kernel と 1:1 Rust MBT 再生を実装予定。Stage 1A では quint test と Apalache が検証する
+    mbt_replays: [mbt-replays/stream-port-protocol.json]
     rust_tests: []
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:46-58
@@ -29,7 +29,7 @@ scenarios:
     quint_runs: [failAfterPendingPushDeliversElementFirstTest]
     quint_invariants: [pendingPushDeliveredBeforeClose, terminalSignalAtMostOnce, failedFlagRequiresOutClosed]
     quint_actions: [pullIn, deliverPull, pushOut, failOut, deliverPush, deliverCompleteOrFail]
-    mbt_excluded_reason: Stage 1B（#1884）で crates/fraktor-stream-kernel と 1:1 Rust MBT 再生を実装予定。Stage 1A では quint test と Apalache が検証する
+    mbt_replays: [mbt-replays/stream-port-protocol.json]
     rust_tests: []
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:674-694
@@ -37,8 +37,8 @@ scenarios:
   SCN-SPP-003:
     quint_runs: [cancelBeforePushDeliversCancelOnlyTest]
     quint_invariants: [noPushDeliveredAfterCancel, terminalSignalAtMostOnce]
-    quint_actions: [cancelIn, deliverCancel]
-    mbt_excluded_reason: Stage 1B（#1884）で crates/fraktor-stream-kernel と 1:1 Rust MBT 再生を実装予定。Stage 1A では quint test と Apalache が検証する
+    quint_actions: [cancelIn, deliverCancel, dropStaleClosedEvent]
+    mbt_replays: [mbt-replays/stream-port-protocol.json]
     rust_tests: []
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:663-673

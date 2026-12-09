@@ -139,7 +139,7 @@ module port_protocol {
     failDelivered' = failDelivered,
     cancelDelivered' = cancelDelivered,
     pushWithoutPull' = pushWithoutPull,
-    pushAfterCancel' = pushAfterCancel,
+    pushAfterCancel' = (pushAfterCancel or inClosed),
     closedBeforePendingPush' = closedBeforePendingPush,
   }
 
@@ -258,6 +258,31 @@ module port_protocol {
     closedBeforePendingPush' = closedBeforePendingPush,
   }
 
+  // GraphInterpreter.scala:648-695 — when both ends are already closed, processEvent
+  // matches none of PUSH/PULL/CANCEL/COMPLETIONS and drops the stale queued event silently.
+  action dropStaleClosedEvent: bool = all {
+    queued,
+    inClosed,
+    outClosed,
+    inReady' = inReady,
+    pulling' = pulling,
+    pushing' = pushing,
+    outReady' = outReady,
+    inClosed' = inClosed,
+    outClosed' = outClosed,
+    inFailed' = inFailed,
+    queued' = false,
+    pullsDelivered' = pullsDelivered,
+    pushesSent' = pushesSent,
+    pushesDelivered' = pushesDelivered,
+    completeDelivered' = completeDelivered,
+    failDelivered' = failDelivered,
+    cancelDelivered' = cancelDelivered,
+    pushWithoutPull' = pushWithoutPull,
+    pushAfterCancel' = pushAfterCancel,
+    closedBeforePendingPush' = closedBeforePendingPush,
+  }
+
   action idle: bool = all {
     inClosed,
     outClosed,
@@ -291,6 +316,7 @@ module port_protocol {
     cancelIn,
     deliverCancel,
     deliverCompleteOrFail,
+    dropStaleClosedEvent,
     idle,
   }
 
@@ -372,7 +398,7 @@ module port_protocol {
     failDelivered' = failDelivered,
     cancelDelivered' = cancelDelivered,
     pushWithoutPull' = pushWithoutPull,
-    pushAfterCancel' = true,
+    pushAfterCancel' = (pushAfterCancel or inClosed),
     closedBeforePendingPush' = closedBeforePendingPush,
   }
 

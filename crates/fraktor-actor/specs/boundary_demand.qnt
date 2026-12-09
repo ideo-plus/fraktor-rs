@@ -11,7 +11,8 @@ module boundary_demand {
   // Power-of-two buffer size (4) with requestBatchSize = max(1, 4 / 2) = 2.
   pure val BUF_SIZE: int = 4
   pure val BATCH_SIZE: int = 2
-  // Bounded saturation ceiling modelling Long.MaxValue (Reactive Streams Rule 3.17).
+  // Finite abstraction of Long.MaxValue saturation ceiling (ActorGraphInterpreter.scala:589-592).
+  // Note: onNext (ActorGraphInterpreter.scala:458) always decrements downstreamDemand by 1.
   pure val MAX_DEMAND: int = 10
 
   // BatchingActorInputBoundary state
@@ -180,7 +181,7 @@ module boundary_demand {
     inTotalReceived' = inTotalReceived,
     inUpstreamCompleted' = inUpstreamCompleted,
     inDownstreamCancelled' = inDownstreamCancelled,
-    outDemand' = if (outSaturated or outDemand + n >= MAX_DEMAND) MAX_DEMAND else outDemand + n,
+    outDemand' = if (outDemand + n >= MAX_DEMAND) MAX_DEMAND else outDemand + n,
     outSaturated' = (outSaturated or (outDemand + n >= MAX_DEMAND)),
     outDelivered' = outDelivered,
     outTotalRequested' = outTotalRequested + n,
@@ -213,7 +214,8 @@ module boundary_demand {
     deliveredAfterCancel' = deliveredAfterCancel,
   }
 
-  // ActorGraphInterpreter.scala:457-461 — deliver element to downstream subscriber when demand > 0.
+  // ActorGraphInterpreter.scala:457-461 — deliver element to downstream subscriber when demand > 0;
+  // always decrements downstreamDemand by 1 (no saturation exception on onNext).
   action outDeliverNext: bool = all {
     not(outDownstreamCancelled),
     not(outUpstreamCompleted),
@@ -225,15 +227,15 @@ module boundary_demand {
     inTotalReceived' = inTotalReceived,
     inUpstreamCompleted' = inUpstreamCompleted,
     inDownstreamCancelled' = inDownstreamCancelled,
-    outDemand' = if (outSaturated) MAX_DEMAND else outDemand - 1,
+    outDemand' = outDemand - 1,
     outSaturated' = outSaturated,
     outDelivered' = outDelivered + 1,
     outTotalRequested' = outTotalRequested,
     outDownstreamCancelled' = outDownstreamCancelled,
     outUpstreamCompleted' = outUpstreamCompleted,
     outFailed' = outFailed,
-    deliveredWithoutDemand' = deliveredWithoutDemand,
-    deliveredAfterCancel' = deliveredAfterCancel,
+    deliveredWithoutDemand' = (deliveredWithoutDemand or outDemand <= 0),
+    deliveredAfterCancel' = (deliveredAfterCancel or outDownstreamCancelled),
   }
 
   // ActorGraphInterpreter.scala:517-525 — upstream completes output boundary.
@@ -327,9 +329,9 @@ module boundary_demand {
     inSubscribed implies (inTotalRequested - inTotalReceived + inBufCount <= BUF_SIZE)
 
   val outputNoDeliveryWithoutDemand: bool =
-    not(deliveredWithoutDemand) and (outSaturated or outDelivered <= outTotalRequested)
+    not(deliveredWithoutDemand) and outDelivered <= outTotalRequested
 
-  val outputSaturationIsMonotonic: bool = outSaturated implies outDemand == MAX_DEMAND
+  val outputDemandWithinBounds: bool = 0 <= outDemand and outDemand <= MAX_DEMAND
 
   val outputNoDeliveryAfterCancel: bool = not(deliveredAfterCancel)
 
@@ -340,7 +342,7 @@ module boundary_demand {
     inputBufferNeverOverruns,
     inputRequestedMatchesBufferBudget,
     outputNoDeliveryWithoutDemand,
-    outputSaturationIsMonotonic,
+    outputDemandWithinBounds,
     outputNoDeliveryAfterCancel,
     outputNonPositiveRequestFailsAndCancels,
   }
@@ -409,8 +411,10 @@ module boundary_demand {
     deliveredAfterCancel' = deliveredAfterCancel,
   }
 
-  action bugDecrementSaturatedDemand: bool = all {
-    outSaturated,
+  action bugDemandOverflowWrapsNegative: bool = all {
+    outDemand > 0,
+    not(outDownstreamCancelled),
+    not(outUpstreamCompleted),
     inSubscribed' = inSubscribed,
     inBufCount' = inBufCount,
     inBatchRemaining' = inBatchRemaining,
@@ -418,10 +422,10 @@ module boundary_demand {
     inTotalReceived' = inTotalReceived,
     inUpstreamCompleted' = inUpstreamCompleted,
     inDownstreamCancelled' = inDownstreamCancelled,
-    outDemand' = outDemand - 1,
-    outSaturated' = true,
-    outDelivered' = outDelivered + 1,
-    outTotalRequested' = outTotalRequested,
+    outDemand' = -1,
+    outSaturated' = false,
+    outDelivered' = outDelivered,
+    outTotalRequested' = outTotalRequested + 6,
     outDownstreamCancelled' = outDownstreamCancelled,
     outUpstreamCompleted' = outUpstreamCompleted,
     outFailed' = outFailed,
@@ -446,7 +450,7 @@ module boundary_demand {
     outUpstreamCompleted' = outUpstreamCompleted,
     outFailed' = outFailed,
     deliveredWithoutDemand' = deliveredWithoutDemand,
-    deliveredAfterCancel' = true,
+    deliveredAfterCancel' = (deliveredAfterCancel or outDownstreamCancelled),
   }
 
   action bugNonPositiveRequestLeavesOpen: bool = all {
@@ -502,16 +506,17 @@ module boundary_demand {
         inDownstreamCancelled,
       })
 
-  run outputDemandSaturatesAndStaysUnboundedTest =
+  run outputDemandSaturatesAndDecrementsOnDeliveryTest =
     init
       .then(outRequestPositive(6))
       .then(outRequestPositive(6))
+      .expect(invariant and outSaturated and outDemand == MAX_DEMAND)
       .then(outDeliverNext)
       .then(outCancelDownstream)
       .expect(and {
         invariant,
         outSaturated,
-        outDemand == MAX_DEMAND,
+        outDemand == MAX_DEMAND - 1,
         outDelivered == 1,
       })
 
@@ -550,12 +555,11 @@ module boundary_demand {
       .then(bugDeliverWithoutDemand)
       .expect(not(outputNoDeliveryWithoutDemand) and not(invariant))
 
-  run bugDecrementSaturatedDemandTest =
+  run bugDemandOverflowWrapsNegativeTest =
     init
       .then(outRequestPositive(6))
-      .then(outRequestPositive(6))
-      .then(bugDecrementSaturatedDemand)
-      .expect(not(outputSaturationIsMonotonic) and not(invariant))
+      .then(bugDemandOverflowWrapsNegative)
+      .expect(not(outputDemandWithinBounds) and not(invariant))
 
   run bugDeliverAfterCancelTest =
     init
