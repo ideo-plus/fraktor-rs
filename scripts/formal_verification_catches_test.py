@@ -355,6 +355,28 @@ class ExclusionAndStageRegressionTests(unittest.TestCase):
         self.assertEqual(candidate["excluded_jobs"], ["Quint Verify (PR, shard 1/4)"])
         self.assertEqual(candidate["kept_jobs"], ["Quint Verify (PR, shard 2/4)"])
 
+    def test_violation_shard_before_timeout_shard_is_not_tainted_by_trailing_timeout(self) -> None:
+        run = _quint_verify_run(
+            "pull_request",
+            "j5ik2o/tang-2",
+            jobs=[
+                {"name": "Quint Verify (PR, shard 1/4)", "conclusion": "failure"},
+                {"name": "Quint Verify (PR, shard 2/4)", "conclusion": "failure"},
+            ],
+        )
+        log = "\n".join([
+            "Quint Verify (PR, shard 1/4)\tquint verify\terror: an invariant violated: inv_no_lost",
+            "Quint Verify (PR, shard 2/4)\tquint verify\tTIMEOUT after 600s",
+        ])
+
+        report = extract_from_runs([{**run, "log_text": log}])
+        self.assertEqual(report["candidates_count"], 1)
+        self.assertEqual(report["excluded_count"], 0)
+        candidate = report["candidates"][0]
+        self.assertFalse(candidate["excluded"])
+        self.assertEqual(candidate["excluded_jobs"], ["Quint Verify (PR, shard 2/4)"])
+        self.assertEqual(candidate["kept_jobs"], ["Quint Verify (PR, shard 1/4)"])
+
     def test_timeout_only_failure_stays_excluded(self) -> None:
         run = _quint_verify_run(
             "pull_request",
@@ -401,6 +423,13 @@ class ExclusionAndStageRegressionTests(unittest.TestCase):
         assert scheduled is not None and pull is not None
         self.assertEqual(scheduled.detection_stage, "post-merge")
         self.assertEqual(pull.detection_stage, "ci-pr")
+
+    def test_push_on_feature_branch_is_ci_pr_and_push_on_main_is_post_merge(self) -> None:
+        feature_push = classify_ci_failure(_quint_verify_run("push", "j5ik2o/tang-2"), "error: invariant violated")
+        main_push = classify_ci_failure(_quint_verify_run("push", "main"), "error: invariant violated")
+        assert feature_push is not None and main_push is not None
+        self.assertEqual(feature_push.detection_stage, "ci-pr")
+        self.assertEqual(main_push.detection_stage, "post-merge")
 
 
 class FetchFailedRunsTests(unittest.TestCase):
@@ -463,11 +492,6 @@ class FetchFailedRunsTests(unittest.TestCase):
 
         self.assertNotIn("log_text", runs[0])
         self.assertFalse(any(cmd[1:2] == ["run"] for cmd in calls))
-
-
-if __name__ == "__main__":
-    unittest.main()
-
 
 
 if __name__ == "__main__":

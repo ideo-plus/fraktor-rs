@@ -15,7 +15,7 @@ EVENT_STAGE = {
     "pull_request": "ci-pr",
     "merge_group": "ci-merge-group",
     "schedule": "post-merge",
-    "push": "post-merge",
+    "push": "ci-pr",
 }
 
 MAIN_BRANCH = "main"
@@ -114,10 +114,10 @@ def run_haystack(run: dict[str, Any]) -> str:
 def detection_stage(run: dict[str, Any]) -> str:
     """Return the stage of the run; anything running on `main` is `post-merge`.
 
-    `workflow_dispatch` is a manual run. `Quint Verify` supports it for a Full
-    run on `main`, and a defect found there was already merged, so `main` is
-    never reported as `ci-pr`. A manual run on another branch still runs the
-    PR branch's code, so it falls back to the default `ci-pr`.
+    `workflow_dispatch` is a manual run and `push` runs on any pushed branch.
+    When `headBranch` is `main`, a defect was already merged so it is reported
+    as `post-merge`; on any other branch it runs pre-merge code and falls back
+    to `ci-pr`.
     """
     head_branch = str(run.get("headBranch") or "")
     if MAIN_REF_RE.match(head_branch):
@@ -125,13 +125,21 @@ def detection_stage(run: dict[str, Any]) -> str:
     return EVENT_STAGE.get(str(run.get("event") or "unknown"), "ci-pr")
 
 
-def job_log_section(log_text: str, job: str) -> str:
+def job_log_section(log_text: str, job: str, other_jobs: tuple[str, ...] = ()) -> str:
     """Return the lines of `log_text` that belong to `job`, or "" when it has none."""
     lines = log_text.splitlines()
     section: list[str] = []
     inside = False
     for line in lines:
-        if job in line:
+        if "\t" in line:
+            prefix = line.split("\t", 1)[0]
+            if prefix == job:
+                inside = True
+            elif prefix:
+                inside = False
+        elif any(other in line for other in other_jobs if other != job):
+            inside = False
+        elif job in line:
             inside = True
         if inside:
             section.append(line)
@@ -153,7 +161,7 @@ def split_failed_jobs(run: dict[str, Any], log_text: str) -> tuple[tuple[str, ..
     excluded: list[str] = []
     kept: list[str] = []
     reasons: list[str] = []
-    sections = {job: job_log_section(log_text, job) for job in jobs}
+    sections = {job: job_log_section(log_text, job, jobs) for job in jobs}
     sectioned = any(sections.values())
     for job in jobs:
         # `gh run view --log-failed` prefixes every line with its job name. A log
