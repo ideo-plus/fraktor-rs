@@ -58,13 +58,39 @@ class TargetSelectionTests(unittest.TestCase):
         )
         self.assertEqual([t["name"] for t in selected], ["FraktorBits"])
 
-    def test_receive_timeout_rust_change_selects_restart_history_and_receive_timeout(self) -> None:
+    def test_receive_timeout_rust_change_selects_restart_history_dependents_and_receive_timeout(self) -> None:
         selected = lean_verify_ci.select_targets(
             self.manifest,
             {"crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs"},
             run_all=False,
         )
-        self.assertEqual([t["name"] for t in selected], ["RestartHistory", "ReceiveTimeout"])
+        names = [t["name"] for t in selected]
+        self.assertIn("RestartHistory", names)
+        self.assertIn("ReceiveTimeout", names)
+        for dependent in ("PermitAcquire", "ResizerBounds", "LoggerInit", "TerminationSettle", "FatalDelivery", "CallingThreadLock", "HookOutcomeResolution"):
+            self.assertIn(dependent, names)
+
+    def test_dependency_rust_change_selects_dependent_proofs(self) -> None:
+        selected = lean_verify_ci.select_targets(
+            self.manifest,
+            {"crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs"},
+            run_all=False,
+        )
+        names = [t["name"] for t in selected]
+        self.assertIn("RestartHistory", names)
+        self.assertIn("PermitAcquire", names)
+        self.assertIn("ResizerBounds", names)
+        self.assertIn("LoggerInit", names)
+
+    def test_dependent_proof_change_selects_self_and_extracts_dependency(self) -> None:
+        selected = lean_verify_ci.select_targets(
+            self.manifest,
+            {"tools/lean/PermitAcquire/Proofs.lean"},
+            run_all=False,
+        )
+        self.assertEqual([t["name"] for t in selected], ["PermitAcquire"])
+        extract_targets = lean_verify_ci.resolve_extract_targets(self.manifest, ["PermitAcquire"])
+        self.assertEqual([t["name"] for t in extract_targets], ["RestartHistory", "PermitAcquire"])
 
     def test_shared_lean_path_selects_all_targets(self) -> None:
         for path in ("tools/lean/lakefile.lean", "tools/lean/targets.json", ".github/workflows/lean-verify.yml"):

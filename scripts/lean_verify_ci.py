@@ -67,16 +67,25 @@ def load_manifest(root: Path) -> dict:
             val = target.get(key)
             if not isinstance(val, list) or not all(isinstance(p, str) for p in val):
                 raise ValueError(f"{path}: target {name!r} {key} must be a list of strings")
+        deps = target.get("depends_on", [])
+        if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
+            raise ValueError(f"{path}: target {name!r} depends_on must be a list of strings")
+    for target in targets:
+        name = target["name"]
+        for dep in target.get("depends_on", []):
+            if dep == name or dep not in seen:
+                raise ValueError(f"{path}: target {name!r} has invalid depends_on {dep!r}")
     return data
 
 
 def git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
+
+
+def _commit_exists(root: Path, rev: str) -> bool:
     return subprocess.run(
-        ["git", "-C", str(root), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
+        ["git", "-C", str(root), "cat-file", "-e", f"{rev}^{{commit}}"], capture_output=True, check=False
+    ).returncode == 0
 
 
 def base_commit(root: Path, event: str, merge_group_base: str = "", push_before: str = "") -> str | None:
@@ -86,31 +95,17 @@ def base_commit(root: Path, event: str, merge_group_base: str = "", push_before:
     if event == "merge_group":
         if not merge_group_base:
             raise SystemExit("merge_group.base_sha is empty")
-        probe = subprocess.run(
-            ["git", "-C", str(root), "cat-file", "-e", f"{merge_group_base}^{{commit}}"],
-            capture_output=True,
-            check=False,
-        )
-        if probe.returncode != 0:
+        if not _commit_exists(root, merge_group_base):
             git(root, "fetch", "--no-tags", "--depth=1", "origin", merge_group_base)
         return merge_group_base
     if event == "pull_request":
         git(root, "rev-parse", "--verify", "HEAD^2")
         return git(root, "rev-parse", "--verify", "HEAD^1").strip()
     if event == "push":
-        if push_before and push_before != "0" * 40:
-            probe = subprocess.run(
-                ["git", "-C", str(root), "cat-file", "-e", f"{push_before}^{{commit}}"],
-                capture_output=True,
-                check=False,
-            )
-            if probe.returncode == 0:
-                return push_before
+        if push_before and push_before != "0" * 40 and _commit_exists(root, push_before):
+            return push_before
         parent = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD^1"],
-            capture_output=True,
-            text=True,
-            check=False,
+            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD^1"], capture_output=True, text=True, check=False
         )
         return parent.stdout.strip() if parent.returncode == 0 else None
     raise SystemExit(f"unsupported event: {event}")
@@ -131,12 +126,20 @@ def select_targets(manifest: dict, changed: set[str], *, run_all: bool) -> list[
     shared_patterns = (*WORKFLOW_SHARED_PATHS, *manifest["shared_lean_paths"])
     if any(fnmatchcase(path, pattern) for path in changed for pattern in shared_patterns):
         return list(targets)
-    selected: list[dict] = []
+    selected_names: set[str] = set()
     for target in targets:
         patterns = (*target["rust_paths"], *target["lean_paths"])
         if any(fnmatchcase(path, pattern) for path in changed for pattern in patterns):
-            selected.append(target)
-    return selected
+            selected_names.add(target["name"])
+    changed_flag = True
+    while changed_flag:
+        changed_flag = False
+        for target in targets:
+            name = target["name"]
+            if name not in selected_names and any(dep in selected_names for dep in target.get("depends_on", [])):
+                selected_names.add(name)
+                changed_flag = True
+    return [target for target in targets if target["name"] in selected_names]
 
 
 def resolve_targets(manifest: dict, names: list[str]) -> list[dict]:
@@ -148,6 +151,20 @@ def resolve_targets(manifest: dict, names: list[str]) -> list[dict]:
             raise ValueError(f"unknown Lean target {name!r} in {TARGETS_PATH}")
         resolved.append(target)
     return resolved
+
+
+def resolve_extract_targets(manifest: dict, names: list[str]) -> list[dict]:
+    """Resolve `names` plus all transitive `depends_on` targets in manifest order."""
+    by_name = {target["name"]: target for target in manifest["targets"]}
+    needed: set[str] = set()
+    stack = [target["name"] for target in resolve_targets(manifest, names)]
+    while stack:
+        current = stack.pop()
+        if current in needed:
+            continue
+        needed.add(current)
+        stack.extend(by_name[current].get("depends_on", []))
+    return [target for target in manifest["targets"] if target["name"] in needed]
 
 
 def parse_target_names(targets_json: str) -> list[str]:
@@ -173,16 +190,7 @@ def build_charon_command(charon: Path, target: dict, llbc_path: Path) -> list[st
 
 def build_aeneas_command(aeneas: Path, target: dict, llbc_path: Path, gen_dir: Path) -> list[str]:
     ext = target["extract"]
-    return [
-        str(aeneas),
-        "-backend",
-        "lean",
-        "-no-progress-bar",
-        *ext.get("aeneas_flags", []),
-        "-dest",
-        str(gen_dir),
-        str(llbc_path),
-    ]
+    return [str(aeneas), "-backend", "lean", "-no-progress-bar", *ext.get("aeneas_flags", []), "-dest", str(gen_dir), str(llbc_path)]
 
 
 def check_axioms_output(text: str) -> list[str]:
@@ -229,7 +237,7 @@ def cmd_changes(args: argparse.Namespace) -> int:
 
 def cmd_extract(args: argparse.Namespace) -> int:
     manifest = load_manifest(args.root)
-    targets = resolve_targets(manifest, parse_target_names(args.targets_json))
+    targets = resolve_extract_targets(manifest, parse_target_names(args.targets_json))
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     aeneas_dir = args.aeneas_dir.resolve()
@@ -285,7 +293,7 @@ def diff_targets(root: Path, targets: list[dict], out_dir: Path, diff_file: Path
 
 def cmd_diff(args: argparse.Namespace) -> int:
     manifest = load_manifest(args.root)
-    targets = resolve_targets(manifest, parse_target_names(args.targets_json))
+    targets = resolve_extract_targets(manifest, parse_target_names(args.targets_json))
     has_drift = diff_targets(args.root, targets, args.out_dir.resolve(), args.diff_file.resolve())
     return 1 if has_drift else 0
 
@@ -310,7 +318,7 @@ def sync_generated(root: Path, targets: list[dict], out_dir: Path) -> list[str]:
 
 def cmd_sync_generated(args: argparse.Namespace) -> int:
     manifest = load_manifest(args.root)
-    targets = resolve_targets(manifest, parse_target_names(args.targets_json))
+    targets = resolve_extract_targets(manifest, parse_target_names(args.targets_json))
     sync_generated(args.root, targets, args.out_dir.resolve())
     return 0
 
@@ -373,11 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_changes = sub.add_parser("changes")
-    p_changes.add_argument(
-        "--event",
-        required=True,
-        choices=("pull_request", "merge_group", "push", "workflow_dispatch", "schedule"),
-    )
+    p_changes.add_argument("--event", required=True, choices=("pull_request", "merge_group", "push", "workflow_dispatch", "schedule"))
     p_changes.add_argument("--merge-group-base", default="")
     p_changes.add_argument("--push-before", default="")
     p_changes.add_argument("--github-output", type=Path)

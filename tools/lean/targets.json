@@ -181,6 +181,7 @@
     {
       "name": "TerminationSettle",
       "lake_target": "TerminationSettle",
+      "depends_on": ["RestartHistory"],
       "rust_paths": [
         "crates/fraktor-actor-kernel-domain/src/executor.rs",
         "crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs",
@@ -209,6 +210,7 @@
     {
       "name": "FatalDelivery",
       "lake_target": "FatalDelivery",
+      "depends_on": ["RestartHistory"],
       "rust_paths": [
         "crates/fraktor-actor-kernel-domain/src/executor.rs",
         "crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs"
@@ -236,6 +238,7 @@
     {
       "name": "CallingThreadLock",
       "lake_target": "CallingThreadLock",
+      "depends_on": ["RestartHistory"],
       "rust_paths": [
         "crates/fraktor-actor-kernel-domain/src/executor.rs",
         "crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs"
@@ -263,6 +266,7 @@
     {
       "name": "HookOutcomeResolution",
       "lake_target": "HookOutcomeResolution",
+      "depends_on": ["RestartHistory"],
       "rust_paths": [
         "crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs"
       ],
@@ -288,6 +292,7 @@
     {
       "name": "PermitAcquire",
       "lake_target": "PermitAcquire",
+      "depends_on": ["RestartHistory"],
       "rust_paths": [],
       "lean_paths": [
         "tools/lean/PermitAcquire.lean",
@@ -321,6 +326,7 @@
     {
       "name": "ResizerBounds",
       "lake_target": "ResizerBounds",
+      "depends_on": ["RestartHistory"],
       "rust_paths": [],
       "lean_paths": [
         "tools/lean/ResizerBounds.lean",
@@ -332,6 +338,7 @@
     {
       "name": "LoggerInit",
       "lake_target": "LoggerInit",
+      "depends_on": ["RestartHistory"],
       "rust_paths": [],
       "lean_paths": [
         "tools/lean/LoggerInit.lean",

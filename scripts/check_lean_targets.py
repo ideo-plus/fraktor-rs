@@ -20,6 +20,7 @@ WORKFLOW_PATH = Path(".github/workflows/lean-verify.yml")
 SHARED_LAKE_LIBS = frozenset({"HeavyQueueGuard", "CoreTime"})
 FORBIDDEN_WORKFLOW_ENV = ("CHILD_SELECTION_START", "BITS_START", "LEDGER_START")
 LEAN_LIB_RE = re.compile(r"\blean_lib\s+(?:«([^»]+)»|([A-Za-z_][A-Za-z0-9_]*))")
+LEAN_IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 REQUIRED_EXTRACT_KEYS = (
     "crate_dir",
     "start_from",
@@ -135,6 +136,28 @@ def check_workflow_ssot(root: Path) -> list[str]:
     return errors
 
 
+def check_lean_import_dependencies(root: Path, manifest: dict) -> list[str]:
+    lib_to_name = {target["lake_target"]: target["name"] for target in manifest["targets"]}
+    errors: list[str] = []
+    for target in manifest["targets"]:
+        name = target["name"]
+        declared = set(target.get("depends_on", []))
+        imported_targets: set[str] = set()
+        for pattern in target["lean_paths"]:
+            if not pattern.startswith(f"tools/lean/{target['lake_target']}") and not pattern.startswith("tools/lean/syn-check") and not pattern.startswith("tools/lean/ledger-domain"):
+                continue
+            for path in root.glob(pattern):
+                if not path.is_file() or path.suffix != ".lean":
+                    continue
+                for match in LEAN_IMPORT_RE.finditer(path.read_text(encoding="utf-8")):
+                    dep_name = lib_to_name.get(match.group(1))
+                    if dep_name and dep_name != name:
+                        imported_targets.add(dep_name)
+        for missing in sorted(imported_targets - declared):
+            errors.append(f"targets.json: target {name!r} imports {missing!r} without declaring depends_on")
+    return errors
+
+
 def check_all(root: Path) -> list[str]:
     try:
         manifest = lean_verify_ci.load_manifest(root)
@@ -143,6 +166,7 @@ def check_all(root: Path) -> list[str]:
     return [
         *check_manifest_paths(root, manifest),
         *check_lakefile_sync(root, manifest),
+        *check_lean_import_dependencies(root, manifest),
         *check_workflow_ssot(root),
     ]
 

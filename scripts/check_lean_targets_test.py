@@ -75,6 +75,20 @@ class CheckLeanTargetsTests(unittest.TestCase):
             errors = check_lean_targets.check_workflow_ssot(root)
             self.assertTrue(any("BITS_START" in e for e in errors), errors)
 
+    def test_missing_depends_on_for_cross_target_import_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            copy_minimal_repo(root)
+            proof = root / "tools/lean/PermitAcquire/Proofs.lean"
+            proof.parent.mkdir(parents=True, exist_ok=True)
+            proof.write_text("import RestartHistory.Funs\n", encoding="utf-8")
+            manifest = json.loads((root / "tools/lean/targets.json").read_text(encoding="utf-8"))
+            for target in manifest["targets"]:
+                if target["name"] == "PermitAcquire":
+                    target["depends_on"] = []
+            errors = check_lean_targets.check_lean_import_dependencies(root, manifest)
+            self.assertTrue(any("PermitAcquire" in e and "RestartHistory" in e for e in errors), errors)
+
     def test_invalid_targets_json_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
