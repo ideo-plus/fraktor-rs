@@ -4,9 +4,12 @@ use syn::{
   Expr, Member, Path, Type, TypeParamBound, UnOp,
   visit::{self, Visit},
 };
-use syn_check_judge::replaced_drop::{
-  self, Assign, Binding, BindingKind, Context, FieldDecl, FieldRef, Generic, LOCK_CALLBACK, Name, Place, Root, Step,
-  Trait, TyNode,
+use syn_check_judge::{
+  replaced_drop::{
+    self, Assign, Binding, BindingKind, Context, FieldDecl, FieldRef, Generic, LOCK_CALLBACK, Name, Place, Root, Step,
+    Trait, TyNode,
+  },
+  section_drop::{self, PathFate, SECTION_DROP, SectionCheck},
 };
 
 use super::{
@@ -58,6 +61,57 @@ pub(super) fn replaced_drop(
   };
   let assign = Assign { live, place: place(left, self_struct, &mut names) };
   replaced_drop::judge(&LOCK_CALLBACK, &context, &assign).map(|field| names.name(field).to_string())
+}
+
+/// Lowers one candidate parameter and its control-flow path fates inside a
+/// `with` section, and asks `syn_check_judge::section_drop::judge` whether
+/// dropping the parameter inside the section is a violation (#1424).
+pub(super) fn section_drop_judge(
+  param_name: &str,
+  param_ty: &Type,
+  shadowed: bool,
+  captured_by_value: bool,
+  paths: Vec<PathFate>,
+  cx: &FnContext<'_>,
+) -> Option<String> {
+  let mut names = Names::default();
+  let mut aliases = AliasParts::default();
+  let scope = cx.scope();
+  let hidden: BTreeSet<String> = cx.generics().keys().cloned().collect();
+  let is_reference = is_reference_type(param_ty, scope, cx, 0);
+  let ty: Vec<TyNode> = parts(param_ty, scope, &[], &hidden, cx, &mut aliases, &mut names)
+    .into_iter()
+    .filter_map(|part| match part {
+      | Part::Node(node) => Some(node),
+      | Part::Param(_) => None,
+    })
+    .collect();
+  let check = SectionCheck {
+    param_name: names.id(param_name),
+    is_reference,
+    ty,
+    generics: generics(cx.generics(), &mut names),
+    shadowed,
+    captured_by_value,
+    paths,
+  };
+  section_drop::judge(&SECTION_DROP, &check).map(|id| names.name(id).to_string())
+}
+
+fn is_reference_type(ty: &Type, scope: &ResolveScope, cx: &FnContext<'_>, depth: usize) -> bool {
+  match ty {
+    | Type::Reference(_) => true,
+    | Type::Paren(paren) => is_reference_type(&paren.elem, scope, cx, depth),
+    | Type::Group(group) => is_reference_type(&group.elem, scope, cx, depth),
+    | Type::Path(path) if path.qself.is_none() && depth < 16 => {
+      if let Some((_, alias)) = cx.resolve_alias(scope, &path.path) {
+        is_reference_type(&alias.ty, &alias.scope, cx, depth + 1)
+      } else {
+        false
+      }
+    },
+    | _ => false,
+  }
 }
 
 fn generics(by_param: &BTreeMap<String, BTreeSet<String>>, names: &mut Names) -> Vec<Generic> {
@@ -405,7 +459,11 @@ fn parts(
       if let TypeParamBound::Trait(bound) = bound
         && let Some(segment) = bound.path.segments.last()
       {
-        self.push(Part::Node(TyNode::Bound(trait_of(&segment.ident.to_string()))));
+        let mut kind = trait_of(&segment.ident.to_string());
+        if matches!(kind, Trait::Other) && self.cx.has_closure_supertrait(self.scope, &bound.path) {
+          kind = Trait::Fn;
+        }
+        self.push(Part::Node(TyNode::Bound(kind)));
       }
       visit::visit_type_param_bound(self, bound);
     }

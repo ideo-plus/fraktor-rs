@@ -1,6 +1,7 @@
 mod fn_context;
 mod lowering;
 mod scan;
+mod section_drop;
 mod trait_paths;
 mod type_paths;
 mod user_call;
@@ -78,6 +79,13 @@ struct FileFacts {
   /// the trait it names (`trait Callback: Fn()` gives `Callback` the
   /// supertrait `Fn`, #2007).
   traits:          TraitPaths,
+  /// Functions and methods declared in the file, keyed by name, for tracing
+  /// whether a helper called inside `LockCell::with` stores, returns, or drops
+  /// a closure parameter (#1424).
+  fn_bodies:       BTreeMap<String, Vec<FnBody>>,
+  /// Last path segment of the enclosing `impl` target while collecting
+  /// `fn_bodies`.
+  impl_owner:      Option<String>,
   /// The module the visit is in, as the path of `mod` names from the file.
   module:          Vec<String>,
   /// Names bound by `use`, `mod`, `type`, or `struct` in each enclosing block
@@ -93,6 +101,31 @@ impl FileFacts {
     let id = self.types.resolve_alias(scope, path)?;
     let alias = self.aliases.get(&id)?;
     Some((id, alias))
+  }
+
+  fn record_fn(&mut self, sig: &Signature, body: &Block, owner: Option<String>) {
+    let params = sig
+      .inputs
+      .iter()
+      .filter_map(|arg| match arg {
+        | syn::FnArg::Receiver(_) => None,
+        | syn::FnArg::Typed(typed) => match typed.pat.as_ref() {
+          | syn::Pat::Ident(ident) => Some(Some(ident.ident.to_string())),
+          | _ => Some(None),
+        },
+      })
+      .collect();
+    self.fn_bodies.entry(sig.ident.to_string()).or_default().push(FnBody { owner, params, body: body.clone() });
+  }
+}
+
+fn type_last_ident(ty: &Type) -> Option<String> {
+  match ty {
+    | Type::Path(path) if path.qself.is_none() => path.path.segments.last().map(|seg| seg.ident.to_string()),
+    | Type::Reference(reference) => type_last_ident(&reference.elem),
+    | Type::Paren(paren) => type_last_ident(&paren.elem),
+    | Type::Group(group) => type_last_ident(&group.elem),
+    | _ => None,
   }
 }
 
@@ -120,6 +153,14 @@ struct OwnedField {
   owner: String,
   name:  String,
   ty:    Type,
+}
+
+/// A function or method body in the same file, used to trace closure fate
+/// across helper calls inside `LockCell::with` (#1424).
+pub(super) struct FnBody {
+  pub(super) owner:  Option<String>,
+  pub(super) params: Vec<Option<String>>,
+  pub(super) body:   Block,
 }
 
 /// A type alias: the scope where its body and defaults resolve, its type and
@@ -240,6 +281,36 @@ impl<'ast> Visit<'ast> for FileFacts {
       self.traits.add_use(&self.module, item);
       self.types.add_use(&self.module, item);
     }
+  }
+
+  fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
+    let owner = type_last_ident(&item.self_ty);
+    let previous = core::mem::replace(&mut self.impl_owner, owner);
+    visit::visit_item_impl(self, item);
+    self.impl_owner = previous;
+  }
+
+  fn visit_item_fn(&mut self, item: &'ast ItemFn) {
+    self.record_fn(&item.sig, &item.block, None);
+    let previous = self.impl_owner.take();
+    visit::visit_item_fn(self, item);
+    self.impl_owner = previous;
+  }
+
+  fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
+    self.record_fn(&item.sig, &item.block, self.impl_owner.clone());
+    let previous = self.impl_owner.take();
+    visit::visit_impl_item_fn(self, item);
+    self.impl_owner = previous;
+  }
+
+  fn visit_trait_item_fn(&mut self, item: &'ast TraitItemFn) {
+    if let Some(body) = &item.default {
+      self.record_fn(&item.sig, body, None);
+    }
+    let previous = self.impl_owner.take();
+    visit::visit_trait_item_fn(self, item);
+    self.impl_owner = previous;
   }
 
   fn visit_block(&mut self, block: &'ast Block) {

@@ -271,7 +271,9 @@ fn guard_bindings_of_every_form_are_followed() {
 }
 
 /// #868：差し替えた古い sink を、代入でガードの中で落とす（45、束ねたガード経由の 58、
-/// 別のロックを取り直した束縛の 133、ブロックが返すガードの 138、`if` が返して `unwrap` したガードの 161）。引数の閉包を `with` の
+/// 別のロックを取り直した束縛の 133、ブロックが返すガードの 138、`if` が返して `unwrap` したガードの 161）。
+/// #1424：`with` の区間へ値で持ち込んだ閉包を `.is_ok()` で捨てる `register_held`（69）を報告し、
+/// `.err()` で外へ返す `register_released`（77）は報告しない。引数の閉包を `with` の
 /// 区間の中で呼ぶ（84）。`with` の区間の中の代入で、区間の引数が `dyn` の欄の場所なら古い値を
 /// 区間の中で落とす（93、`is_none` の後の代入の 99 も）。区間の中で引数の閉包を、呼ぶメソッドに
 /// 渡す（120）。ガードの下で `with` を呼ぶと、区間の中の呼び出しはガードの規則で1回だけ報告する
@@ -281,23 +283,22 @@ fn guard_bindings_of_every_form_are_followed() {
 /// `get_or_insert`、`dyn` を持たない欄への代入、束縛したガードそのものの付け替え
 /// （`swap_guards`）、区間から取り出した値で閉包を呼ぶ形（`count_released`）、同じ名前の局所の
 /// 閉包が引数を隠す呼び出し（`call_shadowed`）、`async` の本体の呼び出し（`call_later`）。
-/// #1414 の形（引数の閉包を区間へ持ち込むだけの `register_held`）も報告しない。区間がそれを
-/// 落とすか返すかは呼ばれる側の型で決まり、構文では直した形と見分けられない。
 #[test]
 fn values_dropped_or_closures_called_under_the_lock_are_reported() {
   let found = violations("dropped_under_guard.rs");
   assert_eq!(
     found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
-    vec![45, 58, 84, 93, 99, 120, 133, 138, 154, 161]
+    vec![45, 58, 69, 84, 93, 99, 120, 133, 138, 154, 161]
   );
-  for index in [0, 1, 6, 7, 9] {
+  for index in [0, 1, 7, 8, 10] {
     assert!(found[index].1.contains("`event_sink` の古い値の `Drop`"), "{}", found[index].1);
   }
-  assert!(found[2].1.contains("引数のクロージャ `count`"), "{}", found[2].1);
-  assert!(found[3].1.contains("`sink_cell` の古い値の `Drop`"), "{}", found[3].1);
+  assert!(found[2].1.contains("クロージャ `callback` の `Drop`"), "{}", found[2].1);
+  assert!(found[3].1.contains("引数のクロージャ `count`"), "{}", found[3].1);
   assert!(found[4].1.contains("`sink_cell` の古い値の `Drop`"), "{}", found[4].1);
-  assert!(found[5].1.contains("クロージャ `count`（引数に渡した先で呼ばれる）"), "{}", found[5].1);
-  assert!(found[8].1.contains("クロージャ `count` を呼んでいます"), "{}", found[8].1);
+  assert!(found[5].1.contains("`sink_cell` の古い値の `Drop`"), "{}", found[5].1);
+  assert!(found[6].1.contains("クロージャ `count`（引数に渡した先で呼ばれる）"), "{}", found[6].1);
+  assert!(found[9].1.contains("クロージャ `count` を呼んでいます"), "{}", found[9].1);
 }
 
 /// Resolves structs and type aliases from the declaring module via module paths,
@@ -327,4 +328,19 @@ fn structs_and_aliases_resolve_by_module_path() {
 #[test]
 fn struct_and_alias_identity_edge_cases() {
   assert_eq!(lines("struct_and_alias_identity_edges.rs"), vec![34, 71, 87, 102, 118, 141, 181, 256, 283, 305]);
+}
+
+/// #1424（#1414 のシフトレフト）：利用者の閉包（`F: Fn..`、`impl Fn..`、`Box<dyn Fn..>`）を
+/// 値で `LockCell::with` の閉包へ持ち込み、どれかの道で持たせも返しもしない形を報告する。
+/// 73：`#1414` 修正前と同型（`register_drop` が `None` 腕で落とす）。
+/// 92：ヘルパは返すが `with` の中の `.is_ok()` が捨てる。
+/// 112：`with` の中の `match` の `None` 腕で落とす。
+/// 137：`with` の中の早い `return` で落とす（`impl FnOnce`）。
+/// 163：`Box<dyn FnOnce>` 引数を早い `return` で落とす。
+/// 修正後の `register_return`（84）・`.err()`（101）・`match` の返却（126）・早い `return` の返却（151）・
+/// 無条件の `push`（178）・参照（183）・持ち込まない（188）・シャドウ（196）は報告しない。
+#[test]
+fn closures_dropped_inside_with_section_are_reported() {
+  let found = violations("section_closure_drop.rs");
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![73, 92, 112, 137, 163]);
 }
