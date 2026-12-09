@@ -19,7 +19,14 @@
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::any::{Any, TypeId};
 
-use crate::{actor_ref::ActorRef, context::ErasedMessageAdapter, internal::timer::ActorTimersHandle};
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef as ClassicActorRef;
+use spin::Mutex;
+
+use crate::{
+  actor_ref::ActorRef,
+  context::ErasedMessageAdapter,
+  internal::{supervision::SupervisorSignal, timer::ActorTimersHandle},
+};
 
 /// The registered message adapters, their shared reference, and the timers
 /// of one typed actor.
@@ -31,12 +38,20 @@ pub(crate) struct ActorAdapterState<T: 'static> {
   pub(crate) message_adapters: Vec<(TypeId, ErasedMessageAdapter<T>)>,
   pub(crate) message_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
   pub(crate) timers: Option<Arc<dyn ActorTimersHandle<T>>>,
+  pub(crate) watched_refs: Arc<Mutex<Vec<ClassicActorRef>>>,
+  pub(crate) pending_supervisor_signals: Arc<Mutex<Vec<SupervisorSignal>>>,
 }
 
 impl<T: 'static> ActorAdapterState<T> {
   /// The state of an actor that has registered nothing yet.
-  pub(crate) const fn new() -> Self {
-    Self { message_adapters: Vec::new(), message_adapter_ref: None, timers: None }
+  pub(crate) fn new() -> Self {
+    Self {
+      message_adapters: Vec::new(),
+      message_adapter_ref: None,
+      timers: None,
+      watched_refs: Arc::new(Mutex::new(Vec::new())),
+      pending_supervisor_signals: Arc::new(Mutex::new(Vec::new())),
+    }
   }
 }
 

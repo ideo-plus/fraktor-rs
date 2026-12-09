@@ -258,4 +258,9 @@ impl<T: Send + 'static> ActorSystem<T> {
   pub fn classic(&self) -> &ClassicActorSystem {
     &self.classic
   }
+
+  /// Drives the underlying kernel system until no pending deliveries remain.
+  pub fn run_until_idle(&mut self) {
+    self.classic.run_until_idle();
+  }
 }

@@ -44,4 +44,8 @@ impl<'a, T: 'static> SignalTarget<'a, T> {
   pub fn apply(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Result<Behavior<T>, ActorError> {
     self.nested.interpret_signal(ctx, signal)
   }
+
+  pub(crate) const fn behavior(&self) -> &'a Behavior<T> {
+    self.nested
+  }
 }

@@ -55,6 +55,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «StreamDomain» {}
 
+@[default_target] lean_lib «TypedSupervise» {}
+
 lean_lib «RoundUpModel» {}
 
 lean_exe «round_up_cases» where

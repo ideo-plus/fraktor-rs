@@ -29,7 +29,7 @@ use fraktor_actor_kernel::kernel::actor::scheduler::Cancellable;
 use crate::{
   actor_ref::ActorRef,
   context::{AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
-  internal::timer::TimerSchedulerImpl,
+  internal::{supervision::SupervisorSignal, timer::TimerSchedulerImpl},
   logging::ActorLogger,
 };
 
@@ -128,4 +128,13 @@ pub trait ErasedActorContext {
 
   /// Initiates an `ask` request with its target message type erased.
   fn ask_erased(&mut self, request: AskRequest<Box<dyn Any + Send>>);
+
+  /// Cancels every active timer on this actor.
+  fn cancel_all_timers(&mut self);
+
+  /// Returns the monotonic elapsed time for supervision windows.
+  fn now_monotonic(&self) -> Duration;
+
+  /// Schedules an internal [`SupervisorSignal`].
+  fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable>;
 }

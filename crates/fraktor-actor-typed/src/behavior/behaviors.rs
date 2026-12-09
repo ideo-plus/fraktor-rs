@@ -21,7 +21,7 @@ use alloc::{boxed::Box, sync::Arc};
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 
 use crate::{
-  behavior::{Behavior, BehaviorInterceptor, Signal},
+  behavior::{Behavior, BehaviorInterceptor, Signal, Supervise},
   context::ActorContext,
   internal::behavior::{InterceptorBehavior, ReceiveBehavior},
   stash::StashBuffer,
@@ -334,5 +334,14 @@ impl Behaviors {
     Self::try_setup(move |ctx: &mut dyn ActorContext<T>| {
       InterceptorBehavior::new(Arc::new(interceptor()), behavior.clone()).pre_start(ctx)
     })
+  }
+
+  /// Wraps `wrapped` in a [`Supervise`] builder to attach a
+  /// [`SupervisorStrategy`](crate::behavior::SupervisorStrategy).
+  ///
+  /// Mirrors `Behaviors.supervise`.
+  #[must_use]
+  pub const fn supervise<T: Send + 'static>(wrapped: Behavior<T>) -> Supervise<T> {
+    Supervise::new(wrapped)
   }
 }

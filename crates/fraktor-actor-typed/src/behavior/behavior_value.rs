@@ -22,9 +22,9 @@ use core::fmt;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 
 use crate::{
-  behavior::{BehaviorInterceptor, ExtensibleBehavior, Signal},
+  behavior::{BehaviorInterceptor, DeathPactException, ExtensibleBehavior, Signal},
   context::ActorContext,
-  internal::behavior::InterceptorBehavior,
+  internal::{behavior::InterceptorBehavior, supervision::SupervisorSignal},
 };
 
 /// Builds the behavior a deferred behavior stands for.
@@ -52,6 +52,7 @@ enum Kind<T: 'static> {
   Unhandled,
   Same,
   Stopped,
+  Failed(ActorError),
 }
 
 /// What a behavior is asked to interpret.
@@ -96,11 +97,22 @@ impl<T: 'static> Behavior<T> {
     Self { kind: Kind::Stopped }
   }
 
+  pub(crate) const fn failed(cause: ActorError) -> Self {
+    Self { kind: Kind::Failed(cause) }
+  }
+
+  pub(crate) fn failed_cause(&self) -> Option<&ActorError> {
+    match &self.kind {
+      | Kind::Failed(cause) => Some(cause),
+      | _ => None,
+    }
+  }
+
   /// Returns whether an actor with this behavior keeps running.
   ///
   /// Mirrors `Behavior.isAlive`.
   pub fn is_alive(&self) -> bool {
-    !matches!(self.kind, Kind::Stopped)
+    !matches!(self.kind, Kind::Stopped | Kind::Failed(_))
   }
 
   /// Returns whether this is the `unhandled` behavior.
@@ -221,9 +233,32 @@ impl<T: 'static> Behavior<T> {
   pub fn interpret_signal(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Result<Behavior<T>, ActorError> {
     let result = self.interpret(ctx, Input::Signal(signal))?;
     if let Some(terminated) = signal.terminated() {
-      assert!(!result.is_unhandled(), "death pact with {:?} was triggered", terminated.actor_ref());
+      if result.is_unhandled() {
+        return Err(ActorError::from(DeathPactException::new(terminated.actor_ref().clone())));
+      }
     }
     Ok(result)
+  }
+
+  /// Delivers an internal [`SupervisorSignal`] through any active supervision
+  /// interceptors in this behavior stack.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when a supervised restart or stash replay fails.
+  #[doc(hidden)]
+  pub fn interpret_supervisor_signal(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    signal: SupervisorSignal,
+  ) -> Result<Behavior<T>, ActorError> {
+    match &self.kind {
+      | Kind::Intercepted(behavior) => {
+        let next = behavior.receive_supervisor_signal(ctx, signal)?;
+        next.start(ctx)
+      },
+      | _ => Ok(Behavior::same()),
+    }
   }
 
   fn interpret(&self, ctx: &mut dyn ActorContext<T>, input: Input<'_, T>) -> Result<Behavior<T>, ActorError> {
@@ -231,7 +266,7 @@ impl<T: 'static> Behavior<T> {
       | Kind::Same | Kind::Unhandled => panic!("cannot execute with [{self:?}] as behavior"),
       | Kind::Deferred(_) => panic!("deferred [{self:?}] should not be passed to interpreter"),
       | Kind::Ignore => Ok(Behavior::same()),
-      | Kind::Stopped => Ok(self.clone()),
+      | Kind::Stopped | Kind::Failed(_) => Ok(self.clone()),
       | Kind::Empty => Ok(Behavior::unhandled()),
       | Kind::Extensible(behavior) => {
         let next = match input {
@@ -310,6 +345,7 @@ impl<T: 'static> Clone for Behavior<T> {
       | Kind::Unhandled => Kind::Unhandled,
       | Kind::Same => Kind::Same,
       | Kind::Stopped => Kind::Stopped,
+      | Kind::Failed(cause) => Kind::Failed(cause.clone()),
     };
     Self { kind }
   }
@@ -326,6 +362,7 @@ impl<T: 'static> fmt::Debug for Behavior<T> {
       | Kind::Unhandled => formatter.write_str("Unhandled"),
       | Kind::Same => formatter.write_str("Same"),
       | Kind::Stopped => formatter.write_str("Stopped()"),
+      | Kind::Failed(cause) => write!(formatter, "Failed({cause})"),
     }
   }
 }

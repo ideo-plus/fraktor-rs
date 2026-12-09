@@ -82,6 +82,8 @@ pub struct StubbedActorContext<T: 'static> {
   current_actor_thread: Arc<Mutex<Option<ThreadId>>>,
   message_adapters: Vec<(TypeId, ErasedMessageAdapter<T>)>,
   message_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
+  on_failure: Option<Behavior<T>>,
+  monotonic_now: Duration,
 }
 
 impl<T: Send + 'static> StubbedActorContext<T> {
@@ -116,7 +118,14 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       current_actor_thread: Arc::new(Mutex::new(None)),
       message_adapters: Vec::new(),
       message_adapter_ref: None,
+      on_failure: None,
+      monotonic_now: Duration::ZERO,
     }
+  }
+
+  /// Advances the stubbed monotonic clock used by supervision retry windows.
+  pub fn advance_time(&mut self, delta: Duration) {
+    self.monotonic_now = self.monotonic_now.saturating_add(delta);
   }
 
   /// Returns the path of the user guardian of the stubbed system.
@@ -389,6 +398,8 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
       current_actor_thread: self.current_actor_thread,
       message_adapters,
       message_adapter_ref: self.message_adapter_ref,
+      on_failure: None,
+      monotonic_now: self.monotonic_now,
     }
   }
 }
@@ -485,6 +496,39 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
 
   fn set_logger_name(&mut self, _name: &str) {
     self.check_current_actor_thread();
+  }
+
+  fn keep_behavior_on_failure(&mut self, behavior: &Behavior<T>) -> bool {
+    if self.on_failure.is_some() {
+      return false;
+    }
+    self.on_failure = Some(behavior.clone());
+    true
+  }
+
+  fn forget_behavior_on_failure(&mut self) {
+    self.on_failure = None;
+  }
+
+  fn take_behavior_on_failure(&mut self) -> Option<Behavior<T>> {
+    self.on_failure.take()
+  }
+
+  fn cancel_all_timers(&mut self) {
+    let drained = core::mem::take(&mut *self.active_timers.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    drop(drained);
+  }
+
+  fn now_monotonic(&self) -> Duration {
+    self.monotonic_now
+  }
+
+  fn schedule_supervisor_signal(
+    &mut self,
+    _delay: Duration,
+    _signal: fraktor_actor_typed::internal::supervision::SupervisorSignal,
+  ) -> Arc<dyn Cancellable> {
+    Arc::new(StubbedCancellable::new())
   }
 
   fn timer_scheduler(&mut self) -> TimerScheduler<T>
