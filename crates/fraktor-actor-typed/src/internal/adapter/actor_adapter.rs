@@ -96,10 +96,13 @@ impl<T: Send + 'static> ActorAdapter<T> {
     let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure, &mut self.state, logger);
     let next = current.interpret_message(&mut context, message)?;
     if next.is_unhandled() {
+      self.on_failure = None;
       classic.unhandled(CarriedMessage::<T>::empty());
       return Ok(());
     }
-    self.next(classic, &current, next)
+    self.next(classic, &current, next)?;
+    self.on_failure = None;
+    Ok(())
   }
 
   fn adapt_and_handle(
@@ -124,9 +127,12 @@ impl<T: Send + 'static> ActorAdapter<T> {
     let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure, &mut self.state, logger);
     let next = current.interpret_signal(&mut context, signal)?;
     if next.is_unhandled() {
+      self.on_failure = None;
       return Ok(());
     }
-    self.next(classic, &current, next)
+    self.next(classic, &current, next)?;
+    self.on_failure = None;
+    Ok(())
   }
 
   /// Moves on to `next`, the behavior `current` returned for an input.
@@ -181,6 +187,7 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
       let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
       let mut context = ActorContextAdapter::new(classic, &initial, &mut self.on_failure, &mut self.state, logger);
       self.behavior = initial.clone().start(&mut context)?.validate_as_initial();
+      self.on_failure = None;
     }
     if !self.behavior.is_alive() {
       classic.stop(&classic.self_ref());

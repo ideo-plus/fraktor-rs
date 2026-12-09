@@ -19,11 +19,19 @@
 //! `ActorAdapter` (#2195).
 
 use std::sync::{
-  atomic::{AtomicBool, Ordering},
+  atomic::{AtomicBool, AtomicUsize, Ordering},
   Arc,
 };
 
-use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    actor_ref::ActorRef as ClassicActorRef,
+    logging::{Error as ErrorEvent, LogEvent},
+    supervision::ActorError,
+  },
+  event::EventClass,
+  message::Message,
+};
 use fraktor_actor_typed::{
   behavior::{Behavior, BehaviorInterceptor, Behaviors, ReceiveTarget, Signal, SignalTarget},
   context::ActorContext,
@@ -155,19 +163,36 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
         let current = active_behavior.as_ref().expect("started behavior");
         let sig_outcome = current.interpret_signal(stub.context_mut(), &signal);
 
-        // Drive real ActorAdapter in ActorTestKit to verify Stopped transition on signal error.
-        let adapter_saw_signal = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&adapter_saw_signal);
+        // Drive real ActorAdapter in ActorTestKit and observe real lifecycle
+        // signal delivery, termination/restart completion, and ErrorEvent
+        // publication on EventStream rather than hardcoding `Stopped`.
+        let pre_restart_count = Arc::new(AtomicUsize::new(0));
+        let post_stop_count = Arc::new(AtomicUsize::new(0));
+        let error_event_seen = Arc::new(AtomicBool::new(false));
+        let pre_flag = Arc::clone(&pre_restart_count);
+        let post_flag = Arc::clone(&post_stop_count);
+        let err_flag = Arc::clone(&error_event_seen);
         let err_on_stop = row.action == "postStopErr";
         let err_on_restart = row.action == "preRestartErr";
         let mut kit = ActorTestKit::new("TypedTryReceiveMbtAdapter");
+        let weak = kit.system().classic().downgrade();
+        let err_sub = weak.function_ref("mbt-err-sub", move |_: Option<&ClassicActorRef>, msg: Message| {
+          if let Some(ev) = msg.downcast_ref::<ErrorEvent>() {
+            let text = format!("{} {}", ev.message(), ev.cause_message().unwrap_or_default());
+            if text.contains("adapter_post_stop_err") || text.contains("adapter_pre_restart_err") {
+              err_flag.store(true, Ordering::SeqCst);
+            }
+          }
+        });
+        let _ = kit.system().classic().event_stream().subscribe(Some(err_sub), EventClass::of::<ErrorEvent>());
+
         let behavior = Behaviors::intercept(
           || ForwardingInterceptor,
           Behaviors::try_receive_with_signal(
             move |_ctx, _msg: &'static str| Err(ActorError::custom("adapter_receive_err")),
             move |_ctx, sig| match sig {
               | Signal::PostStop => {
-                flag.store(true, Ordering::SeqCst);
+                post_flag.fetch_add(1, Ordering::SeqCst);
                 if err_on_stop {
                   Err(ActorError::custom("adapter_post_stop_err"))
                 } else {
@@ -175,7 +200,7 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
                 }
               },
               | Signal::PreRestart => {
-                flag.store(true, Ordering::SeqCst);
+                pre_flag.fetch_add(1, Ordering::SeqCst);
                 if err_on_restart {
                   Err(ActorError::custom("adapter_pre_restart_err"))
                 } else {
@@ -193,17 +218,19 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
         };
         let probe = kit.create_test_probe::<()>();
         actor.tell("trigger");
-        if !is_restart {
+        let adapter_stopped_cleanly = if !is_restart {
           probe.expect_terminated(&actor);
+          post_stop_count.load(Ordering::SeqCst) == 1
         } else {
           kit.system().classic().downgrade().run_until_idle();
-        }
-        assert!(adapter_saw_signal.load(Ordering::SeqCst), "ActorAdapter must deliver lifecycle signal");
+          pre_restart_count.load(Ordering::SeqCst) == 1 && post_stop_count.load(Ordering::SeqCst) == 0
+        };
         kit.shutdown_test_kit();
 
+        let observed_signal_err = error_event_seen.load(Ordering::SeqCst) && sig_outcome.is_err();
         active_behavior = Some(Behaviors::stopped());
-        state.phase = String::from("Stopped");
-        if sig_outcome.is_err() {
+        state.phase = String::from(if adapter_stopped_cleanly { "Stopped" } else { "Running" });
+        if observed_signal_err {
           state.signal_err = true;
           state.propagated_err = true;
         }
@@ -256,4 +283,67 @@ fn typed_try_receive_result_rejects_swallowed_receive_err() {
       | other => panic!("{name}: expected divergence at receiveErr, got {other:?}"),
     }
   }
+}
+
+#[test]
+fn recovered_try_unstash_error_clears_on_failure_so_post_stop_reaches_new_behavior() {
+  let b_post_stop = Arc::new(AtomicBool::new(false));
+  let c_post_stop = Arc::new(AtomicBool::new(false));
+  let b_flag = Arc::clone(&b_post_stop);
+  let c_flag = Arc::clone(&c_post_stop);
+
+  let mut kit = ActorTestKit::new("RecoveredUnstashClearsOnFailure");
+  let actor = kit.spawn(Behaviors::with_stash(4, move |stash| {
+    let b_flag = Arc::clone(&b_flag);
+    let c_flag = Arc::clone(&c_flag);
+    Behaviors::try_receive(move |ctx, msg: &'static str| {
+      if msg == "stash" {
+        let _ = stash.stash("boom");
+        Ok(Behaviors::same())
+      } else if msg == "unstash_and_recover" {
+        let b_flag = Arc::clone(&b_flag);
+        let c_flag = Arc::clone(&c_flag);
+        let b = Behaviors::try_receive_with_signal(
+          |_c, _m: &'static str| Err(ActorError::custom("b_failed")),
+          move |_c, sig| {
+            if matches!(sig, Signal::PostStop) {
+              b_flag.store(true, Ordering::SeqCst);
+            }
+            Ok(Behaviors::same())
+          },
+        );
+        let c = Behaviors::receive_with_signal(
+          |_c, m: &'static str| {
+            if m == "stop" {
+              Behaviors::stopped()
+            } else {
+              Behaviors::same()
+            }
+          },
+          move |_c, sig| {
+            if matches!(sig, Signal::PostStop) {
+              c_flag.store(true, Ordering::SeqCst);
+            }
+            Behaviors::same()
+          },
+        );
+        match stash.try_unstash_all(ctx, b) {
+          | Ok(next) => Ok(next),
+          | Err(_) => Ok(c),
+        }
+      } else {
+        Ok(Behaviors::same())
+      }
+    })
+  }));
+
+  let probe = kit.create_test_probe::<()>();
+  actor.tell("stash");
+  actor.tell("unstash_and_recover");
+  actor.tell("stop");
+  probe.expect_terminated(&actor);
+  kit.shutdown_test_kit();
+
+  assert!(c_post_stop.load(Ordering::SeqCst), "recovered behavior C must receive PostStop");
+  assert!(!b_post_stop.load(Ordering::SeqCst), "stale failed unstash behavior B must NOT receive PostStop");
 }
