@@ -31442,10 +31442,10 @@ nodes:
     module: stream-tests
     class: GraphInterpreterSpec
     test_cases_approx: 11
-  status: green
+  status: red
   triage:
-    kind: done
-    reason: "Stage 2B (#1886) で identity・eventLimit・finish 参照解放・カスケード完了に加え、Zip・Broadcast・Merge・Balance 演算子と境界回帰ケースを移植・緑化。"
+    kind: pending
+    reason: "Stage 2B (#1886) で identity・eventLimit・finish 参照解放・カスケード完了に加え Zip・Broadcast・Merge・Balance 演算子と境界回帰ケースの計 11 件を移植・通過済み。pekko-cases-snapshot のケース抽出対象外のため cases.total=null で追跡する。"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: ['eventually']
@@ -31453,7 +31453,7 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: 11
+    total: null
     ported: 11
     passing: 11
     excluded: []
@@ -31461,7 +31461,6 @@ nodes:
     crate: fraktor-stream-testkit
     test_file: crates/fraktor-stream-testkit/tests/graph_interpreter_spec.rs
   goal: null
-  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphMatValueSpec.scala
   name: stream-tests:GraphMatValueSpec
   kind: test
