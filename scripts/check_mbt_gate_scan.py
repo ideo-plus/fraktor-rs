@@ -26,7 +26,7 @@ TEST_ATTR_RE = re.compile(r"#\[(?:[A-Za-z0-9_:]+::)?test\b")
 DRIVER_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bDriver\b")
 STEP_LOOP_HEAD_RE = re.compile(r"\b(?:for|while)\s+[^{;]+\{")
 STEP_CHECK_RE = re.compile(r"\b(?:assert\w*!|Err\s*\(|panic!|bail!|Diverged\b)|\?;")
-COMMENT_OR_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+COMMENT_OR_STRING_RE = re.compile(r'(?:[bc])?r(#*)".*?"\1|"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
 MATCH_HEAD_RE = re.compile(r"\bmatch\s+([^{;]+?)\{")
 ACTION_SCRUTINEE_RE = re.compile(r"\b(?:action|action_taken|action_name|step_action|quint_action|step)\b", re.I)
 STRING_ARM_RE = re.compile(r'"[^"]+"\s*=>')
@@ -72,16 +72,25 @@ def fail(violations: list[Violation], code: str, path: str, detail: str) -> None
 
 
 def strip_comments(text: str) -> str:
-    """Remove `/* ... */` and `// ...` comments while preserving string literals."""
-    return COMMENT_OR_STRING_RE.sub(lambda m: m.group(0) if m.group(0).startswith('"') else "", text)
+    """Remove `/* ... */` and `// ...` comments while preserving string and raw-string literals."""
+    return COMMENT_OR_STRING_RE.sub(lambda m: "" if m.group(0).startswith(("//", "/*")) else m.group(0), text)
+
+
+RAW_STR_START_RE = re.compile(r"(?:[bc])?r(#*)\"")
 
 
 def extract_brace_body(text: str, open_end: int) -> str:
-    """Return the substring inside `{ ... }` starting after `{`, ignoring braces in string/char literals."""
+    """Return the substring inside `{ ... }` starting after `{`, ignoring braces in string/char/raw-string literals."""
     depth = 1
     cursor = open_end
     length = len(text)
     while cursor < length and depth > 0:
+        raw_match = RAW_STR_START_RE.match(text, cursor)
+        if raw_match and (cursor == 0 or not (text[cursor - 1].isalnum() or text[cursor - 1] == "_")):
+            end_delim = '"' + raw_match.group(1)
+            end_pos = text.find(end_delim, raw_match.end())
+            cursor = length if end_pos == -1 else end_pos + len(end_delim)
+            continue
         ch = text[cursor]
         if ch == '"':
             cursor += 1

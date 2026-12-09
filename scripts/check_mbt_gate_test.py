@@ -324,6 +324,18 @@ class MbtGateTests(unittest.TestCase):
             self.root,
             "crates/fraktor-actor/tests/sample_mbt_test.rs",
             'use fraktor_actor::ActorSystem;\n'
+            '#[test]\nfn sample_replays_positive() {\n'
+            '  let mut n = 0; let _ = ActorSystem::new();\n'
+            '  for _ in 0..2 { let _ = r"\\"; n += 1; }\n'
+            '  assert_eq!(n, 2);\n'
+            '}\n#[test]\nfn sample_rejects_mutant() { assert!(true); }\n',
+        )
+        self.assert_fails_with("MISSING_STEP_VERIFICATION", "crates/fraktor-actor/tests/sample_mbt_test.rs")
+
+        write_text(
+            self.root,
+            "crates/fraktor-actor/tests/sample_mbt_test.rs",
+            'use fraktor_actor::ActorSystem;\n'
             '#[test]\nfn sample_replays_positive() { let _ = ActorSystem::new(); for _ in 0..1 { let _ = "}"; assert!(true); } }\n'
             '#[test]\nfn sample_rejects_mutant() { assert!(true); }\n',
         )
