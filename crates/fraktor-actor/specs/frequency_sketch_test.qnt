@@ -14,7 +14,7 @@
 // The `bug*` instances are the negative controls. Each must violate `inv`.
 
 module narrow {
-  import frequency_sketch(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "none").*
+  import frequency_sketch_model(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "none").*
     from "./frequency_sketch"
 
   // Two values on distinct counters: the counts are exact until the maximum.
@@ -77,56 +77,117 @@ module narrow {
 }
 
 module fast {
-  import frequency_sketch(Depth = 4, Width = 16, Slots = 16, MaxCount = 15, ResetSize = 20, Bug = "none").*
+  import frequency_sketch_model(Depth = 4, Width = 16, Slots = 16, MaxCount = 15, ResetSize = 20, Bug = "none").*
     from "./frequency_sketch"
 }
 
 module wide {
-  import frequency_sketch(Depth = 3, Width = 32, Slots = 8, MaxCount = 255, ResetSize = 12, Bug = "none").*
+  import frequency_sketch_model(Depth = 3, Width = 32, Slots = 8, MaxCount = 255, ResetSize = 12, Bug = "none").*
     from "./frequency_sketch"
 }
 
 module noReset {
-  import frequency_sketch(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 0, Bug = "none").*
+  import frequency_sketch_model(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 0, Bug = "none").*
     from "./frequency_sketch"
 }
 
 module single {
-  import frequency_sketch(Depth = 1, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "none").*
+  import frequency_sketch_model(Depth = 1, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "none").*
     from "./frequency_sketch"
 }
 
 module noRows {
-  import frequency_sketch(Depth = 0, Width = 4, Slots = 16, MaxCount = 15, ResetSize = 5, Bug = "none").*
+  import frequency_sketch_model(Depth = 0, Width = 4, Slots = 16, MaxCount = 15, ResetSize = 5, Bug = "none").*
     from "./frequency_sketch"
 }
 
 module bugNoOddAdjust {
-  import frequency_sketch(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "noOddAdjust").*
+  import frequency_sketch_model(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "noOddAdjust").*
     from "./frequency_sketch"
 }
 
 module bugNoSaturation {
-  import frequency_sketch(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "noSaturation").*
+  import frequency_sketch_model(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "noSaturation").*
     from "./frequency_sketch"
 }
 
 module bugStaleSize {
-  import frequency_sketch(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "staleSize").*
+  import frequency_sketch_model(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "staleSize").*
     from "./frequency_sketch"
 }
 
 module bugFirstRowSize {
-  import frequency_sketch(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "firstRowSize").*
+  import frequency_sketch_model(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "firstRowSize").*
     from "./frequency_sketch"
 }
 
 module bugCountSaturated {
-  import frequency_sketch(Depth = 1, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "countSaturated").*
+  import frequency_sketch_model(Depth = 1, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "countSaturated").*
     from "./frequency_sketch"
 }
 
 module bugMaxFrequency {
-  import frequency_sketch(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "maxFrequency").*
+  import frequency_sketch_model(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "maxFrequency").*
     from "./frequency_sketch"
+}
+
+module frequency_sketch_test {
+  import frequency_sketch_model(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "none").*
+    from "./frequency_sketch"
+
+  val invariant = inv
+
+  run incrementCountersToMaxValueTest =
+    init
+      .then(all {
+        place' = Set((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1))
+          .mapBy(k => if (k._1 == 0) 1 else 2),
+        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, ghost' = ghost, saturated' = saturated,
+      })
+      .then(increment(0))
+      .then(increment(0))
+      .then(increment(0))
+      .then(increment(0))
+      .then(increment(0))
+      .then(all {
+        assert(frequency(0) == 3),
+        assert(updatedSize == 3),
+        assert(saturated == Set((0, 1), (1, 1))),
+        assert(inv),
+        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, ghost' = ghost,
+        saturated' = saturated,
+      })
+
+  run resetHalvesAndAdjustsForOddCountersTest =
+    init
+      .then(all {
+        place' = Set((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1))
+          .mapBy(k => if (k._1 == 3) 3 else k._1),
+        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, ghost' = ghost, saturated' = saturated,
+      })
+      .then(increment(0))
+      .then(increment(0))
+      .then(increment(0))
+      .then(increment(1))
+      .then(increment(1))
+      .then(increment(1))
+      .then(increment(2))
+      .then(increment(2))
+      .then(increment(2))
+      .then(all {
+        assert(updatedSize == 9),
+        assert(saturated == Set()),
+        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, ghost' = ghost,
+        saturated' = saturated,
+      })
+      .then(increment(3))
+      .then(all {
+        assert(updatedSize == 3),
+        assert(rowSizes == List(3, 3)),
+        assert(frequency(0) == 1),
+        assert(frequency(3) == 0),
+        assert(inv),
+        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, ghost' = ghost,
+        saturated' = saturated,
+      })
 }

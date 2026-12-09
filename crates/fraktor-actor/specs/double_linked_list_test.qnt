@@ -5,7 +5,7 @@
 // looked up by its node number alone; it is the negative control and must
 // violate `handlesNameExactlyTheGhostNodes`.
 module fixed {
-  import double_linked_list(IgnoreList = false).* from "./double_linked_list"
+  import double_linked_list_model(IgnoreList = false).* from "./double_linked_list"
 
   // A handle of list 1 with the same node number as a node of list 0 does not
   // name that node.
@@ -73,5 +73,69 @@ module fixed {
 }
 
 module buggy {
-  import double_linked_list(IgnoreList = true).* from "./double_linked_list"
+  import double_linked_list_model(IgnoreList = true).* from "./double_linked_list"
+}
+
+module double_linked_list_test {
+  import double_linked_list_model(IgnoreList = false).* from "./double_linked_list"
+
+  val invariant = inv
+
+  run foreignHandleWithTheSameNumberIsNotFoundTest =
+    init
+      .then(appendValue(0, 1))
+      .then(appendValue(1, 2))
+      .then(all {
+        assert(issued.contains({ list: 1, n: 0 })),
+        assert(not(found(lists.get(0), { list: 1, n: 0 }))),
+        assert(inv),
+        lists' = lists, ghost' = ghost, issued' = issued, issueCount' = issueCount, resultOk' = resultOk,
+      })
+
+  run removedHandleIsNotFoundAndNotReusedTest =
+    init
+      .then(appendValue(0, 1))
+      .then(removeNode(0, { list: 0, n: 0 }))
+      .then(appendValue(0, 1))
+      .then(all {
+        assert(not(found(lists.get(0), { list: 0, n: 0 }))),
+        assert(keysOf(ghost.get(0)) == List({ list: 0, n: 1 })),
+        assert(inv),
+        lists' = lists, ghost' = ghost, issued' = issued, issueCount' = issueCount, resultOk' = resultOk,
+      })
+
+  run moveElementsToBackTest =
+    init
+      .then(appendValue(0, 2))
+      .then(appendValue(0, 1))
+      .then(appendValue(0, 0))
+      .then(moveToBack(0, { list: 0, n: 2 }))
+      .then(moveToBack(0, { list: 0, n: 1 }))
+      .then(moveToBack(0, { list: 0, n: 0 }))
+      .then(all {
+        assert(keysOf(ghost.get(0)) == List({ list: 0, n: 2 }, { list: 0, n: 1 }, { list: 0, n: 0 })),
+        assert(inv),
+        lists' = lists, ghost' = ghost, issued' = issued, issueCount' = issueCount, resultOk' = resultOk,
+      })
+
+  run findNextElementOrElseInsertTest =
+    init
+      .then(prependValue(0, 2))
+      .then(prependValue(0, 2))
+      .then(prependValue(0, 0))
+      .then(prependValue(0, 0))
+      .then(findOrElseInsert(0, Forward, { list: 0, n: 3 }, 0, 2, 1))
+      .then(all {
+        assert(issueCount == 4),
+        assert(resultOk),
+        lists' = lists, ghost' = ghost, issued' = issued, issueCount' = issueCount, resultOk' = resultOk,
+      })
+      .then(findOrElseInsert(0, Forward, { list: 0, n: 3 }, 0, 1, 1))
+      .then(all {
+        assert(issueCount == 5),
+        assert(keysOf(ghost.get(0)) == List({ list: 0, n: 3 }, { list: 0, n: 2 }, { list: 0, n: 4 }, { list: 0, n: 1 }, { list: 0, n: 0 })),
+        assert(valuesOf(ghost.get(0)) == List(0, 0, 1, 2, 2)),
+        assert(inv),
+        lists' = lists, ghost' = ghost, issued' = issued, issueCount' = issueCount, resultOk' = resultOk,
+      })
 }

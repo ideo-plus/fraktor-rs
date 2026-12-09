@@ -53,11 +53,11 @@ struct GEntry {
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct DoubleLinkedListState {
-  #[serde(rename = "fixed::double_linked_list::ghost")]
+  #[serde(rename = "fixed::double_linked_list_model::ghost")]
   ghost: BTreeMap<i64, Vec<GEntry>>,
-  #[serde(rename = "fixed::double_linked_list::issueCount")]
+  #[serde(rename = "fixed::double_linked_list_model::issueCount")]
   issue_count: i64,
-  #[serde(rename = "fixed::double_linked_list::resultOk")]
+  #[serde(rename = "fixed::double_linked_list_model::resultOk")]
   result_ok: bool,
 }
 

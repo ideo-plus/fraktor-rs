@@ -33,21 +33,21 @@ use crate::kernel::tests::{
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct NarrowState {
-  #[serde(rename = "narrow::frequency_sketch::counters")]
+  #[serde(rename = "narrow::frequency_sketch_model::counters")]
   counters: Vec<Vec<i64>>,
-  #[serde(rename = "narrow::frequency_sketch::rowSizes")]
+  #[serde(rename = "narrow::frequency_sketch_model::rowSizes")]
   row_sizes: Vec<i64>,
-  #[serde(rename = "narrow::frequency_sketch::updatedSize")]
+  #[serde(rename = "narrow::frequency_sketch_model::updatedSize")]
   updated_size: i64,
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct WideState {
-  #[serde(rename = "wide::frequency_sketch::counters")]
+  #[serde(rename = "wide::frequency_sketch_model::counters")]
   counters: Vec<Vec<i64>>,
-  #[serde(rename = "wide::frequency_sketch::rowSizes")]
+  #[serde(rename = "wide::frequency_sketch_model::rowSizes")]
   row_sizes: Vec<i64>,
-  #[serde(rename = "wide::frequency_sketch::updatedSize")]
+  #[serde(rename = "wide::frequency_sketch_model::updatedSize")]
   updated_size: i64,
 }
 

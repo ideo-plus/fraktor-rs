@@ -129,7 +129,7 @@ impl ModelEntry {
     std::fs::create_dir_all(&dir).expect("create the model directory");
     std::fs::write(dir.join(format!("{model}.qnt")), text).expect("copy the model");
     let entry = dir.join("entry.qnt");
-    std::fs::write(&entry, format!("module {main} {{\n  import {model}({params}).* from \"./{model}\"\n}}\n"))
+    std::fs::write(&entry, format!("module {main} {{\n  import {model}_model({params}).* from \"./{model}\"\n}}\n"))
       .expect("write the entry module");
     let spec = entry.to_str().expect("a UTF-8 temporary path").to_string();
     Self { dir, spec }

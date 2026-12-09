@@ -28,4 +28,8 @@ module child_order {
     decision.granted and decision.counts == Map(0 -> round, 1 -> round)
   else
     not(decision.granted) and decision.counts == Map(0 -> 2, 1 -> 1)
+
+  val invariant = history
+
+  run childOrderTest = init.then(step).then(step).expect(history)
 }
