@@ -205,7 +205,19 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
       "{run_name} step {idx} ({}) outUpstreamCompleted",
       row.action
     );
+    assert_eq!(
+      sub.completed.load(Ordering::SeqCst),
+      row.out_upstream_completed && !row.out_failed,
+      "{run_name} step {idx} ({}) subscriber on_complete delivered",
+      row.action
+    );
     assert_eq!(out.is_failed(), row.out_failed, "{run_name} step {idx} ({}) outFailed", row.action);
+    assert_eq!(
+      !sub.errors.lock().unwrap().is_empty(),
+      row.out_failed,
+      "{run_name} step {idx} ({}) subscriber on_error delivered",
+      row.action
+    );
   }
 }
 
