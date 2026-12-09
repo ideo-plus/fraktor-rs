@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Clean-room Quint specification of a single GraphInterpreter connection's
-// port protocol (Pekko v2.0.0, commit 9fbd2283b1cf701c90a1223bf621942c191db61f).
+// port protocol including Stage 2 event chasing (Pekko v2.0.0,
+// commit 9fbd2283b1cf701c90a1223bf621942c191db61f).
 //
 // Sources:
-//   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:46-58,646-728,884-935
+//   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:46-58,646-728,870-935
 //   - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:735-752,872-893
+//   - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/ChasingEventsSpec.scala:101-129
 module port_protocol {
   var inReady: bool
   var pulling: bool
@@ -14,6 +16,8 @@ module port_protocol {
   var outClosed: bool
   var inFailed: bool
   var queued: bool
+  var chasedPush: bool
+  var chasedPull: bool
 
   var pullsDelivered: int
   var pushesSent: int
@@ -35,6 +39,8 @@ module port_protocol {
     outClosed' = false,
     inFailed' = false,
     queued' = false,
+    chasedPush' = false,
+    chasedPull' = false,
     pullsDelivered' = 0,
     pushesSent' = 0,
     pushesDelivered' = 0,
@@ -46,10 +52,12 @@ module port_protocol {
     closedBeforePendingPush' = false,
   }
 
-  // GraphStage.scala:735-752 — downstream pulls inlet when InReady and not InClosed.
+  // GraphStage.scala:735-752 — downstream pulls inlet when InReady and not InClosed (queued path).
   action pullIn: bool = all {
     inReady,
     not(inClosed),
+    not(chasedPush),
+    not(chasedPull),
     inReady' = false,
     pulling' = true,
     pushing' = pushing,
@@ -58,6 +66,37 @@ module port_protocol {
     outClosed' = outClosed,
     inFailed' = inFailed,
     queued' = if (not(outClosed)) true else queued,
+    chasedPush' = chasedPush,
+    chasedPull' = chasedPull,
+    pullsDelivered' = pullsDelivered,
+    pushesSent' = pushesSent,
+    pushesDelivered' = pushesDelivered,
+    completeDelivered' = completeDelivered,
+    failDelivered' = failDelivered,
+    cancelDelivered' = cancelDelivered,
+    pushWithoutPull' = pushWithoutPull,
+    pushAfterCancel' = pushAfterCancel,
+    closedBeforePendingPush' = closedBeforePendingPush,
+  }
+
+  // GraphInterpreter.scala:877-882 — downstream pulls inlet into chasedPull slot when not queued.
+  action pullInChased: bool = all {
+    inReady,
+    not(inClosed),
+    not(outClosed),
+    not(queued),
+    not(chasedPush),
+    not(chasedPull),
+    inReady' = false,
+    pulling' = true,
+    pushing' = pushing,
+    outReady' = outReady,
+    inClosed' = inClosed,
+    outClosed' = outClosed,
+    inFailed' = inFailed,
+    queued' = false,
+    chasedPush' = false,
+    chasedPull' = true,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -83,6 +122,8 @@ module port_protocol {
     outClosed' = outClosed,
     inFailed' = inFailed,
     queued' = false,
+    chasedPush' = chasedPush,
+    chasedPull' = chasedPull,
     pullsDelivered' = pullsDelivered + 1,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -94,11 +135,40 @@ module port_protocol {
     closedBeforePendingPush' = closedBeforePendingPush,
   }
 
-  // GraphStage.scala:872-893 — upstream pushes outlet when OutReady and neither side closed.
+  // GraphInterpreter.scala:554-564,720-728 — deliver chased PULL directly without queue.
+  action deliverChasedPull: bool = all {
+    chasedPull,
+    pulling,
+    not(outClosed),
+    not(inClosed),
+    inReady' = inReady,
+    pulling' = false,
+    pushing' = pushing,
+    outReady' = true,
+    inClosed' = inClosed,
+    outClosed' = outClosed,
+    inFailed' = inFailed,
+    queued' = queued,
+    chasedPush' = chasedPush,
+    chasedPull' = false,
+    pullsDelivered' = pullsDelivered + 1,
+    pushesSent' = pushesSent,
+    pushesDelivered' = pushesDelivered,
+    completeDelivered' = completeDelivered,
+    failDelivered' = failDelivered,
+    cancelDelivered' = cancelDelivered,
+    pushWithoutPull' = pushWithoutPull,
+    pushAfterCancel' = pushAfterCancel,
+    closedBeforePendingPush' = closedBeforePendingPush,
+  }
+
+  // GraphStage.scala:872-893 — upstream pushes outlet when OutReady and neither side closed (queued path).
   action pushOut: bool = all {
     outReady,
     not(outClosed),
     not(inClosed),
+    not(chasedPush),
+    not(chasedPull),
     inReady' = inReady,
     pulling' = pulling,
     pushing' = true,
@@ -107,6 +177,37 @@ module port_protocol {
     outClosed' = outClosed,
     inFailed' = inFailed,
     queued' = true,
+    chasedPush' = chasedPush,
+    chasedPull' = chasedPull,
+    pullsDelivered' = pullsDelivered,
+    pushesSent' = pushesSent + 1,
+    pushesDelivered' = pushesDelivered,
+    completeDelivered' = completeDelivered,
+    failDelivered' = failDelivered,
+    cancelDelivered' = cancelDelivered,
+    pushWithoutPull' = pushWithoutPull,
+    pushAfterCancel' = pushAfterCancel,
+    closedBeforePendingPush' = closedBeforePendingPush,
+  }
+
+  // GraphInterpreter.scala:870-875 — upstream pushes outlet into chasedPush slot.
+  action pushOutChased: bool = all {
+    outReady,
+    not(outClosed),
+    not(inClosed),
+    not(queued),
+    not(chasedPush),
+    not(chasedPull),
+    inReady' = inReady,
+    pulling' = pulling,
+    pushing' = true,
+    outReady' = false,
+    inClosed' = inClosed,
+    outClosed' = outClosed,
+    inFailed' = inFailed,
+    queued' = false,
+    chasedPush' = true,
+    chasedPull' = false,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent + 1,
     pushesDelivered' = pushesDelivered,
@@ -132,6 +233,8 @@ module port_protocol {
     outClosed' = outClosed,
     inFailed' = inFailed,
     queued' = outClosed,
+    chasedPush' = chasedPush,
+    chasedPull' = chasedPull,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered + 1,
@@ -143,7 +246,34 @@ module port_protocol {
     closedBeforePendingPush' = closedBeforePendingPush,
   }
 
-  // GraphInterpreter.scala:884-897 — upstream completes outlet.
+  // GraphInterpreter.scala:541-551,709-717 — deliver chased PUSH directly without queue.
+  action deliverChasedPush: bool = all {
+    chasedPush,
+    pushing,
+    not(inClosed),
+    not(outClosed),
+    inReady' = true,
+    pulling' = pulling,
+    pushing' = false,
+    outReady' = outReady,
+    inClosed' = inClosed,
+    outClosed' = outClosed,
+    inFailed' = inFailed,
+    queued' = queued,
+    chasedPush' = false,
+    chasedPull' = chasedPull,
+    pullsDelivered' = pullsDelivered,
+    pushesSent' = pushesSent,
+    pushesDelivered' = pushesDelivered + 1,
+    completeDelivered' = completeDelivered,
+    failDelivered' = failDelivered,
+    cancelDelivered' = cancelDelivered,
+    pushWithoutPull' = pushWithoutPull,
+    pushAfterCancel' = (pushAfterCancel or inClosed),
+    closedBeforePendingPush' = closedBeforePendingPush,
+  }
+
+  // GraphInterpreter.scala:884-897 — upstream completes outlet; aborts chasedPush and re-enqueues.
   action completeOut: bool = all {
     not(outClosed),
     inReady' = inReady,
@@ -153,7 +283,11 @@ module port_protocol {
     inClosed' = inClosed,
     outClosed' = true,
     inFailed' = inFailed,
-    queued' = if (not(inClosed) and not(pushing) and not(pulling)) true else queued,
+    queued' = if (chasedPush) true
+      else if (not(inClosed) and not(pushing) and not(pulling)) true
+      else queued,
+    chasedPush' = false,
+    chasedPull' = chasedPull,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -165,7 +299,7 @@ module port_protocol {
     closedBeforePendingPush' = closedBeforePendingPush,
   }
 
-  // GraphInterpreter.scala:900-917 — upstream fails outlet.
+  // GraphInterpreter.scala:900-917 — upstream fails outlet; aborts chasedPush and re-enqueues.
   action failOut: bool = all {
     not(outClosed),
     inReady' = inReady,
@@ -175,7 +309,11 @@ module port_protocol {
     inClosed' = inClosed,
     outClosed' = true,
     inFailed' = if (not(inClosed)) true else inFailed,
-    queued' = if (not(inClosed) and not(pulling) and not(pushing)) true else queued,
+    queued' = if (not(inClosed) and chasedPush) true
+      else if (not(inClosed) and not(pulling) and not(pushing)) true
+      else queued,
+    chasedPush' = false,
+    chasedPull' = chasedPull,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -187,7 +325,7 @@ module port_protocol {
     closedBeforePendingPush' = closedBeforePendingPush,
   }
 
-  // GraphInterpreter.scala:920-935 — downstream cancels inlet.
+  // GraphInterpreter.scala:920-935 — downstream cancels inlet; aborts chasedPull and re-enqueues.
   action cancelIn: bool = all {
     not(inClosed),
     inReady' = inReady,
@@ -197,7 +335,11 @@ module port_protocol {
     inClosed' = true,
     outClosed' = outClosed,
     inFailed' = inFailed,
-    queued' = if (not(outClosed) and not(pulling) and not(pushing)) true else queued,
+    queued' = if (not(outClosed) and chasedPull) true
+      else if (not(outClosed) and not(pulling) and not(pushing)) true
+      else queued,
+    chasedPush' = chasedPush,
+    chasedPull' = false,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -222,6 +364,8 @@ module port_protocol {
     outClosed' = true,
     inFailed' = inFailed,
     queued' = false,
+    chasedPush' = false,
+    chasedPull' = false,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -247,6 +391,8 @@ module port_protocol {
     outClosed' = outClosed,
     inFailed' = inFailed,
     queued' = false,
+    chasedPush' = false,
+    chasedPull' = false,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -272,6 +418,8 @@ module port_protocol {
     outClosed' = outClosed,
     inFailed' = inFailed,
     queued' = false,
+    chasedPush' = false,
+    chasedPull' = false,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -287,6 +435,8 @@ module port_protocol {
     inClosed,
     outClosed,
     not(queued),
+    not(chasedPush),
+    not(chasedPull),
     inReady' = inReady,
     pulling' = pulling,
     pushing' = pushing,
@@ -295,6 +445,8 @@ module port_protocol {
     outClosed' = outClosed,
     inFailed' = inFailed,
     queued' = queued,
+    chasedPush' = chasedPush,
+    chasedPull' = chasedPull,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -308,9 +460,13 @@ module port_protocol {
 
   action step = any {
     pullIn,
+    pullInChased,
     deliverPull,
+    deliverChasedPull,
     pushOut,
+    pushOutChased,
     deliverPush,
+    deliverChasedPush,
     completeOut,
     failOut,
     cancelIn,
@@ -345,6 +501,13 @@ module port_protocol {
 
   val failedFlagRequiresOutClosed: bool = inFailed implies outClosed
 
+  val noChasedPushWhenClosed: bool = not(chasedPush and outClosed)
+
+  val noChasedPullWhenCancelled: bool = not(chasedPull and inClosed)
+
+  val chaseMutuallyExclusiveWithQueue: bool =
+    ((chasedPush or chasedPull) implies not(queued)) and not(chasedPush and chasedPull)
+
   val invariant = and {
     atMostOneActivePhase,
     noPushWithoutPull,
@@ -352,6 +515,9 @@ module port_protocol {
     pendingPushDeliveredBeforeClose,
     terminalSignalAtMostOnce,
     failedFlagRequiresOutClosed,
+    noChasedPushWhenClosed,
+    noChasedPullWhenCancelled,
+    chaseMutuallyExclusiveWithQueue,
   }
 
   // --- Negative-control defect actions (not in step) ---
@@ -368,6 +534,8 @@ module port_protocol {
     outClosed' = outClosed,
     inFailed' = inFailed,
     queued' = true,
+    chasedPush' = chasedPush,
+    chasedPull' = chasedPull,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent + 1,
     pushesDelivered' = pushesDelivered,
@@ -391,6 +559,8 @@ module port_protocol {
     outClosed' = outClosed,
     inFailed' = inFailed,
     queued' = false,
+    chasedPush' = chasedPush,
+    chasedPull' = chasedPull,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered + 1,
@@ -415,6 +585,8 @@ module port_protocol {
     outClosed' = outClosed,
     inFailed' = inFailed,
     queued' = false,
+    chasedPush' = chasedPush,
+    chasedPull' = chasedPull,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -436,6 +608,8 @@ module port_protocol {
     outClosed' = outClosed,
     inFailed' = inFailed,
     queued' = queued,
+    chasedPush' = chasedPush,
+    chasedPull' = chasedPull,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -458,6 +632,8 @@ module port_protocol {
     outClosed' = outClosed,
     inFailed' = inFailed,
     queued' = true,
+    chasedPush' = chasedPush,
+    chasedPull' = chasedPull,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -479,6 +655,56 @@ module port_protocol {
     outClosed' = false,
     inFailed' = true,
     queued' = true,
+    chasedPush' = chasedPush,
+    chasedPull' = chasedPull,
+    pullsDelivered' = pullsDelivered,
+    pushesSent' = pushesSent,
+    pushesDelivered' = pushesDelivered,
+    completeDelivered' = completeDelivered,
+    failDelivered' = failDelivered,
+    cancelDelivered' = cancelDelivered,
+    pushWithoutPull' = pushWithoutPull,
+    pushAfterCancel' = pushAfterCancel,
+    closedBeforePendingPush' = closedBeforePendingPush,
+  }
+
+  action bugLoseCloseOnChasedPush: bool = all {
+    chasedPush,
+    not(outClosed),
+    inReady' = inReady,
+    pulling' = pulling,
+    pushing' = pushing,
+    outReady' = outReady,
+    inClosed' = inClosed,
+    outClosed' = true,
+    inFailed' = inFailed,
+    queued' = false,
+    chasedPush' = true,
+    chasedPull' = chasedPull,
+    pullsDelivered' = pullsDelivered,
+    pushesSent' = pushesSent,
+    pushesDelivered' = pushesDelivered,
+    completeDelivered' = completeDelivered,
+    failDelivered' = failDelivered,
+    cancelDelivered' = cancelDelivered,
+    pushWithoutPull' = pushWithoutPull,
+    pushAfterCancel' = pushAfterCancel,
+    closedBeforePendingPush' = closedBeforePendingPush,
+  }
+
+  action bugLoseCancelOnChasedPull: bool = all {
+    chasedPull,
+    not(inClosed),
+    inReady' = inReady,
+    pulling' = pulling,
+    pushing' = pushing,
+    outReady' = outReady,
+    inClosed' = true,
+    outClosed' = outClosed,
+    inFailed' = inFailed,
+    queued' = false,
+    chasedPush' = chasedPush,
+    chasedPull' = true,
     pullsDelivered' = pullsDelivered,
     pushesSent' = pushesSent,
     pushesDelivered' = pushesDelivered,
@@ -544,6 +770,36 @@ module port_protocol {
         outClosed,
       })
 
+  run chasedPushThenCompleteReenqueuesTest =
+    init
+      .then(pullInChased)
+      .then(deliverChasedPull)
+      .then(pushOutChased)
+      .then(completeOut)
+      .expect(invariant and not(chasedPush) and queued and outClosed)
+      .then(deliverPush)
+      .then(deliverCompleteOrFail)
+      .expect(invariant and pushesDelivered == 1 and completeDelivered == 1)
+
+  run chasedPushThenFailReenqueuesTest =
+    init
+      .then(pullInChased)
+      .then(deliverChasedPull)
+      .then(pushOutChased)
+      .then(failOut)
+      .expect(invariant and not(chasedPush) and queued and outClosed and inFailed)
+      .then(deliverPush)
+      .then(deliverCompleteOrFail)
+      .expect(invariant and pushesDelivered == 1 and failDelivered == 1)
+
+  run chasedPullThenCancelReenqueuesTest =
+    init
+      .then(pullInChased)
+      .then(cancelIn)
+      .expect(invariant and not(chasedPull) and queued and inClosed)
+      .then(deliverCancel)
+      .expect(invariant and cancelDelivered == 1 and inClosed and outClosed)
+
   // --- Negative-control runs ---
 
   run bugPushWithoutPullTest =
@@ -585,4 +841,18 @@ module port_protocol {
     init
       .then(bugFailWithoutOutClosed)
       .expect(not(failedFlagRequiresOutClosed) and not(invariant))
+
+  run bugLoseCloseOnChasedPushTest =
+    init
+      .then(pullInChased)
+      .then(deliverChasedPull)
+      .then(pushOutChased)
+      .then(bugLoseCloseOnChasedPush)
+      .expect(not(noChasedPushWhenClosed) and not(invariant))
+
+  run bugLoseCancelOnChasedPullTest =
+    init
+      .then(pullInChased)
+      .then(bugLoseCancelOnChasedPull)
+      .expect(not(noChasedPullWhenCancelled) and not(invariant))
 }

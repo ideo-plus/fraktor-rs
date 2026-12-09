@@ -22,7 +22,7 @@ use core::{
   fmt,
 };
 
-use fraktor_actor_kernel::kernel::{actor::actor_ref::ActorRef as ClassicActorRef, actor::Props};
+use fraktor_actor_kernel::kernel::actor::{actor_ref::ActorRef as ClassicActorRef, supervision::ActorError, Props};
 
 use crate::{
   behavior::Behavior,
@@ -58,7 +58,7 @@ pub struct ChildBehavior {
 trait ErasedBehavior: Send + Sync {
   fn as_any(&self) -> &dyn Any;
 
-  fn start(&self, context: &mut dyn ErasedActorContext) -> Box<dyn Any + Send>;
+  fn start(&self, context: &mut dyn ErasedActorContext) -> Result<Box<dyn Any + Send>, ActorError>;
 
   fn classic_props(&self) -> Props;
 }
@@ -68,9 +68,9 @@ impl<U: Send + 'static> ErasedBehavior for Behavior<U> {
     self
   }
 
-  fn start(&self, context: &mut dyn ErasedActorContext) -> Box<dyn Any + Send> {
+  fn start(&self, context: &mut dyn ErasedActorContext) -> Result<Box<dyn Any + Send>, ActorError> {
     let mut view = ErasedContextView::<U>::new(context);
-    Box::new(self.clone().start(&mut view).validate_as_initial())
+    Ok(Box::new(self.clone().start(&mut view)?.validate_as_initial()))
   }
 
   fn classic_props(&self) -> Props {
@@ -101,11 +101,15 @@ impl ChildBehavior {
   /// (`Behavior.validateAsInitial(Behavior.start(initialBehavior, context))`),
   /// which Pekko's `StubbedActorContext.spawn` makes for each child.
   ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when starting the child behavior fails.
+  ///
   /// # Panics
   ///
   /// Panics with the behavior's own panic when it fails to start, and when
   /// the started behavior is `same` or `unhandled`.
-  pub fn start(&self, context: &mut dyn ErasedActorContext) -> Box<dyn Any + Send> {
+  pub fn start(&self, context: &mut dyn ErasedActorContext) -> Result<Box<dyn Any + Send>, ActorError> {
     self.behavior.start(context)
   }
 

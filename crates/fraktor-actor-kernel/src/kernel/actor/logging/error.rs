@@ -29,7 +29,7 @@ use crate::kernel::actor::logging::log_level::LogLevel;
 use crate::kernel::actor::logging::ActorLogClass;
 use crate::kernel::actor::logging::LogMarker;
 use crate::kernel::actor::logging::Mdc;
-use crate::kernel::actor::supervision::{CauseReadBusy, ErrorCause};
+use crate::kernel::actor::supervision::{CauseReadBusy, ErrorCause, FailureCause};
 use crate::kernel::sync::Arc;
 
 /// An error event.
@@ -164,25 +164,16 @@ impl Error {
     self
   }
 
-  /// Creates an error event carrying a shared cause value `cause` whose
-  /// displayable type name is `cause_name`.
-  pub fn with_erased_cause(
-    cause: Arc<dyn Any + Send + Sync>,
-    cause_name: &str,
-    log_source: String,
-    log_class: i32,
-    message: &str,
-  ) -> Self {
-    let cause_message = cause
-      .as_ref()
-      .downcast_ref::<String>()
-      .cloned()
-      .or_else(|| cause.as_ref().downcast_ref::<&'static str>().map(|text| (*text).to_string()));
+  /// Creates an error event carrying the cause metadata and value from
+  /// `cause`.
+  pub fn with_failure_cause(cause: &FailureCause, log_source: String, log_class: i32, message: &str) -> Self {
+    let cause_name = cause.cause_type().or_else(|| cause.message()).map(ToString::to_string);
+    let cause_message = cause.message().map(ToString::to_string);
     Self {
       origin: EventOrigin::now(),
-      cause: Some(cause_name.to_string()),
+      cause: cause_name,
       cause_message,
-      cause_value: Some(ErrorCause::Shared(cause)),
+      cause_value: cause.value().cloned(),
       log_source,
       log_class,
       actor_log_class: None,

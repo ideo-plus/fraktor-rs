@@ -70,7 +70,7 @@ impl StubbedChild {
     // the guard is released on a panic as well.
     let started = {
       let _guard = context.enter_actor_thread();
-      behavior.start(&mut context)
+      behavior.start(&mut context).unwrap_or_else(|err| panic!("child behavior failed to start: {err}"))
     };
     Self { behavior: Some(behavior), actor_ref, started: Some((started, context)), test_kit: None }
   }

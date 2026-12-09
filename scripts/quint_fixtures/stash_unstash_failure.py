@@ -30,6 +30,9 @@ FIXTURE = Fixture(
         "failWhileUnstashingRestartTest",
         "failInNestedUnstashRestartTest",
         "failAfterUnstashRestartTest",
+        "failByErrorWhileUnstashingTest",
+        "failByErrorInNestedUnstashTest",
+        "failByErrorWhileUnstashingRestartTest",
     ),
     fields=("frames", "handlers", "postStop", "preRestart"),
     project=project,
@@ -57,6 +60,18 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("failInNestedUnstashTest", "failInNestedUnstashRestartTest"),
+        ),
+        # #2195: forgetting `kept` when `try_unstash` returns `Err(ActorError)`
+        # drops the active unstashed behavior and signals the outer behavior.
+        Mutant(
+            "forgets_kept_on_error",
+            (
+                (
+                    "    val installedErr = if (kept != 0) kept else behavior",
+                    "    val installedErr = behavior",
+                ),
+            ),
+            runs=("failByErrorWhileUnstashingTest", "failByErrorWhileUnstashingRestartTest"),
         ),
     ),
 )

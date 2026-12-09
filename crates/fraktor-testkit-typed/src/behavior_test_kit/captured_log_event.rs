@@ -16,7 +16,8 @@
 
 //! A log event captured by `BehaviorTestKit`.
 
-use fraktor_actor_typed::{behavior::FailureCause, logging::LogLevel};
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
+use fraktor_actor_typed::logging::LogLevel;
 
 /// Representation of a log event issued by a typed behavior when testing with
 /// [`BehaviorTestKit`](crate::behavior_test_kit::BehaviorTestKit).

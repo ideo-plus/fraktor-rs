@@ -152,8 +152,31 @@ module stash_unstash_failure {
     handlers' = handlers,
   }
 
+  // A behavior fails by returning `Err(ActorError)` from `try_receive*` /
+  // `try_unstash*` (#2195): converges identically to `failWith(restart)` for
+  // both stop and restart supervision.
+  action failByError(restart: bool): bool = all {
+    not(failed),
+    frames.length() == 0 or top(frames).handling,
+    val installedErr = if (kept != 0) kept else behavior
+    all {
+      behavior' = if (restart) 1 else installedErr,
+      postStop' = if (restart) 0 else installedErr,
+      preRestart' = if (restart) installedErr else 0,
+    },
+    expected' = if (outermostHandling(frames) != 0) outermostHandling(frames) else behavior,
+    failed' = true,
+    frames' = [],
+    kept' = 0,
+    started' = started,
+    nextId' = nextId,
+    handlers' = handlers,
+  }
+
   action crash = failWith(false)
   action crashRestart = failWith(true)
+  action failError = failByError(false)
+  action failErrorRestart = failByError(true)
 
   action step = any {
     unstash,
@@ -163,6 +186,8 @@ module stash_unstash_failure {
     finishUnstash,
     crash,
     crashRestart,
+    failError,
+    failErrorRestart,
   }
 
   // Broken transitions the invariant must reject (#1906). They are not steps.
@@ -225,6 +250,23 @@ module stash_unstash_failure {
       postStop' = target,
       preRestart' = target,
     },
+    expected' = if (outermostHandling(frames) != 0) outermostHandling(frames) else behavior,
+    failed' = true,
+    frames' = [],
+    kept' = 0,
+    started' = started,
+    nextId' = nextId,
+    handlers' = handlers,
+  }
+
+  // #2195: `try_unstash` mistakenly calls `forget_behavior_on_failure()` on
+  // `Err(ActorError)`, dropping `kept` so PostStop goes to the old behavior.
+  action failByErrorBugForgetsKept = all {
+    not(failed),
+    frames.length() == 0 or top(frames).handling,
+    behavior' = behavior,
+    postStop' = behavior,
+    preRestart' = 0,
     expected' = if (outermostHandling(frames) != 0) outermostHandling(frames) else behavior,
     failed' = true,
     frames' = [],
@@ -379,4 +421,49 @@ module stash_unstash_failure {
       .then(handle)
       .then(crashRestartBugSendsBothSignals)
       .expect(handlers == [2, 3, 4] and postStop == 4 and preRestart == 4 and not(failureSignalsOnce) and not(invariant))
+
+  // #2195: `try_receive_with_signal` + `try_unstash` returning `Err(ActorError)`
+  // keeps the exact same behavior as `panic!` for PostStop and PreRestart.
+  run failByErrorWhileUnstashingTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(failError)
+      .expect(handlers == [2, 3, 4] and postStop == 4 and preRestart == 0 and expected == 4 and invariant)
+
+  run failByErrorInNestedUnstashTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(unstash)
+      .then(handle)
+      .then(failError)
+      .expect(handlers == [2, 3] and postStop == 2 and preRestart == 0 and expected == 2 and invariant)
+
+  run failByErrorWhileUnstashingRestartTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(failErrorRestart)
+      .expect(handlers == [2, 3, 4] and preRestart == 4 and postStop == 0 and behavior == 1 and expected == 4 and invariant)
+
+  // Negative control (#2195): forgetting `kept` on `Err(ActorError)` breaks `invariant`.
+  run bugErrorForgetsKeptTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(failByErrorBugForgetsKept)
+      .expect(handlers == [2, 3, 4] and postStop == 1 and expected == 4 and not(postStopAsPekko) and not(invariant))
 }

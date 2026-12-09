@@ -147,6 +147,7 @@ def base_env(**overrides: str) -> dict[str, str]:
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "PEKKO_SOURCE_LOCAL_REPO": MISSING_LOCAL,
             "PEKKO_SOURCE_UPSTREAM_URL": MISSING_UPSTREAM,
+            "PEKKO_SOURCE_CLONE_RETRY_SLEEP": "0",
         }
     )
     env.update(overrides)
@@ -827,8 +828,66 @@ def test_two_historical_baselines_are_read_by_the_script() -> None:
         assert_pekko_at(worktree, expected, "historical")
 
 
+def test_upstream_clone_retries_transient_failure_and_cleans_partial_dir() -> None:
+    """上流 git clone の一時失敗（途中の pekko/ 残置含む）を再試行で回復し、恒久失敗は失敗で終える。"""
+    with tempfile.TemporaryDirectory() as root:
+        upstream = Path(root) / "upstream"
+        expected = make_source(upstream)
+        worktree = Path(make_worktree(root))
+        real_git = shutil.which("git")
+        assert real_git, "git must be on PATH"
+        bin_dir = Path(root) / "fake-git-bin"
+        bin_dir.mkdir()
+        count_file = Path(root) / "clone.count"
+        fail_until = Path(root) / "fail.until"
+        fake_git = bin_dir / "git"
+        fake_git.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+if [ "${{1:-}}" = "clone" ]; then
+  n=0
+  [ -f "{count_file}" ] && n=$(cat "{count_file}")
+  n=$((n + 1))
+  echo "$n" > "{count_file}"
+  limit=$(cat "{fail_until}")
+  if [ "$n" -le "$limit" ]; then
+    target="${{@: -1}}"
+    mkdir -p "$target"
+    echo "partial" > "$target/partial.tmp"
+    echo "fatal: simulated transient HTTP 502" >&2
+    exit 128
+  fi
+fi
+exec "{real_git}" "$@"
+""",
+            encoding="utf-8",
+        )
+        fake_git.chmod(0o755)
+
+        fail_until.write_text("1\n", encoding="utf-8")
+        env = upstream_env(upstream, PEKKO_SOURCE_EXPECTED_COMMIT=expected, PEKKO_SOURCE_CLONE_ATTEMPTS="3")
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+        recovered = run_script(worktree, env)
+        assert recovered.returncode == 0, f"retry: expected 0, got {recovered.returncode}; stderr={recovered.stderr!r}"
+        assert_silent_stdout(recovered, "retry")
+        assert_pekko_at(worktree, expected, "retry")
+        assert int(count_file.read_text(encoding="utf-8").strip()) == 2
+        assert not (worktree / "pekko" / "partial.tmp").exists()
+
+        # 負の対照: 試行上限 1（修正前の単発相当）では同じ 1 回失敗で落ち、途中ディレクトリを残さない。
+        shutil.rmtree(worktree / "pekko")
+        count_file.unlink()
+        env_once = upstream_env(upstream, PEKKO_SOURCE_EXPECTED_COMMIT=expected, PEKKO_SOURCE_CLONE_ATTEMPTS="1")
+        env_once["PATH"] = f"{bin_dir}{os.pathsep}{env_once['PATH']}"
+        failed = run_script(worktree, env_once)
+        assert failed.returncode != 0, "negative control: single attempt must fail on transient error"
+        assert_silent_stdout(failed, "retry negative control")
+        assert not (worktree / "pekko").exists(), "failed clone must not leave partial pekko/"
+
+
 def main() -> int:
     tests = [
+        test_upstream_clone_retries_transient_failure_and_cleans_partial_dir,
         test_existing_pekko_with_local_changes_is_refused_and_kept,
         test_git_inspection_failure_fails_and_keeps_the_source,
         test_cdpath_does_not_break_the_baseline_path,

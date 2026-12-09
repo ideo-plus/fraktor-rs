@@ -18,16 +18,18 @@
 
 use alloc::boxed::Box;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+
 use crate::{
   behavior::{Behavior, ExtensibleBehavior, Signal},
   context::ActorContext,
 };
 
 /// Handles a message with the given function.
-type OnMessage<T> = Box<dyn Fn(&mut dyn ActorContext<T>, T) -> Behavior<T> + Send + Sync>;
+type OnMessage<T> = Box<dyn Fn(&mut dyn ActorContext<T>, T) -> Result<Behavior<T>, ActorError> + Send + Sync>;
 
 /// Handles a signal with the given function.
-type OnSignal<T> = Box<dyn Fn(&mut dyn ActorContext<T>, &Signal) -> Behavior<T> + Send + Sync>;
+type OnSignal<T> = Box<dyn Fn(&mut dyn ActorContext<T>, &Signal) -> Result<Behavior<T>, ActorError> + Send + Sync>;
 
 /// A behavior that hands each message to a function, and each signal to
 /// another one or, without it, leaves every signal unhandled.
@@ -46,14 +48,14 @@ impl<T: 'static> ReceiveBehavior<T> {
 }
 
 impl<T: 'static> ExtensibleBehavior<T> for ReceiveBehavior<T> {
-  fn receive(&self, ctx: &mut dyn ActorContext<T>, message: T) -> Behavior<T> {
+  fn receive(&self, ctx: &mut dyn ActorContext<T>, message: T) -> Result<Behavior<T>, ActorError> {
     (self.on_message)(ctx, message)
   }
 
-  fn receive_signal(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Behavior<T> {
+  fn receive_signal(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Result<Behavior<T>, ActorError> {
     match &self.on_signal {
       | Some(on_signal) => on_signal(ctx, signal),
-      | None => Behavior::unhandled(),
+      | None => Ok(Behavior::unhandled()),
     }
   }
 }

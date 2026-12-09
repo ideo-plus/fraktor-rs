@@ -100,7 +100,21 @@ prepare() {
     fi
     rm -rf "$target"
   fi
-  git clone --depth 1 --branch "$tag" "$upstream_url" "$target" >&2
+  local attempts="${PEKKO_SOURCE_CLONE_ATTEMPTS:-3}"
+  local sleep_base="${PEKKO_SOURCE_CLONE_RETRY_SLEEP:-5}"
+  local attempt
+  for (( attempt = 1; attempt <= attempts; attempt++ )); do
+    rm -rf "$target"
+    if git clone --depth 1 --branch "$tag" "$upstream_url" "$target" >&2; then
+      return 0
+    fi
+    rm -rf "$target"
+    echo "pekko/: upstream clone attempt $attempt/$attempts failed" >&2
+    if [ "$attempt" -eq "$attempts" ]; then
+      return 1
+    fi
+    sleep $((attempt * sleep_base))
+  done
 }
 
 if [ -e "$target" ] || [ -L "$target" ]; then

@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/fanout_ring_buffer.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "fanout_ring_buffer_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "fanout_ring_buffer_runs_replay",
+  "selection_tracking_issue": 1888
+}

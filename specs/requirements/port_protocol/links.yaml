@@ -49,6 +49,27 @@ scenarios:
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:663-673
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:920-935
+  SCN-SPP-004:
+    quint_runs: [chasedPushThenCompleteReenqueuesTest, chasedPushThenFailReenqueuesTest]
+    quint_invariants: [noChasedPushWhenClosed, chaseMutuallyExclusiveWithQueue, pendingPushDeliveredBeforeClose]
+    quint_actions: [pullInChased, deliverChasedPull, pushOutChased, deliverChasedPush, completeOut, failOut, deliverPush, deliverCompleteOrFail]
+    mbt_replays: []
+    mbt_excluded_reason: Stage 2A（chasing 追補）では quint test と Apalache で検証し、Stage 2B（#1886）で port_protocol_mbt_test.rs へ chasing 再生を追加する
+    rust_tests: []
+    pekko_sources:
+      - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:870-917
+      - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/ChasingEventsSpec.scala:111-129
+  SCN-SPP-005:
+    quint_runs: [chasedPullThenCancelReenqueuesTest]
+    quint_invariants: [noChasedPullWhenCancelled, chaseMutuallyExclusiveWithQueue, terminalSignalAtMostOnce]
+    quint_actions: [pullInChased, cancelIn, deliverCancel]
+    mbt_replays: []
+    mbt_excluded_reason: Stage 2A（chasing 追補）では quint test と Apalache で検証し、Stage 2B（#1886）で port_protocol_mbt_test.rs へ chasing 再生を追加する
+    rust_tests: []
+    pekko_sources:
+      - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:877-882
+      - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:920-935
+      - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/ChasingEventsSpec.scala:101-109
 
 negative_control_runs:
   bugDoublePullTest:
@@ -75,6 +96,14 @@ negative_control_runs:
     ears_ids: [EARS-SPP-006]
     breaks: [failedFlagRequiresOutClosed]
     mbt_excluded_reason: 壊れたモード。Stage 1A では quint test が不変条件破綻を検証し、Stage 1B（#1884）で Rust 負の対照へ接続する
+  bugLoseCloseOnChasedPushTest:
+    ears_ids: [EARS-SPP-007]
+    breaks: [noChasedPushWhenClosed]
+    mbt_excluded_reason: 壊れたモード。Stage 2A では quint test が不変条件破綻を検証し、Stage 2B（#1886）で Rust 負の対照へ接続する
+  bugLoseCancelOnChasedPullTest:
+    ears_ids: [EARS-SPP-008]
+    breaks: [noChasedPullWhenCancelled]
+    mbt_excluded_reason: 壊れたモード。Stage 2A では quint test が不変条件破綻を検証し、Stage 2B（#1886）で Rust 負の対照へ接続する
 
 source_cases:
   - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SourceSpec.scala

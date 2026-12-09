@@ -1,0 +1,634 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room Quint specification of TraversalBuilder wiring, materialized value
+// stack evaluation, and async island/attribute nesting (Pekko v2.0.0,
+// commit 9fbd2283b1cf701c90a1223bf621942c191db61f).
+//
+// Sources:
+//   - stream/src/main/scala/org/apache/pekko/stream/impl/TraversalBuilder.scala:51-205,478-481,541,657-676,739-748,816-821,847-881,1312-1330
+//   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Materialization.scala:23-32
+//   - stream/src/main/scala/org/apache/pekko/stream/impl/PhasedFusingActorMaterializer.scala:532-566,590
+//
+// Model bounds:
+//   - Initial unwired output ports: 2 (MAX_SLOTS = 2)
+//   - Max matValueStack depth: 2 (covers binary Keep.left/right/both/none + Transform)
+//   - Max attribute / island nesting depth: 2
+//   - Out of scope: arbitrary graph topology beyond relative slot completion,
+//     user closure body semantics beyond side-effect count.
+module traversal_builder {
+  // Value tags on matValueStack:
+  //   0 = NotUsed, 1 = LeftStageMat, 2 = RightStageMat, 3 = BothMat, 4 = TransformedMat
+  var unwiredOuts: int
+  var isComplete: bool
+  var acquireError: bool
+
+  var linearDefaultOffset: int
+  var compositeRewireNeeded: bool
+  var rewiredFirstTo: bool
+
+  var matStackLen: int
+  var matTop: int
+  var matSecond: int
+  var keepExpectedTop: int
+
+  var transformAppliedCount: int
+  var transformExecutedCount: int
+
+  var attrDepth: int
+  var islandDepth: int
+  var materialized: bool
+
+  action init: bool = all {
+    unwiredOuts' = 2,
+    isComplete' = false,
+    acquireError' = false,
+    linearDefaultOffset' = -1,
+    compositeRewireNeeded' = false,
+    rewiredFirstTo' = false,
+    matStackLen' = 0,
+    matTop' = 0,
+    matSecond' = 0,
+    keepExpectedTop' = -1,
+    transformAppliedCount' = 0,
+    transformExecutedCount' = 0,
+    attrDepth' = 0,
+    islandDepth' = 0,
+    materialized' = false,
+  }
+
+  // TraversalBuilder.scala:657-676,1312-1330 — wire one open output port.
+  action wireOutSlot: bool = all {
+    unwiredOuts > 0,
+    not(isComplete),
+    unwiredOuts' = unwiredOuts - 1,
+    isComplete' = isComplete,
+    acquireError' = acquireError,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = matStackLen,
+    matTop' = matTop,
+    matSecond' = matSecond,
+    keepExpectedTop' = keepExpectedTop,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth,
+    islandDepth' = islandDepth,
+    materialized' = materialized,
+  }
+
+  // TraversalBuilder.scala:541,847-850 — reject traversal() while unwiredOuts > 0.
+  action acquireTraversalWhenIncomplete: bool = all {
+    unwiredOuts > 0,
+    not(isComplete),
+    unwiredOuts' = unwiredOuts,
+    isComplete' = false,
+    acquireError' = true,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = matStackLen,
+    matTop' = matTop,
+    matSecond' = matSecond,
+    keepExpectedTop' = keepExpectedTop,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth,
+    islandDepth' = islandDepth,
+    materialized' = materialized,
+  }
+
+  // TraversalBuilder.scala:657-676 — complete builder once all outputs are wired.
+  action completeBuilder: bool = all {
+    unwiredOuts == 0,
+    not(isComplete),
+    unwiredOuts' = unwiredOuts,
+    isComplete' = true,
+    acquireError' = acquireError,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = matStackLen,
+    matTop' = matTop,
+    matSecond' = matSecond,
+    keepExpectedTop' = keepExpectedTop,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth,
+    islandDepth' = islandDepth,
+    materialized' = materialized,
+  }
+
+  // TraversalBuilder.scala:816-821,877-881 — rewire first MaterializeAtomic when composite shifts offset.
+  action rewireCompositeInput: bool = all {
+    not(isComplete),
+    not(compositeRewireNeeded),
+    unwiredOuts' = unwiredOuts,
+    isComplete' = isComplete,
+    acquireError' = acquireError,
+    linearDefaultOffset' = 1,
+    compositeRewireNeeded' = true,
+    rewiredFirstTo' = true,
+    matStackLen' = matStackLen,
+    matTop' = matTop,
+    matSecond' = matSecond,
+    keepExpectedTop' = keepExpectedTop,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth,
+    islandDepth' = islandDepth,
+    materialized' = materialized,
+  }
+
+  // PhasedFusingActorMaterializer.scala:532-540 — push stage mat value onto matValueStack.
+  action emitMaterializeAtomic: bool = all {
+    isComplete,
+    not(materialized),
+    matStackLen < 2,
+    unwiredOuts' = unwiredOuts,
+    isComplete' = isComplete,
+    acquireError' = acquireError,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = matStackLen + 1,
+    matSecond' = if (matStackLen == 0) 0 else matTop,
+    matTop' = if (matStackLen == 0) 1 else 2,
+    keepExpectedTop' = -1,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth,
+    islandDepth' = islandDepth,
+    materialized' = materialized,
+  }
+
+  // TraversalBuilder.scala:739-748, Materialization.scala:29 — Keep.left keeps matSecond on reverse-concat stack.
+  action applyKeepLeft: bool = all {
+    isComplete,
+    not(materialized),
+    matStackLen == 2,
+    unwiredOuts' = unwiredOuts,
+    isComplete' = isComplete,
+    acquireError' = acquireError,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = 1,
+    matTop' = matSecond,
+    matSecond' = 0,
+    keepExpectedTop' = matSecond,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth,
+    islandDepth' = islandDepth,
+    materialized' = materialized,
+  }
+
+  // TraversalBuilder.scala:739-748, Materialization.scala:30 — Keep.right keeps matTop.
+  action applyKeepRight: bool = all {
+    isComplete,
+    not(materialized),
+    matStackLen == 2,
+    unwiredOuts' = unwiredOuts,
+    isComplete' = isComplete,
+    acquireError' = acquireError,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = 1,
+    matTop' = matTop,
+    matSecond' = 0,
+    keepExpectedTop' = matTop,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth,
+    islandDepth' = islandDepth,
+    materialized' = materialized,
+  }
+
+  // TraversalBuilder.scala:175-183, Materialization.scala:31 — Keep.both combines into tuple (tag 3).
+  action applyKeepBoth: bool = all {
+    isComplete,
+    not(materialized),
+    matStackLen == 2,
+    unwiredOuts' = unwiredOuts,
+    isComplete' = isComplete,
+    acquireError' = acquireError,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = 1,
+    matTop' = 3,
+    matSecond' = 0,
+    keepExpectedTop' = 3,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth,
+    islandDepth' = islandDepth,
+    materialized' = materialized,
+  }
+
+  // TraversalBuilder.scala:739-748, Materialization.scala:32 — Keep.none pushes NotUsed (tag 0).
+  action applyKeepNone: bool = all {
+    isComplete,
+    not(materialized),
+    matStackLen == 2,
+    unwiredOuts' = unwiredOuts,
+    isComplete' = isComplete,
+    acquireError' = acquireError,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = 1,
+    matTop' = 0,
+    matSecond' = 0,
+    keepExpectedTop' = 0,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth,
+    islandDepth' = islandDepth,
+    materialized' = materialized,
+  }
+
+  // PhasedFusingActorMaterializer.scala:556-560 — Transform executes side effect even if later popped.
+  action applyTransformMat: bool = all {
+    isComplete,
+    not(materialized),
+    matStackLen >= 1,
+    transformAppliedCount < 2,
+    unwiredOuts' = unwiredOuts,
+    isComplete' = isComplete,
+    acquireError' = acquireError,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = matStackLen,
+    matTop' = 4,
+    matSecond' = matSecond,
+    keepExpectedTop' = -1,
+    transformAppliedCount' = transformAppliedCount + 1,
+    transformExecutedCount' = transformExecutedCount + 1,
+    attrDepth' = attrDepth,
+    islandDepth' = islandDepth,
+    materialized' = materialized,
+  }
+
+  // TraversalBuilder.scala:478-481,856-869 — PushAttributes wraps EnterIsland when isAsync == true.
+  action enterAsyncIsland: bool = all {
+    isComplete,
+    not(materialized),
+    attrDepth < 2,
+    islandDepth < 2,
+    unwiredOuts' = unwiredOuts,
+    isComplete' = isComplete,
+    acquireError' = acquireError,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = matStackLen,
+    matTop' = matTop,
+    matSecond' = matSecond,
+    keepExpectedTop' = keepExpectedTop,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth + 1,
+    islandDepth' = islandDepth + 1,
+    materialized' = materialized,
+  }
+
+  // TraversalBuilder.scala:478-481,856-869 — ExitIsland inside PopAttributes.
+  action exitAsyncIsland: bool = all {
+    isComplete,
+    not(materialized),
+    islandDepth > 0,
+    attrDepth >= islandDepth,
+    unwiredOuts' = unwiredOuts,
+    isComplete' = isComplete,
+    acquireError' = acquireError,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = matStackLen,
+    matTop' = matTop,
+    matSecond' = matSecond,
+    keepExpectedTop' = keepExpectedTop,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth - 1,
+    islandDepth' = islandDepth - 1,
+    materialized' = materialized,
+  }
+
+  // PhasedFusingActorMaterializer.scala:590 — final matValueStack has exactly 1 value and balanced nesting.
+  action finishMaterialize: bool = all {
+    isComplete,
+    not(materialized),
+    matStackLen == 1,
+    islandDepth == 0,
+    attrDepth == 0,
+    unwiredOuts' = unwiredOuts,
+    isComplete' = isComplete,
+    acquireError' = acquireError,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = matStackLen,
+    matTop' = matTop,
+    matSecond' = matSecond,
+    keepExpectedTop' = keepExpectedTop,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth,
+    islandDepth' = islandDepth,
+    materialized' = true,
+  }
+
+  action idle: bool = all {
+    materialized,
+    unwiredOuts' = unwiredOuts,
+    isComplete' = isComplete,
+    acquireError' = acquireError,
+    linearDefaultOffset' = linearDefaultOffset,
+    compositeRewireNeeded' = compositeRewireNeeded,
+    rewiredFirstTo' = rewiredFirstTo,
+    matStackLen' = matStackLen,
+    matTop' = matTop,
+    matSecond' = matSecond,
+    keepExpectedTop' = keepExpectedTop,
+    transformAppliedCount' = transformAppliedCount,
+    transformExecutedCount' = transformExecutedCount,
+    attrDepth' = attrDepth,
+    islandDepth' = islandDepth,
+    materialized' = materialized,
+  }
+
+  action step: bool = any {
+    wireOutSlot,
+    acquireTraversalWhenIncomplete,
+    completeBuilder,
+    rewireCompositeInput,
+    emitMaterializeAtomic,
+    applyKeepLeft,
+    applyKeepRight,
+    applyKeepBoth,
+    applyKeepNone,
+    applyTransformMat,
+    enterAsyncIsland,
+    exitAsyncIsland,
+    finishMaterialize,
+    idle,
+  }
+
+  // EARS-STB-001, EARS-STB-002
+  val noTraversalWhileUnwired: bool =
+    unwiredOuts > 0 implies not(isComplete)
+
+  // EARS-STB-003
+  val linearDefaultOffsetConsistent: bool =
+    (not(compositeRewireNeeded) implies linearDefaultOffset == -1) and
+    (compositeRewireNeeded implies rewiredFirstTo)
+
+  // EARS-STB-004, EARS-STB-005
+  val matStackNonNegativeAndFinalOne: bool =
+    matStackLen >= 0 and (materialized implies matStackLen == 1)
+
+  // EARS-STB-004
+  val keepSelectionMatchesPekko: bool =
+    keepExpectedTop != -1 implies matTop == keepExpectedTop
+
+  // EARS-STB-006
+  val transformSideEffectPreserved: bool =
+    transformExecutedCount == transformAppliedCount
+
+  // EARS-STB-007
+  val islandAlwaysInsideAttributes: bool =
+    islandDepth >= 0 and attrDepth >= 0 and islandDepth <= attrDepth and
+    (materialized implies (islandDepth == 0 and attrDepth == 0))
+
+  val invariant = and {
+    noTraversalWhileUnwired,
+    linearDefaultOffsetConsistent,
+    matStackNonNegativeAndFinalOne,
+    keepSelectionMatchesPekko,
+    transformSideEffectPreserved,
+    islandAlwaysInsideAttributes,
+  }
+
+  // --- Witness runs ---
+
+  run wireCompleteAndKeepLeftTest =
+    init
+      .then(acquireTraversalWhenIncomplete)
+      .then(wireOutSlot)
+      .then(rewireCompositeInput)
+      .then(wireOutSlot)
+      .then(completeBuilder)
+      .then(emitMaterializeAtomic)
+      .then(emitMaterializeAtomic)
+      .then(applyKeepLeft)
+      .then(finishMaterialize)
+      .then(all { assert(invariant), assert(acquireError), assert(matTop == 1), assert(materialized), idle })
+
+  run keepRightBothNoneAndTransformTest =
+    init
+      .then(wireOutSlot)
+      .then(wireOutSlot)
+      .then(completeBuilder)
+      .then(emitMaterializeAtomic)
+      .then(applyTransformMat)
+      .then(emitMaterializeAtomic)
+      .then(applyKeepRight)
+      .then(emitMaterializeAtomic)
+      .then(applyKeepBoth)
+      .then(emitMaterializeAtomic)
+      .then(applyKeepNone)
+      .then(finishMaterialize)
+      .then(all { assert(invariant), assert(matTop == 0), assert(transformExecutedCount == 1), idle })
+
+  run asyncIslandNestingBalancedTest =
+    init
+      .then(wireOutSlot)
+      .then(wireOutSlot)
+      .then(completeBuilder)
+      .then(enterAsyncIsland)
+      .then(emitMaterializeAtomic)
+      .then(exitAsyncIsland)
+      .then(finishMaterialize)
+      .then(all { assert(invariant), assert(islandDepth == 0), assert(attrDepth == 0), idle })
+
+  // --- Negative control runs (mutants) ---
+
+  // EARS-STB-001, EARS-STB-002: completing traversal while unwiredOuts > 0 breaks noTraversalWhileUnwired.
+  run bugAcquireIncompleteTraversalTest =
+    init
+      .then(all {
+        unwiredOuts' = unwiredOuts,
+        isComplete' = true,
+        acquireError' = false,
+        linearDefaultOffset' = linearDefaultOffset,
+        compositeRewireNeeded' = compositeRewireNeeded,
+        rewiredFirstTo' = rewiredFirstTo,
+        matStackLen' = matStackLen,
+        matTop' = matTop,
+        matSecond' = matSecond,
+        keepExpectedTop' = keepExpectedTop,
+        transformAppliedCount' = transformAppliedCount,
+        transformExecutedCount' = transformExecutedCount,
+        attrDepth' = attrDepth,
+        islandDepth' = islandDepth,
+        materialized' = materialized,
+      })
+      .expect(not(noTraversalWhileUnwired))
+
+  // EARS-STB-003: changing default offset without composite rewire breaks linearDefaultOffsetConsistent.
+  run bugLinearOffsetWithoutCompositeRewireTest =
+    init
+      .then(all {
+        unwiredOuts' = unwiredOuts,
+        isComplete' = isComplete,
+        acquireError' = acquireError,
+        linearDefaultOffset' = 2,
+        compositeRewireNeeded' = false,
+        rewiredFirstTo' = false,
+        matStackLen' = matStackLen,
+        matTop' = matTop,
+        matSecond' = matSecond,
+        keepExpectedTop' = keepExpectedTop,
+        transformAppliedCount' = transformAppliedCount,
+        transformExecutedCount' = transformExecutedCount,
+        attrDepth' = attrDepth,
+        islandDepth' = islandDepth,
+        materialized' = materialized,
+      })
+      .expect(not(linearDefaultOffsetConsistent))
+
+  // EARS-STB-004: Keep.left returning matTop instead of matSecond breaks keepSelectionMatchesPekko.
+  run bugKeepLeftRightSwappedTest =
+    init
+      .then(wireOutSlot)
+      .then(wireOutSlot)
+      .then(completeBuilder)
+      .then(emitMaterializeAtomic)
+      .then(emitMaterializeAtomic)
+      .then(all {
+        unwiredOuts' = unwiredOuts,
+        isComplete' = isComplete,
+        acquireError' = acquireError,
+        linearDefaultOffset' = linearDefaultOffset,
+        compositeRewireNeeded' = compositeRewireNeeded,
+        rewiredFirstTo' = rewiredFirstTo,
+        matStackLen' = 1,
+        matTop' = matTop,
+        matSecond' = 0,
+        keepExpectedTop' = matSecond,
+        transformAppliedCount' = transformAppliedCount,
+        transformExecutedCount' = transformExecutedCount,
+        attrDepth' = attrDepth,
+        islandDepth' = islandDepth,
+        materialized' = materialized,
+      })
+      .expect(not(keepSelectionMatchesPekko))
+
+  // EARS-STB-005: finishing materialization with stack depth 2 breaks matStackNonNegativeAndFinalOne.
+  run bugFinishWithWrongStackDepthTest =
+    init
+      .then(wireOutSlot)
+      .then(wireOutSlot)
+      .then(completeBuilder)
+      .then(emitMaterializeAtomic)
+      .then(emitMaterializeAtomic)
+      .then(all {
+        unwiredOuts' = unwiredOuts,
+        isComplete' = isComplete,
+        acquireError' = acquireError,
+        linearDefaultOffset' = linearDefaultOffset,
+        compositeRewireNeeded' = compositeRewireNeeded,
+        rewiredFirstTo' = rewiredFirstTo,
+        matStackLen' = matStackLen,
+        matTop' = matTop,
+        matSecond' = matSecond,
+        keepExpectedTop' = keepExpectedTop,
+        transformAppliedCount' = transformAppliedCount,
+        transformExecutedCount' = transformExecutedCount,
+        attrDepth' = attrDepth,
+        islandDepth' = islandDepth,
+        materialized' = true,
+      })
+      .expect(not(matStackNonNegativeAndFinalOne))
+
+  // EARS-STB-006: skipping Transform side effect breaks transformSideEffectPreserved.
+  run bugDropTransformBeforeEvalTest =
+    init
+      .then(wireOutSlot)
+      .then(wireOutSlot)
+      .then(completeBuilder)
+      .then(emitMaterializeAtomic)
+      .then(all {
+        unwiredOuts' = unwiredOuts,
+        isComplete' = isComplete,
+        acquireError' = acquireError,
+        linearDefaultOffset' = linearDefaultOffset,
+        compositeRewireNeeded' = compositeRewireNeeded,
+        rewiredFirstTo' = rewiredFirstTo,
+        matStackLen' = matStackLen,
+        matTop' = matTop,
+        matSecond' = matSecond,
+        keepExpectedTop' = keepExpectedTop,
+        transformAppliedCount' = transformAppliedCount + 1,
+        transformExecutedCount' = transformExecutedCount,
+        attrDepth' = attrDepth,
+        islandDepth' = islandDepth,
+        materialized' = materialized,
+      })
+      .expect(not(transformSideEffectPreserved))
+
+  // EARS-STB-006: executing Transform twice for a single application breaks transformSideEffectPreserved.
+  run bugDoubleExecuteTransformTest =
+    init
+      .then(wireOutSlot)
+      .then(wireOutSlot)
+      .then(completeBuilder)
+      .then(emitMaterializeAtomic)
+      .then(all {
+        unwiredOuts' = unwiredOuts,
+        isComplete' = isComplete,
+        acquireError' = acquireError,
+        linearDefaultOffset' = linearDefaultOffset,
+        compositeRewireNeeded' = compositeRewireNeeded,
+        rewiredFirstTo' = rewiredFirstTo,
+        matStackLen' = matStackLen,
+        matTop' = matTop,
+        matSecond' = matSecond,
+        keepExpectedTop' = keepExpectedTop,
+        transformAppliedCount' = transformAppliedCount + 1,
+        transformExecutedCount' = transformExecutedCount + 2,
+        attrDepth' = attrDepth,
+        islandDepth' = islandDepth,
+        materialized' = materialized,
+      })
+      .expect(not(transformSideEffectPreserved))
+
+  // EARS-STB-007: EnterIsland without PushAttributes breaks islandAlwaysInsideAttributes.
+  run bugEnterIslandBeforePushAttributesTest =
+    init
+      .then(wireOutSlot)
+      .then(wireOutSlot)
+      .then(completeBuilder)
+      .then(all {
+        unwiredOuts' = unwiredOuts,
+        isComplete' = isComplete,
+        acquireError' = acquireError,
+        linearDefaultOffset' = linearDefaultOffset,
+        compositeRewireNeeded' = compositeRewireNeeded,
+        rewiredFirstTo' = rewiredFirstTo,
+        matStackLen' = matStackLen,
+        matTop' = matTop,
+        matSecond' = matSecond,
+        keepExpectedTop' = keepExpectedTop,
+        transformAppliedCount' = transformAppliedCount,
+        transformExecutedCount' = transformExecutedCount,
+        attrDepth' = 0,
+        islandDepth' = 1,
+        materialized' = materialized,
+      })
+      .expect(not(islandAlwaysInsideAttributes))
+}

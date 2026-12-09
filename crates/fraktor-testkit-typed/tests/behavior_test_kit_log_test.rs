@@ -19,8 +19,9 @@
 
 use std::panic::{self, AssertUnwindSafe};
 
+use fraktor_actor_kernel::kernel::actor::supervision::{ActorError, FailureCause};
 use fraktor_actor_typed::{
-  behavior::{Behaviors, FailureCause, Signal},
+  behavior::{Behaviors, Signal},
   context::ActorContext,
   logging::LogLevel,
 };
@@ -32,7 +33,7 @@ use fraktor_testkit_typed::{
 
 #[test]
 fn captures_all_log_levels_cause_and_marker_in_order() {
-  let cause = FailureCause::new("boom");
+  let cause = FailureCause::from(ActorError::custom("boom"));
   let cause_for_actor = cause.clone();
   let behavior = Behaviors::receive(move |context, (): ()| {
     context.set_logger_name("custom.logger");

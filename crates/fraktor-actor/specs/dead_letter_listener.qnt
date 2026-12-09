@@ -403,6 +403,148 @@ module dead_letter_listener {
     loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
   }
 
+  // Negative control (GAP-ES-013 / L1): suppressed event increments count without incrementing received.
+  action receiveSuppressedBugCounts = all {
+    keepLifecycle,
+    keepShutdown,
+    lastKind' = SuppressedKind,
+    mode' = mode, count' = count + 1, now' = now, deadline' = deadline,
+    limit' = limit, duration' = duration,
+    received' = received, logged' = logged, lastLogCount' = lastLogCount,
+    loggedAtSuspend' = loggedAtSuspend,
+    lastNotLogged' = lastNotLogged,
+    resumeNow' = resumeNow, resumeDeadline' = resumeDeadline,
+    justResumed' = false,
+    base' = base,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+  }
+
+  // Negative control (GAP-ES-013 / L2): emits a log line while suspended before the deadline.
+  action receiveDeadLetterBugLogsWhileSuspended = all {
+    mode == Suspended,
+    now <= deadline,
+    keepLifecycle,
+    keepShutdown,
+    lastKind' = DeadLetterKind,
+    limit' = limit,
+    duration' = duration,
+    now' = now,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    received' = received + 1,
+    logged' = logged + 1,
+    lastLogCount' = count + 1,
+    mode' = Suspended,
+    count' = count + 1,
+    deadline' = deadline,
+    loggedAtSuspend' = loggedAtSuspend,
+    base' = base,
+    lastNotLogged' = lastNotLogged,
+    resumeNow' = resumeNow,
+    resumeDeadline' = resumeDeadline,
+    justResumed' = false,
+  }
+
+  // Negative control (GAP-ES-013 / L3): enters Suspended before reaching the configured limit.
+  action receiveDeadLetterBugSuspendsBeforeLimit = all {
+    mode == Logging,
+    limit >= 2,
+    count + 1 < limit,
+    keepLifecycle,
+    lastKind' = DeadLetterKind,
+    limit' = limit,
+    duration' = duration,
+    now' = now,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    received' = received + 1,
+    logged' = logged + 1,
+    lastLogCount' = count + 1,
+    mode' = Suspended,
+    count' = count + 1,
+    deadline' = now + duration,
+    loggedAtSuspend' = logged + 1,
+    base' = base,
+    lastNotLogged' = lastNotLogged,
+    resumeNow' = resumeNow,
+    resumeDeadline' = resumeDeadline,
+    justResumed' = false,
+    shutdown' = { ...shutdown, lastOutcome: Logged },
+  }
+
+  // Negative control (GAP-ES-013 / L4): resumes after the deadline without resetting count to 0.
+  action receiveDeadLetterBugResumeNoReset = all {
+    mode == Suspended,
+    now > deadline,
+    keepLifecycle,
+    lastKind' = DeadLetterKind,
+    limit' = limit,
+    duration' = duration,
+    now' = now,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    received' = received + 1,
+    logged' = logged + 1,
+    lastLogCount' = count + 1,
+    mode' = Logging,
+    count' = count + 1,
+    deadline' = deadline,
+    loggedAtSuspend' = loggedAtSuspend,
+    resumeNow' = now,
+    resumeDeadline' = deadline,
+    justResumed' = true,
+    lastNotLogged' = count - limit,
+    base' = received + 1,
+    shutdown' = { ...shutdown, lastOutcome: Logged },
+  }
+
+  // Negative control (GAP-ES-013 / L5): resumes at now == deadline instead of strictly after.
+  action receiveDeadLetterBugResumeAtDeadline = all {
+    mode == Suspended,
+    now == deadline,
+    keepLifecycle,
+    lastKind' = DeadLetterKind,
+    limit' = limit,
+    duration' = duration,
+    now' = now,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    received' = received + 1,
+    logged' = logged + 1,
+    lastLogCount' = count + 1,
+    mode' = Logging,
+    count' = 0,
+    deadline' = deadline,
+    loggedAtSuspend' = loggedAtSuspend,
+    resumeNow' = now,
+    resumeDeadline' = deadline,
+    justResumed' = true,
+    lastNotLogged' = count - limit,
+    base' = received + 1,
+    shutdown' = { ...shutdown, lastOutcome: Logged },
+  }
+
+  // Negative control (GAP-ES-013 / L6): reports off-by-one not-logged count on resume.
+  action receiveDeadLetterBugResumeOffByOneNotLogged = all {
+    mode == Suspended,
+    now > deadline,
+    keepLifecycle,
+    lastKind' = DeadLetterKind,
+    limit' = limit,
+    duration' = duration,
+    now' = now,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    received' = received + 1,
+    logged' = logged + 1,
+    lastLogCount' = count + 1,
+    mode' = Logging,
+    count' = 0,
+    deadline' = deadline,
+    loggedAtSuspend' = loggedAtSuspend,
+    resumeNow' = now,
+    resumeDeadline' = deadline,
+    justResumed' = true,
+    lastNotLogged' = count - limit + 1,
+    base' = received + 1,
+    shutdown' = { ...shutdown, lastOutcome: Logged },
+  }
+
   action tick = all {
     keepLifecycle,
     keepShutdown,
@@ -621,6 +763,57 @@ module dead_letter_listener {
       .then(shutdownBeginReasonOverrideNonTerminating)
       .then(receiveDeadLetterBugSuppressesNonTerminating)
       .expect(not(activeShutdownLogsDeadLetters) and not(invariant))
+
+  // Negative control (GAP-ES-013 / L1): counting a suppressed event breaks countIsUnsuppressedSeen.
+  run bugSuppressedCountsBreaksCountTest =
+    initWith(2, 1)
+      .then(receiveSuppressedBugCounts)
+      .expect(not(countIsUnsuppressedSeen) and not(invariant))
+
+  // Negative control (GAP-ES-013 / L2): logging while suspended breaks noLogWhileSuspended.
+  run bugLogsWhileSuspendedBreaksNoLogTest =
+    initWith(2, 2)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetterBugLogsWhileSuspended)
+      .expect(mode == Suspended and not(noLogWhileSuspended) and not(invariant))
+
+  // Negative control (GAP-ES-013 / L3): suspending before limit breaks suspendAtLimit.
+  run bugSuspendsBeforeLimitBreaksSuspendAtLimitTest =
+    initWith(2, 2)
+      .then(receiveDeadLetterBugSuspendsBeforeLimit)
+      .expect(mode == Suspended and not(suspendAtLimit) and not(invariant))
+
+  // Negative control (GAP-ES-013 / L4): resuming without resetting count breaks resumeResetsCount.
+  run bugResumeNoResetBreaksResumeResetsCountTest =
+    initWith(2, 1)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetter)
+      .then(tick)
+      .then(tick)
+      .then(receiveDeadLetterBugResumeNoReset)
+      .expect(justResumed and count > 0 and not(resumeResetsCount) and not(invariant))
+
+  // Negative control (GAP-ES-013 / L5): resuming at now == deadline breaks deadlineIsStrict.
+  run bugResumeAtDeadlineBreaksDeadlineIsStrictTest =
+    initWith(2, 2)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetter)
+      .then(tick)
+      .then(tick)
+      .then(receiveDeadLetterBugResumeAtDeadline)
+      .expect(justResumed and resumeNow == resumeDeadline and not(deadlineIsStrict) and not(invariant))
+
+  // Negative control (GAP-ES-013 / L6): off-by-one not-logged count breaks resumeNotLoggedIsExact.
+  run bugResumeOffByOneBreaksNotLoggedIsExactTest =
+    initWith(2, 1)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetter)
+      .then(tick)
+      .then(tick)
+      .then(receiveDeadLetterBugResumeOffByOneNotLogged)
+      .expect(justResumed and not(resumeNotLoggedIsExact) and not(invariant))
 }
 
 // Negative controls and replay scenarios for dead_letter_listener.qnt.

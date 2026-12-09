@@ -21,10 +21,8 @@ use std::{
   sync::{Arc, Mutex, PoisonError},
 };
 
-use fraktor_actor_typed::{
-  behavior::FailureCause,
-  logging::{ActorLogger, LogLevel},
-};
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
+use fraktor_actor_typed::logging::{ActorLogger, LogLevel};
 
 use crate::behavior_test_kit::captured_log_event::CapturedLogEvent;
 

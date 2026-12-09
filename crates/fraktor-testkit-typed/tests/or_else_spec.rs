@@ -175,18 +175,18 @@ mod composition_with_interceptor {
       ctx: &mut dyn ActorContext<Ping>,
       message: Ping,
       target: &ReceiveTarget<'_, Ping>,
-    ) -> Behavior<Ping> {
+    ) -> Result<Behavior<Ping>, fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       let mut index = 0;
       while let Some(handler) = self.handler(index) {
-        let next = handler.interpret_message(ctx, message.clone());
+        let next = handler.interpret_message(ctx, message.clone())?;
         if next.is_unhandled() {
           index += 1;
         } else if !next.is_alive() {
-          return next;
+          return Ok(next);
         } else {
-          let canonical = next.canonicalize(&handler, ctx);
+          let canonical = next.canonicalize(&handler, ctx)?;
           self.handlers.lock().expect("handlers")[index] = canonical;
-          return Behaviors::same();
+          return Ok(Behaviors::same());
         }
       }
       target.apply(ctx, message)

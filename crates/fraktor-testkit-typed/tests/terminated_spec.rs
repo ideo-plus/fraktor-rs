@@ -17,14 +17,15 @@
 // Ported from Pekko v2.0.0 (9fbd2283b1cf701c90a1223bf621942c191db61f),
 // actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TerminatedSpec.scala.
 
-use fraktor_actor_typed::behavior::{ChildFailed, FailureCause, Signal};
+use fraktor_actor_kernel::kernel::actor::supervision::{ActorError, FailureCause};
+use fraktor_actor_typed::behavior::{ChildFailed, Signal};
 use fraktor_testkit_typed::behavior_test_kit::TestInbox;
 
 // Child Failed must "should be pattern matchable".
 #[test]
 fn child_failed_must_be_pattern_matchable() {
   let probe = TestInbox::<String>::new();
-  let ex = FailureCause::new("oh dear");
+  let ex = FailureCause::from(ActorError::custom("oh dear"));
   let child_failed = Signal::ChildFailed(ChildFailed::new(probe.actor_ref(), ex.clone()));
 
   let terminated = match child_failed.terminated() {
