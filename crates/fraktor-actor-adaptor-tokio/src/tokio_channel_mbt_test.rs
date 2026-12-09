@@ -17,12 +17,12 @@
 //! Model-based replay tests for [`TokioChannel`](crate::TokioChannel) against
 //! `crates/fraktor-actor/specs/tokio_channel.qnt`.
 
-use std::{
-  collections::BTreeMap,
-  sync::{mpsc, Arc},
-  thread::{self, JoinHandle},
-  time::Duration,
-};
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::TryRecvError;
+use std::sync::{mpsc, Arc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use fraktor_actor_port::{Transport, WakeSignal};
 use serde::Deserialize;
@@ -30,6 +30,8 @@ use serde::Deserialize;
 use crate::TokioChannel;
 
 const SYNC_TIMEOUT: Duration = Duration::from_secs(2);
+const EMPTY_POLL_TIMEOUT: Duration = Duration::from_millis(80);
+const WAKE_POLL_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,7 +64,7 @@ struct Driver {
   closed: bool,
   waiter_phase: &'static str,
   last_polled: u32,
-  poll_rx: Option<mpsc::Receiver<Option<u32>>>,
+  poll_rx: Option<mpsc::Receiver<(Option<u32>, Duration)>>,
   poll_handle: Option<JoinHandle<()>>,
 }
 
@@ -89,6 +91,22 @@ impl Driver {
     } else {
       false
     }
+  }
+
+  fn spawn_poll_within(&mut self, timeout: Duration) {
+    let ch = Arc::clone(&self.channel);
+    let (started_tx, started_rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+      let _started = started_tx.send(());
+      let start = Instant::now();
+      let item = ch.poll_within(timeout);
+      let _send = tx.send((item, start.elapsed()));
+    });
+    started_rx.recv_timeout(SYNC_TIMEOUT).expect("poll_within thread started");
+    thread::sleep(Duration::from_millis(10));
+    self.poll_rx = Some(rx);
+    self.poll_handle = Some(handle);
   }
 
   fn step(&mut self, action: &str, next_action: Option<&str>) {
@@ -120,57 +138,48 @@ impl Driver {
           self.waiter_phase = "ChIdle";
           return;
         }
-        let ch = Arc::clone(&self.channel);
-        let (tx, rx) = mpsc::channel();
-        let timeout = if matches!(next_action, Some("parkPollWithin")) {
-          Duration::from_millis(30)
-        } else {
-          Duration::from_secs(2)
-        };
-        if matches!(next_action, Some("post")) {
-          let handle = thread::spawn(move || {
-            let item = ch.poll_within(Duration::from_secs(2));
-            let _send = tx.send(item);
-          });
-          thread::sleep(Duration::from_millis(10));
-          self.poll_rx = Some(rx);
-          self.poll_handle = Some(handle);
-        } else {
-          let handle = thread::spawn(move || {
-            let item = ch.poll_within(timeout);
-            let _send = tx.send(item);
-          });
-          self.poll_rx = Some(rx);
-          self.poll_handle = Some(handle);
-        }
+        let timeout =
+          if matches!(next_action, Some("parkPollWithin")) { EMPTY_POLL_TIMEOUT } else { WAKE_POLL_TIMEOUT };
+        self.spawn_poll_within(timeout);
         self.waiter_phase = "ChArmed";
       },
       | "parkPollWithin" => {
-        if let Some(rx) = self.poll_rx.as_ref() {
-          if let Ok(item) = rx.recv_timeout(Duration::from_millis(50)) {
-            if let Some(handle) = self.poll_handle.take() {
-              handle.join().expect("poll_within thread did not panic");
-            }
-            self.poll_rx = None;
-            if let Some(val) = item {
-              self.last_polled = val;
-              self.waiter_phase = "ChIdle";
-              return;
-            }
+        if matches!(next_action, Some("timeoutPollWithin")) {
+          // Verify the parked `poll_within` has NOT returned `None` before its deadline.
+          let rx = self.poll_rx.as_ref().expect("poll_within receiver exists");
+          match rx.try_recv() {
+            | Err(TryRecvError::Empty) => {
+              self.waiter_phase = "ChParked";
+            },
+            | Ok((item, elapsed)) => {
+              panic!("poll_within returned early ({item:?}) after {elapsed:?} before timeout");
+            },
+            | Err(TryRecvError::Disconnected) => panic!("poll_within worker disconnected"),
           }
+          return;
         }
-        self.waiter_phase = "ChParked";
+        let rx = self.poll_rx.take().expect("poll_within receiver exists");
+        let (item, elapsed) = rx.recv_timeout(SYNC_TIMEOUT).expect("poll_within received posted item");
+        if let Some(handle) = self.poll_handle.take() {
+          handle.join().expect("poll_within thread did not panic");
+        }
+        assert!(elapsed < WAKE_POLL_TIMEOUT, "poll_within must wake before its deadline");
+        let val = item.expect("posted item must be received by poll_within");
+        self.last_polled = val;
+        self.waiter_phase = "ChIdle";
       },
       | "wakePollWithin" | "timeoutPollWithin" => {
-        let item = if let Some(rx) = self.poll_rx.take() {
-          let received = rx.recv_timeout(SYNC_TIMEOUT).expect("poll_within finished");
-          if let Some(handle) = self.poll_handle.take() {
-            handle.join().expect("poll_within thread did not panic");
-          }
-          received
-        } else {
-          self.channel.poll_within(Duration::ZERO)
-        };
+        let rx = self.poll_rx.take().expect("poll_within receiver exists");
+        let (item, elapsed) = rx.recv_timeout(SYNC_TIMEOUT).expect("poll_within finished");
+        if let Some(handle) = self.poll_handle.take() {
+          handle.join().expect("poll_within thread did not panic");
+        }
+        if action == "timeoutPollWithin" && item.is_none() {
+          assert!(
+            elapsed >= EMPTY_POLL_TIMEOUT,
+            "poll_within returned None early after {elapsed:?} (< {EMPTY_POLL_TIMEOUT:?})"
+          );
+        }
         self.last_polled = item.unwrap_or(0);
         self.waiter_phase = "ChIdle";
       },
@@ -200,23 +209,23 @@ impl Driver {
         detail: format!("lastPolled: expected {}, got {}", expected.last_polled, self.last_polled),
       });
     }
-    let actual_has_pending = self.channel.has_pending();
     if self.poll_handle.is_none() {
-      let expected_has_pending = expected.pending > 0;
-      if actual_has_pending != expected_has_pending {
+      let actual_pending = self.channel.pending.load(Ordering::Acquire);
+      if actual_pending != expected.pending {
         return Err(Diverged {
           step,
           action: action.to_string(),
-          detail: format!("has_pending: expected {expected_has_pending}, got {actual_has_pending}"),
+          detail: format!("pending: expected {}, got {actual_pending}", expected.pending),
         });
       }
-      let expected_non_empty = !expected.queue.is_empty();
-      if actual_has_pending != expected_non_empty {
+      let actual_queue_empty = self.channel.lock_receiver().is_empty();
+      let expected_queue_empty = expected.queue.is_empty();
+      if actual_queue_empty != expected_queue_empty {
         return Err(Diverged {
           step,
           action: action.to_string(),
           detail: format!(
-            "queue non-empty mismatch: expected {expected_non_empty} (queue {:?}), got has_pending={actual_has_pending}",
+            "queue empty mismatch: expected {expected_queue_empty} (queue {:?}), got {actual_queue_empty}",
             expected.queue
           ),
         });
@@ -274,13 +283,18 @@ fn tokio_channel_replays_positive_runs() {
 
 #[test]
 fn tokio_channel_rejects_negative_control_runs() {
-  for (run, expected_action) in [
-    ("leakPendingOnClosedPostViolatesInvariantTest", "post"),
-    ("signalOnClosedPostViolatesInvariantTest", "post"),
-    ("losePostDuringPollWithinViolatesInvariantTest", "parkPollWithin"),
-    ("dropQueuedOnCloseViolatesInvariantTest", "close"),
+  for (run, expected_action, expected_detail) in [
+    ("leakPendingOnClosedPostViolatesInvariantTest", "post", "pending: expected 1, got 0"),
+    ("signalOnClosedPostViolatesInvariantTest", "post", "signalRaised: expected true, got false"),
+    ("losePostDuringPollWithinViolatesInvariantTest", "parkPollWithin", "waiter: expected ChParked, got ChIdle"),
+    ("dropQueuedOnCloseViolatesInvariantTest", "close", "queue empty mismatch: expected true"),
   ] {
     let err = replay(run).expect_err(&format!("broken run {run} must diverge from production TokioChannel"));
     assert_eq!(err.action, expected_action, "unexpected divergence action for {run}: {}", err.detail);
+    assert!(
+      err.detail.contains(expected_detail),
+      "unexpected divergence detail for {run}: expected `{expected_detail}` in `{}`",
+      err.detail
+    );
   }
 }

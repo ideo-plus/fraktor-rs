@@ -42,7 +42,7 @@ module tokio_channel {
     nextItem: int,
     lastPolled: int,
     postRejectedCount: int,
-    everPostedWhileOpen: bool,
+    raisedOnClosedPost: bool,
   }
 
   var s: State
@@ -59,7 +59,7 @@ module tokio_channel {
       nextItem: 1,
       lastPolled: 0,
       postRejectedCount: 0,
-      everPostedWhileOpen: false,
+      raisedOnClosedPost: false,
     }
 
   action init = initWith(Fixed)
@@ -76,12 +76,14 @@ module tokio_channel {
         if (s.mode == LeakPendingOnClosedPost) s.pending + 1 else s.pending
       val nextSignal =
         if (s.mode == SignalOnClosedPost) true else s.signalRaised
+      val newlyRaisedOnClosed = not(s.signalRaised) and nextSignal
       s' = {
         ...s,
         pending: nextPending,
         signalRaised: nextSignal,
         nextItem: s.nextItem + 1,
         postRejectedCount: s.postRejectedCount + 1,
+        raisedOnClosedPost: s.raisedOnClosedPost or newlyRaisedOnClosed,
       }
     } else {
       val nextArrived =
@@ -97,7 +99,6 @@ module tokio_channel {
         signalRaised: true,
         arrivedNotified: nextArrived,
         nextItem: s.nextItem + 1,
-        everPostedWhileOpen: true,
       }
     }
   }
@@ -209,8 +210,7 @@ module tokio_channel {
   }
 
   val pendingMatchesQueue = s.pending == s.queue.length()
-  val closedPostDoesNotRaiseSignal =
-    (not(s.everPostedWhileOpen) and s.postRejectedCount > 0) implies not(s.signalRaised)
+  val closedPostDoesNotRaiseSignal = not(s.raisedOnClosedPost)
   val parkedWithItemMustBeNotified =
     (s.waiter == ChParked and s.queue.length() > 0) implies s.arrivedNotified
 

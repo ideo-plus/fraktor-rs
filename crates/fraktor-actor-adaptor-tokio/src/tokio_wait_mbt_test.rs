@@ -18,20 +18,14 @@
 //! [`deadline_after`](crate::wait::deadline_after) against
 //! `crates/fraktor-actor/specs/tokio_wait.qnt`.
 
-use core::{
-  future::Future,
-  pin::Pin,
-  task::{Context, Poll, Waker},
-};
-use std::{
-  collections::BTreeMap,
-  sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc, Arc, Mutex,
-  },
-  thread::{self, JoinHandle, Thread},
-  time::{Duration, Instant},
-};
+use core::future::Future;
+use core::pin::Pin;
+use core::task::{Context, Poll, Waker};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle, Thread};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -68,7 +62,7 @@ struct SharedFuture {
   ready: AtomicBool,
   polls: AtomicUsize,
   waker: Mutex<Option<Waker>>,
-  poll_tx: Mutex<mpsc::Sender<usize>>,
+  poll_tx: Mutex<mpsc::Sender<(usize, bool)>>,
 }
 
 struct ControlledFuture {
@@ -81,8 +75,11 @@ impl Future for ControlledFuture {
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let count = self.shared.polls.fetch_add(1, Ordering::SeqCst) + 1;
     *self.shared.waker.lock().expect("waker mutex is not poisoned") = Some(cx.waker().clone());
-    let _send_result = self.shared.poll_tx.lock().expect("poll_tx mutex is not poisoned").send(count);
-    if self.shared.ready.load(Ordering::SeqCst) {
+    // Read `ready` BEFORE notifying the driver so the driver never mutates
+    // `ready` before this poll finishes deciding `Pending` vs `Ready`.
+    let is_ready = self.shared.ready.load(Ordering::SeqCst);
+    let _send_result = self.shared.poll_tx.lock().expect("poll_tx mutex is not poisoned").send((count, is_ready));
+    if is_ready {
       Poll::Ready(42)
     } else {
       Poll::Pending
@@ -92,7 +89,7 @@ impl Future for ControlledFuture {
 
 struct Driver {
   shared: Arc<SharedFuture>,
-  poll_rx: mpsc::Receiver<usize>,
+  poll_rx: mpsc::Receiver<(usize, bool)>,
   result_rx: Option<mpsc::Receiver<Option<u32>>>,
   worker_thread: Option<Thread>,
   join_handle: Option<JoinHandle<()>>,
@@ -177,19 +174,33 @@ impl Driver {
           return;
         }
       }
-      if self.shared.polls.load(Ordering::SeqCst) >= target_polls {
-        thread::sleep(Duration::from_millis(5));
-        if let Some(rx) = self.result_rx.as_ref() {
-          if let Ok(outcome) = rx.try_recv() {
-            self.finish(outcome);
-            return;
+      while let Ok((count, is_ready)) = self.poll_rx.try_recv() {
+        if count >= target_polls && !is_ready {
+          thread::sleep(Duration::from_millis(5));
+          if let Some(rx) = self.result_rx.as_ref() {
+            if let Ok(outcome) = rx.try_recv() {
+              self.finish(outcome);
+              return;
+            }
           }
+          self.phase = "Parked";
+          return;
         }
-        self.phase = "Parked";
-        return;
       }
       assert!(Instant::now() < deadline, "timed out waiting for poll count {target_polls}");
-      let _recv = self.poll_rx.recv_timeout(Duration::from_millis(5));
+      if let Ok((count, is_ready)) = self.poll_rx.recv_timeout(Duration::from_millis(10)) {
+        if count >= target_polls && !is_ready {
+          thread::sleep(Duration::from_millis(5));
+          if let Some(rx) = self.result_rx.as_ref() {
+            if let Ok(outcome) = rx.try_recv() {
+              self.finish(outcome);
+              return;
+            }
+          }
+          self.phase = "Parked";
+          return;
+        }
+      }
     }
   }
 
@@ -214,7 +225,7 @@ impl Driver {
     }
   }
 
-  fn step(&mut self, action: &str) {
+  fn step(&mut self, action: &str, next_action: Option<&str>) {
     if action.starts_with("initWith(") {
       return;
     }
@@ -222,7 +233,12 @@ impl Driver {
       | "checkAndPoll" => self.observe_after_check_and_poll(),
       | "spuriousUnpark" => {
         self.worker_thread.as_ref().expect("worker thread exists").unpark();
-        self.phase = "Running";
+        if next_action.is_none() {
+          self.observed_polls += 1;
+          self.wait_for_poll_or_return(self.observed_polls);
+        } else {
+          self.phase = "Running";
+        }
       },
       | "wakeFuture" => {
         self.shared.ready.store(true, Ordering::SeqCst);
@@ -232,7 +248,11 @@ impl Driver {
         } else if let Some(worker) = self.worker_thread.as_ref() {
           worker.unpark();
         }
-        self.phase = "Running";
+        if next_action.is_none() {
+          self.wait_for_return();
+        } else {
+          self.phase = "Running";
+        }
       },
       | "advanceTime" => {
         thread::sleep(TIMEOUT_TICK_DURATION + Duration::from_millis(40));
@@ -288,7 +308,8 @@ fn replay(name: &str) -> Result<(), Diverged> {
   let rows = traces.get(name).unwrap_or_else(|| panic!("missing trace {name}"));
   let mut driver = Driver::new(&rows[0].s);
   for (idx, row) in rows.iter().enumerate() {
-    driver.step(&row.action);
+    let next_action = rows.get(idx + 1).map(|next| next.action.as_str());
+    driver.step(&row.action, next_action);
     driver.check(idx, &row.action, &row.s)?;
   }
   Ok(())
@@ -310,12 +331,17 @@ fn tokio_wait_replays_positive_runs() {
 
 #[test]
 fn tokio_wait_rejects_negative_control_runs() {
-  for (run, expected_action) in [
-    ("pollBeforeDeadlineCheckViolatesInvariantTest", "checkAndPoll"),
-    ("ignoreSpuriousUnparkViolatesInvariantTest", "spuriousUnpark"),
-    ("dropWakeWithoutDeadlineViolatesInvariantTest", "wakeFuture"),
+  for (run, expected_action, expected_detail) in [
+    ("pollBeforeDeadlineCheckViolatesInvariantTest", "checkAndPoll", "phase: expected ReturnedSome, got ReturnedNone"),
+    ("ignoreSpuriousUnparkViolatesInvariantTest", "spuriousUnpark", "phase: expected ReturnedNone, got Parked"),
+    ("dropWakeWithoutDeadlineViolatesInvariantTest", "wakeFuture", "phase: expected ReturnedNone, got ReturnedSome"),
   ] {
     let err = replay(run).expect_err(&format!("broken run {run} must diverge from production block_until"));
     assert_eq!(err.action, expected_action, "unexpected divergence action for {run}: {}", err.detail);
+    assert!(
+      err.detail.contains(expected_detail),
+      "unexpected divergence detail for {run}: expected `{expected_detail}` in `{}`",
+      err.detail
+    );
   }
 }

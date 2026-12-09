@@ -17,35 +17,31 @@
 //! Model-based replay tests for [`TokioSignal`](crate::TokioSignal) against
 //! `crates/fraktor-actor/specs/tokio_signal.qnt`.
 
-use core::{
-  future::Future,
-  pin::Pin,
-  task::{Context, Poll, Waker},
-};
-use std::{
-  collections::BTreeMap,
-  sync::{
-    atomic::{AtomicBool, Ordering},
-    mpsc, Arc,
-  },
-  task::Wake,
-  thread::{self, JoinHandle},
-  time::Duration,
-};
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+use std::sync::{mpsc, Arc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
-use fraktor_actor_port::{AsyncWakeSignal, WakeSignal};
+use fraktor_actor_port::WakeSignal;
 use serde::Deserialize;
+use tokio::sync::futures::Notified;
 
+use crate::wait::{block_until, deadline_after};
 use crate::TokioSignal;
 
 const PARK_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+const TIMEOUT_RECHECK_WAIT: Duration = Duration::from_millis(60);
 const SYNC_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExpectedState {
   raised: bool,
+  has_pending_notified: bool,
   waiter: String,
+  second_has_pending_notified: bool,
+  second_waiter: String,
   notify_count: usize,
   consume_count: usize,
 }
@@ -63,155 +59,178 @@ struct Diverged {
   detail: String,
 }
 
-struct FlagWaker(AtomicBool);
-
-impl Wake for FlagWaker {
-  fn wake(self: Arc<Self>) {
-    self.0.store(true, Ordering::SeqCst);
-  }
-
-  fn wake_by_ref(self: &Arc<Self>) {
-    self.0.store(true, Ordering::SeqCst);
-  }
+struct ParkedThread {
+  rx: mpsc::Receiver<(bool, Duration)>,
+  handle: JoinHandle<()>,
 }
 
-struct Driver {
-  signal: Arc<TokioSignal>,
+struct Driver<'a> {
+  signal: &'a Arc<TokioSignal>,
   waiter_phase: &'static str,
+  second_waiter_phase: &'static str,
   notify_count: usize,
   consume_count: usize,
-  async_waiter: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
-  flag_waker: Arc<FlagWaker>,
-  parked_rx: Option<mpsc::Receiver<bool>>,
-  parked_handle: Option<JoinHandle<()>>,
-  notified_while_parked: bool,
+  armed_notified: Option<Notified<'a>>,
+  second_armed_notified: Option<Notified<'a>>,
+  first_woken_by_notify: bool,
+  second_woken_by_notify: bool,
+  parked: Option<ParkedThread>,
+  second_parked: Option<ParkedThread>,
 }
 
-impl Driver {
-  fn new() -> Self {
+impl<'a> Driver<'a> {
+  fn new(signal: &'a Arc<TokioSignal>) -> Self {
     Self {
-      signal: Arc::new(TokioSignal::new()),
+      signal,
       waiter_phase: "Idle",
+      second_waiter_phase: "Idle",
       notify_count: 0,
       consume_count: 0,
-      async_waiter: None,
-      flag_waker: Arc::new(FlagWaker(AtomicBool::new(false))),
-      parked_rx: None,
-      parked_handle: None,
-      notified_while_parked: false,
+      armed_notified: None,
+      second_armed_notified: None,
+      first_woken_by_notify: false,
+      second_woken_by_notify: false,
+      parked: None,
+      second_parked: None,
     }
   }
 
-  fn peek_raised(&self) -> bool {
-    if self.signal.wait(Duration::ZERO) {
-      self.signal.notify();
-      true
-    } else {
-      false
-    }
+  fn spawn_sync_wait(&self, timeout: Duration) -> ParkedThread {
+    let sig = Arc::clone(self.signal);
+    let (started_tx, started_rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+      let _started = started_tx.send(());
+      let start = Instant::now();
+      let got = sig.wait(timeout);
+      let _send = tx.send((got, start.elapsed()));
+    });
+    started_rx.recv_timeout(SYNC_TIMEOUT).expect("waiter thread started");
+    thread::sleep(Duration::from_millis(10));
+    ParkedThread { rx, handle }
   }
 
-  fn poll_async_waiter(&mut self) -> bool {
-    let waker = Waker::from(Arc::clone(&self.flag_waker));
-    let mut cx = Context::from_waker(&waker);
-    let fut = self.async_waiter.as_mut().expect("async waiter armed");
-    matches!(fut.as_mut().poll(&mut cx), Poll::Ready(()))
+  fn finish_parked(parked: ParkedThread) -> (bool, Duration) {
+    let result = parked.rx.recv_timeout(SYNC_TIMEOUT).expect("parked waiter finished");
+    parked.handle.join().expect("waiter thread did not panic");
+    result
   }
 
-  fn step(&mut self, action: &str, next_action: Option<&str>) {
+  fn step(&mut self, action: &str, next_action: Option<&str>, next_next_action: Option<&str>) {
     match action {
-      | "init" | "initLosePreWaitNotify" | "initDoubleConsume" | "initSkipTimeoutRecheck" => {},
+      | "init" | "initLosePreWaitNotify" | "initDoubleConsume" | "initSkipTimeoutRecheck" | "initWakeOnlyOneWaiter" => {
+      },
       | "notify" => {
-        self.signal.notify();
+        if self.waiter_phase == "Parked" && matches!(next_action, Some("timeoutWaiter")) {
+          // Exercise the exact timeout recheck race (`dispatch.rs` line 78):
+          // raise `raised` while `block_until` times out without `notify_waiters`.
+          self.signal.raised.store(true, Ordering::SeqCst);
+        } else {
+          self.signal.notify();
+        }
         self.notify_count += 1;
-        if self.waiter_phase == "Parked" {
-          self.notified_while_parked = true;
+        if self.waiter_phase == "Armed" || self.waiter_phase == "Parked" {
+          self.first_woken_by_notify = true;
+        }
+        if self.second_waiter_phase == "Armed" || self.second_waiter_phase == "Parked" {
+          self.second_woken_by_notify = true;
         }
       },
       | "beginWait" => {
-        if self.signal.wait(Duration::ZERO) {
+        // Arm `notified()` BEFORE checking `raised`, matching `TokioSignal::wait`.
+        let notified = self.signal.notify.notified();
+        if self.signal.raised.swap(false, Ordering::SeqCst) {
           self.waiter_phase = "GotTrue";
           self.consume_count += 1;
-          return;
+          self.first_woken_by_notify = false;
+        } else {
+          self.armed_notified = Some(notified);
+          self.waiter_phase = "Armed";
+          self.first_woken_by_notify = false;
         }
-        let sig = Arc::clone(&self.signal);
-        let fut: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
-          sig.wait_async(None).await;
-        });
-        self.async_waiter = Some(fut);
-        if self.poll_async_waiter() {
-          self.async_waiter = None;
+      },
+      | "parkWaiter" => {
+        if let Some(notified) = self.armed_notified.take() {
+          if self.first_woken_by_notify {
+            // Unpolled `notified` created before `notify()` must complete immediately.
+            let woke = block_until(notified, deadline_after(Duration::from_millis(50))).is_some();
+            if woke && self.signal.raised.swap(false, Ordering::SeqCst) {
+              self.waiter_phase = "GotTrue";
+              self.consume_count += 1;
+              self.first_woken_by_notify = false;
+              return;
+            }
+          }
+        }
+        let timeout = if matches!(next_action, Some("timeoutWaiter"))
+          || (matches!(next_action, Some("notify")) && matches!(next_next_action, Some("timeoutWaiter")))
+        {
+          TIMEOUT_RECHECK_WAIT
+        } else {
+          PARK_WAIT_TIMEOUT
+        };
+        self.parked = Some(self.spawn_sync_wait(timeout));
+        self.waiter_phase = "Parked";
+      },
+      | "wakeParked" => {
+        let (got, elapsed) = Self::finish_parked(self.parked.take().expect("first waiter parked"));
+        assert!(elapsed < PARK_WAIT_TIMEOUT, "parked waiter must wake before timeout");
+        self.first_woken_by_notify = false;
+        if got {
           self.waiter_phase = "GotTrue";
           self.consume_count += 1;
         } else {
           self.waiter_phase = "Armed";
         }
       },
-      | "parkWaiter" => {
-        if self.async_waiter.is_some() && self.poll_async_waiter() {
-          self.async_waiter = None;
-          self.waiter_phase = "GotTrue";
-          self.consume_count += 1;
-          return;
-        }
-        self.async_waiter = None;
-        self.notified_while_parked = false;
-        if matches!(next_action, Some("notify")) {
-          self.waiter_phase = "Parked";
-          return;
-        }
-        let sig = Arc::clone(&self.signal);
-        let (tx, rx) = mpsc::channel();
-        let timeout =
-          if matches!(next_action, Some("timeoutWaiter")) { Duration::from_millis(15) } else { PARK_WAIT_TIMEOUT };
-        let handle = thread::spawn(move || {
-          let got = sig.wait(timeout);
-          let _send = tx.send(got);
-        });
-        self.parked_rx = Some(rx);
-        self.parked_handle = Some(handle);
-        self.waiter_phase = "Parked";
-      },
-      | "wakeParked" => {
-        if let Some(rx) = self.parked_rx.take() {
-          let got = rx.recv_timeout(SYNC_TIMEOUT).expect("parked waiter woke");
-          if let Some(handle) = self.parked_handle.take() {
-            handle.join().expect("waiter thread did not panic");
-          }
-          if got {
-            self.waiter_phase = "GotTrue";
-            self.consume_count += 1;
-          } else {
-            self.waiter_phase = "GotFalse";
-          }
-        } else {
-          let sig = Arc::clone(&self.signal);
-          let got = sig.wait(PARK_WAIT_TIMEOUT);
-          if got {
-            self.waiter_phase = "GotTrue";
-            self.consume_count += 1;
-          } else {
-            self.waiter_phase = "GotFalse";
-          }
-        }
-      },
       | "timeoutWaiter" => {
-        let got = if let Some(rx) = self.parked_rx.take() {
-          let outcome = rx.recv_timeout(SYNC_TIMEOUT).expect("parked waiter timed out");
-          if let Some(handle) = self.parked_handle.take() {
-            handle.join().expect("waiter thread did not panic");
-          }
-          outcome
-        } else {
-          // Deadline already elapsed: exercises block_until returning None
-          // followed by TokioSignal::wait's final `raised.swap(false)` recheck.
-          self.signal.wait(Duration::ZERO)
-        };
+        let (got, _elapsed) = Self::finish_parked(self.parked.take().expect("first waiter parked"));
+        self.first_woken_by_notify = false;
         if got {
           self.waiter_phase = "GotTrue";
           self.consume_count += 1;
         } else {
           self.waiter_phase = "GotFalse";
+        }
+      },
+      | "beginSecondWait" => {
+        let notified = self.signal.notify.notified();
+        if self.signal.raised.swap(false, Ordering::SeqCst) {
+          self.second_waiter_phase = "GotTrue";
+          self.consume_count += 1;
+          self.second_woken_by_notify = false;
+        } else {
+          self.second_armed_notified = Some(notified);
+          self.second_waiter_phase = "Armed";
+          self.second_woken_by_notify = false;
+        }
+      },
+      | "parkSecondWaiter" => {
+        if self.second_parked.is_none() {
+          self.second_armed_notified = None;
+          let timeout = if matches!(next_action, Some("timeoutSecondWaiter")) {
+            TIMEOUT_RECHECK_WAIT
+          } else {
+            Duration::from_millis(80)
+          };
+          self.second_parked = Some(self.spawn_sync_wait(timeout));
+        }
+        self.second_waiter_phase = "Parked";
+      },
+      | "wakeSecondParked" => {
+        // First waiter already consumed `raised`; second waiter was woken by `notify_waiters`,
+        // loops back to armed/parked until its timeout expires.
+        self.second_woken_by_notify = false;
+        self.second_waiter_phase = "Armed";
+      },
+      | "timeoutSecondWaiter" => {
+        let (got, _elapsed) = Self::finish_parked(self.second_parked.take().expect("second waiter parked"));
+        self.second_woken_by_notify = false;
+        if got {
+          self.second_waiter_phase = "GotTrue";
+          self.consume_count += 1;
+        } else {
+          self.second_waiter_phase = "GotFalse";
         }
       },
       | other => panic!("unknown action in tokio_signal trace: {other}"),
@@ -224,6 +243,33 @@ impl Driver {
         step,
         action: action.to_string(),
         detail: format!("waiter: expected {}, got {}", expected.waiter, self.waiter_phase),
+      });
+    }
+    if self.second_waiter_phase != expected.second_waiter {
+      return Err(Diverged {
+        step,
+        action: action.to_string(),
+        detail: format!("secondWaiter: expected {}, got {}", expected.second_waiter, self.second_waiter_phase),
+      });
+    }
+    if self.first_woken_by_notify != expected.has_pending_notified {
+      return Err(Diverged {
+        step,
+        action: action.to_string(),
+        detail: format!(
+          "hasPendingNotified: expected {}, got {}",
+          expected.has_pending_notified, self.first_woken_by_notify
+        ),
+      });
+    }
+    if self.second_woken_by_notify != expected.second_has_pending_notified {
+      return Err(Diverged {
+        step,
+        action: action.to_string(),
+        detail: format!(
+          "secondHasPendingNotified: expected {}, got {}",
+          expected.second_has_pending_notified, self.second_woken_by_notify
+        ),
       });
     }
     if self.notify_count != expected.notify_count {
@@ -240,8 +286,8 @@ impl Driver {
         detail: format!("consumeCount: expected {}, got {}", expected.consume_count, self.consume_count),
       });
     }
-    if self.parked_handle.is_none() {
-      let actual_raised = self.peek_raised();
+    if self.parked.is_none() && self.second_parked.is_none() {
+      let actual_raised = self.signal.raised.load(Ordering::SeqCst);
       if actual_raised != expected.raised {
         return Err(Diverged {
           step,
@@ -254,11 +300,14 @@ impl Driver {
   }
 }
 
-impl Drop for Driver {
+impl Drop for Driver<'_> {
   fn drop(&mut self) {
     self.signal.notify();
-    if let Some(handle) = self.parked_handle.take() {
-      let _join = handle.join();
+    if let Some(parked) = self.parked.take() {
+      let _join = parked.handle.join();
+    }
+    if let Some(parked) = self.second_parked.take() {
+      let _join = parked.handle.join();
     }
   }
 }
@@ -270,10 +319,12 @@ fn load_traces() -> BTreeMap<String, Vec<TraceRow>> {
 fn replay(name: &str) -> Result<(), Diverged> {
   let traces = load_traces();
   let rows = traces.get(name).unwrap_or_else(|| panic!("missing trace {name}"));
-  let mut driver = Driver::new();
+  let signal = Arc::new(TokioSignal::new());
+  let mut driver = Driver::new(&signal);
   for (idx, row) in rows.iter().enumerate() {
     let next_action = rows.get(idx + 1).map(|next| next.action.as_str());
-    driver.step(&row.action, next_action);
+    let next_next_action = rows.get(idx + 2).map(|next| next.action.as_str());
+    driver.step(&row.action, next_action, next_next_action);
     driver.check(idx, &row.action, &row.s)?;
   }
   Ok(())
@@ -286,6 +337,7 @@ fn tokio_signal_replays_positive_runs() {
     "notifyBetweenArmAndParkIsNotLostTest",
     "notifyWhileParkedWakesWaiterTest",
     "timeoutRecheckCapturesConcurrentNotifyTest",
+    "twoParkedWaitersBothWakeAndOneConsumesTest",
   ] {
     replay(run).unwrap_or_else(|err| panic!("{run} diverged at step {} ({}): {}", err.step, err.action, err.detail));
   }
@@ -293,12 +345,18 @@ fn tokio_signal_replays_positive_runs() {
 
 #[test]
 fn tokio_signal_rejects_negative_control_runs() {
-  for (run, expected_action) in [
-    ("losePreWaitNotifyViolatesInvariantTest", "parkWaiter"),
-    ("doubleConsumeViolatesInvariantTest", "beginWait"),
-    ("skipTimeoutRecheckViolatesInvariantTest", "timeoutWaiter"),
+  for (run, expected_action, expected_detail) in [
+    ("losePreWaitNotifyViolatesInvariantTest", "notify", "hasPendingNotified: expected false, got true"),
+    ("doubleConsumeViolatesInvariantTest", "beginWait", "raised: expected true, got false"),
+    ("skipTimeoutRecheckViolatesInvariantTest", "timeoutWaiter", "waiter: expected GotFalse, got GotTrue"),
+    ("wakeOnlyOneWaiterViolatesInvariantTest", "notify", "secondHasPendingNotified: expected false, got true"),
   ] {
     let err = replay(run).expect_err(&format!("broken run {run} must diverge from production TokioSignal"));
     assert_eq!(err.action, expected_action, "unexpected divergence action for {run}: {}", err.detail);
+    assert!(
+      err.detail.contains(expected_detail),
+      "unexpected divergence detail for {run}: expected `{expected_detail}` in `{}`",
+      err.detail
+    );
   }
 }
