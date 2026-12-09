@@ -92,19 +92,41 @@ fn still_be_alive_after_all_ports_have_been_closed_until_explicitly_failed() {
   assert!(interp.stage(1).is_finalized());
 }
 
+struct FailingOnFinishSinkIn(Arc<Mutex<Vec<&'static str>>>);
+
+impl InHandler for FailingOnFinishSinkIn {
+  fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    cx.pull(InletId::new(0)).map_err(|_| StreamError::from_message("pull failed"))
+  }
+
+  fn on_upstream_finish(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    self.0.lock().unwrap().push("UpstreamCompleted");
+    Err(StreamError::from_message("implicit-handler-failure"))
+  }
+
+  fn on_upstream_failure(&mut self, _cx: &mut StageContext<'_>, _error: StreamError) -> Result<(), StreamError> {
+    Ok(())
+  }
+}
+
 #[test]
 fn still_be_alive_after_all_ports_have_been_closed_until_implicitly_failed_via_exception() {
-  let (mut interp, log) = make_keep_going_sink(true);
+  let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+  let src = StageLogic::new(vec![], vec![0]);
+  let mut sink = StageLogic::new(vec![0], vec![]);
+  sink.set_pre_start(|cx| {
+    cx.set_keep_going(true);
+    Ok(())
+  });
+  sink.set_in_handler(0, Box::new(FailingOnFinishSinkIn(log.clone())));
+  let post_log = log.clone();
+  sink.set_post_stop(move || post_log.lock().unwrap().push("PostStop"));
+
+  let mut interp = GraphInterpreter::new(vec![src, sink], vec![Connection::new(Some((0, 0)), Some((1, 0)))]);
+  interp.init();
   interp.with_stage_context(0, |cx| cx.complete(OutletId::new(0)));
   interp.execute(8);
-  assert!(!interp.stage(1).is_finalized());
-
-  interp.with_stage_context(1, |cx| {
-    let err = StreamError::from_message("test");
-    cx.fail_stage(err);
-    log.lock().unwrap().push("EndOfEventHandler");
-  });
-  assert_eq!(*log.lock().unwrap(), vec!["UpstreamCompleted", "EndOfEventHandler", "PostStop"]);
+  assert_eq!(*log.lock().unwrap(), vec!["UpstreamCompleted", "PostStop"]);
   assert!(interp.stage(1).is_finalized());
 }
 

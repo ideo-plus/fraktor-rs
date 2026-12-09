@@ -47,6 +47,7 @@ pub struct GraphInterpreter {
   chased_pull: Option<usize>,
   active_stage: Option<usize>,
   initialized_stages: usize,
+  running_stages: usize,
   pending_finalizations: usize,
   initialized: bool,
   finished: bool,
@@ -58,6 +59,7 @@ impl GraphInterpreter {
   /// Creates a new interpreter owning `stages` and `connections` with default `ChaseLimit = 16`.
   #[must_use]
   pub fn new(stages: Vec<StageLogic>, connections: Vec<Connection>) -> Self {
+    let running_stages = stages.len();
     Self {
       stages,
       connections,
@@ -68,6 +70,7 @@ impl GraphInterpreter {
       chased_pull: None,
       active_stage: None,
       initialized_stages: 0,
+      running_stages,
       pending_finalizations: 0,
       initialized: false,
       finished: false,
@@ -99,7 +102,7 @@ impl GraphInterpreter {
 
   /// Runs `preStart` once on every stage in order (`GraphInterpreter.scala:358-376`).
   pub fn init(&mut self) {
-    if self.initialized {
+    if self.initialized || self.finished {
       return;
     }
     self.initialized = true;
@@ -123,13 +126,14 @@ impl GraphInterpreter {
     if !self.initialized || self.finished {
       return 0;
     }
+    let effective_chase_limit = if self.fuzzing_state.is_some() { 0 } else { self.chase_limit };
     let mut budget = EventBudget::new(u32::try_from(event_limit).unwrap_or(u32::MAX));
     while let Some(next_budget) = budget.consume_one() {
       let Some(conn_id) = self.dequeue_connection() else {
         break;
       };
       budget = next_budget;
-      self.chase_budget = ChaseBudget::new(self.chase_limit, budget.remaining());
+      self.chase_budget = ChaseBudget::new(effective_chase_limit, budget.remaining());
       self.process_event(conn_id);
       self.drain_chased_events();
     }
@@ -138,7 +142,7 @@ impl GraphInterpreter {
   }
 
   /// Finalizes all remaining started stages and releases all stage/connection references
-  /// (`GraphInterpreter.scala:381-410`).
+  /// without resetting `running_stages` or queue state (`GraphInterpreter.scala:381-410`).
   pub fn finish(&mut self) {
     if self.finished {
       return;
@@ -149,7 +153,6 @@ impl GraphInterpreter {
     }
     self.active_stage = None;
     self.pending_finalizations = 0;
-    self.event_queue.clear();
     self.chased_push = None;
     self.chased_pull = None;
     self.chase_budget = self.chase_budget.abort();
@@ -164,11 +167,11 @@ impl GraphInterpreter {
     !self.event_queue.is_empty() || self.chased_push.is_some() || self.chased_pull.is_some()
   }
 
-  /// Returns `true` when all stages are finalized and no events remain
+  /// Returns `true` when all stages finalized normally and no events remain
   /// (`GraphInterpreter.scala:349`).
   #[must_use]
   pub fn is_completed(&self) -> bool {
-    !self.is_suspended() && self.stages.iter().all(StageLogic::is_finalized)
+    !self.is_suspended() && self.running_stages == 0
   }
 
   /// Returns the currently executing stage id, if any (`GraphInterpreter.scala:246`).
@@ -316,8 +319,11 @@ impl GraphInterpreter {
     if transition.enqueue {
       self.enqueue_raw(conn_id);
     }
-    if let Some(ref mut hook) = self.push_hook {
-      hook(conn_id);
+    if let Some(mut hook) = self.push_hook.take() {
+      if execution_host().catch(&mut || hook(conn_id)).is_err() {
+        // Isolate instrumentation hook panic so delivery and chasing continue.
+      }
+      self.push_hook = Some(hook);
     }
     if let Some((stage_id, in_idx)) = self.connections[conn_id].in_owner() {
       if self.stages[stage_id].is_finalized() {
@@ -525,6 +531,7 @@ impl GraphInterpreter {
         self.pending_finalizations -= 1;
       }
       self.stages[stage_id].finalize();
+      self.running_stages = self.running_stages.saturating_sub(1);
       self.release_stage_connections(stage_id);
     }
     while self.pending_finalizations > 0 {
@@ -535,6 +542,7 @@ impl GraphInterpreter {
           && self.stages[idx].shutdown_counter().is_completed()
         {
           self.stages[idx].finalize();
+          self.running_stages = self.running_stages.saturating_sub(1);
           self.release_stage_connections(idx);
         }
       }

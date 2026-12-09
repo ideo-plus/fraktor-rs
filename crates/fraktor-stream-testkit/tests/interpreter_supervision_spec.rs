@@ -18,6 +18,8 @@
 
 extern crate fraktor_actor;
 
+use std::sync::{Arc, Mutex};
+
 use fraktor_stream_kernel::kernel::{
   error::StreamError,
   shape::{InletId, OutletId},
@@ -284,30 +286,111 @@ fn complete_after_resume_when_map_throws_before_grouped() {
   );
 }
 
+type ExpandIter = Box<dyn Iterator<Item = Result<i32, StreamError>> + Send>;
+type ExpandSeedFn = Box<dyn FnMut(i32) -> Result<ExpandIter, StreamError> + Send>;
+
+struct ExpandState {
+  current_iter: Option<ExpandIter>,
+  seed_fn: ExpandSeedFn,
+}
+
+struct ExpandIn(Arc<Mutex<ExpandState>>);
+impl InHandler for ExpandIn {
+  fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    let elem = cx.grab::<i32>(InletId::new(0))?;
+    let mut st = self.0.lock().unwrap();
+    let iter = (st.seed_fn)(elem)?;
+    st.current_iter = Some(iter);
+    if cx.is_available_out(OutletId::new(0)) {
+      if let Some(ref mut it) = st.current_iter {
+        if let Some(res) = it.next() {
+          let out = res?;
+          drop(st);
+          cx.push(OutletId::new(0), out).map_err(|_| StreamError::from_message("push failed"))?;
+        }
+      }
+    }
+    Ok(())
+  }
+
+  fn on_upstream_finish(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    cx.complete_stage();
+    Ok(())
+  }
+
+  fn on_upstream_failure(&mut self, cx: &mut StageContext<'_>, error: StreamError) -> Result<(), StreamError> {
+    cx.fail_stage(error);
+    Ok(())
+  }
+}
+
+struct ExpandOut(Arc<Mutex<ExpandState>>);
+impl OutHandler for ExpandOut {
+  fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    let next_val = {
+      let mut st = self.0.lock().unwrap();
+      st.current_iter.as_mut().and_then(Iterator::next)
+    };
+    if let Some(res) = next_val {
+      let out = res?;
+      cx.push(OutletId::new(0), out).map_err(|_| StreamError::from_message("push failed"))?;
+    } else if !cx.has_been_pulled(InletId::new(0)) {
+      cx.pull(InletId::new(0)).map_err(|_| StreamError::from_message("pull failed"))?;
+    }
+    Ok(())
+  }
+
+  fn on_downstream_finish(&mut self, cx: &mut StageContext<'_>, cause: Option<StreamError>) -> Result<(), StreamError> {
+    cx.cancel(InletId::new(0), cause);
+    Ok(())
+  }
+}
+
+fn expand_stage(
+  in_c: usize,
+  out_c: usize,
+  seed_fn: impl FnMut(i32) -> Result<ExpandIter, StreamError> + Send + 'static,
+) -> StageLogic {
+  let state = Arc::new(Mutex::new(ExpandState { current_iter: None, seed_fn: Box::new(seed_fn) }));
+  let mut stage = StageLogic::new(vec![in_c], vec![out_c]);
+  stage.set_in_handler(0, Box::new(ExpandIn(state.clone())));
+  stage.set_out_handler(0, Box::new(ExpandOut(state)));
+  stage
+}
+
 #[test]
 fn fail_when_expand_seed_or_expander_throws() {
-  let seed_fail =
-    map_stage(
-      0,
-      1,
-      SupervisionDecider::stopping(),
-      |x| {
-        if x == 2 {
-          Err(StreamError::from_message("TE"))
-        } else {
-          Ok(x)
-        }
-      },
-    );
-  let mut kit = GraphInterpreterSpecKit::one_bounded::<i32>(vec![seed_fail]);
-  kit.request_downstream(2, 16);
-  kit.clear_events();
-  kit.push_upstream(0, 1_i32, 16);
-  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::OnNext(String::from("downstream"), String::from("1"))]);
-  kit.request_downstream(2, 16);
-  kit.clear_events();
-  kit.push_upstream(0, 2_i32, 16);
-  let evs = kit.last_events();
-  assert!(evs.contains(&InterpreterTestEvent::Cancel(String::from("upstream"), Some(String::from("TE")))));
-  assert!(evs.contains(&InterpreterTestEvent::OnError(String::from("downstream"), String::from("TE"))));
+  // 1. Seed function fails on input 2.
+  let seed_fail = expand_stage(0, 1, |x| {
+    if x == 2 {
+      Err(StreamError::from_message("TE-seed"))
+    } else {
+      Ok(Box::new(std::iter::once(Ok(x))))
+    }
+  });
+  let mut kit1 = GraphInterpreterSpecKit::one_bounded::<i32>(vec![seed_fail]);
+  kit1.request_downstream(2, 16);
+  kit1.clear_events();
+  kit1.push_upstream(0, 1_i32, 16);
+  assert_eq!(kit1.last_events(), vec![InterpreterTestEvent::OnNext(String::from("downstream"), String::from("1"))]);
+  kit1.request_downstream(2, 16);
+  kit1.clear_events();
+  kit1.push_upstream(0, 2_i32, 16);
+  let evs1 = kit1.last_events();
+  assert!(evs1.contains(&InterpreterTestEvent::Cancel(String::from("upstream"), Some(String::from("TE-seed")))));
+  assert!(evs1.contains(&InterpreterTestEvent::OnError(String::from("downstream"), String::from("TE-seed"))));
+
+  // 2. Expander iterator fails on subsequent pull.
+  let expander_fail =
+    expand_stage(0, 1, |x| Ok(Box::new(vec![Ok(x), Err(StreamError::from_message("TE-expand"))].into_iter())));
+  let mut kit2 = GraphInterpreterSpecKit::one_bounded::<i32>(vec![expander_fail]);
+  kit2.request_downstream(2, 16);
+  kit2.clear_events();
+  kit2.push_upstream(0, 10_i32, 16);
+  assert_eq!(kit2.last_events(), vec![InterpreterTestEvent::OnNext(String::from("downstream"), String::from("10"))]);
+  kit2.clear_events();
+  kit2.request_downstream(2, 16);
+  let evs2 = kit2.last_events();
+  assert!(evs2.contains(&InterpreterTestEvent::Cancel(String::from("upstream"), Some(String::from("TE-expand")))));
+  assert!(evs2.contains(&InterpreterTestEvent::OnError(String::from("downstream"), String::from("TE-expand"))));
 }

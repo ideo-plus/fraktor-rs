@@ -20,6 +20,18 @@ Proofs about `fraktor-stream-kernel-domain` (#1884) against the Stage 1A Quint s
 | `complete_strategy_never_fails` | `crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt` | `resolveCancellationStrategy`, `cancellationStrategyMatchesPekko` |
 | `fail_strategy_always_fails` | `crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt` | `resolveCancellationStrategy`, `cancellationStrategyMatchesPekko` |
 | `propagate_failure_distinguishes_normal_cancel` | `crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt` | `resolveCancellationStrategy`, `cancellationStrategyMatchesPekko` |
+| `complete_aborts_chased_push` | `crates/fraktor-stream-kernel/specs/port_protocol.qnt` | `completeOutWithChase`, `chasedTerminalAlwaysReenqueued` |
+| `fail_aborts_chased_push` | `crates/fraktor-stream-kernel/specs/port_protocol.qnt` | `failOutWithChase`, `chasedTerminalAlwaysReenqueued` |
+| `cancel_aborts_chased_pull` | `crates/fraktor-stream-kernel/specs/port_protocol.qnt` | `cancelInWithChase`, `chasedTerminalAlwaysReenqueued` |
+| `consume_never_exceeds_limit` | `crates/fraktor-stream-kernel/specs/graph_interpreter.qnt` | `executeOneQueued`, `boundedEventExecution` |
+| `chase_budget_bounded_by_both` | `crates/fraktor-stream-kernel/specs/graph_interpreter.qnt` | `executeOneQueued`, `boundedChasing` |
+| `fuzzing_zero_chase_never_consumes` | `crates/fraktor-stream-kernel/specs/graph_interpreter.qnt` | `chasePushStep` / `chasePullStep`, `boundedChasing` |
+| `complete_defers_while_emitting` | `crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt` | `completeStageWhileEmitting`, `emittingDefersCompletion` |
+| `flush_closes_when_deferred` | `crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt` | `flushPendingEmit`, `emittingDefersCompletion` |
+| `fail_aborts_emitting` | `crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt` | `failStageWhileEmitting`, `emittingAbortedOnFail` |
+| `resume_keeps_stage_open` | `crates/fraktor-stream-kernel/specs/graph_interpreter.qnt` | `superviseResume`, `supervisionDirectiveConsistent` |
+| `restart_resets_and_keeps_open` | `crates/fraktor-stream-kernel/specs/graph_interpreter.qnt` | `superviseRestart`, `supervisionDirectiveConsistent` |
+| `stop_fails_stage` | `crates/fraktor-stream-kernel/specs/graph_interpreter.qnt` | `superviseStop`, `supervisionDirectiveConsistent` |
 -/
 import StreamDomain.Types
 import StreamDomain.Funs

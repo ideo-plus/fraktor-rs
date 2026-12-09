@@ -25,7 +25,7 @@ use fraktor_stream_kernel_domain::{
   port::{PortPhase, PortProtocolError},
 };
 
-use super::stage_logic::StagePartsMut;
+use super::stage_logic::{EmitIter, StagePartsMut};
 use crate::kernel::{
   error::StreamError,
   interpreter::Connection,
@@ -44,6 +44,7 @@ pub struct StageContext<'a> {
   shutdown: &'a mut ShutdownCounter,
   emitting: &'a mut [EmittingLifecycleState],
   emit_queues: &'a mut [VecDeque<Box<dyn Any + Send>>],
+  emit_iters: &'a mut [VecDeque<EmitIter>],
   pending_finalizations: &'a mut usize,
 }
 
@@ -58,7 +59,7 @@ impl<'a> StageContext<'a> {
     parts: StagePartsMut<'a>,
     pending_finalizations: &'a mut usize,
   ) -> Self {
-    let (in_connections, out_connections, shutdown, emitting, emit_queues) = parts;
+    let (in_connections, out_connections, shutdown, emitting, emit_queues, emit_iters) = parts;
     Self {
       connections,
       event_queue,
@@ -70,6 +71,7 @@ impl<'a> StageContext<'a> {
       shutdown,
       emitting,
       emit_queues,
+      emit_iters,
       pending_finalizations,
     }
   }
@@ -135,20 +137,22 @@ impl<'a> StageContext<'a> {
     Ok(())
   }
 
-  /// Emits multiple elements on `outlet`, suspending remaining items until pulled
-  /// (`GraphStage.scala:1147-1232`).
-  pub fn emit_multiple<T: Send + 'static>(
-    &mut self,
-    outlet: OutletId,
-    elements: impl IntoIterator<Item = T>,
-  ) -> Result<(), PortProtocolError> {
+  /// Emits multiple elements on `outlet`, consuming the iterator lazily on demand as downstream
+  /// pulls (`GraphStage.scala:1147-1232`).
+  pub fn emit_multiple<T, I>(&mut self, outlet: OutletId, elements: I) -> Result<(), PortProtocolError>
+  where
+    T: Send + 'static,
+    I: IntoIterator<Item = T>,
+    I::IntoIter: Send + 'static,
+  {
     let mut iter = elements.into_iter();
     if let Some(first) = iter.next() {
       self.emit(outlet, first)?;
-      let idx = outlet.index();
-      for elem in iter {
-        if !self.is_closed_out(outlet) {
-          self.emit_queues[idx].push_back(Box::new(elem));
+      if !self.is_closed_out(outlet) {
+        if let Some(second) = iter.next() {
+          let idx = outlet.index();
+          self.emit_queues[idx].push_back(Box::new(second));
+          self.emit_iters[idx].push_back(Box::new(iter.map(|e| Box::new(e) as Box<dyn Any + Send>)));
           if let Some(next) = self.emitting[idx].start_emitting() {
             self.emitting[idx] = next;
           }
@@ -162,6 +166,7 @@ impl<'a> StageContext<'a> {
   pub fn abort_emitting(&mut self, outlet: OutletId) {
     let idx = outlet.index();
     self.emit_queues[idx].clear();
+    self.emit_iters[idx].clear();
     self.emitting[idx].pending_emit = false;
     self.emitting[idx].deferred_complete = false;
   }
@@ -187,14 +192,22 @@ impl<'a> StageContext<'a> {
   }
 
   pub(crate) fn complete_now(&mut self, outlet: OutletId) {
-    let conn_id = self.out_connections[outlet.index()];
+    let idx = outlet.index();
+    self.emitting[idx] = self.emitting[idx].on_complete_stage();
+    let conn_id = self.out_connections[idx];
     let chase_state = self.connections[conn_id].port_chase_state();
     let tr = chase_state.complete_out_with_chase();
     if *self.chased_push == Some(conn_id) {
       *self.chased_push = None;
     }
+    let mut enqueue = tr.enqueue;
     self.connections[conn_id].set_port_chase_state(tr.state);
-    if tr.enqueue {
+    if *self.chased_pull == Some(conn_id) {
+      *self.chased_pull = None;
+      self.connections[conn_id].set_chased_pull(false);
+      enqueue = true;
+    }
+    if enqueue {
       self.enqueue_connection(conn_id);
     }
     if tr.closed_port {
@@ -207,6 +220,7 @@ impl<'a> StageContext<'a> {
   pub fn fail(&mut self, outlet: OutletId, error: StreamError) {
     let idx = outlet.index();
     self.emit_queues[idx].clear();
+    self.emit_iters[idx].clear();
     self.emitting[idx] = self.emitting[idx].on_fail_stage();
     let conn_id = self.out_connections[idx];
     let chase_state = self.connections[conn_id].port_chase_state();
@@ -214,11 +228,17 @@ impl<'a> StageContext<'a> {
     if *self.chased_push == Some(conn_id) {
       *self.chased_push = None;
     }
+    let mut enqueue = tr.enqueue;
     self.connections[conn_id].set_port_chase_state(tr.state);
+    if *self.chased_pull == Some(conn_id) {
+      *self.chased_pull = None;
+      self.connections[conn_id].set_chased_pull(false);
+      enqueue = true;
+    }
     if tr.closed_port && tr.state.port.in_failed {
       self.connections[conn_id].set_failure(Some(error));
     }
-    if tr.enqueue {
+    if enqueue {
       self.enqueue_connection(conn_id);
     }
     if tr.closed_port {

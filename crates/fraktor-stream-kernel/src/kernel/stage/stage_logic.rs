@@ -27,12 +27,14 @@ use crate::kernel::{error::StreamError, supervision::SupervisionDecider};
 
 type PreStartHook = Box<dyn FnOnce(&mut StageContext<'_>) -> Result<(), StreamError> + Send>;
 type PostStopHook = Box<dyn FnOnce() -> Result<(), StreamError> + Send>;
+pub(crate) type EmitIter = Box<dyn Iterator<Item = Box<dyn Any + Send>> + Send>;
 pub(crate) type StagePartsMut<'a> = (
   &'a [usize],
   &'a [usize],
   &'a mut ShutdownCounter,
   &'a mut [EmittingLifecycleState],
   &'a mut [VecDeque<Box<dyn Any + Send>>],
+  &'a mut [VecDeque<EmitIter>],
 );
 
 /// Holds handlers, connection indices, deferred emit queues, and lifecycle state for one stage.
@@ -44,6 +46,7 @@ pub struct StageLogic {
   out_handlers: Vec<Option<Box<dyn OutHandler>>>,
   emitting: Vec<EmittingLifecycleState>,
   emit_queues: Vec<VecDeque<Box<dyn Any + Send>>>,
+  emit_iters: Vec<VecDeque<EmitIter>>,
   shutdown: ShutdownCounter,
   supervision_decider: SupervisionDecider,
   started: bool,
@@ -64,6 +67,7 @@ impl StageLogic {
     let out_handlers = (0..out_connections.len()).map(|_| None).collect();
     let emitting = (0..out_connections.len()).map(|_| EmittingLifecycleState::new()).collect();
     let emit_queues = (0..out_connections.len()).map(|_| VecDeque::new()).collect();
+    let emit_iters = (0..out_connections.len()).map(|_| VecDeque::new()).collect();
     Self {
       label: String::from("stage"),
       in_connections,
@@ -72,6 +76,7 @@ impl StageLogic {
       out_handlers,
       emitting,
       emit_queues,
+      emit_iters,
       shutdown: ShutdownCounter::new(total_ports),
       supervision_decider: SupervisionDecider::stopping(),
       started: false,
@@ -200,7 +205,14 @@ impl StageLogic {
   }
 
   pub(crate) fn split_parts_mut(&mut self) -> StagePartsMut<'_> {
-    (&self.in_connections, &self.out_connections, &mut self.shutdown, &mut self.emitting, &mut self.emit_queues)
+    (
+      &self.in_connections,
+      &self.out_connections,
+      &mut self.shutdown,
+      &mut self.emitting,
+      &mut self.emit_queues,
+      &mut self.emit_iters,
+    )
   }
 
   pub(crate) fn shutdown_mut(&mut self) -> &mut ShutdownCounter {
@@ -209,6 +221,15 @@ impl StageLogic {
 
   pub(crate) fn pop_pending_emit(&mut self, out_idx: usize) -> Option<(Box<dyn Any + Send>, bool)> {
     let elem = self.emit_queues[out_idx].pop_front()?;
+    if self.emit_queues[out_idx].is_empty() {
+      while let Some(front_iter) = self.emit_iters[out_idx].front_mut() {
+        if let Some(next_elem) = front_iter.next() {
+          self.emit_queues[out_idx].push_back(next_elem);
+          break;
+        }
+        self.emit_iters[out_idx].pop_front();
+      }
+    }
     let now_empty = self.emit_queues[out_idx].is_empty();
     let should_complete = if now_empty {
       let next = self.emitting[out_idx].on_flush_emit();
@@ -259,6 +280,8 @@ impl StageLogic {
   pub(crate) fn force_finalize(&mut self) {
     if self.started && !self.finalized {
       self.run_post_stop_and_release();
+    } else if !self.started {
+      self.release_resources();
     }
   }
 
@@ -277,6 +300,13 @@ impl StageLogic {
         self.post_stop_error_seen = true;
       }
     }
+    self.release_resources();
+  }
+
+  fn release_resources(&mut self) {
+    self.on_pre_start = None;
+    self.on_post_stop = None;
+    self.supervision_decider = SupervisionDecider::stopping();
     for slot in &mut self.in_handlers {
       *slot = None;
     }
@@ -285,6 +315,9 @@ impl StageLogic {
     }
     for queue in &mut self.emit_queues {
       queue.clear();
+    }
+    for iters in &mut self.emit_iters {
+      iters.clear();
     }
   }
 }

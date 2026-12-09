@@ -18,14 +18,19 @@
 
 extern crate fraktor_actor;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+  atomic::{AtomicUsize, Ordering},
+  Arc, Mutex,
+};
 
 use fraktor_stream_kernel::kernel::{
   error::StreamError,
-  interpreter::{Connection, ConnectionSnapshotState},
+  interpreter::{Connection, ConnectionSnapshotState, GraphInterpreter},
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
+  supervision::SupervisionDecider,
 };
+use fraktor_stream_kernel_domain::supervision::SupervisionDirective;
 use fraktor_stream_testkit::testkit::{GraphInterpreterSpecKit, InterpreterTestEvent};
 
 struct IdentityIn;
@@ -118,7 +123,7 @@ fn release_all_stage_references_when_finishing_an_active_interpreter() {
 
   kit.interpreter_mut().finish();
   assert!(kit.interpreter().is_finished());
-  assert!(kit.interpreter().is_completed());
+  assert!(!kit.interpreter().is_completed());
   assert_eq!(kit.interpreter().active_stage(), None);
   for cid in 0..2 {
     let conn = kit.interpreter().connection(cid);
@@ -156,4 +161,426 @@ fn release_references_after_cascading_stage_completion() {
   let snap = kit.interpreter().to_snapshot();
   assert_eq!(snap.running_stages, 0);
   assert!(snap.connections.iter().all(|(_, _, st)| *st == ConnectionSnapshotState::Closed));
+}
+
+struct ZipIn(usize);
+impl InHandler for ZipIn {
+  fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    if cx.is_available_in(InletId::new(0)) && cx.is_available_in(InletId::new(1)) {
+      let a = cx.grab::<i32>(InletId::new(0))?;
+      let b = cx.grab::<i32>(InletId::new(1))?;
+      cx.push(OutletId::new(0), (a, b)).map_err(|_| StreamError::from_message("zip push failed"))?;
+    }
+    Ok(())
+  }
+
+  fn on_upstream_finish(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    let _ = self.0;
+    cx.complete_stage();
+    Ok(())
+  }
+
+  fn on_upstream_failure(&mut self, cx: &mut StageContext<'_>, error: StreamError) -> Result<(), StreamError> {
+    cx.fail_stage(error);
+    Ok(())
+  }
+}
+
+struct ZipOut;
+impl OutHandler for ZipOut {
+  fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    if !cx.has_been_pulled(InletId::new(0)) {
+      cx.pull(InletId::new(0)).map_err(|_| StreamError::from_message("zip pull 0 failed"))?;
+    }
+    if !cx.has_been_pulled(InletId::new(1)) {
+      cx.pull(InletId::new(1)).map_err(|_| StreamError::from_message("zip pull 1 failed"))?;
+    }
+    Ok(())
+  }
+
+  fn on_downstream_finish(&mut self, cx: &mut StageContext<'_>, cause: Option<StreamError>) -> Result<(), StreamError> {
+    cx.cancel(InletId::new(0), cause.clone());
+    cx.cancel(InletId::new(1), cause);
+    Ok(())
+  }
+}
+
+#[test]
+fn implement_zip_operator() {
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let src0 = GraphInterpreterSpecKit::upstream_probe("u0", 0, events.clone());
+  let src1 = GraphInterpreterSpecKit::upstream_probe("u1", 1, events.clone());
+  let mut zip = StageLogic::new(vec![0, 1], vec![2]);
+  zip.set_in_handler(0, Box::new(ZipIn(0)));
+  zip.set_in_handler(1, Box::new(ZipIn(1)));
+  zip.set_out_handler(0, Box::new(ZipOut));
+  let sink = GraphInterpreterSpecKit::downstream_probe::<(i32, i32)>("d0", 2, events.clone());
+
+  let mut kit = GraphInterpreterSpecKit::uninitialized(
+    vec![src0, src1, zip, sink],
+    vec![
+      Connection::new(Some((0, 0)), Some((2, 0))),
+      Connection::new(Some((1, 0)), Some((2, 1))),
+      Connection::new(Some((2, 0)), Some((3, 0))),
+    ],
+    events,
+  );
+  kit.init();
+  kit.request_downstream(3, 16);
+  let reqs = kit.last_events();
+  assert!(reqs.contains(&InterpreterTestEvent::RequestOne(String::from("u0"))));
+  assert!(reqs.contains(&InterpreterTestEvent::RequestOne(String::from("u1"))));
+  kit.clear_events();
+  kit.push_upstream(0, 10_i32, 16);
+  assert!(kit.last_events().is_empty());
+  kit.push_upstream(1, 20_i32, 16);
+  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::OnNext(String::from("d0"), String::from("(10, 20)"))]);
+}
+
+struct BroadcastIn;
+impl InHandler for BroadcastIn {
+  fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    let v = cx.grab::<i32>(InletId::new(0))?;
+    cx.push(OutletId::new(0), v).map_err(|_| StreamError::from_message("bcast push 0 failed"))?;
+    cx.push(OutletId::new(1), v).map_err(|_| StreamError::from_message("bcast push 1 failed"))
+  }
+
+  fn on_upstream_finish(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    cx.complete_stage();
+    Ok(())
+  }
+
+  fn on_upstream_failure(&mut self, cx: &mut StageContext<'_>, error: StreamError) -> Result<(), StreamError> {
+    cx.fail_stage(error);
+    Ok(())
+  }
+}
+
+struct BroadcastOut;
+impl OutHandler for BroadcastOut {
+  fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    if cx.is_available_out(OutletId::new(0))
+      && cx.is_available_out(OutletId::new(1))
+      && !cx.has_been_pulled(InletId::new(0))
+    {
+      cx.pull(InletId::new(0)).map_err(|_| StreamError::from_message("bcast pull failed"))?;
+    }
+    Ok(())
+  }
+
+  fn on_downstream_finish(&mut self, cx: &mut StageContext<'_>, cause: Option<StreamError>) -> Result<(), StreamError> {
+    cx.cancel(InletId::new(0), cause);
+    Ok(())
+  }
+}
+
+#[test]
+fn implement_broadcast_operator() {
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let src = GraphInterpreterSpecKit::upstream_probe("u0", 0, events.clone());
+  let mut bcast = StageLogic::new(vec![0], vec![1, 2]);
+  bcast.set_in_handler(0, Box::new(BroadcastIn));
+  bcast.set_out_handler(0, Box::new(BroadcastOut));
+  bcast.set_out_handler(1, Box::new(BroadcastOut));
+  let sink0 = GraphInterpreterSpecKit::downstream_probe::<i32>("d0", 1, events.clone());
+  let sink1 = GraphInterpreterSpecKit::downstream_probe::<i32>("d1", 2, events.clone());
+
+  let mut kit = GraphInterpreterSpecKit::uninitialized(
+    vec![src, bcast, sink0, sink1],
+    vec![
+      Connection::new(Some((0, 0)), Some((1, 0))),
+      Connection::new(Some((1, 0)), Some((2, 0))),
+      Connection::new(Some((1, 1)), Some((3, 0))),
+    ],
+    events,
+  );
+  kit.init();
+  kit.request_downstream(2, 16);
+  assert!(kit.last_events().is_empty());
+  kit.request_downstream(3, 16);
+  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::RequestOne(String::from("u0"))]);
+  kit.clear_events();
+  kit.push_upstream(0, 42_i32, 16);
+  let evs = kit.last_events();
+  assert!(evs.contains(&InterpreterTestEvent::OnNext(String::from("d0"), String::from("42"))));
+  assert!(evs.contains(&InterpreterTestEvent::OnNext(String::from("d1"), String::from("42"))));
+}
+
+struct MergeIn(usize);
+impl InHandler for MergeIn {
+  fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    let v = cx.grab::<i32>(InletId::new(self.0))?;
+    cx.push(OutletId::new(0), v).map_err(|_| StreamError::from_message("merge push failed"))
+  }
+
+  fn on_upstream_finish(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    if cx.is_closed_in(InletId::new(0)) && cx.is_closed_in(InletId::new(1)) {
+      cx.complete_stage();
+    }
+    Ok(())
+  }
+
+  fn on_upstream_failure(&mut self, cx: &mut StageContext<'_>, error: StreamError) -> Result<(), StreamError> {
+    cx.fail_stage(error);
+    Ok(())
+  }
+}
+
+struct MergeOut;
+impl OutHandler for MergeOut {
+  fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    if !cx.is_closed_in(InletId::new(0)) && !cx.has_been_pulled(InletId::new(0)) {
+      cx.pull(InletId::new(0)).map_err(|_| StreamError::from_message("merge pull 0 failed"))?;
+    }
+    if !cx.is_closed_in(InletId::new(1)) && !cx.has_been_pulled(InletId::new(1)) {
+      cx.pull(InletId::new(1)).map_err(|_| StreamError::from_message("merge pull 1 failed"))?;
+    }
+    Ok(())
+  }
+
+  fn on_downstream_finish(&mut self, cx: &mut StageContext<'_>, cause: Option<StreamError>) -> Result<(), StreamError> {
+    cx.cancel(InletId::new(0), cause.clone());
+    cx.cancel(InletId::new(1), cause);
+    Ok(())
+  }
+}
+
+#[test]
+fn implement_merge_operator() {
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let src0 = GraphInterpreterSpecKit::upstream_probe("u0", 0, events.clone());
+  let src1 = GraphInterpreterSpecKit::upstream_probe("u1", 1, events.clone());
+  let mut merge = StageLogic::new(vec![0, 1], vec![2]);
+  merge.set_in_handler(0, Box::new(MergeIn(0)));
+  merge.set_in_handler(1, Box::new(MergeIn(1)));
+  merge.set_out_handler(0, Box::new(MergeOut));
+  let sink = GraphInterpreterSpecKit::downstream_probe::<i32>("d0", 2, events.clone());
+
+  let mut kit = GraphInterpreterSpecKit::uninitialized(
+    vec![src0, src1, merge, sink],
+    vec![
+      Connection::new(Some((0, 0)), Some((2, 0))),
+      Connection::new(Some((1, 0)), Some((2, 1))),
+      Connection::new(Some((2, 0)), Some((3, 0))),
+    ],
+    events,
+  );
+  kit.init();
+  kit.request_downstream(3, 16);
+  kit.clear_events();
+  kit.push_upstream(1, 99_i32, 16);
+  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::OnNext(String::from("d0"), String::from("99"))]);
+}
+
+struct BalanceIn;
+impl InHandler for BalanceIn {
+  fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    let v = cx.grab::<i32>(InletId::new(0))?;
+    if cx.is_available_out(OutletId::new(0)) {
+      cx.push(OutletId::new(0), v).map_err(|_| StreamError::from_message("balance push 0 failed"))
+    } else {
+      cx.push(OutletId::new(1), v).map_err(|_| StreamError::from_message("balance push 1 failed"))
+    }
+  }
+
+  fn on_upstream_finish(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    cx.complete_stage();
+    Ok(())
+  }
+
+  fn on_upstream_failure(&mut self, cx: &mut StageContext<'_>, error: StreamError) -> Result<(), StreamError> {
+    cx.fail_stage(error);
+    Ok(())
+  }
+}
+
+struct BalanceOut;
+impl OutHandler for BalanceOut {
+  fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    if !cx.has_been_pulled(InletId::new(0)) {
+      cx.pull(InletId::new(0)).map_err(|_| StreamError::from_message("balance pull failed"))?;
+    }
+    Ok(())
+  }
+
+  fn on_downstream_finish(&mut self, cx: &mut StageContext<'_>, cause: Option<StreamError>) -> Result<(), StreamError> {
+    if cx.is_closed_out(OutletId::new(0)) && cx.is_closed_out(OutletId::new(1)) {
+      cx.cancel(InletId::new(0), cause);
+    }
+    Ok(())
+  }
+}
+
+#[test]
+fn implement_balance_operator() {
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let src = GraphInterpreterSpecKit::upstream_probe("u0", 0, events.clone());
+  let mut bal = StageLogic::new(vec![0], vec![1, 2]);
+  bal.set_in_handler(0, Box::new(BalanceIn));
+  bal.set_out_handler(0, Box::new(BalanceOut));
+  bal.set_out_handler(1, Box::new(BalanceOut));
+  let sink0 = GraphInterpreterSpecKit::downstream_probe::<i32>("d0", 1, events.clone());
+  let sink1 = GraphInterpreterSpecKit::downstream_probe::<i32>("d1", 2, events.clone());
+
+  let mut kit = GraphInterpreterSpecKit::uninitialized(
+    vec![src, bal, sink0, sink1],
+    vec![
+      Connection::new(Some((0, 0)), Some((1, 0))),
+      Connection::new(Some((1, 0)), Some((2, 0))),
+      Connection::new(Some((1, 1)), Some((3, 0))),
+    ],
+    events,
+  );
+  kit.init();
+  kit.request_downstream(3, 16);
+  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::RequestOne(String::from("u0"))]);
+  kit.clear_events();
+  kit.push_upstream(0, 77_i32, 16);
+  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::OnNext(String::from("d1"), String::from("77"))]);
+}
+
+#[test]
+fn enforce_fuzzing_zero_chase_and_reject_init_after_finish() {
+  let pre_starts = Arc::new(AtomicUsize::new(0));
+  let mut s0 = StageLogic::new(vec![], vec![0]);
+  let ps = pre_starts.clone();
+  s0.set_pre_start(move |_| {
+    ps.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+  });
+  let s1 = StageLogic::new(vec![0], vec![]);
+  let mut finished_early = GraphInterpreter::new(vec![s0, s1], vec![Connection::new(Some((0, 0)), Some((1, 0)))]);
+  finished_early.finish();
+  finished_early.init();
+  assert_eq!(pre_starts.load(Ordering::SeqCst), 0);
+  assert!(finished_early.is_finished());
+  assert!(!finished_early.is_completed());
+
+  // with_fuzzing_seed(...).with_chase_limit(16) must still disable chasing.
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let src = GraphInterpreterSpecKit::upstream_probe("u0", 0, events.clone());
+  let id0 = identity_logic(0, 1);
+  let sink = GraphInterpreterSpecKit::downstream_probe::<i32>("d0", 1, events.clone());
+  let mut interp = GraphInterpreter::new(
+    vec![src, id0, sink],
+    vec![Connection::new(Some((0, 0)), Some((1, 0))), Connection::new(Some((1, 0)), Some((2, 0)))],
+  )
+  .with_fuzzing_seed(7)
+  .with_chase_limit(16);
+  interp.init();
+  interp.with_stage_context(2, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
+  assert_eq!(interp.execute(1), 1);
+  // Because chase is disabled in fuzzing mode, the pull forwarded by id0 stays queued.
+  assert!(interp.is_suspended());
+  assert!(events.lock().unwrap().is_empty());
+}
+
+struct SelfLoopPullThenCompleteIn(Arc<AtomicUsize>);
+impl InHandler for SelfLoopPullThenCompleteIn {
+  fn on_push(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    Ok(())
+  }
+
+  fn on_upstream_finish(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    self.0.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+  }
+
+  fn on_upstream_failure(&mut self, _cx: &mut StageContext<'_>, _error: StreamError) -> Result<(), StreamError> {
+    Ok(())
+  }
+}
+
+struct SelfLoopTriggerIn;
+impl InHandler for SelfLoopTriggerIn {
+  fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    let _ = cx.grab::<i32>(InletId::new(0))?;
+    cx.pull(InletId::new(1)).map_err(|_| StreamError::from_message("pull loop failed"))?;
+    cx.complete(OutletId::new(0));
+    Ok(())
+  }
+
+  fn on_upstream_finish(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    Ok(())
+  }
+
+  fn on_upstream_failure(&mut self, _cx: &mut StageContext<'_>, _error: StreamError) -> Result<(), StreamError> {
+    Ok(())
+  }
+}
+
+#[test]
+fn reclaim_chased_pull_on_close_and_isolate_panicking_push_hook() {
+  let finished_hits = Arc::new(AtomicUsize::new(0));
+  let src = StageLogic::new(vec![], vec![0]);
+  let mut stage = StageLogic::new(vec![0, 1], vec![1]);
+  stage.set_in_handler(0, Box::new(SelfLoopTriggerIn));
+  stage.set_in_handler(1, Box::new(SelfLoopPullThenCompleteIn(finished_hits.clone())));
+  let mut interp = GraphInterpreter::new(
+    vec![src, stage],
+    vec![Connection::new(Some((0, 0)), Some((1, 0))), Connection::new(Some((1, 0)), Some((1, 1)))],
+  );
+  interp.set_push_instrumentation_hook(|_| panic!("hook-boom"));
+  interp.init();
+  interp.with_stage_context(1, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
+  interp.execute(4);
+  interp.with_stage_context(0, |cx| cx.push(OutletId::new(0), 1_i32)).unwrap().unwrap();
+  interp.execute(8);
+  assert_eq!(finished_hits.load(Ordering::SeqCst), 1);
+}
+
+struct LazyRepeatOut;
+impl OutHandler for LazyRepeatOut {
+  fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    cx.emit_multiple(OutletId::new(0), core::iter::repeat(5_i32)).map_err(|_| StreamError::from_message("emit failed"))
+  }
+
+  fn on_downstream_finish(
+    &mut self,
+    _cx: &mut StageContext<'_>,
+    _cause: Option<StreamError>,
+  ) -> Result<(), StreamError> {
+    Ok(())
+  }
+}
+
+#[test]
+fn consume_emit_multiple_lazily_and_release_custom_decider_on_finish() {
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let captured = Arc::new(AtomicUsize::new(1));
+  let weak_captured = Arc::downgrade(&captured);
+  let mut src = StageLogic::new(vec![], vec![0]);
+  let decider_ref = captured.clone();
+  src.set_supervision_decider(SupervisionDecider::new(move |_| {
+    let _ = decider_ref.load(Ordering::SeqCst);
+    SupervisionDirective::Stop
+  }));
+  drop(captured);
+  src.set_out_handler(0, Box::new(LazyRepeatOut));
+  let sink = GraphInterpreterSpecKit::downstream_probe::<i32>("d0", 0, events.clone());
+  let mut kit =
+    GraphInterpreterSpecKit::uninitialized(vec![src, sink], vec![Connection::new(Some((0, 0)), Some((1, 0)))], events);
+  kit.init();
+  kit.request_downstream(1, 16);
+  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::OnNext(String::from("d0"), String::from("5"))]);
+  kit.clear_events();
+  kit.request_downstream(1, 16);
+  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::OnNext(String::from("d0"), String::from("5"))]);
+
+  assert!(weak_captured.upgrade().is_some());
+  kit.interpreter_mut().finish();
+  assert!(weak_captured.upgrade().is_none());
+
+  // Immediate complete_now must update emitting_state.out_closed so subsequent fail keeps
+  // out_failed=false.
+  let s_out = StageLogic::new(vec![], vec![0]);
+  let s_in = StageLogic::new(vec![0], vec![]);
+  let mut imm = GraphInterpreter::new(vec![s_out, s_in], vec![Connection::new(Some((0, 0)), Some((1, 0)))]);
+  imm.init();
+  imm.with_stage_context(0, |cx| {
+    cx.complete(OutletId::new(0));
+    cx.fail(OutletId::new(0), StreamError::from_message("after-complete"));
+  });
+  assert!(imm.stage(0).emitting_state(0).out_closed);
+  assert!(!imm.stage(0).emitting_state(0).out_failed);
 }

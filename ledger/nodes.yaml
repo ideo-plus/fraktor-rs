@@ -31442,10 +31442,10 @@ nodes:
     module: stream-tests
     class: GraphInterpreterSpec
     test_cases_approx: 11
-  status: red
+  status: green
   triage:
-    kind: pending
-    reason: "Stage 2B (#1886) で identity・eventLimit 中断復帰・finish 参照解放・カスケード完了を移植。Zip/Broadcast/Merge/Balance 演算子ケースは段 5 (#1891) で移植する。"
+    kind: done
+    reason: "Stage 2B (#1886) で identity・eventLimit・finish 参照解放・カスケード完了に加え、Zip・Broadcast・Merge・Balance 演算子と境界回帰ケースを移植・緑化。"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: ['eventually']
@@ -31453,14 +31453,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: 4
-    passing: 4
+    total: 11
+    ported: 11
+    passing: 11
     excluded: []
   rust:
     crate: fraktor-stream-testkit
     test_file: crates/fraktor-stream-testkit/tests/graph_interpreter_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphMatValueSpec.scala
   name: stream-tests:GraphMatValueSpec
   kind: test
@@ -34705,10 +34706,10 @@ nodes:
     module: stream-tests
     class: InstrumentationPointsSpec
     test_cases_approx: 1
-  status: green
+  status: unported
   triage:
     kind: pending
-    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-4-instrumentation・代替未完了のため unported 維持）"
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-4-instrumentation・push フック試験は追加済みだが tracing span/event 検証未完了のため unported 維持）"
   needs:
     testkit: null
     premise_flags: null
@@ -34716,15 +34717,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: 1
-    ported: 1
-    passing: 1
+    total: null
+    ported: null
+    passing: null
     excluded: []
   rust:
     crate: fraktor-stream-testkit
     test_file: crates/fraktor-stream-testkit/tests/instrumentation_points_spec.rs
   goal: null
-  verified_against: v2.0.0
   conditional_exclusion:
     bundle: bundle-4-instrumentation
     decision: "2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）"
@@ -34736,8 +34736,8 @@ nodes:
       - kind: rust_test
         target: "段 2（#1886）GraphInterpreter push/pull 境界 tracing span/event 検証テスト"
         description: "GraphInterpreter の push/pull 境界で tracing span/event が出力される検証テストを実装・通過"
-        fulfilled: true
-        evidence: crates/fraktor-stream-testkit/tests/instrumentation_points_spec.rs
+        fulfilled: false
+        evidence: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/TlsGraphStageCancellationSpec.scala
   name: stream-tests:TlsGraphStageCancellationSpec
   kind: test

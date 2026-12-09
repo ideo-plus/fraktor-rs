@@ -183,53 +183,180 @@ fn make_two_stage_pipeline(fail_stage0_on_push: bool) -> PipelineHarness {
   (interp, cancelled, pulls, received, failed, completed)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ExpectedInterpreter {
+  stage0_started: bool,
+  stage1_started: bool,
+  stage0_finalized: bool,
+  stage1_finalized: bool,
+  is_suspended: bool,
+  is_completed: bool,
+  is_finished: bool,
+  received_len: usize,
+  completed_hits: usize,
+  failed_hits: usize,
+  cancelled_hits: usize,
+}
+
+struct InterpreterMbtDriver {
+  interp: GraphInterpreter,
+  cancelled: Arc<AtomicUsize>,
+  pulls: Arc<AtomicUsize>,
+  received: Arc<Mutex<Vec<i32>>>,
+  failed: Arc<AtomicUsize>,
+  completed: Arc<AtomicUsize>,
+}
+
+impl InterpreterMbtDriver {
+  fn new(fail_stage0_on_push: bool, chase_limit: Option<u32>) -> Self {
+    let (mut interp, cancelled, pulls, received, failed, completed) = make_two_stage_pipeline(fail_stage0_on_push);
+    if let Some(limit) = chase_limit {
+      interp = interp.with_chase_limit(limit);
+    }
+    Self { interp, cancelled, pulls, received, failed, completed }
+  }
+
+  fn assert_matches(&self, step: &str, expected: ExpectedInterpreter) {
+    let actual = ExpectedInterpreter {
+      stage0_started: self.interp.stage(1).is_started(),
+      stage1_started: self.interp.stage(2).is_started(),
+      stage0_finalized: self.interp.stage(1).is_finalized(),
+      stage1_finalized: self.interp.stage(2).is_finalized(),
+      is_suspended: self.interp.is_suspended(),
+      is_completed: self.interp.is_completed(),
+      is_finished: self.interp.is_finished(),
+      received_len: self.received.lock().unwrap().len(),
+      completed_hits: self.completed.load(Ordering::SeqCst),
+      failed_hits: self.failed.load(Ordering::SeqCst),
+      cancelled_hits: self.cancelled.load(Ordering::SeqCst),
+    };
+    assert_eq!(actual, expected, "MBT model mismatch at step '{step}'");
+    assert_eq!(self.interp.active_stage(), None, "active_stage must be None at idle step '{step}'");
+  }
+}
+
+struct ChasedPushThenCompleteSource;
+impl OutHandler for ChasedPushThenCompleteSource {
+  fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    // Runs inside execute(event_limit >= 2) while chase_budget > 0:
+    // push claims chased_push, then complete aborts chased_push and re-enqueues.
+    cx.push(OutletId::new(0), 11_i32).map_err(|_| StreamError::from_message("push failed"))?;
+    cx.complete(OutletId::new(0));
+    Ok(())
+  }
+
+  fn on_downstream_finish(
+    &mut self,
+    _cx: &mut StageContext<'_>,
+    _cause: Option<StreamError>,
+  ) -> Result<(), StreamError> {
+    Ok(())
+  }
+}
+
 #[test]
 fn graph_interpreter_runs_replay() {
-  // Witness 1 (SCN-SGI-001): eventLimitSuspendsAndResumesFairlyTest
-  let (mut interp, _, pulls, received, _, _) = make_two_stage_pipeline(false);
-  interp = interp.with_chase_limit(0);
-  interp.init();
-  assert!(!interp.is_suspended());
-  interp.with_stage_context(3, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
-  assert!(interp.is_suspended());
-  // eventLimit = 1 processes only 1 hop and leaves remaining hops suspended.
-  assert_eq!(interp.execute(1), 1);
-  assert!(interp.is_suspended());
-  assert_eq!(pulls.load(Ordering::SeqCst), 0);
-  // Resuming with sufficient budget drains fairly to upstream.
-  interp.execute(8);
-  assert!(!interp.is_suspended());
-  assert_eq!(pulls.load(Ordering::SeqCst), 1);
-  interp.with_stage_context(0, |cx| cx.push(OutletId::new(0), 7_i32)).unwrap().unwrap();
-  interp.execute(8);
-  assert_eq!(*received.lock().unwrap(), vec![7_i32]);
+  // Witness 1 (SCN-SGI-001): eventLimitSuspendsAndResumesFairlyTest — step-by-step model match.
+  let mut d1 = InterpreterMbtDriver::new(false, Some(0));
+  let mut exp1 = ExpectedInterpreter {
+    stage0_started: false,
+    stage1_started: false,
+    stage0_finalized: false,
+    stage1_finalized: false,
+    is_suspended: false,
+    is_completed: false,
+    is_finished: false,
+    received_len: 0,
+    completed_hits: 0,
+    failed_hits: 0,
+    cancelled_hits: 0,
+  };
+  d1.assert_matches("w1:init", exp1);
+  d1.interp.init();
+  exp1.stage0_started = true;
+  exp1.stage1_started = true;
+  d1.assert_matches("w1:after-init", exp1);
 
-  // Witness 2 (SCN-SGI-002): chasedTerminalReenqueuesSafelyTest
-  let (mut interp2, _, _, received2, _, completed2) = make_two_stage_pipeline(false);
+  d1.interp.with_stage_context(3, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
+  exp1.is_suspended = true;
+  d1.assert_matches("w1:enqueue-pull", exp1);
+
+  assert_eq!(d1.interp.execute(1), 1);
+  assert_eq!(d1.pulls.load(Ordering::SeqCst), 0);
+  d1.assert_matches("w1:execute-limit-1-suspended", exp1);
+
+  d1.interp.execute(8);
+  exp1.is_suspended = false;
+  assert_eq!(d1.pulls.load(Ordering::SeqCst), 1);
+  d1.assert_matches("w1:resume-drain-pull", exp1);
+
+  d1.interp.with_stage_context(0, |cx| cx.push(OutletId::new(0), 7_i32)).unwrap().unwrap();
+  exp1.is_suspended = true;
+  d1.assert_matches("w1:enqueue-push", exp1);
+
+  d1.interp.execute(8);
+  exp1.is_suspended = false;
+  exp1.received_len = 1;
+  d1.assert_matches("w1:drain-push", exp1);
+  assert_eq!(*d1.received.lock().unwrap(), vec![7_i32]);
+
+  // Witness 2 (SCN-SGI-002): chasedTerminalReenqueuesSafelyTest — real in-handler chasedPush abort.
+  let received2 = Arc::new(Mutex::new(Vec::new()));
+  let failed2 = Arc::new(AtomicUsize::new(0));
+  let completed2 = Arc::new(AtomicUsize::new(0));
+  let mut src2 = StageLogic::new(vec![], vec![0]);
+  src2.set_out_handler(0, Box::new(ChasedPushThenCompleteSource));
+  let mut sink2 = StageLogic::new(vec![0], vec![]);
+  sink2.set_in_handler(
+    0,
+    Box::new(SinkIn { received: received2.clone(), failed: failed2.clone(), completed: completed2.clone() }),
+  );
+  let mut interp2 = GraphInterpreter::new(vec![src2, sink2], vec![Connection::new(Some((0, 0)), Some((1, 0)))]);
   interp2.init();
-  interp2.with_stage_context(3, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
-  interp2.execute(8);
-  interp2.with_stage_context(0, |cx| {
-    cx.push(OutletId::new(0), 11_i32).unwrap();
-    cx.complete(OutletId::new(0));
-  });
-  interp2.execute(16);
+  interp2.with_stage_context(1, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
+  // First execute(2): 1st dequeue runs on_pull (push chases, complete aborts chase & re-enqueues),
+  // 2nd dequeue delivers the pushed element and re-enqueues the terminal complete.
+  assert_eq!(interp2.execute(2), 2);
   assert_eq!(*received2.lock().unwrap(), vec![11_i32]);
+  assert_eq!(completed2.load(Ordering::SeqCst), 0);
+  assert!(interp2.is_suspended());
+  // Next execute delivers the re-enqueued terminal complete.
+  assert_eq!(interp2.execute(1), 1);
   assert_eq!(completed2.load(Ordering::SeqCst), 1);
+  assert!(!interp2.is_suspended());
   assert!(interp2.is_completed());
 
-  // Witness 3 (SCN-SGI-003): handlerFailureAbortsChaseAndPropagatesTest
-  let (mut interp3, cancelled3, _, _, failed3, _) = make_two_stage_pipeline(true);
-  interp3.init();
-  interp3.with_stage_context(3, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
-  interp3.execute(8);
-  interp3.with_stage_context(0, |cx| cx.push(OutletId::new(0), 99_i32)).unwrap().unwrap();
-  interp3.execute(16);
-  assert_eq!(cancelled3.load(Ordering::SeqCst), 1);
-  assert_eq!(failed3.load(Ordering::SeqCst), 1);
-  assert!(interp3.stage(1).is_finalized());
-  assert!(interp3.stage(2).is_finalized());
-  assert!(interp3.is_completed());
+  // Witness 3 (SCN-SGI-003): handlerFailureAbortsChaseAndPropagatesTest — step-by-step match.
+  let mut d3 = InterpreterMbtDriver::new(true, None);
+  let mut exp3 = ExpectedInterpreter {
+    stage0_started: false,
+    stage1_started: false,
+    stage0_finalized: false,
+    stage1_finalized: false,
+    is_suspended: false,
+    is_completed: false,
+    is_finished: false,
+    received_len: 0,
+    completed_hits: 0,
+    failed_hits: 0,
+    cancelled_hits: 0,
+  };
+  d3.interp.init();
+  exp3.stage0_started = true;
+  exp3.stage1_started = true;
+  d3.assert_matches("w3:init", exp3);
+  d3.interp.with_stage_context(3, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
+  d3.interp.execute(8);
+  d3.assert_matches("w3:pulled", exp3);
+  d3.interp.with_stage_context(0, |cx| cx.push(OutletId::new(0), 99_i32)).unwrap().unwrap();
+  d3.interp.execute(16);
+  exp3.stage0_finalized = true;
+  exp3.stage1_finalized = true;
+  exp3.is_completed = true;
+  exp3.received_len = 1;
+  exp3.failed_hits = 1;
+  exp3.cancelled_hits = 1;
+  d3.assert_matches("w3:failure-propagated", exp3);
 
   // Witness 4 (SCN-SGI-004): supervisionResumeRestartStopTest
   let err = StreamError::from_message("op-err");
@@ -261,8 +388,22 @@ fn graph_interpreter_runs_replay() {
   assert!(interp5.is_completed());
 
   // Witness 6 (SCN-SGI-006): postStopFailureIsolatedAndFinishReleasesAllTest
-  let (mut interp6, _, _, _, _, _) = make_two_stage_pipeline(false);
-  interp6.init();
+  let mut d6 = InterpreterMbtDriver::new(false, None);
+  let mut exp6 = ExpectedInterpreter {
+    stage0_started: true,
+    stage1_started: true,
+    stage0_finalized: false,
+    stage1_finalized: false,
+    is_suspended: false,
+    is_completed: false,
+    is_finished: false,
+    received_len: 0,
+    completed_hits: 0,
+    failed_hits: 0,
+    cancelled_hits: 0,
+  };
+  d6.interp.init();
+  d6.assert_matches("w6:init", exp6);
   let mut stage_err = StageLogic::new(vec![], vec![]);
   stage_err.set_post_stop_fallible(|| Err(StreamError::from_message("post-stop-err")));
   let mut interp_ps = GraphInterpreter::new(vec![stage_err], vec![]);
@@ -270,16 +411,21 @@ fn graph_interpreter_runs_replay() {
   assert!(interp_ps.stage(0).post_stop_error_seen());
   assert!(interp_ps.is_completed());
 
-  interp6.with_stage_context(3, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
-  interp6.finish();
-  assert!(interp6.is_finished());
-  assert!(interp6.is_completed());
-  assert_eq!(interp6.active_stage(), None);
-  let snap = interp6.to_snapshot();
+  d6.interp.with_stage_context(3, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
+  exp6.is_suspended = true;
+  d6.assert_matches("w6:suspended-before-finish", exp6);
+
+  d6.interp.finish();
+  exp6.stage0_finalized = true;
+  exp6.stage1_finalized = true;
+  exp6.is_finished = true;
+  exp6.is_completed = false;
+  d6.assert_matches("w6:finished-not-normally-completed", exp6);
+  let snap = d6.interp.to_snapshot();
   assert!(snap.stage_labels.iter().all(|l| l == "<completed>"));
-  assert!(interp6.connection(0).in_owner().is_none());
-  assert!(interp6.connection(0).out_owner().is_none());
-  assert!(!interp6.connection(0).has_any_payload());
+  assert!(d6.interp.connection(0).in_owner().is_none());
+  assert!(d6.interp.connection(0).out_owner().is_none());
+  assert!(!d6.interp.connection(0).has_any_payload());
 }
 
 #[test]
