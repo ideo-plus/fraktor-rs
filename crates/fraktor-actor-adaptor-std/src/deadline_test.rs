@@ -121,12 +121,10 @@ fn deliveries_beyond_initial_threads_do_not_starve_another_deadline_delivery() {
   arrived.expect("another deadline delivery should not be starved by blocked deliveries");
 }
 
-#[test]
-fn delivery_pool_reuses_idle_workers_and_retires_excess_workers_after_keep_alive() {
-  let pool = DeliveryPool::new(2, Duration::from_millis(50));
+fn block_core_workers(pool: &Arc<DeliveryPool>, count: usize) -> Vec<mpsc::Sender<()>> {
   let (entered_tx, entered_rx) = mpsc::channel::<()>();
-  let mut releases = Vec::new();
-  for _ in 0..2 {
+  let mut releases = Vec::with_capacity(count);
+  for _ in 0..count {
     let entered = entered_tx.clone();
     let (release_tx, release_rx) = mpsc::channel::<()>();
     releases.push(release_tx);
@@ -135,9 +133,16 @@ fn delivery_pool_reuses_idle_workers_and_retires_excess_workers_after_keep_alive
       let _released = release_rx.recv_timeout(Duration::from_secs(5));
     }));
   }
-  for _ in 0..2 {
+  for _ in 0..count {
     entered_rx.recv_timeout(Duration::from_secs(2)).expect("core blocked jobs should start");
   }
+  releases
+}
+
+#[test]
+fn delivery_pool_reuses_idle_workers_without_spawning_extra_threads() {
+  let pool = DeliveryPool::new(2, Duration::from_secs(30));
+  let releases = block_core_workers(&pool, 2);
 
   let (done_tx, done_rx) = mpsc::channel::<()>();
   pool.submit(Box::new(move || {
@@ -146,7 +151,6 @@ fn delivery_pool_reuses_idle_workers_and_retires_excess_workers_after_keep_alive
   done_rx.recv_timeout(Duration::from_secs(2)).expect("third job should run on an on-demand worker");
   assert_eq!(lock(&pool.state).total_workers, 3);
 
-  // Wait briefly for the third worker to return to idle, then reuse it.
   let wait_idle_deadline = std::time::Instant::now() + Duration::from_secs(1);
   while lock(&pool.state).idle_workers < 1 && std::time::Instant::now() < wait_idle_deadline {
     std::thread::sleep(Duration::from_millis(5));
@@ -158,8 +162,22 @@ fn delivery_pool_reuses_idle_workers_and_retires_excess_workers_after_keep_alive
   reused_rx.recv_timeout(Duration::from_secs(2)).expect("fourth job should reuse the idle worker");
   assert_eq!(lock(&pool.state).total_workers, 3, "reusing an idle worker should not spawn a fourth thread");
 
-  // After keep-alive elapses, the excess third worker retires while the 2 blocked core workers
-  // remain.
+  for release in releases {
+    let _sent = release.send(());
+  }
+}
+
+#[test]
+fn delivery_pool_retires_excess_idle_workers_after_keep_alive() {
+  let pool = DeliveryPool::new(2, Duration::from_millis(50));
+  let releases = block_core_workers(&pool, 2);
+
+  let (done_tx, done_rx) = mpsc::channel::<()>();
+  pool.submit(Box::new(move || {
+    let _sent = done_tx.send(());
+  }));
+  done_rx.recv_timeout(Duration::from_secs(2)).expect("third job should run on an on-demand worker");
+
   let retire_deadline = std::time::Instant::now() + Duration::from_secs(2);
   while lock(&pool.state).total_workers > 2 && std::time::Instant::now() < retire_deadline {
     std::thread::sleep(Duration::from_millis(10));
