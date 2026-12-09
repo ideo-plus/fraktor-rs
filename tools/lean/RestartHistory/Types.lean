@@ -137,6 +137,16 @@ structure routing.resizer_bounds.ResizerBounds where
   upper_bound : Std.U32
   messages_per_resize : Std.U32
 
+/-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 33:0-42:1
+    Visibility: public -/
+@[discriminant isize]
+inductive supervision.hook_outcome_resolution.HookOutcomeResolution where
+| Completed : supervision.hook_outcome_resolution.HookOutcomeResolution
+| Panic : supervision.hook_outcome_resolution.HookOutcomeResolution
+| ActorError : supervision.hook_outcome_resolution.HookOutcomeResolution
+| DeathPact : supervision.hook_outcome_resolution.HookOutcomeResolution
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory]
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 37:0-40:1
     Visibility: public -/

@@ -16,14 +16,18 @@
 
 //! The concrete value a failure threw, kept for the event it becomes.
 
-use alloc::boxed::Box;
-use alloc::string::String;
-use core::any::{Any, TypeId};
-use core::fmt;
+use alloc::{boxed::Box, string::String};
+use core::{
+  any::{Any, TypeId},
+  fmt,
+};
 
-use crate::kernel::actor::supervision::CauseReadBusy;
-use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
+
+use crate::kernel::{
+  actor::supervision::{ActorError, CauseReadBusy},
+  sync::{Arc, LockCell, SpinLockFactory},
+};
 
 /// The boxed panic payload the catcher hands over.
 type Payload = Box<dyn Any + Send>;
@@ -55,6 +59,12 @@ pub(crate) enum ErrorCause {
 }
 
 impl ErrorCause {
+  /// Keeps `error` in [`Self::Shared`] directly without allocating or locking.
+  #[cfg_attr(not(test), expect(dead_code, reason = "wired into classic Actor hooks in #2194 (PR 2)"))]
+  pub(crate) fn from_actor_error(error: ActorError) -> Self {
+    error.into_error_cause()
+  }
+
   /// Keeps `payload`, sharing it when its concrete type is one the logger can
   /// share and giving it a slot otherwise.
   pub(crate) fn from_payload(payload: Payload) -> Self {
