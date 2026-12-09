@@ -383,7 +383,17 @@ fn replay<'a>(run: &str, steps: &'a [Step]) -> Result<(), Rejection<'a>> {
     match step.action.as_str() {
       | "receiveFailure" => child.tell("fail", child.clone()),
       | "receiveUserMessage" => child.tell("ping", child.clone()),
-      | _ => {},
+      | "init"
+      | "parentHandles(Default)"
+      | "parentHandles(CustomRestart)"
+      | "parentHandles(CustomStop)"
+      | "parentHandles(InlinePanic)"
+      | "runRecreate(true, false)"
+      | "runRecreate(false, false)"
+      | "runRecreate(true, true)"
+      | "handleResume"
+      | "handleTerminate" => {},
+      | other => panic!("{run}: the replay does not know the action {other}"),
     }
     if is_input(&step.action) {
       system.run_until_idle();

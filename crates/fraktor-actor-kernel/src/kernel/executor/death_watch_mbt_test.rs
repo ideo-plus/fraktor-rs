@@ -576,42 +576,62 @@ fn death_watch_replay_rejects_the_broken_modes_as_named() {
       at: r#"receiveTerminated("p")"#,
       differs: |model, executor| model.received("p", "c") && !executor.received("p", "c"),
     },
-    // Before #1166 finishStop omitted DWN to external watchers; the executor
-    // delivers Terminated("c") to external watcher "w".
-    Control {
-      name: "drop_external_watchers_on_stop",
-      traces: include_str!("../../../../fraktor-actor/tests/death_watch_drop_external_watchers_on_stop_traces.json"),
-      at: r#"deliverDWN("w")"#,
-      differs: |model, executor| !model.received("w", "c") && executor.received("w", "c"),
-    },
-    // Direct external DWN to a non-watching actor must not enqueue Terminated
-    // (#1309, #1792); the executor ignores it.
-    Control {
-      name: "external_dwn_when_not_watching",
-      traces: include_str!("../../../../fraktor-actor/tests/death_watch_external_dwn_when_not_watching_traces.json"),
-      at: r#"receiveTerminated("w")"#,
-      differs: |model, executor| model.received("w", "x") && !executor.received("w", "x"),
-    },
-    // External DWN while a prior Terminated is already queued in `w`'s normal
-    // mailbox must not enqueue a second Terminated (#1916); the executor keeps
-    // `queued_terminated["w"] == 1`, rejecting the mutant that enqueues 2.
-    Control {
-      name: "deliver_external_dwn_while_terminated_queued",
-      traces: include_str!(
-        "../../../../fraktor-actor/tests/death_watch_deliver_external_dwn_while_terminated_queued_traces.json"
-      ),
-      at: r#"deliverDwnWhenNotWatchingFault("w")"#,
-      differs: |model, executor| model.queued("w") == 2 && executor.queued("w") == 1,
-    },
-    // #1922 (EARS-DW-017): deliverDWN must enqueue Terminated("c") for watcher
-    // "w" when "c" stops; the executor delivers Terminated("c") to "w",
-    // rejecting the mutant that drops it on deliverDWN.
-    Control {
-      name: "drop_terminated_on_deliver_dwn",
-      traces: include_str!("../../../../fraktor-actor/tests/death_watch_drop_terminated_on_deliver_dwn_traces.json"),
-      at: r#"deliverDwnDropTerminatedFault("w")"#,
-      differs: |model, executor| !model.received("w", "c") && executor.received("w", "c"),
-    },
   ];
   assert_all_rejected(controls.iter().map(Control::verdict));
+}
+
+#[test]
+fn death_watch_replay_rejects_drop_external_watchers_on_stop() {
+  // Before #1166 finishStop omitted DWN to external watchers; the executor
+  // delivers Terminated("c") to external watcher "w".
+  let control = Control {
+    name: "drop_external_watchers_on_stop",
+    traces: include_str!("../../../../fraktor-actor/tests/death_watch_drop_external_watchers_on_stop_traces.json"),
+    at: r#"deliverDWN("w")"#,
+    differs: |model, executor| !model.received("w", "c") && executor.received("w", "c"),
+  };
+  assert_all_rejected([control.verdict()]);
+}
+
+#[test]
+fn death_watch_replay_rejects_external_dwn_when_not_watching() {
+  // Direct external DWN to a non-watching actor must not enqueue Terminated
+  // (#1309, #1792); the executor ignores it.
+  let control = Control {
+    name: "external_dwn_when_not_watching",
+    traces: include_str!("../../../../fraktor-actor/tests/death_watch_external_dwn_when_not_watching_traces.json"),
+    at: r#"receiveTerminated("w")"#,
+    differs: |model, executor| model.received("w", "x") && !executor.received("w", "x"),
+  };
+  assert_all_rejected([control.verdict()]);
+}
+
+#[test]
+fn death_watch_replay_rejects_deliver_external_dwn_while_terminated_queued() {
+  // External DWN while a prior Terminated is already queued in `w`'s normal
+  // mailbox must not enqueue a second Terminated (#1916); the executor keeps
+  // `queued_terminated["w"] == 1`, rejecting the mutant that enqueues 2.
+  let control = Control {
+    name: "deliver_external_dwn_while_terminated_queued",
+    traces: include_str!(
+      "../../../../fraktor-actor/tests/death_watch_deliver_external_dwn_while_terminated_queued_traces.json"
+    ),
+    at: r#"deliverDwnWhenNotWatchingFault("w")"#,
+    differs: |model, executor| model.queued("w") == 2 && executor.queued("w") == 1,
+  };
+  assert_all_rejected([control.verdict()]);
+}
+
+#[test]
+fn death_watch_replay_rejects_drop_terminated_on_deliver_dwn() {
+  // #1922 (EARS-DW-017): deliverDWN must enqueue Terminated("c") for watcher
+  // "w" when "c" stops; the executor delivers Terminated("c") to "w",
+  // rejecting the mutant that drops it on deliverDWN.
+  let control = Control {
+    name: "drop_terminated_on_deliver_dwn",
+    traces: include_str!("../../../../fraktor-actor/tests/death_watch_drop_terminated_on_deliver_dwn_traces.json"),
+    at: r#"deliverDwnDropTerminatedFault("w")"#,
+    differs: |model, executor| !model.received("w", "c") && executor.received("w", "c"),
+  };
+  assert_all_rejected([control.verdict()]);
 }

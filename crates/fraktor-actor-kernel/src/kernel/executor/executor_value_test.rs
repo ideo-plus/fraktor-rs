@@ -3166,7 +3166,7 @@ mod stage4a {
 
   // Replays specs/actor_termination.qnt on an actor tree (#739).
   mod actor_termination_mbt_test;
-  // Replays docs/design/issue-333/child_order.qnt on `Siblings` (#333).
+  // Replays crates/fraktor-actor/specs/child_order.qnt on `Siblings` (#333).
   mod child_order_mbt_test;
   // Replays specs/failure_cause.qnt on a grandparent, a parent and a child (#714).
   mod failure_cause_mbt_test;
