@@ -24,7 +24,7 @@
 
 ## 3. Quint と MBT
 
-構造・運用詳細は [.takt/workflows/rules/fraktor-coding-rules.md](../../.takt/workflows/rules/fraktor-coding-rules.md) および [docs/design/issue-1341-registry-split.md](../design/issue-1341-registry-split.md) を正本とする。
+MBT のレイヤ別定義基準（案 B）・成立条件・`mbt-replays/*.json` 拡張スキーマ・構造品質厳守ゲートの正本は [docs/design/mbt-definition-and-gate.md](../design/mbt-definition-and-gate.md) とする。構造・運用詳細は [.takt/workflows/rules/fraktor-coding-rules.md](../../.takt/workflows/rules/fraktor-coding-rules.md) および [docs/design/issue-1341-registry-split.md](../design/issue-1341-registry-split.md) を参照する。
 
 - **バグ修正時の MBT 徹底**：
   - 状態遷移・順序・ロック・再入・並行に関わる修正や移植では、既存の `crates/*/specs/*.qnt` へ追記するか新規作成し、Rust の再生（`*_mbt_test` または fixture 再生）と負の対照（修正前の振る舞いを表す壊した版を Rust の再生が退けること）を同じ PR に入れる。

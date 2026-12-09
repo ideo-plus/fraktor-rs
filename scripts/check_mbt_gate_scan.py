@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Source and `.qnt` structural scanners for scripts/check_mbt_gate.py (#2174)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+IO_ADAPTOR_CRATES = (
+    ("fraktor-actor-adaptor-std", "crates/fraktor-actor-adaptor-std/src"),
+    ("fraktor-actor-adaptor-tokio", "crates/fraktor-actor-adaptor-tokio/src"),
+)
+EXCLUDED_DIRS = frozenset({".git", "node_modules", "target", "pekko", ".aeneas"})
+
+# Verified non-replay tool-input .qnt files: spec path -> companion script that reads it.
+TOOL_INPUT_QNT_SPECS = {
+    "crates/fraktor-actor/specs/condition_one_clones.qnt": "scripts/condition_one_coverage.py",
+}
+
+SPEC_LOCATION_RE = re.compile(r"^(?:crates|tools)/[^/]+/specs/.+\.qnt$")
+QNT_IMPORT_RE = re.compile(r'\bimport\b[^\n]*\bfrom\s+"([^"]+)"')
+QNT_ACTION_OR_RUN_RE = re.compile(r"\b(?:action|run)\s+[A-Za-z_][A-Za-z0-9_]*\b")
+TEST_ATTR_RE = re.compile(r"#\[(?:[A-Za-z0-9_:]+::)?test\b")
+DRIVER_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bDriver\b")
+STEP_LOOP_HEAD_RE = re.compile(r"\b(?:for|while)\s+[^{;]+\{")
+STEP_CHECK_RE = re.compile(r"\b(?:assert\w*!|Err\s*\(|panic!|bail!|Diverged\b)|\?;")
+COMMENT_OR_STRING_RE = re.compile(r'(?:[bc])?r(#*)".*?"\1|"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+MATCH_HEAD_RE = re.compile(r"\bmatch\s+([^{;]+?)\{")
+ACTION_SCRUTINEE_RE = re.compile(r"\b(?:action|action_taken|action_name|step_action|quint_action|step)\b", re.I)
+STRING_ARM_RE = re.compile(r'"[^"]+"\s*=>')
+SWALLOWED_ARM_RE = re.compile(
+    r"(?:^|[|,{\s])_\s*=>\s*"
+    r"(?:\{\s*\}|\{\s*(?:Ok\(\s*\(\s*\)\s*\)|continue)\s*;?\s*\}|Ok\(\s*\(\s*\)\s*\)|continue)"
+    r"\s*(?:,|\}|$)",
+    re.M,
+)
+STATEFUL_PRIMITIVE_RE = re.compile(
+    r"\b(?:Mutex|Condvar|Notify|Waker|Atomic[A-Za-z0-9_]*|spawn_blocking|BinaryHeap|VecDeque|mpsc)\b"
+    r"|thread::(?:spawn|park|park_timeout)\b"
+    r"|thread_local!"
+    r"|impl(?:<[^>]*>)?\s+Drop\b"
+)
+PUB_TYPE_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)")
+PUB_FN_LINE_RE = re.compile(r"^\s*pub(?:\([^)]*\))?\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)")
+
+
+@dataclass(frozen=True)
+class Violation:
+    """One structural or schema violation detected by the MBT gate."""
+
+    code: str
+    path: str
+    detail: str
+
+    def format(self) -> str:
+        return f"[{self.code}] {self.path}: {self.detail}"
+
+
+@dataclass(frozen=True)
+class ReplayEntry:
+    """Parsed `mbt-replays/<id>.json` record."""
+
+    replay_id: str
+    path: str
+    data: dict
+
+
+def fail(violations: list[Violation], code: str, path: str, detail: str) -> None:
+    violations.append(Violation(code, path, detail))
+
+
+def strip_comments(text: str) -> str:
+    """Remove `/* ... */` and `// ...` comments while preserving string and raw-string literals."""
+    return COMMENT_OR_STRING_RE.sub(lambda m: "" if m.group(0).startswith(("//", "/*")) else m.group(0), text)
+
+
+RAW_STR_START_RE = re.compile(r"(?:[bc])?r(#*)\"")
+
+
+def extract_brace_body(text: str, open_end: int) -> str:
+    """Return the substring inside `{ ... }` starting after `{`, ignoring braces in string/char/raw-string literals."""
+    depth = 1
+    cursor = open_end
+    length = len(text)
+    while cursor < length and depth > 0:
+        raw_match = RAW_STR_START_RE.match(text, cursor)
+        if raw_match and (cursor == 0 or not (text[cursor - 1].isalnum() or text[cursor - 1] == "_")):
+            end_delim = '"' + raw_match.group(1)
+            end_pos = text.find(end_delim, raw_match.end())
+            cursor = length if end_pos == -1 else end_pos + len(end_delim)
+            continue
+        ch = text[cursor]
+        if ch == '"':
+            cursor += 1
+            while cursor < length:
+                if text[cursor] == "\\":
+                    cursor += 2
+                elif text[cursor] == '"':
+                    cursor += 1
+                    break
+                else:
+                    cursor += 1
+            continue
+        if ch == "'" and cursor + 2 < length:
+            if text[cursor + 1] == "\\" and cursor + 3 < length and text[cursor + 3] == "'":
+                cursor += 4
+                continue
+            if text[cursor + 2] == "'":
+                cursor += 3
+                continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        cursor += 1
+    return text[open_end:cursor - 1]
+
+
+def strip_cfg_test(text: str) -> str:
+    """Remove inline `#[cfg(test)]` items from Rust source."""
+    out: list[str] = []
+    pos = 0
+    for match in re.finditer(r"#\[cfg\(test\)\]", text):
+        if match.start() < pos:
+            continue
+        out.append(text[pos:match.start()])
+        cursor = match.end()
+        while cursor < len(text) and text[cursor] not in "{;":
+            cursor += 1
+        if cursor >= len(text):
+            pos = len(text)
+            break
+        if text[cursor] == ";":
+            pos = cursor + 1
+            continue
+        pos = cursor + 1 + len(extract_brace_body(text, cursor + 1)) + 1
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def iter_repo_files(root: Path, suffix: str) -> list[Path]:
+    """Walk repository files with `suffix`, skipping symlinks and build/vendor directories."""
+    found: list[Path] = []
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        for child in sorted(current.iterdir()):
+            if child.is_symlink():
+                continue
+            if child.is_dir():
+                if child.name not in EXCLUDED_DIRS:
+                    stack.append(child)
+            elif child.is_file() and child.name.endswith(suffix):
+                found.append(child)
+    return sorted(found)
+
+
+def qnt_imported_files(root: Path, qnt_path: Path) -> list[Path]:
+    """Resolve `import ... from "..."` paths inside a `.qnt` file."""
+    resolved: list[Path] = []
+    text = strip_comments(qnt_path.read_text(encoding="utf-8"))
+    for raw in QNT_IMPORT_RE.findall(text):
+        candidate = (qnt_path.parent / raw).resolve()
+        if candidate.suffix != ".qnt":
+            candidate = candidate.with_suffix(".qnt")
+        if candidate.is_file() and candidate.is_relative_to(root.resolve()):
+            resolved.append(candidate)
+    return resolved
+
+
+def qnt_has_run(root: Path, spec_path: Path, run_name: str) -> bool:
+    """Return whether `run <run_name>` is defined in `spec_path` or a directly imported `.qnt`."""
+    pattern = re.compile(rf"\brun\s+{re.escape(run_name)}\b")
+    for candidate in (spec_path, *qnt_imported_files(root, spec_path)):
+        if pattern.search(strip_comments(candidate.read_text(encoding="utf-8"))):
+            return True
+    return False
+
+
+def is_verified_tool_input_qnt(root: Path, rel_path: str) -> bool:
+    """Return True iff `rel_path` is a documented tool-input `.qnt` whose companion script still reads it."""
+    script_rel = TOOL_INPUT_QNT_SPECS.get(rel_path)
+    if not script_rel:
+        return False
+    script_path = root / script_rel
+    return script_path.is_file() and rel_path in script_path.read_text(encoding="utf-8")
+
+
+def check_qnt_files(root: Path, replay_specs: set[str], quint_specs: set[str], violations: list[Violation]) -> None:
+    """Check `.qnt` locations, mechanical library detection, and 1:1 registry registration."""
+    qnt_files = iter_repo_files(root, ".qnt")
+    resolved_root = root.resolve()
+    imported: set[str] = set()
+    has_exec: set[str] = set()
+    for qnt_path in qnt_files:
+        rel = qnt_path.relative_to(root).as_posix()
+        text = strip_comments(qnt_path.read_text(encoding="utf-8"))
+        if QNT_ACTION_OR_RUN_RE.search(text):
+            has_exec.add(rel)
+        for target in qnt_imported_files(root, qnt_path):
+            imported.add(target.relative_to(resolved_root).as_posix())
+    for qnt_path in qnt_files:
+        rel = qnt_path.relative_to(root).as_posix()
+        if not SPEC_LOCATION_RE.match(rel):
+            fail(violations, "STRAY_QNT_LOCATION", rel, "`.qnt` must live under `crates/*/specs/` or `tools/*/specs/`")
+            continue
+        if (rel in imported and rel not in has_exec) or is_verified_tool_input_qnt(root, rel):
+            continue
+        missing = [name for name, reg in (("mbt-replays", replay_specs), ("quint-verify", quint_specs)) if rel not in reg]
+        if missing:
+            fail(violations, "UNREGISTERED_QNT", rel, f"executable `.qnt` is missing from {', '.join(missing)}")
+
+
+def check_unregistered_mbt_files(root: Path, registered_sources: set[str], violations: list[Violation]) -> None:
+    """Detect `*mbt*.rs` and `*_replay_test.rs` test files not registered in `mbt-replays/*.json`."""
+    for base_name in ("crates", "tools"):
+        base_dir = root / base_name
+        if not base_dir.is_dir():
+            continue
+        for rs_path in iter_repo_files(base_dir, ".rs"):
+            rel = rs_path.relative_to(root).as_posix()
+            if rel.startswith("tools/syn-check/tests/ui/") or rel in registered_sources:
+                continue
+            name_lower = rs_path.name.lower()
+            if "mbt" not in name_lower and not name_lower.endswith("_replay_test.rs"):
+                continue
+            if TEST_ATTR_RE.search(strip_comments(rs_path.read_text(encoding="utf-8"))):
+                fail(violations, "UNREGISTERED_MBT_FILE", rel, "MBT/replay test file is not registered in `mbt-replays/`")
+
+
+def find_swallowed_action_wildcards(clean_source: str) -> list[str]:
+    """Return scrutinees of action/string-dispatch `match` blocks that swallow `_ =>` without failing."""
+    hits: list[str] = []
+    for match in MATCH_HEAD_RE.finditer(clean_source):
+        scrutinee = match.group(1).strip()
+        body = extract_brace_body(clean_source, match.end())
+        if not (ACTION_SCRUTINEE_RE.search(scrutinee) or STRING_ARM_RE.search(body)):
+            continue
+        if SWALLOWED_ARM_RE.search(body):
+            hits.append(scrutinee)
+    return hits
+
+
+def has_verified_step_loop(clean_source: str) -> bool:
+    """Return True if at least one `for`/`while` loop body performs per-step verification."""
+    for match in STEP_LOOP_HEAD_RE.finditer(clean_source):
+        if STEP_CHECK_RE.search(extract_brace_body(clean_source, match.end())):
+            return True
+    return False
+
+
+def imports_target_crate(rel_source: str, target_crate: str | None, clean_source: str) -> bool:
+    """Verify `clean_source` imports `target_crate` (or `crate::` when inside `target_crate`)."""
+    if not target_crate:
+        return bool(re.search(r"\b(?:crate|fraktor_[a-z0-9_]+)::", clean_source))
+    crate_ident = target_crate.replace("-", "_")
+    if re.search(rf"\b{re.escape(crate_ident)}::", clean_source):
+        return True
+    in_same_crate = rel_source.startswith(f"crates/{target_crate}/") or rel_source.startswith(f"tools/{target_crate}/")
+    return in_same_crate and bool(re.search(r"\bcrate::", clean_source))
+
+
+def check_mbt_source_quality(root: Path, replays: dict[str, ReplayEntry], violations: list[Violation]) -> None:
+    """Verify target-crate import, no swallowed action wildcards, and per-step verification."""
+    checked_quality: set[str] = set()
+    checked_pairs: set[tuple[str, str]] = set()
+    for entry in replays.values():
+        rel = entry.data.get("source")
+        if not isinstance(rel, str) or not rel:
+            continue
+        src_path = root / rel
+        if not src_path.is_file():
+            continue
+        clean = strip_comments(src_path.read_text(encoding="utf-8"))
+        target_crate = entry.data.get("target_crate") if isinstance(entry.data.get("target_crate"), str) else None
+        pair = (rel, target_crate or "")
+        if pair not in checked_pairs:
+            checked_pairs.add(pair)
+            if not imports_target_crate(rel, target_crate, clean):
+                fail(violations, "NO_PRODUCTION_CRATE_IMPORT", rel, f"MBT source does not import target crate `{target_crate}`")
+        if rel in checked_quality:
+            continue
+        checked_quality.add(rel)
+        for scrutinee in find_swallowed_action_wildcards(clean):
+            fail(violations, "SWALLOWED_ACTION_WILDCARD", rel, f"action match `{scrutinee}` swallows unknown arm with `_ =>`")
+        if not (DRIVER_IMPL_RE.search(clean) or has_verified_step_loop(clean)):
+            fail(violations, "MISSING_STEP_VERIFICATION", rel, "MBT source has neither `Driver` impl nor per-step check in loop")
+
+
+def top_level_pub_symbols(clean_body: str) -> set[str]:
+    """Return public types/traits and depth-0 free functions (excluding `impl` methods like `new`)."""
+    symbols = set(PUB_TYPE_RE.findall(clean_body))
+    depth = 0
+    for line in clean_body.splitlines():
+        if depth == 0:
+            found = PUB_FN_LINE_RE.match(line)
+            if found:
+                symbols.add(found.group(1))
+        depth += line.count("{") - line.count("}")
+    return symbols
+
+
+def io_adaptor_file_covered(
+    rel_path: str,
+    src_path: Path,
+    clean_body: str,
+    positive_io_entries: list[ReplayEntry],
+    source_cache: dict[str, str],
+) -> bool:
+    """Return True if a stateful `io-adaptor` file is covered by at least one positive `io-adaptor` replay."""
+    stem = src_path.stem
+    pub_symbols = top_level_pub_symbols(clean_body)
+    for entry in positive_io_entries:
+        target_files = entry.data.get("target_files")
+        if isinstance(target_files, list) and rel_path in target_files:
+            return True
+        source_rel = entry.data.get("source")
+        if not isinstance(source_rel, str):
+            continue
+        if Path(source_rel).stem in (f"{stem}_mbt_test", f"{stem}_replay_test"):
+            return True
+        source_text = source_cache.get(source_rel, "")
+        if any(re.search(rf"\b{re.escape(sym)}\b", source_text) for sym in pub_symbols):
+            return True
+    return False
+
+
+def check_io_adaptor_coverage(root: Path, replays: dict[str, ReplayEntry], violations: list[Violation]) -> None:
+    """Require every stateful/concurrent file in `adaptor-std`/`adaptor-tokio` to be covered by an `io-adaptor` MBT."""
+    positive_by_crate: dict[str, list[ReplayEntry]] = {}
+    source_cache: dict[str, str] = {}
+    for entry in replays.values():
+        if entry.data.get("layer") != "io-adaptor" or entry.data.get("role") != "positive":
+            continue
+        crate = entry.data.get("target_crate")
+        if isinstance(crate, str):
+            positive_by_crate.setdefault(crate, []).append(entry)
+        source_rel = entry.data.get("source")
+        if isinstance(source_rel, str) and source_rel not in source_cache:
+            src_file = root / source_rel
+            source_cache[source_rel] = strip_comments(src_file.read_text(encoding="utf-8")) if src_file.is_file() else ""
+    for crate_name, rel_dir in IO_ADAPTOR_CRATES:
+        src_dir = root / rel_dir
+        if not src_dir.is_dir():
+            continue
+        entries = positive_by_crate.get(crate_name, [])
+        for rs_path in iter_repo_files(src_dir, ".rs"):
+            if rs_path.name.endswith("_test.rs"):
+                continue
+            rel = rs_path.relative_to(root).as_posix()
+            clean = strip_cfg_test(strip_comments(rs_path.read_text(encoding="utf-8")))
+            primitives = sorted(set(STATEFUL_PRIMITIVE_RE.findall(clean)))
+            if primitives and not io_adaptor_file_covered(rel, rs_path, clean, entries, source_cache):
+                found = ", ".join(primitives)
+                fail(violations, "IO_ADAPTOR_UNCOVERED_STATEFUL_FILE", rel, f"stateful io-adaptor file ({found}) lacks MBT")
