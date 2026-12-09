@@ -19,6 +19,7 @@ module supervisor_misc_lifecycle {
   type CreationKind = NormalActor | RouterPool
   type StressDirective = SResume | SRestart | SStop
   type StressPhase = SRunning | SStopped
+  type PendingRecovery = NoPending | PendingResume | PendingRestart | PendingStop
   type DispatcherKind = Pinned | Shared
   type ParentPhase = PRunning | PTerminating | PTerminated
 
@@ -47,6 +48,9 @@ module supervisor_misc_lifecycle {
     childUid: int,
     suspended: bool,
     failed: bool,
+    pendingRecovery: PendingRecovery,
+    pendingPings: int,
+    pendingPingOfDeath: bool,
     processedWhileSuspendedOrFailed: bool,
     stoppedWhileSuspendedOrFailed: bool,
     pongsReceived: int,
@@ -61,6 +65,8 @@ module supervisor_misc_lifecycle {
     sharedAttached: bool,
     pinnedPostRestarts: int,
     sharedPostRestarts: int,
+    pinnedStatusRequests: int,
+    sharedStatusRequests: int,
     pinnedStatusOk: int,
     sharedStatusOk: int,
     expectedPinnedRestarts: int,
@@ -104,6 +110,9 @@ module supervisor_misc_lifecycle {
       childUid: 1,
       suspended: false,
       failed: false,
+      pendingRecovery: NoPending,
+      pendingPings: 0,
+      pendingPingOfDeath: false,
       processedWhileSuspendedOrFailed: false,
       stoppedWhileSuspendedOrFailed: false,
       pongsReceived: 0,
@@ -117,6 +126,8 @@ module supervisor_misc_lifecycle {
       sharedAttached: true,
       pinnedPostRestarts: 0,
       sharedPostRestarts: 0,
+      pinnedStatusRequests: 0,
+      sharedStatusRequests: 0,
       pinnedStatusOk: 0,
       sharedStatusOk: 0,
       expectedPinnedRestarts: 0,
@@ -167,65 +178,139 @@ module supervisor_misc_lifecycle {
 
   pure def applyStressPing(x: World): World = {
     val s = x.stress
-    val violated = s.suspended or s.failed
-    {
-      ...x,
-      stress: {
-        ...s,
-        pongsReceived: s.pongsReceived + 1,
-        stepsTaken: s.stepsTaken + 1,
-        processedWhileSuspendedOrFailed: s.processedWhileSuspendedOrFailed or violated,
-      },
+    if (s.suspended or s.failed) {
+      if (x.mode == StressProcessesWhileSuspended) {
+        {
+          ...x,
+          stress: {
+            ...s,
+            pongsReceived: s.pongsReceived + 1,
+            stepsTaken: s.stepsTaken + 1,
+            processedWhileSuspendedOrFailed: true,
+          },
+        }
+      } else {
+        {
+          ...x,
+          stress: {
+            ...s,
+            pendingPings: s.pendingPings + 1,
+            stepsTaken: s.stepsTaken + 1,
+          },
+        }
+      }
+    } else {
+      {
+        ...x,
+        stress: {
+          ...s,
+          pongsReceived: s.pongsReceived + 1,
+          stepsTaken: s.stepsTaken + 1,
+        },
+      }
     }
   }
 
   pure def applyStressFail(x: World, directive: StressDirective): World = {
     val s = x.stress
-    val leavesSuspended = x.mode == StressProcessesWhileSuspended or x.mode == StressStopsWhileSuspended
-    match directive {
-      | SResume => {
-        ...x,
-        stress: {
-          ...s,
-          suspended: leavesSuspended,
-          failed: false,
-          stepsTaken: s.stepsTaken + 1,
-        },
-      }
-      | SRestart => {
-        ...x,
-        stress: {
-          ...s,
-          suspended: leavesSuspended,
-          failed: false,
-          stepsTaken: s.stepsTaken + 1,
-        },
-      }
-      | SStop => {
+    val pending = match directive {
+      | SResume => PendingResume
+      | SRestart => PendingRestart
+      | SStop => PendingStop
+    }
+    {
+      ...x,
+      stress: {
+        ...s,
+        suspended: true,
+        failed: true,
+        pendingRecovery: pending,
+        stepsTaken: s.stepsTaken + 1,
+      },
+    }
+  }
+
+  pure def applyStressCompleteRecovery(x: World): World = {
+    val s = x.stress
+    match s.pendingRecovery {
+      | PendingResume => {
         ...x,
         stress: {
           ...s,
           suspended: false,
           failed: false,
+          pendingRecovery: NoPending,
+          pongsReceived: s.pongsReceived + s.pendingPings,
+          pendingPings: 0,
+          phase: if (s.pendingPingOfDeath) SStopped else SRunning,
+          pendingPingOfDeath: false,
+          stepsTaken: s.stepsTaken + 1,
+        },
+      }
+      | PendingRestart => {
+        ...x,
+        stress: {
+          ...s,
+          suspended: false,
+          failed: false,
+          pendingRecovery: NoPending,
+          pongsReceived: s.pongsReceived + s.pendingPings,
+          pendingPings: 0,
+          phase: if (s.pendingPingOfDeath) SStopped else SRunning,
+          pendingPingOfDeath: false,
+          stepsTaken: s.stepsTaken + 1,
+        },
+      }
+      | PendingStop => {
+        ...x,
+        stress: {
+          ...s,
+          suspended: false,
+          failed: false,
+          pendingRecovery: NoPending,
+          pendingPings: 0,
+          pendingPingOfDeath: false,
           childUid: s.childUid + 1,
           replacements: s.replacements + 1,
           stepsTaken: s.stepsTaken + 1,
         },
       }
+      | NoPending => x
     }
   }
 
   pure def applyStressPingOfDeath(x: World): World = {
     val s = x.stress
-    val violated = s.suspended or s.failed
-    {
-      ...x,
-      stress: {
-        ...s,
-        phase: SStopped,
-        stoppedWhileSuspendedOrFailed: s.stoppedWhileSuspendedOrFailed or violated,
-        stepsTaken: s.stepsTaken + 1,
-      },
+    if (s.suspended or s.failed) {
+      if (x.mode == StressStopsWhileSuspended) {
+        {
+          ...x,
+          stress: {
+            ...s,
+            phase: SStopped,
+            stoppedWhileSuspendedOrFailed: true,
+            stepsTaken: s.stepsTaken + 1,
+          },
+        }
+      } else {
+        {
+          ...x,
+          stress: {
+            ...s,
+            pendingPingOfDeath: true,
+            stepsTaken: s.stepsTaken + 1,
+          },
+        }
+      }
+    } else {
+      {
+        ...x,
+        stress: {
+          ...s,
+          phase: SStopped,
+          stepsTaken: s.stepsTaken + 1,
+        },
+      }
     }
   }
 
@@ -258,11 +343,13 @@ module supervisor_misc_lifecycle {
     val d = x.dispatcher
     match kind {
       | Pinned => {
-        val updated = if (d.pinnedAttached) { ...d, pinnedStatusOk: d.pinnedStatusOk + 1 } else d
+        val req = { ...d, pinnedStatusRequests: d.pinnedStatusRequests + 1 }
+        val updated = if (d.pinnedAttached) { ...req, pinnedStatusOk: req.pinnedStatusOk + 1 } else req
         { ...x, dispatcher: updated }
       }
       | Shared => {
-        val updated = if (d.sharedAttached) { ...d, sharedStatusOk: d.sharedStatusOk + 1 } else d
+        val req = { ...d, sharedStatusRequests: d.sharedStatusRequests + 1 }
+        val updated = if (d.sharedAttached) { ...req, sharedStatusOk: req.sharedStatusOk + 1 } else req
         { ...x, dispatcher: updated }
       }
     }
@@ -317,22 +404,31 @@ module supervisor_misc_lifecycle {
 
   action stressPing: bool = all {
     w.stress.phase == SRunning,
-    w.stress.stepsTaken < 6,
-    (not(w.stress.suspended) and not(w.stress.failed)) or w.mode == StressProcessesWhileSuspended,
+    w.stress.stepsTaken < 12,
+    w.stress.pendingPings < 2,
     w' = applyStressPing(w),
   }
 
   action stressFail(directive: StressDirective): bool = all {
     w.stress.phase == SRunning,
-    w.stress.stepsTaken < 6,
+    w.stress.stepsTaken < 12,
     not(w.stress.suspended),
     not(w.stress.failed),
+    w.stress.pendingRecovery == NoPending,
     w' = applyStressFail(w, directive),
+  }
+
+  action stressCompleteRecovery: bool = all {
+    w.stress.phase == SRunning,
+    w.stress.pendingRecovery != NoPending,
+    w.stress.stepsTaken < 12,
+    w' = applyStressCompleteRecovery(w),
   }
 
   action stressPingOfDeath: bool = all {
     w.stress.phase == SRunning,
-    w.stress.stepsTaken < 6,
+    not(w.stress.pendingPingOfDeath),
+    w.stress.stepsTaken < 12,
     w' = applyStressPingOfDeath(w),
   }
 
@@ -342,7 +438,7 @@ module supervisor_misc_lifecycle {
   }
 
   action queryDispatcherStatus(kind: DispatcherKind): bool = all {
-    w.dispatcher.pinnedStatusOk + w.dispatcher.sharedStatusOk < 2,
+    w.dispatcher.pinnedStatusRequests + w.dispatcher.sharedStatusRequests < 2,
     match kind {
       | Pinned => w.dispatcher.pinnedPostRestarts > 0
       | Shared => w.dispatcher.sharedPostRestarts > 0
@@ -372,6 +468,7 @@ module supervisor_misc_lifecycle {
     stressFail(SResume),
     stressFail(SRestart),
     stressFail(SStop),
+    stressCompleteRecovery,
     stressPingOfDeath,
     killAndRestartOnDispatcher(Pinned),
     killAndRestartOnDispatcher(Shared),
@@ -381,9 +478,9 @@ module supervisor_misc_lifecycle {
     stopParentTriggeringHookFailure,
     all {
       w.preCreation.expectedTopLevelFails + w.preCreation.expectedChildFails >= 2,
-      w.stress.phase == SStopped or w.stress.stepsTaken >= 6,
+      w.stress.phase == SStopped or w.stress.stepsTaken >= 12,
       w.dispatcher.expectedPinnedRestarts + w.dispatcher.expectedSharedRestarts >= 2,
-      w.dispatcher.pinnedStatusOk + w.dispatcher.sharedStatusOk >= 2,
+      w.dispatcher.pinnedStatusRequests + w.dispatcher.sharedStatusRequests >= 2,
       w.childTerm.parentPhase != PRunning,
       w' = w,
     },
@@ -411,6 +508,8 @@ module supervisor_misc_lifecycle {
     and w.dispatcher.sharedPostRestarts == w.dispatcher.expectedSharedRestarts
     and w.dispatcher.pinnedInstance == 1 + w.dispatcher.expectedPinnedRestarts
     and w.dispatcher.sharedInstance == 1 + w.dispatcher.expectedSharedRestarts
+    and w.dispatcher.pinnedStatusOk == w.dispatcher.pinnedStatusRequests
+    and w.dispatcher.sharedStatusOk == w.dispatcher.sharedStatusRequests
 
   val childTerminatedRecreatesFreshInstance =
     w.childTerm.recreatedFreshUid
@@ -456,14 +555,43 @@ module supervisor_misc_lifecycle {
     init
       .then(stressPing)
       .then(stressFail(SResume))
-      .then(stressFail(SRestart))
-      .then(stressFail(SStop))
       .then(stressPing)
+      .expect(
+        invariant
+        and w.stress.suspended
+        and w.stress.pongsReceived == 1
+        and w.stress.pendingPings == 1
+      )
+      .then(stressCompleteRecovery)
+      .expect(
+        invariant
+        and not(w.stress.suspended)
+        and w.stress.pongsReceived == 2
+        and w.stress.pendingPings == 0
+      )
+      .then(stressFail(SRestart))
+      .then(stressPing)
+      .then(stressCompleteRecovery)
+      .expect(
+        invariant
+        and not(w.stress.suspended)
+        and w.stress.pongsReceived == 3
+      )
+      .then(stressFail(SStop))
+      .then(stressCompleteRecovery)
+      .then(stressFail(SResume))
       .then(stressPingOfDeath)
       .expect(
         invariant
+        and w.stress.suspended
+        and w.stress.phase == SRunning
+        and w.stress.pendingPingOfDeath
+      )
+      .then(stressCompleteRecovery)
+      .expect(
+        invariant
         and w.stress.phase == SStopped
-        and w.stress.pongsReceived == 2
+        and w.stress.pongsReceived == 3
         and w.stress.replacements == 1
         and w.stress.childUid == 2
       )
@@ -524,6 +652,7 @@ module supervisor_misc_lifecycle {
       .expect(
         not(stressNeverProcessesOrStopsWhileSuspended)
         and not(invariant)
+        and w.stress.processedWhileSuspendedOrFailed
       )
 
   run stressStopsWhileSuspendedBreaksInvariantTest =
@@ -533,6 +662,7 @@ module supervisor_misc_lifecycle {
       .expect(
         not(stressNeverProcessesOrStopsWhileSuspended)
         and not(invariant)
+        and w.stress.stoppedWhileSuspendedOrFailed
       )
 
   run pinnedDetachesOnRestartBreaksInvariantTest =
@@ -542,6 +672,7 @@ module supervisor_misc_lifecycle {
       .expect(
         not(dispatcherRestartsKeepActorResponsive)
         and not(invariant)
+        and w.dispatcher.pinnedStatusRequests == 1
         and w.dispatcher.pinnedStatusOk == 0
       )
 

@@ -23,23 +23,29 @@
 //!   `IllegalStateException`
 
 use core::{
+  num::NonZeroUsize,
   sync::atomic::{AtomicBool, AtomicUsize, Ordering},
   time::Duration,
 };
 use std::{
   panic::panic_any,
-  sync::{Arc, Mutex},
+  sync::{mpsc, Arc, Mutex},
 };
 
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory, UnwindCatcher};
 use fraktor_actor_kernel::kernel::{
   actor::{
     actor_ref::ActorRef,
+    actor_system::ActorSystem,
     dispatch_settings::{DispatchSettings, MailboxKind, MailboxSemantics},
     setup::ActorSystemSetup,
     supervision::{Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy},
     Actor, ActorContext, ActorCreationError, ConfigurationException, Kill, PoolKind, Props, RouterConfig, Terminated,
   },
-  dispatch::{DispatcherConfig, DispatcherKind, MessageQueue, MessageQueueFactory},
+  dispatch::{
+    DispatcherPrerequisites, Dispatchers, MessageQueue, MessageQueueFactory, Throughput, DEFAULT_DISPATCHER_ID,
+  },
   message::Message,
 };
 use fraktor_actor_port::sync::LockFactory;
@@ -47,8 +53,11 @@ use fraktor_testkit::{event_filter::EventFilter, fraktorspec::FraktorSpec, impli
 use serde::Deserialize;
 
 const ERROR_MAILBOX: &str = "error-mailbox";
+const DISP_SYSTEM_NAME: &str = "SupervisorMiscDisp";
 const PINNED_DISPATCHER: &str = "pinned-dispatcher";
 const SHARED_DISPATCHER: &str = "test-dispatcher";
+const PINNED_THREAD_PREFIX: &str = "SupervisorMiscDisp-pinned-dispatcher-";
+const SHARED_THREAD_PREFIX: &str = "SupervisorMiscDisp-test-dispatcher-";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq)]
@@ -56,18 +65,30 @@ struct DeliberateFailure(&'static str);
 
 const FAILURE: DeliberateFailure = DeliberateFailure("deliberate test failure");
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(tag = "tag")]
 enum StressPhase {
+  #[default]
   #[serde(rename = "SRunning")]
   Running,
   #[serde(rename = "SStopped")]
   Stopped,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(tag = "tag")]
+enum PendingRecovery {
+  #[default]
+  NoPending,
+  PendingResume,
+  PendingRestart,
+  PendingStop,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(tag = "tag")]
 enum ParentPhase {
+  #[default]
   #[serde(rename = "PRunning")]
   Running,
   #[serde(rename = "PTerminating")]
@@ -76,7 +97,7 @@ enum ParentPhase {
   Terminated,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct PreCreationState {
   top_level_init_logs: usize,
@@ -88,13 +109,16 @@ struct PreCreationState {
   expected_child_fails: usize,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct StressState {
   phase: StressPhase,
   child_uid: usize,
   suspended: bool,
   failed: bool,
+  pending_recovery: PendingRecovery,
+  pending_pings: usize,
+  pending_ping_of_death: bool,
   processed_while_suspended_or_failed: bool,
   stopped_while_suspended_or_failed: bool,
   pongs_received: usize,
@@ -102,7 +126,7 @@ struct StressState {
   steps_taken: usize,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct DispatcherState {
   pinned_instance: usize,
@@ -111,13 +135,15 @@ struct DispatcherState {
   shared_attached: bool,
   pinned_post_restarts: usize,
   shared_post_restarts: usize,
+  pinned_status_requests: usize,
+  shared_status_requests: usize,
   pinned_status_ok: usize,
   shared_status_ok: usize,
   expected_pinned_restarts: usize,
   expected_shared_restarts: usize,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct ChildTermState {
   parent_phase: ParentPhase,
@@ -205,32 +231,23 @@ fn creator_props(target: &ActorRef, fail: bool, router: bool) -> Props {
   props
 }
 
+#[derive(Default)]
 struct StressShared {
   suspended_or_failed: AtomicBool,
   processed_violation: AtomicBool,
   stopped_violation: AtomicBool,
+  pongs_sent: AtomicUsize,
+  pongs_at_fail: AtomicUsize,
+  ping_of_death_processed: AtomicBool,
+  decider_invocations: AtomicUsize,
   replacements: AtomicUsize,
   child_slot: Mutex<Option<ActorRef>>,
-}
-
-impl StressShared {
-  fn new() -> Self {
-    Self {
-      suspended_or_failed: AtomicBool::new(false),
-      processed_violation: AtomicBool::new(false),
-      stopped_violation: AtomicBool::new(false),
-      replacements: AtomicUsize::new(0),
-      child_slot: Mutex::new(None),
-    }
-  }
 }
 
 #[derive(Clone, Copy)]
 enum StressCmd {
   Ping,
-  FailResume,
-  FailRestart,
-  FailStop,
+  Fail(Directive),
   PingOfDeath,
 }
 
@@ -243,25 +260,26 @@ struct StressChild {
 
 impl Actor for StressChild {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if self.shared.suspended_or_failed.load(Ordering::SeqCst) {
-      self.shared.processed_violation.store(true, Ordering::SeqCst);
-    }
+    let suspended = self.shared.suspended_or_failed.load(Ordering::SeqCst);
     if let Some(&cmd) = message.downcast_ref::<StressCmd>() {
       match cmd {
-        | StressCmd::Ping => context.sender().tell("pong", context.self_ref()),
-        | StressCmd::FailResume => {
-          self.shared.suspended_or_failed.store(true, Ordering::SeqCst);
-          panic_any(StressFault(Directive::Resume));
+        | StressCmd::Ping => {
+          if suspended {
+            self.shared.processed_violation.store(true, Ordering::SeqCst);
+          }
+          self.shared.pongs_sent.fetch_add(1, Ordering::SeqCst);
+          context.sender().tell("pong", context.self_ref());
         },
-        | StressCmd::FailRestart => {
+        | StressCmd::Fail(directive) => {
+          self.shared.pongs_at_fail.store(self.shared.pongs_sent.load(Ordering::SeqCst), Ordering::SeqCst);
           self.shared.suspended_or_failed.store(true, Ordering::SeqCst);
-          panic_any(StressFault(Directive::Restart));
-        },
-        | StressCmd::FailStop => {
-          self.shared.suspended_or_failed.store(true, Ordering::SeqCst);
-          panic_any(StressFault(Directive::Stop));
+          panic_any(StressFault(directive));
         },
         | StressCmd::PingOfDeath => {
+          if suspended {
+            self.shared.stopped_violation.store(true, Ordering::SeqCst);
+          }
+          self.shared.ping_of_death_processed.store(true, Ordering::SeqCst);
           context.stop(&context.self_ref());
         },
       }
@@ -271,17 +289,10 @@ impl Actor for StressChild {
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
     self.shared.suspended_or_failed.store(false, Ordering::SeqCst);
   }
-
-  fn post_stop(&mut self) {
-    if self.shared.suspended_or_failed.load(Ordering::SeqCst) {
-      self.shared.stopped_violation.store(true, Ordering::SeqCst);
-    }
-  }
 }
 
 struct StressParent {
   shared: Arc<StressShared>,
-  shutting_down: bool,
 }
 
 impl Actor for StressParent {
@@ -294,16 +305,8 @@ impl Actor for StressParent {
   }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if let Some(&cmd) = message.downcast_ref::<StressCmd>() {
-      if matches!(cmd, StressCmd::PingOfDeath) {
-        self.shutting_down = true;
-      }
-      let child = self.shared.child_slot.lock().expect("slot").clone().expect("active child");
-      child.tell(cmd, context.sender());
-      return;
-    }
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
-      if self.shutting_down {
+      if self.shared.ping_of_death_processed.load(Ordering::SeqCst) {
         context.stop(&context.self_ref());
         return;
       }
@@ -313,9 +316,11 @@ impl Actor for StressParent {
         .actor_of(Props::new(move || StressChild { shared: Arc::clone(&shared) }), "worker")
         .expect("recreated worker");
       assert_ne!(fresh, old_ref, "replacement child must be a distinct ActorRef");
+      assert_ne!(fresh.uid(), old_ref.uid(), "replacement child must have a distinct UID");
       context.watch(&fresh);
       *self.shared.child_slot.lock().expect("slot") = Some(fresh);
       self.shared.replacements.fetch_add(1, Ordering::SeqCst);
+      self.shared.suspended_or_failed.store(false, Ordering::SeqCst);
     }
   }
 
@@ -323,8 +328,17 @@ impl Actor for StressParent {
     let shared = Arc::clone(&self.shared);
     SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded).with_decider(
       move |_child, failure| {
+        shared.decider_invocations.fetch_add(1, Ordering::SeqCst);
+        if shared.pongs_sent.load(Ordering::SeqCst) > shared.pongs_at_fail.load(Ordering::SeqCst) {
+          shared.processed_violation.store(true, Ordering::SeqCst);
+        }
+        if shared.ping_of_death_processed.load(Ordering::SeqCst) {
+          shared.stopped_violation.store(true, Ordering::SeqCst);
+        }
         let directive = failure.with_ref::<StressFault, _>(|fault| fault.0).ok().flatten().unwrap_or(Directive::Stop);
-        shared.suspended_or_failed.store(false, Ordering::SeqCst);
+        if matches!(directive, Directive::Resume) {
+          shared.suspended_or_failed.store(false, Ordering::SeqCst);
+        }
         directive
       },
     )
@@ -350,38 +364,80 @@ impl Actor for DispatcherSupervisor {
   }
 }
 
+struct DispatcherWorkerShared {
+  expected_prefix: &'static str,
+  restarts: AtomicUsize,
+  attached_ok: AtomicBool,
+  restart_tx: Mutex<mpsc::Sender<bool>>,
+}
+
+impl DispatcherWorkerShared {
+  fn new(expected_prefix: &'static str) -> (Arc<Self>, mpsc::Receiver<bool>) {
+    let (tx, rx) = mpsc::channel();
+    let shared = Arc::new(Self {
+      expected_prefix,
+      restarts: AtomicUsize::new(0),
+      attached_ok: AtomicBool::new(true),
+      restart_tx: Mutex::new(tx),
+    });
+    (shared, rx)
+  }
+
+  fn record_thread(&self) -> bool {
+    let matched = std::thread::current().name().is_some_and(|name| name.starts_with(self.expected_prefix));
+    self.attached_ok.fetch_and(matched, Ordering::SeqCst);
+    matched
+  }
+}
+
 struct DispatcherWorker {
-  restarts: Arc<AtomicUsize>,
+  shared: Arc<DispatcherWorkerShared>,
 }
 
 impl Actor for DispatcherWorker {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+    self.shared.record_thread();
+  }
+
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
-    self.restarts.fetch_add(1, Ordering::SeqCst);
+    let matched = self.shared.record_thread();
+    self.shared.restarts.fetch_add(1, Ordering::SeqCst);
+    self.shared.restart_tx.lock().expect("restart_tx").send(matched).expect("notify restart");
   }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if message.downcast_ref::<&'static str>() == Some(&"status") {
+      self.shared.record_thread();
       context.sender().tell("OK", context.self_ref());
     }
   }
 }
 
-struct HookShared {
-  recreated_count: AtomicUsize,
-  fresh_uid_ok: AtomicBool,
-  created_while_terminating: AtomicBool,
-  current_child: Mutex<Option<ActorRef>>,
+fn build_dispatcher_system() -> ActorSystem {
+  let pinned_pool = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(1).expect("one thread")));
+  let shared_pool = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).expect("two threads")));
+  let setup =
+    ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory))).with_setup(
+      Dispatchers::with_defaults()
+        .with_executor(DEFAULT_DISPATCHER_ID, shared_pool.clone(), Throughput::new(5))
+        .with_executor(SHARED_DISPATCHER, shared_pool, Throughput::new(5))
+        .with_pinned(PINNED_DISPATCHER, pinned_pool),
+    );
+  ActorSystem::with_setup_and_failure_catcher(
+    DISP_SYSTEM_NAME,
+    Arc::new(ChannelBoundary::new()),
+    setup,
+    Arc::new(UnwindCatcher),
+  )
 }
 
-impl HookShared {
-  fn new() -> Self {
-    Self {
-      recreated_count: AtomicUsize::new(0),
-      fresh_uid_ok: AtomicBool::new(true),
-      created_while_terminating: AtomicBool::new(false),
-      current_child: Mutex::new(None),
-    }
-  }
+#[derive(Default)]
+struct HookShared {
+  recreated_count: AtomicUsize,
+  fresh_uid_violated: AtomicBool,
+  parent_terminating: AtomicBool,
+  created_while_terminating: AtomicBool,
+  current_child: Mutex<Option<ActorRef>>,
 }
 
 struct HookParent {
@@ -407,9 +463,12 @@ impl Actor for HookParent {
       let name = String::from(child.path().name());
       match context.actor_of(Props::empty(), &name) {
         | Ok(new_kid) => {
-          let fresh = new_kid != *child && new_kid.path() == child.path();
+          if shared.parent_terminating.load(Ordering::SeqCst) {
+            shared.created_while_terminating.store(true, Ordering::SeqCst);
+          }
+          let fresh = new_kid != *child && new_kid.path() == child.path() && new_kid.uid() != child.uid();
           if !fresh {
-            shared.fresh_uid_ok.store(false, Ordering::SeqCst);
+            shared.fresh_uid_violated.store(true, Ordering::SeqCst);
           }
           *shared.current_child.lock().expect("child") = Some(new_kid);
           shared.recreated_count.fetch_add(1, Ordering::SeqCst);
@@ -423,15 +482,40 @@ impl Actor for HookParent {
   }
 }
 
+struct DispatcherHandle {
+  worker: ActorRef,
+  shared: Arc<DispatcherWorkerShared>,
+  restart_rx: mpsc::Receiver<bool>,
+}
+
+impl DispatcherHandle {
+  fn spawn(sup: &ActorRef, dispatcher: &'static str, prefix: &'static str) -> Self {
+    let (shared, restart_rx) = DispatcherWorkerShared::new(prefix);
+    let actor_shared = Arc::clone(&shared);
+    let props = Props::new(move || DispatcherWorker { shared: Arc::clone(&actor_shared) }).with_dispatcher(dispatcher);
+    let worker = sup
+      .ask(props)
+      .try_await_result(TIMEOUT)
+      .expect("supervisor replied")
+      .downcast_ref::<ActorRef>()
+      .cloned()
+      .expect("ActorRef reply");
+    let reply = worker.ask("status").try_await_result(TIMEOUT).expect("initial worker status");
+    assert_eq!(reply.downcast_ref::<&'static str>(), Some(&"OK"));
+    assert!(shared.attached_ok.load(Ordering::SeqCst), "worker must run on executor thread with prefix {prefix}");
+    Self { worker, shared, restart_rx }
+  }
+}
+
 struct Harness {
   spec: FraktorSpec,
   pre_creation_spec: FraktorSpec,
+  disp_system: ActorSystem,
   stress_shared: Arc<StressShared>,
   stress_parent: ActorRef,
-  pinned_worker: ActorRef,
-  shared_worker: ActorRef,
-  pinned_restarts: Arc<AtomicUsize>,
-  shared_restarts: Arc<AtomicUsize>,
+  watching_stress_parent: bool,
+  pinned: DispatcherHandle,
+  shared: DispatcherHandle,
   hook_shared: Arc<HookShared>,
   hook_parent: ActorRef,
   observed: WorldState,
@@ -443,95 +527,40 @@ impl Harness {
     settings.set_mailbox_kind(ERROR_MAILBOX, MailboxKind::Custom(Arc::new(ThrowingQueue), MailboxSemantics::Unbounded));
     let pre_creation_spec =
       FraktorSpec::with_setup("SupervisorMiscPreCreationMbt", ActorSystemSetup::empty().with_setup(settings));
-    let mut spec = FraktorSpec::with_dispatchers(
-      "SupervisorMiscLifecycleMbt",
-      vec![
-        DispatcherConfig { id: PINNED_DISPATCHER.to_string(), kind: DispatcherKind::Pinned },
-        DispatcherConfig { id: SHARED_DISPATCHER.to_string(), kind: DispatcherKind::Default },
-      ],
-    );
+    let mut spec = FraktorSpec::new("SupervisorMiscLifecycleMbt");
 
-    let stress_shared = Arc::new(StressShared::new());
+    let stress_shared = Arc::new(StressShared::default());
     let stress_parent = {
       let shared = Arc::clone(&stress_shared);
-      spec.system_mut().actor_of(Props::new(move || StressParent { shared: Arc::clone(&shared), shutting_down: false }))
+      spec.system_mut().actor_of(Props::new(move || StressParent { shared: Arc::clone(&shared) }))
     };
 
-    let disp_sup = spec.system_mut().actor_of(Props::new(|| DispatcherSupervisor { created: 0 }));
-    let pinned_restarts = Arc::new(AtomicUsize::new(0));
-    let shared_restarts = Arc::new(AtomicUsize::new(0));
-    let pinned_props = {
-      let restarts = Arc::clone(&pinned_restarts);
-      Props::new(move || DispatcherWorker { restarts: Arc::clone(&restarts) }).with_dispatcher(PINNED_DISPATCHER)
-    };
-    let shared_props = {
-      let restarts = Arc::clone(&shared_restarts);
-      Props::new(move || DispatcherWorker { restarts: Arc::clone(&restarts) }).with_dispatcher(SHARED_DISPATCHER)
-    };
-    let pinned_worker = ask_actor_ref(&mut spec, &disp_sup, pinned_props);
-    let shared_worker = ask_actor_ref(&mut spec, &disp_sup, shared_props);
+    let mut disp_system = build_dispatcher_system();
+    let disp_sup = disp_system.actor_of(Props::new(|| DispatcherSupervisor { created: 0 }));
+    let pinned = DispatcherHandle::spawn(&disp_sup, PINNED_DISPATCHER, PINNED_THREAD_PREFIX);
+    let shared = DispatcherHandle::spawn(&disp_sup, SHARED_DISPATCHER, SHARED_THREAD_PREFIX);
 
-    let hook_shared = Arc::new(HookShared::new());
+    let hook_shared = Arc::new(HookShared::default());
     let hook_parent = {
-      let shared = Arc::clone(&hook_shared);
-      spec.system_mut().actor_of(Props::new(move || HookParent { shared: Arc::clone(&shared) }))
+      let hook = Arc::clone(&hook_shared);
+      spec.system_mut().actor_of(Props::new(move || HookParent { shared: Arc::clone(&hook) }))
     };
     spec.system_mut().run_until_idle();
 
-    let observed = WorldState {
-      pre_creation: PreCreationState {
-        top_level_init_logs: 0,
-        top_level_terminated: 0,
-        child_config_logs: 0,
-        child_escalated: 0,
-        name_reserved_leaked: false,
-        expected_top_level_fails: 0,
-        expected_child_fails: 0,
-      },
-      stress: StressState {
-        phase: StressPhase::Running,
-        child_uid: 1,
-        suspended: false,
-        failed: false,
-        processed_while_suspended_or_failed: false,
-        stopped_while_suspended_or_failed: false,
-        pongs_received: 0,
-        replacements: 0,
-        steps_taken: 0,
-      },
-      dispatcher: DispatcherState {
-        pinned_instance: 1,
-        shared_instance: 1,
-        pinned_attached: true,
-        shared_attached: true,
-        pinned_post_restarts: 0,
-        shared_post_restarts: 0,
-        pinned_status_ok: 0,
-        shared_status_ok: 0,
-        expected_pinned_restarts: 0,
-        expected_shared_restarts: 0,
-      },
-      child_term: ChildTermState {
-        parent_phase: ParentPhase::Running,
-        has_child: true,
-        child_uid: 1,
-        recreated_count: 0,
-        recreated_fresh_uid: true,
-        illegal_state_logs: 0,
-        expected_illegal_state_logs: 0,
-        child_created_while_terminating: false,
-      },
-    };
+    let observed = initial_world_state(
+      pinned.shared.attached_ok.load(Ordering::SeqCst),
+      shared.shared.attached_ok.load(Ordering::SeqCst),
+    );
 
     Self {
       spec,
       pre_creation_spec,
+      disp_system,
       stress_shared,
       stress_parent,
-      pinned_worker,
-      shared_worker,
-      pinned_restarts,
-      shared_restarts,
+      watching_stress_parent: false,
+      pinned,
+      shared,
       hook_shared,
       hook_parent,
       observed,
@@ -539,8 +568,11 @@ impl Harness {
   }
 
   fn run_pre_creation_top_level(&mut self, router: bool) {
-    let filter = EventFilter::typed("ActorInitializationException").with_occurrences(1);
-    self.pre_creation_spec.intercept(&filter, |spec| {
+    let filters = [
+      EventFilter::typed("ActorInitializationException").with_occurrences(1),
+      EventFilter::of::<ConfigurationException>().with_occurrences(0),
+    ];
+    self.pre_creation_spec.filter_events(&filters, |spec| {
       let test_actor = spec.test_actor();
       let actor_ref = spec.system_mut().actor_of(creator_props(&test_actor, true, router));
       spec.test_kit_mut().watch(&actor_ref);
@@ -577,47 +609,116 @@ impl Harness {
 
   fn run_stress_ping(&mut self) {
     let sender = ImplicitSender::self_actor_ref(&self.spec);
-    self.stress_parent.tell(StressCmd::Ping, sender);
-    self.spec.system_mut().run_until_idle();
-    let reply: &str = self.spec.expect_msg_type();
-    assert_eq!(reply, "pong");
-    self.observed.stress.pongs_received += 1;
-    self.observed.stress.steps_taken += 1;
-    self.sync_stress_flags();
-  }
-
-  fn run_stress_fail(&mut self, cmd: StressCmd) {
-    let sender = ImplicitSender::self_actor_ref(&self.spec);
-    let parent = self.stress_parent.clone();
-    match cmd {
-      | StressCmd::FailResume => {
-        let filter = EventFilter::warning().with_occurrences(1);
-        self.spec.intercept(&filter, |spec| {
-          parent.tell(cmd, sender);
-          spec.system_mut().run_until_idle();
-        });
-      },
-      | StressCmd::FailRestart | StressCmd::FailStop => {
-        let filter = EventFilter::of::<StressFault>().with_occurrences(1);
-        self.spec.intercept(&filter, |spec| {
-          parent.tell(cmd, sender);
-          spec.system_mut().run_until_idle();
-        });
-      },
-      | _ => {},
+    let child = self.stress_shared.child_slot.lock().expect("slot").clone().expect("active child");
+    let pongs_before = self.stress_shared.pongs_sent.load(Ordering::SeqCst);
+    child.tell(StressCmd::Ping, sender);
+    if self.observed.stress.pending_recovery == PendingRecovery::NoPending {
+      self.spec.system_mut().run_until_idle();
+      let reply: &str = self.spec.expect_msg_type();
+      assert_eq!(reply, "pong");
+      self.observed.stress.pongs_received += 1;
+    } else {
+      assert_eq!(
+        self.stress_shared.pongs_sent.load(Ordering::SeqCst),
+        pongs_before,
+        "suspended child must not process Ping before recovery completes"
+      );
+      self.observed.stress.pending_pings += 1;
     }
     self.observed.stress.steps_taken += 1;
     self.sync_stress_flags();
   }
 
+  fn run_stress_fail(&mut self, cmd: StressCmd, pending: PendingRecovery) {
+    let sender = ImplicitSender::self_actor_ref(&self.spec);
+    let child = self.stress_shared.child_slot.lock().expect("slot").clone().expect("active child");
+    let decider_before = self.stress_shared.decider_invocations.load(Ordering::SeqCst);
+    child.tell(cmd, sender);
+    let mut stepped = false;
+    while !self.stress_shared.suspended_or_failed.load(Ordering::SeqCst) {
+      assert!(self.spec.system_mut().run_one(), "child must receive failure command");
+      stepped = true;
+    }
+    assert!(stepped, "stressFail must deliver failure to child");
+    assert_eq!(
+      self.stress_shared.decider_invocations.load(Ordering::SeqCst),
+      decider_before,
+      "supervision must remain pending until stressCompleteRecovery"
+    );
+    self.observed.stress.pending_recovery = pending;
+    self.observed.stress.failed = true;
+    self.observed.stress.steps_taken += 1;
+    self.sync_stress_flags();
+  }
+
+  fn run_stress_complete_recovery(&mut self) {
+    let pending = self.observed.stress.pending_recovery;
+    let pending_pings = self.observed.stress.pending_pings;
+    let pending_pod = self.observed.stress.pending_ping_of_death;
+    match pending {
+      | PendingRecovery::PendingResume => {
+        let filter = EventFilter::warning().with_occurrences(1);
+        self.spec.intercept(&filter, |spec| {
+          spec.system_mut().run_until_idle();
+        });
+        self.drain_recovered_stress_messages(pending_pings, pending_pod);
+      },
+      | PendingRecovery::PendingRestart => {
+        let filter = EventFilter::of::<StressFault>().with_occurrences(1);
+        self.spec.intercept(&filter, |spec| {
+          spec.system_mut().run_until_idle();
+        });
+        self.drain_recovered_stress_messages(pending_pings, pending_pod);
+      },
+      | PendingRecovery::PendingStop => {
+        let filter = EventFilter::of::<StressFault>().with_occurrences(1);
+        self.spec.intercept(&filter, |spec| {
+          spec.system_mut().run_until_idle();
+        });
+      },
+      | PendingRecovery::NoPending => panic!("stressCompleteRecovery called with NoPending"),
+    }
+    self.observed.stress.pending_recovery = PendingRecovery::NoPending;
+    self.observed.stress.pending_pings = 0;
+    self.observed.stress.pending_ping_of_death = false;
+    self.observed.stress.failed = false;
+    self.observed.stress.steps_taken += 1;
+    self.sync_stress_flags();
+  }
+
+  fn drain_recovered_stress_messages(&mut self, pending_pings: usize, pending_pod: bool) {
+    for _ in 0..pending_pings {
+      let reply: &str = self.spec.expect_msg_type();
+      assert_eq!(reply, "pong");
+      self.observed.stress.pongs_received += 1;
+    }
+    if pending_pod {
+      let parent = self.stress_parent.clone();
+      assert_eq!(self.spec.expect_msg_type::<Terminated>().target(), &parent);
+      self.observed.stress.phase = StressPhase::Stopped;
+    }
+  }
+
   fn run_stress_ping_of_death(&mut self) {
     let sender = ImplicitSender::self_actor_ref(&self.spec);
     let parent = self.stress_parent.clone();
-    self.spec.test_kit_mut().watch(&parent);
-    parent.tell(StressCmd::PingOfDeath, sender);
-    self.spec.system_mut().run_until_idle();
-    assert_eq!(self.spec.expect_msg_type::<Terminated>().target(), &parent);
-    self.observed.stress.phase = StressPhase::Stopped;
+    if !self.watching_stress_parent {
+      self.spec.test_kit_mut().watch(&parent);
+      self.watching_stress_parent = true;
+    }
+    let child = self.stress_shared.child_slot.lock().expect("slot").clone().expect("active child");
+    child.tell(StressCmd::PingOfDeath, sender);
+    if self.observed.stress.pending_recovery == PendingRecovery::NoPending {
+      self.spec.system_mut().run_until_idle();
+      assert_eq!(self.spec.expect_msg_type::<Terminated>().target(), &parent);
+      self.observed.stress.phase = StressPhase::Stopped;
+    } else {
+      assert!(
+        !self.stress_shared.ping_of_death_processed.load(Ordering::SeqCst),
+        "suspended child must not process PingOfDeath before recovery completes"
+      );
+      self.observed.stress.pending_ping_of_death = true;
+    }
     self.observed.stress.steps_taken += 1;
     self.sync_stress_flags();
   }
@@ -627,7 +728,6 @@ impl Harness {
     self.observed.stress.replacements = replacements;
     self.observed.stress.child_uid = 1 + replacements;
     self.observed.stress.suspended = self.stress_shared.suspended_or_failed.load(Ordering::SeqCst);
-    self.observed.stress.failed = false;
     self.observed.stress.processed_while_suspended_or_failed =
       self.stress_shared.processed_violation.load(Ordering::SeqCst);
     self.observed.stress.stopped_while_suspended_or_failed =
@@ -635,36 +735,42 @@ impl Harness {
   }
 
   fn run_dispatcher_kill(&mut self, pinned: bool) {
-    let sender = ImplicitSender::self_actor_ref(&self.spec);
-    let target = if pinned { self.pinned_worker.clone() } else { self.shared_worker.clone() };
-    let filter = EventFilter::typed("ActorKilledException").with_message("Kill").with_occurrences(1);
-    self.spec.intercept(&filter, |spec| {
-      target.tell(Kill, sender);
-      spec.system_mut().run_until_idle();
-    });
+    let dead_letters = self.disp_system.dead_letters();
+    let handle = if pinned { &self.pinned } else { &self.shared };
+    handle.worker.tell(Kill, dead_letters);
+    let on_expected = handle.restart_rx.recv_timeout(TIMEOUT).expect("worker restarted");
+    assert!(on_expected, "worker post_restart must run on expected executor thread");
+    let restarts = handle.shared.restarts.load(Ordering::SeqCst);
+    let attached = handle.shared.attached_ok.load(Ordering::SeqCst);
+    let d = &mut self.observed.dispatcher;
     if pinned {
-      let restarts = self.pinned_restarts.load(Ordering::SeqCst);
-      self.observed.dispatcher.pinned_post_restarts = restarts;
-      self.observed.dispatcher.pinned_instance = 1 + restarts;
-      self.observed.dispatcher.expected_pinned_restarts += 1;
+      d.pinned_attached = attached;
+      d.pinned_post_restarts = restarts;
+      d.pinned_instance = 1 + restarts;
+      d.expected_pinned_restarts += 1;
     } else {
-      let restarts = self.shared_restarts.load(Ordering::SeqCst);
-      self.observed.dispatcher.shared_post_restarts = restarts;
-      self.observed.dispatcher.shared_instance = 1 + restarts;
-      self.observed.dispatcher.expected_shared_restarts += 1;
+      d.shared_attached = attached;
+      d.shared_post_restarts = restarts;
+      d.shared_instance = 1 + restarts;
+      d.expected_shared_restarts += 1;
     }
   }
 
   fn run_dispatcher_status(&mut self, pinned: bool) {
-    let target = if pinned { self.pinned_worker.clone() } else { self.shared_worker.clone() };
-    let reply = target.ask("status");
-    self.spec.system_mut().run_until_idle();
-    let msg = reply.try_await_result(TIMEOUT).expect("status reply");
-    assert_eq!(msg.downcast_ref::<&'static str>(), Some(&"OK"));
+    let handle = if pinned { &self.pinned } else { &self.shared };
+    let msg = handle.worker.ask("status").try_await_result(TIMEOUT).expect("status reply");
+    let ok = msg.downcast_ref::<&'static str>() == Some(&"OK");
+    assert!(ok, "dispatcher worker must answer status with OK");
+    let attached = handle.shared.attached_ok.load(Ordering::SeqCst);
+    let d = &mut self.observed.dispatcher;
     if pinned {
-      self.observed.dispatcher.pinned_status_ok += 1;
+      d.pinned_attached = attached;
+      d.pinned_status_requests += 1;
+      d.pinned_status_ok += usize::from(ok);
     } else {
-      self.observed.dispatcher.shared_status_ok += 1;
+      d.shared_attached = attached;
+      d.shared_status_requests += 1;
+      d.shared_status_ok += usize::from(ok);
     }
   }
 
@@ -675,13 +781,14 @@ impl Harness {
     let count = self.hook_shared.recreated_count.load(Ordering::SeqCst);
     self.observed.child_term.recreated_count = count;
     self.observed.child_term.child_uid = 1 + count;
-    self.observed.child_term.recreated_fresh_uid = self.hook_shared.fresh_uid_ok.load(Ordering::SeqCst);
+    self.observed.child_term.recreated_fresh_uid = !self.hook_shared.fresh_uid_violated.load(Ordering::SeqCst);
     self.observed.child_term.has_child = self.hook_shared.current_child.lock().expect("child").is_some();
   }
 
   fn run_hook_parent_stop(&mut self) {
     let parent = self.hook_parent.clone();
     self.spec.test_kit_mut().watch(&parent);
+    self.hook_shared.parent_terminating.store(true, Ordering::SeqCst);
     let filter =
       EventFilter::typed("IllegalStateException").with_message("handleChildTerminated failed").with_occurrences(1);
     self.spec.intercept(&filter, |spec| {
@@ -706,9 +813,14 @@ impl Harness {
       | "attemptFailingPreCreation(Child, NormalActor)" => self.run_pre_creation_child(false),
       | "attemptFailingPreCreation(Child, RouterPool)" => self.run_pre_creation_child(true),
       | "stressPing" => self.run_stress_ping(),
-      | "stressFail(SResume)" => self.run_stress_fail(StressCmd::FailResume),
-      | "stressFail(SRestart)" => self.run_stress_fail(StressCmd::FailRestart),
-      | "stressFail(SStop)" => self.run_stress_fail(StressCmd::FailStop),
+      | "stressFail(SResume)" => {
+        self.run_stress_fail(StressCmd::Fail(Directive::Resume), PendingRecovery::PendingResume)
+      },
+      | "stressFail(SRestart)" => {
+        self.run_stress_fail(StressCmd::Fail(Directive::Restart), PendingRecovery::PendingRestart)
+      },
+      | "stressFail(SStop)" => self.run_stress_fail(StressCmd::Fail(Directive::Stop), PendingRecovery::PendingStop),
+      | "stressCompleteRecovery" => self.run_stress_complete_recovery(),
       | "stressPingOfDeath" => self.run_stress_ping_of_death(),
       | "killAndRestartOnDispatcher(Pinned)" => self.run_dispatcher_kill(true),
       | "killAndRestartOnDispatcher(Shared)" => self.run_dispatcher_kill(false),
@@ -721,41 +833,47 @@ impl Harness {
   }
 
   fn finish(mut self) {
+    let end = self.disp_system.terminate_and_run();
+    assert!(end.is_completed(), "dispatcher system must terminate cleanly");
     self.pre_creation_spec.terminate();
     self.spec.terminate();
   }
 }
 
-fn ask_actor_ref(spec: &mut FraktorSpec, supervisor: &ActorRef, props: Props) -> ActorRef {
-  let reply = supervisor.ask(props);
-  spec.system_mut().run_until_idle();
-  reply
-    .try_await_result(TIMEOUT)
-    .expect("supervisor replied")
-    .downcast_ref::<ActorRef>()
-    .cloned()
-    .expect("ActorRef reply")
+fn initial_world_state(pinned_attached: bool, shared_attached: bool) -> WorldState {
+  WorldState {
+    pre_creation: PreCreationState::default(),
+    stress: StressState { child_uid: 1, ..StressState::default() },
+    dispatcher: DispatcherState {
+      pinned_instance: 1,
+      shared_instance: 1,
+      pinned_attached,
+      shared_attached,
+      ..DispatcherState::default()
+    },
+    child_term: ChildTermState {
+      has_child: true,
+      child_uid: 1,
+      recreated_fresh_uid: true,
+      ..ChildTermState::default()
+    },
+  }
 }
 
-fn replay(steps: &[Step]) -> Result<(), Box<Difference>> {
+fn replay_all_diffs(steps: &[Step], stop_on_first: bool) -> Vec<Difference> {
   let mut harness = Harness::new();
-  let mut mismatch = None;
+  let mut diffs = Vec::new();
   for step in steps {
     harness.step(&step.action);
     if harness.observed != step.w {
-      mismatch = Some(Box::new(Difference {
-        action: step.action.clone(),
-        model: step.w.clone(),
-        actual: harness.observed.clone(),
-      }));
-      break;
+      diffs.push(Difference { action: step.action.clone(), model: step.w.clone(), actual: harness.observed.clone() });
+      if stop_on_first {
+        break;
+      }
     }
   }
   harness.finish();
-  match mismatch {
-    | Some(diff) => Err(diff),
-    | None => Ok(()),
-  }
+  diffs
 }
 
 #[derive(Default, Deserialize)]
@@ -775,13 +893,9 @@ struct Traces {
   hook_allows_create_while_terminating_breaks_invariant_test: Vec<Step>,
 }
 
-fn parse_traces(json: &str) -> Traces {
-  itf::from_str(json).expect("valid trace fixture JSON")
-}
-
 #[test]
 fn supervisor_misc_lifecycle_runs_replay_on_the_system() {
-  let traces = parse_traces(include_str!("supervisor_misc_lifecycle_traces.json"));
+  let traces: Traces = itf::from_str(include_str!("supervisor_misc_lifecycle_traces.json")).expect("valid trace JSON");
   let positive_runs = [
     ("preCreationTopLevelActorAndRouterTest", traces.pre_creation_top_level_actor_and_router_test),
     ("preCreationChildActorAndRouterTest", traces.pre_creation_child_actor_and_router_test),
@@ -791,7 +905,7 @@ fn supervisor_misc_lifecycle_runs_replay_on_the_system() {
   ];
   for (name, steps) in positive_runs {
     assert!(!steps.is_empty(), "run {name} must not be empty");
-    if let Err(diff) = replay(&steps) {
+    if let Some(diff) = replay_all_diffs(&steps, true).into_iter().next() {
       panic!("run {name} diverged at {}: model={:?}, actual={:?}", diff.action, diff.model, diff.actual);
     }
   }
@@ -799,45 +913,85 @@ fn supervisor_misc_lifecycle_runs_replay_on_the_system() {
 
 #[test]
 fn supervisor_misc_lifecycle_replay_rejects_each_broken_mode() {
-  let mutant_runs = [
+  type TargetCheck = fn(&Difference) -> bool;
+  let parse = |s: &str| itf::from_str::<Traces>(s).expect("valid trace fixture JSON");
+  let mutant_runs: [(&str, &str, Vec<Step>, TargetCheck); 7] = [
     (
       "top_level_logs_config",
-      parse_traces(include_str!("supervisor_misc_lifecycle_top_level_logs_config_traces.json"))
+      "attemptFailingPreCreation(TopLevel, NormalActor)",
+      parse(include_str!("supervisor_misc_lifecycle_top_level_logs_config_traces.json"))
         .top_level_logs_config_instead_of_init_breaks_invariant_test,
+      |d| {
+        d.actual.pre_creation.top_level_init_logs != d.model.pre_creation.top_level_init_logs
+          && d.actual.pre_creation.child_config_logs != d.model.pre_creation.child_config_logs
+      },
     ),
     (
       "child_leaks_reserved_name",
-      parse_traces(include_str!("supervisor_misc_lifecycle_child_leaks_reserved_name_traces.json"))
+      "attemptFailingPreCreation(Child, NormalActor)",
+      parse(include_str!("supervisor_misc_lifecycle_child_leaks_reserved_name_traces.json"))
         .child_leaks_reserved_name_breaks_invariant_test,
+      |d| d.actual.pre_creation.name_reserved_leaked != d.model.pre_creation.name_reserved_leaked,
     ),
     (
       "stress_processes_while_suspended",
-      parse_traces(include_str!("supervisor_misc_lifecycle_stress_processes_while_suspended_traces.json"))
+      "stressPing",
+      parse(include_str!("supervisor_misc_lifecycle_stress_processes_while_suspended_traces.json"))
         .stress_processes_while_suspended_breaks_invariant_test,
+      |d| {
+        d.actual.stress.processed_while_suspended_or_failed != d.model.stress.processed_while_suspended_or_failed
+          && d.actual.stress.pongs_received != d.model.stress.pongs_received
+          && d.actual.stress.pending_pings != d.model.stress.pending_pings
+      },
     ),
     (
       "stress_stops_while_suspended",
-      parse_traces(include_str!("supervisor_misc_lifecycle_stress_stops_while_suspended_traces.json"))
+      "stressPingOfDeath",
+      parse(include_str!("supervisor_misc_lifecycle_stress_stops_while_suspended_traces.json"))
         .stress_stops_while_suspended_breaks_invariant_test,
+      |d| {
+        d.actual.stress.stopped_while_suspended_or_failed != d.model.stress.stopped_while_suspended_or_failed
+          && d.actual.stress.phase != d.model.stress.phase
+          && d.actual.stress.pending_ping_of_death != d.model.stress.pending_ping_of_death
+      },
     ),
     (
       "pinned_detaches_on_restart",
-      parse_traces(include_str!("supervisor_misc_lifecycle_pinned_detaches_on_restart_traces.json"))
+      "queryDispatcherStatus(Pinned)",
+      parse(include_str!("supervisor_misc_lifecycle_pinned_detaches_on_restart_traces.json"))
         .pinned_detaches_on_restart_breaks_invariant_test,
+      |d| {
+        d.actual.dispatcher.pinned_attached != d.model.dispatcher.pinned_attached
+          && d.actual.dispatcher.pinned_status_ok != d.model.dispatcher.pinned_status_ok
+      },
     ),
     (
       "hook_reuses_old_uid",
-      parse_traces(include_str!("supervisor_misc_lifecycle_hook_reuses_old_uid_traces.json"))
+      "stopChildAndRecreateInHook",
+      parse(include_str!("supervisor_misc_lifecycle_hook_reuses_old_uid_traces.json"))
         .hook_reuses_old_uid_breaks_invariant_test,
+      |d| d.actual.child_term.recreated_fresh_uid != d.model.child_term.recreated_fresh_uid,
     ),
     (
       "hook_allows_create_while_terminating",
-      parse_traces(include_str!("supervisor_misc_lifecycle_hook_allows_create_while_terminating_traces.json"))
+      "stopParentTriggeringHookFailure",
+      parse(include_str!("supervisor_misc_lifecycle_hook_allows_create_while_terminating_traces.json"))
         .hook_allows_create_while_terminating_breaks_invariant_test,
+      |d| d.actual.child_term.child_created_while_terminating != d.model.child_term.child_created_while_terminating,
     ),
   ];
-  for (mutant, steps) in mutant_runs {
+  for (mutant, target_action, steps, check_target) in mutant_runs {
     assert!(!steps.is_empty(), "mutant {mutant} must not be empty");
-    assert!(replay(&steps).is_err(), "mutant {mutant} unexpectedly matched the production implementation");
+    let diffs = replay_all_diffs(&steps, false);
+    let target_diff = diffs
+      .iter()
+      .find(|diff| diff.action == target_action)
+      .unwrap_or_else(|| panic!("mutant {mutant} did not diverge at target action {target_action}: {diffs:?}"));
+    assert!(
+      check_target(target_diff),
+      "mutant {mutant} diverged at {target_action} without expected field mismatch: model={:?}, actual={:?}",
+      target_diff.model,
+      target_diff.actual
+    );
   }
 }
