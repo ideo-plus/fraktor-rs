@@ -206,4 +206,30 @@ fn sink_from_subscriber_delivers_after_caller_drops_subscriber_arc() {
   subscription.request(1);
   assert_eq!(elem_rx.recv().expect("element delivered"), 99);
   assert!(done.load(Ordering::SeqCst), "completion delivered");
+  assert_eq!(mat.retained_count(), 0, "completed boundary must be released from materializer");
+}
+
+/// `Source::from_publisher` retains an ephemeral `ActorOutputBoundary` until completion/cancel
+/// and releases it from `StreamMaterializer` upon termination.
+#[test]
+fn source_from_publisher_retains_and_releases_ephemeral_boundary() {
+  use fraktor_stream_kernel::kernel::boundary::ActorOutputBoundary;
+
+  let mat = StreamMaterializer::new(StreamAttributes::default());
+  let boundary = ActorOutputBoundary::<i32>::new();
+  boundary.offer_upstream(7);
+  boundary.complete_upstream();
+  let weak_boundary = Arc::downgrade(&boundary);
+
+  let probe = TestSubscriber::manual_probe();
+  let () = Source::from_publisher(boundary).run_with(Sink::from_subscriber(probe.clone()), &mat);
+  assert_eq!(mat.retained_count(), 1);
+
+  let sub = probe.expect_subscription();
+  sub.request(1);
+  probe.expect_next(7).expect_complete();
+  assert_eq!(mat.retained_count(), 0, "completed from_publisher boundary must be released");
+  drop(sub);
+  drop(probe);
+  assert!(weak_boundary.upgrade().is_none(), "released boundary must be freed without Arc cycle");
 }

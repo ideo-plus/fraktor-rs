@@ -16,6 +16,8 @@
 
 //! Stream materializer (`Materializer.scala`, `SystemMaterializer.scala`).
 
+mod retained_registry;
 mod stream_materializer;
 
+pub(crate) use retained_registry::RetainedRegistry;
 pub use stream_materializer::StreamMaterializer;

@@ -16,25 +16,25 @@
 
 //! Stage 1 single-island stream materializer (`SystemMaterializer.scala`).
 
-use alloc::vec::Vec;
 use core::any::Any;
 
+use super::RetainedRegistry;
 use crate::kernel::{
   attributes::StreamAttributes,
-  sync::{Arc, LockCell},
+  sync::{Arc, Weak},
 };
 
-/// Materializer configuring and owning Stage 1 materialized stream boundaries.
+/// Materializer configuring and owning Stage 1 active stream boundaries until termination or cancel.
 pub struct StreamMaterializer {
   attributes: StreamAttributes,
-  retained: LockCell<Vec<Arc<dyn Any + Send + Sync>>>,
+  registry: Arc<RetainedRegistry>,
 }
 
 impl StreamMaterializer {
   /// Creates a materializer with explicit `attributes`.
   #[must_use]
   pub fn new(attributes: StreamAttributes) -> Self {
-    Self { attributes, retained: LockCell::new(Vec::new()) }
+    Self { attributes, registry: Arc::new(RetainedRegistry::new()) }
   }
 
   /// Creates a materializer with Pekko v2.0.0 default attributes.
@@ -49,21 +49,21 @@ impl StreamMaterializer {
     &self.attributes
   }
 
-  /// Retains ownership of a materialized boundary until this materializer is dropped.
-  pub(crate) fn retain(&self, resource: Arc<dyn Any + Send + Sync>) {
-    self.retained.with(|items| items.push(resource));
+  /// Returns the number of currently active boundaries retained by this materializer.
+  #[must_use]
+  pub fn retained_count(&self) -> usize {
+    self.registry.len()
+  }
+
+  /// Retains `resource` until released via the returned `(Weak<RetainedRegistry>, token)` or drop.
+  pub(crate) fn retain(&self, resource: Arc<dyn Any + Send + Sync>) -> (Weak<RetainedRegistry>, u64) {
+    let token = self.registry.retain(resource);
+    (Arc::downgrade(&self.registry), token)
   }
 }
 
 impl Default for StreamMaterializer {
   fn default() -> Self {
     Self::defaults()
-  }
-}
-
-impl Drop for StreamMaterializer {
-  fn drop(&mut self) {
-    let items = self.retained.with(core::mem::take);
-    drop(items);
   }
 }

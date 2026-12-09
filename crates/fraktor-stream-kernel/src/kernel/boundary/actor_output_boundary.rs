@@ -23,6 +23,7 @@ use fraktor_stream_kernel_domain::boundary::BoundaryDemand;
 use super::{NoopSubscription, Publisher, Subscriber, Subscription};
 use crate::kernel::{
   error::{SpecViolationError, StreamError},
+  materializer::RetainedRegistry,
   sync::{Arc, LockCell, Weak},
 };
 
@@ -75,6 +76,7 @@ impl<T: Send + 'static> Subscription for OutputBoundarySubscription<T> {
 /// the lock.
 pub struct ActorOutputBoundary<T> {
   self_ref: LockCell<Option<Weak<Self>>>,
+  retention: LockCell<Option<(Weak<RetainedRegistry>, u64)>>,
   state: LockCell<OutputBoundaryState<T>>,
 }
 
@@ -84,6 +86,7 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
   pub fn new() -> Arc<Self> {
     let boundary = Arc::new(Self {
       self_ref: LockCell::new(None),
+      retention: LockCell::new(None),
       state: LockCell::new(OutputBoundaryState {
         subscriber: None,
         subscribing: false,
@@ -104,6 +107,21 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
     let prev = boundary.self_ref.with(|slot| slot.replace(weak));
     drop(prev);
     boundary
+  }
+
+  /// Registers the materializer retention token to be released automatically on terminal or cancel.
+  pub(crate) fn set_retention(&self, registry: Weak<RetainedRegistry>, token: u64) {
+    let prev = self.retention.with(|slot| slot.replace((registry, token)));
+    drop(prev);
+  }
+
+  fn release_retention(&self) {
+    let entry = self.retention.with(Option::take);
+    if let Some((registry, token)) = entry {
+      if let Some(reg) = registry.upgrade() {
+        reg.release(token);
+      }
+    }
   }
 
   /// Enqueues an upstream element to be emitted only when downstream demand > 0.
@@ -201,6 +219,7 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
     drop(dropped_elements);
     drop(dropped_error);
     drop(dropped_sub);
+    self.release_retention();
   }
 
   /// Returns current remaining downstream demand.
@@ -310,8 +329,14 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
       };
       match item {
         | DrainItem::Next(elem) => sub.on_next(elem),
-        | DrainItem::Complete => sub.on_complete(),
-        | DrainItem::Error(err) => sub.on_error(err),
+        | DrainItem::Complete => {
+          sub.on_complete();
+          self.release_retention();
+        },
+        | DrainItem::Error(err) => {
+          sub.on_error(err);
+          self.release_retention();
+        },
       }
     }
   }

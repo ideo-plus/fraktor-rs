@@ -21,7 +21,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 use super::{RunnableGraph, Sink};
 use crate::kernel::{
-  boundary::{ActorOutputBoundary, Publisher},
+  boundary::{ActorOutputBoundary, Publisher, RetainedPublisher},
   error::StreamError,
   materializer::StreamMaterializer,
   sync::Arc,
@@ -44,7 +44,8 @@ impl<Out: Send + 'static> Source<Out> {
         let boundary = ActorOutputBoundary::new();
         boundary.offer_upstream(element);
         boundary.complete_upstream();
-        mat.retain(boundary.clone());
+        let (registry, token) = mat.retain(boundary.clone());
+        boundary.set_retention(registry, token);
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),
@@ -61,7 +62,8 @@ impl<Out: Send + 'static> Source<Out> {
           boundary.offer_upstream(element);
         }
         boundary.complete_upstream();
-        mat.retain(boundary.clone());
+        let (registry, token) = mat.retain(boundary.clone());
+        boundary.set_retention(registry, token);
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),
@@ -78,7 +80,8 @@ impl<Out: Send + 'static> Source<Out> {
           boundary.offer_upstream(element);
         }
         boundary.fail_after_pending_elements(error);
-        mat.retain(boundary.clone());
+        let (registry, token) = mat.retain(boundary.clone());
+        boundary.set_retention(registry, token);
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),
@@ -92,7 +95,8 @@ impl<Out: Send + 'static> Source<Out> {
       build: Box::new(|mat| {
         let boundary = ActorOutputBoundary::new();
         boundary.fail_upstream(error);
-        mat.retain(boundary.clone());
+        let (registry, token) = mat.retain(boundary.clone());
+        boundary.set_retention(registry, token);
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),
@@ -102,7 +106,14 @@ impl<Out: Send + 'static> Source<Out> {
   /// Adapts an existing [`Publisher`] into a `Source` (`Source.fromPublisher`).
   #[must_use]
   pub fn from_publisher(publisher: Arc<dyn Publisher<Out>>) -> Self {
-    Self { build: Box::new(move |_mat| publisher) }
+    Self {
+      build: Box::new(move |mat| {
+        let holder: Box<dyn core::any::Any + Send + Sync> = Box::new(publisher.clone());
+        let (registry, token) = mat.retain(Arc::from(holder));
+        let wrapped: Box<dyn Publisher<Out>> = Box::new(RetainedPublisher::new(publisher, registry, token));
+        Arc::from(wrapped)
+      }),
+    }
   }
 
   /// Connects this `Source` to `sink`, returning a [`RunnableGraph`].
