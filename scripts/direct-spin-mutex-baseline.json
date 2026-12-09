@@ -1,0 +1,5 @@
+{
+  "files": {
+    "crates/fraktor-actor-kernel/src/kernel/executor/gated_executor.rs": 2
+  }
+}
