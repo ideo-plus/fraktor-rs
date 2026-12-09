@@ -21,6 +21,7 @@ module graph_interpreter {
   var queuedEvents: int
   var chasedPush: bool
   var chasedPull: bool
+  var pendingChasedPushBeforeTerminal: bool
   var pendingTerminalQueued: bool
   var terminalDeliveredCount: int
   var isSuspended: bool
@@ -62,10 +63,11 @@ module graph_interpreter {
 
   action init: bool = all {
     eventsProcessed' = 0,
-    chaseCounter' = CHASE_LIMIT,
+    chaseCounter' = 0,
     queuedEvents' = 0,
     chasedPush' = false,
     chasedPull' = false,
+    pendingChasedPushBeforeTerminal' = false,
     pendingTerminalQueued' = false,
     terminalDeliveredCount' = 0,
     isSuspended' = false,
@@ -109,6 +111,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -153,6 +156,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -189,6 +193,7 @@ module graph_interpreter {
 
   action initStage1: bool = all {
     stage0Started,
+    not(stage0PendingFinalize),
     not(stage1Started),
     not(finished),
     eventsProcessed' = eventsProcessed,
@@ -196,6 +201,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -242,6 +248,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents + 1,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = true,
@@ -287,13 +294,14 @@ module graph_interpreter {
     eventsProcessed' = eventsProcessed + 1,
     chaseCounter' = if (EVENT_LIMIT - (eventsProcessed + 1) < CHASE_LIMIT)
       EVENT_LIMIT - (eventsProcessed + 1) else CHASE_LIMIT,
-    queuedEvents' = queuedEvents - 1,
+    queuedEvents' = if (pendingChasedPushBeforeTerminal) queuedEvents else queuedEvents - 1,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
-    pendingTerminalQueued' = false,
-    terminalDeliveredCount' = if (pendingTerminalQueued and terminalDeliveredCount < 1)
+    pendingChasedPushBeforeTerminal' = false,
+    pendingTerminalQueued' = if (pendingChasedPushBeforeTerminal) true else false,
+    terminalDeliveredCount' = if (not(pendingChasedPushBeforeTerminal) and pendingTerminalQueued and terminalDeliveredCount < 1)
       terminalDeliveredCount + 1 else terminalDeliveredCount,
-    isSuspended' = (queuedEvents - 1 > 0),
+    isSuspended' = if (pendingChasedPushBeforeTerminal) (queuedEvents > 0) else (queuedEvents - 1 > 0),
     stage0Started' = stage0Started,
     stage1Started' = stage1Started,
     stage0PendingFinalize' = stage0PendingFinalize,
@@ -332,10 +340,11 @@ module graph_interpreter {
     not(finished),
     eventsProcessed > 0,
     eventsProcessed' = 0,
-    chaseCounter' = CHASE_LIMIT,
+    chaseCounter' = 0,
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = (queuedEvents > 0),
@@ -383,6 +392,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = true,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -430,6 +440,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = true,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -475,6 +486,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = false,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -509,20 +521,71 @@ module graph_interpreter {
     completedWhileSuspended' = completedWhileSuspended,
   }
 
-  // GraphInterpreter.scala:554-564 — normal delivery of chased pull without terminal signal.
+  // GraphInterpreter.scala:554-564 — pull chase phase runs only after push chase phase completes.
   action deliverChasedPull: bool = all {
     stage0Started,
     stage1Started,
     not(finished),
     chasedPull,
+    not(chasedPush),
     eventsProcessed' = eventsProcessed,
     chaseCounter' = chaseCounter,
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = false,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
+    stage0Started' = stage0Started,
+    stage1Started' = stage1Started,
+    stage0PendingFinalize' = stage0PendingFinalize,
+    stage1PendingFinalize' = stage1PendingFinalize,
+    stage0Finalized' = stage0Finalized,
+    stage1Finalized' = stage1Finalized,
+    stage0RefsReleased' = stage0RefsReleased,
+    stage1RefsReleased' = stage1RefsReleased,
+    runningStages' = runningStages,
+    finished' = finished,
+    payloadsCleared' = payloadsCleared,
+    concurrentHandlers' = 0,
+    upstreamFailed' = upstreamFailed,
+    downstreamFailed' = downstreamFailed,
+    upstreamCancelled' = upstreamCancelled,
+    operatorState' = operatorState,
+    resumedCount' = resumedCount,
+    restartedCount' = restartedCount,
+    stoppedByFailure' = stoppedByFailure,
+    postStopErrorSeen' = postStopErrorSeen,
+    exceededEventLimit' = exceededEventLimit,
+    exceededChaseLimit' = exceededChaseLimit,
+    lostChasedTerminal' = lostChasedTerminal,
+    failedWithoutAbortChase' = failedWithoutAbortChase,
+    badSupervisionResume' = badSupervisionResume,
+    handlerReentered' = handlerReentered,
+    finalizedUnstarted' = finalizedUnstarted,
+    abortedOnPostStopError' = abortedOnPostStopError,
+    completedWhileSuspended' = completedWhileSuspended,
+  }
+
+  // GraphInterpreter.scala:554-569 — push registered during pull chase phase is re-enqueued,
+  // not delivered in the same chasing phase.
+  action deliverChasedPullReenqueuesPush: bool = all {
+    stage0Started,
+    stage1Started,
+    not(finished),
+    chasedPull,
+    not(chasedPush),
+    queuedEvents < MAX_QUEUE,
+    eventsProcessed' = eventsProcessed,
+    chaseCounter' = chaseCounter,
+    queuedEvents' = queuedEvents + 1,
+    chasedPush' = false,
+    chasedPull' = false,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
+    pendingTerminalQueued' = pendingTerminalQueued,
+    terminalDeliveredCount' = terminalDeliveredCount,
+    isSuspended' = true,
     stage0Started' = stage0Started,
     stage1Started' = stage1Started,
     stage0PendingFinalize' = stage0PendingFinalize,
@@ -566,6 +629,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents + 1,
     chasedPush' = false,
     chasedPull' = false,
+    pendingChasedPushBeforeTerminal' = chasedPush,
     pendingTerminalQueued' = true,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = true,
@@ -606,12 +670,13 @@ module graph_interpreter {
     stage1Started,
     not(finished),
     not(stage0Finalized),
-    queuedEvents < MAX_QUEUE,
+    queuedEvents + (if (chasedPush) 1 else 0) + (if (chasedPull) 1 else 0) <= MAX_QUEUE,
     eventsProcessed' = eventsProcessed,
     chaseCounter' = 0,
-    queuedEvents' = if (chasedPush or chasedPull) queuedEvents + 1 else queuedEvents,
+    queuedEvents' = queuedEvents + (if (chasedPush) 1 else 0) + (if (chasedPull) 1 else 0),
     chasedPush' = false,
     chasedPull' = false,
+    pendingChasedPushBeforeTerminal' = if (chasedPush) true else pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = if (chasedPush or chasedPull) true else pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = if (chasedPush or chasedPull) true else isSuspended,
@@ -658,6 +723,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -704,6 +770,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -751,6 +818,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -798,6 +866,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -839,12 +908,13 @@ module graph_interpreter {
     stage1Started,
     not(finished),
     not(stage0Finalized),
-    queuedEvents < MAX_QUEUE,
+    queuedEvents + (if (chasedPush) 1 else 0) + (if (chasedPull) 1 else 0) <= MAX_QUEUE,
     eventsProcessed' = eventsProcessed,
     chaseCounter' = 0,
-    queuedEvents' = if (chasedPush or chasedPull) queuedEvents + 1 else queuedEvents,
+    queuedEvents' = queuedEvents + (if (chasedPush) 1 else 0) + (if (chasedPull) 1 else 0),
     chasedPush' = false,
     chasedPull' = false,
+    pendingChasedPushBeforeTerminal' = if (chasedPush) true else pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = if (chasedPush or chasedPull) true else pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = if (chasedPush or chasedPull) true else isSuspended,
@@ -890,6 +960,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -934,6 +1005,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -979,6 +1051,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -1024,6 +1097,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -1069,6 +1143,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -1104,19 +1179,21 @@ module graph_interpreter {
   }
 
   // GraphInterpreter.scala:381-410 — finish() finalizes remaining started stages,
-  // releases all owner/handler references, and unconditionally clears all payloads.
+  // releases all owner/handler references, and unconditionally clears all payloads,
+  // without resetting runningStages or queue pointers (distinct from normal isCompleted).
   action finishInterpreter: bool = all {
     stage0Started,
     stage1Started,
     not(finished),
     eventsProcessed' = eventsProcessed,
     chaseCounter' = 0,
-    queuedEvents' = 0,
+    queuedEvents' = queuedEvents,
     chasedPush' = false,
     chasedPull' = false,
-    pendingTerminalQueued' = false,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
+    pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
-    isSuspended' = false,
+    isSuspended' = isSuspended,
     stage0Started' = stage0Started,
     stage1Started' = stage1Started,
     stage0PendingFinalize' = false,
@@ -1125,7 +1202,7 @@ module graph_interpreter {
     stage1Finalized' = true,
     stage0RefsReleased' = true,
     stage1RefsReleased' = true,
-    runningStages' = 0,
+    runningStages' = runningStages,
     finished' = true,
     payloadsCleared' = true,
     concurrentHandlers' = 0,
@@ -1158,6 +1235,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -1203,6 +1281,7 @@ module graph_interpreter {
     chasePullStep,
     deliverChasedPush,
     deliverChasedPull,
+    deliverChasedPullReenqueuesPush,
     abortChaseOnTerminal,
     reportStageErrorAction,
     propagateUpstreamFailure,
@@ -1300,6 +1379,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -1340,6 +1420,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -1381,6 +1462,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = false,
     chasedPull' = false,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -1422,6 +1504,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = true,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -1462,6 +1545,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -1502,6 +1586,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -1543,6 +1628,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -1583,6 +1669,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = isSuspended,
@@ -1623,6 +1710,7 @@ module graph_interpreter {
     queuedEvents' = queuedEvents,
     chasedPush' = chasedPush,
     chasedPull' = chasedPull,
+    pendingChasedPushBeforeTerminal' = pendingChasedPushBeforeTerminal,
     pendingTerminalQueued' = pendingTerminalQueued,
     terminalDeliveredCount' = terminalDeliveredCount,
     isSuspended' = true,
@@ -1666,33 +1754,38 @@ module graph_interpreter {
     init
       .then(initStage0)
       .then(initStage1)
+      .expect(invariant and chaseCounter == 0)
+      .then(enqueueEvent)
+      .then(executeOneQueued)
+      .expect(invariant and eventsProcessed == 1 and chaseCounter == CHASE_LIMIT)
       .then(chasePushStep)
       .then(chasePullStep)
-      .expect(invariant and chasedPush and chasedPull)
+      .expect(invariant and chasedPush and chasedPull and chaseCounter == 0)
       .then(deliverChasedPush)
-      .then(deliverChasedPull)
-      .expect(invariant and not(chasedPush) and not(chasedPull))
-      .then(enqueueEvent)
+      .then(deliverChasedPullReenqueuesPush)
+      .expect(invariant and not(chasedPush) and not(chasedPull) and queuedEvents == 1 and isSuspended)
       .then(enqueueEvent)
       .then(enqueueEvent)
       .then(executeOneQueued)
       .then(executeOneQueued)
-      .then(executeOneQueued)
-      .expect(invariant and eventsProcessed == EVENT_LIMIT and queuedEvents == 0 and not(isSuspended))
-      .then(enqueueEvent)
-      .expect(invariant and isSuspended)
+      .expect(invariant and eventsProcessed == EVENT_LIMIT and queuedEvents == 1 and isSuspended)
       .then(resetBudget)
+      .expect(invariant and eventsProcessed == 0 and chaseCounter == 0 and isSuspended)
       .then(executeOneQueued)
-      .expect(invariant and not(isSuspended))
+      .expect(invariant and queuedEvents == 0 and not(isSuspended))
 
   run chasedTerminalReenqueuesSafelyTest =
     init
       .then(initStage0)
       .then(initStage1)
+      .then(enqueueEvent)
+      .then(executeOneQueued)
       .then(chasePushStep)
       .expect(invariant and chasedPush)
       .then(abortChaseOnTerminal)
-      .expect(invariant and not(chasedPush) and pendingTerminalQueued and queuedEvents == 1 and isSuspended)
+      .expect(invariant and not(chasedPush) and pendingChasedPushBeforeTerminal and pendingTerminalQueued and queuedEvents == 1 and isSuspended)
+      .then(executeOneQueued)
+      .expect(invariant and not(pendingChasedPushBeforeTerminal) and pendingTerminalQueued and terminalDeliveredCount == 0 and queuedEvents == 1 and isSuspended)
       .then(executeOneQueued)
       .expect(invariant and not(pendingTerminalQueued) and terminalDeliveredCount == 1 and queuedEvents == 0 and not(isSuspended))
 
@@ -1700,9 +1793,13 @@ module graph_interpreter {
     init
       .then(initStage0)
       .then(initStage1)
+      .then(enqueueEvent)
+      .then(executeOneQueued)
       .then(chasePushStep)
+      .then(chasePullStep)
+      .expect(invariant and chasedPush and chasedPull)
       .then(reportStageErrorAction)
-      .expect(invariant and not(chasedPush) and pendingTerminalQueued and chaseCounter == 0 and upstreamCancelled and downstreamFailed)
+      .expect(invariant and not(chasedPush) and not(chasedPull) and pendingTerminalQueued and queuedEvents == 2 and chaseCounter == 0 and upstreamCancelled and downstreamFailed)
       .then(propagateUpstreamFailure)
       .then(finalizeStage0)
       .then(finalizeStage1)
@@ -1726,6 +1823,8 @@ module graph_interpreter {
       .expect(invariant and resumedCount == 1 and operatorState == 1 and not(stage0Finalized))
       .then(superviseRestart)
       .expect(invariant and restartedCount == 1 and operatorState == 0 and not(stage0Finalized))
+      .then(enqueueEvent)
+      .then(executeOneQueued)
       .then(chasePushStep)
       .then(superviseStop)
       .expect(invariant and stoppedByFailure and not(chasedPush) and pendingTerminalQueued and queuedEvents == 1 and upstreamCancelled and downstreamFailed)
@@ -1747,9 +1846,9 @@ module graph_interpreter {
       .then(initStage1)
       .then(markStage0PendingFinalize)
       .then(finalizeStage0WithPostStopError)
-      .expect(invariant and postStopErrorSeen and stage0Finalized and stage0RefsReleased and not(stage1Finalized) and not(payloadsCleared))
+      .expect(invariant and postStopErrorSeen and stage0Finalized and stage0RefsReleased and not(stage1Finalized) and not(payloadsCleared) and runningStages == 1)
       .then(finishInterpreter)
-      .expect(invariant and finished and stage1Finalized and stage1RefsReleased and payloadsCleared and runningStages == 0)
+      .expect(invariant and finished and stage1Finalized and stage1RefsReleased and payloadsCleared and runningStages == 1)
 
   // --- Negative-control runs ---
 
@@ -1771,6 +1870,8 @@ module graph_interpreter {
     init
       .then(initStage0)
       .then(initStage1)
+      .then(enqueueEvent)
+      .then(executeOneQueued)
       .then(chasePushStep)
       .then(bugLoseChasedTerminal)
       .expect(not(chasedTerminalPreserved) and not(nonBlockingCancel) and not(invariant))
@@ -1779,6 +1880,8 @@ module graph_interpreter {
     init
       .then(initStage0)
       .then(initStage1)
+      .then(enqueueEvent)
+      .then(executeOneQueued)
       .then(chasePushStep)
       .then(bugFailWithoutAbortChase)
       .expect(not(failureAbortsChasing) and not(invariant))

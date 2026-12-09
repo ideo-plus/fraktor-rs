@@ -26,7 +26,7 @@ scenarios:
   SCN-SGI-001:
     quint_runs: [eventLimitSuspendsAndResumesFairlyTest]
     quint_invariants: [boundedEventExecution, boundedChasing, nonBlockingRequest]
-    quint_actions: [initStage0, initStage1, enqueueEvent, executeOneQueued, chasePushStep, chasePullStep, deliverChasedPush, deliverChasedPull, resetBudget]
+    quint_actions: [initStage0, initStage1, enqueueEvent, executeOneQueued, chasePushStep, chasePullStep, deliverChasedPush, deliverChasedPull, deliverChasedPullReenqueuesPush, resetBudget]
     mbt_replays: []
     mbt_excluded_reason: Stage 2A（仕様先行）では quint test と Apalache で検証し、Stage 2B（#1886）で Rust MBT 再生（mbt-replays/stream-graph-interpreter.json）へ接続する
     rust_tests: []
@@ -40,7 +40,7 @@ scenarios:
   SCN-SGI-002:
     quint_runs: [chasedTerminalReenqueuesSafelyTest]
     quint_invariants: [chasedTerminalPreserved, asyncBoundaryDispatch, nonBlockingCancel]
-    quint_actions: [initStage0, initStage1, chasePushStep, chasePullStep, abortChaseOnTerminal, executeOneQueued]
+    quint_actions: [initStage0, initStage1, enqueueEvent, chasePushStep, chasePullStep, abortChaseOnTerminal, executeOneQueued]
     mbt_replays: []
     mbt_excluded_reason: Stage 2A（仕様先行）では quint test と Apalache で検証し、Stage 2B（#1886）で Rust MBT 再生（mbt-replays/stream-graph-interpreter.json）へ接続する
     rust_tests: []
@@ -50,7 +50,7 @@ scenarios:
   SCN-SGI-003:
     quint_runs: [handlerFailureAbortsChaseAndPropagatesTest, preStartFailureContinuesInitTest]
     quint_invariants: [failureAbortsChasing, upstreamErrorPropagatesDownstream, singleIslandSerialized, happensBeforePreserved]
-    quint_actions: [initStage0, initStage0Fail, initStage1, chasePushStep, reportStageErrorAction, propagateUpstreamFailure, finalizeStage0, finalizeStage1]
+    quint_actions: [initStage0, initStage0Fail, initStage1, enqueueEvent, executeOneQueued, chasePushStep, chasePullStep, reportStageErrorAction, propagateUpstreamFailure, finalizeStage0, finalizeStage1]
     mbt_replays: []
     mbt_excluded_reason: Stage 2A（仕様先行）では quint test と Apalache で検証し、Stage 2B（#1886）で Rust MBT 再生（mbt-replays/stream-graph-interpreter.json）へ接続する
     rust_tests: []
@@ -62,7 +62,7 @@ scenarios:
   SCN-SGI-004:
     quint_runs: [supervisionResumeRestartStopTest]
     quint_invariants: [supervisionDirectiveConsistent]
-    quint_actions: [initStage0, initStage1, accumulateOperatorState, superviseResume, superviseRestart, superviseStop]
+    quint_actions: [initStage0, initStage1, accumulateOperatorState, superviseResume, superviseRestart, enqueueEvent, executeOneQueued, chasePushStep, superviseStop]
     mbt_replays: []
     mbt_excluded_reason: Stage 2A（仕様先行）では quint test と Apalache で検証し、Stage 2B（#1886）で Rust MBT 再生（mbt-replays/stream-graph-interpreter.json）へ接続する
     rust_tests: []

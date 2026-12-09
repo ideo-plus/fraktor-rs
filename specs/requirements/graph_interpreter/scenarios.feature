@@ -4,10 +4,10 @@
   Pekko v2.0.0 の GraphInterpreter および Stage 2 対象 Spec から順方向に起こした受け入れシナリオ（reverse-draft）。
 
   @SCN-SGI-001 @EARS-SGI-001 @EARS-SGI-002 @status:reverse-draft
-  シナリオ: execute はキュー取り出し数を eventLimit 以下に抑え追従を別枠の ChaseLimit 以内で配送し残余があれば isSuspended を真に保つ
+  シナリオ: execute はキュー取り出し数を eventLimit 以下に抑え取り出し直後の追従予算 min(ChaseLimit, eventsRemaining) 以内で配送し残余があれば isSuspended を真に保つ
     前提 GraphInterpreter が初期化済みで複数のイベントがキューまたは追従対象として存在する
     もし 指定された eventLimit で execute を呼び出す
-    ならば キュー取り出し数は eventLimit 以下であり追従は独立スロットと ChaseLimit 以内で通常配送され残余があれば isSuspended が真になる
+    ならば キュー取り出し数は eventLimit 以下であり各イベント取り出し直後の追従予算は min(ChaseLimit, eventsRemaining) で制限され追従配送自体は取り出し回数を消費せず独立スロットと push→pull 順で配送され残余があれば isSuspended が真になる
 
   @SCN-SGI-002 @EARS-SGI-003 @status:reverse-draft
   シナリオ: 追従中の push または pull に終端信号が重なると追従が中止され接続がキューへ戻って信号が失われない

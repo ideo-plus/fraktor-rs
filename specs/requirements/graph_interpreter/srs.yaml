@@ -17,7 +17,7 @@ requirements:
   - id: SRS-SGI-001
     parent: SRS-SGI-000
     title: eventLimit 有界実行と event chasing の追従・中断
-    description: execute(eventLimit) は FIFO キューから取り出すイベント数を eventLimit 以内に制限して未処理イベントが残る間 isSuspended を真に保ち、追従（chasing）は取り出した各イベントごとに別枠の ChaseLimit 予算（非 fuzzing で 16、fuzzing で 0）で push/pull スロットを独立に追従し、追従中の終端信号で必ずキューへ復帰させること。
+    description: execute(eventLimit) は fuzzing の有無にかかわらずイベントキューから取り出すイベント数を eventLimit 以内に制限し（FIFO 順序は非 fuzzing モードに限定）未処理イベントが残る間 isSuspended を真に保つ。各イベント取り出し直後の追従（chasing）予算は min(ChaseLimit, eventsRemaining)（非 fuzzing で ChaseLimit=16、fuzzing で 0）で制限され、追従配送自体は取り出し回数を消費せずに push/pull スロットを独立に登録・push→pull 順に配送し、追従中の終端信号は必ずキューへ復帰させること。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:241-241
@@ -44,7 +44,7 @@ requirements:
   - id: SRS-SGI-003
     parent: SRS-SGI-000
     title: 複数ステージの初期化・カスケード終了・postStop 失敗隔離・finish 参照解放
-    description: init は各ステージの preStart を順に呼びゼロポートステージを含め未開始ステージを誤終了せず、postStop 失敗は隔離して終了条件を満たした残余ステージの終了のみを継続し、通常完了の releaseStage はステージと接続所有者・ハンドラ参照を解放しつつ未取得の取得可能要素は保持し、明示的な finish は残余ステージ停止と全接続ペイロード消去を行って isCompleted を成立させること。
+    description: init は各ステージの preStart を順に呼びゼロポートステージを含め未開始ステージを誤終了せず、postStop 失敗は隔離して終了条件を満たした残余ステージの終了のみを継続し、通常完了の releaseStage はステージと接続所有者・ハンドラ参照を解放しつつ未取得の取得可能要素は保持して全稼働ステージ終了・キュー空で isCompleted を成立させ、明示的な finish は残余ステージ停止と全接続ペイロードを含む参照解放を行うこと（finish 自体は runningStages やキュー位置をリセットしないため isCompleted 成立とは分離する）。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:250-263

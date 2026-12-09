@@ -5,7 +5,7 @@ requirements:
   - id: EARS-SGI-001
     parent: SRS-SGI-001
     pattern: ubiquitous
-    text: execute は、常に 1 回の呼び出しで FIFO キューから取り出すイベント数を eventLimit 以下に抑え、未処理イベントが残る状態では isSuspended を真に保たなければならない。
+    text: execute は、常に fuzzing の有無にかかわらず 1 回の呼び出しでイベントキューから取り出すイベント数を eventLimit 以下に抑え、非 fuzzing モードでは FIFO 順序で取り出し、未処理イベントが残る状態では isSuspended を真に保たなければならない。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:344-345
