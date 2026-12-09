@@ -65,15 +65,21 @@ struct ManagedWorker {
 }
 
 impl Actor for ManagedWorker {
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.log, "service-unbind:worker:post_stop");
+    Ok(())
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<StopWorker>().is_some() {
       record(&self.log, "service-unbind:worker:received_stop");
       ctx.stop(&ctx.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 

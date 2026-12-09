@@ -95,20 +95,29 @@ struct Accumulator {
 }
 
 impl Actor for Accumulator {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let me = context.self_ref().clone();
     for message in &self.shuffled {
       me.tell(*message, me.clone());
     }
     me.tell(ResultRequest, me.clone());
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(value) = message.downcast_ref::<i32>() {
       self.acc.push(*value);
     } else if message.is::<ResultRequest>() {
       *self.reply.lock().unwrap() = Some(self.acc.clone());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -121,16 +130,26 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let shuffled = self.shuffled.clone();
     let reply = Arc::clone(&self.reply);
     let props =
       Props::new(move || Accumulator { shuffled: shuffled.clone(), acc: Vec::new(), reply: Arc::clone(&reply) })
         .with_dispatcher(self.dispatcher);
     context.actor_of(props, "child").expect("the priority dispatcher is configured");
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn test_ordering(dispatcher_key: &'static str) {

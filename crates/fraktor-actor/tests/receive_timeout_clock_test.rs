@@ -70,14 +70,23 @@ struct Recorder {
 }
 
 impl Actor for Recorder {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs(1)));
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(timeout) = message.downcast_ref::<ReceiveTimeout>() {
       self.deliveries.lock().unwrap().push(timeout.timeout());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -154,12 +163,22 @@ struct ClockFading {
 }
 
 impl Actor for ClockFading {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs(1)));
     self.clock_on.store(false, Ordering::SeqCst);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 #[test]

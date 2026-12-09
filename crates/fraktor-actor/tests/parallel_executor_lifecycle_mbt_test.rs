@@ -117,10 +117,14 @@ struct HoldActor {
 }
 
 impl Actor for HoldActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message != "fatal_now", "post-termination fatal delivery attempt");
     if message != "hold" {
-      return;
+      return Ok(());
     }
     let _ = self.entered.send(());
     loop {
@@ -137,7 +141,7 @@ impl Actor for HoldActor {
           drop(guard);
           let _ = self.ack.send(());
         },
-        | ActorCommand::FinishNormal => return,
+        | ActorCommand::FinishNormal => return Ok(()),
         | ActorCommand::FinishFatal => panic!("fatal delivery escape"),
       }
     }

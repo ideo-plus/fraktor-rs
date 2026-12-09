@@ -65,10 +65,15 @@ struct StopAndDrive {
 }
 
 impl Actor for StopAndDrive {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let system = context.system();
     system.stop(&self.target);
     system.run_until_idle();
+    Ok(())
   }
 }
 
@@ -81,12 +86,22 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let started = (self.start)(context);
     *self.children.lock().unwrap() = started;
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     self.strategy.clone()
@@ -205,7 +220,11 @@ struct Scripted {
 }
 
 impl Actor for Scripted {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let system = context.system();
     let steps = core::mem::take(&mut *self.script.lock().unwrap());
     for step in steps {
@@ -214,7 +233,7 @@ impl Actor for Scripted {
         | "parent_run" => system.run_until_idle(),
         | input => {
           self.mismatches.lock().unwrap().push(format!("no nested replay for {input}"));
-          return;
+          return Ok(());
         },
       }
       let seen = observed(&self.log);
@@ -223,6 +242,7 @@ impl Actor for Scripted {
         self.mismatches.lock().unwrap().push(entry);
       }
     }
+    Ok(())
   }
 }
 

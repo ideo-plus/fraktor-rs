@@ -38,9 +38,9 @@ use alloc::{collections::VecDeque, format, string::String, sync::Arc, vec::Vec};
 use core::time::Duration;
 
 use fraktor_actor_kernel::kernel::{
-  actor::{Actor, ActorContext, Props},
   actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
+  actor::{Actor, ActorContext, Props},
   executor::ShardBoundary,
   message::{Envelope, Message},
 };
@@ -161,9 +161,14 @@ struct Recorder {
 }
 
 impl Actor for Recorder {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let text = message.downcast_ref::<&str>().copied().unwrap_or("other");
     self.log.push(format!("{} got {text}", self.name));
+    Ok(())
   }
 }
 
@@ -181,10 +186,15 @@ impl<F> Actor for OnReceive<F>
 where
   F: FnOnce(&mut ActorContext<'_>) + Send + 'static,
 {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(body) = self.0.take() {
       body(context);
-    }
+    };
+    Ok(())
   }
 }
 

@@ -213,7 +213,13 @@ fn repeating_message_helpers_do_not_form_arc_cycles_when_dropped_uncancelled() {
 struct NoopActor;
 
 impl Actor for NoopActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 #[test]

@@ -113,7 +113,13 @@ impl RoutingLogic for Selecting {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct Fixture {

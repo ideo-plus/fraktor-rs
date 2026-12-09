@@ -396,10 +396,15 @@ struct SenderRecorder {
 }
 
 impl Actor for SenderRecorder {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<u32>().is_some() {
       self.senders.send(context.sender()).ok();
-    }
+    };
+    Ok(())
   }
 }
 
@@ -490,14 +495,19 @@ struct AnsweringLogger {
 }
 
 impl Actor for AnsweringLogger {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if message.is::<InitializeLogger>() {
       let sender = context.sender();
       self.starts.send(LoggerStart::Asked { sender: sender.clone(), logger: context.self_ref() }).ok();
       context.tell(&sender, LoggerInitialized);
     } else if message.is::<LoggerInitialized>() {
       self.starts.send(LoggerStart::AnswerCameBack).ok();
-    }
+    };
+    Ok(())
   }
 }
 
@@ -539,14 +549,19 @@ struct ScriptedLogger {
 }
 
 impl Actor for ScriptedLogger {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if message.is::<InitializeLogger>() {
       match self.answer {
         | Some("LoggerInitialized") => context.tell(&context.sender(), LoggerInitialized),
         | Some(text) => context.tell(&context.sender(), text),
         | None => {},
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -792,11 +807,16 @@ fn start_default_loggers_reconciles_subscriptions_when_set_log_level_runs_during
     stream: EventStream,
   }
   impl Actor for ReentrantLevelLogger {
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
       if message.is::<InitializeLogger>() {
         self.stream.set_log_level(LogLevel::Error);
         context.tell(&context.sender(), LoggerInitialized);
-      }
+      };
+      Ok(())
     }
   }
 
@@ -821,9 +841,14 @@ fn start_default_loggers_reconciles_subscriptions_when_set_log_level_runs_during
 fn start_default_loggers_times_out_even_when_another_actor_keeps_sending_to_itself() {
   struct SelfSender;
   impl Actor for SelfSender {
-    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _message: Message,
+    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
       let me = context.self_ref();
       context.tell(&me, "tick");
+      Ok(())
     }
   }
 
@@ -854,10 +879,15 @@ fn start_default_loggers_times_out_even_when_another_actor_keeps_sending_to_itse
 fn start_default_loggers_accepts_status_success_logger_initialized() {
   struct StatusSuccessLogger;
   impl Actor for StatusSuccessLogger {
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
       if message.is::<InitializeLogger>() {
         context.tell(&context.sender(), crate::kernel::actor::Status::success(LoggerInitialized));
-      }
+      };
+      Ok(())
     }
   }
 
@@ -877,7 +907,11 @@ fn start_default_loggers_accepts_status_success_logger_initialized() {
 fn start_default_loggers_fails_on_status_failure_without_warning() {
   struct StatusFailureLogger;
   impl Actor for StatusFailureLogger {
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
       if message.is::<InitializeLogger>() {
         context.tell(
           &context.sender(),
@@ -885,7 +919,8 @@ fn start_default_loggers_fails_on_status_failure_without_warning() {
             "boom",
           ))),
         );
-      }
+      };
+      Ok(())
     }
   }
 
@@ -909,11 +944,16 @@ fn start_default_loggers_rejects_a_reply_that_arrives_after_the_timeout() {
     delay: Duration,
   }
   impl Actor for SlowLogger {
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
       if message.is::<InitializeLogger>() {
         std::thread::sleep(self.delay);
         context.tell(&context.sender(), LoggerInitialized);
-      }
+      };
+      Ok(())
     }
   }
 

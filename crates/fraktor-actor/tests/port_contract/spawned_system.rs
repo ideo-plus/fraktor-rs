@@ -34,10 +34,15 @@ use tokio::time::{sleep_until, Instant};
 struct Echo(mpsc::UnboundedSender<u32>);
 
 impl Actor for Echo {
-  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(value) = message.downcast_ref::<u32>() {
       self.0.send(*value).expect("the receiver is listening");
-    }
+    };
+    Ok(())
   }
 }
 
@@ -74,16 +79,25 @@ struct Hook {
 }
 
 impl Actor for Hook {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.tell(&self.system_guardian, RegisterTerminationHook);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<TerminationHook>() {
       self.notified.send(()).expect("a task is waiting to answer");
     } else if message == "release" {
       context.tell(&self.system_guardian, TerminationHookDone);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -152,9 +166,14 @@ async fn worst_wake_delay(
 struct BlockingActor(mpsc::UnboundedSender<()>);
 
 impl Actor for BlockingActor {
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     thread::sleep(BLOCKING_STEP);
     self.0.send(()).expect("the probe is waiting");
+    Ok(())
   }
 }
 

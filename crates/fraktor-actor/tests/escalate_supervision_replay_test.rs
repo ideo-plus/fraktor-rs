@@ -153,8 +153,13 @@ struct SpawnC;
 struct Child;
 
 impl Actor for Child {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "c failed");
+    Ok(())
   }
 }
 
@@ -164,13 +169,18 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<SpawnC>().is_some() {
       let child = context.actor_of(Props::new(|| Child), "c").expect("p starts c");
       *self.child.lock().unwrap() = Some(child);
     } else if message.downcast_ref::<&'static str>() == Some(&"fail") {
       panic!("p failed");
-    }
+    };
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {

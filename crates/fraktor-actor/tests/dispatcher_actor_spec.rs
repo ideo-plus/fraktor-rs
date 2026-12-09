@@ -56,12 +56,17 @@ fn spec_system() -> ActorSystem {
 struct TestActor;
 
 impl Actor for TestActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     match message.downcast_ref::<&str>().copied() {
       | Some("Hello") => context.sender().tell("World", context.self_ref()),
       | Some("Failure") => panic!("Expected exception; to test fault-tolerance"),
       | _ => {},
-    }
+    };
+    Ok(())
   }
 }
 
@@ -71,10 +76,15 @@ struct OneWayTestActor {
 }
 
 impl Actor for OneWayTestActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&str>() == Some(&"OneWay") {
       self.one_way.lock().unwrap().send(()).unwrap();
-    }
+    };
+    Ok(())
   }
 }
 

@@ -143,13 +143,18 @@ struct ReceiveTimeoutCounter {
 }
 
 impl Actor for ReceiveTimeoutCounter {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(&setting) = message.downcast_ref::<ReceiveTimeoutSetting>() {
       context.set_receive_timeout(setting);
     } else if message.is::<ReceiveTimeout>() {
       self.fired.fetch_add(1, Ordering::SeqCst);
       context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
-    }
+    };
+    Ok(())
   }
 }
 

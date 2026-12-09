@@ -171,10 +171,15 @@ fn await_cond_returns_early_when_an_actor_message_delivered_during_the_wait_make
   }
 
   impl Actor for Flip {
-    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if message.downcast_ref::<&'static str>().is_some() {
         *self.done.lock().unwrap() = true;
-      }
+      };
+      Ok(())
     }
   }
 

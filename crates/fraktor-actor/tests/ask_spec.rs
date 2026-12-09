@@ -47,9 +47,14 @@ struct ReportSender {
 }
 
 impl Actor for ReportSender {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let text = message.downcast_ref::<&str>().map(|text| (*text).to_string()).unwrap_or_default();
     self.probe.tell((context.sender(), text), context.self_ref());
+    Ok(())
   }
 }
 
@@ -196,7 +201,11 @@ struct SelectionReplyActor {
 }
 
 impl Actor for SelectionReplyActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let text = message.downcast_ref::<&'static str>().copied().unwrap_or_default();
     let sender_path = context.sender().path();
     let selection = match self.mode {
@@ -214,6 +223,7 @@ impl Actor for SelectionReplyActor {
       | ReplySelectionMode::MissingGrandchild => context.actor_selection(&sender_path.with_child("missing")),
     };
     selection.tell(text, context.self_ref());
+    Ok(())
   }
 }
 
@@ -373,10 +383,15 @@ struct CompleteAndReport {
 }
 
 impl Actor for CompleteAndReport {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let sender = context.sender();
     sender.tell("complete", context.self_ref());
     self.probe.tell(sender, context.self_ref());
+    Ok(())
   }
 }
 

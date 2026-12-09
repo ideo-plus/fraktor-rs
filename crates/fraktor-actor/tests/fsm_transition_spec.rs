@@ -133,9 +133,14 @@ struct Forwarder {
 }
 
 impl Actor for Forwarder {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let sender = context.sender();
     self.target.tell(message, sender);
+    Ok(())
   }
 }
 

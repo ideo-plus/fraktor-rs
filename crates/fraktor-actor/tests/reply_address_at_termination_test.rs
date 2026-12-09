@@ -66,8 +66,13 @@ struct Silent {
 }
 
 impl Actor for Silent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.probe.tell(context.sender(), context.self_ref());
+    Ok(())
   }
 }
 
@@ -219,14 +224,19 @@ struct SilentWatchingRoutee {
 }
 
 impl Actor for SilentWatchingRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(notice) = message.downcast_ref::<Terminated>() {
       self.notices.lock().unwrap().push(notice.clone());
     } else {
       let reply_address = context.sender();
       context.watch(&reply_address);
       self.reply_addresses.lock().unwrap().push(reply_address);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -346,8 +356,13 @@ struct SilentReportingRoutee {
 }
 
 impl Actor for SilentReportingRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.watcher.tell(context.sender(), context.self_ref());
+    Ok(())
   }
 }
 
@@ -359,13 +374,18 @@ struct ReplyAddressWatcher {
 }
 
 impl Actor for ReplyAddressWatcher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(notice) = message.downcast_ref::<Terminated>() {
       self.notices.lock().unwrap().push(notice.clone());
     } else if let Some(reply_address) = message.downcast_ref::<ActorRef>() {
       context.watch(reply_address);
       self.reply_addresses.lock().unwrap().push(reply_address.clone());
-    }
+    };
+    Ok(())
   }
 }
 

@@ -68,9 +68,13 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(command) = message.downcast_ref::<String>().cloned() else {
-      return;
+      return Ok(());
     };
     let sender = context.sender();
     if command == "add" {
@@ -90,7 +94,7 @@ impl Actor for Parent {
       });
       self.refs.push(reference.clone());
       context.tell(&sender, reference);
-      return;
+      return Ok(());
     }
     let parts: Vec<&str> = command.splitn(3, ':').collect();
     match parts.as_slice() {
@@ -116,7 +120,8 @@ impl Actor for Parent {
         context.function_ref_unwatch(&watcher, &target.as_actor_ref());
       },
       | _ => {},
-    }
+    };
+    Ok(())
   }
 }
 

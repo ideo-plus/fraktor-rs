@@ -49,22 +49,27 @@ struct Broadcaster {
 }
 
 impl Actor for Broadcaster {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if self.subscribers.handle_management(&message) {
-      return;
+      return Ok(());
     }
     if let Some(custom) = message.downcast_ref::<GossipWithSender>() {
       self.subscribers.broadcast_with_sender(custom.payload, custom.sender.clone());
-      return;
+      return Ok(());
     }
     if let Some(text) = message.downcast_ref::<&'static str>() {
       if *text == "ping" {
         self.fallback_count.fetch_add(1, Ordering::SeqCst);
         context.sender().tell("pong", context.self_ref());
-        return;
+        return Ok(());
       }
       self.subscribers.broadcast(*text, context);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -73,10 +78,15 @@ struct RecordingListener {
 }
 
 impl Actor for RecordingListener {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.probe.tell((*text, context.sender()), context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 

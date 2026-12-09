@@ -43,17 +43,26 @@ impl Recorder {
 }
 
 impl Actor for Recorder {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     match message.downcast_ref::<&'static str>().copied() {
-      | Some("push") => context.push_behavior(|context, _message| context.pop_behavior()),
+      | Some("push") => context.push_behavior(|context, _message| {
+        context.pop_behavior();
+        Ok(())
+      }),
       | Some("boom") => panic!("boom"),
       | Some(text) => self.warn(text),
       | None => {},
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.warn("post_stop");
+    Ok(())
   }
 }
 

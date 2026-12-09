@@ -173,13 +173,21 @@ struct TimerProbeActor {
 }
 
 impl Actor for TimerProbeActor {
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.starts.fetch_add(1, Ordering::AcqRel);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(cmd) = message.downcast_ref::<Command>().cloned() else {
-      return;
+      return Ok(());
     };
     match cmd {
       | Command::StartFixedRate { key, id, interval } => {
@@ -222,7 +230,8 @@ impl Actor for TimerProbeActor {
       | Command::Tick(id) => {
         self.ticks.lock().unwrap().push(RecordedTick { id, at: self.clock.now() });
       },
-    }
+    };
+    Ok(())
   }
 }
 

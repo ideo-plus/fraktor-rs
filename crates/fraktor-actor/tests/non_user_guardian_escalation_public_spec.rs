@@ -66,15 +66,23 @@ fn record(trace: &Trace, entry: String) {
 }
 
 impl Actor for Probe {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.trace, format!("start {}", context.self_ref().path()));
     let cause = self.fail_start.lock().unwrap().take();
     if let Some(cause) = cause {
       std::panic::panic_any(cause);
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(command) = message.downcast_ref::<SpawnChild>() {
       let child = context.actor_of_with_strategy(command.props.clone(), command.strategy.clone());
       *command.child.lock().unwrap() = Some(child);
@@ -82,11 +90,16 @@ impl Actor for Probe {
       std::panic::panic_any(cause.clone());
     } else if message == "ping" {
       record(&self.trace, format!("ping {}", context.self_ref().path()));
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.trace, format!("stop {}", context.self_ref().path()));
+    Ok(())
   }
 }
 
@@ -269,15 +282,25 @@ fn root_relay_initialization() {
 struct FailsAfterRestart(Arc<Mutex<Option<FailureSentinel>>>);
 
 impl Actor for FailsAfterRestart {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message != "restart", "start a restart");
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let cause = self.0.lock().unwrap().take();
     if let Some(cause) = cause {
       std::panic::panic_any(cause);
-    }
+    };
+    Ok(())
   }
 }
 

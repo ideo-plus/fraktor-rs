@@ -86,8 +86,13 @@ struct Counts {
 }
 
 impl Actor for Counts {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.handled.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 

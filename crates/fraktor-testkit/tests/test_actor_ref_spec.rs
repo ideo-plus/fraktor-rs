@@ -143,7 +143,11 @@ struct ReplyActor {
 }
 
 impl Actor for ReplyActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.cell.record_thread();
     match string_of(&message) {
       | Some("complexRequest") => {
@@ -174,7 +178,8 @@ impl Actor for ReplyActor {
         context.tell(&sender, "simpleReply");
       },
       | _ => {},
-    }
+    };
+    Ok(())
   }
 }
 
@@ -187,7 +192,11 @@ struct SenderActor {
 }
 
 impl Actor for SenderActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.cell.record_thread();
     let reply_actor = self.reply_actor.clone();
     match string_of(&message) {
@@ -198,7 +207,8 @@ impl Actor for SenderActor {
         self.counter.fetch_sub(1, Ordering::SeqCst);
       },
       | _ => {},
-    }
+    };
+    Ok(())
   }
 }
 
@@ -210,16 +220,32 @@ struct KilledChild {
 }
 
 impl Actor for KilledChild {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.cell.record_thread();
+    Ok(())
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _message: Option<&Message>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.counter.fetch_sub(1, Ordering::SeqCst);
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.counter.fetch_sub(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -233,20 +259,29 @@ struct Boss {
 }
 
 impl Actor for Boss {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let (cell, counter) = (self.cell.child(), Arc::clone(&self.counter));
     let props = Props::new(move || KilledChild { cell: cell.child(), counter: Arc::clone(&counter) });
     let me = context.self_ref();
     self.child = Some(TestActorRef::in_context(context, props, Some(&me), Some("child")).expect("the child starts"));
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.cell.record_thread();
     if string_of(&message) == Some("sendKill") {
       if let Some(child) = &self.child {
         child.tell(Kill, context.self_ref());
       }
-    }
+    };
+    Ok(())
   }
 
   /// Original: `OneForOneStrategy(maxNrOfRetries = 5, withinTimeRange =
@@ -283,11 +318,19 @@ impl WorkerActor {
 }
 
 impl Actor for WorkerActor {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     *self.seen.lock().unwrap() = Some(WorkerSnapshot { self_ref: context.self_ref() });
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.cell.record_thread();
     match string_of(&message) {
       | Some("work") => {
@@ -301,7 +344,8 @@ impl Actor for WorkerActor {
           context.tell(&reply_to, "complexReply");
         }
       },
-    }
+    };
+    Ok(())
   }
 
   fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
@@ -318,16 +362,25 @@ struct ReceiveTimeoutActor {
 }
 
 impl Actor for ReceiveTimeoutActor {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs(1)));
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<ReceiveTimeout>() {
       context.tell(&self.target.clone(), "timeout");
       let me = context.self_ref();
       context.stop(&me);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -347,17 +400,26 @@ struct WatchAndForward {
 }
 
 impl Actor for WatchAndForward {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.watch(&self.target.clone());
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.cell.record_thread();
     if let Some(terminated) = message.downcast_ref::<Terminated>().cloned() {
       context.tell(&self.test_actor.clone(), WrappedTerminated(terminated));
     } else {
       context.tell(&self.test_actor.clone(), message);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -370,17 +432,26 @@ struct NestedInContext {
 }
 
 impl Actor for NestedInContext {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let nested = TestActorRef::in_context(context, Props::new(|| Idle), None, None).expect("the nested actor starts");
     self.nested = Some(nested);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let sender = context.sender();
     match self.nested.as_ref() {
       | Some(nested) => context.tell(&sender, nested.actor_ref()),
       | None => panic!("the nested actor was not built"),
-    }
+    };
+    Ok(())
   }
 }
 
@@ -412,13 +483,22 @@ impl NestedInConstructor {
 }
 
 impl Actor for NestedInConstructor {
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.lock().unwrap().push("pre-start");
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let sender = context.sender();
     context.tell(&sender, self.nested.actor_ref());
+    Ok(())
   }
 }
 
@@ -429,17 +509,26 @@ struct NestedInActorOf {
 }
 
 impl Actor for NestedInActorOf {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let nested = context.actor_of(Props::new(|| Idle), "nested").expect("the nested actor starts");
     self.nested = Some(nested);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let sender = context.sender();
     match self.nested.as_ref() {
       | Some(nested) => context.tell(&sender, nested.clone()),
       | None => panic!("the nested actor was not built"),
-    }
+    };
+    Ok(())
   }
 }
 
@@ -451,11 +540,16 @@ struct RecordsString {
 }
 
 impl Actor for RecordsString {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.cell.record_thread();
     if let Some(text) = string_of(&message) {
       self.s = text.to_string();
-    }
+    };
+    Ok(())
   }
 
   fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
@@ -468,14 +562,19 @@ impl Actor for RecordsString {
 struct FailsOnOne;
 
 impl Actor for FailsOnOne {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     match message.downcast_ref::<i32>() {
       | Some(&1) => panic!("expected"),
       | _ => {
         let sender = context.sender();
         context.tell(&sender, message);
       },
-    }
+    };
+    Ok(())
   }
 }
 
@@ -484,7 +583,13 @@ impl Actor for FailsOnOne {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn guardian(spec: &FraktorSpec) -> ActorRef {

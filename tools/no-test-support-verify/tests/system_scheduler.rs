@@ -27,8 +27,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 
 const TIMER: Duration = Duration::from_millis(50);
@@ -38,12 +38,17 @@ const WAIT_LIMIT: Duration = Duration::from_secs(2);
 struct Ticker(Arc<AtomicBool>);
 
 impl Actor for Ticker {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     match message.downcast_ref::<&str>().copied() {
       | Some("start") => context.timers().start_single_timer("T", Message::new("tick"), TIMER),
       | Some("tick") => self.0.store(true, Ordering::SeqCst),
       | _ => {},
-    }
+    };
+    Ok(())
   }
 }
 

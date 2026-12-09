@@ -75,18 +75,27 @@ struct Hook {
 }
 
 impl Actor for Hook {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.tell(&self.system_guardian, RegisterTerminationHook);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<TerminationHook>() {
       record(&self.log, "hook");
       self.notified.send(()).expect("the test listens for the notice");
     } else if message == "release" {
       record(&self.log, "hookDone");
       context.tell(&self.system_guardian, TerminationHookDone);
-    }
+    };
+    Ok(())
   }
 }
 

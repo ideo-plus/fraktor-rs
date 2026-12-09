@@ -27,7 +27,13 @@ use crate::kernel::tests::ChannelBoundary;
 struct NoOpActor;
 
 impl Actor for NoOpActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// Records, while it processes a message, the pressure a resizer with
@@ -37,9 +43,14 @@ struct SelfPressure {
 }
 
 impl Actor for SelfPressure {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let resizer = with_threshold(0);
     *self.seen.lock() = Some(resizer.pressure(&[Routee::ActorRef(context.self_ref())]));
+    Ok(())
   }
 }
 

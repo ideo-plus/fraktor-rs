@@ -58,12 +58,17 @@ struct NamedMaker {
 }
 
 impl Actor for NamedMaker {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(name) = message.downcast_ref::<String>() {
       let result = context.actor_of(Props::empty(), name);
       let reply_to = self.reply_to.clone();
       reply_to.tell(result.is_ok(), context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 

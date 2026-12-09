@@ -13,9 +13,14 @@ use fraktor_actor_kernel::kernel::message::Message;
 struct Echo;
 
 impl Actor for Echo {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let sender = context.sender();
     context.tell(&sender, message);
+    Ok(())
   }
 }
 

@@ -77,15 +77,20 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
-      return;
+      return Ok(());
     };
     let name = format!("child-{}", self.created);
     self.created += 1;
     let child = context.actor_of(props.clone(), &name).expect("the child name is free");
     let sender = context.sender();
     context.tell(&sender, child);
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -95,9 +100,10 @@ impl Actor for Supervisor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
   }
 }
 
@@ -112,16 +118,25 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.watch(&self.target);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.test_actor.forward(Message::new(WrappedTerminated(terminated.clone())), context);
-      return;
+      return Ok(());
     }
     self.test_actor.forward(message, context);
+    Ok(())
   }
 }
 
@@ -135,12 +150,21 @@ struct EmptyWatcher {
 }
 
 impl Actor for EmptyWatcher {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.watch(&self.target);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.unhandled(message);
+    Ok(())
   }
 }
 
@@ -152,31 +176,44 @@ struct NkotbWatcher {
 struct Kid;
 
 impl Actor for Kid {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"NKOTB") {
       let me = context.self_ref();
       context.stop(&me);
-    }
+    };
+    Ok(())
   }
 }
 
 impl Actor for NkotbWatcher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() != Some(&"NKOTB") {
       context.unhandled(message);
-      return;
+      return Ok(());
     }
     let kid = context.actor_of(Props::new(|| Kid), "kid").expect("the name kid is free");
     let current_kid = context.watch(&kid);
     current_kid.forward(Message::new("NKOTB"), context);
     let test_actor = self.test_actor.clone();
-    context.change_behavior(move |context, message| match message.downcast_ref::<Terminated>() {
-      | Some(terminated) if terminated.target() == &current_kid => {
-        context.tell(&test_actor, "GREEN");
-        context.pop_behavior();
-      },
-      | _ => context.unhandled(message),
+    context.change_behavior(move |context, message| {
+      match message.downcast_ref::<Terminated>() {
+        | Some(terminated) if terminated.target() == &current_kid => {
+          context.tell(&test_actor, "GREEN");
+          context.pop_behavior();
+        },
+        | _ => context.unhandled(message),
+      };
+      Ok(())
     });
+    Ok(())
   }
 }
 
@@ -191,10 +228,14 @@ struct WuWatcher {
 struct WatchingAtUnwatch(bool);
 
 impl Actor for WuWatcher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(W(target)) = message.downcast_ref::<W>() {
       context.watch(target);
-      return;
+      return Ok(());
     }
     if let Some(U(target)) = message.downcast_ref::<U>() {
       // The report shows that the notice was processed before the unwatch, the
@@ -202,9 +243,10 @@ impl Actor for WuWatcher {
       let watching = context.is_watching(target);
       context.tell(&self.probe, WatchingAtUnwatch(watching));
       context.unwatch(target);
-      return;
+      return Ok(());
     }
     context.unhandled(message);
+    Ok(())
   }
 }
 
@@ -238,19 +280,23 @@ impl WatchWithVerifier {
 }
 
 impl Actor for WatchWithVerifier {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(StartStashing(messages_to_stash)) = message.downcast_ref::<StartStashing>() {
       self.stashing = true;
       self.stash_n_messages = *messages_to_stash;
       let sender = context.sender();
       context.tell(&sender, StashingStarted);
-      return;
+      return Ok(());
     }
     if let Some(WatchThis(target)) = message.downcast_ref::<WatchThis>() {
       context.watch_with(target, CustomWatchMsg(target.clone()));
       let sender = context.sender();
       context.tell(&sender, Watching);
-      return;
+      return Ok(());
     }
     if self.stashing {
       context.stash();
@@ -259,13 +305,14 @@ impl Actor for WatchWithVerifier {
         self.stashing = false;
         context.unstash_all();
       }
-      return;
+      return Ok(());
     }
     if let Some(custom) = message.downcast_ref::<CustomWatchMsg>() {
       context.tell(&self.probe, custom.clone());
-      return;
+      return Ok(());
     }
     context.unhandled(message);
+    Ok(())
   }
 }
 
@@ -369,20 +416,29 @@ struct WatchUnwatchMonitor {
 }
 
 impl Actor for WatchUnwatchMonitor {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.watch(&self.terminal);
     context.unwatch(&self.terminal);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"ping") {
       let sender = context.sender();
       context.tell(&sender, "pong");
-      return;
+      return Ok(());
     }
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       context.tell(&self.test_actor, WrappedTerminated(terminated.clone()));
-    }
+    };
+    Ok(())
   }
 }
 

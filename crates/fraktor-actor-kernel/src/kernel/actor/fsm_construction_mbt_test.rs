@@ -171,19 +171,30 @@ struct Wrapper {
 }
 
 impl Actor for Wrapper {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    self.fsm.pre_start(context);
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    self.fsm.pre_start(context)?;
     if self.initialize_in_pre_start {
       self.fsm.initialize();
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    self.fsm.receive(context, message);
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    self.fsm.receive(context, message)
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
-    self.fsm.post_stop_with_context(context);
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    self.fsm.post_stop_with_context(context)
   }
 }
 

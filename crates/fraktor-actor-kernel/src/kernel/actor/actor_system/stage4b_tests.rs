@@ -40,11 +40,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::stage4b_suspend_counts;
-use crate::kernel::actor::supervision::FailureCause;
 use crate::kernel::{
   actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
-  actor::supervision::{Directive, RestartWindow, SupervisorStrategy},
+  actor::supervision::{ActorError, Directive, FailureCause, RestartWindow, SupervisorStrategy},
   actor::{
     logging::{EventSink, LogEvent},
     Actor, ActorContext, Props,
@@ -130,28 +129,27 @@ struct Worker {
 }
 
 impl Actor for Worker {
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(std::format!("{}:pre_start", self.name));
+    Ok(())
   }
 
-  fn pre_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
-    _message: Option<&Message>,
-  ) {
+  fn pre_restart(&mut self, _: &mut ActorContext<'_>, _: &FailureCause, _: Option<&Message>) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(std::format!("{}:pre_restart", self.name));
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(std::format!("{}:post_restart", self.name));
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of {}", self.name);
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.log.lock().unwrap().push(std::format!("{}:{text}", self.name));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -169,24 +167,22 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of {}", self.name);
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.log.lock().unwrap().push(std::format!("{}:receive:{text}", self.name));
-    }
+    };
+    Ok(())
   }
 
-  fn pre_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
-    _message: Option<&Message>,
-  ) {
+  fn pre_restart(&mut self, _: &mut ActorContext<'_>, _: &FailureCause, _: Option<&Message>) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(std::format!("{}:pre_restart", self.name));
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(std::format!("{}:post_restart", self.name));
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -656,20 +652,23 @@ struct LateStarter {
 }
 
 impl Actor for LateStarter {
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(std::format!("{}:pre_start", self.name));
+    Ok(())
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(std::format!("{}:post_restart", self.name));
     // The default `post_restart` runs `pre_start`; keep that so the sibling
     // records its second `pre_start`, as the `Create`-then-`Recreate` assembly
     // of section 11.13.5 does.
-    self.pre_start(context);
+    self.pre_start(context)?;
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of {}", self.name);
+    Ok(())
   }
 }
 
@@ -724,38 +723,44 @@ struct WaitsForItsChild {
 }
 
 impl Actor for WaitsForItsChild {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if let Ok(grandchild) = context.actor_of(Props::new(|| Leaf), "grandchild") {
       *self.child.lock().unwrap() = Some(grandchild);
     }
     self.log.lock().unwrap().push(String::from("child:pre_start"));
+    Ok(())
   }
 
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
-    _message: Option<&Message>,
-  ) {
+    _: &FailureCause,
+    _: Option<&Message>,
+  ) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(String::from("child:pre_restart"));
     if let Some(grandchild) = self.child.lock().unwrap().clone() {
       context.stop(&grandchild);
-    }
+    };
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(String::from("child:post_restart"));
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the waiting child");
+    Ok(())
   }
 }
 
 struct Leaf;
 
 impl Actor for Leaf {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    Ok(())
+  }
 }
 
 #[test]
@@ -819,21 +824,19 @@ struct KeepsItsChild {
 }
 
 impl Actor for KeepsItsChild {
-  fn pre_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
-    _message: Option<&Message>,
-  ) {
+  fn pre_restart(&mut self, _: &mut ActorContext<'_>, _: &FailureCause, _: Option<&Message>) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(String::from("parent:pre_restart"));
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(String::from("parent:post_restart"));
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the keeping parent");
+    Ok(())
   }
 }
 
@@ -886,21 +889,24 @@ impl Actor for CreatesFromPreRestart {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
-    _message: Option<&Message>,
-  ) {
+    _: &FailureCause,
+    _: Option<&Message>,
+  ) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(String::from("parent:pre_restart"));
     if let Ok(late) = context.actor_of(worker("late", &self.log), "late") {
       *self.created.lock().unwrap() = Some(late);
-    }
+    };
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(String::from("parent:post_restart"));
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the creating parent");
+    Ok(())
   }
 }
 
@@ -976,13 +982,14 @@ struct FailsPostRestart {
 }
 
 impl Actor for FailsPostRestart {
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(String::from("parent:post_restart"));
     panic!("simulated failure of post_restart");
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of the post_restart actor");
+    Ok(())
   }
 }
 

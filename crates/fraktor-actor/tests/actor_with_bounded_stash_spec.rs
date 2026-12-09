@@ -85,10 +85,14 @@ struct StashingActor {
 }
 
 impl Actor for StashingActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if self.after_world {
       context.stash();
-      return;
+      return Ok(());
     }
     let text = text_of(&message);
     if text == "world" {
@@ -98,7 +102,8 @@ impl Actor for StashingActor {
       context.stash();
       let sender = context.sender();
       context.tell(&sender, "ok");
-    }
+    };
+    Ok(())
   }
 }
 
@@ -110,9 +115,13 @@ struct StashingActorWithOverflow {
 }
 
 impl Actor for StashingActorWithOverflow {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if !text_of(&message).starts_with("hello") {
-      return;
+      return Ok(());
     }
     self.stashed += 1;
     let sender = context.sender();
@@ -127,7 +136,8 @@ impl Actor for StashingActorWithOverflow {
           context.tell(&sender, "Unexpected StashOverflowException");
         }
       },
-    }
+    };
+    Ok(())
   }
 }
 
@@ -249,7 +259,11 @@ fn bounded_stash_resolves_stash_capacity_through_dispatcher_aliases() {
 struct StashingActorThatStops;
 
 impl Actor for StashingActorThatStops {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let text = text_of(&message);
     if text == "die" {
       let me = context.self_ref();
@@ -258,7 +272,8 @@ impl Actor for StashingActorThatStops {
       context.stash();
       let sender = context.sender();
       context.tell(&sender, "ok");
-    }
+    };
+    Ok(())
   }
 }
 
@@ -267,12 +282,17 @@ struct BacklogSender {
 }
 
 impl Actor for BacklogSender {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if text_of(&message) == "go" {
       context.tell(&self.stasher, "die");
       context.tell(&self.stasher, "late1");
       context.tell(&self.stasher, "late2");
-    }
+    };
+    Ok(())
   }
 }
 

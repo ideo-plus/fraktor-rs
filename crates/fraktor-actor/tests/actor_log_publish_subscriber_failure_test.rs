@@ -76,17 +76,25 @@ struct ChildHost {
 }
 
 impl Actor for ChildHost {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(props) = self.child_props.take() {
       self.child = Some(context.actor_of(props, "child").expect("spawn child"));
-    }
+    };
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     self.strategy.clone()
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let sender = context.sender().clone();
     if message.downcast_ref::<&str>() == Some(&"child") {
       if let Some(child) = self.child.clone() {
@@ -94,7 +102,8 @@ impl Actor for ChildHost {
       }
     } else if message.downcast_ref::<&str>() == Some(&"ping") {
       context.tell(&sender, "pong");
-    }
+    };
+    Ok(())
   }
 }
 
@@ -109,21 +118,32 @@ impl Actor for FailingChild {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(!self.fail_pre_restart, "pre_restart_boom");
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(!self.fail_post_restart, "post_restart_boom");
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(!self.fail_post_stop, "post_stop_boom");
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let sender = context.sender().clone();
     match message.downcast_ref::<&str>() {
       | Some(&"inc") => self.count += 1,
@@ -131,7 +151,8 @@ impl Actor for FailingChild {
       | Some(&"ping") => context.tell(&sender, "pong"),
       | Some(&"boom") => panic!("child_boom"),
       | _ => {},
-    }
+    };
+    Ok(())
   }
 }
 

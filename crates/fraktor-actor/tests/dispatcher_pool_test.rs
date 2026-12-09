@@ -48,9 +48,14 @@ struct ThreadNameEcho {
 }
 
 impl Actor for ThreadNameEcho {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let name = std::thread::current().name().unwrap_or("").to_string();
     self.names.lock().unwrap().send(name).unwrap();
+    Ok(())
   }
 }
 
@@ -102,8 +107,13 @@ struct Holder {
 }
 
 impl Actor for Holder {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.names.lock().unwrap().send(String::from("received")).unwrap();
+    Ok(())
   }
 }
 
@@ -191,10 +201,15 @@ struct ThreadEcho {
 }
 
 impl Actor for ThreadEcho {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let current = std::thread::current();
     let name = current.name().unwrap_or("").to_string();
     self.threads.lock().unwrap().send((name, current.id())).unwrap();
+    Ok(())
   }
 }
 
@@ -232,14 +247,19 @@ struct SelfSender {
 }
 
 impl Actor for SelfSender {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if self.left == 0 {
       self.done.lock().unwrap().send(()).unwrap();
-      return;
+      return Ok(());
     }
     self.left -= 1;
     let me = context.self_ref();
     me.tell(1_u32, me.clone());
+    Ok(())
   }
 }
 
@@ -318,10 +338,15 @@ struct DebugForward {
 }
 
 impl Actor for DebugForward {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(debug) = message.downcast_ref::<Debug>() {
       self.texts.lock().unwrap().send(debug.message().to_string()).unwrap();
-    }
+    };
+    Ok(())
   }
 }
 
@@ -380,14 +405,24 @@ struct FailsOnce {
 }
 
 impl Actor for FailsOnce {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&str>() == Some(&"fail") {
       std::panic::panic_any("the actor fails");
-    }
+    };
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.restarts.lock().unwrap().send(()).unwrap();
+    Ok(())
   }
 }
 
@@ -747,9 +782,14 @@ struct PermitHolder {
 }
 
 impl Actor for PermitHolder {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.holding.lock().unwrap().send(()).unwrap();
     self.release.lock().unwrap().recv_timeout(WAIT).expect("test releases permit holder");
+    Ok(())
   }
 }
 
@@ -760,7 +800,11 @@ struct CrossSystemSender {
 }
 
 impl Actor for CrossSystemSender {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let target = self.target.clone();
     let sender = context.self_ref();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -775,6 +819,7 @@ impl Actor for CrossSystemSender {
         .to_string()
     });
     self.sent.lock().unwrap().send(outcome).unwrap();
+    Ok(())
   }
 }
 
@@ -784,10 +829,15 @@ struct DeliveryProbe {
 }
 
 impl Actor for DeliveryProbe {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<&str>() {
       self.delivered.lock().unwrap().send((*text).to_string()).unwrap();
-    }
+    };
+    Ok(())
   }
 }
 

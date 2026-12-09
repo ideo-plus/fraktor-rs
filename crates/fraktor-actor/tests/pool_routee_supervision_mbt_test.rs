@@ -76,19 +76,24 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(props) = message.downcast_ref::<Props>() {
       let router = context.actor_of(props.clone(), "router").expect("the router starts");
       context.watch(&router);
       self.router = Some(router.clone());
       context.tell(&context.sender(), router);
-      return;
+      return Ok(());
     }
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       if self.router.as_ref() == Some(terminated.target()) {
         self.router_stopped.store(true, Ordering::SeqCst);
       }
-    }
+    };
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -101,14 +106,24 @@ struct Routed {
 }
 
 impl Actor for Routed {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(&text) = message.downcast_ref::<&'static str>() {
       panic!("{text}");
-    }
+    };
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.restarted.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 

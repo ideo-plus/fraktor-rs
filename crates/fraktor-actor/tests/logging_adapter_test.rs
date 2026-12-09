@@ -280,9 +280,13 @@ impl ActorWithMdc {
 }
 
 impl Actor for ActorWithMdc {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(log) = message.downcast_ref::<Log>() else {
-      return;
+      return Ok(());
     };
     if log.message.starts_with("No MDC") {
       // `Collections.emptyMap()`: an explicit empty context.
@@ -297,6 +301,7 @@ impl Actor for ActorWithMdc {
     self.adapter.log(log.level, log.message.as_str(), &[] as &[&str]);
 
     self.adapter.clear_mdc();
+    Ok(())
   }
 }
 

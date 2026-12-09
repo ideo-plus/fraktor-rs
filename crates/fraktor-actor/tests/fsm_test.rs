@@ -765,17 +765,30 @@ struct Wrapper {
 }
 
 impl Actor for Wrapper {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    self.machine.pre_start(context);
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.machine.pre_start(context)?;
     assert!(!self.fail_start, "the wrapper fails to start after the machine started s");
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    self.machine.receive(context, message);
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.machine.receive(context, message)?;
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
-    self.machine.post_stop_with_context(context);
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.machine.post_stop_with_context(context)?;
+    Ok(())
   }
 }
 
@@ -1008,18 +1021,31 @@ struct NumberedRestartWrapper {
 }
 
 impl Actor for NumberedRestartWrapper {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    self.machine.pre_start(context);
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.machine.pre_start(context)?;
     assert!(self.number != 2, "instance 2 wrapper fails after FSM startup returned");
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    self.machine.receive(context, message);
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.machine.receive(context, message)?;
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.lock().unwrap().push(format!("wrapper post_stop({})", self.number));
-    self.machine.post_stop_with_context(context);
+    self.machine.post_stop_with_context(context)?;
+    Ok(())
   }
 }
 
@@ -1122,17 +1148,26 @@ impl Actor for UnregisteredStateParent {
     self.strategy.clone()
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let props = self.child_props.take().expect("parent spawns its child once");
     let child = context.actor_of(props, "fsm").expect("parent spawns its child");
     context.watch(&child);
     *self.child_slot.lock().unwrap() = Some(child);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.terminated.lock().unwrap().push(terminated.target().clone());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -1182,17 +1217,30 @@ struct UnregisteredRestartWrapper {
 }
 
 impl Actor for UnregisteredRestartWrapper {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    self.machine.pre_start(context);
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.machine.pre_start(context)?;
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    self.machine.receive(context, message);
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.machine.receive(context, message)?;
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.post_stop_calls.fetch_add(1, Ordering::SeqCst);
-    self.machine.post_stop_with_context(context);
+    self.machine.post_stop_with_context(context)?;
+    Ok(())
   }
 }
 
@@ -2513,7 +2561,13 @@ impl EventSink for OrderedLogSink {
 struct IdleChild;
 
 impl Actor for IdleChild {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn machine_with_child(reason: fn() -> FsmStopReason) -> Fsm<u8, ()> {

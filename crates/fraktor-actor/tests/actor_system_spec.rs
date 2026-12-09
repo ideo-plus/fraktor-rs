@@ -179,12 +179,18 @@ struct Dying {
 }
 
 impl Actor for Dying {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"die"), "hello");
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.stopped.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -461,15 +467,21 @@ struct Terminator {
 }
 
 impl Actor for Terminator {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "run" {
       let me = context.self_ref();
       context.stop(&me);
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.stopped.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -494,7 +506,11 @@ struct Waves {
 }
 
 impl Actor for Waves {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(&count) = message.downcast_ref::<i32>() {
       self.master = Some(context.sender());
       let system = context.system();
@@ -520,25 +536,23 @@ impl Actor for Waves {
         let me = context.self_ref();
         context.stop(&me);
       }
-    }
+    };
+    Ok(())
   }
 
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    reason: &(dyn core::any::Any + Send),
+    reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
     message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(master) = &self.master {
-      let cause = reason
-        .downcast_ref::<&'static str>()
-        .map(|text| (*text).to_string())
-        .or_else(|| reason.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "<panic>".to_string());
+      let cause = reason.message().unwrap_or("<panic>");
       master.tell(format!("failed with {cause} while processing {message:?}"), context.self_ref());
     }
     let me = context.self_ref();
     context.stop(&me);
+    Ok(())
   }
 }
 

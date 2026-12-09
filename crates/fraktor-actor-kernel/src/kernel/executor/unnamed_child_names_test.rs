@@ -90,7 +90,11 @@ fn a_pool_head_names_its_later_routees_after_its_first_ones() {
 struct Spawner(Arc<Mutex<Vec<String>>>);
 
 impl Actor for Spawner {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     match message.downcast_ref::<&'static str>() {
       | Some(&"spawn") => {
         let child = context.actor_of_with_strategy(Props::empty(), SupervisorStrategy::default_strategy());
@@ -98,7 +102,8 @@ impl Actor for Spawner {
       },
       | Some(&"fail") => panic!("the spawner fails"),
       | _ => {},
-    }
+    };
+    Ok(())
   }
 }
 

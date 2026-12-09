@@ -52,7 +52,13 @@ struct ObservedTerminated {
 struct Passive;
 
 impl Actor for Passive {
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct WatcherActor {
@@ -66,7 +72,11 @@ enum WatchCmd {
 }
 
 impl Actor for WatcherActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<WatchCmd>() {
       match cmd {
         | WatchCmd::Watch(target) => {
@@ -79,7 +89,7 @@ impl Actor for WatcherActor {
           context.unwatch(target);
         },
       }
-      return;
+      return Ok(());
     }
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.probe.tell(
@@ -90,11 +100,12 @@ impl Actor for WatcherActor {
         },
         context.self_ref(),
       );
-      return;
+      return Ok(());
     }
     if let Some(custom) = message.downcast_ref::<CustomDead>() {
       self.probe.tell(custom.clone(), context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -168,10 +179,15 @@ fn r2a_event_stream_unsubscribes_cross_system_actor_on_individual_stop() {
   let sink = Arc::clone(&received);
   struct Collector(Arc<Mutex<Vec<&'static str>>>);
   impl Actor for Collector {
-    fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      _: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if let Some(ev) = message.downcast_ref::<EventA>() {
         self.0.lock().unwrap().push(ev.0);
-      }
+      };
+      Ok(())
     }
   }
   let subscriber_b = sys_b.actor_of(Props::new(move || Collector(Arc::clone(&sink))));
@@ -270,13 +286,18 @@ fn r4_event_stream_auto_unsubscribes_ask_replier_after_reply() {
     captured: Arc<Mutex<Option<ActorRef>>>,
   }
   impl Actor for SubscribeSenderActor {
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if message.downcast_ref::<&'static str>() == Some(&"ping") {
         let sender = context.sender();
         *self.captured.lock().unwrap() = Some(sender.clone());
         assert!(self.stream.subscribe(Some(sender.clone()), EventClass::of::<EventA>()));
         sender.tell("pong", context.self_ref());
-      }
+      };
+      Ok(())
     }
   }
 
@@ -413,17 +434,26 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
     held: Option<FunctionRef>,
   }
   impl Actor for HostFunctionRef {
-    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    fn pre_start(
+      &mut self,
+      context: &mut ActorContext<'_>,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       let fref = context.add_function_ref(|_: Option<&ActorRef>, _: Message| {});
       *self.out.lock().unwrap() = Some(fref.as_actor_ref());
       self.held = Some(fref);
+      Ok(())
     }
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if message.downcast_ref::<&'static str>() == Some(&"remove") {
         if let Some(fref) = self.held.take() {
           context.remove_function_ref(&fref);
         }
-      }
+      };
+      Ok(())
     }
   }
   let host_b = sys_b.actor_of(Props::new(move || HostFunctionRef { out: Arc::clone(&fref_b_out), held: None }));
@@ -461,7 +491,10 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
     out: Arc<Mutex<Option<FunctionRef>>>,
   }
   impl Actor for FunctionWatcherHost {
-    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    fn pre_start(
+      &mut self,
+      context: &mut ActorContext<'_>,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       let sink = Arc::clone(&self.sink);
       let fref = context.add_function_ref(move |_: Option<&ActorRef>, message: Message| {
         if let Some(term) = message.downcast_ref::<Terminated>() {
@@ -474,8 +507,15 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
       });
       context.function_ref_watch(&fref, &self.target);
       *self.out.lock().unwrap() = Some(fref);
+      Ok(())
     }
-    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+    fn receive(
+      &mut self,
+      _: &mut ActorContext<'_>,
+      _: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+      Ok(())
+    }
   }
   let _host_a = sys_a.actor_of(Props::new(move || FunctionWatcherHost {
     target: target_b_for_a.clone(),
@@ -559,14 +599,19 @@ fn r8_watch_ask_temporary_replier_on_reply_after_reply_and_on_timeout() {
     captured: Arc<Mutex<Option<ActorRef>>>,
   }
   impl Actor for CaptureAskActor {
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if message.downcast_ref::<&'static str>() == Some(&"hold") {
         *self.captured.lock().unwrap() = Some(context.sender());
       } else if message.downcast_ref::<&'static str>() == Some(&"reply") {
         if let Some(replier) = self.captured.lock().unwrap().take() {
           replier.tell("done", context.self_ref());
         }
-      }
+      };
+      Ok(())
     }
   }
 

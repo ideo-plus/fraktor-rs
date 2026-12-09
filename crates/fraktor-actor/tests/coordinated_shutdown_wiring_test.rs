@@ -100,7 +100,13 @@ fn a_task_of_the_last_phase_starts_before_the_system_ends() {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 // The end of the system stops the actors of `/user` before those of
@@ -531,7 +537,11 @@ fn coordinated_shutdown_terminate_while_holding_permit_does_not_deadlock_with_ac
   }
 
   impl Actor for TerminateInReceiveActor {
-    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+    fn receive(
+      &mut self,
+      _: &mut ActorContext<'_>,
+      _: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if let Some(tx) = self.proceed_tx.take() {
         let _ = tx.send(());
       }
@@ -543,7 +553,8 @@ fn coordinated_shutdown_terminate_while_holding_permit_does_not_deadlock_with_ac
       *self.slot.lock().unwrap() = Some(sys);
       if let Some(tx) = self.done_tx.take() {
         let _ = tx.send(());
-      }
+      };
+      Ok(())
     }
   }
 
@@ -696,10 +707,15 @@ fn coordinated_shutdown_nested_tell_wake_does_not_deadlock_with_inline_bootstrap
   }
 
   impl Actor for WakingActor {
-    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+    fn receive(
+      &mut self,
+      _: &mut ActorContext<'_>,
+      _: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if let Some(waker) = self.waker_slot.lock().unwrap().take() {
         waker.wake();
-      }
+      };
+      Ok(())
     }
   }
 

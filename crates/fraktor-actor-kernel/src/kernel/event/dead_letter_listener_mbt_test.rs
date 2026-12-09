@@ -379,7 +379,13 @@ const INFO_BUDGET: usize = 16;
 struct InfoSubscriber;
 
 impl Actor for InfoSubscriber {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 #[derive(Default)]

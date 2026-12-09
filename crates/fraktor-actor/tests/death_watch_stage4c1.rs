@@ -36,7 +36,13 @@ const WAIT_TIMEOUT: Duration = Duration::from_millis(200);
 struct Passive;
 
 impl Actor for Passive {
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,7 +98,11 @@ struct WatchTargetActor {
 }
 
 impl Actor for WatchTargetActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<&'static str>() {
       match *cmd {
         | "watch" => {
@@ -104,7 +114,7 @@ impl Actor for WatchTargetActor {
         },
         | _ => {},
       }
-      return;
+      return Ok(());
     }
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       context.tell(
@@ -116,7 +126,8 @@ impl Actor for WatchTargetActor {
           sender: context.sender(),
         },
       );
-    }
+    };
+    Ok(())
   }
 }
 
@@ -130,7 +141,11 @@ struct UnwatchDriver {
 }
 
 impl Actor for UnwatchDriver {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<UnwatchCmd>() {
       match cmd {
         | UnwatchCmd::WatchThenUnwatch(target) => {
@@ -145,11 +160,12 @@ impl Actor for UnwatchDriver {
           context.tell(&self.probe, "done_stopping");
         },
       }
-      return;
+      return Ok(());
     }
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       context.tell(&self.probe, terminated.clone());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -158,7 +174,11 @@ struct SelfWatcher {
 }
 
 impl Actor for SelfWatcher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<&'static str>() {
       let me = context.self_ref();
       match *cmd {
@@ -174,7 +194,8 @@ impl Actor for SelfWatcher {
         },
         | _ => {},
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -183,16 +204,21 @@ struct DeadLettersWatcher {
 }
 
 impl Actor for DeadLettersWatcher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some("watch_dead_letters") = message.downcast_ref::<&'static str>().copied() {
       let dl = context.dead_letters();
       context.watch(&dl);
       context.tell(&self.probe, "watched");
-      return;
+      return Ok(());
     }
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       context.tell(&self.probe, terminated.clone());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -203,7 +229,11 @@ struct CustomStashWatcher {
 }
 
 impl Actor for CustomStashWatcher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<&'static str>().copied() {
       match cmd {
         | "watch_with" => {
@@ -216,7 +246,7 @@ impl Actor for CustomStashWatcher {
         },
         | _ => {},
       }
-      return;
+      return Ok(());
     }
     if let Some(notice) = message.downcast_ref::<CustomNotice>() {
       let sender = context.sender();
@@ -226,11 +256,12 @@ impl Actor for CustomStashWatcher {
       } else {
         context.tell(&self.probe, CustomEvent::Delivered(notice.0, sender));
       }
-      return;
+      return Ok(());
     }
     if message.is::<Terminated>() {
       context.tell(&self.probe, CustomEvent::UnexpectedTerminated);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -240,7 +271,11 @@ struct CellParentWatcher {
 }
 
 impl Actor for CellParentWatcher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<&'static str>().copied() {
       match cmd {
         | "spawn_and_watch" => {
@@ -256,7 +291,7 @@ impl Actor for CellParentWatcher {
         },
         | _ => {},
       }
-      return;
+      return Ok(());
     }
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       let sender = context.sender();
@@ -275,7 +310,8 @@ impl Actor for CellParentWatcher {
           respawned_differs,
         },
       );
-    }
+    };
+    Ok(())
   }
 }
 

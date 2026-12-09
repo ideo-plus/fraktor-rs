@@ -51,17 +51,33 @@ mod temp_container_mbt_test;
 struct NoOp;
 
 impl Actor for NoOp {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct Parent;
 
 impl Actor for Parent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     context.actor_of(Props::new(|| NoOp), "c21").expect("c21 starts");
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct Relay {
@@ -69,8 +85,13 @@ struct Relay {
 }
 
 impl Actor for Relay {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.selection.forward(message, context);
+    Ok(())
   }
 }
 
@@ -79,8 +100,13 @@ struct Recorder {
 }
 
 impl Actor for Recorder {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.senders.lock().push(context.sender());
+    Ok(())
   }
 }
 
@@ -203,10 +229,15 @@ struct DeadLetterRecorder {
 }
 
 impl Actor for DeadLetterRecorder {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(letter) = message.downcast_ref::<crate::kernel::actor::DeadLetter>() {
       self.recipients.lock().push(letter.recipient().path().to_string_without_address());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -331,8 +362,13 @@ struct Selector {
 }
 
 impl Actor for Selector {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.selections.lock().push(context.actor_selection_from_string("child"));
+    Ok(())
   }
 }
 
@@ -341,11 +377,21 @@ struct ParentOf {
 }
 
 impl Actor for ParentOf {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     context.actor_of(self.child.clone(), "child").expect("child starts");
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 #[test]
@@ -404,12 +450,21 @@ struct SelectorParent {
 }
 
 impl Actor for SelectorParent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     context.actor_of(self.child.clone(), "child").expect("child starts");
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.selections.lock().push(context.actor_selection_from_string("child"));
+    Ok(())
   }
 }
 
@@ -505,14 +560,23 @@ struct SelfRecorder {
 }
 
 impl Actor for SelfRecorder {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(child) = self.child.clone() {
       context.actor_of(child, "c").expect("the child starts");
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.seen.lock().push(context.self_ref());
+    Ok(())
   }
 }
 

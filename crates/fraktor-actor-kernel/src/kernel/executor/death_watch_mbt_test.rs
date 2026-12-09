@@ -249,12 +249,17 @@ struct Cell {
 const FAIL: &str = "fail";
 
 impl Actor for Cell {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     assert!(message != FAIL, "{} fails (expected)", self.name);
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       let watchee = name_of(&self.names, terminated.target());
       self.delivered.lock().unwrap().push((self.name.to_string(), watchee));
-    }
+    };
+    Ok(())
   }
 }
 

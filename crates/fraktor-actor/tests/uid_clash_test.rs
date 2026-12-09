@@ -116,7 +116,11 @@ struct RestartedActor {
 }
 
 impl Actor for RestartedActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<PleaseRestart>().is_none(), "restart");
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       record_termination(&self.shared, terminated);
@@ -127,21 +131,26 @@ impl Actor for RestartedActor {
     if message.downcast_ref::<PingMyself>().is_some() {
       let self_ref = context.self_ref();
       context.tell(&self_ref, RestartedSafely);
-      return;
+      return Ok(());
     }
     if message.downcast_ref::<RestartedSafely>().is_some() {
       let driver = self.driver.clone();
       context.tell(&driver, RestartedSafely);
-    }
+    };
+    Ok(())
   }
 
   // Original: `preStart` creates and watches the grandchild.
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let child = match context.actor_of(Props::new(|| EmptyActor), "child") {
       | Ok(child) => child,
       | Err(error) => panic!("the restarted actor could not start its child: {error}"),
     };
     let _ = context.watch(&child);
+    Ok(())
   }
 
   // Original: `preRestart` saves the old child, unwatches it, and stops it.
@@ -152,21 +161,26 @@ impl Actor for RestartedActor {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     for child in context.children() {
       *self.shared.old_actor.lock().expect("the old actor slot is not poisoned") = Some(child.clone());
       context.unwatch(&child);
       context.stop(&child);
     }
+    Ok(())
   }
 
   // Original: `postRestart` watches the colliding reference and pings itself.
   //
   // `stopped_noop_ref` refuses an actor that is still live, so a watch of a
   // still-live child is a test failure rather than a silent pass.
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let old = self.shared.old_actor.lock().expect("the old actor slot is not poisoned").clone();
     let old = old.expect("pre_restart saved the old child");
     let colliding = create_colliding_ref(context, &old);
@@ -175,6 +189,7 @@ impl Actor for RestartedActor {
     let _ = context.watch(&colliding);
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
+    Ok(())
   }
 }
 
@@ -182,7 +197,13 @@ impl Actor for RestartedActor {
 struct EmptyActor;
 
 impl Actor for EmptyActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 // Original: `class RestartingActor(probe: ActorRef)`. It owns the restarted
@@ -200,16 +221,21 @@ struct RestartingActor {
 }
 
 impl Actor for RestartingActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<PleaseRestart>().is_some() {
       let child = self.restarted_one.clone().expect("pre_start created the restarted child");
       context.tell(&child, PleaseRestart);
-      return;
+      return Ok(());
     }
     if message.downcast_ref::<RestartedSafely>().is_some() {
       let probe = self.probe.clone();
       context.tell(&probe, RestartedSafely);
-    }
+    };
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -229,7 +255,10 @@ impl Actor for RestartingActor {
 
   // The original creates the child in its constructor; the port's hooks run
   // after the strategy is read, so the child is started here exactly once.
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let driver = context.self_ref();
     let props = Props::new({
       let shared = Arc::clone(&self.shared);
@@ -240,6 +269,7 @@ impl Actor for RestartingActor {
       | Err(error) => panic!("the parent could not start the restarted child: {error}"),
     };
     self.restarted_one = Some(child);
+    Ok(())
   }
 }
 

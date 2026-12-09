@@ -133,18 +133,28 @@ struct Member {
 }
 
 impl Actor for Member {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"die"), "hello");
+    Ok(())
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(child) = self.child {
       context.actor_of(member(child, None, &self.log), child).expect("the child is started");
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.lock().unwrap().push(format!("{}:post_stop", self.name));
+    Ok(())
   }
 }
 
@@ -592,16 +602,27 @@ struct OrderedMember {
 }
 
 impl Actor for OrderedMember {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
-
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    if let Some(child) = self.child {
-      context.actor_of(ordered_member(child, None, &self.log), child).expect("the child is started");
-    }
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    if let Some(child) = self.child {
+      context.actor_of(ordered_member(child, None, &self.log), child).expect("the child is started");
+    };
+    Ok(())
+  }
+
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.lock().unwrap().push(format!("post_stop:{}", self.name));
+    Ok(())
   }
 }
 
@@ -779,14 +800,20 @@ struct GuardianStopper {
 }
 
 impl Actor for GuardianStopper {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(target) = message.downcast_ref::<ActorRef>() {
       context.stop(target);
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.lock().unwrap().push(format!("{}:post_stop", self.name));
+    Ok(())
   }
 }
 

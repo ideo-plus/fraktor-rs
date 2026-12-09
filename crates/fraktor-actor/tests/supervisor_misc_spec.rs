@@ -85,7 +85,13 @@ fn text_of(message: &Message) -> Option<&'static str> {
 struct EmptyActor;
 
 impl Actor for EmptyActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn empty_props() -> Props {
@@ -109,9 +115,13 @@ impl Actor for SupervisorActor {
   // The original asks for a child with no name, so each child gets its own
   // generated name. The port's `actor_of` takes a name, so the supervisor
   // hands out a distinct one per request.
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
-      return;
+      return Ok(());
     };
     let name = format!("worker-{}", self.created);
     self.created += 1;
@@ -121,6 +131,7 @@ impl Actor for SupervisorActor {
       | Err(error) => panic!("the supervisor could not start its child: {error}"),
     };
     context.sender().tell(child, context.self_ref());
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -130,9 +141,10 @@ impl Actor for SupervisorActor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
   }
 }
 
@@ -145,19 +157,29 @@ struct RestartCountingWorker {
 }
 
 impl Actor for RestartCountingWorker {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     match text_of(&message) {
       | Some("status") => context.sender().tell("OK", context.self_ref()),
       | _ => {
         let self_ref = context.self_ref();
         context.stop(&self_ref);
       },
-    }
+    };
+    Ok(())
   }
 
   // Original: `override def postRestart(cause: Throwable): Unit = { countDownLatch.countDown() }`
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.restarts.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -176,16 +198,25 @@ struct NamedChildInConstructor {
 }
 
 impl Actor for NamedChildInConstructor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(reason) = message.downcast_ref::<TestException>() {
       panic!("{}", reason.message);
-    }
+    };
+    Ok(())
   }
 
   // Original: `override def preStart(): Unit = testActor ! "preStart"`
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.actor_of(empty_props(), "bob").expect("the constructor must create bob before reporting preStart");
     self.test_actor.tell("preStart", self.test_actor.clone());
+    Ok(())
   }
 }
 
@@ -207,24 +238,32 @@ struct RecreateChildWhenTerminated {
 
 impl Actor for RecreateChildWhenTerminated {
   // Original: `val kid = context.watch(context.actorOf(Props.empty, "foo"))`
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let kid = match context.actor_of(empty_props(), "foo") {
       | Ok(kid) => kid,
       | Err(error) => panic!("the parent could not start its kid: {error}"),
     };
     self.kid = Some(context.watch(&kid));
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if text_of(&message) == Some("engage") {
       let kid = self.kid.clone().expect("the kid was created in pre_start");
       context.stop(&kid);
-      return;
+      return Ok(());
     }
     if let Some(terminated) = message.downcast_ref::<fraktor_actor_kernel::kernel::actor::Terminated>() {
       let kid = self.kid.clone().expect("the kid was created in pre_start");
       if terminated.target() != &kid {
-        return;
+        return Ok(());
       }
       let created = context.actor_of(empty_props(), "foo");
       let result = match created {
@@ -232,7 +271,8 @@ impl Actor for RecreateChildWhenTerminated {
         | Ok(new_kid) => classify_recreated_kid(context, &kid, &new_kid),
       };
       self.test_actor.tell(result, self.test_actor.clone());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -264,9 +304,13 @@ struct RejectDuplicateChildName {
 
 impl Actor for RejectDuplicateChildName {
   // Original: `case "engage" => try { ... } catch { case _: InvalidActorNameException => testActor ! "green" }`
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if text_of(&message) != Some("engage") {
-      return;
+      return Ok(());
     }
     let kid = match context.actor_of(empty_props(), "foo") {
       | Ok(kid) => kid,
@@ -281,6 +325,7 @@ impl Actor for RejectDuplicateChildName {
       | Ok(_) => String::from("red"),
     };
     self.test_actor.tell(result, self.test_actor.clone());
+    Ok(())
   }
 }
 
@@ -293,15 +338,20 @@ struct RecreateChildInFaultHandling {
 }
 
 impl Actor for RecreateChildInFaultHandling {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if text_of(&message) != Some("engage") {
-      return;
+      return Ok(());
     }
     let child = match context.actor_of(empty_props(), "Robert") {
       | Ok(child) => child,
       | Err(error) => panic!("the parent could not start Robert: {error}"),
     };
     context.stop(&child);
+    Ok(())
   }
 
   // Original: `override val supervisorStrategy = new OneForOneStrategy()(...) {
@@ -334,15 +384,20 @@ struct FailingChildAsSender {
 }
 
 impl Actor for FailingChildAsSender {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if text_of(&message) != Some("doit") {
-      return;
+      return Ok(());
     }
     let child = match context.actor_of(empty_props(), "child") {
       | Ok(child) => child,
       | Err(error) => panic!("the parent could not start child: {error}"),
     };
     child.tell(Kill, context.self_ref());
+    Ok(())
   }
 
   // Original: `override val supervisorStrategy = OneForOneStrategy() {
@@ -497,12 +552,21 @@ struct StartsNamedChildWithOccupiedName {
 }
 
 impl Actor for StartsNamedChildWithOccupiedName {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.actor_of(empty_props(), "bob").expect("the fixture must occupy bob first");
-    self.actor.pre_start(context);
+    self.actor.pre_start(context)
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 #[test]

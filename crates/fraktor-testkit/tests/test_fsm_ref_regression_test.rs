@@ -639,7 +639,11 @@ struct Reader {
 }
 
 impl Actor for Reader {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let read = if self.from_another_thread {
       let fsm = self.fsm.clone();
       std::thread::spawn(move || read_timer(&fsm)).join().expect("the reading thread ends")
@@ -647,6 +651,7 @@ impl Actor for Reader {
       read_timer(&self.fsm)
     };
     self.log.lock().unwrap().push(read);
+    Ok(())
   }
 }
 
@@ -862,7 +867,11 @@ struct StateWriter {
 }
 
 impl Actor for StateWriter {
-  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let &(state, data) = message.downcast_ref::<StateSnapshot>().expect("a set_state input");
     let set_state =
       || catch_unwind(AssertUnwindSafe(|| self.target.set_state(Some(state), Some(data), None))).map_err(panic_text);
@@ -873,6 +882,7 @@ impl Actor for StateWriter {
     };
     let snapshot = result.map(|()| (self.target.state_name(), self.target.state_data()));
     self.observed.send(snapshot).unwrap();
+    Ok(())
   }
 }
 
@@ -1419,7 +1429,13 @@ struct StrategySupervisor {
 }
 
 impl Actor for StrategySupervisor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     self.strategy.clone()
@@ -1432,21 +1448,37 @@ struct NestedParentSpawner {
 }
 
 impl Actor for NestedParentSpawner {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let strategy = self.child_strategy.clone();
     let child = context
       .actor_of(Props::new(move || StrategySupervisor { strategy: strategy.clone() }), "nested-parent")
       .expect("nested parent starts");
     *self.child_slot.lock().expect("slot lock") = Some(child);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct IdleActor;
 
 impl Actor for IdleActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn panicking_fsm() -> Fsm<u8, ()> {

@@ -372,7 +372,10 @@ struct Node {
 }
 
 impl Actor for Node {
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let ok = {
       let mut script = self.shared.lock().unwrap();
       let ok = script.starts.get_mut(self.name).and_then(VecDeque::pop_front).unwrap_or(true);
@@ -383,19 +386,25 @@ impl Actor for Node {
       ok
     };
     assert!(ok, "the start failed");
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let fails = self.shared.lock().unwrap().receives.get_mut(self.name).and_then(VecDeque::pop_front).unwrap_or(false);
     assert!(!fails, "the receive failed");
+    Ok(())
   }
 
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &crate::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let returns = {
       let mut script = self.shared.lock().unwrap();
       let returns = script.pre_restarts.get_mut(self.name).and_then(VecDeque::pop_front).unwrap_or(true);
@@ -405,17 +414,23 @@ impl Actor for Node {
       returns
     };
     assert!(returns, "the pre_restart failed");
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let mut script = self.shared.lock().unwrap();
     let counts = script.counts(self.name);
     counts.inst = true;
     counts.instance += 1;
     counts.restarts += 1;
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let throws = {
       let mut script = self.shared.lock().unwrap();
       let counts = script.counts(self.name);
@@ -426,6 +441,7 @@ impl Actor for Node {
       throws
     };
     assert!(!throws, "{POST_STOP_FAILURE}");
+    Ok(())
   }
 
   // Pekko's handleFailure asks the parent's own supervisorStrategy. Under a

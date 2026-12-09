@@ -56,7 +56,6 @@
 //! restarts on `DeathPactException`) must not replay.
 
 use alloc::{format, string::String};
-use core::any::Any;
 
 use quint_connect::{
   runner::{run_test, Config, RunConfig},
@@ -181,25 +180,42 @@ struct Monitor {
 }
 
 impl Actor for Monitor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       match self.watch_mode {
         | WatchMode::Watch => context.watch(target),
         | WatchMode::WatchWithCustom => context.watch_with(target, CustomNotice),
       };
-      return;
+      return Ok(());
     }
     if self.handler == HandlerMode::HandlesTerminated && message.is::<Terminated>() {
       self.recorded.lock().handled += 1;
-      return;
+      return Ok(());
     }
     context.unhandled(message);
+    Ok(())
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &crate::kernel::actor::supervision::FailureCause,
+    _message: Option<&Message>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.recorded.lock().restarts += 1;
+    Ok(())
   }
 }
 
@@ -211,11 +227,21 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let monitor = context.actor_of(self.monitor_props.clone(), "monitor").expect("the supervisor starts the monitor");
     *self.monitor.lock() = Some(monitor);
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -228,12 +254,17 @@ struct Observer {
 }
 
 impl Actor for Observer {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       context.watch(target);
     } else if message.is::<Terminated>() {
       self.recorded.lock().observer_terminated += 1;
-    }
+    };
+    Ok(())
   }
 }
 

@@ -64,7 +64,11 @@ struct RecordingActor {
 }
 
 impl Actor for RecordingActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(&value) = message.downcast_ref::<i64>() {
       // Exercise a reentrant system API call (`Executor::lend`) while running
       // under per-actor `ctdLock` (even when another thread holds the permit).
@@ -72,7 +76,8 @@ impl Actor for RecordingActor {
       let mut log = self.log.lock().unwrap();
       log.messages.push(value);
       log.threads.push(thread::current().id());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -89,7 +94,11 @@ struct RelayActor {
 }
 
 impl Actor for RelayActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let target = self.target.clone();
     let target_log = Arc::clone(&self.target_log);
     let (done_tx, done_rx) = channel();
@@ -106,7 +115,8 @@ impl Actor for RelayActor {
     if let Ok(observed) = done_rx.recv_timeout(WAIT) {
       handle.join().expect("relay sender thread must not panic");
       *self.outcome.lock().unwrap() = Some(observed);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -154,9 +164,14 @@ struct BlockerActor {
 }
 
 impl Actor for BlockerActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.entered.lock().unwrap().send(()).unwrap();
     self.release.lock().unwrap().recv_timeout(WAIT).expect("test releases blocker");
+    Ok(())
   }
 }
 
@@ -166,7 +181,10 @@ struct FailingParent {
 }
 
 impl Actor for FailingParent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let log = Arc::clone(&self.target_log);
     let target = context
       .actor_of(
@@ -175,10 +193,16 @@ impl Actor for FailingParent {
       )
       .expect("target starts");
     *self.target_slot.lock().unwrap() = Some(target);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message != "fail", "parent fails on purpose to suspend child");
+    Ok(())
   }
 }
 
@@ -195,7 +219,10 @@ struct ResumingGrandParent {
 }
 
 impl Actor for ResumingGrandParent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let target_log = Arc::clone(&self.target_log);
     let target_slot = Arc::clone(&self.target_slot);
     let parent = context
@@ -209,9 +236,16 @@ impl Actor for ResumingGrandParent {
       )
       .expect("parent starts");
     *self.parent_slot.lock().unwrap() = Some(parent);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     let target_slot = Arc::clone(&self.target_slot);
@@ -335,7 +369,13 @@ fn resume_after_deferral_and_suspend_drains_queued_messages_on_resuming_thread()
 struct IdleActor;
 
 impl Actor for IdleActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct SendDuringSpawnSink {

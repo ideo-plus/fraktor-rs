@@ -68,25 +68,30 @@ impl MyLog {
 }
 
 impl Actor for MyLog {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(initialize) = message.downcast_ref::<InitializeLogger>() {
       let bus = initialize.bus();
       bus.subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>());
       let sender = context.sender();
       context.tell(&sender, LoggerInitialized);
-      return;
+      return Ok(());
     }
     if let Some(set_target) = message.downcast_ref::<SetTarget>() {
       self.destination = Some(set_target.target.clone());
       let target = set_target.target.clone();
       context.tell(&target, Message::new("OK"));
-      return;
+      return Ok(());
     }
     if message.is::<Debug>() || message.is::<Info>() || message.is::<Warning>() || message.is::<Error>() {
       if let Some(destination) = self.destination.clone() {
         context.tell(&destination, message);
       }
-    }
+    };
+    Ok(())
   }
 }
 

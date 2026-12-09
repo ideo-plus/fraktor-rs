@@ -79,7 +79,11 @@ impl Stasher {
 }
 
 impl Actor for Stasher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     match text_of(&message) {
       | "crash" => panic!("crash (expected)"),
       | "ping" if !self.forwarding => context.tell(&self.probe, "pong"),
@@ -89,11 +93,17 @@ impl Actor for Stasher {
       },
       | _ if !self.forwarding => context.stash(),
       | _ => context.tell(&self.probe, message),
-    }
+    };
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.forwarding = true;
+    Ok(())
   }
 }
 
@@ -105,10 +115,15 @@ struct Burst {
 }
 
 impl Actor for Burst {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     for text in self.texts {
       context.tell(&self.target, *text);
     }
+    Ok(())
   }
 }
 
@@ -256,20 +271,34 @@ impl TerminatedStasher {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 impl Actor for TerminatedStasher {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let watched = context.actor_of(Props::new(|| Idle), "watched").expect("the child name is free");
     context.watch(&watched);
     context.stop(&watched);
     self.watched = Some(watched);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if !message.is::<Terminated>() {
-      return;
+      return Ok(());
     }
     if !self.stashed {
       context.stash();
@@ -281,6 +310,7 @@ impl Actor for TerminatedStasher {
       }
     }
     context.tell(&self.probe, "terminated");
+    Ok(())
   }
 }
 
@@ -318,13 +348,17 @@ struct RepeatWatcher {
 }
 
 impl Actor for RepeatWatcher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(notice) = message.downcast_ref::<Terminated>() else {
       for target in self.targets.clone() {
         context.watch(&target);
       }
       context.tell(&self.probe, "watching");
-      return;
+      return Ok(());
     };
     let index = self.targets.iter().position(|target| target == notice.target()).expect("a watched target");
     self.notices[index] += 1;
@@ -345,7 +379,8 @@ impl Actor for RepeatWatcher {
         self.replayed.lock().unwrap().push(notice.target().clone());
         context.tell(&self.probe, "replayed");
       },
-    }
+    };
+    Ok(())
   }
 }
 
@@ -405,7 +440,11 @@ struct Restasher {
 }
 
 impl Actor for Restasher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.deliveries += 1;
     if self.deliveries == 1 {
       context.stash();
@@ -414,6 +453,7 @@ impl Actor for Restasher {
       context.unstash_all();
     }
     context.tell(&self.probe, message);
+    Ok(())
   }
 }
 
@@ -440,16 +480,25 @@ struct UnstashOnStop {
 }
 
 impl Actor for UnstashOnStop {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "ping" {
       context.tell(&self.probe, "pong");
     } else {
       context.stash();
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.unstash_all();
+    Ok(())
   }
 }
 

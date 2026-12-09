@@ -96,7 +96,13 @@ fn read_report(message: &Message) -> Option<Routed> {
 struct Sink;
 
 impl Actor for Sink {
-  fn receive(&mut self, _context: &mut crate::kernel::actor::ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut crate::kernel::actor::ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn new_executor() -> Executor {

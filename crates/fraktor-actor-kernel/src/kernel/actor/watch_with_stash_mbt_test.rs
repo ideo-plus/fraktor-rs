@@ -89,7 +89,11 @@ struct WatchStashActor {
 }
 
 impl Actor for WatchStashActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(control) = message.downcast_ref::<Control>() {
       match control {
         | Control::WatchWith => {
@@ -130,6 +134,7 @@ impl Actor for WatchStashActor {
     seen.watching = context.is_watching(&self.target);
     seen.stashing = self.stashing;
     seen.stashed_count = self.stashed_count;
+    Ok(())
   }
 }
 
