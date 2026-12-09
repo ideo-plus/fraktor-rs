@@ -3404,7 +3404,7 @@ impl SharedTables {
       if let Some(gate) = gate.upgrade() {
         Executor::lend(&gate, |executor| {
           if let Some(pool) = executor.manual.pool() {
-            pool.publish_once(|| executor.publish_rejected_registration());
+            pool.publish_once(executor.effective_context_id(), || executor.publish_rejected_registration());
           }
         });
       }
@@ -6320,6 +6320,7 @@ impl SharedTables {
     Self::flush_deferred_replies(cell);
     self.clear_receive_timeout(target.key());
     let (removed_entry, removed_parents) = self.inner.with(|s| {
+      s.hook_child_creation_refused.remove(&target.key());
       let entry = s.actors.remove(&target.key());
       let mut kept = Vec::with_capacity(s.ref_parents.len());
       let mut dropped = Vec::new();
@@ -6362,6 +6363,7 @@ impl SharedTables {
       self.notify_non_cell_watchers(parent, true, false);
       self.run_termination_callbacks(parent);
       let dropped: Vec<ParentEntry> = self.inner.with(|s| {
+        s.hook_child_creation_refused.remove(&parent.key());
         let mut kept = Vec::with_capacity(s.ref_parents.len());
         let mut dropped = Vec::new();
         for entry in core::mem::take(&mut s.ref_parents) {
@@ -6950,12 +6952,26 @@ impl SharedTables {
     first_failure.zip(catcher)
   }
 
+  /// Returns the effective execution context ID, preferring the execution host
+  /// and falling back to the shard boundary's reentry context ID (matching
+  /// `GatedExecutor::declared_context`).
+  fn effective_context_id(&self) -> Option<usize> {
+    crate::kernel::execution_host::context_id()
+      .or_else(|| self.boundary_reentry_context_id())
+      .filter(|context| *context != usize::MAX)
+  }
+
+  /// Returns the map key for per-context state in [`ExecutorState`].
+  fn effective_context_key(&self) -> usize {
+    self.effective_context_id().unwrap_or(0)
+  }
+
   /// Keeps `payload` for the current execution context's outermost call,
   /// unless an earlier failure is kept for this context already. A later value
   /// is dropped by [`Self::drop_caught`], outside every lock, so its own `Drop`
   /// cannot unwind through the stop.
   fn keep_termination_callback_failure(&self, payload: Box<dyn core::any::Any + Send>, catcher: &dyn FailureCatcher) {
-    let context = crate::kernel::execution_host::context_id().unwrap_or(0);
+    let context = self.effective_context_key();
     let later = self.inner.with(|s| match s.termination_callback_failures.entry(context) {
       | alloc::collections::btree_map::Entry::Occupied(_) => Some(payload),
       | alloc::collections::btree_map::Entry::Vacant(slot) => {
@@ -7055,6 +7071,7 @@ impl SharedTables {
     self.notify_non_cell_watchers(target, true, false);
     self.run_termination_callbacks(target);
     let dropped_ref_parents: Vec<ParentEntry> = self.inner.with(|s| {
+      s.hook_child_creation_refused.remove(&target.key());
       let mut kept = Vec::with_capacity(s.ref_parents.len());
       let mut dropped = Vec::new();
       for entry in core::mem::take(&mut s.ref_parents) {
@@ -9079,7 +9096,7 @@ impl SharedTables {
     if self.user_guardian_cannot_decide() {
       return;
     }
-    let context = crate::kernel::execution_host::context_id().unwrap_or(0);
+    let context = self.effective_context_key();
     let after_run = self.inner.with(|s| {
       let stack = s.run_returned.entry(context).or_default();
       if stack.is_empty() {
@@ -10433,7 +10450,7 @@ impl Executor {
     work: impl FnOnce(&Executor) -> R,
   ) -> R {
     let executor = gate.executor();
-    let context = declared.or_else(crate::kernel::execution_host::context_id).unwrap_or(0);
+    let context = declared.filter(|c| *c != usize::MAX).or_else(|| executor.effective_context_id()).unwrap_or(0);
     let failure_on_unwind = TerminationCallbackFailureOnUnwind { shared: executor, context };
     let holder = gate.record_holder(declared);
     let result = match crate::kernel::execution_host::catch_unwind(|| {
@@ -10585,7 +10602,7 @@ struct InRunGuard<'a> {
 
 impl<'a> InRunGuard<'a> {
   fn enter(shared: &'a SharedTables) -> Self {
-    let context = crate::kernel::execution_host::context_id().unwrap_or(0);
+    let context = shared.effective_context_key();
     shared.inner.with(|s| {
       s.in_run_depth += 1;
       s.run_returned.entry(context).or_default().push(None);

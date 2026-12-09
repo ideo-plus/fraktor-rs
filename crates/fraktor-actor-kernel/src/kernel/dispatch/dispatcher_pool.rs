@@ -159,16 +159,14 @@ impl DispatcherPool {
   }
 
   /// Runs `publish` unless a report of a refusal is being published already
-  /// on the calling execution context (#1564, C6).
+  /// on `context` (#1564, C6).
   ///
   /// Keyed per execution context ID (mirroring `DispatchFailureReporting`), so
   /// a nested refusal on the same context is suppressed while an independent
-  /// refusal on another thread/context is still reported.
-  pub(crate) fn publish_once(&self, publish: impl FnOnce()) {
-    self.publish_once_on(crate::kernel::execution_host::context_id(), publish);
-  }
-
-  fn publish_once_on(&self, context: Option<usize>, publish: impl FnOnce()) {
+  /// refusal on another thread/context is still reported. Callers resolve the
+  /// effective context ID from the execution host with fallback to the
+  /// boundary's reentry context ID.
+  pub(crate) fn publish_once(&self, context: Option<usize>, publish: impl FnOnce()) {
     let Some(context) = context.filter(|context| *context != NO_CONTEXT) else {
       publish();
       return;

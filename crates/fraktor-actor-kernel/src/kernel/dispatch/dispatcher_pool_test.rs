@@ -130,14 +130,14 @@ fn publish_once_suppresses_same_context_reentry_but_allows_other_context() {
   let pool = pool();
   let same_count = AtomicUsize::new(0);
   let other_count = AtomicUsize::new(0);
-  pool.publish_once_on(Some(11), || {
+  pool.publish_once(Some(11), || {
     same_count.fetch_add(1, Ordering::AcqRel);
     // Nested report on the same context must be suppressed.
-    pool.publish_once_on(Some(11), || {
+    pool.publish_once(Some(11), || {
       same_count.fetch_add(1, Ordering::AcqRel);
     });
     // Independent report on another context must still run.
-    pool.publish_once_on(Some(22), || {
+    pool.publish_once(Some(22), || {
       other_count.fetch_add(1, Ordering::AcqRel);
     });
   });
@@ -146,10 +146,10 @@ fn publish_once_suppresses_same_context_reentry_but_allows_other_context() {
 
   // Unwinding releases the context so a later report on the same context runs again.
   let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    pool.publish_once_on(Some(11), || panic!("report failure"));
+    pool.publish_once(Some(11), || panic!("report failure"));
   }));
   assert!(unwound.is_err());
-  pool.publish_once_on(Some(11), || {
+  pool.publish_once(Some(11), || {
     same_count.fetch_add(1, Ordering::AcqRel);
   });
   assert_eq!(same_count.load(Ordering::Acquire), 2, "unwind freed context 11");
