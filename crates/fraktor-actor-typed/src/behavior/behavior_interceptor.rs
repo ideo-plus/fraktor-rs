@@ -16,13 +16,14 @@
 
 //! A wrapper that sees the inputs of a behavior first.
 
-use core::any::Any;
+use core::any::{Any, TypeId};
 
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 
 use crate::{
   behavior::{Behavior, PreStartTarget, ReceiveTarget, Signal, SignalTarget},
   context::ActorContext,
+  internal::supervision::SupervisorSignal,
 };
 
 /// Sees the start, the messages and the signals of a behavior before it does.
@@ -84,5 +85,26 @@ pub trait BehaviorInterceptor<T: 'static>: Any + Send + Sync {
   /// Mirrors `isSame`. The default is identity.
   fn is_same(&self, other: &dyn BehaviorInterceptor<T>) -> bool {
     core::ptr::addr_eq(self as *const Self, other as *const dyn BehaviorInterceptor<T>)
+  }
+
+  /// Delivers an internal supervision timer signal through the interceptor stack.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when restarting or replaying stashed inputs fails.
+  #[doc(hidden)]
+  fn around_supervisor_signal(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    signal: SupervisorSignal,
+    target: &Behavior<T>,
+  ) -> Result<Behavior<T>, ActorError> {
+    target.interpret_supervisor_signal(ctx, signal)
+  }
+
+  /// Returns the target error matcher when this interceptor is a typed supervisor.
+  #[doc(hidden)]
+  fn supervisor_matcher(&self) -> Option<Option<TypeId>> {
+    None
   }
 }

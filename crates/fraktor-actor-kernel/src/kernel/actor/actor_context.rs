@@ -629,6 +629,12 @@ impl<'a> ActorContext<'a> {
     self.shared.publish_debug(&source, message);
   }
 
+  /// Returns the monotonic elapsed time from the system clock, when available.
+  #[must_use]
+  pub fn monotonic_time(&self) -> Option<core::time::Duration> {
+    self.shared.fsm_clock_source().now_opt()
+  }
+
   /// Returns the time source a handler reads to record when it asked
   /// for a timer, so the deadline counts from the call.
   pub(crate) fn fsm_clock_source(&self) -> crate::kernel::executor::FsmClockSource {

@@ -34,14 +34,32 @@ use fraktor_actor_kernel::kernel::{actor::actor_system::Settings as ClassicSetti
 #[derive(Clone)]
 pub struct Settings {
   classic_settings: ClassicSettings,
+  restart_stash_capacity: usize,
 }
 
 impl Settings {
+  /// Default capacity of the supervision restart stash (`pekko.actor.typed.restart-stash-capacity`).
+  pub const DEFAULT_RESTART_STASH_CAPACITY: usize = 1000;
+
   /// Creates the typed settings over `classic_settings`.
   ///
   /// Mirrors `new Settings(settings: classic.ActorSystem.Settings)`.
   pub fn new(classic_settings: ClassicSettings) -> Self {
-    Self { classic_settings }
+    Self { classic_settings, restart_stash_capacity: Self::DEFAULT_RESTART_STASH_CAPACITY }
+  }
+
+  /// Returns the default stash capacity used by typed restart supervisors.
+  #[must_use]
+  pub const fn restart_stash_capacity(&self) -> usize {
+    self.restart_stash_capacity
+  }
+
+  /// Returns a copy of these settings with `capacity` as the default restart
+  /// stash capacity.
+  #[must_use]
+  pub const fn with_restart_stash_capacity(mut self, capacity: usize) -> Self {
+    self.restart_stash_capacity = capacity;
+    self
   }
 
   /// Returns the settings of the classic system behind the typed one.

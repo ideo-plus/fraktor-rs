@@ -149,4 +149,20 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   fn ask_erased(&mut self, request: AskRequest<U>) {
     self.erased.ask_erased(request.map_target(|u| Box::new(u) as Box<dyn Any + Send>));
   }
+
+  fn cancel_all_timers(&mut self) {
+    self.erased.cancel_all_timers();
+  }
+
+  fn now_monotonic(&self) -> Duration {
+    self.erased.now_monotonic()
+  }
+
+  fn schedule_supervisor_signal(
+    &mut self,
+    delay: Duration,
+    signal: crate::internal::supervision::SupervisorSignal,
+  ) -> Arc<dyn Cancellable> {
+    self.erased.schedule_supervisor_signal(delay, signal)
+  }
 }

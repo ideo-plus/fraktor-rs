@@ -27,7 +27,7 @@ use fraktor_actor_kernel::kernel::{
   actor::actor_ref::ActorRef as ClassicActorRef,
   actor::scheduler::{Cancellable, FnSchedulerTask},
   actor::supervision::SupervisorStrategy,
-  actor::{ActorContext as ClassicActorContext, DeadLetter},
+  actor::{ActorContext as ClassicActorContext, DeadLetter, Dropped},
   routing::TimeoutException,
 };
 use spin::Mutex;
@@ -41,6 +41,7 @@ use crate::{
       ActorAdapterState, AdaptMessage, AdaptWithRegisteredMessageAdapter, AskSlot, AskTimeoutTask, CarriedMessage,
       ClassicRef, ErasedClassicRef, KernelActorLogger,
     },
+    supervision::SupervisorSignal,
     timer::{ActorTimers, ActorTimersHandle},
   },
   logging::ActorLogger,
@@ -198,6 +199,38 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
 
   fn forget_behavior_on_failure(&mut self) {
     *self.on_failure = None;
+  }
+
+  fn take_behavior_on_failure(&mut self) -> Option<Behavior<T>> {
+    self.on_failure.take()
+  }
+
+  fn cancel_all_timers(&mut self) {
+    if let Some(timers) = &self.state.timers {
+      timers.cancel_every_timer();
+    }
+  }
+
+  fn now_monotonic(&self) -> Duration {
+    self.classic.monotonic_time().unwrap_or(Duration::ZERO)
+  }
+
+  fn publish_dropped(&mut self, reason: &str) {
+    let recipient = self.classic.self_ref();
+    self.classic.publish_event(Dropped::new((), reason, None, recipient));
+  }
+
+  fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable> {
+    let self_classic = self.classic.self_ref();
+    let no_sender = self.classic.dead_letters();
+    let task = Arc::new(FnSchedulerTask::new(move || {
+      self_classic.tell(signal, no_sender.clone());
+    }));
+    let scheduler = self.classic.scheduler();
+    match scheduler.schedule_once(delay, task, self.classic.default_task_executor()) {
+      | Ok(cancellable) => cancellable,
+      | Err(error) => panic!("schedule_supervisor_signal could not be scheduled: {error}"),
+    }
   }
 
   fn timer_scheduler(&mut self) -> TimerScheduler<T>

@@ -23,6 +23,7 @@ use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use crate::{
   behavior::{Behavior, BehaviorInterceptor, PreStartTarget, ReceiveTarget, Signal, SignalTarget},
   context::ActorContext,
+  internal::supervision::SupervisorSignal,
 };
 
 /// An interceptor and the behavior it intercepts.
@@ -73,6 +74,15 @@ impl<T: 'static> InterceptorBehavior<T> {
     signal: &Signal,
   ) -> Result<Behavior<T>, ActorError> {
     let result = self.interceptor.around_signal(ctx, signal, &SignalTarget::new(&self.nested))?;
+    self.deduplicate(result, ctx)
+  }
+
+  pub(crate) fn receive_supervisor_signal(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    signal: SupervisorSignal,
+  ) -> Result<Behavior<T>, ActorError> {
+    let result = self.interceptor.around_supervisor_signal(ctx, signal, &self.nested)?;
     self.deduplicate(result, ctx)
   }
 

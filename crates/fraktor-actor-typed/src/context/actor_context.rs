@@ -30,7 +30,7 @@ use crate::{
   actor_ref::ActorRef,
   behavior::Behavior,
   context::{AskRequest, ChildBehavior, ScheduleOncePayload},
-  internal::context::TypedScheduleOncePayload,
+  internal::{context::TypedScheduleOncePayload, supervision::SupervisorSignal},
   logging::ActorLogger,
   pattern::StatusReply,
   timer::TimerScheduler,
@@ -168,6 +168,35 @@ pub trait ActorContext<T: 'static> {
   /// Forgets the behavior [`keep_behavior_on_failure`](Self::keep_behavior_on_failure)
   /// kept.
   fn forget_behavior_on_failure(&mut self) {}
+
+  /// Takes and clears the behavior kept by
+  /// [`keep_behavior_on_failure`](Self::keep_behavior_on_failure), if any.
+  fn take_behavior_on_failure(&mut self) -> Option<Behavior<T>> {
+    None
+  }
+
+  /// Cancels every active timer registered on this actor.
+  fn cancel_all_timers(&mut self) {}
+
+  /// Returns the monotonic elapsed time used for supervision windows and backoff.
+  fn now_monotonic(&self) -> Duration {
+    Duration::ZERO
+  }
+
+  /// Publishes a [`Dropped`](fraktor_actor_kernel::kernel::actor::Dropped) event
+  /// for a message discarded by a full supervision stash buffer.
+  fn publish_dropped(&mut self, _reason: &str) {}
+
+  /// Schedules an internal [`SupervisorSignal`] to be delivered to this actor
+  /// after `delay`.
+  #[doc(hidden)]
+  fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable>;
+
+  /// Returns the default stash capacity used while a supervisor waits for
+  /// children to stop or backoff to elapse.
+  fn restart_stash_capacity(&self) -> usize {
+    1000
+  }
 
   /// Returns a [`TimerScheduler`] for this actor.
   ///

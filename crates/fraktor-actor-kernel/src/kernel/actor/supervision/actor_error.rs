@@ -46,6 +46,9 @@ impl fmt::Display for MessageError {
 
 impl Error for MessageError {}
 
+/// Internal holder for non-`Sync` panic payloads bridged from `std::panic::catch_unwind`.
+struct PanicPayloadHolder(ErrorCause);
+
 /// Thin `core::error::Error` adapter returned by [`ActorError::into_boxed_error`].
 struct BoxedActorError(ActorError);
 
@@ -120,9 +123,34 @@ impl ActorError {
     Self { value: Arc::from(boxed), vtable: vtable_for::<T>() }
   }
 
+  /// Converts a boxed panic payload caught by an `ExecutionHost` into an
+  /// [`ActorError`], preserving exact `TypeId` matching via [`Self::is`].
+  pub fn from_panic_payload(payload: Box<dyn Any + Send>) -> Self {
+    if let Some(text) = payload.downcast_ref::<&'static str>().copied() {
+      return Self::custom(text);
+    }
+    let payload = match payload.downcast::<String>() {
+      | Ok(text) => return Self::custom(*text),
+      | Err(other) => other,
+    };
+    let payload = match payload.downcast::<Self>() {
+      | Ok(error) => return *error,
+      | Err(other) => other,
+    };
+    const VTABLE: &ErrorVTable = &ErrorVTable {
+      cause_type: || "<panic>",
+      display: |_, formatter| formatter.write_str("<panic>"),
+      debug: |_, formatter| formatter.write_str("<panic>"),
+      as_error: |_| None,
+    };
+    let holder: Box<dyn Any + Send + Sync> = Box::new(PanicPayloadHolder(ErrorCause::from_payload(payload)));
+    Self { value: Arc::from(holder), vtable: VTABLE }
+  }
+
   /// Returns whether the stored failure value has the concrete type `T`.
   pub fn is<T: Any>(&self) -> bool {
     self.value.as_ref().is::<T>()
+      || self.value.as_ref().downcast_ref::<PanicPayloadHolder>().is_some_and(|holder| holder.0.is::<T>())
   }
 
   /// Borrows the stored failure value as `&T` when its concrete type is `T`.
@@ -160,7 +188,11 @@ impl ActorError {
   /// Moves the underlying shared `Arc` directly into [`ErrorCause::Shared`]
   /// without allocating or locking.
   pub(crate) fn into_error_cause(self) -> ErrorCause {
-    ErrorCause::Shared(self.value)
+    if let Some(holder) = self.value.as_ref().downcast_ref::<PanicPayloadHolder>() {
+      holder.0.clone()
+    } else {
+      ErrorCause::Shared(self.value)
+    }
   }
 }
 
