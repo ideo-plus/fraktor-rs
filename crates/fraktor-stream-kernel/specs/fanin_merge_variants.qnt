@@ -30,6 +30,8 @@ module fanin_merge_variants {
 
   // MergeSequence expected next sequence
   var nextSeq: int
+  // MergeLatest pending emission count (only incremented once all inputs are seen)
+  var latestPending: int
   // stageState: 0 = Running, 1 = Completed, 2 = Failed
   var stageState: int
   var emitCount: int
@@ -56,6 +58,7 @@ module fanin_merge_variants {
       val1' = -1,
       lastEmittedSide' = -1,
       nextSeq' = 0,
+      latestPending' = 0,
       stageState' = 0,
       emitCount' = 0,
       preferredBypassed' = false,
@@ -83,6 +86,7 @@ module fanin_merge_variants {
     val1' = val1,
     lastEmittedSide' = lastEmittedSide,
     nextSeq' = nextSeq,
+    latestPending' = if (opKind == 3 and in1Seen and latestPending < 2) latestPending + 1 else latestPending,
     stageState' = stageState,
     emitCount' = emitCount,
     preferredBypassed' = preferredBypassed,
@@ -114,6 +118,7 @@ module fanin_merge_variants {
     val1' = v,
     lastEmittedSide' = lastEmittedSide,
     nextSeq' = nextSeq,
+    latestPending' = if (opKind == 3 and in0Seen and latestPending < 2) latestPending + 1 else latestPending,
     stageState' = stageState,
     emitCount' = emitCount,
     preferredBypassed' = preferredBypassed,
@@ -148,6 +153,7 @@ module fanin_merge_variants {
       val1' = if (not(in0Avail)) -1 else val1,
       lastEmittedSide' = if (in0Avail) 0 else 1,
       nextSeq' = nextSeq,
+      latestPending' = latestPending,
       stageState' = if (allDrained and (eagerClosing or (not(in0Open) and not(in1Open)))) 1 else 0,
       emitCount' = emitCount + 1,
       preferredBypassed' = preferredBypassed,
@@ -178,6 +184,7 @@ module fanin_merge_variants {
       val1' = if (not(in0Avail)) -1 else val1,
       lastEmittedSide' = if (in0Avail) 0 else 1,
       nextSeq' = nextSeq,
+      latestPending' = latestPending,
       stageState' = if (allDrained and (eagerClosing or (not(in0Open) and not(in1Open)))) 1 else 0,
       emitCount' = emitCount + 1,
       preferredBypassed' = preferredBypassed,
@@ -210,6 +217,7 @@ module fanin_merge_variants {
       val1' = if (not(choose0)) -1 else val1,
       lastEmittedSide' = if (choose0) 0 else 1,
       nextSeq' = nextSeq,
+      latestPending' = latestPending,
       stageState' = if (allDrained and (eagerClosing or (not(in0Open) and not(in1Open)))) 1 else 0,
       emitCount' = emitCount + 1,
       preferredBypassed' = preferredBypassed,
@@ -218,32 +226,30 @@ module fanin_merge_variants {
     }
   }
 
-  // MergeLatest.scala:70-74 — emits once per arrival after all inputs have been seen.
-  // Consumes ONE pending arrival at a time so two updates yield two emissions.
+  // MergeLatest.scala:70-74 — emits 1st snapshot when all inputs first become seen, then 1 per subsequent update.
   action mergeLatestEmit: bool = all {
     opKind == 3,
     stageState == 0,
     in0Seen,
     in1Seen,
-    in0Avail or in1Avail,
-    val consume0 = in0Avail
-    val nextIn0Avail = if (consume0) false else in0Avail
-    val nextIn1Avail = if (not(consume0)) false else in1Avail
-    val allDrained = not(nextIn0Avail) and not(nextIn1Avail)
+    latestPending > 0,
+    val nextPending = latestPending - 1
+    val allDrained = nextPending == 0
     all {
       opKind' = opKind,
       eagerComplete' = eagerComplete,
       eagerClosing' = eagerClosing,
       in0Open' = in0Open,
       in1Open' = in1Open,
-      in0Avail' = nextIn0Avail,
-      in1Avail' = nextIn1Avail,
+      in0Avail' = if (allDrained) false else in0Avail,
+      in1Avail' = if (allDrained) false else in1Avail,
       in0Seen' = in0Seen,
       in1Seen' = in1Seen,
-      val0' = if (consume0) -1 else val0,
-      val1' = if (not(consume0)) -1 else val1,
-      lastEmittedSide' = if (consume0) 0 else 1,
+      val0' = if (allDrained) -1 else val0,
+      val1' = if (allDrained) -1 else val1,
+      lastEmittedSide' = lastEmittedSide,
       nextSeq' = nextSeq,
+      latestPending' = nextPending,
       stageState' = if (allDrained and (eagerClosing or (not(in0Open) and not(in1Open)))) 1 else 0,
       emitCount' = emitCount + 1,
       preferredBypassed' = preferredBypassed,
@@ -252,11 +258,12 @@ module fanin_merge_variants {
     }
   }
 
-  // Graph.scala:1615-1628 — MergeSequence emits buffered element matching nextSeq.
+  // Graph.scala:1615-1628 — MergeSequence emits buffered element matching nextSeq only when no regression is present.
   action mergeSeqEmitExpected: bool = all {
     opKind == 4,
     stageState == 0,
     nextSeq < 3,
+    not((in0Avail and val0 < nextSeq) or (in1Avail and val1 < nextSeq)),
     (in0Avail and val0 == nextSeq) or (in1Avail and val1 == nextSeq),
     val take0 = in0Avail and val0 == nextSeq
     val nextIn0Avail = if (take0) false else in0Avail
@@ -276,6 +283,7 @@ module fanin_merge_variants {
       val1' = if (not(take0)) -1 else val1,
       lastEmittedSide' = if (take0) 0 else 1,
       nextSeq' = nextSeq + 1,
+      latestPending' = latestPending,
       stageState' = if (allDrained and not(in0Open) and not(in1Open)) 1 else 0,
       emitCount' = emitCount + 1,
       preferredBypassed' = preferredBypassed,
@@ -309,6 +317,7 @@ module fanin_merge_variants {
       val1' = val1,
       lastEmittedSide' = lastEmittedSide,
       nextSeq' = nextSeq,
+      latestPending' = latestPending,
       stageState' = 2,
       emitCount' = emitCount,
       preferredBypassed' = preferredBypassed,
@@ -343,6 +352,7 @@ module fanin_merge_variants {
       val1' = if (not(take0)) -1 else val1,
       lastEmittedSide' = if (take0) 0 else 1,
       nextSeq' = nextSeq,
+      latestPending' = latestPending,
       stageState' = if (allDrained and not(in0Open) and not(in1Open)) 1 else 0,
       emitCount' = emitCount + 1,
       preferredBypassed' = preferredBypassed,
@@ -351,12 +361,12 @@ module fanin_merge_variants {
     }
   }
 
-  // Graph.scala:162-175 — Upstream 0 finishes; eagerComplete cancels remaining inputs and sets eagerClosing.
+  // Graph.scala:162-175, MergeLatest.scala:77-81 — Upstream 0 finishes; eagerComplete cancels remaining inputs.
   action upstream0Finish: bool = all {
     stageState == 0,
     in0Open,
     val willEagerClose = eagerComplete and (opKind == 0 or opKind == 1 or opKind == 2 or opKind == 3)
-    val allDrained = not(in0Avail) and not(in1Avail)
+    val allDrained = if (opKind == 3) (latestPending == 0) else (not(in0Avail) and not(in1Avail))
     val bothClosed = not(in1Open) or willEagerClose
     all {
       opKind' = opKind,
@@ -372,6 +382,7 @@ module fanin_merge_variants {
       val1' = val1,
       lastEmittedSide' = lastEmittedSide,
       nextSeq' = nextSeq,
+      latestPending' = latestPending,
       stageState' = if (bothClosed and allDrained) 1 else 0,
       emitCount' = emitCount,
       preferredBypassed' = preferredBypassed,
@@ -385,7 +396,7 @@ module fanin_merge_variants {
     stageState == 0,
     in1Open,
     val willEagerClose = eagerComplete and (opKind == 0 or opKind == 1 or opKind == 2 or opKind == 3)
-    val allDrained = not(in0Avail) and not(in1Avail)
+    val allDrained = if (opKind == 3) (latestPending == 0) else (not(in0Avail) and not(in1Avail))
     val bothClosed = not(in0Open) or willEagerClose
     all {
       opKind' = opKind,
@@ -401,6 +412,7 @@ module fanin_merge_variants {
       val1' = val1,
       lastEmittedSide' = lastEmittedSide,
       nextSeq' = nextSeq,
+      latestPending' = latestPending,
       stageState' = if (bothClosed and allDrained) 1 else 0,
       emitCount' = emitCount,
       preferredBypassed' = preferredBypassed,
@@ -423,6 +435,7 @@ module fanin_merge_variants {
     val1' = val1,
     lastEmittedSide' = lastEmittedSide,
     nextSeq' = nextSeq,
+    latestPending' = latestPending,
     stageState' = stageState,
     emitCount' = emitCount,
     preferredBypassed' = preferredBypassed,
@@ -484,6 +497,7 @@ module fanin_merge_variants {
     val1' = -1,
     lastEmittedSide' = 1,
     nextSeq' = nextSeq,
+    latestPending' = latestPending,
     stageState' = stageState,
     emitCount' = emitCount + 1,
     preferredBypassed' = true,
@@ -509,6 +523,7 @@ module fanin_merge_variants {
     val1' = val1,
     lastEmittedSide' = lastEmittedSide,
     nextSeq' = nextSeq,
+    latestPending' = latestPending,
     stageState' = stageState,
     emitCount' = emitCount + 1,
     preferredBypassed' = preferredBypassed,
@@ -534,6 +549,7 @@ module fanin_merge_variants {
     val1' = val1,
     lastEmittedSide' = 0,
     nextSeq' = nextSeq,
+    latestPending' = latestPending,
     stageState' = stageState,
     emitCount' = emitCount + 1,
     preferredBypassed' = preferredBypassed,
@@ -557,6 +573,7 @@ module fanin_merge_variants {
     val1' = val1,
     lastEmittedSide' = lastEmittedSide,
     nextSeq' = nextSeq,
+    latestPending' = latestPending,
     stageState' = 0,
     emitCount' = emitCount + 1,
     preferredBypassed' = preferredBypassed,
@@ -571,7 +588,7 @@ module fanin_merge_variants {
     in0Open' = true, in1Open' = true,
     in0Avail' = false, in1Avail' = false, in0Seen' = false, in1Seen' = false,
     val0' = -1, val1' = -1, lastEmittedSide' = -1,
-    nextSeq' = 0, stageState' = 0, emitCount' = 0,
+    nextSeq' = 0, latestPending' = 0, stageState' = 0, emitCount' = 0,
     preferredBypassed' = false, pickedUnavailable' = false, seqRegressionIgnored' = false,
   }
 
@@ -610,8 +627,9 @@ module fanin_merge_variants {
       .then(arrive0With(0))
       .then(arrive1With(1))
       .then(mergeLatestEmit)
+      .then(arrive0With(2))
       .then(mergeLatestEmit)
-      .expect(invariant and emitCount == 2)
+      .expect(invariant and emitCount == 2 and latestPending == 0)
 
   run mergeSequenceOrdersAndFailsOnAnomalyTest =
     initOp(4, false)

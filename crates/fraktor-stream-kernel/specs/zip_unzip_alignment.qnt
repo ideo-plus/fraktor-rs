@@ -233,7 +233,7 @@ module zip_unzip_alignment {
     unzipPulledEarly' = unzipPulledEarly,
   }
 
-  // Graph.scala:1111-1163 — ZipLatest emits only once both inputs have been seen.
+  // Graph.scala:1111-1163 — ZipLatest emits only once both inputs have been seen, and completes if deferred close pending.
   action zipLatestEmit: bool = all {
     opKind == 2,
     stageState == 0,
@@ -253,58 +253,64 @@ module zip_unzip_alignment {
     out0Closed' = out0Closed,
     out1Closed' = out1Closed,
     upPulled' = upPulled,
-    stageState' = if (in0Closed and in1Closed) 1 else 0,
+    stageState' = if ((in0Closed and in1Closed) or (eagerComplete and (in0Closed or in1Closed))) 1 else 0,
     emitCount' = emitCount + 1,
     zipEmittedIncomplete' = zipEmittedIncomplete,
     unzipPulledEarly' = unzipPulledEarly,
   }
 
-  // GraphZipLatestWithSpec:121-184 — ZipLatest input 0 closes; completes if eagerComplete,
-  // or if input 0 never emitted, or if both inputs closed.
+  // GraphZipLatestWithSpec:121-184, ZipLatestWithApply.scala.template —
+  // ZipLatest input 0 closes; defers completion while a ready unemitted pair is pending.
   action zipLatestClose0: bool = all {
     opKind == 2,
     stageState == 0,
     not(in0Closed),
-    opKind' = opKind,
-    eagerComplete' = eagerComplete,
-    in0Avail' = in0Avail,
-    in1Avail' = in1Avail,
-    in0Closed' = true,
-    in1Closed' = in1Closed,
-    in0Seen' = in0Seen,
-    in1Seen' = in1Seen,
-    out0Pulled' = out0Pulled,
-    out1Pulled' = out1Pulled,
-    out0Closed' = out0Closed,
-    out1Closed' = out1Closed,
-    upPulled' = upPulled,
-    stageState' = if (eagerComplete or not(in0Seen) or in1Closed) 1 else 0,
-    emitCount' = emitCount,
-    zipEmittedIncomplete' = zipEmittedIncomplete,
-    unzipPulledEarly' = unzipPulledEarly,
+    val hasPendingPair = in0Seen and in1Seen and (in0Avail or in1Avail)
+    all {
+      opKind' = opKind,
+      eagerComplete' = eagerComplete,
+      in0Avail' = in0Avail,
+      in1Avail' = in1Avail,
+      in0Closed' = true,
+      in1Closed' = in1Closed,
+      in0Seen' = in0Seen,
+      in1Seen' = in1Seen,
+      out0Pulled' = out0Pulled,
+      out1Pulled' = out1Pulled,
+      out0Closed' = out0Closed,
+      out1Closed' = out1Closed,
+      upPulled' = upPulled,
+      stageState' = if (not(hasPendingPair) and (eagerComplete or not(in0Seen) or in1Closed)) 1 else 0,
+      emitCount' = emitCount,
+      zipEmittedIncomplete' = zipEmittedIncomplete,
+      unzipPulledEarly' = unzipPulledEarly,
+    }
   }
 
   action zipLatestClose1: bool = all {
     opKind == 2,
     stageState == 0,
     not(in1Closed),
-    opKind' = opKind,
-    eagerComplete' = eagerComplete,
-    in0Avail' = in0Avail,
-    in1Avail' = in1Avail,
-    in0Closed' = in0Closed,
-    in1Closed' = true,
-    in0Seen' = in0Seen,
-    in1Seen' = in1Seen,
-    out0Pulled' = out0Pulled,
-    out1Pulled' = out1Pulled,
-    out0Closed' = out0Closed,
-    out1Closed' = out1Closed,
-    upPulled' = upPulled,
-    stageState' = if (eagerComplete or not(in1Seen) or in0Closed) 1 else 0,
-    emitCount' = emitCount,
-    zipEmittedIncomplete' = zipEmittedIncomplete,
-    unzipPulledEarly' = unzipPulledEarly,
+    val hasPendingPair = in0Seen and in1Seen and (in0Avail or in1Avail)
+    all {
+      opKind' = opKind,
+      eagerComplete' = eagerComplete,
+      in0Avail' = in0Avail,
+      in1Avail' = in1Avail,
+      in0Closed' = in0Closed,
+      in1Closed' = true,
+      in0Seen' = in0Seen,
+      in1Seen' = in1Seen,
+      out0Pulled' = out0Pulled,
+      out1Pulled' = out1Pulled,
+      out0Closed' = out0Closed,
+      out1Closed' = out1Closed,
+      upPulled' = upPulled,
+      stageState' = if (not(hasPendingPair) and (eagerComplete or not(in1Seen) or in0Closed)) 1 else 0,
+      emitCount' = emitCount,
+      zipEmittedIncomplete' = zipEmittedIncomplete,
+      unzipPulledEarly' = unzipPulledEarly,
+    }
   }
 
   // UnzipWithApply.scala.template:76-82 — Unzip pulls upstream only when all open outputs have pulled.
