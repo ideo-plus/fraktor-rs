@@ -19,6 +19,7 @@
 use alloc::{
   boxed::Box,
   collections::{BTreeMap, VecDeque},
+  vec::Vec,
 };
 
 use fraktor_actor_kernel_domain::executor::PermitAcquireDecision;
@@ -40,7 +41,6 @@ mod tests;
 /// the permit. A boundary that names a context with this value is treated
 /// as one that cannot tell contexts apart.
 const NO_HOLDER: usize = usize::MAX;
-const MAX_CT_CONTEXTS: usize = 8;
 
 /// The longest a waiter sleeps on its signal before it looks again whether
 /// the permit was handed over. The hand-over raises the signal, so this
@@ -97,22 +97,27 @@ pub(crate) struct GatedExecutor {
   calling_thread_waiters: AtomicUsize,
   /// Execution contexts currently running a calling-thread actor under a
   /// per-actor `ctdLock` without holding the system permit (`holder` stays
-  /// owned by the permit holder). Enables reentrant system API calls on those
-  /// threads without deadlocking against the permit holder (#2224).
-  calling_thread_contexts: [AtomicUsize; MAX_CT_CONTEXTS],
+  /// owned by the permit holder). Unbounded so any number of concurrent
+  /// calling-thread runs can reenter `Executor::lend` without deadlocking
+  /// against the permit holder (#2224).
+  calling_thread_contexts: StaticLockCell<Vec<usize>>,
 }
 
 /// Keeps a permit-less calling-thread execution context registered for
 /// reentrant `Executor::lend` checks until the calling-thread run ends (#2224).
 pub(crate) struct CallingThreadContextGuard<'a> {
   gate: &'a GatedExecutor,
-  slot: Option<usize>,
+  context: Option<usize>,
 }
 
 impl Drop for CallingThreadContextGuard<'_> {
   fn drop(&mut self) {
-    if let Some(slot) = self.slot {
-      self.gate.calling_thread_contexts[slot].store(NO_HOLDER, Ordering::Release);
+    if let Some(context) = self.context {
+      self.gate.calling_thread_contexts.with(|contexts| {
+        if let Some(pos) = contexts.iter().rposition(|&c| c == context) {
+          contexts.remove(pos);
+        }
+      });
     }
   }
 }
@@ -248,7 +253,7 @@ impl GatedExecutor {
       calling_thread_runs: AtomicUsize::new(0),
       calling_thread_entries: AtomicUsize::new(0),
       calling_thread_waiters: AtomicUsize::new(0),
-      calling_thread_contexts: [const { AtomicUsize::new(NO_HOLDER) }; MAX_CT_CONTEXTS],
+      calling_thread_contexts: StaticLockCell::new_static("GatedExecutor::calling_thread_contexts", Vec::new()),
     }
   }
 
@@ -427,7 +432,8 @@ impl GatedExecutor {
     context.is_some_and(|context| {
       context != NO_HOLDER
         && (self.holder.load(Ordering::Acquire) == context
-          || self.calling_thread_contexts.iter().any(|slot| slot.load(Ordering::Acquire) == context))
+          || (self.calling_thread_runs.load(Ordering::Acquire) > 0
+            && self.calling_thread_contexts.with(|contexts| contexts.contains(&context))))
     })
   }
 
@@ -436,15 +442,11 @@ impl GatedExecutor {
   /// that handler reuse executor access without deadlocking on the permit
   /// holder (#2224).
   pub(crate) fn record_calling_thread_context(&self, context: Option<usize>) -> CallingThreadContextGuard<'_> {
-    let Some(context) = context.filter(|context| *context != NO_HOLDER) else {
-      return CallingThreadContextGuard { gate: self, slot: None };
-    };
-    for (idx, slot) in self.calling_thread_contexts.iter().enumerate() {
-      if slot.compare_exchange(NO_HOLDER, context, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
-        return CallingThreadContextGuard { gate: self, slot: Some(idx) };
-      }
+    let context = context.filter(|context| *context != NO_HOLDER);
+    if let Some(context) = context {
+      self.calling_thread_contexts.with(|contexts| contexts.push(context));
     }
-    CallingThreadContextGuard { gate: self, slot: None }
+    CallingThreadContextGuard { gate: self, context }
   }
 
   /// Records `context` as the holder of the permit just taken, for as long
