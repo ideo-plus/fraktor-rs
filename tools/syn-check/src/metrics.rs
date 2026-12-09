@@ -93,21 +93,31 @@ fn discover_with_classification_paths(roots: &[PathBuf]) -> Result<Vec<(PathBuf,
   for root in roots {
     let is_dir = fs::metadata(root).map_err(|error| RunError::Io(root.clone(), error))?.is_dir();
     let files = Workspace::discover(std::slice::from_ref(root))?;
-    let root_name = root.file_name().map(PathBuf::from);
+    let strip_base = if is_dir && root.is_absolute() { classification_base(root) } else { None };
     for path in files {
-      let classify_path = if is_dir {
-        match (root_name.as_ref(), path.strip_prefix(root)) {
-          | (Some(name), Ok(rel)) if matches!(name.to_str(), Some("crates" | "tools" | "examples" | "tests")) => {
-            name.join(rel)
-          },
-          | (_, Ok(rel)) => rel.to_path_buf(),
-          | _ => path.clone(),
-        }
-      } else {
-        path.clone()
+      let classify_path = match &strip_base {
+        | Some(base) => path.strip_prefix(base).map(Path::to_path_buf).unwrap_or_else(|_| path.clone()),
+        | None => path.clone(),
       };
       by_path.entry(path).or_insert(classify_path);
     }
   }
   Ok(by_path.into_iter().collect())
+}
+
+fn classification_base(root: &Path) -> Option<PathBuf> {
+  for ancestor in root.ancestors() {
+    if ancestor.join(".git").exists() {
+      return Some(ancestor.to_path_buf());
+    }
+  }
+  if let Some(parent) = root.parent()
+    && matches!(parent.file_name().and_then(|n| n.to_str()), Some("crates" | "tools"))
+  {
+    return parent.parent().map(Path::to_path_buf);
+  }
+  if matches!(root.file_name().and_then(|n| n.to_str()), Some("crates" | "tools" | "examples" | "benches" | "tests")) {
+    return root.parent().map(Path::to_path_buf);
+  }
+  Some(root.to_path_buf())
 }

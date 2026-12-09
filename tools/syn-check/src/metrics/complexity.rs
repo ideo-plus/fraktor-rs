@@ -66,11 +66,18 @@ pub fn analyze_file(display_path: &Path, classify_path: &Path, text: &str, synta
   FileAnalysis { file_metric, functions: collector.functions }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanState {
+  Normal,
+  String,
+  RawString(usize),
+}
+
 /// Counts Source Lines of Code (non-blank, non-comment-only lines) in Rust source.
 pub fn count_sloc(text: &str) -> usize {
   let mut sloc = 0;
   let mut block_depth: usize = 0;
-  let mut in_string = false;
+  let mut state = ScanState::Normal;
 
   for line in text.lines() {
     let bytes = line.as_bytes();
@@ -78,50 +85,70 @@ pub fn count_sloc(text: &str) -> usize {
     let mut has_code = false;
 
     while i < bytes.len() {
-      if in_string {
-        has_code = true;
-        if bytes[i] == b'\\' {
-          i += 2;
-          continue;
-        }
-        if bytes[i] == b'"' {
-          in_string = false;
-        }
-        i += 1;
-        continue;
-      }
-
-      if block_depth > 0 {
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-          block_depth += 1;
-          i += 2;
-        } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-          block_depth -= 1;
-          i += 2;
-        } else {
+      match state {
+        | ScanState::String => {
+          has_code = true;
+          if bytes[i] == b'\\' {
+            i += 2;
+          } else {
+            if bytes[i] == b'"' {
+              state = ScanState::Normal;
+            }
+            i += 1;
+          }
+        },
+        | ScanState::RawString(hashes) => {
+          has_code = true;
+          if bytes[i] == b'"' && has_hashes(bytes, i + 1, hashes) {
+            state = ScanState::Normal;
+            i += 1 + hashes;
+          } else {
+            i += 1;
+          }
+        },
+        | ScanState::Normal if block_depth > 0 => {
+          if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            block_depth += 1;
+            i += 2;
+          } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            block_depth -= 1;
+            i += 2;
+          } else {
+            i += 1;
+          }
+        },
+        | ScanState::Normal => {
+          if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            break;
+          }
+          if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            block_depth += 1;
+            i += 2;
+            continue;
+          }
+          if let Some((next_i, hashes)) = try_raw_string_start(bytes, i) {
+            state = ScanState::RawString(hashes);
+            has_code = true;
+            i = next_i;
+            continue;
+          }
+          if let Some(next_i) = try_char_literal(line, bytes, i) {
+            has_code = true;
+            i = next_i;
+            continue;
+          }
+          if bytes[i] == b'"' {
+            state = ScanState::String;
+            has_code = true;
+            i += 1;
+            continue;
+          }
+          if !bytes[i].is_ascii_whitespace() {
+            has_code = true;
+          }
           i += 1;
-        }
-        continue;
+        },
       }
-
-      if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-        break;
-      }
-      if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-        block_depth += 1;
-        i += 2;
-        continue;
-      }
-      if bytes[i] == b'"' {
-        in_string = true;
-        has_code = true;
-        i += 1;
-        continue;
-      }
-      if !bytes[i].is_ascii_whitespace() {
-        has_code = true;
-      }
-      i += 1;
     }
 
     if has_code {
@@ -129,6 +156,64 @@ pub fn count_sloc(text: &str) -> usize {
     }
   }
   sloc
+}
+
+fn is_ident_continue(b: u8) -> bool {
+  b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn has_hashes(bytes: &[u8], start: usize, count: usize) -> bool {
+  start + count <= bytes.len() && bytes[start..start + count].iter().all(|&b| b == b'#')
+}
+
+fn try_raw_string_start(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
+  if i > 0 && is_ident_continue(bytes[i - 1]) {
+    return None;
+  }
+  let mut pos = i;
+  if matches!(bytes[pos], b'b' | b'c') && pos + 1 < bytes.len() && bytes[pos + 1] == b'r' {
+    pos += 2;
+  } else if bytes[pos] == b'r' {
+    pos += 1;
+  } else {
+    return None;
+  }
+  let hash_start = pos;
+  while pos < bytes.len() && bytes[pos] == b'#' {
+    pos += 1;
+  }
+  if pos < bytes.len() && bytes[pos] == b'"' { Some((pos + 1, pos - hash_start)) } else { None }
+}
+
+fn try_char_literal(line: &str, bytes: &[u8], i: usize) -> Option<usize> {
+  let quote_pos = if bytes[i] == b'\'' {
+    i
+  } else if bytes[i] == b'b'
+    && i + 1 < bytes.len()
+    && bytes[i + 1] == b'\''
+    && (i == 0 || !is_ident_continue(bytes[i - 1]))
+  {
+    i + 1
+  } else {
+    return None;
+  };
+  let content_start = quote_pos + 1;
+  if content_start >= bytes.len() {
+    return None;
+  }
+  if bytes[content_start] == b'\\' {
+    let mut pos = content_start + 2;
+    while pos < bytes.len() {
+      if bytes[pos] == b'\'' {
+        return Some(pos + 1);
+      }
+      pos += 1;
+    }
+    return None;
+  }
+  let ch = line[content_start..].chars().next()?;
+  let close_pos = content_start + ch.len_utf8();
+  if close_pos < bytes.len() && bytes[close_pos] == b'\'' { Some(close_pos + 1) } else { None }
 }
 
 struct ItemCollector<'a> {

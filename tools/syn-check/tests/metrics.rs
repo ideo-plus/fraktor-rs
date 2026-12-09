@@ -352,10 +352,10 @@ fn cfg_any_with_test_and_feature_stays_prod_while_cfg_all_is_test() {
 
 #[test]
 fn sloc_excludes_blank_and_comment_only_lines() {
-  let src = "\n// line comment\n/* block\n   /* nested */\n   comment */\npub fn a() -> i32 { // trailing\n  let s = \"/* not comment */\";\n  let _ = s;\n  1\n}\n";
+  let src = "\n// line comment\n/* block\n   /* nested */\n   comment */\npub fn a<'a>(_: &'a str) -> i32 { // trailing\n  let q = '\"';\n  let b = b'\"';\n  let r = r#\"/* not comment */ \" \"#;\n  // comment after char and raw string\n  let _ = (q, b, r);\n  1\n}\n";
   let metrics = analyze_source(Path::new("crates/demo/src/lib.rs"), src);
-  assert_eq!(metrics.file_metric.lines, 10);
-  assert_eq!(metrics.file_metric.sloc, 5);
+  assert_eq!(metrics.file_metric.lines, 13);
+  assert_eq!(metrics.file_metric.sloc, 7);
 }
 
 #[test]
@@ -363,13 +363,25 @@ fn absolute_paths_with_tests_or_tools_ancestors_classify_using_root_relative_pat
   let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
   let dir = std::env::temp_dir().join(format!("tests/tools/repo_{nanos}"));
   let prod_file = dir.join("crates/demo-crate/src/lib.rs");
+  let bench_file = dir.join("benches/perf.rs");
   fs::create_dir_all(prod_file.parent().unwrap()).unwrap();
+  fs::create_dir_all(bench_file.parent().unwrap()).unwrap();
   fs::write(&prod_file, "pub fn ok() -> i32 { 1 }\n").unwrap();
+  fs::write(&bench_file, "pub fn bench_it() -> i32 { 2 }\n").unwrap();
 
   let report = run(&[dir.clone()], &MetricsOptions::default()).unwrap();
-  assert_eq!(report.summaries.len(), 1);
-  assert_eq!(report.summaries[0].crate_name, "demo-crate");
-  assert_eq!(report.summaries[0].scope, Scope::Prod);
+  assert_eq!(report.summaries.len(), 2);
+  let prod = report.summaries.iter().find(|s| s.crate_name == "demo-crate").unwrap();
+  assert_eq!(prod.scope, Scope::Prod);
+
+  let crate_only = run(&[dir.join("crates/demo-crate")], &MetricsOptions::default()).unwrap();
+  assert_eq!(crate_only.summaries.len(), 1);
+  assert_eq!(crate_only.summaries[0].crate_name, "demo-crate");
+  assert_eq!(crate_only.summaries[0].scope, Scope::Prod);
+
+  let benches_only = run(&[dir.join("benches")], &MetricsOptions::default()).unwrap();
+  assert_eq!(benches_only.summaries.len(), 1);
+  assert_eq!(benches_only.summaries[0].scope, Scope::Test);
 
   let _ = fs::remove_dir_all(&dir);
 }
