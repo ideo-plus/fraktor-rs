@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/stream_timers_timeout.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "stream_timers_timeout_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "stream_timers_timeout_runs_replay_on_interpreter",
+  "selection_tracking_issue": 1893
+}

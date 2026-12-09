@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/restart_retry_backoff.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "restart_retry_backoff_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "restart_retry_backoff_runs_replay_on_interpreter",
+  "selection_tracking_issue": 1893
+}
