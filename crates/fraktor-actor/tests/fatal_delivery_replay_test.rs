@@ -255,6 +255,14 @@ fn fatal_delivery_replay_exit_off() {
   replay(traces().exit_off_test, false, &["ready", "tell", "fatal", "late"]);
 }
 
+#[test]
+fn fatal_delivery_replay_rejects_broken_exit_policy() {
+  let mismatched = panic::catch_unwind(AssertUnwindSafe(|| {
+    replay(traces().exit_on_test, false, &["ready", "tell", "fatal"]);
+  }));
+  assert!(mismatched.is_err(), "driving exit_on trace with exit_on=false must diverge at fatal");
+}
+
 #[derive(Clone, Copy, Debug, Deserialize)]
 enum Drive {
   ReusedPermit,
@@ -467,6 +475,21 @@ fn drive_context(system: &mut ActorSystem, boundary: &Arc<ExitRecordingBoundary>
     | Drive::DuringTerminate => drive_during_shutdown(system, boundary, &ShutdownDrive::DuringTerminate),
     | Drive::Reserved => drive_during_shutdown(system, boundary, &ShutdownDrive::Reserved),
     | Drive::WaitingForHook => drive_during_shutdown(system, boundary, &ShutdownDrive::WaitingForHook),
+  }
+}
+
+#[test]
+fn fatal_delivery_contexts_match_quint_traces() {
+  let traces: Vec<ContextTrace> = itf::from_str(include_str!("fatal_delivery_contexts_traces.json"))
+    .expect("decode the fatal delivery context traces");
+  for trace in traces {
+    let (mut system, boundary, future) = system_with_probe("FatalDeliveryContext", trace.exit_on);
+    assert_eq!(Observation::default().system_state(&boundary, &future), trace.fixed[0]);
+    let observed = drive_context(&mut system, &boundary, trace.context).system_state(&boundary, &future);
+    assert_eq!(observed, trace.fixed[1], "{:?}, exit on = {}", trace.context, trace.exit_on);
+    system.terminate_and_run();
+    assert_eq!(boundary.counts.callbacks.load(Ordering::SeqCst), 1);
+    assert!(future.is_completed());
   }
 }
 
