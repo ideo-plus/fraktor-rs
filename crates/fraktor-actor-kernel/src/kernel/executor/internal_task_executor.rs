@@ -18,8 +18,13 @@
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
+use alloc::vec::Vec;
 use core::any::Any;
+use core::time::Duration;
 
+use fraktor_actor_kernel_domain::executor::PoolDrainDecision;
+use fraktor_actor_port::sync::LockFactory;
+use fraktor_actor_port::{WakeSignal, WakeSignalFactory};
 use portable_atomic::{AtomicBool, Ordering};
 
 use super::actor_cell::ActorCell;
@@ -28,7 +33,9 @@ use crate::kernel::actor::scheduler::TaskExecutor;
 use crate::kernel::dispatch::ManualExecutor;
 use crate::kernel::execution_host::{catch_unwind, context_id};
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
-use fraktor_actor_port::sync::LockFactory;
+
+/// Bounded wait slice when waiting for another pool worker's in-flight work.
+const WAIT_SLICE: Duration = Duration::from_secs(1);
 
 /// Clears the inline-execution flag when `pool.execute_default` returns or
 /// unwinds.
@@ -37,6 +44,78 @@ struct ExecuteGuard<'a>(&'a AtomicBool);
 impl Drop for ExecuteGuard<'_> {
   fn drop(&mut self) {
     self.0.store(false, Ordering::Release);
+  }
+}
+
+struct InternalTaskState {
+  tasks: VecDeque<Box<dyn FnOnce() + Send>>,
+  in_flight: Vec<Option<usize>>,
+  deferred_completions: Vec<Option<usize>>,
+  waiters: Vec<Arc<dyn WakeSignal>>,
+}
+
+impl InternalTaskState {
+  fn new() -> Self {
+    Self { tasks: VecDeque::new(), in_flight: Vec::new(), deferred_completions: Vec::new(), waiters: Vec::new() }
+  }
+
+  fn count_other(entries: &[Option<usize>], current: Option<usize>) -> usize {
+    let Some(me) = current else {
+      return 0;
+    };
+    entries.iter().filter(|entry| **entry != Some(me)).count()
+  }
+
+  fn decision_for(&self, current: Option<usize>) -> PoolDrainDecision {
+    PoolDrainDecision::decide(
+      self.tasks.is_empty(),
+      Self::count_other(&self.in_flight, current),
+      Self::count_other(&self.deferred_completions, current),
+    )
+  }
+
+  fn remove_one(entries: &mut Vec<Option<usize>>, context: Option<usize>) {
+    if let Some(pos) = entries.iter().rposition(|entry| *entry == context) {
+      entries.swap_remove(pos);
+    }
+  }
+}
+
+/// Releases one in-flight internal task entry and wakes waiting callers when
+/// the popped task returns or unwinds.
+struct InFlightGuard<'a> {
+  state: &'a LockCell<InternalTaskState>,
+  context: Option<usize>,
+}
+
+impl Drop for InFlightGuard<'_> {
+  fn drop(&mut self) {
+    let waiters = self.state.with(|state| {
+      InternalTaskState::remove_one(&mut state.in_flight, self.context);
+      core::mem::take(&mut state.waiters)
+    });
+    for waiter in waiters {
+      waiter.notify();
+    }
+  }
+}
+
+/// Releases one deferred termination completion entry (callbacks +
+/// `FinishOnDrop`) and wakes waiting callers when it finishes or unwinds.
+pub(crate) struct DeferredCompletionGuard {
+  executor: Arc<InternalTaskExecutor>,
+  context: Option<usize>,
+}
+
+impl Drop for DeferredCompletionGuard {
+  fn drop(&mut self) {
+    let waiters = self.executor.state.with(|state| {
+      InternalTaskState::remove_one(&mut state.deferred_completions, self.context);
+      core::mem::take(&mut state.waiters)
+    });
+    for waiter in waiters {
+      waiter.notify();
+    }
   }
 }
 
@@ -51,7 +130,8 @@ impl Drop for ExecuteGuard<'_> {
 /// synchronously on the waking thread or while the system's permit is held.
 pub(crate) struct InternalTaskExecutor {
   this: Weak<Self>,
-  tasks: LockCell<VecDeque<Box<dyn FnOnce() + Send>>>,
+  state: LockCell<InternalTaskState>,
+  signals: spin::Once<Arc<dyn WakeSignalFactory>>,
   manual: Weak<ManualExecutor<ActorCell>>,
   failures: Weak<DispatcherTaskExecutor>,
 }
@@ -61,30 +141,89 @@ impl InternalTaskExecutor {
   /// through `failures`.
   pub(crate) fn new(manual: Weak<ManualExecutor<ActorCell>>, failures: Weak<DispatcherTaskExecutor>) -> Arc<Self> {
     Arc::new_cyclic(|this| {
-      let tasks = LockCell::new(SpinLockFactory.new_lock(), "InternalTaskExecutor::tasks", VecDeque::new());
-      Self { this: this.clone(), tasks, manual, failures }
+      let state = LockCell::new(SpinLockFactory.new_lock(), "InternalTaskExecutor::state", InternalTaskState::new());
+      Self { this: this.clone(), state, signals: spin::Once::new(), manual, failures }
     })
+  }
+
+  /// Installs the wake signal factory used when waiting for in-flight pool
+  /// workers to finish their popped internal tasks or deferred completions.
+  pub(crate) fn set_signals(&self, signals: Arc<dyn WakeSignalFactory>) {
+    self.signals.call_once(|| signals);
   }
 
   /// Returns whether at least one queued task awaits draining.
   pub(crate) fn has_pending(&self) -> bool {
-    self.tasks.with(|tasks| !tasks.is_empty())
+    self.state.with(|state| !state.tasks.is_empty())
   }
 
-  /// Runs every queued task in FIFO order, outside any lock.
+  /// Evaluates [`PoolDrainDecision`] against the current queue and other
+  /// contexts' in-flight internal tasks and deferred completions.
+  pub(crate) fn drain_decision(&self) -> PoolDrainDecision {
+    let current = context_id();
+    self.state.with(|state| state.decision_for(current))
+  }
+
+  /// Waits outside any system permit until another context finishes its
+  /// in-flight internal task or deferred completion, or new queued work
+  /// arrives.
+  pub(crate) fn wait_for_workers(&self) {
+    let current = context_id();
+    let Some(signals) = self.signals.get() else {
+      if self.drain_decision() == PoolDrainDecision::WaitForWorkers {
+        core::hint::spin_loop();
+      }
+      return;
+    };
+    let signal: Arc<dyn WakeSignal> = Arc::from(signals.new_signal());
+    let registered = self.state.with(|state| {
+      if state.decision_for(current) != PoolDrainDecision::WaitForWorkers {
+        return false;
+      }
+      state.waiters.push(Arc::clone(&signal));
+      true
+    });
+    if registered {
+      let _woken = signal.wait(WAIT_SLICE);
+    }
+  }
+
+  /// Records an in-flight deferred termination completion (callbacks +
+  /// `FinishOnDrop`) running outside the system permit on the current context.
+  pub(crate) fn enter_deferred_completion(self: &Arc<Self>) -> DeferredCompletionGuard {
+    let current = context_id();
+    self.state.with(|state| state.deferred_completions.push(current));
+    DeferredCompletionGuard { executor: Arc::clone(self), context: current }
+  }
+
+  /// Runs every queued task in FIFO order, outside any lock, tracking each
+  /// popped task as in-flight until it finishes or unwinds.
   pub(crate) fn drain(&self) {
+    let current = context_id();
     loop {
-      let task = self.tasks.with(VecDeque::pop_front);
+      let task = self.state.with(|state| {
+        let task = state.tasks.pop_front()?;
+        state.in_flight.push(current);
+        Some(task)
+      });
       let Some(task) = task else {
         return;
       };
+      let _in_flight = InFlightGuard { state: &self.state, context: current };
       task();
     }
   }
 
   /// Drops queued tasks that have not started yet, outside the queue lock.
   pub(crate) fn clear_pending(&self) {
-    let pending = self.tasks.with(core::mem::take);
+    let (pending, waiters) = self.state.with(|state| {
+      let pending = core::mem::take(&mut state.tasks);
+      let waiters = core::mem::take(&mut state.waiters);
+      (pending, waiters)
+    });
+    for waiter in waiters {
+      waiter.notify();
+    }
     drop(pending);
   }
 }
@@ -95,7 +234,13 @@ impl TaskExecutor for InternalTaskExecutor {
       drop(task);
       return;
     };
-    self.tasks.with(|tasks| tasks.push_back(task));
+    let waiters = self.state.with(|state| {
+      state.tasks.push_back(task);
+      core::mem::take(&mut state.waiters)
+    });
+    for waiter in waiters {
+      waiter.notify();
+    }
     if let Some(pool) = manual.pool() {
       let submitter = context_id();
       let in_execute = Arc::new(AtomicBool::new(true));

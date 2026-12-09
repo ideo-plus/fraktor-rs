@@ -74,6 +74,15 @@ inductive executor.permit_acquire_decision.PermitAcquireDecision where
 | Defer : executor.permit_acquire_decision.PermitAcquireDecision
 | Refuse : executor.permit_acquire_decision.PermitAcquireDecision
 
+/-- [fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 25:0-35:1
+    Visibility: public -/
+@[discriminant isize]
+inductive executor.pool_drain_decision.PoolDrainDecision where
+| DrainQueued : executor.pool_drain_decision.PoolDrainDecision
+| WaitForWorkers : executor.pool_drain_decision.PoolDrainDecision
+| Idle : executor.pool_drain_decision.PoolDrainDecision
+
 /-- [fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision]
     Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs', lines 23:0-32:1
     Visibility: public -/

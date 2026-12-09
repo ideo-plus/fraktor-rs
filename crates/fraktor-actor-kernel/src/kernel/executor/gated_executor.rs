@@ -269,6 +269,7 @@ impl GatedExecutor {
   /// A gate whose callers wait for the permit, sleeping on the signals
   /// `signals` makes.
   pub(crate) fn with_waiting(executor: Executor, signals: Arc<dyn WakeSignalFactory>) -> Self {
+    executor.set_internal_wait_signals(Arc::clone(&signals));
     let waiting =
       WaitingPermit { signals, state: spin::Mutex::new(WaitingState { held: false, waiters: VecDeque::new() }) };
     Self { waiting: Some(waiting), ..Self::new(executor) }
