@@ -114,6 +114,7 @@ struct PreCreationState {
 struct StressState {
   phase: StressPhase,
   child_uid: usize,
+  child_instance: usize,
   suspended: bool,
   failed: bool,
   pending_recovery: PendingRecovery,
@@ -238,10 +239,15 @@ struct StressShared {
   stopped_violation: AtomicBool,
   pongs_sent: AtomicUsize,
   pongs_at_fail: AtomicUsize,
+  leaf_pongs_sent: AtomicUsize,
+  leaf_pongs_at_fail: AtomicUsize,
   ping_of_death_processed: AtomicBool,
   decider_invocations: AtomicUsize,
+  child_creations: AtomicUsize,
+  last_pong_instance: AtomicUsize,
   replacements: AtomicUsize,
   child_slot: Mutex<Option<ActorRef>>,
+  leaf_slots: Mutex<Vec<ActorRef>>,
 }
 
 #[derive(Clone, Copy)]
@@ -254,11 +260,45 @@ enum StressCmd {
 #[derive(Clone, Copy, Debug)]
 struct StressFault(Directive);
 
-struct StressChild {
+struct StressLeaf {
   shared: Arc<StressShared>,
 }
 
+impl Actor for StressLeaf {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"leaf-ping") {
+      if self.shared.suspended_or_failed.load(Ordering::SeqCst) {
+        self.shared.processed_violation.store(true, Ordering::SeqCst);
+      }
+      self.shared.leaf_pongs_sent.fetch_add(1, Ordering::SeqCst);
+      context.sender().tell("leaf-pong", context.self_ref());
+    }
+  }
+}
+
+struct StressChild {
+  shared: Arc<StressShared>,
+  instance_id: usize,
+}
+
+impl StressChild {
+  fn spawn_leaves(&self, context: &mut ActorContext<'_>) {
+    let leaves: Vec<ActorRef> = ["branch-a", "branch-b"]
+      .into_iter()
+      .map(|name| {
+        let s = Arc::clone(&self.shared);
+        context.actor_of(Props::new(move || StressLeaf { shared: Arc::clone(&s) }), name).expect("leaf")
+      })
+      .collect();
+    *self.shared.leaf_slots.lock().expect("leaves") = leaves;
+  }
+}
+
 impl Actor for StressChild {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.spawn_leaves(context);
+  }
+
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     let suspended = self.shared.suspended_or_failed.load(Ordering::SeqCst);
     if let Some(&cmd) = message.downcast_ref::<StressCmd>() {
@@ -267,11 +307,13 @@ impl Actor for StressChild {
           if suspended {
             self.shared.processed_violation.store(true, Ordering::SeqCst);
           }
+          self.shared.last_pong_instance.store(self.instance_id, Ordering::SeqCst);
           self.shared.pongs_sent.fetch_add(1, Ordering::SeqCst);
           context.sender().tell("pong", context.self_ref());
         },
         | StressCmd::Fail(directive) => {
           self.shared.pongs_at_fail.store(self.shared.pongs_sent.load(Ordering::SeqCst), Ordering::SeqCst);
+          self.shared.leaf_pongs_at_fail.store(self.shared.leaf_pongs_sent.load(Ordering::SeqCst), Ordering::SeqCst);
           self.shared.suspended_or_failed.store(true, Ordering::SeqCst);
           panic_any(StressFault(directive));
         },
@@ -286,9 +328,22 @@ impl Actor for StressChild {
     }
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+    self.spawn_leaves(context);
     self.shared.suspended_or_failed.store(false, Ordering::SeqCst);
   }
+}
+
+fn spawn_stress_worker(context: &mut ActorContext<'_>, shared: &Arc<StressShared>) -> ActorRef {
+  let s = Arc::clone(shared);
+  let props = Props::new(move || {
+    let instance_id = s.child_creations.fetch_add(1, Ordering::SeqCst) + 1;
+    StressChild { shared: Arc::clone(&s), instance_id }
+  });
+  let child = context.actor_of(props, "worker").expect("worker");
+  context.watch(&child);
+  *shared.child_slot.lock().expect("slot") = Some(child.clone());
+  child
 }
 
 struct StressParent {
@@ -297,11 +352,7 @@ struct StressParent {
 
 impl Actor for StressParent {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    let shared = Arc::clone(&self.shared);
-    let child =
-      context.actor_of(Props::new(move || StressChild { shared: Arc::clone(&shared) }), "worker").expect("child");
-    context.watch(&child);
-    *self.shared.child_slot.lock().expect("slot") = Some(child);
+    spawn_stress_worker(context, &self.shared);
   }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
@@ -311,14 +362,9 @@ impl Actor for StressParent {
         return;
       }
       let old_ref = terminated.target().clone();
-      let shared = Arc::clone(&self.shared);
-      let fresh = context
-        .actor_of(Props::new(move || StressChild { shared: Arc::clone(&shared) }), "worker")
-        .expect("recreated worker");
+      let fresh = spawn_stress_worker(context, &self.shared);
       assert_ne!(fresh, old_ref, "replacement child must be a distinct ActorRef");
       assert_ne!(fresh.uid(), old_ref.uid(), "replacement child must have a distinct UID");
-      context.watch(&fresh);
-      *self.shared.child_slot.lock().expect("slot") = Some(fresh);
       self.shared.replacements.fetch_add(1, Ordering::SeqCst);
       self.shared.suspended_or_failed.store(false, Ordering::SeqCst);
     }
@@ -329,7 +375,9 @@ impl Actor for StressParent {
     SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded).with_decider(
       move |_child, failure| {
         shared.decider_invocations.fetch_add(1, Ordering::SeqCst);
-        if shared.pongs_sent.load(Ordering::SeqCst) > shared.pongs_at_fail.load(Ordering::SeqCst) {
+        if shared.pongs_sent.load(Ordering::SeqCst) > shared.pongs_at_fail.load(Ordering::SeqCst)
+          || shared.leaf_pongs_sent.load(Ordering::SeqCst) > shared.leaf_pongs_at_fail.load(Ordering::SeqCst)
+        {
           shared.processed_violation.store(true, Ordering::SeqCst);
         }
         if shared.ping_of_death_processed.load(Ordering::SeqCst) {
@@ -372,17 +420,6 @@ struct DispatcherWorkerShared {
 }
 
 impl DispatcherWorkerShared {
-  fn new(expected_prefix: &'static str) -> (Arc<Self>, mpsc::Receiver<bool>) {
-    let (tx, rx) = mpsc::channel();
-    let shared = Arc::new(Self {
-      expected_prefix,
-      restarts: AtomicUsize::new(0),
-      attached_ok: AtomicBool::new(true),
-      restart_tx: Mutex::new(tx),
-    });
-    (shared, rx)
-  }
-
   fn record_thread(&self) -> bool {
     let matched = std::thread::current().name().is_some_and(|name| name.starts_with(self.expected_prefix));
     self.attached_ok.fetch_and(matched, Ordering::SeqCst);
@@ -490,7 +527,13 @@ struct DispatcherHandle {
 
 impl DispatcherHandle {
   fn spawn(sup: &ActorRef, dispatcher: &'static str, prefix: &'static str) -> Self {
-    let (shared, restart_rx) = DispatcherWorkerShared::new(prefix);
+    let (tx, restart_rx) = mpsc::channel();
+    let shared = Arc::new(DispatcherWorkerShared {
+      expected_prefix: prefix,
+      restarts: AtomicUsize::new(0),
+      attached_ok: AtomicBool::new(true),
+      restart_tx: Mutex::new(tx),
+    });
     let actor_shared = Arc::clone(&shared);
     let props = Props::new(move || DispatcherWorker { shared: Arc::clone(&actor_shared) }).with_dispatcher(dispatcher);
     let worker = sup
@@ -514,6 +557,7 @@ struct Harness {
   stress_shared: Arc<StressShared>,
   stress_parent: ActorRef,
   watching_stress_parent: bool,
+  pending_leaf_pings: usize,
   pinned: DispatcherHandle,
   shared: DispatcherHandle,
   hook_shared: Arc<HookShared>,
@@ -559,6 +603,7 @@ impl Harness {
       stress_shared,
       stress_parent,
       watching_stress_parent: false,
+      pending_leaf_pings: 0,
       pinned,
       shared,
       hook_shared,
@@ -610,20 +655,34 @@ impl Harness {
   fn run_stress_ping(&mut self) {
     let sender = ImplicitSender::self_actor_ref(&self.spec);
     let child = self.stress_shared.child_slot.lock().expect("slot").clone().expect("active child");
+    let leaves = self.stress_shared.leaf_slots.lock().expect("leaves").clone();
     let pongs_before = self.stress_shared.pongs_sent.load(Ordering::SeqCst);
-    child.tell(StressCmd::Ping, sender);
+    let leaf_pongs_before = self.stress_shared.leaf_pongs_sent.load(Ordering::SeqCst);
+    child.tell(StressCmd::Ping, sender.clone());
     if self.observed.stress.pending_recovery == PendingRecovery::NoPending {
+      for leaf in &leaves {
+        leaf.tell("leaf-ping", sender.clone());
+      }
       self.spec.system_mut().run_until_idle();
-      let reply: &str = self.spec.expect_msg_type();
-      assert_eq!(reply, "pong");
-      self.observed.stress.pongs_received += 1;
-    } else {
+      self.expect_pongs(1, leaves.len());
       assert_eq!(
-        self.stress_shared.pongs_sent.load(Ordering::SeqCst),
-        pongs_before,
-        "suspended child must not process Ping before recovery completes"
+        self.stress_shared.last_pong_instance.load(Ordering::SeqCst),
+        self.stress_shared.child_creations.load(Ordering::SeqCst)
       );
-      self.observed.stress.pending_pings += 1;
+    } else {
+      if !self.observed.stress.pending_ping_of_death {
+        for leaf in &leaves {
+          leaf.tell("leaf-ping", sender.clone());
+        }
+        self.observed.stress.pending_pings += 1;
+        self.pending_leaf_pings += leaves.len();
+      }
+      assert_eq!(self.stress_shared.pongs_sent.load(Ordering::SeqCst), pongs_before, "suspended child processed Ping");
+      assert_eq!(
+        self.stress_shared.leaf_pongs_sent.load(Ordering::SeqCst),
+        leaf_pongs_before,
+        "suspended leaf branches processed Ping"
+      );
     }
     self.observed.stress.steps_taken += 1;
     self.sync_stress_flags();
@@ -654,49 +713,95 @@ impl Harness {
   fn run_stress_complete_recovery(&mut self) {
     let pending = self.observed.stress.pending_recovery;
     let pending_pings = self.observed.stress.pending_pings;
+    let pending_leaves = self.pending_leaf_pings;
     let pending_pod = self.observed.stress.pending_ping_of_death;
+    let creations_before = self.stress_shared.child_creations.load(Ordering::SeqCst);
+    let leaf_pongs_before = self.stress_shared.leaf_pongs_sent.load(Ordering::SeqCst);
     match pending {
       | PendingRecovery::PendingResume => {
-        let filter = EventFilter::warning().with_occurrences(1);
-        self.spec.intercept(&filter, |spec| {
-          spec.system_mut().run_until_idle();
-        });
-        self.drain_recovered_stress_messages(pending_pings, pending_pod);
+        let filter = EventFilter::warning().with_message("").with_occurrences(1);
+        self.spec.intercept(&filter, |spec| spec.system_mut().run_until_idle());
+        assert_eq!(
+          self.stress_shared.child_creations.load(Ordering::SeqCst),
+          creations_before,
+          "Resume recreated child"
+        );
+        self.expect_pongs(pending_pings, pending_leaves);
+        if pending_pings > 0 {
+          assert_eq!(self.stress_shared.last_pong_instance.load(Ordering::SeqCst), creations_before);
+        }
+        self.expect_pending_pod(pending_pod);
       },
       | PendingRecovery::PendingRestart => {
         let filter = EventFilter::of::<StressFault>().with_occurrences(1);
-        self.spec.intercept(&filter, |spec| {
-          spec.system_mut().run_until_idle();
-        });
-        self.drain_recovered_stress_messages(pending_pings, pending_pod);
+        self.spec.intercept(&filter, |spec| spec.system_mut().run_until_idle());
+        assert_eq!(
+          self.stress_shared.child_creations.load(Ordering::SeqCst),
+          creations_before + 1,
+          "Restart kept old child"
+        );
+        assert_eq!(
+          self.stress_shared.leaf_pongs_sent.load(Ordering::SeqCst),
+          leaf_pongs_before,
+          "old leaves ran before restart"
+        );
+        self.expect_pongs(pending_pings, 0);
+        if pending_pings > 0 {
+          assert_eq!(self.stress_shared.last_pong_instance.load(Ordering::SeqCst), creations_before + 1);
+        }
+        self.expect_pending_pod(pending_pod);
+        if !pending_pod {
+          self.probe_stress_leaves();
+        }
       },
       | PendingRecovery::PendingStop => {
         let filter = EventFilter::of::<StressFault>().with_occurrences(1);
-        self.spec.intercept(&filter, |spec| {
-          spec.system_mut().run_until_idle();
-        });
+        self.spec.intercept(&filter, |spec| spec.system_mut().run_until_idle());
+        assert_eq!(self.stress_shared.child_creations.load(Ordering::SeqCst), creations_before + 1);
+        assert_eq!(self.stress_shared.leaf_pongs_sent.load(Ordering::SeqCst), leaf_pongs_before);
+        self.probe_stress_leaves();
       },
       | PendingRecovery::NoPending => panic!("stressCompleteRecovery called with NoPending"),
     }
     self.observed.stress.pending_recovery = PendingRecovery::NoPending;
     self.observed.stress.pending_pings = 0;
+    self.pending_leaf_pings = 0;
     self.observed.stress.pending_ping_of_death = false;
     self.observed.stress.failed = false;
     self.observed.stress.steps_taken += 1;
     self.sync_stress_flags();
   }
 
-  fn drain_recovered_stress_messages(&mut self, pending_pings: usize, pending_pod: bool) {
-    for _ in 0..pending_pings {
-      let reply: &str = self.spec.expect_msg_type();
-      assert_eq!(reply, "pong");
-      self.observed.stress.pongs_received += 1;
+  fn expect_pongs(&mut self, expected_pongs: usize, expected_leaf_pongs: usize) {
+    let (mut pongs, mut leaf_pongs) = (0, 0);
+    for _ in 0..(expected_pongs + expected_leaf_pongs) {
+      match self.spec.expect_msg_type::<&str>() {
+        | "pong" => pongs += 1,
+        | "leaf-pong" => leaf_pongs += 1,
+        | other => panic!("unexpected stress reply: {other}"),
+      }
     }
+    assert_eq!((pongs, leaf_pongs), (expected_pongs, expected_leaf_pongs));
+    self.observed.stress.pongs_received += pongs;
+  }
+
+  fn expect_pending_pod(&mut self, pending_pod: bool) {
     if pending_pod {
       let parent = self.stress_parent.clone();
       assert_eq!(self.spec.expect_msg_type::<Terminated>().target(), &parent);
       self.observed.stress.phase = StressPhase::Stopped;
     }
+  }
+
+  fn probe_stress_leaves(&mut self) {
+    let sender = ImplicitSender::self_actor_ref(&self.spec);
+    let leaves = self.stress_shared.leaf_slots.lock().expect("leaves").clone();
+    assert_eq!(leaves.len(), 2, "intermediate worker must have two leaf branches");
+    for leaf in &leaves {
+      leaf.tell("leaf-ping", sender.clone());
+    }
+    self.spec.system_mut().run_until_idle();
+    self.expect_pongs(0, leaves.len());
   }
 
   fn run_stress_ping_of_death(&mut self) {
@@ -727,6 +832,7 @@ impl Harness {
     let replacements = self.stress_shared.replacements.load(Ordering::SeqCst);
     self.observed.stress.replacements = replacements;
     self.observed.stress.child_uid = 1 + replacements;
+    self.observed.stress.child_instance = self.stress_shared.child_creations.load(Ordering::SeqCst);
     self.observed.stress.suspended = self.stress_shared.suspended_or_failed.load(Ordering::SeqCst);
     self.observed.stress.processed_while_suspended_or_failed =
       self.stress_shared.processed_violation.load(Ordering::SeqCst);
@@ -843,7 +949,7 @@ impl Harness {
 fn initial_world_state(pinned_attached: bool, shared_attached: bool) -> WorldState {
   WorldState {
     pre_creation: PreCreationState::default(),
-    stress: StressState { child_uid: 1, ..StressState::default() },
+    stress: StressState { child_uid: 1, child_instance: 1, ..StressState::default() },
     dispatcher: DispatcherState {
       pinned_instance: 1,
       shared_instance: 1,
@@ -893,17 +999,20 @@ struct Traces {
   hook_allows_create_while_terminating_breaks_invariant_test: Vec<Step>,
 }
 
+fn load_traces(json: &str) -> Traces {
+  itf::from_str(json).expect("valid trace fixture JSON")
+}
+
 #[test]
 fn supervisor_misc_lifecycle_runs_replay_on_the_system() {
-  let traces: Traces = itf::from_str(include_str!("supervisor_misc_lifecycle_traces.json")).expect("valid trace JSON");
-  let positive_runs = [
+  let traces = load_traces(include_str!("supervisor_misc_lifecycle_traces.json"));
+  for (name, steps) in [
     ("preCreationTopLevelActorAndRouterTest", traces.pre_creation_top_level_actor_and_router_test),
     ("preCreationChildActorAndRouterTest", traces.pre_creation_child_actor_and_router_test),
     ("stressHierarchyResumeRestartStopShutdownTest", traces.stress_hierarchy_resume_restart_stop_shutdown_test),
     ("dispatcherPinnedAndSharedRestartTest", traces.dispatcher_pinned_and_shared_restart_test),
     ("childTerminatedRecreateThenParentStopTest", traces.child_terminated_recreate_then_parent_stop_test),
-  ];
-  for (name, steps) in positive_runs {
+  ] {
     assert!(!steps.is_empty(), "run {name} must not be empty");
     if let Some(diff) = replay_all_diffs(&steps, true).into_iter().next() {
       panic!("run {name} diverged at {}: model={:?}, actual={:?}", diff.action, diff.model, diff.actual);
@@ -911,15 +1020,24 @@ fn supervisor_misc_lifecycle_runs_replay_on_the_system() {
   }
 }
 
+fn assert_mutant_diverges(mutant: &str, target: &str, steps: &[Step], check: fn(&Difference) -> bool) {
+  assert!(!steps.is_empty(), "mutant {mutant} must not be empty");
+  let diffs = replay_all_diffs(steps, false);
+  let target_diff = diffs
+    .iter()
+    .find(|d| d.action == target)
+    .unwrap_or_else(|| panic!("mutant {mutant} did not diverge at {target}: {diffs:?}"));
+  assert!(check(target_diff), "mutant {mutant} field mismatch at {target}: {:?}", target_diff);
+}
+
 #[test]
 fn supervisor_misc_lifecycle_replay_rejects_each_broken_mode() {
-  type TargetCheck = fn(&Difference) -> bool;
-  let parse = |s: &str| itf::from_str::<Traces>(s).expect("valid trace fixture JSON");
-  let mutant_runs: [(&str, &str, Vec<Step>, TargetCheck); 7] = [
+  type Check = fn(&Difference) -> bool;
+  let cases: [(&str, &str, Vec<Step>, Check); 7] = [
     (
       "top_level_logs_config",
       "attemptFailingPreCreation(TopLevel, NormalActor)",
-      parse(include_str!("supervisor_misc_lifecycle_top_level_logs_config_traces.json"))
+      load_traces(include_str!("supervisor_misc_lifecycle_top_level_logs_config_traces.json"))
         .top_level_logs_config_instead_of_init_breaks_invariant_test,
       |d| {
         d.actual.pre_creation.top_level_init_logs != d.model.pre_creation.top_level_init_logs
@@ -929,14 +1047,14 @@ fn supervisor_misc_lifecycle_replay_rejects_each_broken_mode() {
     (
       "child_leaks_reserved_name",
       "attemptFailingPreCreation(Child, NormalActor)",
-      parse(include_str!("supervisor_misc_lifecycle_child_leaks_reserved_name_traces.json"))
+      load_traces(include_str!("supervisor_misc_lifecycle_child_leaks_reserved_name_traces.json"))
         .child_leaks_reserved_name_breaks_invariant_test,
       |d| d.actual.pre_creation.name_reserved_leaked != d.model.pre_creation.name_reserved_leaked,
     ),
     (
       "stress_processes_while_suspended",
       "stressPing",
-      parse(include_str!("supervisor_misc_lifecycle_stress_processes_while_suspended_traces.json"))
+      load_traces(include_str!("supervisor_misc_lifecycle_stress_processes_while_suspended_traces.json"))
         .stress_processes_while_suspended_breaks_invariant_test,
       |d| {
         d.actual.stress.processed_while_suspended_or_failed != d.model.stress.processed_while_suspended_or_failed
@@ -947,7 +1065,7 @@ fn supervisor_misc_lifecycle_replay_rejects_each_broken_mode() {
     (
       "stress_stops_while_suspended",
       "stressPingOfDeath",
-      parse(include_str!("supervisor_misc_lifecycle_stress_stops_while_suspended_traces.json"))
+      load_traces(include_str!("supervisor_misc_lifecycle_stress_stops_while_suspended_traces.json"))
         .stress_stops_while_suspended_breaks_invariant_test,
       |d| {
         d.actual.stress.stopped_while_suspended_or_failed != d.model.stress.stopped_while_suspended_or_failed
@@ -958,7 +1076,7 @@ fn supervisor_misc_lifecycle_replay_rejects_each_broken_mode() {
     (
       "pinned_detaches_on_restart",
       "queryDispatcherStatus(Pinned)",
-      parse(include_str!("supervisor_misc_lifecycle_pinned_detaches_on_restart_traces.json"))
+      load_traces(include_str!("supervisor_misc_lifecycle_pinned_detaches_on_restart_traces.json"))
         .pinned_detaches_on_restart_breaks_invariant_test,
       |d| {
         d.actual.dispatcher.pinned_attached != d.model.dispatcher.pinned_attached
@@ -968,30 +1086,19 @@ fn supervisor_misc_lifecycle_replay_rejects_each_broken_mode() {
     (
       "hook_reuses_old_uid",
       "stopChildAndRecreateInHook",
-      parse(include_str!("supervisor_misc_lifecycle_hook_reuses_old_uid_traces.json"))
+      load_traces(include_str!("supervisor_misc_lifecycle_hook_reuses_old_uid_traces.json"))
         .hook_reuses_old_uid_breaks_invariant_test,
       |d| d.actual.child_term.recreated_fresh_uid != d.model.child_term.recreated_fresh_uid,
     ),
     (
       "hook_allows_create_while_terminating",
       "stopParentTriggeringHookFailure",
-      parse(include_str!("supervisor_misc_lifecycle_hook_allows_create_while_terminating_traces.json"))
+      load_traces(include_str!("supervisor_misc_lifecycle_hook_allows_create_while_terminating_traces.json"))
         .hook_allows_create_while_terminating_breaks_invariant_test,
       |d| d.actual.child_term.child_created_while_terminating != d.model.child_term.child_created_while_terminating,
     ),
   ];
-  for (mutant, target_action, steps, check_target) in mutant_runs {
-    assert!(!steps.is_empty(), "mutant {mutant} must not be empty");
-    let diffs = replay_all_diffs(&steps, false);
-    let target_diff = diffs
-      .iter()
-      .find(|diff| diff.action == target_action)
-      .unwrap_or_else(|| panic!("mutant {mutant} did not diverge at target action {target_action}: {diffs:?}"));
-    assert!(
-      check_target(target_diff),
-      "mutant {mutant} diverged at {target_action} without expected field mismatch: model={:?}, actual={:?}",
-      target_diff.model,
-      target_diff.actual
-    );
+  for (mutant, target, steps, check) in cases {
+    assert_mutant_diverges(mutant, target, &steps, check);
   }
 }

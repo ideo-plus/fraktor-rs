@@ -46,6 +46,7 @@ module supervisor_misc_lifecycle {
   type Stress = {
     phase: StressPhase,
     childUid: int,
+    childInstance: int,
     suspended: bool,
     failed: bool,
     pendingRecovery: PendingRecovery,
@@ -108,6 +109,7 @@ module supervisor_misc_lifecycle {
     stress: {
       phase: SRunning,
       childUid: 1,
+      childInstance: 1,
       suspended: false,
       failed: false,
       pendingRecovery: NoPending,
@@ -194,7 +196,7 @@ module supervisor_misc_lifecycle {
           ...x,
           stress: {
             ...s,
-            pendingPings: s.pendingPings + 1,
+            pendingPings: if (s.pendingPingOfDeath) s.pendingPings else s.pendingPings + 1,
             stepsTaken: s.stepsTaken + 1,
           },
         }
@@ -251,6 +253,7 @@ module supervisor_misc_lifecycle {
         ...x,
         stress: {
           ...s,
+          childInstance: s.childInstance + 1,
           suspended: false,
           failed: false,
           pendingRecovery: NoPending,
@@ -271,6 +274,7 @@ module supervisor_misc_lifecycle {
           pendingPings: 0,
           pendingPingOfDeath: false,
           childUid: s.childUid + 1,
+          childInstance: s.childInstance + 1,
           replacements: s.replacements + 1,
           stepsTaken: s.stepsTaken + 1,
         },
@@ -404,14 +408,14 @@ module supervisor_misc_lifecycle {
 
   action stressPing: bool = all {
     w.stress.phase == SRunning,
-    w.stress.stepsTaken < 12,
+    w.stress.stepsTaken < 13,
     w.stress.pendingPings < 2,
     w' = applyStressPing(w),
   }
 
   action stressFail(directive: StressDirective): bool = all {
     w.stress.phase == SRunning,
-    w.stress.stepsTaken < 12,
+    w.stress.stepsTaken < 13,
     not(w.stress.suspended),
     not(w.stress.failed),
     w.stress.pendingRecovery == NoPending,
@@ -421,14 +425,14 @@ module supervisor_misc_lifecycle {
   action stressCompleteRecovery: bool = all {
     w.stress.phase == SRunning,
     w.stress.pendingRecovery != NoPending,
-    w.stress.stepsTaken < 12,
+    w.stress.stepsTaken < 13,
     w' = applyStressCompleteRecovery(w),
   }
 
   action stressPingOfDeath: bool = all {
     w.stress.phase == SRunning,
     not(w.stress.pendingPingOfDeath),
-    w.stress.stepsTaken < 12,
+    w.stress.stepsTaken < 13,
     w' = applyStressPingOfDeath(w),
   }
 
@@ -478,7 +482,7 @@ module supervisor_misc_lifecycle {
     stopParentTriggeringHookFailure,
     all {
       w.preCreation.expectedTopLevelFails + w.preCreation.expectedChildFails >= 2,
-      w.stress.phase == SStopped or w.stress.stepsTaken >= 12,
+      w.stress.phase == SStopped or w.stress.stepsTaken >= 13,
       w.dispatcher.expectedPinnedRestarts + w.dispatcher.expectedSharedRestarts >= 2,
       w.dispatcher.pinnedStatusRequests + w.dispatcher.sharedStatusRequests >= 2,
       w.childTerm.parentPhase != PRunning,
@@ -568,6 +572,7 @@ module supervisor_misc_lifecycle {
         and not(w.stress.suspended)
         and w.stress.pongsReceived == 2
         and w.stress.pendingPings == 0
+        and w.stress.childInstance == 1
       )
       .then(stressFail(SRestart))
       .then(stressPing)
@@ -576,6 +581,7 @@ module supervisor_misc_lifecycle {
         invariant
         and not(w.stress.suspended)
         and w.stress.pongsReceived == 3
+        and w.stress.childInstance == 2
       )
       .then(stressFail(SStop))
       .then(stressCompleteRecovery)
@@ -587,6 +593,14 @@ module supervisor_misc_lifecycle {
         and w.stress.phase == SRunning
         and w.stress.pendingPingOfDeath
       )
+      .then(stressPing)
+      .expect(
+        invariant
+        and w.stress.suspended
+        and w.stress.phase == SRunning
+        and w.stress.pendingPingOfDeath
+        and w.stress.pendingPings == 0
+      )
       .then(stressCompleteRecovery)
       .expect(
         invariant
@@ -594,6 +608,7 @@ module supervisor_misc_lifecycle {
         and w.stress.pongsReceived == 3
         and w.stress.replacements == 1
         and w.stress.childUid == 2
+        and w.stress.childInstance == 3
       )
 
   run dispatcherPinnedAndSharedRestartTest =
