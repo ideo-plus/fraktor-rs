@@ -462,6 +462,48 @@ module async_island_boundary {
     }
   }
 
+  // ActorGraphInterpreter.scala:1012-1025 — shortCircuitBatch drains queued work while budget remains.
+  action drainShortCircuitStep: bool = all {
+    phase == 1,
+    not(actorStopped),
+    shortCircuitLen > 0,
+    currentLimit > 0,
+    val nextLimit = currentLimit - 1
+    val nextLen = shortCircuitLen - 1
+    all {
+      phase' = phase,
+      globalOffset' = globalOffset,
+      inChildIsland' = inChildIsland,
+      parentSkipped' = parentSkipped,
+      parentLocalSlots' = parentLocalSlots,
+      childBaseOffset' = childBaseOffset,
+      childLocalSlots' = childLocalSlots,
+      lastWireSameIsland' = lastWireSameIsland,
+      lastWireFused' = lastWireFused,
+      wiredCount' = wiredCount,
+      islandActorStarted' = islandActorStarted,
+      activeShells' = activeShells,
+      newShells' = newShells,
+      actorStopped' = actorStopped,
+      abruptStop' = abruptStop,
+      abortedShells' = abortedShells,
+      currentLimit' = nextLimit,
+      shortCircuitLen' = nextLen,
+      resumePending' = if (nextLimit == 0 and nextLen > 0) true else resumePending,
+      batchBuffered' = batchBuffered,
+      batchDemand' = batchDemand,
+      batchFailed' = batchFailed,
+      emittedAfterFail' = emittedAfterFail,
+      overDelivered' = overDelivered,
+      matShutdown' = matShutdown,
+      matRejected' = matRejected,
+      matAllowedAfterShutdown' = matAllowedAfterShutdown,
+      detacherHolding' = detacherHolding,
+      detacherUpstreamDone' = detacherUpstreamDone,
+      detacherCompleted' = detacherCompleted,
+    }
+  }
+
   // ActorGraphInterpreter.scala:1052-1054 — Resume refills SyncProcessingLimit and drains one queued item.
   action handleResume: bool = all {
     phase == 1,
@@ -863,6 +905,7 @@ module async_island_boundary {
     finishShellReg,
     completeShell,
     enqueueAndProcessShortCircuit,
+    drainShortCircuitStep,
     handleResume,
     receiveAndDrainBatch,
     deliverFromBatch,
@@ -942,6 +985,7 @@ module async_island_boundary {
       .then(enqueueAndProcessShortCircuit)
       .then(enqueueAndProcessShortCircuit)
       .then(all { assert(invariant), assert(resumePending), handleResume })
+      .then(drainShortCircuitStep)
       .then(receiveAndDrainBatch)
       .then(deliverFromBatch)
       .then(failBatchBoundary)

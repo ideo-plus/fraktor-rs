@@ -39,7 +39,7 @@ requirements:
   - id: EARS-SAI-005
     parent: SRS-SAI-002
     pattern: event_driven
-    text: 非同期境界の OnNextBatch 配送中に完了や失敗が発生するとき、境界は要求数を超えずに既存バッチ要素を順序通りドレインし失敗後は後続要素を放出しないようにしなければならない。
+    text: 非同期境界の OnNextBatch 配送中に正常完了または失敗が発生するとき、境界は正常完了では要求数を超えずに既存バッチ要素を順序通りドレインし失敗時は receiveError で未配送入力バッファを破棄して後続要素を放出しないようにしなければならない。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala:125-137

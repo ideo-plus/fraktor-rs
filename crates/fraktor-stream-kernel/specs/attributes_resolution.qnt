@@ -15,6 +15,7 @@
 // Model bounds:
 //   - Scope stack depth: 0 (materializer defaults) .. 3 (graph -> stage -> fromMaterializer inner)
 //   - Attribute value tags: 0 = unset, 1 = default, 2 = graph, 3 = stage, 4 = inner
+//   - Name tags: 0 = unset, 2 = outer graph name, 3 = inner stage name
 //   - Out of scope: arbitrary user-defined Attribute subclasses and SupervisionStrategy closures.
 module attributes_resolution {
   var defaultDisp: int
@@ -35,7 +36,9 @@ module attributes_resolution {
   var resolvedLeastDisp: int
   var resolvedMandatoryBuf: int
   var mandatoryMissingError: bool
-  var nameOuterFirst: bool
+  // Actual outer-to-inner concatenated name tag sequence (e.g., nameFirst=2, nameSecond=3 for "outer-inner")
+  var nameFirst: int
+  var nameSecond: int
   var sectionIsAsync: bool
   var fromMatInnerWins: bool
 
@@ -70,7 +73,8 @@ module attributes_resolution {
     resolvedLeastDisp' = 1,
     resolvedMandatoryBuf' = 1,
     mandatoryMissingError' = false,
-    nameOuterFirst' = true,
+    nameFirst' = 0,
+    nameSecond' = 0,
     sectionIsAsync' = false,
     fromMatInnerWins' = false,
   }
@@ -92,7 +96,8 @@ module attributes_resolution {
     resolvedLeastDisp' = defaultDisp,
     resolvedMandatoryBuf' = 2,
     mandatoryMissingError' = mandatoryMissingError,
-    nameOuterFirst' = true,
+    nameFirst' = 2,
+    nameSecond' = 0,
     sectionIsAsync' = true,
     fromMatInnerWins' = false,
   }
@@ -114,7 +119,8 @@ module attributes_resolution {
     resolvedLeastDisp' = defaultDisp,
     resolvedMandatoryBuf' = defaultBuf,
     mandatoryMissingError' = mandatoryMissingError,
-    nameOuterFirst' = true,
+    nameFirst' = 0,
+    nameSecond' = 0,
     sectionIsAsync' = true,
     fromMatInnerWins' = false,
   }
@@ -136,7 +142,8 @@ module attributes_resolution {
     resolvedLeastDisp' = defaultDisp,
     resolvedMandatoryBuf' = 3,
     mandatoryMissingError' = mandatoryMissingError,
-    nameOuterFirst' = true,
+    nameFirst' = if (nameFirst > 0) nameFirst else 3,
+    nameSecond' = if (nameFirst > 0) 3 else 0,
     sectionIsAsync' = true,
     fromMatInnerWins' = false,
   }
@@ -158,7 +165,8 @@ module attributes_resolution {
     resolvedLeastDisp' = defaultDisp,
     resolvedMandatoryBuf' = expectedMandatoryBuf(2, defaultBuf, graphBuf, stageBuf),
     mandatoryMissingError' = mandatoryMissingError,
-    nameOuterFirst' = true,
+    nameFirst' = nameFirst,
+    nameSecond' = nameSecond,
     sectionIsAsync' = true,
     fromMatInnerWins' = true,
   }
@@ -174,6 +182,8 @@ module attributes_resolution {
     val nextStageBuf = if (nextDepth >= 2) stageBuf else 0
     val nextStageAsync = if (nextDepth >= 2) stageHasAsync else false
     val nextInnerDisp = 0
+    val nextNameFirst = if (nextDepth >= 1 and nextGraphDisp > 0) 2 else if (nextDepth >= 2 and nextStageDisp > 0) 3 else 0
+    val nextNameSecond = if (nextDepth >= 2 and nextGraphDisp > 0 and nextStageDisp > 0) 3 else 0
     all {
       defaultDisp' = defaultDisp,
       defaultBuf' = defaultBuf,
@@ -189,7 +199,8 @@ module attributes_resolution {
       resolvedLeastDisp' = defaultDisp,
       resolvedMandatoryBuf' = expectedMandatoryBuf(nextDepth, defaultBuf, nextGraphBuf, nextStageBuf),
       mandatoryMissingError' = mandatoryMissingError,
-      nameOuterFirst' = true,
+      nameFirst' = nextNameFirst,
+      nameSecond' = nextNameSecond,
       sectionIsAsync' = expectedSectionAsync(nextDepth, nextGraphDisp, nextGraphAsync, nextStageDisp, nextStageAsync, nextInnerDisp),
       fromMatInnerWins' = false,
     }
@@ -212,7 +223,8 @@ module attributes_resolution {
     resolvedLeastDisp' = resolvedLeastDisp,
     resolvedMandatoryBuf' = resolvedMandatoryBuf,
     mandatoryMissingError' = true,
-    nameOuterFirst' = nameOuterFirst,
+    nameFirst' = nameFirst,
+    nameSecond' = nameSecond,
     sectionIsAsync' = sectionIsAsync,
     fromMatInnerWins' = fromMatInnerWins,
   }
@@ -232,7 +244,8 @@ module attributes_resolution {
     resolvedLeastDisp' = resolvedLeastDisp,
     resolvedMandatoryBuf' = resolvedMandatoryBuf,
     mandatoryMissingError' = mandatoryMissingError,
-    nameOuterFirst' = nameOuterFirst,
+    nameFirst' = nameFirst,
+    nameSecond' = nameSecond,
     sectionIsAsync' = sectionIsAsync,
     fromMatInnerWins' = fromMatInnerWins,
   }
@@ -260,9 +273,9 @@ module attributes_resolution {
     resolvedMandatoryBuf == expectedMandatoryBuf(stackDepth, defaultBuf, graphBuf, stageBuf) and
     resolvedMandatoryBuf > 0
 
-  // EARS-SAR-004
+  // EARS-SAR-004: outer graph name (2) always precedes inner stage name (3) in nameLifted
   val nameConcatOutermostFirst: bool =
-    nameOuterFirst
+    (stackDepth >= 2 and graphDisp > 0 and stageDisp > 0) implies (nameFirst == 2 and nameSecond == 3)
 
   // EARS-SAR-005
   val isAsyncMatchesBoundaryOrDispatcher: bool =
@@ -288,9 +301,9 @@ module attributes_resolution {
       .then(pushGraphAttributes)
       .then(pushStageAttributes)
       .then(fromMaterializerMerge)
-      .then(all { assert(invariant), assert(resolvedMostDisp == 4), assert(resolvedLeastDisp == 1), popAttributes })
+      .then(all { assert(invariant), assert(resolvedMostDisp == 4), assert(resolvedLeastDisp == 1), assert(nameFirst == 2 and nameSecond == 3), popAttributes })
       .then(all { assert(invariant), assert(resolvedMostDisp == 3), popAttributes })
-      .then(all { assert(invariant), assert(resolvedMostDisp == 2), popAttributes })
+      .then(all { assert(invariant), assert(resolvedMostDisp == 2), assert(nameFirst == 2 and nameSecond == 0), popAttributes })
       .then(all { assert(invariant), assert(resolvedMostDisp == 1), assert(not(sectionIsAsync)), idle })
 
   run asyncBoundaryOnlyAndMandatoryQueryTest =
@@ -319,7 +332,35 @@ module attributes_resolution {
         resolvedLeastDisp' = defaultDisp,
         resolvedMandatoryBuf' = 2,
         mandatoryMissingError' = false,
-        nameOuterFirst' = true,
+        nameFirst' = 2,
+        nameSecond' = 0,
+        sectionIsAsync' = true,
+        fromMatInnerWins' = false,
+      })
+      .expect(not(mostSpecificWinsOverDefault))
+
+  // EARS-SAR-006: PopAttributes failing to restore parent scope breaks mostSpecificWinsOverDefault.
+  run bugPopFailsToRestoreParentScopeTest =
+    init
+      .then(pushGraphAttributes)
+      .then(pushStageAttributes)
+      .then(all {
+        defaultDisp' = defaultDisp,
+        defaultBuf' = defaultBuf,
+        graphDisp' = graphDisp,
+        graphBuf' = graphBuf,
+        graphHasAsync' = graphHasAsync,
+        stageDisp' = 0,
+        stageBuf' = 0,
+        stageHasAsync' = false,
+        innerDisp' = 0,
+        stackDepth' = 1,
+        resolvedMostDisp' = 3,
+        resolvedLeastDisp' = defaultDisp,
+        resolvedMandatoryBuf' = 2,
+        mandatoryMissingError' = false,
+        nameFirst' = 2,
+        nameSecond' = 0,
         sectionIsAsync' = true,
         fromMatInnerWins' = false,
       })
@@ -343,7 +384,8 @@ module attributes_resolution {
         resolvedLeastDisp' = 2,
         resolvedMandatoryBuf' = 2,
         mandatoryMissingError' = false,
-        nameOuterFirst' = true,
+        nameFirst' = 2,
+        nameSecond' = 0,
         sectionIsAsync' = true,
         fromMatInnerWins' = false,
       })
@@ -367,13 +409,14 @@ module attributes_resolution {
         resolvedLeastDisp' = resolvedLeastDisp,
         resolvedMandatoryBuf' = 0,
         mandatoryMissingError' = true,
-        nameOuterFirst' = nameOuterFirst,
+        nameFirst' = nameFirst,
+        nameSecond' = nameSecond,
         sectionIsAsync' = sectionIsAsync,
         fromMatInnerWins' = fromMatInnerWins,
       })
       .expect(not(mandatoryAlwaysPresentAfterDefaults))
 
-  // EARS-SAR-004: nameLifted joining innermost-first breaks nameConcatOutermostFirst.
+  // EARS-SAR-004: nameLifted joining innermost-first (3-2 instead of 2-3) breaks nameConcatOutermostFirst.
   run bugNameLiftedInnermostFirstTest =
     init
       .then(pushGraphAttributes)
@@ -392,7 +435,8 @@ module attributes_resolution {
         resolvedLeastDisp' = defaultDisp,
         resolvedMandatoryBuf' = 3,
         mandatoryMissingError' = false,
-        nameOuterFirst' = false,
+        nameFirst' = 3,
+        nameSecond' = 2,
         sectionIsAsync' = true,
         fromMatInnerWins' = false,
       })
@@ -416,7 +460,8 @@ module attributes_resolution {
         resolvedLeastDisp' = defaultDisp,
         resolvedMandatoryBuf' = 2,
         mandatoryMissingError' = false,
-        nameOuterFirst' = true,
+        nameFirst' = 2,
+        nameSecond' = 0,
         sectionIsAsync' = false,
         fromMatInnerWins' = false,
       })
@@ -442,7 +487,8 @@ module attributes_resolution {
         resolvedLeastDisp' = defaultDisp,
         resolvedMandatoryBuf' = 3,
         mandatoryMissingError' = false,
-        nameOuterFirst' = true,
+        nameFirst' = nameFirst,
+        nameSecond' = nameSecond,
         sectionIsAsync' = true,
         fromMatInnerWins' = false,
       })

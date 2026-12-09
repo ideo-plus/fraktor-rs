@@ -397,7 +397,7 @@ module traversal_builder {
 
   // EARS-STB-006
   val transformSideEffectPreserved: bool =
-    transformExecutedCount >= transformAppliedCount
+    transformExecutedCount == transformAppliedCount
 
   // EARS-STB-007
   val islandAlwaysInsideAttributes: bool =
@@ -575,6 +575,32 @@ module traversal_builder {
         keepExpectedTop' = keepExpectedTop,
         transformAppliedCount' = transformAppliedCount + 1,
         transformExecutedCount' = transformExecutedCount,
+        attrDepth' = attrDepth,
+        islandDepth' = islandDepth,
+        materialized' = materialized,
+      })
+      .expect(not(transformSideEffectPreserved))
+
+  // EARS-STB-006: executing Transform twice for a single application breaks transformSideEffectPreserved.
+  run bugDoubleExecuteTransformTest =
+    init
+      .then(wireOutSlot)
+      .then(wireOutSlot)
+      .then(completeBuilder)
+      .then(emitMaterializeAtomic)
+      .then(all {
+        unwiredOuts' = unwiredOuts,
+        isComplete' = isComplete,
+        acquireError' = acquireError,
+        linearDefaultOffset' = linearDefaultOffset,
+        compositeRewireNeeded' = compositeRewireNeeded,
+        rewiredFirstTo' = rewiredFirstTo,
+        matStackLen' = matStackLen,
+        matTop' = matTop,
+        matSecond' = matSecond,
+        keepExpectedTop' = keepExpectedTop,
+        transformAppliedCount' = transformAppliedCount + 1,
+        transformExecutedCount' = transformExecutedCount + 2,
         attrDepth' = attrDepth,
         islandDepth' = islandDepth,
         materialized' = materialized,

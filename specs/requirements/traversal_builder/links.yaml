@@ -117,6 +117,12 @@ negative_control_runs:
     breaks:
     - transformSideEffectPreserved
     mbt_excluded_reason: 壊れたモード。Stage 3A では quint test が不変条件破綻を検証し、Stage 3B（#1888）で Rust 負の対照へ接続する
+  bugDoubleExecuteTransformTest:
+    ears_ids:
+    - EARS-STB-006
+    breaks:
+    - transformSideEffectPreserved
+    mbt_excluded_reason: 壊れたモード。Stage 3A では quint test が過剰実行による不変条件破綻を検証し、Stage 3B（#1888）で Rust 負の対照へ接続する
   bugEnterIslandBeforePushAttributesTest:
     ears_ids:
     - EARS-STB-007

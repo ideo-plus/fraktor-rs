@@ -52,6 +52,7 @@ scenarios:
     - registerSubShell
     - finishShellReg
     - enqueueAndProcessShortCircuit
+    - drainShortCircuitStep
     - handleResume
     - receiveAndDrainBatch
     - deliverFromBatch

@@ -50,6 +50,7 @@ scenarios:
     - fanoutSubscribe
     - fanoutCancelSub
     - fanoutUpstreamComplete
+    - fanoutCompleteAfterDrain
     mbt_replays:
     - mbt-replays/stream-fanout-ring-buffer.json
     rust_tests: []
@@ -58,6 +59,7 @@ scenarios:
     - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:123-127
   SCN-SFB-003:
     quint_runs:
+    - fanoutLastSubscriberCancelShutsDownTest
     - fanoutTimeoutModesAndFailTest
     - fanoutUpstreamFailLateSubscriberTest
     quint_invariants:

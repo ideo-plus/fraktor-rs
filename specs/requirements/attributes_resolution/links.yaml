@@ -69,6 +69,12 @@ negative_control_runs:
     breaks:
     - mostSpecificWinsOverDefault
     mbt_excluded_reason: 壊れたモード。Stage 3A では quint test と Apalache ミュータントが不変条件破綻を検証し、Stage 3B（#1888）で Rust 負の対照へ接続する
+  bugPopFailsToRestoreParentScopeTest:
+    ears_ids:
+    - EARS-SAR-006
+    breaks:
+    - mostSpecificWinsOverDefault
+    mbt_excluded_reason: 壊れたモード。Stage 3A では quint test が PopAttributes 復元漏れによる不変条件破綻を検証し、Stage 3B（#1888）で Rust 負の対照へ接続する
   bugGetFirstReturnsHeadTest:
     ears_ids:
     - EARS-SAR-001
@@ -242,12 +248,12 @@ source_cases:
   - SCN-SAR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FromMaterializationSpec.scala
   case: handle factory failure
-  scenarios:
-  - SCN-SAR-001
+  gaps:
+  - GAP-SAR-005
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FromMaterializationSpec.scala
   case: handle materialization failure
-  scenarios:
-  - SCN-SAR-001
+  gaps:
+  - GAP-SAR-005
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FromMaterializationSpec.scala
   case: preserve attributes of inner flow
   scenarios:
@@ -324,3 +330,8 @@ gaps:
 - id: GAP-SAR-004
   issue: '#256'
   description: 'StreamDispatcherSpec.scala および FlowDispatcherSpec.scala のカスタム／blocking-io dispatcher 検証は #256（dispatcher 基盤）依存'
+- id: GAP-SAR-005
+  issue: '#1888'
+  ears_ids:
+  - EARS-SAR-008
+  description: FromMaterializationSpec.scala の handle factory failure / handle materialization failure は属性優先解決（SCN-SAR-001）とは別のランタイム失敗伝播ケースであり Stage 3B 実装で検証する
