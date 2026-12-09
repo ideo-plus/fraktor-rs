@@ -260,6 +260,29 @@
       }
     },
     {
+      "name": "HookOutcomeResolution",
+      "lake_target": "HookOutcomeResolution",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/HookOutcomeResolution.lean",
+        "tools/lean/HookOutcomeResolution/*"
+      ],
+      "axioms_file": null,
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::supervision::hook_outcome_resolution::HookOutcomeResolution::resolve,crate::supervision::hook_outcome_resolution::HookOutcomeResolution::is_failed",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "HookOutcomeResolution.llbc",
+        "aeneas_flags": [],
+        "generated_files": [
+          {"generated": "HookOutcomeResolution.lean", "committed": "tools/lean/HookOutcomeResolution/Generated.lean"}
+        ]
+      }
+    },
+    {
       "name": "SynCheck",
       "lake_target": "SynCheck",
       "rust_paths": [

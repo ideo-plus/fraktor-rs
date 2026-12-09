@@ -1,0 +1,9 @@
+{
+  "source": "crates/fraktor-actor-kernel/src/kernel/actor/supervision/actor_error_supervision_mbt_test.rs",
+  "manifest": "tools/kernel-source-tests/Cargo.toml",
+  "target": "kernel_source_tests",
+  "job": "quint",
+  "step": "quint-connect MBT",
+  "test": "kernel_crate::kernel::actor::supervision::hook_outcome::tests::actor_error_supervision_mbt_test::actor_error_supervision_matches_quint_spec",
+  "spec": "crates/fraktor-actor/specs/actor_error_supervision.qnt"
+}

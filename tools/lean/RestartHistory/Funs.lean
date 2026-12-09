@@ -1452,6 +1452,157 @@ def routing.resizer_bounds.ResizerBounds.clamp_delta
       ok (core.num.I32.wrapping_sub delta i)
     else ok delta
 
+/-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:9-32:14
+    Visibility: public -/
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCloneClone.clone
+  (self : supervision.hook_outcome_resolution.HookOutcomeResolution) :
+  Result supervision.hook_outcome_resolution.HookOutcomeResolution
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:9-32:14 -/
+@[reducible]
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCloneClone
+  : core.clone.Clone supervision.hook_outcome_resolution.HookOutcomeResolution
+  := {
+  clone :=
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:16-32:20 -/
+@[reducible]
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreMarkerCopy
+  : core.marker.Copy supervision.hook_outcome_resolution.HookOutcomeResolution
+  := {
+  cloneInst :=
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::fmt::Debug for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:22-32:27
+    Visibility: public -/
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreFmtDebug.fmt
+  (self : supervision.hook_outcome_resolution.HookOutcomeResolution)
+  (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | supervision.hook_outcome_resolution.HookOutcomeResolution.Completed =>
+    core.fmt.Formatter.write_str f (toStr "Completed")
+  | supervision.hook_outcome_resolution.HookOutcomeResolution.Panic =>
+    core.fmt.Formatter.write_str f (toStr "Panic")
+  | supervision.hook_outcome_resolution.HookOutcomeResolution.ActorError =>
+    core.fmt.Formatter.write_str f (toStr "ActorError")
+  | supervision.hook_outcome_resolution.HookOutcomeResolution.DeathPact =>
+    core.fmt.Formatter.write_str f (toStr "DeathPact")
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::fmt::Debug for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:22-32:27 -/
+@[reducible]
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreFmtDebug
+  : core.fmt.Debug supervision.hook_outcome_resolution.HookOutcomeResolution
+  := {
+  fmt :=
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution> for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:29-32:38
+    Visibility: public -/
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpPartialEqHookOutcomeResolution.eq
+  (self : supervision.hook_outcome_resolution.HookOutcomeResolution)
+  (other : supervision.hook_outcome_resolution.HookOutcomeResolution) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution> for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:29-32:38 -/
+@[reducible]
+impl_def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpPartialEqHookOutcomeResolution
+  : core.cmp.PartialEq
+  supervision.hook_outcome_resolution.HookOutcomeResolution
+  supervision.hook_outcome_resolution.HookOutcomeResolution := {
+  eq :=
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpPartialEqHookOutcomeResolution.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpPartialEqHookOutcomeResolution
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:29-32:38 -/
+@[reducible]
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  supervision.hook_outcome_resolution.HookOutcomeResolution := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::cmp::Eq for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:40-32:42 -/
+@[reducible]
+impl_def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpEq :
+  core.cmp.Eq supervision.hook_outcome_resolution.HookOutcomeResolution := {
+  partialEqInst :=
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpPartialEqHookOutcomeResolution
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::resolve]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 55:2-71:3
+    Visibility: public -/
+def supervision.hook_outcome_resolution.HookOutcomeResolution.resolve
+  (caught_panic : Bool) (returned_error : Bool) (has_death_pact : Bool) :
+  Result supervision.hook_outcome_resolution.HookOutcomeResolution
+  := do
+  if caught_panic
+  then
+    if has_death_pact
+    then ok supervision.hook_outcome_resolution.HookOutcomeResolution.DeathPact
+    else ok supervision.hook_outcome_resolution.HookOutcomeResolution.Panic
+  else
+    if returned_error
+    then
+      if has_death_pact
+      then
+        ok supervision.hook_outcome_resolution.HookOutcomeResolution.DeathPact
+      else
+        ok supervision.hook_outcome_resolution.HookOutcomeResolution.ActorError
+    else ok supervision.hook_outcome_resolution.HookOutcomeResolution.Completed
+
+/-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::is_failed]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 76:2-78:3
+    Visibility: public -/
+def supervision.hook_outcome_resolution.HookOutcomeResolution.is_failed
+  (self : supervision.hook_outcome_resolution.HookOutcomeResolution) :
+  Result Bool
+  := do
+  let b ←
+    match self with
+    | supervision.hook_outcome_resolution.HookOutcomeResolution.Completed =>
+      ok true
+    | supervision.hook_outcome_resolution.HookOutcomeResolution.Panic =>
+      ok false
+    | supervision.hook_outcome_resolution.HookOutcomeResolution.ActorError =>
+      ok false
+    | supervision.hook_outcome_resolution.HookOutcomeResolution.DeathPact =>
+      ok false
+  ok (¬ b)
+
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 36:9-36:14
     Visibility: public -/

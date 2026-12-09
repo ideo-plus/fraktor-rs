@@ -16,6 +16,7 @@
 
 //! What a parent does with a child that fails.
 
+mod actor_error;
 mod cause_read_busy;
 mod describing_catcher;
 mod directive;
@@ -24,10 +25,12 @@ mod failure_cause;
 mod failure_descriptions;
 mod failure_kind;
 mod guardian_supervisor_strategy;
+mod hook_outcome;
 mod restart_limit;
 mod restart_window;
 mod supervisor_strategy;
 
+pub use actor_error::ActorError;
 pub use cause_read_busy::CauseReadBusy;
 pub(crate) use describing_catcher::DescribingCatcher;
 pub use directive::Directive;
@@ -37,8 +40,8 @@ pub use failure_cause::FailureCause;
 pub use failure_descriptions::FailureDescriptions;
 pub use failure_kind::FailureKind;
 pub use guardian_supervisor_strategy::GuardianSupervisorStrategy;
-
+#[cfg_attr(not(test), expect(unused_imports, reason = "wired into classic Actor hooks in #2194 (PR 2)"))]
+pub(crate) use hook_outcome::{run_actor_hook, HookOutcome};
 pub use restart_limit::RestartLimit;
-
 pub use restart_window::RestartWindow;
 pub use supervisor_strategy::SupervisorStrategy;
