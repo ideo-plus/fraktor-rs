@@ -25,7 +25,16 @@ use alloc::{string::String, vec::Vec};
 /// Like `with_catcher`, but a panic that escapes the catcher terminates the
 /// system instead of exiting the test process.
 fn with_catcher_without_exit(name: &str) -> ActorSystem {
-  let setup = ActorSystemSetup::empty().with_setup(FatalErrorSettings::new(false));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(FatalErrorSettings::new(false))
+    .with_setup(
+      crate::kernel::actor::LoggingSettings::defaults()
+        .with_stdout_log_level(crate::kernel::actor::logging::LogLevel::Off),
+    )
+    .with_setup(
+      crate::kernel::actor::logging::LoggersSetup::defaults()
+        .with_loggers(alloc::vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+    );
   ActorSystem::with_setup_and_failure_catcher(name, Arc::new(ChannelBoundary::new()), setup, Arc::new(UnwindCatcher))
 }
 

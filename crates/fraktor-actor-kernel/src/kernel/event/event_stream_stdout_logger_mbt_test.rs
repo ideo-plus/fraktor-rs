@@ -32,8 +32,11 @@ use serde::Deserialize;
 
 use super::super::EventStream;
 use crate::kernel::{
-  actor::actor_system::ActorSystem,
-  actor::logging::{LogLevel, StandardOutLogger},
+  actor::{
+    actor_system::ActorSystem,
+    logging::{LogLevel, LoggerSpec, LoggersSetup, StandardOutLogger},
+    setup::ActorSystemSetup,
+  },
   sync::Arc,
   tests::ChannelBoundary,
 };
@@ -90,13 +93,17 @@ enum Departure {
 
 /// Replays `rows`, answering the first row the stream departs from.
 fn replay(rows: &[Row]) -> Result<(), Departure> {
-  let system = ActorSystem::new("StdoutLoggerMbt", Arc::new(ChannelBoundary::new()));
+  let setup = ActorSystemSetup::empty()
+    .and(LoggersSetup::defaults().with_loggers(alloc::vec![LoggerSpec::standard_out_logger()]));
+  let system = ActorSystem::with_setup("StdoutLoggerMbt", Arc::new(ChannelBoundary::new()), setup);
   let stream = EventStream::new(system.downgrade(), false);
   for (step, row) in rows.iter().enumerate() {
     match row.action.as_str() {
       | "init" => {},
       | "startStdoutLogger" => stream.start_stdout_logger(LogLevel::Warning),
-      | "endStartupLoggingWith(\"none\")" => stream.end_startup_logging(LogLevel::Info),
+      | "startConfiguredLoggersWith(\"none\")" => {
+        stream.start_configured_loggers(&LoggersSetup::defaults(), LogLevel::Info).expect("the loggers start");
+      },
       | "startDefaultLoggersWith(\"none\", false)" => {
         stream.start_default_loggers(&[], LogLevel::Info).expect("the loggers start")
       },
@@ -136,7 +143,7 @@ fn stdout_logger_rejects_each_mutant() {
       "keep_after_start",
       include_str!("../../../../fraktor-actor/tests/stdout_logger_keep_after_start_traces.json"),
       2,
-      "endStartupLoggingWith(\"none\")",
+      "startConfiguredLoggersWith(\"none\")",
       &[][..],
       3,
     ),

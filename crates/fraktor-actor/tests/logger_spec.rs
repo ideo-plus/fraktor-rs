@@ -18,21 +18,18 @@
 //   actor-tests/src/test/scala/org/apache/pekko/event/LoggerSpec.scala
 //
 // The original holds 11 cases. The port keeps ten:
-//   * "An actor system configured with multiple loggers must use several
-//     loggers"
-//   * "A normally configured actor system must log messages to standard
+//   * "An actor system configured with multiple loggers must use several loggers"
+//   * "A normally configured actor system must log messages to standard output"
+//   * "A normally configured actor system must drain logger queue on system.terminate"
+//   * "An actor system configured with the logging turned off must not log messages to standard
 //     output"
-//   * "A normally configured actor system must drain logger queue on
-//     system.terminate"
-//   * "An actor system configured with the logging turned off must not log
-//     messages to standard output"
 //   * "Ticket 3671 must log message with given MDC values"
 //   * "Ticket 3080 must format currentTimeMillis to a valid UTC String"
 //   * "currentTimeMillisToUTCString must add trailing zeros"
 //   * "currentTimeMillisToUTCString must not add trailing zeros"
 //   * "StdOutLogger must format timestamp to with system default TimeZone"
-//   * "StdOutLogger must include the cause message in the log message even
-//     exceptions with no stack trace"
+//   * "StdOutLogger must include the cause message in the log message even exceptions with no stack
+//     trace"
 // "Ticket 3671 must log message with given MDC values" builds `ActorWithMdc`
 // with `Props::diagnostic`, the port's `DiagnosticActorLogging` mixin: the
 // actor names its `mdc(currentMessage)`, and the library installs it on the
@@ -43,39 +40,41 @@
 // waits for the serialization port (#1185).
 //
 // Four differences need a note:
-//   * The original names its loggers and level in configuration text. The port
-//     passes the same choices to `start_default_loggers`, as
-//     `event_stream_spec.rs` does.
-//   * `system.log` is `LogPublisher::new` on the system's stream, which is the
-//     adapter Pekko's `system.log` is.
-//   * `Console.withOut` captures what the loggers print. The kernel has no
-//     standard output, so a `StdOutLogger` is given its `println`; the
-//     port's `ConsoleOut` is a `StdOutLogger` whose `println` keeps the line,
-//     and `TestLogger` prints each event it receives through it.
-//   * `Console.out` is a shared line buffer. `SlowLogger` writes to it as
-//     `DefaultLogger` prints, and the system's `EventSink` writes to it as the
-//     `StandardOutLogger` that `LoggerMailbox.cleanUp` prints to. The manual
-//     executor runs nothing between the publishes and `terminate`, so all three
-//     events are still queued when the logger stops, which is the backlog the
-//     original's 500 ms sleep on "msg1" makes likely.
+//   * The original names its loggers and level in configuration text. The port passes the same
+//     choices in `LoggersSetup` and `LoggingSettings` on `ActorSystemSetup`, which `ActorSystem`
+//     starts automatically on boot.
+//   * `system.log` is `LogPublisher::new` on the system's stream, which is the adapter Pekko's
+//     `system.log` is.
+//   * `Console.withOut` captures what the loggers print. The kernel has no standard output, so a
+//     `StdOutLogger` is given its `println`; the port's `ConsoleOut` is a `StdOutLogger` whose
+//     `println` keeps the line, and `TestLogger` prints each event it receives through it.
+//   * `Console.out` is a shared line buffer. `SlowLogger` writes to it as `DefaultLogger` prints,
+//     and the system's `EventSink` writes to it as the `StandardOutLogger` that
+//     `LoggerMailbox.cleanUp` prints to. The manual executor runs nothing between the publishes and
+//     `terminate`, so all three events are still queued when the logger stops, which is the backlog
+//     the original's 500 ms sleep on "msg1" makes likely.
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::{
+  sync::{Arc, Mutex},
+  time::{Duration, SystemTime},
+};
 
 use chrono::{DateTime, Local, TimeZone, Timelike, Utc};
-use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::actor::logging::{
-  Debug, Error, EventSink, Info, InitializeLogger, LogClass, LogEvent, LogLevel, LogPublisher, LoggerInitialized, Mdc,
-  MdcValue, StdOutLogger, Warning,
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    actor_ref::ActorRef,
+    logging::{
+      Debug, Error, EventSink, Info, InitializeLogger, LogClass, LogEvent, LogLevel, LogPublisher, LoggerInitialized,
+      LoggerSpec, LoggersSetup, Mdc, MdcValue, StdOutLogger, Warning,
+    },
+    setup::ActorSystemSetup,
+    Actor, ActorContext, DiagnosticActorLogging, LoggingSettings, Props,
+  },
+  event::{EventClass, EventStream},
+  message::Message,
+  text::helpers::current_time_millis_to_utc_string,
 };
-use fraktor_actor_kernel::kernel::actor::supervision::SupervisorStrategy;
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
-use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
-use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::text::helpers::current_time_millis_to_utc_string;
-use fraktor_testkit::fraktorspec::FraktorSpec;
-use fraktor_testkit::test_kit::TestProbe;
+use fraktor_testkit::{fraktorspec::FraktorSpec, test_kit::TestProbe};
 
 const LOGGER_QUEUE: &str = "pekko.actor.mailbox.logger-queue";
 
@@ -139,12 +138,22 @@ impl Actor for TestLogger {
   }
 }
 
-fn start_test_loggers(spec: &mut FraktorSpec, qualifiers: &[i32], level: LogLevel, out: &ConsoleOut) -> EventStream {
-  let loggers: Vec<ActorRef> =
-    qualifiers.iter().map(|qualifier| spec.system_mut().actor_of(TestLogger::props(*qualifier, out))).collect();
+fn spec_with_test_loggers(
+  name: &str,
+  qualifiers: &[i32],
+  level: LogLevel,
+  out: &ConsoleOut,
+) -> (FraktorSpec, EventStream) {
+  let loggers: Vec<LoggerSpec> = qualifiers
+    .iter()
+    .map(|qualifier| LoggerSpec::for_actor::<TestLogger>(TestLogger::props(*qualifier, out)))
+    .collect();
+  let setup = ActorSystemSetup::empty()
+    .and(LoggingSettings::defaults().with_log_level(level))
+    .and(LoggersSetup::defaults().with_loggers(loggers));
+  let spec = FraktorSpec::with_setup(name, setup);
   let stream = spec.system().event_stream();
-  stream.start_default_loggers(&loggers, level).expect("the loggers start");
-  stream
+  (spec, stream)
 }
 
 fn set_target(stream: &EventStream, probe: &mut TestProbe, qualifier: i32) {
@@ -159,8 +168,8 @@ fn system_log(stream: &EventStream) -> LogPublisher {
 
 #[test]
 fn an_actor_system_configured_with_multiple_loggers_must_use_several_loggers() {
-  let mut spec = FraktorSpec::new("multipleLoggers");
-  let stream = start_test_loggers(&mut spec, &[1, 2], LogLevel::Warning, &ConsoleOut::default());
+  let (mut spec, stream) =
+    spec_with_test_loggers("multipleLoggers", &[1, 2], LogLevel::Warning, &ConsoleOut::default());
   let mut probe1 = TestProbe::new(spec.system_mut());
   let mut probe2 = TestProbe::new(spec.system_mut());
   set_target(&stream, &mut probe1, 1);
@@ -211,8 +220,7 @@ fn expect_warning_with_mdc(probe: &mut TestProbe, text: &str, expected: &[(&str,
 
 #[test]
 fn ticket_3671_must_log_message_with_given_mdc_values() {
-  let mut spec = FraktorSpec::new("ticket-3671");
-  let stream = start_test_loggers(&mut spec, &[1], LogLevel::Warning, &ConsoleOut::default());
+  let (mut spec, stream) = spec_with_test_loggers("ticket-3671", &[1], LogLevel::Warning, &ConsoleOut::default());
   let mut probe = TestProbe::new(spec.system_mut());
   set_target(&stream, &mut probe, 1);
 
@@ -282,33 +290,20 @@ impl Actor for SlowLogger {
   }
 }
 
-fn system_guardian(system: &ActorSystem) -> ActorRef {
-  let root = system.dead_letters().path().parent();
-  system.resolve_actor_ref(&root.with_child("system"))
-}
-
 #[test]
 fn a_normally_configured_actor_system_must_drain_logger_queue_on_system_terminate() {
   let out = ConsoleOut::default();
-  let mut spec = FraktorSpec::new("defaultLogger");
-  spec.system().set_event_sink(Arc::new(out.clone()));
   let logger_props = Props::new({
     let out = out.clone();
     move || SlowLogger { out: out.clone() }
   })
   .with_mailbox(LOGGER_QUEUE);
-  let logger = spec
-    .system()
-    .downgrade()
-    .try_spawn_child(
-      &system_guardian(spec.system()),
-      logger_props,
-      Some("log1"),
-      SupervisorStrategy::default_strategy(),
-    )
-    .expect("the system guardian takes a logger");
+  let setup = ActorSystemSetup::empty()
+    .and(LoggingSettings::defaults().with_log_level(LogLevel::Error))
+    .and(LoggersSetup::defaults().with_loggers(vec![LoggerSpec::for_actor::<SlowLogger>(logger_props)]));
+  let mut spec = FraktorSpec::with_setup("defaultLogger", setup);
+  spec.system().set_event_sink(Arc::new(out.clone()));
   let stream = spec.system().event_stream();
-  stream.start_default_loggers(&[logger], LogLevel::Error).expect("the loggers start");
 
   let log = system_log(&stream);
   for text in ["msg1", "msg2", "msg3"] {
@@ -329,8 +324,7 @@ fn a_normally_configured_actor_system_must_drain_logger_queue_on_system_terminat
 /// Mirrors `createSystemAndLogToBuffer`.
 fn create_system_and_log_to_buffer(name: &str, level: LogLevel, should_log: bool) -> ConsoleOut {
   let out = ConsoleOut::default();
-  let mut spec = FraktorSpec::new(name);
-  let stream = start_test_loggers(&mut spec, &[1], level, &out);
+  let (mut spec, stream) = spec_with_test_loggers(name, &[1], level, &out);
   let mut probe = TestProbe::new(spec.system_mut());
   set_target(&stream, &mut probe, 1);
 

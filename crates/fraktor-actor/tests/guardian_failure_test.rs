@@ -163,7 +163,13 @@ impl World {
   /// The system of every case, with the failure catcher that its
   /// `ChannelBoundary` supplies.
   fn new() -> Self {
-    let system = ActorSystem::new(SYSTEM_NAME, Arc::new(ChannelBoundary::new()));
+    let setup = fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup::empty()
+      .with_setup(fraktor_actor_kernel::kernel::actor::LoggingSettings::defaults().with_stdout_log_level(LogLevel::Off))
+      .with_setup(
+        fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+          .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+      );
+    let system = ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), setup);
     let sink = Arc::new(ErrorSink::default());
     system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
     Self { system, sink, log: Arc::new(Mutex::new(Vec::new())) }

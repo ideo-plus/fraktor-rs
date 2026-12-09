@@ -312,7 +312,16 @@ struct World {
 
 impl World {
   fn new(mailbox: &str, marker: bool) -> Self {
-    let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32));
+    let setup = ActorSystemSetup::empty()
+      .with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32))
+      .with_setup(
+        fraktor_actor_kernel::kernel::actor::LoggingSettings::defaults()
+          .with_stdout_log_level(fraktor_actor_kernel::kernel::actor::logging::LogLevel::Off),
+      )
+      .with_setup(
+        fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+          .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+      );
     let mut system = ActorSystem::with_setup_and_failure_catcher(
       "ActorTimers",
       Arc::new(ChannelBoundary::new()),
