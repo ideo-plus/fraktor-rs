@@ -4,11 +4,11 @@
 
 ## 運用とマージキュー安全設計
 
-- 既定検査 `uv run python3 scripts/quint_lean_inventory.py --check docs/design/quint-lean-coverage.md` は `scripts/check_fast_gates.sh`（CI `Fast gates`）で実行する。
+- 既定検査 `uv run python3 scripts/quint_lean_inventory.py --check docs/design/quint-lean-coverage.md --max-p 9` は `scripts/check_fast_gates.sh`（CI `Fast gates`）で実行する。
 - 既定 `--check` は**本表に記載された全エントリ**に対して以下を機械検査する。
   1. 形式整合（必須セクション・列数・種別 `val`/`action`/`def`・状態 `L`/`P`/`M`/`?`）と重複禁止（同一 `.qnt` + 種別 + 項目名の二重登録、同一 Lean 定理の二重登録を拒否）。
   2. 実在整合（`.qnt` ファイルと宣言、`L` 行の `.lean` ファイル・定理名・`sorry`/`admit` ゼロ、`P` 行および Quint 外 Lean モジュールの Rust/ツールパス実在）。
-  3. 追跡・根拠整合（`P`/`?` 行の GitHub issue 参照、`M` 行の非空理由）。
+  3. 追跡・根拠整合（`P`/`?` 行の GitHub issue 参照、`M` 行の非空理由、`--max-p` による `P` 基準値上限チェック）。
 - **マージキュー安全根拠（PR #1710 の学び）**：既定 `--check` は、並行 PR が新しく追加した未登録の `.qnt`・`quint-verify/*.json`・`tools/lean/**/*.lean` をエラーにしない（未登録件数は情報出力のみ）。これにより、個別の Quint/Lean PR が本表を同時に触らなくてもマージキュー合流時の偽失敗を起こさない。網羅集計や未登録棚卸しは定期監査時に `--report` または `--strict-unregistered` で確認する。
 
 ### 状態凡例

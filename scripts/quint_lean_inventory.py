@@ -205,31 +205,47 @@ def _validate_rust_paths(root: Path, line_no: int, cell: str, label: str) -> lis
     return [f"line {line_no}: Rust/tool path not found: {ref}" for ref in refs if not (root / ref).exists()]
 
 
-def _validate_status_l(root: Path, row: CoverageRow, lean_cache: dict[str, dict[str, str]]) -> list[str]:
+def _validate_status_l(
+    root: Path,
+    row: CoverageRow,
+    lean_cache: dict[str, dict[str, str]],
+    seen_lean: set[tuple[str, str]],
+) -> list[str]:
     refs = [token for token in BACKTICK_RE.findall(row.target) if "::" in token]
     if not refs:
         return [f"line {row.line_no}: status L requires `tools/lean/...lean::theorem` reference"]
     errors: list[str] = []
     for ref in refs:
         lean_path, theorem = ref.split("::", 1)
+        key = (lean_path, theorem)
+        if key in seen_lean:
+            errors.append(f"line {row.line_no}: duplicate Lean entry: {lean_path}::{theorem}")
+        else:
+            seen_lean.add(key)
         errors.extend(_validate_lean_ref(root, row.line_no, lean_path, theorem, lean_cache))
     return errors
 
 
-def _validate_status_p(root: Path, row: CoverageRow, _lean_cache: dict[str, dict[str, str]]) -> list[str]:
+def _validate_status_p(
+    root: Path, row: CoverageRow, _lean_cache: dict[str, dict[str, str]], _seen_lean: set[tuple[str, str]]
+) -> list[str]:
     errors = _validate_rust_paths(root, row.line_no, row.target, "status P")
     if not ISSUE_REF_RE.search(row.note):
         errors.append(f"line {row.line_no}: status P requires issue reference (#N or URL)")
     return errors
 
 
-def _validate_status_m(_root: Path, row: CoverageRow, _lean_cache: dict[str, dict[str, str]]) -> list[str]:
+def _validate_status_m(
+    _root: Path, row: CoverageRow, _lean_cache: dict[str, dict[str, str]], _seen_lean: set[tuple[str, str]]
+) -> list[str]:
     if row.note in EMPTY_REASONS:
         return [f"line {row.line_no}: status M requires non-empty rationale"]
     return []
 
 
-def _validate_status_question(_root: Path, row: CoverageRow, _lean_cache: dict[str, dict[str, str]]) -> list[str]:
+def _validate_status_question(
+    _root: Path, row: CoverageRow, _lean_cache: dict[str, dict[str, str]], _seen_lean: set[tuple[str, str]]
+) -> list[str]:
     if not ISSUE_REF_RE.search(row.note):
         return [f"line {row.line_no}: status ? requires issue reference (#N or URL)"]
     return []
@@ -248,6 +264,7 @@ def _validate_qnt_row(
     row: CoverageRow,
     qnt_cache: dict[str, set[tuple[str, str]]],
     lean_cache: dict[str, dict[str, str]],
+    seen_lean: set[tuple[str, str]],
 ) -> list[str]:
     errors: list[str] = []
     if row.kind not in VALID_KINDS:
@@ -263,31 +280,33 @@ def _validate_qnt_row(
     if validator is None:
         errors.append(f"line {row.line_no}: invalid status '{row.status}'")
     else:
-        errors.extend(validator(root, row, lean_cache))
+        errors.extend(validator(root, row, lean_cache, seen_lean))
     return errors
 
 
-def check_coverage(root: Path, doc_path: Path, strict_unregistered: bool = False) -> tuple[list[str], dict[str, int]]:
+def check_coverage(
+    root: Path, doc_path: Path, strict_unregistered: bool = False, max_p: int | None = None
+) -> tuple[list[str], dict[str, int]]:
     qnt_rows, extra_rows, errors = parse_coverage_doc(doc_path)
     qnt_cache: dict[str, set[tuple[str, str]]] = {}
     lean_cache: dict[str, dict[str, str]] = {}
 
     seen_qnt: set[tuple[str, str, str]] = set()
+    seen_lean: set[tuple[str, str]] = set()
     for row in qnt_rows:
         key = (row.spec_path, row.kind, row.symbol)
         if key in seen_qnt:
             errors.append(f"line {row.line_no}: duplicate Quint entry: {row.spec_path} {row.kind} {row.symbol}")
         else:
             seen_qnt.add(key)
-        errors.extend(_validate_qnt_row(root, row, qnt_cache, lean_cache))
+        errors.extend(_validate_qnt_row(root, row, qnt_cache, lean_cache, seen_lean))
 
-    seen_extra: set[tuple[str, str]] = set()
     for row in extra_rows:
         key = (row.lean_path, row.theorem)
-        if key in seen_extra:
+        if key in seen_lean:
             errors.append(f"line {row.line_no}: duplicate Lean entry: {row.lean_path}::{row.theorem}")
         else:
-            seen_extra.add(key)
+            seen_lean.add(key)
         errors.extend(_validate_lean_ref(root, row.line_no, row.lean_path, row.theorem, lean_cache))
         errors.extend(_validate_rust_paths(root, row.line_no, row.rust_target, "extra Lean row"))
 
@@ -308,6 +327,8 @@ def check_coverage(root: Path, doc_path: Path, strict_unregistered: bool = False
         "repo_lean_theorems": sum(len(v) for v in inventory.lean_theorems.values()),
         "unregistered_qv_specs": len(unregistered_qv),
     }
+    if max_p is not None and counts["P"] > max_p:
+        errors.append(f"status P count {counts['P']} exceeds --max-p baseline {max_p}")
     return errors, counts
 
 
@@ -331,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--check", type=Path, nargs="?", const=DEFAULT_DOC)
     parser.add_argument("--strict-unregistered", action="store_true")
+    parser.add_argument("--max-p", type=int, default=None)
     parser.add_argument("--report", action="store_true")
     args = parser.parse_args(argv)
 
@@ -343,7 +365,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: coverage doc not found: {doc_path}", file=sys.stderr)
         return 1
 
-    errors, counts = check_coverage(root, doc_path, strict_unregistered=args.strict_unregistered)
+    errors, counts = check_coverage(
+        root, doc_path, strict_unregistered=args.strict_unregistered, max_p=args.max_p
+    )
     for err in errors:
         print(f"error: {err}", file=sys.stderr)
     print(

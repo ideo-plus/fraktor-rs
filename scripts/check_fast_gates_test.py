@@ -104,7 +104,7 @@ class FastGatesTest(unittest.TestCase):
         cases = {
             "docs/notes.md": (),
             "crates/a/src/deep/new file.rs": ("license", "hygiene", "aislop"),
-            "crates/a/specs/model.qnt": ("hygiene",),
+            "crates/a/specs/model.qnt": ("python", "hygiene"),
             "tools/license-headers/header_check.py": ("python", "license", "aislop"),
             "docs/design/issue-206-known-exceptions.md": ("license",),
             "ledger/nodes.yaml": ("ledger",),

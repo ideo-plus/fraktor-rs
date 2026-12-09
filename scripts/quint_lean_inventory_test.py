@@ -194,6 +194,27 @@ theorem inv_ok : True := by
         errors_e, _ = qli.check_coverage(self.root, self.doc)
         self.assertTrue(any("duplicate Lean entry" in err for err in errors_e), errors_e)
 
+        dup_l = VALID_DOC.replace(
+            "| `crates/demo/specs/sample.qnt` | `action` | `stepOne` | P | `crates/demo/src/lib.rs` | #1702 |",
+            "| `crates/demo/specs/sample.qnt` | `action` | `stepOne` | L | `tools/lean/Demo/Proofs.lean::inv_ok` | 重複 |",
+        )
+        self.doc.write_text(dup_l, encoding="utf-8")
+        errors_l, _ = qli.check_coverage(self.root, self.doc)
+        self.assertTrue(any("duplicate Lean entry: tools/lean/Demo/Proofs.lean::inv_ok" in err for err in errors_l), errors_l)
+
+        dup_cross = VALID_DOC + "| `tools/lean/Demo/Proofs.lean` | `inv_ok` | `crates/demo/src/lib.rs` | 交差重複 |\n"
+        self.doc.write_text(dup_cross, encoding="utf-8")
+        errors_c, _ = qli.check_coverage(self.root, self.doc)
+        self.assertTrue(any("duplicate Lean entry: tools/lean/Demo/Proofs.lean::inv_ok" in err for err in errors_c), errors_c)
+
+    def test_negative_max_p_baseline_overflow(self) -> None:
+        errors_ok, _ = qli.check_coverage(self.root, self.doc, max_p=1)
+        self.assertEqual(errors_ok, [])
+        errors_over, _ = qli.check_coverage(self.root, self.doc, max_p=0)
+        self.assertTrue(any("exceeds --max-p baseline 0" in err for err in errors_over), errors_over)
+        rc_over = qli.main(["--root", str(self.root), "--check", str(self.doc), "--max-p", "0"])
+        self.assertEqual(rc_over, 1)
+
     def test_cli_exit_code_matches_validation(self) -> None:
         rc_ok = qli.main(["--root", str(self.root), "--check", str(self.doc)])
         self.assertEqual(rc_ok, 0)

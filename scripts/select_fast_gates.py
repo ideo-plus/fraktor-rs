@@ -38,7 +38,7 @@ GATE_INPUTS = {
         "mbt-replays/*", "quint-verify.json", "quint-verify/*",
         "scripts/gha_expr.py", "scripts/workflow_triggers_test.py", "scripts/check_workflows*.py",
         "scripts/check_test_files_run*.py", "scripts/check_examples_output*.py",
-        "scripts/quint_lean_inventory*.py", "docs/design/quint-lean-coverage.md",
+        "scripts/quint_lean_inventory*.py", "docs/design/quint-lean-coverage.md", "*.qnt",
         "tools/opencode-router/*", "*_test.py", "*.sh",
         "package.json", "rust-toolchain.toml",
     ),
