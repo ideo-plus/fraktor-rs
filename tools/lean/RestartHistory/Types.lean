@@ -41,6 +41,28 @@ inductive event.logger_init_verdict.LoggerInitVerdict where
 | FailUnexpected : event.logger_init_verdict.LoggerInitVerdict
 | FailAsk : event.logger_init_verdict.LoggerInitVerdict
 
+/-- [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 26:0-37:1
+    Visibility: public -/
+@[discriminant isize]
+inductive executor.calling_thread_lock_decision.CallingThreadLockDecision where
+| EnqueueOnly : executor.calling_thread_lock_decision.CallingThreadLockDecision
+| AcquireAndProcess :
+  executor.calling_thread_lock_decision.CallingThreadLockDecision
+| WaitAndRetry :
+  executor.calling_thread_lock_decision.CallingThreadLockDecision
+| Done : executor.calling_thread_lock_decision.CallingThreadLockDecision
+
+/-- [fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 26:0-35:1
+    Visibility: public -/
+@[discriminant isize]
+inductive executor.fatal_delivery_state.FatalDeliveryState where
+| Idle : executor.fatal_delivery_state.FatalDeliveryState
+| Escaped : executor.fatal_delivery_state.FatalDeliveryState
+| Handling : executor.fatal_delivery_state.FatalDeliveryState
+| ShutdownRequested : executor.fatal_delivery_state.FatalDeliveryState
+
 /-- [fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision]
     Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 21:0-34:1
     Visibility: public -/
@@ -51,6 +73,30 @@ inductive executor.permit_acquire_decision.PermitAcquireDecision where
 | Wait : executor.permit_acquire_decision.PermitAcquireDecision
 | Defer : executor.permit_acquire_decision.PermitAcquireDecision
 | Refuse : executor.permit_acquire_decision.PermitAcquireDecision
+
+/-- [fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs', lines 23:0-32:1
+    Visibility: public -/
+@[discriminant isize]
+inductive executor.termination_settle_decision.TerminationSettleDecision where
+| Idle : executor.termination_settle_decision.TerminationSettleDecision
+| DriveFatalShutdown :
+  executor.termination_settle_decision.TerminationSettleDecision
+| FinishSystem : executor.termination_settle_decision.TerminationSettleDecision
+| AdvanceEnd : executor.termination_settle_decision.TerminationSettleDecision
+
+/-- [fraktor_actor_kernel_domain::executor::termination_settle_input::TerminationSettleInput]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_input.rs', lines 21:0-38:1
+    Visibility: public -/
+structure executor.termination_settle_input.TerminationSettleInput where
+  active_runs : Std.Usize
+  driving_callbacks : Bool
+  is_terminating : Bool
+  fatal_shutdown_requested : Bool
+  finish_ready : Bool
+  end_requested : Bool
+  reserved : Bool
+  manual_empty : Bool
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting]
     Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 27:0-34:1
