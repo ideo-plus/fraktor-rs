@@ -31,3 +31,12 @@ requirements:
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:646-695
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:884-935
+  - id: SRS-SPP-003
+    parent: SRS-SPP-000
+    title: Event chasing 中の終端信号による追従中止とキュー復帰
+    description: push または pull が chasing スロットに載っている間に complete・fail・cancel が呼ばれたときは、追従を中止して接続を通常のイベントキューへ戻し、保留要素と終端信号の配送順序を保つこと。
+    status: reverse-draft
+    sources:
+      - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:870-935
+      - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/ChasingEventsSpec.scala:101-129
+      - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreterPortsSpec.scala:27-96

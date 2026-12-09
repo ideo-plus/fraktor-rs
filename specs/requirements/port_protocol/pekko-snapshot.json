@@ -1,6 +1,27 @@
 {
   "commit": "9fbd2283b1cf701c90a1223bf621942c191db61f",
   "files": {
+    "stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/ChasingEventsSpec.scala": {
+      "cases": [
+        {
+          "line": 101,
+          "name": "propagate cancel if enqueued immediately after pull"
+        },
+        {
+          "line": 111,
+          "name": "propagate complete if enqueued immediately after push"
+        },
+        {
+          "line": 121,
+          "name": "propagate failure if enqueued immediately after push"
+        }
+      ],
+      "lines": 133
+    },
+    "stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreterPortsSpec.scala": {
+      "cases": [],
+      "lines": 1205
+    },
     "stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SourceSpec.scala": {
       "cases": [
         {
