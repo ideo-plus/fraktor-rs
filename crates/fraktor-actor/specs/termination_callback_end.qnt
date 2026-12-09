@@ -28,6 +28,12 @@
 // top-level actors wait in the queue, and the driver leaves a reserved end
 // to the next drive while work is queued, which the model does not track.
 //
+// #1860: `registerOnTermination` runs registered callbacks in reverse
+// registration order (LIFO) before `whenTerminated` completes
+// (`ActorSystem.scala:1335-1363`, `ActorSystemSpec.scala:215`), and rejects
+// registrations after termination with `RejectedExecutionException`
+// (`ActorSystemSpec.scala:266,275`).
+//
 // `input` names what the replay does at each step. Every collection is a list
 // of strings so the fixture the replay reads stays plain JSON.
 module termination_callback_end {
@@ -40,11 +46,16 @@ module termination_callback_end {
   var reserved: bool
   var completed: bool
   var wakes: List[str]
+  var registered: List[str]
+  var ranCallbacks: List[str]
+  var rejected: List[str]
+  var acceptedAfterEnd: bool
 
   pure def has(l: List[str], x: str): bool = l.indices().exists(i => l[i] == x)
   // The end of the system stops every reference still running, and their
   // callbacks run as part of the end, before it completes.
   pure def unstopped(l: List[str]): List[str] = ["first", "second"].select(r => not(has(l, r)))
+  pure def reverseList(l: List[str]): List[str] = l.foldl([], (acc, x) => [x].concat(acc))
 
   action init = all {
     input' = "ready",
@@ -56,6 +67,10 @@ module termination_callback_end {
     reserved' = false,
     completed' = false,
     wakes' = [],
+    registered' = [],
+    ranCallbacks' = [],
+    rejected' = [],
+    acceptedAfterEnd' = false,
   }
 
   // The system ends: every queued notice has run by now, and the end
@@ -63,6 +78,13 @@ module termination_callback_end {
   action keepEnd = all {
     completed' = completed,
     wakes' = wakes,
+  }
+
+  action keepCallbacks = all {
+    registered' = registered,
+    ranCallbacks' = ranCallbacks,
+    rejected' = rejected,
+    acceptedAfterEnd' = acceptedAfterEnd,
   }
 
   // From outside: stopping `first` runs its callback at once, which is where
@@ -77,6 +99,7 @@ module termination_callback_end {
     userStopping' = userStopping,
     reserved' = reserved,
     keepEnd,
+    keepCallbacks,
   }
 
   // In the callback: stopping `second` queues its notice.
@@ -90,6 +113,7 @@ module termination_callback_end {
     userStopping' = userStopping,
     reserved' = reserved,
     keepEnd,
+    keepCallbacks,
   }
 
   // In the callback: stopping `/user` asks the top-level actor to stop.
@@ -103,6 +127,7 @@ module termination_callback_end {
     userStopping' = true,
     reserved' = reserved,
     keepEnd,
+    keepCallbacks,
   }
 
   // In the callback: a nested drive stops the top-level actor, and the end is
@@ -118,6 +143,7 @@ module termination_callback_end {
     userStopping' = userStopping,
     reserved' = true,
     keepEnd,
+    keepCallbacks,
   }
 
   // The defect of #707: the nested drive takes the reserved end while the
@@ -134,6 +160,7 @@ module termination_callback_end {
     reserved' = false,
     completed' = true,
     wakes' = wakes.append("wake"),
+    keepCallbacks,
   }
 
   // In the callback: `terminate` reserves the end. A callback is still
@@ -148,6 +175,7 @@ module termination_callback_end {
     userStopping' = userStopping,
     reserved' = true,
     keepEnd,
+    keepCallbacks,
   }
 
   // The defect of #836: `terminate` ends the system at once while the
@@ -164,6 +192,71 @@ module termination_callback_end {
     reserved' = false,
     completed' = true,
     wakes' = wakes.append("wake"),
+    keepCallbacks,
+  }
+
+  // Before the system completes, `registerOnTermination` accepts callbacks
+  // (including while shutdown is already in progress, `ActorSystemSpec.scala:275`).
+  action registerCallback(cb: str): bool = all {
+    not(completed),
+    not(has(registered, cb)),
+    input' = "register",
+    stopped' = stopped,
+    notified' = notified,
+    queue' = queue,
+    inCallback' = inCallback,
+    userStopping' = userStopping,
+    reserved' = reserved,
+    keepEnd,
+    registered' = registered.append(cb),
+    ranCallbacks' = ranCallbacks,
+    rejected' = rejected,
+    acceptedAfterEnd' = acceptedAfterEnd,
+  }
+
+  action registerCb1 = registerCallback("cb1")
+  action registerCb2 = all {
+    has(registered, "cb1"),
+    registerCallback("cb2"),
+  }
+
+  // After the system has terminated, `registerOnTermination` throws
+  // `RejectedExecutionException` and does not run the callback
+  // (`ActorSystemSpec.scala:266`).
+  action registerAfterEnd = all {
+    completed,
+    not(has(rejected, "cbLate")),
+    input' = "register_after_end",
+    stopped' = stopped,
+    notified' = notified,
+    queue' = queue,
+    inCallback' = inCallback,
+    userStopping' = userStopping,
+    reserved' = reserved,
+    keepEnd,
+    registered' = registered,
+    ranCallbacks' = ranCallbacks,
+    rejected' = rejected.append("cbLate"),
+    acceptedAfterEnd' = acceptedAfterEnd,
+  }
+
+  // Defect (#1860): `registerOnTermination` erroneously accepts a callback
+  // after termination instead of rejecting it with `RejectedExecutionException`.
+  action registerAfterEndBugAccepts = all {
+    completed,
+    not(has(registered, "cbLate")),
+    input' = "register_after_end",
+    stopped' = stopped,
+    notified' = notified,
+    queue' = queue,
+    inCallback' = inCallback,
+    userStopping' = userStopping,
+    reserved' = reserved,
+    keepEnd,
+    registered' = registered.append("cbLate"),
+    ranCallbacks' = ranCallbacks,
+    rejected' = rejected,
+    acceptedAfterEnd' = true,
   }
 
   // The callback of `first` returns. The driver runs the queued notices; a
@@ -178,11 +271,13 @@ module termination_callback_end {
     userStopping' = userStopping,
     reserved' = reserved,
     keepEnd,
+    keepCallbacks,
   }
 
   // From outside: a drive stops what is left if `/user` is stopping or the
-  // end is reserved, and takes the end. A drive with nothing to do changes
-  // nothing, so the model never runs out of steps.
+  // end is reserved, runs registered `registerOnTermination` callbacks in
+  // reverse registration order (LIFO), and takes the end. A drive with nothing
+  // to do changes nothing, so the model never runs out of steps.
   action drive = all {
     not(inCallback),
     input' = "drive",
@@ -194,10 +289,34 @@ module termination_callback_end {
     reserved' = false,
     completed' = (completed or userStopping or reserved),
     wakes' = if ((userStopping or reserved) and not(completed)) wakes.append("wake") else wakes,
+    registered' = registered,
+    ranCallbacks' = if ((userStopping or reserved) and not(completed)) reverseList(registered) else ranCallbacks,
+    rejected' = rejected,
+    acceptedAfterEnd' = acceptedAfterEnd,
+  }
+
+  // Defect (#1860): the system runs `registerOnTermination` callbacks in FIFO
+  // insertion order instead of reverse (LIFO) order (`ActorSystemSpec.scala:215`).
+  action driveBugFifoOrder = all {
+    not(inCallback), userStopping or reserved, not(completed),
+    input' = "drive",
+    stopped' = stopped.concat(unstopped(stopped)),
+    notified' = notified.concat(unstopped(stopped)),
+    queue' = queue,
+    inCallback' = false,
+    userStopping' = userStopping,
+    reserved' = false,
+    completed' = true,
+    wakes' = wakes.append("wake"),
+    registered' = registered,
+    ranCallbacks' = registered,
+    rejected' = rejected,
+    acceptedAfterEnd' = acceptedAfterEnd,
   }
 
   action step = any {
     stopFirst, stopSecond, stopUser, nestedRun, terminate, callbackReturns, drive,
+    registerCb1, registerCb2, registerAfterEnd,
   }
 
   // The future is never completed while a termination callback is running.
@@ -207,12 +326,24 @@ module termination_callback_end {
   // Each notice runs once, and the end wakes its waiter once.
   val noticesRunOnce = notified.indices().forall(i => notified.indices().forall(j => i == j or notified[i] != notified[j]))
   val wokenOnce = wakes.length() <= 1
+  // `registerOnTermination` callbacks run only when the system ends, in reverse
+  // registration order (LIFO), and post-termination registrations are rejected.
+  val registeredCallbacksRunOnlyOnEnd = completed or ranCallbacks == []
+  val registeredCallbacksRunInReverseOrder = not(completed) or ranCallbacks == reverseList(registered)
+  val postTerminationRegistrationRejected = all {
+    not(acceptedAfterEnd),
+    completed or rejected == [],
+    rejected.indices().forall(i => not(has(registered, rejected[i])) and not(has(ranCallbacks, rejected[i]))),
+  }
 
   val invariant = all {
     completedOnlyAfterTheCallbacks,
     everyAcceptedNoticeRuns,
     noticesRunOnce,
     wokenOnce,
+    registeredCallbacksRunOnlyOnEnd,
+    registeredCallbacksRunInReverseOrder,
+    postTerminationRegistrationRejected,
   }
 
   // The order of #707: the end the callback starts completes on the drive after
@@ -293,18 +424,80 @@ module termination_callback_end {
     .then(drive)
     .expect(notified == ["first", "second"] and completed and wakes == ["wake"] and invariant)
 
-  // The defect: the nested drive ends the system inside the callback.
+  // #1860: multiple `registerOnTermination` callbacks execute in reverse
+  // registration order (LIFO) before `whenTerminated` completes.
+  run registerOnTerminationReverseOrderTest = init
+    .then(registerCb1)
+    .then(registerCb2)
+    .then(stopFirst)
+    .then(terminate)
+    .expect(ranCallbacks == [] and not(completed) and invariant)
+    .then(callbackReturns)
+    .expect(ranCallbacks == [] and not(completed) and wakes == [] and invariant)
+    .then(drive)
+    .expect(ranCallbacks == ["cb2", "cb1"] and completed and wakes == ["wake"] and invariant)
+
+  // #1860: `registerOnTermination` after termination is rejected with
+  // `RejectedExecutionException` and does not run.
+  run registerOnTerminationRejectedAfterEndTest = init
+    .then(registerCb1)
+    .then(registerCb2)
+    .then(stopFirst)
+    .then(terminate)
+    .then(callbackReturns)
+    .then(drive)
+    .expect(ranCallbacks == ["cb2", "cb1"] and completed and invariant)
+    .then(registerAfterEnd)
+    .expect(rejected == ["cbLate"] and ranCallbacks == ["cb2", "cb1"] and completed and invariant)
+
+  // #1860: registering while shutdown is in progress (before completion) runs
+  // the callback on termination, while registering after completion is rejected.
+  run registerOnTerminationDuringShutdownTest = init
+    .then(stopFirst)
+    .then(terminate)
+    .then(registerCb1)
+    .expect(registered == ["cb1"] and ranCallbacks == [] and not(completed) and invariant)
+    .then(callbackReturns)
+    .then(drive)
+    .expect(ranCallbacks == ["cb1"] and completed and invariant)
+    .then(registerAfterEnd)
+    .expect(rejected == ["cbLate"] and ranCallbacks == ["cb1"] and completed and invariant)
+
+  // Negative control (#707): the nested drive ends the system inside the callback.
   run bugEndsInsideTheCallbackTest = init
     .then(stopFirst)
     .then(stopSecond)
     .then(stopUser)
     .then(nestedRunBugEnds)
-    .expect(not(completedOnlyAfterTheCallbacks) and not(everyAcceptedNoticeRuns))
+    .expect(not(completedOnlyAfterTheCallbacks) and not(everyAcceptedNoticeRuns) and not(invariant))
 
-  // The defect of #836: `terminate` ends the system inside the callback.
+  // Negative control (#836): `terminate` ends the system inside the callback.
   run bugTerminateEndsInsideTheCallbackTest = init
     .then(stopFirst)
     .then(stopSecond)
     .then(terminateBugEnds)
-    .expect(not(completedOnlyAfterTheCallbacks) and not(everyAcceptedNoticeRuns))
+    .expect(not(completedOnlyAfterTheCallbacks) and not(everyAcceptedNoticeRuns) and not(invariant))
+
+  // Negative control (#1860): multiple `registerOnTermination` callbacks run
+  // in FIFO order instead of reverse (LIFO) order.
+  run bugRegisterOnTerminationFifoOrderTest = init
+    .then(registerCb1)
+    .then(registerCb2)
+    .then(stopFirst)
+    .then(terminate)
+    .then(callbackReturns)
+    .then(driveBugFifoOrder)
+    .expect(ranCallbacks == ["cb1", "cb2"] and not(registeredCallbacksRunInReverseOrder) and not(invariant))
+
+  // Negative control (#1860): `registerOnTermination` after termination is
+  // erroneously accepted instead of rejected with `RejectedExecutionException`.
+  run bugRegisterAfterTerminationAcceptedTest = init
+    .then(registerCb1)
+    .then(stopFirst)
+    .then(terminate)
+    .then(callbackReturns)
+    .then(drive)
+    .expect(completed and invariant)
+    .then(registerAfterEndBugAccepts)
+    .expect(not(postTerminationRegistrationRejected) and not(registeredCallbacksRunInReverseOrder) and not(invariant))
 }
