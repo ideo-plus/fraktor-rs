@@ -348,12 +348,13 @@ DEEP_STATES = {
 
 def instrumented(spec):
     # sys_nothing only makes labelRunSys total (runSys needs a system message).
-    labels = sorted(set(re.findall(r'"((?:spawn|send|receive|sys)_?\w*)"', LABELS)) - {"sys_nothing"} | {"stop", "tellRest", "killGuardian", "unwind"})
+    labels = sorted(set(re.findall(r'"((?:spawn|send|receive|sys)_?\w*)"', LABELS)) - {"sys_nothing"} | {"stop", "runSysPostStopFail", "tellRest", "killGuardian", "unwind"})
     actions = {
         "action_spawn": [x for x in labels if x.startswith("spawn")],
         "action_send": [x for x in labels if x.startswith("send")],
         "action_stop": ["stop"],
         "action_runSys": [x for x in labels if x.startswith("sys_")],
+        "action_runSysPostStopFail": ["runSysPostStopFail"],
         "action_receive": [x for x in labels if x.startswith("receive")],
         "action_tellRest": ["tellRest"],
         "action_killGuardian": ["killGuardian"],
