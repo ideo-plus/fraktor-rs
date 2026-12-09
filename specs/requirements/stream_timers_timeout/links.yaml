@@ -33,7 +33,7 @@ scenarios:
     quint_actions:
     - scheduleTimer
     - cancelTimer
-    - deliverActiveTimer
+    - deliverTimerMsg
     - keepAliveInject
     mbt_replays:
     - mbt-replays/stream-timers-timeout.json
@@ -51,6 +51,7 @@ scenarios:
     quint_actions:
     - groupPushElem
     - groupTimerFlush
+    - takeWithinPushElem
     - takeWithinComplete
     mbt_replays:
     - mbt-replays/stream-timers-timeout.json
@@ -59,12 +60,14 @@ scenarios:
     - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/Ops.scala:1881-2255
   SCN-STT-003:
     quint_runs:
-    - timeoutExpireTest
+    - timeoutAndDelayFailTest
     quint_invariants:
     - activeTimerHasValidGen
+    - delayFailRespectsCap
     quint_actions:
     - scheduleTimer
     - timeoutExpire
+    - delayPushFailStrategy
     mbt_replays:
     - mbt-replays/stream-timers-timeout.json
     rust_tests: []
@@ -97,6 +100,13 @@ negative_control_runs:
     - EARS-STT-004
     breaks:
     - takeWithinStopsAfterDeadline
+    mbt_excluded_reason: 壊れたモード。段 6A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 6B〜6G（#1893）で
+      Rust 負の対照へ接続する
+  bugDelayExceedsCapWithoutFailTest:
+    ears_ids:
+    - EARS-STT-003
+    breaks:
+    - delayFailRespectsCap
     mbt_excluded_reason: 壊れたモード。段 6A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 6B〜6G（#1893）で
       Rust 負の対照へ接続する
 source_cases:
@@ -358,7 +368,7 @@ source_cases:
   scenarios:
   - SCN-STT-002
   gaps:
-  - GAP-STT-001
+  - GAP-STT-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDelaySpec.scala
   case: not throw NPE when using EmitEarly and buffer is full
   scenarios:
@@ -702,17 +712,11 @@ source_cases:
   - SCN-STT-001
   gaps:
   - GAP-STT-001
-  - GAP-STT-002
-  - GAP-STT-004
 gaps:
 - id: GAP-STT-001
   kind: unported-stage6
   issue: '#1893'
   note: 段 6A は順方向仕様鎖と Quint のみ。Rust 実装と Spec 移植は段 6B/6C で実施
-- id: GAP-STT-002
-  kind: upstream-pending
-  issue: '#1893'
-  note: TimeoutsSpec.scala:476 は原典 v2.0.0 側が pendingUntilFixed
 - id: GAP-STT-003
   kind: cross-stage-dependency
   issue: '#1891'

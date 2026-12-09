@@ -44,20 +44,17 @@ module restart_retry_backoff {
     completedWhileRetryInProgress' = false,
   }
 
-  // RestartFlow.scala:305-322 — inner failure triggers restart if below maxRestarts (resetting if overdue)
-  action innerFailScheduleRestart: bool = all {
-    not(inBackoff),
-    not(finishing),
-    not(restartTerminated),
+  // Shared restart scheduling transition that derives violation from pre-transition finishing/limit state
+  action doScheduleRestart: bool = {
     val effectiveCount = if (resetDeadlineOverdue) 0 else restartCount
+    val forbidden = finishing or (effectiveCount >= MAX_RESTARTS)
     all {
-      effectiveCount < MAX_RESTARTS,
       restartCount' = effectiveCount + 1,
       resetDeadlineOverdue' = false,
       inBackoff' = true,
       finishing' = finishing,
       restartTerminated' = restartTerminated,
-      restartedAfterLimitOrFinish' = restartedAfterLimitOrFinish,
+      restartedAfterLimitOrFinish' = (restartedAfterLimitOrFinish or forbidden),
       elemInProgress' = elemInProgress,
       retryNo' = retryNo,
       extUpstreamClosed' = extUpstreamClosed,
@@ -65,6 +62,33 @@ module restart_retry_backoff {
       retryStageCompleted' = retryStageCompleted,
       completedWhileRetryInProgress' = completedWhileRetryInProgress,
     }
+  }
+
+  // RestartFlow.scala:292-299 — external upstream closes -> enters finishing (not yet terminated)
+  action beginFinishing: bool = all {
+    not(finishing),
+    not(restartTerminated),
+    restartCount' = restartCount,
+    resetDeadlineOverdue' = resetDeadlineOverdue,
+    inBackoff' = inBackoff,
+    finishing' = true,
+    restartTerminated' = restartTerminated,
+    restartedAfterLimitOrFinish' = restartedAfterLimitOrFinish,
+    elemInProgress' = elemInProgress,
+    retryNo' = retryNo,
+    extUpstreamClosed' = extUpstreamClosed,
+    retryStageFailed' = retryStageFailed,
+    retryStageCompleted' = retryStageCompleted,
+    completedWhileRetryInProgress' = completedWhileRetryInProgress,
+  }
+
+  // RestartFlow.scala:305-322 — inner failure triggers restart if not finishing and below maxRestarts
+  action innerFailScheduleRestart: bool = all {
+    not(inBackoff),
+    not(finishing),
+    not(restartTerminated),
+    (if (resetDeadlineOverdue) 0 else restartCount) < MAX_RESTARTS,
+    doScheduleRestart,
   }
 
   // RestartFlow.scala:325-328 — backoff timer fires, restarts graph, sets new resetDeadline
@@ -236,6 +260,7 @@ module restart_retry_backoff {
   }
 
   action step: bool = any {
+    beginFinishing,
     innerFailScheduleRestart,
     restartTimerFire,
     markResetDeadlineOverdue,
@@ -261,22 +286,17 @@ module restart_retry_backoff {
     extFinishWaitsForInProgressRetry,
   }
 
-  // --- Negative-control bug actions ---
+  // --- Negative-control bug actions (share doScheduleRestart to derive violation from pre-state) ---
   action bugRestartAfterMaxReached: bool = all {
     restartCount == MAX_RESTARTS,
     not(resetDeadlineOverdue),
-    restartCount' = restartCount + 1,
-    resetDeadlineOverdue' = resetDeadlineOverdue,
-    inBackoff' = true,
-    finishing' = finishing,
-    restartTerminated' = restartTerminated,
-    restartedAfterLimitOrFinish' = true,
-    elemInProgress' = elemInProgress,
-    retryNo' = retryNo,
-    extUpstreamClosed' = extUpstreamClosed,
-    retryStageFailed' = retryStageFailed,
-    retryStageCompleted' = retryStageCompleted,
-    completedWhileRetryInProgress' = completedWhileRetryInProgress,
+    doScheduleRestart,
+  }
+
+  action bugRestartWhileFinishing: bool = all {
+    finishing,
+    not(restartTerminated),
+    doScheduleRestart,
   }
 
   action bugRetryBeyondMaxRetries: bool = all {
@@ -309,7 +329,7 @@ module restart_retry_backoff {
     extUpstreamClosed' = true,
     retryStageFailed' = retryStageFailed,
     retryStageCompleted' = true,
-    completedWhileRetryInProgress' = true,
+    completedWhileRetryInProgress' = elemInProgress,
   }
 
   action mutantStep: bool = any { step, bugRestartAfterMaxReached }
@@ -322,12 +342,12 @@ module restart_retry_backoff {
       .then(markResetDeadlineOverdue)
       .then(innerFailScheduleRestart)
       .then(restartTimerFire)
-      .then(innerFailScheduleRestart)
-      .then(restartTimerFire)
+      .then(beginFinishing)
       .then(innerFailTerminate)
       .expect(and {
         invariant,
-        restartCount == MAX_RESTARTS,
+        restartCount == 1,
+        finishing,
         restartTerminated,
       })
 
@@ -360,6 +380,12 @@ module restart_retry_backoff {
       .then(restartTimerFire)
       .then(bugRestartAfterMaxReached)
       .expect(not(restartCountNeverExceedsMax) and not(noRestartWhenFinishingOrLimit) and not(invariant))
+
+  run bugRestartWhileFinishingTest =
+    init
+      .then(beginFinishing)
+      .then(bugRestartWhileFinishing)
+      .expect(not(noRestartWhenFinishingOrLimit) and not(invariant))
 
   run bugRetryBeyondMaxRetriesTest =
     init

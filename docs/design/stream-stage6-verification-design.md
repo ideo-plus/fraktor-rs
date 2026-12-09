@@ -48,13 +48,15 @@
 
 ## 4. 段階 PR 引き継ぎ順（段 6A → 段 6B〜6G）
 
+各実装 PR（段 6B〜6G）では、`docs/design/stream-port-plan.md` §4.6 の規約に従い、**その PR で追加した MBT 再生が CI に選ばれるようになった同じ PR 内で対応する `mbt-replays/stream-*.json` の `selection_tracking_issue` を外す**。
+
 1. **段 6A（本設計の対象）**: 6 ドメイン仕様鎖（`specs/requirements/<domain>/` × 5）・6 `.qnt`・6 `quint-verify/*.json`・6 `mbt-replays/stream-*.json`（`selection_tracking_issue: 1893`）。製品コードなし。
-2. **段 6B**: `AsyncCallback` + `Future` 橋渡し + `TimerGraphStageLogic` 基盤 + `SAM`（7 Spec）+ `GraphStageTimersSpec`（1 Spec）、`domain::async_slots` + `domain::timer_gen`（6 定理）、`SAM` MBT 再生＋負の対照。
-3. **段 6C（並列可）**: `STT` 残 8 Spec、`domain::timer_gen` 拡張（3 定理）、`STT` MBT 再生＋負の対照。
-4. **段 6D（並列可）**: `STH`（`FlowThrottleSpec`）、`domain::throttle`（4 定理）、既存 `TokenBucket` 再利用、`STH` MBT 再生＋負の対照。
-5. **段 6E（並列可）**: `SLF`（10 Spec）、`domain::lazy_resource`（3 定理）、`SLF` MBT 再生＋負の対照。
-6. **段 6F（並列可、`#1748` 依存）**: `SRR`（2 Spec）、`domain::restart_backoff`（4 定理）、`SRR` MBT 再生＋負の対照。
-7. **段 6G**: `SWC`（4 Spec）+ `FlowWithContextThrottleSpec`、`SWC` MBT 再生＋負の対照、全 6 件の `selection_tracking_issue` 解除と `#1893` 完了確認。
+2. **段 6B**: `AsyncCallback` + `Future` 橋渡し + `TimerGraphStageLogic` 基盤 + `SAM`（7 Spec）+ `GraphStageTimersSpec`（1 Spec）、`domain::async_slots` + `domain::timer_gen`（6 定理）、`SAM` MBT 再生＋負の対照、および `mbt-replays/stream-async-callback-map.json` の `selection_tracking_issue` 解除。
+3. **段 6C（並列可）**: `STT` 残 8 Spec、`domain::timer_gen` 拡張（3 定理）、`STT` MBT 再生＋負の対照、および `mbt-replays/stream-timers-timeout.json` の `selection_tracking_issue` 解除。
+4. **段 6D（並列可）**: `STH`（`FlowThrottleSpec`）、`domain::throttle`（4 定理）、既存 `TokenBucket` 再利用、`STH` MBT 再生＋負の対照、および `mbt-replays/stream-throttle-token-bucket.json` の `selection_tracking_issue` 解除。
+5. **段 6E（並列可）**: `SLF`（10 Spec）、`domain::lazy_resource`（3 定理）、`SLF` MBT 再生＋負の対照、および `mbt-replays/stream-lazy-future-unfold.json` の `selection_tracking_issue` 解除。
+6. **段 6F（並列可、`#1748` 依存）**: `SRR`（2 Spec）、`domain::restart_backoff`（4 定理）、`SRR` MBT 再生＋負の対照、および `mbt-replays/stream-restart-retry-backoff.json` の `selection_tracking_issue` 解除。
+7. **段 6G**: `SWC`（4 Spec）+ `FlowWithContextThrottleSpec`、`SWC` MBT 再生＋負の対照、`mbt-replays/stream-with-context-propagation.json` の `selection_tracking_issue` 解除、および残存 `selection_tracking_issue` ゼロと `#1893` 完了の最終確認。
 
 ---
 

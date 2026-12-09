@@ -21,19 +21,28 @@ module async_callback_map {
   var runningDeliveredBeforePreStart: bool
   var detachedFeedbackCount: int
 
-  // MapAsync / MapAsyncUnordered / MapAsyncPartitioned / ScanAsync / FoldAsync bounded slots
+  // Operator mode: 0 = OrderedMap, 1 = UnorderedMap, 2 = ScanAsync, 3 = FoldAsync
+  var opMode: int
+  // Per-slot tracking: headPart / secondPart in {-1 (empty), 0, 1}
   var inFlight: int
+  var headPart: int
+  var secondPart: int
+  var headSeq: int
+  var secondSeq: int
+  var nextSeq: int
+  var lastOrderedEmittedSeq: int
   var headReady: bool
   var secondReady: bool
-  var part0Busy: bool
-  var part1Busy: bool
   var samePartConcurrent: bool
   var emittedOutOfOrder: bool
   var deciderEvaluationsForHead: int
   var stageFailed: bool
   var scanZeroEmitted: bool
+  var scanElemBeforeZero: bool
   var foldFinalEmitted: bool
   var upstreamDone: bool
+
+  def partBusy(p: int): bool = (headPart == p) or (secondPart == p)
 
   action init: bool = all {
     cbPhase' = 0,
@@ -43,18 +52,89 @@ module async_callback_map {
     handlerCalledAfterStop' = false,
     runningDeliveredBeforePreStart' = false,
     detachedFeedbackCount' = 0,
+    opMode' = 0,
     inFlight' = 0,
+    headPart' = -1,
+    secondPart' = -1,
+    headSeq' = 0,
+    secondSeq' = 0,
+    nextSeq' = 1,
+    lastOrderedEmittedSeq' = 0,
     headReady' = false,
     secondReady' = false,
-    part0Busy' = false,
-    part1Busy' = false,
     samePartConcurrent' = false,
     emittedOutOfOrder' = false,
     deciderEvaluationsForHead' = 0,
     stageFailed' = false,
     scanZeroEmitted' = false,
+    scanElemBeforeZero' = false,
     foldFinalEmitted' = false,
     upstreamDone' = false,
+  }
+
+  // Select operator mode before any element is pushed
+  action selectUnorderedMode: bool = all {
+    opMode == 0,
+    inFlight == 0,
+    nextSeq == 1,
+    not(stageFailed),
+    cbPhase' = cbPhase,
+    preStartQueued' = preStartQueued,
+    preStartDelivered' = preStartDelivered,
+    runningDelivered' = runningDelivered,
+    handlerCalledAfterStop' = handlerCalledAfterStop,
+    runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
+    detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = 1,
+    inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
+    headReady' = headReady,
+    secondReady' = secondReady,
+    samePartConcurrent' = samePartConcurrent,
+    emittedOutOfOrder' = emittedOutOfOrder,
+    deciderEvaluationsForHead' = deciderEvaluationsForHead,
+    stageFailed' = stageFailed,
+    scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
+    foldFinalEmitted' = foldFinalEmitted,
+    upstreamDone' = upstreamDone,
+  }
+
+  action selectScanMode: bool = all {
+    opMode == 0,
+    inFlight == 0,
+    nextSeq == 1,
+    not(stageFailed),
+    cbPhase' = cbPhase,
+    preStartQueued' = preStartQueued,
+    preStartDelivered' = preStartDelivered,
+    runningDelivered' = runningDelivered,
+    handlerCalledAfterStop' = handlerCalledAfterStop,
+    runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
+    detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = 2,
+    inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
+    headReady' = headReady,
+    secondReady' = secondReady,
+    samePartConcurrent' = samePartConcurrent,
+    emittedOutOfOrder' = emittedOutOfOrder,
+    deciderEvaluationsForHead' = deciderEvaluationsForHead,
+    stageFailed' = stageFailed,
+    scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
+    foldFinalEmitted' = foldFinalEmitted,
+    upstreamDone' = upstreamDone,
   }
 
   // GraphStage.scala:1462-1530 — invoke before onStart queues event
@@ -68,16 +148,22 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
@@ -92,16 +178,22 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
@@ -115,18 +207,24 @@ module async_callback_map {
     preStartDelivered' = preStartDelivered,
     runningDelivered' = runningDelivered + 1,
     handlerCalledAfterStop' = handlerCalledAfterStop,
-    runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
+    runningDeliveredBeforePreStart' = (runningDeliveredBeforePreStart or (preStartQueued > 0)),
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
@@ -141,16 +239,22 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
@@ -165,26 +269,33 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount + 1,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
 
-  // Ops.scala:1415-1475, MapAsyncPartitioned.scala:157-172 — push starts slot within parallelism and partition exclusivity
+  // Ops.scala:1415-1475, MapAsyncPartitioned.scala:157-172 — push records slot partition & seq
   action mapPushPartition0: bool = all {
     not(stageFailed),
     not(upstreamDone),
     inFlight < MAX_PARALLELISM,
-    not(part0Busy),
+    not(partBusy(0)),
+    nextSeq < 6,
     cbPhase' = cbPhase,
     preStartQueued' = preStartQueued,
     preStartDelivered' = preStartDelivered,
@@ -192,16 +303,22 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight + 1,
+    headPart' = if (inFlight == 0) 0 else headPart,
+    secondPart' = if (inFlight == 1) 0 else secondPart,
+    headSeq' = if (inFlight == 0) nextSeq else headSeq,
+    secondSeq' = if (inFlight == 1) nextSeq else secondSeq,
+    nextSeq' = nextSeq + 1,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = true,
-    part1Busy' = part1Busy,
-    samePartConcurrent' = samePartConcurrent,
+    samePartConcurrent' = (samePartConcurrent or partBusy(0)),
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
@@ -210,7 +327,8 @@ module async_callback_map {
     not(stageFailed),
     not(upstreamDone),
     inFlight < MAX_PARALLELISM,
-    not(part1Busy),
+    not(partBusy(1)),
+    nextSeq < 6,
     cbPhase' = cbPhase,
     preStartQueued' = preStartQueued,
     preStartDelivered' = preStartDelivered,
@@ -218,16 +336,22 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight + 1,
+    headPart' = if (inFlight == 0) 1 else headPart,
+    secondPart' = if (inFlight == 1) 1 else secondPart,
+    headSeq' = if (inFlight == 0) nextSeq else headSeq,
+    secondSeq' = if (inFlight == 1) nextSeq else secondSeq,
+    nextSeq' = nextSeq + 1,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = true,
-    samePartConcurrent' = samePartConcurrent,
+    samePartConcurrent' = (samePartConcurrent or partBusy(1)),
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
@@ -244,16 +368,22 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = true,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
@@ -270,23 +400,32 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = true,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
 
-  // Ordered emit pops head only when headReady is true
+  // Ordered emit pops head slot, releases ONLY head's partition, shifts second -> head,
+  // and enforces ScanAsync zero-first rule when opMode == 2.
   action emitHeadOrdered: bool = all {
     not(stageFailed),
+    opMode != 1,
+    (opMode != 2) or scanZeroEmitted,
     inFlight >= 1,
     headReady,
     cbPhase' = cbPhase,
@@ -296,24 +435,31 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight - 1,
-    headReady' = secondReady,
+    headPart' = if (inFlight == 2) secondPart else -1,
+    secondPart' = -1,
+    headSeq' = if (inFlight == 2) secondSeq else 0,
+    secondSeq' = 0,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = headSeq,
+    headReady' = if (inFlight == 2) secondReady else false,
     secondReady' = false,
-    part0Busy' = false,
-    part1Busy' = if (inFlight == 1) false else part1Busy,
     samePartConcurrent' = samePartConcurrent,
-    emittedOutOfOrder' = emittedOutOfOrder,
+    emittedOutOfOrder' = (emittedOutOfOrder or (headSeq <= lastOrderedEmittedSeq)),
     deciderEvaluationsForHead' = 0,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = (scanElemBeforeZero or (opMode == 2 and not(scanZeroEmitted))),
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
 
-  // Ops.scala:1503-1620 — Unordered emit pops any ready slot
+  // Ops.scala:1503-1620 — Unordered emit (only in opMode == 1) pops second slot and releases ONLY secondPart
   action emitUnordered: bool = all {
     not(stageFailed),
-    inFlight >= 1,
+    opMode == 1,
+    inFlight == 2,
     secondReady,
     cbPhase' = cbPhase,
     preStartQueued' = preStartQueued,
@@ -322,16 +468,22 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight - 1,
+    headPart' = headPart,
+    secondPart' = -1,
+    headSeq' = headSeq,
+    secondSeq' = 0,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = false,
-    part0Busy' = part0Busy,
-    part1Busy' = false,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
@@ -348,24 +500,32 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = 1,
     stageFailed' = true,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
 
-  // Ops.scala:468-756 — ScanAsync emits zero first; FoldAsync emits final only after upstreamDone and inFlight == 0
+  // Ops.scala:468-589 — ScanAsync emits zero BEFORE any element is emitted
   action emitScanZero: bool = all {
     not(stageFailed),
+    opMode == 2,
     not(scanZeroEmitted),
+    lastOrderedEmittedSeq == 0,
     cbPhase' = cbPhase,
     preStartQueued' = preStartQueued,
     preStartDelivered' = preStartDelivered,
@@ -373,20 +533,27 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = true,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
 
+  // Ops.scala:660-756 — FoldAsync emits final only after upstreamDone and inFlight == 0
   action completeUpstreamAndFold: bool = all {
     not(stageFailed),
     not(upstreamDone),
@@ -398,16 +565,22 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = true,
     upstreamDone' = true,
   }
@@ -420,21 +593,29 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
 
   action step: bool = any {
+    selectUnorderedMode,
+    selectScanMode,
     cbInvokePreStart,
     cbOnStartFlush,
     cbInvokeRunning,
@@ -457,8 +638,9 @@ module async_callback_map {
   val noHandlerAfterStop = not(handlerCalledAfterStop)
   val inFlightLeqParallelism = inFlight >= 0 and inFlight <= MAX_PARALLELISM
   val orderedOutputPreservesSeq = not(emittedOutOfOrder)
-  val partitionExclusivity = not(samePartConcurrent)
+  val partitionExclusivity = not(samePartConcurrent) and ((inFlight == 2) implies (headPart != secondPart))
   val deciderCalledAtMostOncePerSlot = deciderEvaluationsForHead <= 1
+  val scanZeroBeforeElems = not(scanElemBeforeZero) and ((opMode == 2 and lastOrderedEmittedSeq > 0) implies scanZeroEmitted)
   val foldEmitsOnlyWhenDrained = foldFinalEmitted implies (upstreamDone and inFlight == 0)
 
   val invariant = and {
@@ -468,6 +650,7 @@ module async_callback_map {
     orderedOutputPreservesSeq,
     partitionExclusivity,
     deciderCalledAtMostOncePerSlot,
+    scanZeroBeforeElems,
     foldEmitsOnlyWhenDrained,
   }
 
@@ -480,18 +663,24 @@ module async_callback_map {
     preStartDelivered' = preStartDelivered,
     runningDelivered' = runningDelivered + 1,
     handlerCalledAfterStop' = handlerCalledAfterStop,
-    runningDeliveredBeforePreStart' = true,
+    runningDeliveredBeforePreStart' = preStartQueued > 0,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
@@ -502,19 +691,25 @@ module async_callback_map {
     preStartQueued' = preStartQueued,
     preStartDelivered' = preStartDelivered,
     runningDelivered' = runningDelivered + 1,
-    handlerCalledAfterStop' = true,
+    handlerCalledAfterStop' = (cbPhase == 2),
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
@@ -528,21 +723,29 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight + 1,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
 
+  // Ordered mode erroneously emits secondSeq before headSeq -> derived from sequence check
   action bugEmitOutOfOrder: bool = all {
+    opMode == 0,
     inFlight == 2,
     not(headReady),
     secondReady,
@@ -553,22 +756,30 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight - 1,
+    headPart' = headPart,
+    secondPart' = -1,
+    headSeq' = headSeq,
+    secondSeq' = 0,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = secondSeq,
     headReady' = headReady,
     secondReady' = false,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
-    emittedOutOfOrder' = true,
+    emittedOutOfOrder' = (emittedOutOfOrder or (secondSeq > headSeq)),
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
 
+  // Push into partition 0 while partition 0 is already occupied
   action bugStartSamePartitionConcurrently: bool = all {
-    part0Busy,
+    inFlight == 1,
+    partBusy(0),
     cbPhase' = cbPhase,
     preStartQueued' = preStartQueued,
     preStartDelivered' = preStartDelivered,
@@ -576,16 +787,22 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
-    inFlight' = inFlight,
+    opMode' = opMode,
+    inFlight' = inFlight + 1,
+    headPart' = headPart,
+    secondPart' = 0,
+    headSeq' = headSeq,
+    secondSeq' = nextSeq,
+    nextSeq' = nextSeq + 1,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = true,
-    part1Busy' = part1Busy,
-    samePartConcurrent' = true,
+    samePartConcurrent' = partBusy(0),
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
@@ -599,16 +816,54 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = 2,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
+    foldFinalEmitted' = foldFinalEmitted,
+    upstreamDone' = upstreamDone,
+  }
+
+  action bugScanEmitBeforeZero: bool = all {
+    opMode == 2,
+    not(scanZeroEmitted),
+    inFlight >= 1,
+    headReady,
+    cbPhase' = cbPhase,
+    preStartQueued' = preStartQueued,
+    preStartDelivered' = preStartDelivered,
+    runningDelivered' = runningDelivered,
+    handlerCalledAfterStop' = handlerCalledAfterStop,
+    runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
+    detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
+    inFlight' = inFlight - 1,
+    headPart' = -1,
+    secondPart' = -1,
+    headSeq' = 0,
+    secondSeq' = 0,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = headSeq,
+    headReady' = false,
+    secondReady' = false,
+    samePartConcurrent' = samePartConcurrent,
+    emittedOutOfOrder' = emittedOutOfOrder,
+    deciderEvaluationsForHead' = deciderEvaluationsForHead,
+    stageFailed' = stageFailed,
+    scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = not(scanZeroEmitted),
     foldFinalEmitted' = foldFinalEmitted,
     upstreamDone' = upstreamDone,
   }
@@ -622,16 +877,22 @@ module async_callback_map {
     handlerCalledAfterStop' = handlerCalledAfterStop,
     runningDeliveredBeforePreStart' = runningDeliveredBeforePreStart,
     detachedFeedbackCount' = detachedFeedbackCount,
+    opMode' = opMode,
     inFlight' = inFlight,
+    headPart' = headPart,
+    secondPart' = secondPart,
+    headSeq' = headSeq,
+    secondSeq' = secondSeq,
+    nextSeq' = nextSeq,
+    lastOrderedEmittedSeq' = lastOrderedEmittedSeq,
     headReady' = headReady,
     secondReady' = secondReady,
-    part0Busy' = part0Busy,
-    part1Busy' = part1Busy,
     samePartConcurrent' = samePartConcurrent,
     emittedOutOfOrder' = emittedOutOfOrder,
     deciderEvaluationsForHead' = deciderEvaluationsForHead,
     stageFailed' = stageFailed,
     scanZeroEmitted' = scanZeroEmitted,
+    scanElemBeforeZero' = scanElemBeforeZero,
     foldFinalEmitted' = true,
     upstreamDone' = upstreamDone,
   }
@@ -653,25 +914,38 @@ module async_callback_map {
         detachedFeedbackCount == 1,
       })
 
-  run mapAsyncOrderedAndUnorderedTest =
+  run mapAsyncOrderedAndReversePartitionTest =
     init
-      .then(mapPushPartition0)
       .then(mapPushPartition1)
+      .then(mapPushPartition0)
       .then(completeSecondSlot)
       .then(completeHeadSlot)
       .then(emitHeadOrdered)
       .then(emitHeadOrdered)
-      .then(emitScanZero)
       .then(completeUpstreamAndFold)
       .expect(and {
         invariant,
         inFlight == 0,
-        scanZeroEmitted,
+        lastOrderedEmittedSeq == 2,
         foldFinalEmitted,
+      })
+
+  run scanAsyncZeroBeforeElemsTest =
+    init
+      .then(selectScanMode)
+      .then(emitScanZero)
+      .then(mapPushPartition0)
+      .then(completeHeadSlot)
+      .then(emitHeadOrdered)
+      .expect(and {
+        invariant,
+        scanZeroEmitted,
+        lastOrderedEmittedSeq == 1,
       })
 
   run mapAsyncUnorderedAndFailFastTest =
     init
+      .then(selectUnorderedMode)
       .then(mapPushPartition0)
       .then(mapPushPartition1)
       .then(completeSecondSlot)
@@ -723,6 +997,14 @@ module async_callback_map {
       .then(failSlotStop)
       .then(bugCallDeciderTwice)
       .expect(not(deciderCalledAtMostOncePerSlot) and not(invariant))
+
+  run bugScanEmitBeforeZeroTest =
+    init
+      .then(selectScanMode)
+      .then(mapPushPartition0)
+      .then(completeHeadSlot)
+      .then(bugScanEmitBeforeZero)
+      .expect(not(scanZeroBeforeElems) and not(invariant))
 
   run bugFoldEmitWhileInFlightTest =
     init

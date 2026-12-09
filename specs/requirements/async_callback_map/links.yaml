@@ -41,13 +41,16 @@ scenarios:
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:1462-1530
   SCN-SAM-002:
     quint_runs:
-    - mapAsyncOrderedAndUnorderedTest
+    - mapAsyncOrderedAndReversePartitionTest
+    - scanAsyncZeroBeforeElemsTest
     quint_invariants:
     - inFlightLeqParallelism
     - orderedOutputPreservesSeq
     - partitionExclusivity
+    - scanZeroBeforeElems
     - foldEmitsOnlyWhenDrained
     quint_actions:
+    - selectScanMode
     - mapPushPartition0
     - mapPushPartition1
     - completeSecondSlot
@@ -69,6 +72,7 @@ scenarios:
     - inFlightLeqParallelism
     - deciderCalledAtMostOncePerSlot
     quint_actions:
+    - selectUnorderedMode
     - mapPushPartition0
     - mapPushPartition1
     - completeSecondSlot
@@ -128,6 +132,13 @@ negative_control_runs:
     - EARS-SAM-007
     breaks:
     - foldEmitsOnlyWhenDrained
+    mbt_excluded_reason: 壊れたモード。段 6A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 6B〜6G（#1893）で
+      Rust 負の対照へ接続する
+  bugScanEmitBeforeZeroTest:
+    ears_ids:
+    - EARS-SAM-007
+    breaks:
+    - scanZeroBeforeElems
     mbt_excluded_reason: 壊れたモード。段 6A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 6B〜6G（#1893）で
       Rust 負の対照へ接続する
 source_cases:

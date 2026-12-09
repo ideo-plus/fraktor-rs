@@ -128,7 +128,7 @@ source_cases:
   scenarios:
   - SCN-STH-001
   gaps:
-  - GAP-STH-001
+  - GAP-STH-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowThrottleSpec.scala
   case: burst according to its maximum if enough time passed
   scenarios:
@@ -186,7 +186,7 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowThrottleSpec.scala
   case: resume on cost calculation function exception in shaping mode
   scenarios:
-  - SCN-STH-002
+  - SCN-STH-001
   gaps:
   - GAP-STH-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowThrottleSpec.scala
@@ -243,7 +243,6 @@ source_cases:
   - SCN-STH-001
   gaps:
   - GAP-STH-001
-  - GAP-STH-002
 gaps:
 - id: GAP-STH-001
   kind: unported-stage6

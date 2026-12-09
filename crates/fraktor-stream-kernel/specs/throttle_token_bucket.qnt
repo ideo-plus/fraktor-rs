@@ -37,6 +37,21 @@ module throttle_token_bucket {
     bucketResetOnResume' = false,
   }
 
+  // Shared helper for costFn Resume/Restart: detects if nextTokens differs from pre-transition tokens
+  action applyCostFnResume(nextTokens: int): bool = all {
+    mode' = mode,
+    tokens' = nextTokens,
+    timerActive' = timerActive,
+    hasDelayedElem' = hasDelayedElem,
+    upstreamClosed' = upstreamClosed,
+    stageFailed' = stageFailed,
+    stageCompleted' = stageCompleted,
+    emittedCount' = emittedCount,
+    enforcingDelayedWithoutFail' = enforcingDelayedWithoutFail,
+    completedBeforeDelayedEmit' = completedBeforeDelayedEmit,
+    bucketResetOnResume' = (bucketResetOnResume or (nextTokens != tokens)),
+  }
+
   // Switch to Enforcing mode before processing
   action selectEnforcingMode: bool = all {
     mode == 0,
@@ -116,23 +131,13 @@ module throttle_token_bucket {
     bucketResetOnResume' = bucketResetOnResume,
   }
 
-  // Throttle.scala:76-90 — costCalculation failure with Resume/Restart skips element without resetting bucket
+  // Throttle.scala:76-90 — costCalculation failure with Resume/Restart preserves token balance
   action costFnResumeSkip: bool = all {
     not(stageFailed),
     not(stageCompleted),
     not(upstreamClosed),
     not(timerActive),
-    mode' = mode,
-    tokens' = tokens,
-    timerActive' = timerActive,
-    hasDelayedElem' = hasDelayedElem,
-    upstreamClosed' = upstreamClosed,
-    stageFailed' = stageFailed,
-    stageCompleted' = stageCompleted,
-    emittedCount' = emittedCount,
-    enforcingDelayedWithoutFail' = enforcingDelayedWithoutFail,
-    completedBeforeDelayedEmit' = completedBeforeDelayedEmit,
-    bucketResetOnResume' = bucketResetOnResume,
+    applyCostFnResume(tokens),
   }
 
   // Throttle.scala:69-72 — upstream finish defers completion when Shaping timer is active
@@ -237,7 +242,7 @@ module throttle_token_bucket {
     stageFailed' = false,
     stageCompleted' = stageCompleted,
     emittedCount' = emittedCount,
-    enforcingDelayedWithoutFail' = true,
+    enforcingDelayedWithoutFail' = (mode == 1),
     completedBeforeDelayedEmit' = completedBeforeDelayedEmit,
     bucketResetOnResume' = bucketResetOnResume,
   }
@@ -254,23 +259,14 @@ module throttle_token_bucket {
     stageCompleted' = true,
     emittedCount' = emittedCount,
     enforcingDelayedWithoutFail' = enforcingDelayedWithoutFail,
-    completedBeforeDelayedEmit' = true,
+    completedBeforeDelayedEmit' = hasDelayedElem,
     bucketResetOnResume' = bucketResetOnResume,
   }
 
+  // Uses shared applyCostFnResume(BURST_CAP) so violation is derived from token delta
   action bugResetBucketOnResume: bool = all {
-    tokens == 0,
-    mode' = mode,
-    tokens' = BURST_CAP,
-    timerActive' = timerActive,
-    hasDelayedElem' = hasDelayedElem,
-    upstreamClosed' = upstreamClosed,
-    stageFailed' = stageFailed,
-    stageCompleted' = stageCompleted,
-    emittedCount' = emittedCount,
-    enforcingDelayedWithoutFail' = enforcingDelayedWithoutFail,
-    completedBeforeDelayedEmit' = completedBeforeDelayedEmit,
-    bucketResetOnResume' = true,
+    tokens < BURST_CAP,
+    applyCostFnResume(BURST_CAP),
   }
 
   action mutantStep: bool = any { step, bugEnforcingDelaysInsteadOfFail }
@@ -279,8 +275,8 @@ module throttle_token_bucket {
   run shapingDelayAndUpstreamFinishTest =
     init
       .then(pushWithinBudget)
-      .then(pushWithinBudget)
       .then(costFnResumeSkip)
+      .then(pushWithinBudget)
       .then(pushOverBudget)
       .then(onUpstreamFinish)
       .then(onTimerEmit)
@@ -329,7 +325,6 @@ module throttle_token_bucket {
 
   run bugResetBucketOnResumeTest =
     init
-      .then(pushWithinBudget)
       .then(pushWithinBudget)
       .then(bugResetBucketOnResume)
       .expect(not(resumeDoesNotResetBucket) and not(invariant))

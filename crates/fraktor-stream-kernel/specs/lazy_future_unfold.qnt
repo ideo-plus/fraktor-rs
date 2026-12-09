@@ -14,15 +14,19 @@
 //   - stream/src/main/scala/org/apache/pekko/stream/impl/UnfoldResourceSourceAsync.scala:34-165
 //   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/AggregateWithBoundary.scala:30-182
 module lazy_future_unfold {
+  pure val MAX_RES_GENS = 2
+
   // Lazy stage phase: 0 = Idle, 1 = Running, 2 = Completed, 3 = NeverMaterialized
   var lazyPhase: int
   var triggerReceived: bool
   var factoryCalls: int
   var eagerMaterialized: bool
 
-  // Resource lifecycle: 0 = NotCreated, 1 = Open, 2 = ReadingAsync, 3 = Closed
+  // Resource lifecycle per creation generation: 0 = NotCreated, 1 = Open, 2 = ReadingAsync, 3 = Closed
   var resPhase: int
-  var closeCalls: int
+  var resCreateCount: int
+  var closeCallsInGen: int
+  var totalCloseCalls: int
   var closedWhileReading: bool
   var closedWithoutCreate: bool
   var closeElemEmitted: bool
@@ -36,11 +40,29 @@ module lazy_future_unfold {
     factoryCalls' = 0,
     eagerMaterialized' = false,
     resPhase' = 0,
-    closeCalls' = 0,
+    resCreateCount' = 0,
+    closeCallsInGen' = 0,
+    totalCloseCalls' = 0,
     closedWhileReading' = false,
     closedWithoutCreate' = false,
     closeElemEmitted' = false,
     boundaryFlushes' = 0,
+  }
+
+  // Shared close transition that derives violation flags from pre-transition resPhase
+  action doCloseResource: bool = all {
+    lazyPhase' = lazyPhase,
+    triggerReceived' = triggerReceived,
+    factoryCalls' = factoryCalls,
+    eagerMaterialized' = eagerMaterialized,
+    resPhase' = 3,
+    resCreateCount' = resCreateCount,
+    closeCallsInGen' = closeCallsInGen + 1,
+    totalCloseCalls' = totalCloseCalls + 1,
+    closedWhileReading' = (closedWhileReading or (resPhase == 2)),
+    closedWithoutCreate' = (closedWithoutCreate or (resPhase == 0)),
+    closeElemEmitted' = true,
+    boundaryFlushes' = boundaryFlushes,
   }
 
   // LazySource.scala:53, FutureFlow.scala:76, Sinks.scala:510 — first pull/element triggers factory
@@ -51,7 +73,9 @@ module lazy_future_unfold {
     factoryCalls' = factoryCalls + 1,
     eagerMaterialized' = eagerMaterialized,
     resPhase' = resPhase,
-    closeCalls' = closeCalls,
+    resCreateCount' = resCreateCount,
+    closeCallsInGen' = closeCallsInGen,
+    totalCloseCalls' = totalCloseCalls,
     closedWhileReading' = closedWhileReading,
     closedWithoutCreate' = closedWithoutCreate,
     closeElemEmitted' = closeElemEmitted,
@@ -66,7 +90,9 @@ module lazy_future_unfold {
     factoryCalls' = factoryCalls,
     eagerMaterialized' = eagerMaterialized,
     resPhase' = resPhase,
-    closeCalls' = closeCalls,
+    resCreateCount' = resCreateCount,
+    closeCallsInGen' = closeCallsInGen,
+    totalCloseCalls' = totalCloseCalls,
     closedWhileReading' = closedWhileReading,
     closedWithoutCreate' = closedWithoutCreate,
     closeElemEmitted' = closeElemEmitted,
@@ -81,7 +107,9 @@ module lazy_future_unfold {
     factoryCalls' = factoryCalls,
     eagerMaterialized' = true,
     resPhase' = resPhase,
-    closeCalls' = closeCalls,
+    resCreateCount' = resCreateCount,
+    closeCallsInGen' = closeCallsInGen,
+    totalCloseCalls' = totalCloseCalls,
     closedWhileReading' = closedWhileReading,
     closedWithoutCreate' = closedWithoutCreate,
     closeElemEmitted' = closeElemEmitted,
@@ -89,14 +117,18 @@ module lazy_future_unfold {
   }
 
   // UnfoldResourceSource.scala:52, UnfoldResourceSourceAsync.scala:103
+  // Also supports Restart supervision creating a new generation after previous generation closed.
   action resourceCreate: bool = all {
-    resPhase == 0,
+    (resPhase == 0) or (resPhase == 3),
+    resCreateCount < MAX_RES_GENS,
     lazyPhase' = lazyPhase,
     triggerReceived' = triggerReceived,
     factoryCalls' = factoryCalls,
     eagerMaterialized' = eagerMaterialized,
     resPhase' = 1,
-    closeCalls' = closeCalls,
+    resCreateCount' = resCreateCount + 1,
+    closeCallsInGen' = 0,
+    totalCloseCalls' = totalCloseCalls,
     closedWhileReading' = closedWhileReading,
     closedWithoutCreate' = closedWithoutCreate,
     closeElemEmitted' = closeElemEmitted,
@@ -110,7 +142,9 @@ module lazy_future_unfold {
     factoryCalls' = factoryCalls,
     eagerMaterialized' = eagerMaterialized,
     resPhase' = 2,
-    closeCalls' = closeCalls,
+    resCreateCount' = resCreateCount,
+    closeCallsInGen' = closeCallsInGen,
+    totalCloseCalls' = totalCloseCalls,
     closedWhileReading' = closedWhileReading,
     closedWithoutCreate' = closedWithoutCreate,
     closeElemEmitted' = closeElemEmitted,
@@ -124,7 +158,9 @@ module lazy_future_unfold {
     factoryCalls' = factoryCalls,
     eagerMaterialized' = eagerMaterialized,
     resPhase' = 1,
-    closeCalls' = closeCalls,
+    resCreateCount' = resCreateCount,
+    closeCallsInGen' = closeCallsInGen,
+    totalCloseCalls' = totalCloseCalls,
     closedWhileReading' = closedWhileReading,
     closedWithoutCreate' = closedWithoutCreate,
     closeElemEmitted' = closeElemEmitted,
@@ -133,16 +169,7 @@ module lazy_future_unfold {
 
   action resourceClose: bool = all {
     resPhase == 1,
-    lazyPhase' = lazyPhase,
-    triggerReceived' = triggerReceived,
-    factoryCalls' = factoryCalls,
-    eagerMaterialized' = eagerMaterialized,
-    resPhase' = 3,
-    closeCalls' = closeCalls + 1,
-    closedWhileReading' = closedWhileReading,
-    closedWithoutCreate' = closedWithoutCreate,
-    closeElemEmitted' = true,
-    boundaryFlushes' = boundaryFlushes,
+    doCloseResource,
   }
 
   // AggregateWithBoundary.scala:30-182
@@ -153,7 +180,9 @@ module lazy_future_unfold {
     factoryCalls' = factoryCalls,
     eagerMaterialized' = eagerMaterialized,
     resPhase' = resPhase,
-    closeCalls' = closeCalls,
+    resCreateCount' = resCreateCount,
+    closeCallsInGen' = closeCallsInGen,
+    totalCloseCalls' = totalCloseCalls,
     closedWhileReading' = closedWhileReading,
     closedWithoutCreate' = closedWithoutCreate,
     closeElemEmitted' = closeElemEmitted,
@@ -167,7 +196,9 @@ module lazy_future_unfold {
     factoryCalls' = factoryCalls,
     eagerMaterialized' = eagerMaterialized,
     resPhase' = resPhase,
-    closeCalls' = closeCalls,
+    resCreateCount' = resCreateCount,
+    closeCallsInGen' = closeCallsInGen,
+    totalCloseCalls' = totalCloseCalls,
     closedWhileReading' = closedWhileReading,
     closedWithoutCreate' = closedWithoutCreate,
     closeElemEmitted' = closeElemEmitted,
@@ -180,7 +211,9 @@ module lazy_future_unfold {
     factoryCalls' = factoryCalls,
     eagerMaterialized' = eagerMaterialized,
     resPhase' = resPhase,
-    closeCalls' = closeCalls,
+    resCreateCount' = resCreateCount,
+    closeCallsInGen' = closeCallsInGen,
+    totalCloseCalls' = totalCloseCalls,
     closedWhileReading' = closedWhileReading,
     closedWithoutCreate' = closedWithoutCreate,
     closeElemEmitted' = closeElemEmitted,
@@ -203,19 +236,19 @@ module lazy_future_unfold {
   // --- Invariants ---
   val factoryNeverCalledBeforeTrigger = (factoryCalls > 0) implies triggerReceived
   val neverMatHasZeroFactoryCalls = (lazyPhase == 3) implies (factoryCalls == 0)
-  val closeAtMostOnce = closeCalls <= 1
+  val closeAtMostOncePerGeneration = (closeCallsInGen <= 1) and (totalCloseCalls <= resCreateCount)
   val noCloseWhileAsyncReadPending = not(closedWhileReading)
   val noCloseWithoutCreate = not(closedWithoutCreate)
 
   val invariant = and {
     factoryNeverCalledBeforeTrigger,
     neverMatHasZeroFactoryCalls,
-    closeAtMostOnce,
+    closeAtMostOncePerGeneration,
     noCloseWhileAsyncReadPending,
     noCloseWithoutCreate,
   }
 
-  // --- Negative-control bug actions ---
+  // --- Negative-control bug actions (all close bugs share doCloseResource) ---
   action bugEagerCreateInLazySource: bool = all {
     lazyPhase == 0,
     not(triggerReceived),
@@ -224,7 +257,9 @@ module lazy_future_unfold {
     factoryCalls' = factoryCalls + 1,
     eagerMaterialized' = eagerMaterialized,
     resPhase' = resPhase,
-    closeCalls' = closeCalls,
+    resCreateCount' = resCreateCount,
+    closeCallsInGen' = closeCallsInGen,
+    totalCloseCalls' = totalCloseCalls,
     closedWhileReading' = closedWhileReading,
     closedWithoutCreate' = closedWithoutCreate,
     closeElemEmitted' = closeElemEmitted,
@@ -238,7 +273,9 @@ module lazy_future_unfold {
     factoryCalls' = 1,
     eagerMaterialized' = eagerMaterialized,
     resPhase' = resPhase,
-    closeCalls' = closeCalls,
+    resCreateCount' = resCreateCount,
+    closeCallsInGen' = closeCallsInGen,
+    totalCloseCalls' = totalCloseCalls,
     closedWhileReading' = closedWhileReading,
     closedWithoutCreate' = closedWithoutCreate,
     closeElemEmitted' = closeElemEmitted,
@@ -247,44 +284,17 @@ module lazy_future_unfold {
 
   action bugDoubleCloseResource: bool = all {
     resPhase == 3,
-    lazyPhase' = lazyPhase,
-    triggerReceived' = triggerReceived,
-    factoryCalls' = factoryCalls,
-    eagerMaterialized' = eagerMaterialized,
-    resPhase' = 3,
-    closeCalls' = closeCalls + 1,
-    closedWhileReading' = closedWhileReading,
-    closedWithoutCreate' = closedWithoutCreate,
-    closeElemEmitted' = closeElemEmitted,
-    boundaryFlushes' = boundaryFlushes,
+    doCloseResource,
   }
 
   action bugCloseDuringPendingRead: bool = all {
     resPhase == 2,
-    lazyPhase' = lazyPhase,
-    triggerReceived' = triggerReceived,
-    factoryCalls' = factoryCalls,
-    eagerMaterialized' = eagerMaterialized,
-    resPhase' = 3,
-    closeCalls' = closeCalls + 1,
-    closedWhileReading' = true,
-    closedWithoutCreate' = closedWithoutCreate,
-    closeElemEmitted' = closeElemEmitted,
-    boundaryFlushes' = boundaryFlushes,
+    doCloseResource,
   }
 
   action bugCloseWithoutCreate: bool = all {
     resPhase == 0,
-    lazyPhase' = lazyPhase,
-    triggerReceived' = triggerReceived,
-    factoryCalls' = factoryCalls,
-    eagerMaterialized' = eagerMaterialized,
-    resPhase' = 3,
-    closeCalls' = closeCalls + 1,
-    closedWhileReading' = closedWhileReading,
-    closedWithoutCreate' = true,
-    closeElemEmitted' = closeElemEmitted,
-    boundaryFlushes' = boundaryFlushes,
+    doCloseResource,
   }
 
   action mutantStep: bool = any { step, bugEagerCreateInLazySource }
@@ -298,13 +308,17 @@ module lazy_future_unfold {
       .then(resourceStartAsyncRead)
       .then(resourceFinishAsyncRead)
       .then(resourceClose)
+      .then(resourceCreate)
+      .then(resourceClose)
       .then(aggregateFlushBoundary)
       .then(completeLazyStage)
       .expect(and {
         invariant,
         lazyPhase == 2,
         factoryCalls == 1,
-        closeCalls == 1,
+        resCreateCount == 2,
+        totalCloseCalls == 2,
+        closeCallsInGen == 1,
         eagerMaterialized,
         closeElemEmitted,
         boundaryFlushes == 1,
@@ -336,7 +350,7 @@ module lazy_future_unfold {
       .then(resourceCreate)
       .then(resourceClose)
       .then(bugDoubleCloseResource)
-      .expect(not(closeAtMostOnce) and not(invariant))
+      .expect(not(closeAtMostOncePerGeneration) and not(invariant))
 
   run bugCloseDuringPendingReadTest =
     init

@@ -30,7 +30,7 @@ scenarios:
     - lazyTriggerAndResourceLifecycleTest
     quint_invariants:
     - factoryNeverCalledBeforeTrigger
-    - closeAtMostOnce
+    - closeAtMostOncePerGeneration
     - noCloseWhileAsyncReadPending
     - noCloseWithoutCreate
     quint_actions:
@@ -82,7 +82,7 @@ negative_control_runs:
     ears_ids:
     - EARS-SLF-003
     breaks:
-    - closeAtMostOnce
+    - closeAtMostOncePerGeneration
     mbt_excluded_reason: 壊れたモード。段 6A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 6B〜6G（#1893）で
       Rust 負の対照へ接続する
   bugCloseDuringPendingReadTest:
@@ -370,7 +370,7 @@ source_cases:
   scenarios:
   - SCN-SLF-002
   gaps:
-  - GAP-SLF-001
+  - GAP-SLF-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/LazySourceSpec.scala
   case: provide attributes to inner source
   scenarios:
@@ -945,7 +945,6 @@ source_cases:
   - SCN-SLF-001
   gaps:
   - GAP-SLF-001
-  - GAP-SLF-002
 gaps:
 - id: GAP-SLF-001
   kind: unported-stage6

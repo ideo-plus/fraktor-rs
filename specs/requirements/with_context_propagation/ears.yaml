@@ -33,7 +33,7 @@ requirements:
 - id: EARS-SWC-005
   parent: SRS-SWC-001
   pattern: ubiquitous
-  text: FlowWithContext の unsafeDataVia は、常に 1-in-1-out の内部フロー変換後に元の文脈との対を維持しなければならない。
+  text: FlowWithContext の unsafeDataVia は、常に入力順を保ち入力ごとに正確に 1 要素を出力する内部フロー変換後に元の文脈との対を維持しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/FlowWithContext.scala:130-143
