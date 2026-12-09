@@ -277,7 +277,7 @@ impl BusState {
   }
 
   fn declare_subclass(&mut self, child: EventClass, parent: EventClass) {
-    if self.subclass_links.iter().any(|(c, p)| *c == child && *p == parent) {
+    if child == parent || self.subclass_links.iter().any(|(c, p)| *c == child && *p == parent) {
       return;
     }
     self.subclass_links.push((child, parent));
@@ -307,9 +307,10 @@ impl BusState {
     for subscriber in contributed {
       self.insert_inherited(child, new_parent, &subscriber);
     }
-    let added: Vec<ActorRef> =
-      self.channel(child).into_iter().filter(|subscriber| !before.contains(subscriber)).collect();
-    if added.is_empty() {
+    let after = self.channel(child);
+    let added: Vec<ActorRef> = after.iter().filter(|subscriber| !before.contains(subscriber)).cloned().collect();
+    let removed: Vec<ActorRef> = before.into_iter().filter(|subscriber| !after.contains(subscriber)).collect();
+    if added.is_empty() && removed.is_empty() {
       return;
     }
     let mut descendants = self.descendants_of(child);
@@ -325,6 +326,11 @@ impl BusState {
         for subscriber in &added {
           if parent_subs.contains(subscriber) {
             self.insert_inherited(descendant, parent, subscriber);
+          }
+        }
+        for subscriber in &removed {
+          if !parent_subs.contains(subscriber) {
+            self.remove_inherited(descendant, parent, subscriber);
           }
         }
       }

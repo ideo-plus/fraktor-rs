@@ -498,3 +498,39 @@ fn event_stream_diamond_confluence_preserves_descendant_via_remaining_branch() {
   system.run_until_idle();
   assert!(std::mem::take(&mut *seen.lock().unwrap()).is_empty());
 }
+
+#[test]
+fn event_stream_self_subclass_declaration_preserves_any_delivery() {
+  let mut system = build_system();
+  let bus = EventStream::new(system.downgrade(), false);
+  let seen = Arc::new(Mutex::new(BTreeMap::new()));
+  let sub = make_receiver(&mut system, Subscriber::A1, &seen);
+
+  assert!(bus.subscribe(Some(sub), EventClass::any()));
+  bus.publish(LateChild);
+  system.run_until_idle();
+  assert_eq!(std::mem::take(&mut *seen.lock().unwrap()), BTreeMap::from([(Subscriber::A1, 1)]));
+
+  bus.declare_subclass::<LateChild, LateChild>();
+  bus.publish(LateChild);
+  system.run_until_idle();
+  assert_eq!(std::mem::take(&mut *seen.lock().unwrap()), BTreeMap::from([(Subscriber::A1, 1)]));
+}
+
+#[test]
+fn event_stream_late_parent_declaration_propagates_removed_any_branch_to_descendants() {
+  let mut system = build_system();
+  let bus = EventStream::new(system.downgrade(), false);
+  let seen = Arc::new(Mutex::new(BTreeMap::new()));
+  let sub = make_receiver(&mut system, Subscriber::A1, &seen);
+
+  assert!(bus.subscribe(Some(sub.clone()), EventClass::any()));
+  assert!(bus.unsubscribe(Some(sub), EventClass::of::<LateParent>()));
+  bus.declare_subclass::<DiamondD, LateChild>();
+  bus.declare_subclass::<LateChild, LateParent>();
+
+  bus.publish(LateChild);
+  bus.publish(DiamondD);
+  system.run_until_idle();
+  assert!(std::mem::take(&mut *seen.lock().unwrap()).is_empty());
+}
