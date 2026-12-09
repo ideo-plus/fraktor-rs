@@ -365,6 +365,14 @@ scenarios:
 
 # 壊した版（FaultMode / bug*）で不変条件が破れる run。シナリオにせず EARS に直接結ぶ。
 negative_control_runs:
+  event_stream_subscriptions::bugDeclareWithoutInheritingBreaksTheInvariantTest:
+    ears_ids: [EARS-ES-001]
+    breaks: [event_stream_subscriptions::inheritedSubscriptionsReachChildren]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  event_stream_subscriptions::bugStartLoggersKeepsStaleLevelsBreaksTheInvariantTest:
+    ears_ids: [EARS-ES-002]
+    breaks: [event_stream_subscriptions::loggerHasExactSubscriptions]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
   event_stream_subscriptions::bugPublishFromSubscriberBreaksTheInvariantTest:
     ears_ids: [EARS-ES-003]
     breaks: [event_stream_subscriptions::deliveriesComeFromNoSender]
@@ -453,6 +461,38 @@ negative_control_runs:
     ears_ids: [EARS-ES-018]
     breaks: [actor_event_bus_order::publishFromNoSender]
     mbt_replays: [mbt-replays/actor-event-bus-order-publish-from-subscriber.json]
+  event_bus_cleanup::bugDropActorBusLeaksRegistrationTest:
+    ears_ids: [EARS-ES-019]
+    breaks: [event_bus_cleanup::droppedBusReleasesRegistration]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  event_bus_cleanup::bugForwarderStrongRefLeaksStreamTest:
+    ears_ids: [EARS-ES-019]
+    breaks: [event_bus_cleanup::droppedStreamReleasesTable]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  dead_letter_listener::bugSuppressedCountsBreaksCountTest:
+    ears_ids: [EARS-ES-020]
+    breaks: [dead_letter_listener::countIsUnsuppressedSeen]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  dead_letter_listener::bugLogsWhileSuspendedBreaksNoLogTest:
+    ears_ids: [EARS-ES-020]
+    breaks: [dead_letter_listener::noLogWhileSuspended]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  dead_letter_listener::bugSuspendsBeforeLimitBreaksSuspendAtLimitTest:
+    ears_ids: [EARS-ES-020]
+    breaks: [dead_letter_listener::suspendAtLimit]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  dead_letter_listener::bugResumeNoResetBreaksResumeResetsCountTest:
+    ears_ids: [EARS-ES-020]
+    breaks: [dead_letter_listener::resumeResetsCount]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  dead_letter_listener::bugResumeAtDeadlineBreaksDeadlineIsStrictTest:
+    ears_ids: [EARS-ES-020]
+    breaks: [dead_letter_listener::deadlineIsStrict]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  dead_letter_listener::bugResumeOffByOneBreaksNotLoggedIsExactTest:
+    ears_ids: [EARS-ES-020]
+    breaks: [dead_letter_listener::resumeNotLoggedIsExact]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
   dead_letter_listener::noResetBreaksResumeTest:
     ears_ids: [EARS-ES-020]
     breaks: [dead_letter_listener::resumeResetsCount]
@@ -841,23 +881,3 @@ gaps:
     kind: partial-in-quint
     issue: "#1544"
     note: ManagedActorClassification の未登録・二重 unsubscribe 時の false 戻り値契約および複数購読全解除後の unregister Debug ログ検証が actor_event_bus_order.qnt に不足している
-  - id: GAP-ES-010
-    ears_ids: [EARS-ES-001]
-    kind: negative-control-gap
-    issue: "#2095"
-    note: event_stream_subscriptions.qnt に inheritedSubscriptionsReachChildren を破る負の対照の run が無い
-  - id: GAP-ES-011
-    ears_ids: [EARS-ES-002]
-    kind: negative-control-gap
-    issue: "#2095"
-    note: event_stream_subscriptions.qnt に loggerHasExactSubscriptions を破る負の対照の run が無い
-  - id: GAP-ES-012
-    ears_ids: [EARS-ES-019]
-    kind: negative-control-gap
-    issue: "#2095"
-    note: event_bus_cleanup.qnt に droppedBusReleasesRegistration・droppedStreamReleasesTable を破る負の対照の run が無い
-  - id: GAP-ES-013
-    ears_ids: [EARS-ES-020]
-    kind: negative-control-gap
-    issue: "#2095"
-    note: dead_letter_listener.qnt の一時停止・件数上限・再開デッドライン不変条件を破る負の対照の run が無い
