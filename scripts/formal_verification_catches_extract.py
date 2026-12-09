@@ -56,6 +56,8 @@ METHOD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("quint-test", re.compile(r"\bquint\s+test\b", re.IGNORECASE)),
     ("quint-run", re.compile(r"\bquint\s+run\b", re.IGNORECASE)),
     ("lean", re.compile(r"lean\s+verify|lean\s+proofs|\bcharon\b|\baeneas\b|\blake\s+build\b", re.IGNORECASE)),
+    ("quint-test", re.compile(r"quint\s*\(specs\)", re.IGNORECASE)),
+    ("quint-run", re.compile(r"quint\s*\(fixtures\)", re.IGNORECASE)),
 )
 
 METHOD_HINT_JOBS = "Run CI / quint (mbt)|quint (mbt)"

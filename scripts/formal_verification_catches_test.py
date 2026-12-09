@@ -463,6 +463,36 @@ class ExclusionAndStageRegressionTests(unittest.TestCase):
         self.assertEqual(report["excluded"][0]["excluded_jobs"], ["Run CI / quint (mbt)"])
         self.assertEqual(report["excluded"][0]["kept_jobs"], [])
 
+    def test_known_quint_specs_job_is_kept_even_without_log_keywords(self) -> None:
+        run = {
+            "databaseId": 48018662000,
+            "workflowName": "Main PR CI",
+            "name": "Main PR CI",
+            "event": "pull_request",
+            "headBranch": "j5ik2o/tang-2",
+            "headSha": "f78f3c98233a",
+            "createdAt": "2026-12-08T08:20:34Z",
+            "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/48018662000",
+            "jobs": [
+                {"name": "Run CI / quint (mbt)", "conclusion": "failure"},
+                {"name": "Run CI / quint (specs)", "conclusion": "failure"},
+                {"name": "Fraktor CI Gate", "conclusion": "failure"},
+            ],
+        }
+        log = "\n".join([
+            "Run CI / quint (mbt)\trun mbt\tNo space left on device",
+            "Run CI / quint (specs)\tquint typecheck, test, and a short run\tstep is never enabled",
+            "Fraktor CI Gate\tgate\tupstream job failed",
+        ])
+
+        report = extract_from_runs([{**run, "log_text": log}])
+        self.assertEqual(report["candidates_count"], 1)
+        self.assertEqual(report["excluded_count"], 0)
+        candidate = report["candidates"][0]
+        self.assertFalse(candidate["excluded"])
+        self.assertEqual(candidate["excluded_jobs"], ["Run CI / quint (mbt)"])
+        self.assertEqual(candidate["kept_jobs"], ["Run CI / quint (specs)"])
+
 
 class FetchFailedRunsTests(unittest.TestCase):
     def test_fetch_reads_failed_job_names_before_deciding_to_read_the_log(self) -> None:
