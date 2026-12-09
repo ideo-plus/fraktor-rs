@@ -10372,3 +10372,72 @@ mod parallel_isolation_c1_to_c4_tests {
     assert!(executor.take_unsubscriber_debug().is_none(), "queue is empty after draining both items");
   }
 }
+
+mod active_runs_termination_c7_tests {
+  use super::*;
+
+  fn new_executor(name: &str) -> Executor {
+    let root = ActorPath::from_root(crate::kernel::actor::actor_path::RootActorPath::new(
+      crate::kernel::actor::address::Address::new("pekko", name),
+    ));
+    Executor::new(root, Arc::new(ChannelBoundary::new()))
+  }
+
+  /// C7 (#1224, #2209): `finish_if_ready` uses `TerminationSettleDecision` and
+  /// `active_runs`, so it never finishes the system while any run is active.
+  #[test]
+  fn c7_finish_if_ready_waits_until_active_runs_reaches_zero() {
+    let executor = new_executor("ActiveRunsFinishC7");
+    let guard = InRunGuard::enter(&executor);
+    assert_eq!(executor.inner.with(|s| s.active_runs), 1);
+
+    executor.inner.with(|s| s.lifecycle.ready_to_finish());
+    executor.finish_if_ready();
+    assert!(!executor.is_terminated(), "finish_if_ready must not close system while active_runs > 0");
+    assert!(
+      executor.inner.with(|s| s.lifecycle.is_finish_ready()),
+      "finish_ready flag must remain pending until active_runs reaches 0"
+    );
+
+    let _ = guard.finish();
+    assert_eq!(executor.inner.with(|s| s.active_runs), 0);
+
+    executor.finish_if_ready();
+    assert!(executor.is_terminated(), "finish_if_ready must close system once active_runs == 0");
+  }
+
+  /// C7 (#1224, #2209): `advance_termination` and `finish_requested_fatal_shutdown`
+  /// are gated by `TerminationSettleDecision` and wait until `active_runs == 0`.
+  #[test]
+  fn c7_advance_and_fatal_shutdown_wait_for_active_runs_zero() {
+    let executor = new_executor("ActiveRunsAdvanceC7");
+    let guard = InRunGuard::enter(&executor);
+
+    executor.begin_termination();
+    executor.advance_termination();
+    assert!(
+      executor.inner.with(|s| s.lifecycle.end().is_none()),
+      "advance_termination must not enter end stages while active_runs > 0"
+    );
+
+    executor.inner.with(|s| {
+      s.lifecycle.mark_delivery_escaped();
+      assert!(s.lifecycle.claim_escaped_delivery() == FatalDeliveryState::Escaped);
+      s.lifecycle.request_fatal_shutdown();
+    });
+    executor.finish_requested_fatal_shutdown();
+    assert!(
+      executor.inner.with(|s| s.lifecycle.is_fatal_shutdown_requested()),
+      "fatal shutdown must remain pending while active_runs > 0"
+    );
+
+    let _ = guard.finish();
+    executor.settle_after_run();
+    executor.finish_if_ready();
+    assert!(executor.is_terminated(), "system must terminate once active_runs drops to 0");
+    assert!(
+      !executor.inner.with(|s| s.lifecycle.is_fatal_shutdown_requested()),
+      "fatal shutdown request must be consumed when settled"
+    );
+  }
+}
