@@ -17,7 +17,7 @@ requirements:
   - id: SRS-SGI-001
     parent: SRS-SGI-000
     title: eventLimit 有界実行と event chasing の追従・中断
-    description: execute(eventLimit) は指定上限を超えるイベントを処理せず未処理イベントが残る間 isSuspended を真に保ち、push/pull の追従回数は ChaseLimit（非 fuzzing で 16、fuzzing で 0）以内に抑え、追従中の終端信号で必ずキューへ復帰させること。
+    description: execute(eventLimit) は FIFO キューから取り出すイベント数を eventLimit 以内に制限して未処理イベントが残る間 isSuspended を真に保ち、追従（chasing）は取り出した各イベントごとに別枠の ChaseLimit 予算（非 fuzzing で 16、fuzzing で 0）で push/pull スロットを独立に追従し、追従中の終端信号で必ずキューへ復帰させること。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:241-241
@@ -31,7 +31,7 @@ requirements:
   - id: SRS-SGI-002
     parent: SRS-SGI-000
     title: ステージ失敗伝搬・監督指示・単一島直列化（TCK 束 2 連動）
-    description: ハンドラや preStart の失敗は reportStageError 経由で failStage かつ追従中止・キュー復帰を行い、監督対応ステージは Decider の Stop・Resume・Restart に従って動作し、単一島内で全ハンドラを直列実行しつつ上流失敗を下流へ伝搬すること。
+    description: init 中の preStart 失敗は logic.failStage 後に後続ステージの初期化を継続し、実行中ハンドラの失敗は reportStageError 経由で failStage かつ追従スロットの回収・キュー復帰を行い、監督対応ステージは Decider の Stop・Resume・Restart に従って動作し、単一島内で全ハンドラを直列実行しつつ上流失敗を下流へ伝搬すること。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:246-246
@@ -44,7 +44,7 @@ requirements:
   - id: SRS-SGI-003
     parent: SRS-SGI-000
     title: 複数ステージの初期化・カスケード終了・postStop 失敗隔離・finish 参照解放
-    description: init は各ステージの preStart を順に呼びゼロポートステージを含め未開始ステージを誤終了せず、カスケード終了と postStop 失敗隔離を行い、finish および通常完了後に全ステージと接続の参照を解放して isCompleted を成立させること。
+    description: init は各ステージの preStart を順に呼びゼロポートステージを含め未開始ステージを誤終了せず、postStop 失敗は隔離して終了条件を満たした残余ステージの終了のみを継続し、通常完了の releaseStage はステージと接続所有者・ハンドラ参照を解放しつつ未取得の取得可能要素は保持し、明示的な finish は残余ステージ停止と全接続ペイロード消去を行って isCompleted を成立させること。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:250-263

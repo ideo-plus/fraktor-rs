@@ -4,10 +4,10 @@
   Pekko v2.0.0 の GraphInterpreter および Stage 2 対象 Spec から順方向に起こした受け入れシナリオ（reverse-draft）。
 
   @SCN-SGI-001 @EARS-SGI-001 @EARS-SGI-002 @status:reverse-draft
-  シナリオ: execute は eventLimit と ChaseLimit の上限内で実行を打ち切り残余イベントがあれば isSuspended を真に保つ
+  シナリオ: execute はキュー取り出し数を eventLimit 以下に抑え追従を別枠の ChaseLimit 以内で配送し残余があれば isSuspended を真に保つ
     前提 GraphInterpreter が初期化済みで複数のイベントがキューまたは追従対象として存在する
     もし 指定された eventLimit で execute を呼び出す
-    ならば 処理イベント数は eventLimit 以下であり追従回数は ChaseLimit 以下に収まり残余があれば isSuspended が真になる
+    ならば キュー取り出し数は eventLimit 以下であり追従は独立スロットと ChaseLimit 以内で通常配送され残余があれば isSuspended が真になる
 
   @SCN-SGI-002 @EARS-SGI-003 @status:reverse-draft
   シナリオ: 追従中の push または pull に終端信号が重なると追従が中止され接続がキューへ戻って信号が失われない
@@ -16,10 +16,10 @@
     ならば 追従スロットは空になり接続はイベントキューへ戻されて終端信号が正しく配送される
 
   @SCN-SGI-003 @EARS-SGI-004 @EARS-SGI-006 @status:reverse-draft
-  シナリオ: ハンドラまたは preStart が失敗すると failStage と chasing 中止が走り上流キャンセルと下流失敗が直列に伝搬する
-    前提 単一島の GraphInterpreter でステージが実行中である
-    もし ハンドラまたは preStart が失敗を返す
-    ならば 当該ステージが failStage され追従中のイベントはキューへ戻り上流キャンセルと下流失敗が直列に伝搬する
+  シナリオ: 実行中ハンドラ失敗は reportStageError で追従回収と失敗伝搬を行い init 中の preStart 失敗は後続ステージの初期化を継続する
+    前提 単一島の GraphInterpreter でステージが初期化または実行中である
+    もし 実行中ハンドラが失敗するか init 中の preStart が失敗する
+    ならば ハンドラ失敗時は追従スロットをキューへ戻して上流キャンセルと下流失敗が直列に伝搬し preStart 失敗時は当該ステージを failStage して後続ステージの初期化が進む
 
   @SCN-SGI-004 @EARS-SGI-005 @status:reverse-draft
   シナリオ: 監督対応ステージの失敗は Decider の Resume・Restart・Stop に従って要素破棄継続・再初期化・停止へ分岐する
@@ -34,7 +34,7 @@
     ならば 未開始ステージが誤終了せず各ステージの postStop が 1 回ずつ実行されキュー空かつ全終了で isCompleted が真になる
 
   @SCN-SGI-006 @EARS-SGI-008 @EARS-SGI-009 @status:reverse-draft
-  シナリオ: postStop の失敗は隔離され finish 実行後に全ステージと接続の参照が解放される
+  シナリオ: postStop の失敗は終了条件を満たすステージ処理のみ継続して隔離し明示的な finish が全ステージ停止と全接続ペイロード消去を行う
     前提 実行中または終了途中の GraphInterpreter が存在する
-    もし postStop が失敗するか finish が呼ばれる
-    ならば 失敗は隔離されて残りのステージが終了し全ステージと接続の参照が解放される
+    もし 終了中ステージの postStop が失敗しその後に明示的な finish が呼ばれる
+    ならば postStop 失敗だけでは未終了ステージを強制停止せず例外を隔離し明示的な finish により残余ステージ終了と全接続ペイロードを含む参照解放が完了する

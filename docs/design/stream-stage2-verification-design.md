@@ -39,14 +39,14 @@
 
 `docs/design/stream-exclusion-inquiry/bundle2-tck-rules.md` が `graph_interpreter.qnt` へ割り当てた 6 つの不変条件をすべて同名で `graph_interpreter.qnt` に定義し、`invariant` の連言へ組み込んだ。
 
-| TCK 束 2 規則 | `graph_interpreter.qnt` 不変条件名 | 対応シナリオ・EARS |
-|---|---|---|
-| `other_harness_and_processor`（上流 `onError` 即時伝搬） | `upstreamErrorPropagatesDownstream` | `SCN-SGI-003` / `EARS-SGI-006` |
-| `spec202`（非同期境界ディスパッチ） | `asyncBoundaryDispatch` | `SCN-SGI-002` / `EARS-SGI-003` |
-| `spec207`（単一島直列化） | `singleIslandSerialized` | `SCN-SGI-003` / `EARS-SGI-006` |
-| `spec211`（happens-before 順序保持） | `happensBeforePreserved` | `SCN-SGI-003` / `EARS-SGI-006..007` |
-| `spec304`（`request` 非ブロッキング・有界実行） | `nonBlockingRequest` | `SCN-SGI-001` / `EARS-SGI-001` |
-| `spec305`（`cancel` 非ブロッキング・信号保存） | `nonBlockingCancel` | `SCN-SGI-002` / `EARS-SGI-003` |
+| TCK 束 2 規則 | `graph_interpreter.qnt` 不変条件名 | 本モデルで検査する範囲・代替検証との分担 | 対応シナリオ・EARS |
+|---|---|---|---|
+| `other_harness_and_processor`（上流 `onError` 即時伝搬） | `upstreamErrorPropagatesDownstream` | 上流失敗が下流失敗へ伝搬すること（実配信順は Stage 2B MBT・`GraphInterpreterFailureModesSpec`） | `SCN-SGI-003` / `EARS-SGI-006` |
+| `spec202`（非同期境界ディスパッチ） | `asyncBoundaryDispatch` | 島内の追従予算が有界（`0 <= chaseCounter <= CHASE_LIMIT`）で push/pull スロットが独立に管理されること（島間の非同期ディスパッチ自体は Stage 3 `ActorGraphInterpreterSpec`・`boundary_demand.qnt` で検証） | `SCN-SGI-002` / `EARS-SGI-003` |
+| `spec207`（単一島直列化） | `singleIslandSerialized` | 単一島内で同時実行ハンドラが高々 1（`concurrentHandlers <= 1`）であること | `SCN-SGI-003` / `EARS-SGI-006` |
+| `spec211`（happens-before 順序保持） | `happensBeforePreserved` | ステージ寿命の順序（`preStart` 先行）と再投入終端の単一配送（`terminalDeliveredCount <= 1`）を検査。スレッド間メモリ happens-before 自体は Rust のチャネル/`Mutex` 同期と Stage 3 境界テストで保証 | `SCN-SGI-003` / `EARS-SGI-006..007` |
+| `spec304`（`request` 非ブロッキング・有界実行） | `nonBlockingRequest` | キュー取り出し数が `eventLimit` 以内に収まる有界実行を検査。I/O 待機やブロッキング不在自体は `no_std` 島設計・Stage 2B 同期呼び出し試験および TCK 代替 Rust 試験で検証 | `SCN-SGI-001` / `EARS-SGI-001` |
+| `spec305`（`cancel` 非ブロッキング・信号保存） | `nonBlockingCancel` | 追従中キャンセルによる終端信号のキュー復帰・非消失を検査。呼び出し非ブロッキング性自体は `no_std` 島設計・Stage 2B 同期呼び出し試験で検証 | `SCN-SGI-002` / `EARS-SGI-003` |
 
 ---
 

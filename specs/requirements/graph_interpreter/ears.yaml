@@ -5,7 +5,7 @@ requirements:
   - id: EARS-SGI-001
     parent: SRS-SGI-001
     pattern: ubiquitous
-    text: execute は、常に 1 回の呼び出しで eventLimit を超えるイベントを処理せず、未処理イベントが残る状態では isSuspended を真に保たなければならない。
+    text: execute は、常に 1 回の呼び出しで FIFO キューから取り出すイベント数を eventLimit 以下に抑え、未処理イベントが残る状態では isSuspended を真に保たなければならない。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:344-345
@@ -31,7 +31,7 @@ requirements:
   - id: EARS-SGI-004
     parent: SRS-SGI-002
     pattern: event_driven
-    text: ハンドラまたは preStart が失敗したとき、GraphInterpreter は当該ステージを failStage で失敗させ追従中の chasedPush と chasedPull を中止してイベントキューへ戻さなければならない。
+    text: 実行中ハンドラが失敗したとき、GraphInterpreter は reportStageError で当該ステージを failStage し追従中の chasedPush と chasedPull をキューへ戻し、init 中の preStart 失敗時は logic.failStage 後に後続ステージの初期化を継続しなければならない。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:364-371
@@ -70,7 +70,7 @@ requirements:
   - id: EARS-SGI-008
     parent: SRS-SGI-003
     pattern: event_driven
-    text: postStop の実行が失敗したか finish が呼ばれたとき、GraphInterpreter は postStop の失敗を隔離して残りのステージ終了と全ステージ・接続参照の解放を完了させなければならない。
+    text: postStop の実行が失敗したとき、GraphInterpreter は例外を隔離して終了条件を満たした残余ステージの終了のみを継続し、明示的な finish 呼び出し時には残余ステージ停止と全接続ペイロード消去を含む参照解放を完了させなければならない。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:381-410
