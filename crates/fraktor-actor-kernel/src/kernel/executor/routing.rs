@@ -30,9 +30,8 @@ use alloc::{
 };
 
 use super::child_names::ChildNames;
-use super::executor_value::{
-  BuiltMailbox, DispatcherLookup, ExecutorState, SharedTables, SpawnOrigin, CONFIGURATION_CAUSE,
-};
+use super::dispatcher_mailbox::{BuiltMailbox, DispatcherLookup};
+use super::executor_value::{ExecutorState, SharedTables, SpawnOrigin, CONFIGURATION_CAUSE};
 use crate::kernel::{
   actor::actor_path::ActorPath,
   actor::actor_ref::{ActorRef, ActorRefKind},
