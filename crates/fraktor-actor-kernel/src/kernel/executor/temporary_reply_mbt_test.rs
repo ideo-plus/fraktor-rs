@@ -108,6 +108,7 @@ enum Layout {
   Local,
   RemoteRoutee,
   RemoteDeadline,
+  MultiRoutee,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -136,6 +137,10 @@ struct ReplyState {
   system_terminated: bool,
   deadline_system_terminated: bool,
   ask_dead_letters: usize,
+  routee1_pending: bool,
+  routee2_pending: bool,
+  winner: u64,
+  gather_dead_letters: usize,
 }
 
 fn shared_of(system: &ActorSystem) -> Result<Arc<SharedTables>> {
@@ -270,6 +275,10 @@ impl AskFixture {
       system_terminated: false,
       deadline_system_terminated: false,
       ask_dead_letters: *self.dead_replies.lock(),
+      routee1_pending: false,
+      routee2_pending: false,
+      winner: 0,
+      gather_dead_letters: 0,
     })
   }
 }
@@ -286,6 +295,21 @@ fn checked_notices(notices: &Mutex<Vec<Terminated>>, replier: Option<&ActorRef>)
     }
   }
   Ok(notices.len())
+}
+
+struct RaceProbe {
+  asked: Arc<Mutex<Vec<(ActorRef, ActorRef)>>>,
+}
+
+impl Actor for RaceProbe {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    self.asked.lock().push((context.self_ref(), context.sender()));
+    Ok(())
+  }
 }
 
 #[derive(Clone, Copy)]
@@ -314,15 +338,74 @@ struct GatherFixture {
   clock: Arc<ManualClock>,
   /// The routee and the reply address it was asked from.
   ask: Option<(ActorRef, ActorRef)>,
+  /// The two competing routees and their reply addresses in `MultiRoutee`.
+  race_asks: Vec<(ActorRef, ActorRef)>,
+  /// The timeout keys of the two competing routees in `MultiRoutee`.
+  race_keys: Vec<ScatterGatherTimeoutKey>,
   /// The actor that watches the reply address, and whether it lives in the
   /// routee's system.
   watcher: Option<(ActorRef, bool)>,
   initial_key: Option<ScatterGatherTimeoutKey>,
   replies: Arc<Mutex<Vec<Message>>>,
   notices: Arc<Mutex<Vec<Terminated>>>,
+  gather_dead_letters: Arc<Mutex<usize>>,
 }
 
 impl GatherFixture {
+  fn start_race() -> Result<Self> {
+    let mut system = ActorSystem::new("TemporaryReplyRaceMBT", Arc::new(ChannelBoundary::new()));
+    let clock = Arc::new(ManualClock(Mutex::new(Duration::from_secs(10))));
+    system.set_clock(clock.clone());
+    let shared = shared_of(&system)?;
+    let gather_dead_letters = Arc::new(Mutex::new(0_usize));
+    let dead_recorder = system.function_ref("gatherDeadReplies", {
+      let gather_dead_letters = gather_dead_letters.clone();
+      move |_, message: Message| {
+        let reply = message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<&str>());
+        if matches!(reply, Some(&"reply-1" | &"reply-2")) {
+          *gather_dead_letters.lock() += 1;
+        }
+      }
+    });
+    if !system.event_stream().subscribe(Some(dead_recorder), EventClass::of::<DeadLetter>()) {
+      return Err(IllegalStateException::new("the dead letter recorder did not subscribe".into()).into());
+    }
+    let replies: Arc<Mutex<Vec<Message>>> = Arc::default();
+    let asked: Arc<Mutex<Vec<(ActorRef, ActorRef)>>> = Arc::default();
+    let props = {
+      let asked = asked.clone();
+      Props::new(move || RaceProbe { asked: asked.clone() })
+    };
+    let within = Duration::from_secs(5);
+    let pool =
+      system.actor_of(props.with_router(RouterConfig::new(PoolKind::ScatterGatherFirstCompleted { within }, 2)));
+    pool.tell("question", recorder(&mut system, &replies));
+    system.run_until_idle();
+    let mut race_asks = core::mem::take(&mut *asked.lock());
+    race_asks.sort_by_key(|(_, replier)| {
+      replier.path().name().strip_prefix("ask-$").and_then(|id| id.parse::<u64>().ok()).unwrap_or(0)
+    });
+    let race_keys: Vec<_> = shared.inner.with(|state| state.scatter_gather_timeout_deadlines.keys().copied().collect());
+    if race_asks.len() != 2 || race_keys.len() != 2 {
+      return Err(IllegalStateException::new("race did not start two routee asks and timers".into()).into());
+    }
+    Ok(Self {
+      layout: Layout::MultiRoutee,
+      system,
+      routee_system: None,
+      shared,
+      clock,
+      ask: None,
+      race_asks,
+      race_keys,
+      watcher: None,
+      initial_key: None,
+      replies,
+      notices: Arc::new(Mutex::new(Vec::new())),
+      gather_dead_letters,
+    })
+  }
+
   fn start(initial_routees: InitialRoutees) -> Result<Self> {
     let mut system = ActorSystem::new("TemporaryReplyGatherMBT", Arc::new(ChannelBoundary::new()));
     let clock = Arc::new(ManualClock(Mutex::new(Duration::from_secs(10))));
@@ -391,7 +474,30 @@ impl GatherFixture {
       | InitialRoutees::RemoteDeadline => Layout::RemoteDeadline,
       | _ => Layout::Local,
     };
-    Ok(Self { layout, system, routee_system, shared, clock, ask, watcher, initial_key, replies, notices })
+    Ok(Self {
+      layout,
+      system,
+      routee_system,
+      shared,
+      clock,
+      ask,
+      race_asks: Vec::new(),
+      race_keys: Vec::new(),
+      watcher,
+      initial_key,
+      replies,
+      notices,
+      gather_dead_letters: Arc::new(Mutex::new(0)),
+    })
+  }
+
+  fn race_ask(&self, routee: i64) -> Result<&(ActorRef, ActorRef)> {
+    let index = match routee {
+      | 1 => 0,
+      | 2 => 1,
+      | other => return Err(IllegalStateException::new(format!("unexpected race routee {other}")).into()),
+    };
+    self.race_asks.get(index).ok_or_else(|| IllegalStateException::new("race routee is missing".into()).into())
   }
 
   fn ask(&self) -> Result<&(ActorRef, ActorRef)> {
@@ -443,6 +549,17 @@ impl GatherFixture {
         let (routee, replier) = self.ask()?;
         routee.tell(ReplyAt { clock: self.clock.clone(), now }, replier.clone());
       },
+      | "ReplyFrom" => {
+        let routee_id = pick_i64(step, "routee")?;
+        let (routee, replier) = self.race_ask(routee_id)?;
+        let payload = if routee_id == 1 { "reply-1" } else { "reply-2" };
+        replier.tell(payload, routee.clone());
+      },
+      | "StopRoutee" => {
+        let routee_id = pick_i64(step, "routee")?;
+        let replier = self.race_ask(routee_id)?.1.clone();
+        self.system.stop(&replier);
+      },
       | action @ ("Watch" | "Unwatch" | "StopFromContext") => self.command(action)?,
       | "Terminate" => drop(self.system.terminate()),
       | "TerminateDeadlineSystem" => match self.routee_system.as_mut() {
@@ -468,25 +585,60 @@ impl GatherFixture {
     Ok(())
   }
 
-  fn outcome(replies: &[Message]) -> Result<Outcome> {
+  fn outcome(replies: &[Message]) -> Result<(Outcome, u64)> {
     Ok(match replies {
-      | [] => Outcome::Pending,
-      | [message] if message.downcast_ref::<&str>() == Some(&"reply") => Outcome::Replied,
-      | [message] if cause_of(message).is_some_and(is_reply_failure) => Outcome::Failed,
-      | [message] if cause_of(message).is_some_and(|cause| cause.is::<AskTimeoutException>()) => Outcome::TimedOut,
+      | [] => (Outcome::Pending, 0),
+      | [message] if message.downcast_ref::<&str>() == Some(&"reply") => (Outcome::Replied, 0),
+      | [message] if message.downcast_ref::<&str>() == Some(&"reply-1") => (Outcome::Replied, 1),
+      | [message] if message.downcast_ref::<&str>() == Some(&"reply-2") => (Outcome::Replied, 2),
+      | [message] if cause_of(message).is_some_and(is_reply_failure) => (Outcome::Failed, 0),
+      | [message] if cause_of(message).is_some_and(|cause| cause.is::<AskTimeoutException>()) => (Outcome::TimedOut, 0),
       | [message]
         if cause_of(message).is_some_and(|cause| {
           cause.downcast_ref::<TimeoutException>().is_some_and(|cause| cause.message() == "Timeout due to no routees")
         }) =>
       {
-        Outcome::NoRoutees
+        (Outcome::NoRoutees, 0)
       },
-      | [message] if cause_of(message).is_some_and(is_stopped) => Outcome::Stopped,
+      | [message] if cause_of(message).is_some_and(is_stopped) => (Outcome::Stopped, 0),
       | _ => return Err(IllegalStateException::new(format!("unexpected gather results: {replies:?}")).into()),
     })
   }
 
+  fn race_state(&self) -> Result<ReplyState> {
+    let (deadline, routee1_pending, routee2_pending) = self.shared.inner.with(|state| {
+      let r1 = state.scatter_gather_timeout_deadlines.contains_key(&self.race_keys[0]);
+      let r2 = state.scatter_gather_timeout_deadlines.contains_key(&self.race_keys[1]);
+      let deadline = state.scatter_gather_timeouts.keys().next().map_or(0, |(d, _)| d.as_secs());
+      (deadline, r1, r2)
+    });
+    let timer_key = u64::from(routee1_pending) + u64::from(routee2_pending);
+    let replies = self.replies.lock();
+    let (outcome, winner) = Self::outcome(&replies)?;
+    Ok(ReplyState {
+      kind: Kind::Gather,
+      layout: Layout::MultiRoutee,
+      now: self.shared.now_opt().ok_or_else(|| IllegalStateException::new("clock is missing".into()))?.as_secs(),
+      deadline,
+      timer_key,
+      outcome,
+      replies: replies.len(),
+      watching: false,
+      notices: 0,
+      system_terminated: self.system.is_terminated(),
+      deadline_system_terminated: self.system.is_terminated(),
+      ask_dead_letters: 0,
+      routee1_pending,
+      routee2_pending,
+      winner,
+      gather_dead_letters: *self.gather_dead_letters.lock(),
+    })
+  }
+
   fn state(&self) -> Result<ReplyState> {
+    if self.layout == Layout::MultiRoutee {
+      return self.race_state();
+    }
     let (deadline, timer_key) = match timer(&self.shared)? {
       | Some((deadline, key)) if Some(key) == self.initial_key => (deadline.as_secs(), 1),
       | Some((_, key)) => {
@@ -497,7 +649,7 @@ impl GatherFixture {
       | None => (0, 0),
     };
     let replies = self.replies.lock();
-    let outcome = Self::outcome(&replies)?;
+    let (outcome, winner) = Self::outcome(&replies)?;
     let notices = checked_notices(&self.notices, self.ask.as_ref().map(|(_, replier)| replier))?;
     let watching = match (self.watcher.as_ref(), self.ask.as_ref()) {
       | (Some((watcher, _)), Some((_, replier))) => self.shared.is_watching(watcher, replier),
@@ -520,6 +672,10 @@ impl GatherFixture {
       system_terminated,
       deadline_system_terminated,
       ask_dead_letters: 0,
+      routee1_pending: false,
+      routee2_pending: false,
+      winner,
+      gather_dead_letters: 0,
     })
   }
 }
@@ -565,6 +721,10 @@ impl Driver for ReplyDriver {
       | "StartNoRoutee" => InitialRoutees::NoRoutee,
       | "StartRemoteRoutee" => InitialRoutees::Remote,
       | "StartRemoteDeadline" => InitialRoutees::RemoteDeadline,
+      | "StartRace" => {
+        self.0 = Some(Fixture::Gather(Box::new(GatherFixture::start_race()?)));
+        return Ok(());
+      },
       | _ => {
         return match self.0.as_mut() {
           | Some(Fixture::Ask(fixture)) => fixture.step(&step.action_taken),
@@ -667,6 +827,17 @@ fn stopping_the_reply_address_fails_the_ask_mbt() {
   replay(&["stopFromSystemTest", "stopFromContextTest", "stopReplyWithoutWatcherTest", "stopReplyAfterTimeoutTest"]);
 }
 
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn scatter_gather_first_completed_race_mbt() {
+  replay(&[
+    "raceSecondRouteeWinsTest",
+    "raceFirstRouteeWinsLoserExpiresTest",
+    "raceBothExpireTest",
+    "raceStopFirstRouteeBlocksSecondTest",
+  ]);
+}
+
 // Negative controls (#739, #853): each mutant breaks one rule of the model,
 // and the real reply address rejects the run it changes, at the first state
 // that differs and on what the rule decides (#969, #979). The mutant's runs
@@ -677,7 +848,7 @@ fn temporary_reply_rejects_each_mutant() {
   assert_rejects_run_mutants(SPEC, SEED, &mutants(), ReplyDriver::default);
 }
 
-fn mutants() -> [Mutant; 17] {
+fn mutants() -> [Mutant; 20] {
   [
     // Watching an address that has ended gives no notice.
     Mutant {
@@ -709,8 +880,8 @@ fn mutants() -> [Mutant; 17] {
     // A stop from the system leaves the ask pending.
     Mutant {
       name: "system-stop-keeps-pending",
-      from: "action stopFromSystem: bool = transition(stop(s), StopFromSystem)",
-      to: "action stopFromSystem: bool = transition(s, StopFromSystem)",
+      from: "transition(stop(s), StopFromSystem)",
+      to: "transition(s, StopFromSystem)",
       run: "askStopFromSystemTest",
       at: "StopFromSystem",
       differs: |model, rust| model.outcome != rust.outcome,
@@ -718,8 +889,8 @@ fn mutants() -> [Mutant; 17] {
     // A stop from the actor's context does not reach the ask (#775).
     Mutant {
       name: "context-stop-keeps-pending",
-      from: "action stopFromContext: bool = transition(stop(s), StopFromContext)",
-      to: "action stopFromContext: bool = transition(s, StopFromContext)",
+      from: "transition(stop(s), StopFromContext)",
+      to: "transition(s, StopFromContext)",
       run: "askStopFromContextTest",
       at: "StopFromContext",
       differs: |model, rust| model.outcome != rust.outcome,
@@ -746,8 +917,8 @@ fn mutants() -> [Mutant; 17] {
     // without telling its watcher.
     Mutant {
       name: "context-stop-skips-watcher-notice",
-      from: "action stopFromContext: bool = transition(stop(s), StopFromContext)",
-      to: "action stopFromContext: bool = transition({ ...stop(s), notices: s.notices }, StopFromContext)",
+      from: "transition(stop(s), StopFromContext)",
+      to: "transition({ ...stop(s), notices: s.notices }, StopFromContext)",
       run: "stopFromContextTest",
       at: "StopFromContext",
       differs: |model, rust| model.notices != rust.notices,
@@ -837,6 +1008,33 @@ fn mutants() -> [Mutant; 17] {
       run: "askReplyFailureAfterReplyTest",
       at: "ReplyFailure",
       differs: |model, rust| model.ask_dead_letters != rust.ask_dead_letters,
+    },
+    // Multi-routee race: a losing routee overwrites the first winner (#1894).
+    Mutant {
+      name: "race-loser-overwrites-winner",
+      from: "      } else cleared\n    } else {",
+      to: "      } else { ...cleared, winner: routee }\n    } else {",
+      run: "raceSecondRouteeWinsTest",
+      at: "ReplyFrom",
+      differs: |model, rust| model.winner != rust.winner,
+    },
+    // Multi-routee race: a losing routee delivers a second reply (#1894).
+    Mutant {
+      name: "race-loser-double-completes",
+      from: "      } else cleared\n    } else {",
+      to: "      } else { ...cleared, replies: r.replies + 1 }\n    } else {",
+      run: "raceSecondRouteeWinsTest",
+      at: "ReplyFrom",
+      differs: |model, rust| model.replies != rust.replies,
+    },
+    // Multi-routee race: a duplicate reply to an ended routee is dropped instead of dead-lettered (#1894).
+    Mutant {
+      name: "race-duplicate-reply-dropped",
+      from: "gatherDeadLetters: r.gatherDeadLetters + 1,",
+      to: "gatherDeadLetters: r.gatherDeadLetters,",
+      run: "raceSecondRouteeWinsTest",
+      at: "ReplyFrom",
+      differs: |model, rust| model.gather_dead_letters != rust.gather_dead_letters,
     },
   ]
 }
