@@ -17,9 +17,13 @@
 //! Model-based replay tests for [`TokioSignal`](crate::TokioSignal) against
 //! `crates/fraktor-actor/specs/tokio_signal.qnt`.
 
+use core::future::Future;
+use core::pin::Pin;
+use core::task::{Context, Poll, Waker};
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
+use std::task::Wake;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -59,9 +63,50 @@ struct Diverged {
   detail: String,
 }
 
+struct FlagWaker(AtomicBool);
+
+impl Wake for FlagWaker {
+  fn wake(self: Arc<Self>) {
+    self.0.store(true, Ordering::SeqCst);
+  }
+
+  fn wake_by_ref(self: &Arc<Self>) {
+    self.0.store(true, Ordering::SeqCst);
+  }
+}
+
 struct ParkedThread {
   rx: mpsc::Receiver<(bool, Duration)>,
   handle: JoinHandle<()>,
+}
+
+struct ParkedNotified<'a> {
+  notified: Pin<Box<Notified<'a>>>,
+  woken_flag: Arc<FlagWaker>,
+}
+
+impl<'a> ParkedNotified<'a> {
+  fn new(notified: Notified<'a>) -> Self {
+    let woken_flag = Arc::new(FlagWaker(AtomicBool::new(false)));
+    let waker = Waker::from(Arc::clone(&woken_flag));
+    let mut cx = Context::from_waker(&waker);
+    let mut boxed = Box::pin(notified);
+    // Register this waiter on `TokioSignal::notify` so `notify_waiters()`
+    // genuinely wakes `woken_flag` (whereas `notify_one()` would leave a
+    // second waiter unwoken).
+    assert!(matches!(boxed.as_mut().poll(&mut cx), Poll::Pending));
+    Self { notified: boxed, woken_flag }
+  }
+
+  fn was_woken(&self) -> bool {
+    self.woken_flag.0.load(Ordering::SeqCst)
+  }
+
+  fn poll_ready(&mut self) -> bool {
+    let waker = Waker::from(Arc::clone(&self.woken_flag));
+    let mut cx = Context::from_waker(&waker);
+    matches!(self.notified.as_mut().poll(&mut cx), Poll::Ready(()))
+  }
 }
 
 struct Driver<'a> {
@@ -72,10 +117,12 @@ struct Driver<'a> {
   consume_count: usize,
   armed_notified: Option<Notified<'a>>,
   second_armed_notified: Option<Notified<'a>>,
+  parked_first_notified: Option<ParkedNotified<'a>>,
+  parked_second_notified: Option<ParkedNotified<'a>>,
   first_woken_by_notify: bool,
   second_woken_by_notify: bool,
-  parked: Option<ParkedThread>,
-  second_parked: Option<ParkedThread>,
+  parked_sync: Option<ParkedThread>,
+  second_parked_sync: Option<ParkedThread>,
 }
 
 impl<'a> Driver<'a> {
@@ -88,10 +135,12 @@ impl<'a> Driver<'a> {
       consume_count: 0,
       armed_notified: None,
       second_armed_notified: None,
+      parked_first_notified: None,
+      parked_second_notified: None,
       first_woken_by_notify: false,
       second_woken_by_notify: false,
-      parked: None,
-      second_parked: None,
+      parked_sync: None,
+      second_parked_sync: None,
     }
   }
 
@@ -122,22 +171,23 @@ impl<'a> Driver<'a> {
       },
       | "notify" => {
         if self.waiter_phase == "Parked" && matches!(next_action, Some("timeoutWaiter")) {
-          // Exercise the exact timeout recheck race (`dispatch.rs` line 78):
-          // raise `raised` while `block_until` times out without `notify_waiters`.
+          // Exercise `dispatch.rs` line 78: raise `raised` while `block_until` times out.
           self.signal.raised.store(true, Ordering::SeqCst);
+          self.first_woken_by_notify = true;
         } else {
           self.signal.notify();
+          if let Some(parked) = self.parked_first_notified.as_ref() {
+            self.first_woken_by_notify = parked.was_woken();
+          } else if self.waiter_phase == "Armed" || self.waiter_phase == "Parked" {
+            self.first_woken_by_notify = true;
+          }
+          if let Some(parked) = self.parked_second_notified.as_ref() {
+            self.second_woken_by_notify = parked.was_woken();
+          }
         }
         self.notify_count += 1;
-        if self.waiter_phase == "Armed" || self.waiter_phase == "Parked" {
-          self.first_woken_by_notify = true;
-        }
-        if self.second_waiter_phase == "Armed" || self.second_waiter_phase == "Parked" {
-          self.second_woken_by_notify = true;
-        }
       },
       | "beginWait" => {
-        // Arm `notified()` BEFORE checking `raised`, matching `TokioSignal::wait`.
         let notified = self.signal.notify.notified();
         if self.signal.raised.swap(false, Ordering::SeqCst) {
           self.waiter_phase = "GotTrue";
@@ -152,7 +202,6 @@ impl<'a> Driver<'a> {
       | "parkWaiter" => {
         if let Some(notified) = self.armed_notified.take() {
           if self.first_woken_by_notify {
-            // Unpolled `notified` created before `notify()` must complete immediately.
             let woke = block_until(notified, deadline_after(Duration::from_millis(50))).is_some();
             if woke && self.signal.raised.swap(false, Ordering::SeqCst) {
               self.waiter_phase = "GotTrue";
@@ -160,6 +209,12 @@ impl<'a> Driver<'a> {
               self.first_woken_by_notify = false;
               return;
             }
+          } else if matches!(next_action, Some("beginSecondWait")) {
+            // Two-waiter trace: register the real `Notified` waiter so `notify_waiters`
+            // waking both waiters and deterministic single-consumption are both observed.
+            self.parked_first_notified = Some(ParkedNotified::new(notified));
+            self.waiter_phase = "Parked";
+            return;
           }
         }
         let timeout = if matches!(next_action, Some("timeoutWaiter"))
@@ -169,13 +224,23 @@ impl<'a> Driver<'a> {
         } else {
           PARK_WAIT_TIMEOUT
         };
-        self.parked = Some(self.spawn_sync_wait(timeout));
+        self.parked_sync = Some(self.spawn_sync_wait(timeout));
         self.waiter_phase = "Parked";
       },
       | "wakeParked" => {
-        let (got, elapsed) = Self::finish_parked(self.parked.take().expect("first waiter parked"));
-        assert!(elapsed < PARK_WAIT_TIMEOUT, "parked waiter must wake before timeout");
         self.first_woken_by_notify = false;
+        if let Some(mut parked) = self.parked_first_notified.take() {
+          assert!(parked.poll_ready(), "first waiter Notified must be Ready after notify_waiters");
+          if self.signal.raised.swap(false, Ordering::SeqCst) {
+            self.waiter_phase = "GotTrue";
+            self.consume_count += 1;
+          } else {
+            self.waiter_phase = "Armed";
+          }
+          return;
+        }
+        let (got, elapsed) = Self::finish_parked(self.parked_sync.take().expect("first waiter parked"));
+        assert!(elapsed < PARK_WAIT_TIMEOUT, "parked waiter must wake before timeout");
         if got {
           self.waiter_phase = "GotTrue";
           self.consume_count += 1;
@@ -184,7 +249,7 @@ impl<'a> Driver<'a> {
         }
       },
       | "timeoutWaiter" => {
-        let (got, _elapsed) = Self::finish_parked(self.parked.take().expect("first waiter parked"));
+        let (got, _elapsed) = Self::finish_parked(self.parked_sync.take().expect("first waiter parked"));
         self.first_woken_by_notify = false;
         if got {
           self.waiter_phase = "GotTrue";
@@ -206,25 +271,26 @@ impl<'a> Driver<'a> {
         }
       },
       | "parkSecondWaiter" => {
-        if self.second_parked.is_none() {
-          self.second_armed_notified = None;
-          let timeout = if matches!(next_action, Some("timeoutSecondWaiter")) {
-            TIMEOUT_RECHECK_WAIT
-          } else {
-            Duration::from_millis(80)
-          };
-          self.second_parked = Some(self.spawn_sync_wait(timeout));
+        if let Some(notified) = self.second_armed_notified.take() {
+          self.parked_second_notified = Some(ParkedNotified::new(notified));
+        } else {
+          self.second_parked_sync = Some(self.spawn_sync_wait(TIMEOUT_RECHECK_WAIT));
         }
         self.second_waiter_phase = "Parked";
       },
       | "wakeSecondParked" => {
-        // First waiter already consumed `raised`; second waiter was woken by `notify_waiters`,
-        // loops back to armed/parked until its timeout expires.
+        let mut parked = self.parked_second_notified.take().expect("second waiter Notified parked");
+        assert!(parked.poll_ready(), "second waiter Notified must be Ready after notify_waiters");
         self.second_woken_by_notify = false;
-        self.second_waiter_phase = "Armed";
+        if self.signal.raised.swap(false, Ordering::SeqCst) {
+          self.second_waiter_phase = "GotTrue";
+          self.consume_count += 1;
+        } else {
+          self.second_waiter_phase = "Armed";
+        }
       },
       | "timeoutSecondWaiter" => {
-        let (got, _elapsed) = Self::finish_parked(self.second_parked.take().expect("second waiter parked"));
+        let (got, _elapsed) = Self::finish_parked(self.second_parked_sync.take().expect("second waiter parked"));
         self.second_woken_by_notify = false;
         if got {
           self.second_waiter_phase = "GotTrue";
@@ -286,7 +352,7 @@ impl<'a> Driver<'a> {
         detail: format!("consumeCount: expected {}, got {}", expected.consume_count, self.consume_count),
       });
     }
-    if self.parked.is_none() && self.second_parked.is_none() {
+    if self.parked_sync.is_none() && self.second_parked_sync.is_none() {
       let actual_raised = self.signal.raised.load(Ordering::SeqCst);
       if actual_raised != expected.raised {
         return Err(Diverged {
@@ -303,10 +369,10 @@ impl<'a> Driver<'a> {
 impl Drop for Driver<'_> {
   fn drop(&mut self) {
     self.signal.notify();
-    if let Some(parked) = self.parked.take() {
+    if let Some(parked) = self.parked_sync.take() {
       let _join = parked.handle.join();
     }
-    if let Some(parked) = self.second_parked.take() {
+    if let Some(parked) = self.second_parked_sync.take() {
       let _join = parked.handle.join();
     }
   }

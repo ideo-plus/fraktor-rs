@@ -66,6 +66,7 @@ struct Driver {
   last_polled: u32,
   poll_rx: Option<mpsc::Receiver<(Option<u32>, Duration)>>,
   poll_handle: Option<JoinHandle<()>>,
+  completed_timeout: Option<(Option<u32>, Duration)>,
 }
 
 impl Driver {
@@ -81,6 +82,7 @@ impl Driver {
       last_polled: 0,
       poll_rx: None,
       poll_handle: None,
+      completed_timeout: None,
     }
   }
 
@@ -145,10 +147,20 @@ impl Driver {
       },
       | "parkPollWithin" => {
         if matches!(next_action, Some("timeoutPollWithin")) {
-          // Verify the parked `poll_within` has NOT returned `None` before its deadline.
+          // Verify the parked `poll_within` has NOT returned early before its deadline.
           let rx = self.poll_rx.as_ref().expect("poll_within receiver exists");
           match rx.try_recv() {
             | Err(TryRecvError::Empty) => {
+              self.waiter_phase = "ChParked";
+            },
+            | Ok((None, elapsed)) if elapsed >= EMPTY_POLL_TIMEOUT => {
+              // Parent thread was delayed past the deadline; preserve this exact result
+              // for `timeoutPollWithin` to verify.
+              if let Some(handle) = self.poll_handle.take() {
+                handle.join().expect("poll_within thread did not panic");
+              }
+              self.poll_rx = None;
+              self.completed_timeout = Some((None, elapsed));
               self.waiter_phase = "ChParked";
             },
             | Ok((item, elapsed)) => {
@@ -169,11 +181,16 @@ impl Driver {
         self.waiter_phase = "ChIdle";
       },
       | "wakePollWithin" | "timeoutPollWithin" => {
-        let rx = self.poll_rx.take().expect("poll_within receiver exists");
-        let (item, elapsed) = rx.recv_timeout(SYNC_TIMEOUT).expect("poll_within finished");
-        if let Some(handle) = self.poll_handle.take() {
-          handle.join().expect("poll_within thread did not panic");
-        }
+        let (item, elapsed) = if let Some(completed) = self.completed_timeout.take() {
+          completed
+        } else {
+          let rx = self.poll_rx.take().expect("poll_within receiver exists");
+          let received = rx.recv_timeout(SYNC_TIMEOUT).expect("poll_within finished");
+          if let Some(handle) = self.poll_handle.take() {
+            handle.join().expect("poll_within thread did not panic");
+          }
+          received
+        };
         if action == "timeoutPollWithin" && item.is_none() {
           assert!(
             elapsed >= EMPTY_POLL_TIMEOUT,

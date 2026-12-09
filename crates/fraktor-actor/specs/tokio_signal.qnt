@@ -42,8 +42,10 @@ module tokio_signal {
     secondHasPendingNotified: bool,
     secondWaiter: Waiter,
     notifyCount: int,
+    raiseCount: int,
     consumeCount: int,
     raisedAtFalseReturn: bool,
+    missedWaiterNotify: bool,
   }
 
   var s: State
@@ -57,8 +59,10 @@ module tokio_signal {
       secondHasPendingNotified: false,
       secondWaiter: Idle,
       notifyCount: 0,
+      raiseCount: 0,
       consumeCount: 0,
       raisedAtFalseReturn: false,
+      missedWaiterNotify: false,
     }
 
   action init = initWith(Fixed)
@@ -83,12 +87,20 @@ module tokio_signal {
       } else {
         s.secondHasPendingNotified or s.secondWaiter == Armed or s.secondWaiter == Parked
       }
+    val firstExpected = s.waiter == Armed or s.waiter == Parked
+    val secondExpected = s.secondWaiter == Armed or s.secondWaiter == Parked
+    val missedNow =
+      (firstExpected and not(wakesFirst))
+        or (secondExpected and not(wakesSecond))
+    val nextRaiseCount = if (not(s.raised)) s.raiseCount + 1 else s.raiseCount
     s' = {
       ...s,
       raised: true,
       hasPendingNotified: wakesFirst,
       secondHasPendingNotified: wakesSecond,
       notifyCount: s.notifyCount + 1,
+      raiseCount: nextRaiseCount,
+      missedWaiterNotify: s.missedWaiterNotify or missedNow,
     }
   }
 
@@ -274,11 +286,12 @@ module tokio_signal {
     timeoutSecondWaiter,
   }
 
-  val noOverConsume = s.consumeCount <= s.notifyCount
+  val noOverConsume = s.consumeCount <= s.raiseCount
   val noLostWakeOnTimeout = not(s.raisedAtFalseReturn)
   val parkedWithRaisedMustHaveNotified =
     ((s.waiter == Parked and s.raised) implies s.hasPendingNotified)
       and ((s.secondWaiter == Parked and s.raised) implies s.secondHasPendingNotified)
+      and not(s.missedWaiterNotify)
 
   val invariant =
     noOverConsume
