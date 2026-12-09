@@ -259,13 +259,13 @@ module zip_unzip_alignment {
     unzipPulledEarly' = unzipPulledEarly,
   }
 
-  // GraphZipLatestWithSpec:121-184, ZipLatestWithApply.scala.template —
-  // ZipLatest input 0 closes; defers completion while a ready unemitted pair is pending.
+  // GraphZipLatestWithSpec:121-184, ZipLatestWithApply.scala.template:113-130 —
+  // ZipLatest input 0 closes; completes immediately if in0 never emitted, otherwise defers while unemitted value exists.
   action zipLatestClose0: bool = all {
     opKind == 2,
     stageState == 0,
     not(in0Closed),
-    val hasPendingPair = in0Seen and in1Seen and (in0Avail or in1Avail)
+    val hasUnemitted = in0Avail or in1Avail
     all {
       opKind' = opKind,
       eagerComplete' = eagerComplete,
@@ -280,7 +280,7 @@ module zip_unzip_alignment {
       out0Closed' = out0Closed,
       out1Closed' = out1Closed,
       upPulled' = upPulled,
-      stageState' = if (not(hasPendingPair) and (eagerComplete or not(in0Seen) or in1Closed)) 1 else 0,
+      stageState' = if (not(in0Seen) or (not(hasUnemitted) and (eagerComplete or in1Closed))) 1 else 0,
       emitCount' = emitCount,
       zipEmittedIncomplete' = zipEmittedIncomplete,
       unzipPulledEarly' = unzipPulledEarly,
@@ -291,7 +291,7 @@ module zip_unzip_alignment {
     opKind == 2,
     stageState == 0,
     not(in1Closed),
-    val hasPendingPair = in0Seen and in1Seen and (in0Avail or in1Avail)
+    val hasUnemitted = in0Avail or in1Avail
     all {
       opKind' = opKind,
       eagerComplete' = eagerComplete,
@@ -306,7 +306,7 @@ module zip_unzip_alignment {
       out0Closed' = out0Closed,
       out1Closed' = out1Closed,
       upPulled' = upPulled,
-      stageState' = if (not(hasPendingPair) and (eagerComplete or not(in1Seen) or in0Closed)) 1 else 0,
+      stageState' = if (not(in1Seen) or (not(hasUnemitted) and (eagerComplete or in0Closed))) 1 else 0,
       emitCount' = emitCount,
       zipEmittedIncomplete' = zipEmittedIncomplete,
       unzipPulledEarly' = unzipPulledEarly,
