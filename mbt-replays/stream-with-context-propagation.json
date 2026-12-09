@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/with_context_propagation.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "with_context_propagation_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "with_context_propagation_runs_replay_on_interpreter",
+  "selection_tracking_issue": 1893
+}
