@@ -242,14 +242,23 @@ struct SubscribeOnStart {
   starts: Arc<AtomicUsize>,
 }
 impl Actor for SubscribeOnStart {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(self.stream.subscribe(Some(context.self_ref()), EventClass::of::<i32>()));
     self.starts.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&str>() == Some(&"ping") {
       context.sender().tell("pong", context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -411,10 +420,15 @@ fn subscription_changes_on_another_thread_can_overlap_dispatch() {
 
 struct SubscribeSender(EventStream);
 impl Actor for SubscribeSender {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&str>() == Some(&"sub-sender") {
       self.0.subscribe(Some(context.sender()), EventClass::of::<i32>());
-    }
+    };
+    Ok(())
   }
 }
 #[test]
@@ -472,11 +486,16 @@ fn stopped_function_refs_subscribed_after_stop_or_before_drain_leave_the_system_
   struct ChildFunctionRefActor(Arc<Mutex<Option<ActorRef>>>);
 
   impl Actor for ChildFunctionRefActor {
-    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       let fref = context.add_function_ref(|_: Option<&ActorRef>, _: Message| {});
       let handle = fref.as_actor_ref();
       context.remove_function_ref(&fref);
       *self.0.lock().unwrap() = Some(handle);
+      Ok(())
     }
   }
 
@@ -784,11 +803,16 @@ struct InitStream {
 }
 
 impl Actor for InitStream {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let stream = EventStream::new(context.system(), false);
     stream.subscribe(Some(self.initial.clone()), EventClass::of::<i32>());
     let initialized = stream.init_unsubscriber(self.observer.clone());
     *self.result.lock().unwrap() = Some((stream, initialized));
+    Ok(())
   }
 }
 
@@ -825,8 +849,13 @@ fn stream_initialized_inside_actor_watches_initial_and_later_subscribers() {
 fn run_one_counts_subscription_notice_and_ordinary_delivery() {
   struct CountDeliveries(Arc<AtomicUsize>);
   impl Actor for CountDeliveries {
-    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+    fn receive(
+      &mut self,
+      _: &mut ActorContext<'_>,
+      _: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       self.0.fetch_add(1, Ordering::Relaxed);
+      Ok(())
     }
   }
   for weak_entry in [false, true] {

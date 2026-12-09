@@ -20,7 +20,6 @@
 //! `cargo run -p fraktor-examples --example classic_lifecycle_stop_watch`
 
 use std::{
-  any::Any,
   io::{self, Write},
   panic::resume_unwind,
   sync::{Arc, Mutex},
@@ -54,20 +53,30 @@ struct ChildWorker {
 }
 
 impl Actor for ChildWorker {
-  fn pre_start(&mut self, _ctx: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.log, format!("{}:pre_start", self.name));
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.log, format!("{}:post_stop", self.name));
+    Ok(())
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<&'static str>() {
       if *cmd == "ping" {
         ctx.sender().tell("pong", ctx.self_ref());
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -77,21 +86,30 @@ struct LifecycleParent {
 }
 
 impl Actor for LifecycleParent {
-  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.log, "parent:pre_start");
     let child_log = Arc::clone(&self.log);
     if let Ok(child) =
       ctx.actor_of(Props::new(move || ChildWorker { name: "child", log: Arc::clone(&child_log) }), "child")
     {
       self.child = Some(child);
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.log, "parent:post_stop");
+    Ok(())
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<&'static str>() {
       match *cmd {
         | "interrupt-child" => {
@@ -102,7 +120,8 @@ impl Actor for LifecycleParent {
         | "done" => ctx.stop(&ctx.self_ref()),
         | _ => {},
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -111,39 +130,64 @@ struct PreStartInitActor {
 }
 
 impl Actor for PreStartInitActor {
-  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.log, "pre_start_init:pre_start");
     let child_log = Arc::clone(&self.log);
     let _child =
       ctx.actor_of(Props::new(move || ChildWorker { name: "kept-child", log: Arc::clone(&child_log) }), "kept-child");
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.log, "pre_start_init:post_stop");
+    Ok(())
   }
 
-  fn pre_restart(&mut self, _ctx: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
+  fn pre_restart(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _message: Option<&Message>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.log, "pre_start_init:pre_restart_keep_children");
-    self.post_stop();
+    self.post_stop()?;
+    Ok(())
   }
 
-  fn post_restart(&mut self, _ctx: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.log, "pre_start_init:post_restart_skip_pre_start");
+    Ok(())
   }
 
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<&'static str>() {
       if *cmd == "fail" {
         resume_unwind(Box::new("simulated restart"));
       }
-    }
+    };
+    Ok(())
   }
 }
 
 struct MessageInitActor;
 
 impl Actor for MessageInitActor {
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<&'static str>() {
       if *cmd == "init" {
         let initialized_value = "Up and running";
@@ -152,10 +196,12 @@ impl Actor for MessageInitActor {
             if *query == "U OK?" {
               ctx.sender().tell(initialized_value, ctx.self_ref());
             }
-          }
+          };
+          Ok(())
         });
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -166,17 +212,25 @@ struct WatchActor {
 }
 
 impl Actor for WatchActor {
-  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let child_log = Arc::clone(&self.log);
     if let Ok(child) =
       ctx.actor_of(Props::new(move || ChildWorker { name: "watched", log: Arc::clone(&child_log) }), "watched")
     {
       ctx.watch(&child);
       self.child = Some(child);
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<&'static str>() {
       if *cmd == "kill" {
         if let Some(child) = &self.child {
@@ -191,7 +245,8 @@ impl Actor for WatchActor {
           reply_to.tell("finished", ctx.self_ref());
         }
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -202,16 +257,25 @@ struct VictimWatcher {
 }
 
 impl Actor for VictimWatcher {
-  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     ctx.watch(&self.target);
+    Ok(())
   }
 
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       if terminated.target() == &self.target {
         record(&self.log, format!("{}:terminated(confirmed={})", self.label, terminated.existence_confirmed()));
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -224,7 +288,11 @@ impl Actor for RestartGuardian {
     SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Restart)
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<&'static str>() {
       if *cmd == "spawn" {
         let log = Arc::clone(&self.log);
@@ -232,7 +300,8 @@ impl Actor for RestartGuardian {
           ctx.sender().tell(child, ctx.self_ref());
         }
       }
-    }
+    };
+    Ok(())
   }
 }
 

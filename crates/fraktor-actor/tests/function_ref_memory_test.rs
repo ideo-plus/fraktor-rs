@@ -63,9 +63,14 @@ fn live_bytes() -> usize {
 struct ChurnActor;
 
 impl Actor for ChurnActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let fref = context.add_function_ref(|_: Option<&ActorRef>, _: Message| {});
     context.remove_function_ref(&fref);
+    Ok(())
   }
 }
 

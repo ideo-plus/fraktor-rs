@@ -68,12 +68,17 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(spawn) = message.downcast_ref::<SpawnChild>() else {
-      return;
+      return Ok(());
     };
     let child = context.actor_of(spawn.props.clone(), spawn.name).expect("supervisor spawns child");
     context.sender().tell(child, context.self_ref());
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -83,9 +88,10 @@ impl Actor for Supervisor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
   }
 }
 
@@ -95,26 +101,32 @@ struct RecordingChild {
 }
 
 impl Actor for RecordingChild {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<Ping>() {
       context.sender().tell(Pong, context.self_ref());
-      return;
+      return Ok(());
     }
     if let Some(fail) = message.downcast_ref::<FailWith>() {
       panic!("failed on {}", fail.0);
-    }
+    };
+    Ok(())
   }
 
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
     message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.seen.lock().unwrap().push(ObservedMessage::from_option(message));
     if let (Some(target), Some(msg)) = (&self.forward_to, message) {
       target.tell(msg.clone(), context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -123,24 +135,30 @@ struct SurvivingChildParent {
 }
 
 impl Actor for SurvivingChildParent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(spawn) = message.downcast_ref::<SpawnChild>() {
       let child = context.actor_of(spawn.props.clone(), spawn.name).expect("parent spawns child");
       context.sender().tell(child, context.self_ref());
-      return;
+      return Ok(());
     }
     if let Some(fail) = message.downcast_ref::<FailWith>() {
       panic!("parent failed on {}", fail.0);
-    }
+    };
+    Ok(())
   }
 
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
     message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.seen.lock().unwrap().push(ObservedMessage::from_option(message));
+    Ok(())
   }
 }
 
@@ -150,11 +168,16 @@ struct EscalatingParent {
 }
 
 impl Actor for EscalatingParent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(spawn) = message.downcast_ref::<SpawnChild>() {
       let child = context.actor_of(spawn.props.clone(), spawn.name).expect("escalating parent spawns child");
       context.sender().tell(child, context.self_ref());
-    }
+    };
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -164,11 +187,12 @@ impl Actor for EscalatingParent {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
     message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.seen_messages.lock().unwrap().push(ObservedMessage::from_option(message));
     self.seen_senders.lock().unwrap().push(context.sender());
+    Ok(())
   }
 }
 

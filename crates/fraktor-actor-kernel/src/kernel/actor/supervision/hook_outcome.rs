@@ -21,7 +21,7 @@ use alloc::string::{String, ToString};
 use fraktor_actor_kernel_domain::supervision::HookOutcomeResolution;
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 
-use crate::kernel::actor::supervision::{ActorError, ErrorCause, FailureCause, FailureKind};
+use crate::kernel::actor::supervision::{ActorError, ErrorCause};
 
 #[cfg(test)]
 #[path = "hook_outcome_test.rs"]
@@ -34,13 +34,16 @@ mod tests;
 /// `no_std`) and a panic caught by the `FailureCatcher` (in `std`) converge to
 /// [`Self::Failed`], carrying the same fields that the executor feeds into
 /// supervision (`Failure` -> [`FailureCause`] -> `Decider`).
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into classic Actor hooks in #2194 (PR 2)"))]
 pub(crate) enum HookOutcome {
   /// The hook returned `Ok(())` without unwinding.
   Completed,
   /// The hook failed via `Err(ActorError)` or a caught panic.
   Failed {
     /// Classification decided by [`HookOutcomeResolution::resolve`].
+    #[cfg_attr(
+      not(test),
+      expect(dead_code, reason = "read by unit tests and MBT; executor branches on Failed fields")
+    )]
     resolution: HookOutcomeResolution,
     /// Human-readable message (`Throwable.getMessage`), or `None` when a panic
     /// payload carried no text.
@@ -55,7 +58,6 @@ pub(crate) enum HookOutcome {
 impl HookOutcome {
   /// Builds [`Self::Failed`] from an [`ActorError`], preserving exact `TypeId`,
   /// `type_name`, and `Display` text through [`ErrorCause::Shared`].
-  #[cfg_attr(not(test), expect(dead_code, reason = "wired into classic Actor hooks in #2194 (PR 2)"))]
   pub(crate) fn from_actor_error(error: ActorError, has_death_pact: bool) -> Self {
     let resolution = HookOutcomeResolution::resolve(false, true, has_death_pact);
     let message = Some(error.to_string());
@@ -64,13 +66,15 @@ impl HookOutcome {
     Self::Failed { resolution, message, cause_type, cause }
   }
 
-  /// Converts a failed outcome into a [`FailureCause`] of `kind`, or returns
-  /// `None` when [`Self::Completed`].
-  #[cfg_attr(not(test), expect(dead_code, reason = "wired into classic Actor hooks in #2194 (PR 2)"))]
-  pub(crate) fn into_failure_cause(self, kind: FailureKind) -> Option<FailureCause> {
+  /// Converts this outcome into the port's [`RunOutcome`] for
+  /// `WeakActorSystem::receive_directly`.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn into_run_outcome(self) -> RunOutcome {
     match self {
-      | Self::Completed => None,
-      | Self::Failed { message, cause, .. } => Some(FailureCause::thrown(kind, message, cause)),
+      | Self::Completed => RunOutcome::Completed,
+      | Self::Failed { message, cause_type, cause, .. } => {
+        RunOutcome::Failed { message, cause_type, payload: cause.and_then(ErrorCause::into_payload) }
+      },
     }
   }
 }
@@ -82,7 +86,6 @@ impl HookOutcome {
 /// `has_death_pact` indicates whether the delivery left a `Terminated` message
 /// unhandled (`DeathPactException`), which overrides either failure cause per
 /// [`HookOutcomeResolution::resolve`].
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into classic Actor hooks in #2194 (PR 2)"))]
 pub(crate) fn run_actor_hook(
   catcher: Option<&dyn FailureCatcher>,
   has_death_pact: bool,

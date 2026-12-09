@@ -54,7 +54,13 @@ fn system(name: &str) -> ActorSystem {
 struct Sink;
 
 impl Actor for Sink {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// Records the most strong handles its own mailbox had while it received.
@@ -80,10 +86,15 @@ impl MailboxProbe {
 }
 
 impl Actor for MailboxProbe {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(mailbox) = self.mailbox.lock().unwrap().as_ref() {
       self.most.fetch_max(Weak::strong_count(mailbox), Ordering::SeqCst);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -147,12 +158,17 @@ struct SelfSender {
 }
 
 impl Actor for SelfSender {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if self.left > 0 {
       self.left -= 1;
       let me = self.me.lock().unwrap();
       context.tell(me.as_ref().expect("the handle is set before the first message"), 1_u32);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -205,12 +221,17 @@ struct Bouncer {
 }
 
 impl Actor for Bouncer {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if self.left.load(Ordering::SeqCst) > 0 {
       self.left.fetch_sub(1, Ordering::SeqCst);
       let peer = self.peer.lock().unwrap();
       context.tell(peer.as_ref().expect("the peer is set"), 1_u32);
-    }
+    };
+    Ok(())
   }
 }
 

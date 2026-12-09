@@ -126,13 +126,22 @@ struct Seen {
 struct Recorder(Arc<Mutex<Seen>>);
 
 impl Actor for Recorder {
-  fn pre_start(&mut self, _: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.0.lock().unwrap().started += 1;
+    Ok(())
   }
 
-  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let sent = *message.downcast_ref::<i64>().expect("the replay sends numbers");
     self.0.lock().unwrap().delivered.push(sent);
+    Ok(())
   }
 }
 

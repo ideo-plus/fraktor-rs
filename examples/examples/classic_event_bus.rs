@@ -59,7 +59,11 @@ struct RecorderActor {
 }
 
 impl Actor for RecorderActor {
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let entry = if let Some(text) = message.downcast_ref::<String>() {
       format!("{}:{text}", self.name)
     } else if let Some(msg) = message.downcast_ref::<PrefixAbc>() {
@@ -71,18 +75,25 @@ impl Actor for RecorderActor {
     } else if let Some(notice) = message.downcast_ref::<Notification>() {
       format!("{}:notification-{}", self.name, notice.id)
     } else {
-      return;
+      return Ok(());
     };
     if let Ok(mut guard) = self.log.lock() {
       guard.push(entry);
-    }
+    };
+    Ok(())
   }
 }
 
 struct IdleActor;
 
 impl Actor for IdleActor {
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn spawn_recorder(system: &mut ActorSystem, name: &'static str, log: &Arc<Mutex<Vec<String>>>) -> ActorRef {

@@ -35,18 +35,31 @@ struct Child {
   trace: Trace,
 }
 impl Actor for Child {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.trace, format!("start {}", context.self_ref().path()));
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "ping" {
       record(&self.trace, format!("ping {}", context.self_ref().path()));
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.trace, format!("stop {}", context.self_ref().path()));
+    Ok(())
   }
 }
 fn child_props(trace: &Trace) -> Props {
@@ -60,11 +73,19 @@ struct Observer {
   notice: Option<Terminated>,
 }
 impl Actor for Observer {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.watch(&self.target);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(notice) = message.downcast_ref::<Terminated>().filter(|notice| notice.target() == &self.target) {
       self.notice = Some(notice.clone());
       record(&self.trace, "observer Terminated(C)");
@@ -76,7 +97,8 @@ impl Actor for Observer {
       }
     } else if message.downcast_ref::<&str>() == Some(&"control") {
       self.user.tell(self.notice.as_ref().unwrap().clone(), context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 fn watch_probe(unwatch: bool) {

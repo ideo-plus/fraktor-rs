@@ -155,8 +155,13 @@ fn router_uses_supplied_dead_letters_for_cellless_routee_and_sender() {
 
   struct CaptureSender(mpsc::Sender<ActorRef>);
   impl Actor for CaptureSender {
-    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       self.0.send(context.sender()).ok();
+      Ok(())
     }
   }
 

@@ -68,21 +68,26 @@ struct ModelStasher {
 }
 
 impl Actor for ModelStasher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if self.forwarding {
       context.tell(&self.probe, message);
-      return;
+      return Ok(());
     }
     if message == "world" {
       self.forwarding = true;
       context.unstash_all();
-      return;
+      return Ok(());
     }
     let sender = context.sender();
     match context.try_stash() {
       | Ok(()) => context.tell(&sender, "ok"),
       | Err(_) => context.tell(&sender, "overflow"),
-    }
+    };
+    Ok(())
   }
 }
 

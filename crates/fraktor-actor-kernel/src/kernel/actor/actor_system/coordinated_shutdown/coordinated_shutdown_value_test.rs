@@ -604,7 +604,13 @@ fn termination_watcher_wake_runs_next_phase_outside_executor_permit() {
   struct Idle;
 
   impl crate::kernel::actor::Actor for Idle {
-    fn receive(&mut self, _: &mut crate::kernel::actor::ActorContext<'_>, _: crate::kernel::message::Message) {}
+    fn receive(
+      &mut self,
+      _: &mut crate::kernel::actor::ActorContext<'_>,
+      _: crate::kernel::message::Message,
+    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+      Ok(())
+    }
   }
 
   let mut system = crate::kernel::actor::actor_system::ActorSystem::new(

@@ -52,9 +52,13 @@ struct SupervisorActor {
 
 impl Actor for SupervisorActor {
   // Original: `case x: Props => sender() ! context.actorOf(x)`
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
-      return;
+      return Ok(());
     };
     let name = format!("supervised-{}", self.created);
     self.created += 1;
@@ -63,6 +67,7 @@ impl Actor for SupervisorActor {
       | Err(error) => panic!("the supervisor could not start its child: {error}"),
     };
     context.sender().tell(child, context.self_ref());
+    Ok(())
   }
 
   // Original: `override val supervisorStrategy = <the strategy the test passes>`
@@ -75,9 +80,10 @@ impl Actor for SupervisorActor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
   }
 }
 
@@ -88,7 +94,11 @@ struct SupervisedActor;
 
 impl Actor for SupervisedActor {
   // Original: `def receive = { case _ => throw new Exception("test") }`
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     panic!("{CAUSE_MESSAGE}");
   }
 
@@ -100,10 +110,11 @@ impl Actor for SupervisedActor {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.sender().tell("failure1", context.self_ref());
+    Ok(())
   }
 
   // Original: `override def postStop() = { sender() ! "failure2" }`
@@ -111,8 +122,12 @@ impl Actor for SupervisedActor {
   // `post_stop` has no context in the port, so the stop hook that carries the
   // original sender is `post_stop_with_context`, which defaults to `post_stop`.
   // `sender()` there is the actor that sent the failing message.
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.sender().tell("failure2", context.self_ref());
+    Ok(())
   }
 }
 

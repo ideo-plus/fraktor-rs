@@ -117,22 +117,39 @@ fn handle(number: u8, shared: &Arc<Shared>, context: &mut ActorContext<'_>, mess
   }
 }
 
-fn behavior(number: u8, shared: &Arc<Shared>) -> impl FnMut(&mut ActorContext<'_>, Message) + Send + 'static {
+fn behavior(
+  number: u8,
+  shared: &Arc<Shared>,
+) -> impl FnMut(&mut ActorContext<'_>, Message) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError>
+     + Send
+     + 'static {
   let shared = Arc::clone(shared);
-  move |context: &mut ActorContext<'_>, message: Message| handle(number, &shared, context, &message)
+  move |context: &mut ActorContext<'_>, message: Message| {
+    handle(number, &shared, context, &message);
+    Ok(())
+  }
 }
 
 /// Behaviour 0, whose constructor's calls run in `pre_start`.
 struct Swapper(Arc<Shared>);
 
 impl Actor for Swapper {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let calls = self.0.constructions.lock().unwrap().pop_front().expect("the run constructs the actor this often");
     make(&calls, context, &self.0);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     handle(0, &self.0, context, &message);
+    Ok(())
   }
 }
 

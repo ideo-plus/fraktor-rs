@@ -57,7 +57,11 @@ struct ConsistencyCheckingActor {
 }
 
 impl Actor for ConsistencyCheckingActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(step) = message.downcast_ref::<i64>().copied() {
       if self.last_step != step - 1 {
         let failure = format!("Test failed: Last step {}, this step {step}", self.last_step);
@@ -75,7 +79,8 @@ impl Actor for ConsistencyCheckingActor {
       context.sender().tell("done", context.self_ref());
       let me = context.self_ref();
       context.stop(&me);
-    }
+    };
+    Ok(())
   }
 }
 

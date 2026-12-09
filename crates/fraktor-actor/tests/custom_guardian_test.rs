@@ -54,18 +54,28 @@ struct Leaf {
 }
 
 impl Actor for Leaf {
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("{}:pre_start", self.name));
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("{}:post_stop", self.name));
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.log.push(format!("{}:{text}", self.name));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -76,17 +86,26 @@ struct Guardian {
 }
 
 impl Actor for Guardian {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push("guardian:pre_start");
     let log = self.log.clone();
     context.actor_of(Props::new(move || Leaf { name: "child", log: log.clone() }), "child").expect("a free child name");
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push("guardian:post_stop");
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     match message.downcast_ref::<&'static str>() {
       | Some(&"stop") => {
         let me = context.self_ref();
@@ -95,7 +114,8 @@ impl Actor for Guardian {
       | Some(&"fail") => panic!("the guardian fails"),
       | Some(text) => self.log.push(format!("guardian:{text}")),
       | None => {},
-    }
+    };
+    Ok(())
   }
 }
 
@@ -262,13 +282,22 @@ struct Ticking {
 }
 
 impl Actor for Ticking {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.self_ref().tell("tick", context.self_ref());
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     *self.ticks.lock().expect("ticks lock") += 1;
     context.self_ref().tell("tick", context.self_ref());
+    Ok(())
   }
 }
 
@@ -362,7 +391,13 @@ fn a_test_actor_attaches_to_the_provided_guardian_before_the_system_is_driven() 
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn guardian_on_mailbox(mailbox: &str) -> std::thread::Result<ActorSystem> {

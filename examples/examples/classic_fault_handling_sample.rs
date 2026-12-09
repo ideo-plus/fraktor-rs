@@ -17,7 +17,6 @@
 //! `cargo run -p fraktor-examples --example classic_fault_handling_sample`
 
 use std::{
-  any::Any,
   collections::BTreeMap,
   io::{self, Write},
   panic::panic_any,
@@ -126,14 +125,22 @@ struct Listener {
 }
 
 impl Actor for Listener {
-  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     ctx.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs(5)));
+    Ok(())
   }
 
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(progress) = message.downcast_ref::<Progress>() {
       if self.telemetry.completed.load(Ordering::Acquire) {
-        return;
+        return Ok(());
       }
       if let Ok(mut lines) = self.telemetry.progress_lines.lock() {
         lines.push(format!("progress: {}/{TOTAL_COUNT} ({:.1}%)", progress.count, progress.percent));
@@ -143,7 +150,8 @@ impl Actor for Listener {
       }
     } else if message.downcast_ref::<ReceiveTimeout>().is_some() {
       self.telemetry.completed.store(true, Ordering::Release);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -166,7 +174,10 @@ impl Actor for Worker {
     })
   }
 
-  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let db = Arc::clone(&self.db);
     let telemetry = Arc::clone(&self.telemetry);
     if let Ok(service) = ctx.actor_of(
@@ -182,16 +193,22 @@ impl Actor for Worker {
       "counter",
     ) {
       self.counter_service = Some(service);
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(handle) = self.schedule.take() {
       let _cancelled = handle.cancel();
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<Start>().is_some() && self.progress_listener.is_none() {
       self.progress_listener = Some(ctx.sender());
       if let Ok(handle) = ctx.scheduler().schedule_with_fixed_delay_message(
@@ -209,7 +226,7 @@ impl Actor for Worker {
         if let Some(handle) = self.schedule.take() {
           let _cancelled = handle.cancel();
         }
-        return;
+        return Ok(());
       }
       if let Some(service) = &self.counter_service {
         service.tell(Increment(1), ctx.self_ref());
@@ -222,7 +239,8 @@ impl Actor for Worker {
         let percent = 100.0 * (current.count as f64) / (TOTAL_COUNT as f64);
         listener.tell(Progress { count: current.count, percent }, ctx.self_ref());
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -283,11 +301,19 @@ impl Actor for CounterService {
       )
   }
 
-  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.init_storage(ctx);
+    Ok(())
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(entry) = message.downcast_ref::<Entry>() {
       if entry.key == self.key && self.counter.is_none() {
         let key = self.key.clone();
@@ -332,7 +358,8 @@ impl Actor for CounterService {
       self.reconnect_scheduled = false;
       self.init_storage(ctx);
       self.telemetry.storage_reconnected.store(true, Ordering::Release);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -351,7 +378,11 @@ impl Counter {
 }
 
 impl Actor for Counter {
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(UseStorage(storage)) = message.downcast_ref::<UseStorage>() {
       self.storage = storage.clone();
       self.store_count(ctx);
@@ -360,7 +391,8 @@ impl Actor for Counter {
       self.store_count(ctx);
     } else if message.downcast_ref::<GetCurrentCount>().is_some() {
       ctx.sender().tell(CurrentCount { _key: self.key.clone(), count: self.count }, ctx.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -370,17 +402,28 @@ struct Storage {
 }
 
 impl Actor for Storage {
-  fn pre_restart(&mut self, _ctx: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
+  fn pre_restart(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _message: Option<&Message>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.telemetry.storage_restarts.fetch_add(1, Ordering::AcqRel);
+    Ok(())
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(Store(entry)) = message.downcast_ref::<Store>() {
       self.db.save(entry.key.clone(), entry.value);
     } else if let Some(Get(key)) = message.downcast_ref::<Get>() {
       let value = self.db.load(key).unwrap_or(0);
       ctx.sender().tell(Entry { key: key.clone(), value }, ctx.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 

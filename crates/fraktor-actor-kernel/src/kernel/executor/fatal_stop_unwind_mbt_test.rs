@@ -130,7 +130,13 @@ impl Drop for DroppedActor {
 }
 
 impl Actor for DroppedActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// A system with one idle actor whose cell waits in its mailbox.

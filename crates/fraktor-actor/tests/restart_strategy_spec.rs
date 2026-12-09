@@ -95,12 +95,17 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
-      return;
+      return Ok(());
     };
     let employee = context.actor_of(props.clone(), EMPLOYEE_NAME).expect("the supervisor starts its employee");
     context.sender().tell(employee, context.self_ref());
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -138,20 +143,31 @@ struct CountingEmployee {
 }
 
 impl Actor for CountingEmployee {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if is_ping(&message) {
       self.pings.fetch_add(1, Ordering::SeqCst);
-      return;
+      return Ok(());
     }
     assert!(!is_crash(&message), "Crashing...");
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.restarts.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.stops.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -161,12 +177,22 @@ struct ImmortalEmployee {
 }
 
 impl Actor for ImmortalEmployee {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(!is_crash(&message), "Crashing...");
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.restarts.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -351,19 +377,24 @@ struct WatchingParent {
 }
 
 impl Actor for WatchingParent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.terminated.fetch_add(1, Ordering::SeqCst);
       *self.terminated_target.lock().expect("the terminated-target lock is not poisoned") =
         Some(terminated.target().clone());
-      return;
+      return Ok(());
     }
     let Some(props) = message.downcast_ref::<Props>() else {
-      return;
+      return Ok(());
     };
     let employee = context.actor_of(props.clone(), EMPLOYEE_NAME).expect("the parent starts its employee");
     let watched = context.watch(&employee);
     context.sender().tell(watched, context.self_ref());
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -454,22 +485,33 @@ struct CrashedWindowEmployee {
 }
 
 impl Actor for CrashedWindowEmployee {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if is_ping(&message) {
       self.pings.fetch_add(1, Ordering::SeqCst);
-      return;
+      return Ok(());
     }
     if is_crash(&message) {
       self.crashes.fetch_add(1, Ordering::SeqCst);
       panic!("Crashing...");
-    }
+    };
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.restarts.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.stops.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }

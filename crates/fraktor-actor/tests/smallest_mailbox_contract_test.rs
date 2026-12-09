@@ -33,7 +33,13 @@ fn new_system(name: &str) -> ActorSystem {
 struct IgnoringActor;
 
 impl Actor for IgnoringActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct SelectWhileProcessing {
@@ -43,7 +49,11 @@ struct SelectWhileProcessing {
 }
 
 impl Actor for SelectWhileProcessing {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"select") {
       let to_enqueue = self.enqueue_before_select.lock().unwrap().clone();
       for (target, count) in to_enqueue {
@@ -54,7 +64,8 @@ impl Actor for SelectWhileProcessing {
       let routees = self.peers.lock().unwrap().clone();
       let logic = SmallestMailboxRoutingLogic::new();
       *self.selected.lock().unwrap() = Some(logic.select(&Message::new(0_u32), &routees));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -63,10 +74,15 @@ struct BroadcastRecorder {
 }
 
 impl Actor for BroadcastRecorder {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"hello") {
       self.seen.lock().unwrap().insert(context.self_ref().path().to_string());
-    }
+    };
+    Ok(())
   }
 }
 

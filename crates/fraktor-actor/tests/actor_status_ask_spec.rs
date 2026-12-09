@@ -108,9 +108,14 @@ impl AskSender {
 struct DelayedFailureActor;
 
 impl Actor for DelayedFailureActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     std::thread::sleep(Duration::from_millis(150));
     context.sender().tell(Status::failure(TestFailure("delayed-boom")), context.self_ref());
+    Ok(())
   }
 }
 

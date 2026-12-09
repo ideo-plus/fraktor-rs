@@ -41,14 +41,19 @@ struct PathKeeper {
 }
 
 impl Actor for PathKeeper {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     match message.downcast_ref::<&str>().copied() {
       | Some("reply") => {
         let path = self.asker.take().expect("an ask came first");
         context.actor_selection(&path).tell("late", context.self_ref());
       },
       | _ => self.asker = Some(context.sender().path()),
-    }
+    };
+    Ok(())
   }
 }
 

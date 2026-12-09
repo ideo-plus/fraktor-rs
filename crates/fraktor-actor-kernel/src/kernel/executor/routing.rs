@@ -185,12 +185,16 @@ struct RouterHeadActor {
 }
 
 impl crate::kernel::actor::Actor for RouterHeadActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(routed) = &self.routed {
       if message.is::<GetRoutees>() {
         let sender = context.sender();
         context.tell(&sender, Routees::new(routed.routees()));
-        return;
+        return Ok(());
       }
       if let Some(add) = message.downcast_ref::<AddRoutee>() {
         let routee = add.routee().clone();
@@ -198,7 +202,7 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
           context.watch(actor_ref);
         }
         routed.add_routee(routee);
-        return;
+        return Ok(());
       }
       if let Some(remove) = message.downcast_ref::<RemoveRoutee>() {
         let routee = remove.routee().clone();
@@ -208,13 +212,13 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
         let empty = routed.remove_routee(&routee);
         stop_if_child(context, &routee);
         stop_if_all_routees_removed(context, routed, empty);
-        return;
+        return Ok(());
       }
       if let Some(terminated) = message.downcast_ref::<Terminated>() {
         let removed = Routee::ActorRef(terminated.target().clone());
         let empty = routed.remove_routee(&removed);
         stop_if_all_routees_removed(context, routed, empty);
-        return;
+        return Ok(());
       }
       if let (Some(pool), RouterHeadMode::Pool { routee_props, .. }) = (routed.resizable(), &self.mode) {
         if message.is::<Resize>() {
@@ -222,13 +226,13 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
             let requested = resizer.resize(&routed.routees());
             change_pool_size(context, routed, routee_props, requested);
           });
-          return;
+          return Ok(());
         }
         if let Some(adjust) = message.downcast_ref::<AdjustPoolSize>() {
           let current_size = i32::try_from(routed.routees().len()).unwrap_or(i32::MAX);
           let clamped = pool.resizer().clamp(current_size.wrapping_add(adjust.change()));
           change_pool_size(context, routed, routee_props, clamped.wrapping_sub(current_size));
-          return;
+          return Ok(());
         }
       }
       if let Some(adjust) = message.downcast_ref::<AdjustPoolSize>() {
@@ -261,21 +265,23 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
               }
             }
           }
-          return;
+          return Ok(());
         }
       }
       if !RoutedEndpoint::is_management_message(&message) {
         routed.route_buffered_message(&context.self_ref(), message, context.sender());
-        return;
+        return Ok(());
       }
     }
     context.unhandled(message);
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(routed) = &self.routed {
       routed.set_routees(Vec::new());
     }
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -285,9 +291,10 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &crate::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
   }
 }
 

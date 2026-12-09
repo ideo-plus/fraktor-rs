@@ -145,11 +145,16 @@ struct SpawnChild {
 struct ParentActor;
 
 impl Actor for ParentActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<SpawnChild>() {
       let child = context.actor_of(Props::new(|| ParentActor), "super").expect("spawn child actor 2");
       *cmd.slot.lock() = Some(child);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -163,11 +168,16 @@ fn lookup_ref_id(ref_ids: &RefIds, target: &ActorRef) -> i64 {
 }
 
 impl Actor for ProbeActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(term) = message.downcast_ref::<Terminated>() {
       let target_id = lookup_ref_id(&self.ref_ids.lock(), term.target());
       self.terminated.lock().record((PROBE_ID, target_id));
-    }
+    };
+    Ok(())
   }
 }
 

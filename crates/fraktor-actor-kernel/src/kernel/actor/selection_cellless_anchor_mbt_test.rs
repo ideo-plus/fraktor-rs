@@ -86,14 +86,23 @@ struct Tagged {
 }
 
 impl Actor for Tagged {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(child) = self.child.clone() {
       context.actor_of(child, "c").expect("the child name is free");
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.reached.send(self.tag).ok();
+    Ok(())
   }
 }
 
@@ -102,8 +111,13 @@ struct Askee {
 }
 
 impl Actor for Askee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.senders.send(context.sender()).ok();
+    Ok(())
   }
 }
 

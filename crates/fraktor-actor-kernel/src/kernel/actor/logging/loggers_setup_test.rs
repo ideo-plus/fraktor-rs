@@ -51,7 +51,11 @@ struct RecordingLogger {
 }
 
 impl Actor for RecordingLogger {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if message.is::<InitializeLogger>() {
       self.started.lock().push(context.self_ref().path().name().to_string());
       match self.answer {
@@ -59,15 +63,17 @@ impl Actor for RecordingLogger {
         | Some(other) => context.tell(&context.sender(), String::from(other)),
         | None => {},
       }
-      return;
+      return Ok(());
     }
     if let Some(info) = message.downcast_ref::<Info>() {
       self.received.lock().push(info.message().to_string());
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.stopped.store(true, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -303,8 +309,13 @@ fn with_setup_and_failure_catcher_catches_panicking_configured_logger_during_sta
   struct PanickingLogger;
 
   impl Actor for PanickingLogger {
-    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
       assert!(!message.is::<InitializeLogger>(), "logger boom");
+      Ok(())
     }
   }
 

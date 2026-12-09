@@ -47,15 +47,20 @@ impl LeafActor {
 }
 
 impl Actor for LeafActor {
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<PingSibling>().is_some() {
       ctx.actor_selection_from_string("../worker2").tell("ping-sibling".to_string(), ctx.self_ref());
-      return;
+      return Ok(());
     }
     if let Some(text) = message.downcast_ref::<String>() {
       let path = ctx.self_ref().path().to_string_without_address();
       self.emit(format!("{path} received {text}"));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -71,13 +76,23 @@ impl ServiceActor {
 }
 
 impl Actor for ServiceActor {
-  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     for name in &self.child_names {
       let _child = ctx.actor_of(LeafActor::props(Arc::clone(&self.events)), name);
     }
+    Ok(())
   }
 
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct FollowerActor {
@@ -97,12 +112,20 @@ impl FollowerActor {
 }
 
 impl Actor for FollowerActor {
-  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     ctx.actor_selection_from_string("/user/another").tell(Identify::new(1_u32), ctx.self_ref());
     ctx.actor_selection_from_string("/user/missing").tell(Identify::new(2_u32), ctx.self_ref());
+    Ok(())
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
       if let Some(&id) = identity.correlation_id().downcast_ref::<u32>() {
         match identity.actor_ref() {
@@ -116,14 +139,15 @@ impl Actor for FollowerActor {
           },
         }
       }
-      return;
+      return Ok(());
     }
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       let path = terminated.target().path().to_string_without_address();
       self.emit(format!("terminated: {path}"));
       let self_ref = ctx.self_ref();
       ctx.stop(&self_ref);
-    }
+    };
+    Ok(())
   }
 }
 

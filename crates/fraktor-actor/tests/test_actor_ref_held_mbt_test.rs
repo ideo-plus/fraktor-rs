@@ -115,9 +115,12 @@ struct Node {
 }
 
 impl Actor for Node {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(name) = self.next else {
-      return;
+      return Ok(());
     };
     let shared = Arc::clone(&self.shared);
     let next = if name == "a" { Some("b") } else { None };
@@ -126,18 +129,29 @@ impl Actor for Node {
       .expect("the next node starts");
     let slot = if name == "a" { &self.shared.a } else { &self.shared.b };
     *slot.lock().unwrap() = Some(child);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(!message.is::<Fail>(), "held decision");
+    Ok(())
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(
       self.next.is_some() || !self.shared.b_fatal_armed.swap(false, Ordering::Relaxed),
       "post_restart of b fails once"
     );
-    self.pre_start(context);
+    self.pre_start(context)?;
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -161,18 +175,32 @@ impl Target {
 struct IdleGrandchild;
 
 impl Actor for IdleGrandchild {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 impl Actor for Target {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     // A plain hand-driven grandchild defers `finishRecreate` until its own
     // termination turn, so a failing `post_restart` on CallingThread `c` runs
     // outside `b`'s system-message drain and leaves `b`'s second decision pending.
     let _ = context.actor_of(Props::new(|| IdleGrandchild), "grandchild").expect("grandchild starts");
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<UserMsg>() {
       self.snap.count += 1;
       self.publish();
@@ -180,14 +208,20 @@ impl Actor for Target {
       self.snap.failures += 1;
       self.publish();
       panic!("held decision");
-    }
+    };
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if self.shared.fatal_armed.swap(false, Ordering::Relaxed) {
       self.shared.fatal_fired.store(true, Ordering::Relaxed);
       panic!("post_restart fails once");
-    }
+    };
+    Ok(())
   }
 
   fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {

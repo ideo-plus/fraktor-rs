@@ -149,8 +149,13 @@ struct SinkActor {
 }
 
 impl Actor for SinkActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.received.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 

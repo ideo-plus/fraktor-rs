@@ -20,6 +20,7 @@ use crate::kernel::{
   actor::{
     dispatch_settings::{MailboxRequirement, MailboxSemantics},
     logging::{Debug, Error, Info, InitializeLogger, LogEvent, LoggerInitialized, StdOutLogger, Warning},
+    supervision::ActorError,
     Actor, ActorContext, Props,
   },
   execution_host,
@@ -55,10 +56,10 @@ impl Actor for DefaultLogger {
     Some(MailboxRequirement::Semantics(MailboxSemantics::Logger))
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<InitializeLogger>() {
       context.tell(&context.sender(), LoggerInitialized);
-      return;
+      return Ok(());
     }
     let event: Option<&dyn LogEvent> = if let Some(event) = message.downcast_ref::<Error>() {
       Some(event)
@@ -74,5 +75,6 @@ impl Actor for DefaultLogger {
     } else {
       context.unhandled(message);
     }
+    Ok(())
   }
 }

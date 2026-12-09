@@ -78,28 +78,41 @@ impl TestActor {
 }
 
 impl Actor for TestActor {
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.queue.mark_started();
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(set) = message.downcast_ref::<SetIgnore>() {
       self.ignore = set.take();
-      return;
+      return Ok(());
     }
     if let Some(set) = message.downcast_ref::<SetAutoPilot>() {
       self.pilot = set.take();
-      return;
+      return Ok(());
     }
     self.pilot(context, &message);
     let ignored = self.ignore.as_ref().is_some_and(|filter| filter(&message));
     if !ignored {
       self.queue.push(context.sender(), message);
     }
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.queue.post_stop(&context.self_ref(), context.system().dead_letters());
+    Ok(())
   }
 
   /// Places the children a test starts under a stopping strategy.

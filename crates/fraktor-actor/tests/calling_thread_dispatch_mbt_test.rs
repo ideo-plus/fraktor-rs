@@ -106,7 +106,11 @@ struct Target {
 }
 
 impl Actor for Target {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message != "fail", "the target fails on purpose");
     if let Some(&number) = message.downcast_ref::<i64>() {
       if number < ECHO && number % 2 == 1 {
@@ -116,7 +120,8 @@ impl Actor for Target {
       // the handler records its message first.
       self.processed.lock().unwrap().push(number);
       self.threads.lock().unwrap().push(thread::current().id());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -129,16 +134,26 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let processed = Arc::clone(&self.processed);
     let threads = Arc::clone(&self.threads);
     let props = Props::new(move || Target { processed: Arc::clone(&processed), threads: Arc::clone(&threads) })
       .with_dispatcher(CALLING_THREAD_DISPATCHER_ID);
     let target = context.actor_of(props, "target").expect("the target starts");
     *self.target.lock().unwrap() = Some(target);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     SupervisorStrategy::one_for_one(10).with_decider(|_, _| Directive::Resume)
@@ -152,9 +167,14 @@ struct Blocker {
 }
 
 impl Actor for Blocker {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.entered.lock().unwrap().send(()).unwrap();
     self.release.lock().unwrap().recv_timeout(WAIT).expect("the replay releases the blocker");
+    Ok(())
   }
 }
 

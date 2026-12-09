@@ -89,7 +89,11 @@ struct Node {
 }
 
 impl Actor for Node {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(tagged) = message.downcast_ref::<Tagged>() {
       let mut record = self.shared.record.lock().unwrap();
       record.received.push((self.index, tagged.from, tagged.seq));
@@ -102,7 +106,8 @@ impl Actor for Node {
       self.shared.sent(tagged.id);
       let target = self.shared.actors.lock().unwrap()[forward.to].clone();
       context.tell(&target, tagged);
-    }
+    };
+    Ok(())
   }
 }
 

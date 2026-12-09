@@ -93,17 +93,27 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn post_restart(&mut self, _: &mut ActorContext<'_>, _: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: &FailureCause,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.restarts.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     match message.downcast_ref::<&str>() {
       | Some(&"restart_me") => panic!("restart_me"),
       | Some(&"resume_me") => panic!("resume_me"),
       | Some(&"log") => context.publish_error("the child logs an error"),
       | _ => {},
-    }
+    };
+    Ok(())
   }
 }
 
@@ -113,11 +123,15 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let restarts = Arc::clone(&self.restarts);
     let props = Props::new(move || Child { restarts: Arc::clone(&restarts) });
     let child = context.actor_of(props, "child").expect("the child starts");
     *self.child.lock().expect("the slot is not poisoned") = Some(child);
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -130,7 +144,13 @@ impl Actor for Supervisor {
     })
   }
 
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// Returns whether `message` is a log event of the three levels with `source`.

@@ -54,8 +54,13 @@ struct CountDownOnMessage {
 }
 
 impl Actor for CountDownOnMessage {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.latch.count_down();
+    Ok(())
   }
 }
 
@@ -264,9 +269,14 @@ struct CountDownLate {
 }
 
 impl Actor for CountDownLate {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     thread::sleep(Duration::from_millis(100));
     self.latch.count_down();
+    Ok(())
   }
 }
 

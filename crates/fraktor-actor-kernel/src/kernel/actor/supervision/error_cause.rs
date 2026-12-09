@@ -60,7 +60,6 @@ pub(crate) enum ErrorCause {
 
 impl ErrorCause {
   /// Keeps `error` in [`Self::Shared`] directly without allocating or locking.
-  #[cfg_attr(not(test), expect(dead_code, reason = "wired into classic Actor hooks in #2194 (PR 2)"))]
   pub(crate) fn from_actor_error(error: ActorError) -> Self {
     error.into_error_cause()
   }
@@ -145,6 +144,25 @@ impl ErrorCause {
     match self {
       | Self::Shared(cause) => Some(Arc::clone(cause)),
       | Self::Captured { .. } => None,
+    }
+  }
+
+  /// Extracts a boxed payload for [`RunOutcome::Failed`] when bridging
+  /// [`HookOutcome`](crate::kernel::actor::supervision::HookOutcome) to
+  /// `WeakActorSystem::receive_directly`.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn into_payload(self) -> Option<Payload> {
+    match self {
+      | Self::Shared(cause) => {
+        if let Some(text) = cause.downcast_ref::<&'static str>() {
+          Some(Box::new(*text))
+        } else if let Some(text) = cause.downcast_ref::<String>() {
+          Some(Box::new(text.clone()))
+        } else {
+          Some(Box::new(cause))
+        }
+      },
+      | Self::Captured { slot, .. } => slot.with(Option::take),
     }
   }
 }

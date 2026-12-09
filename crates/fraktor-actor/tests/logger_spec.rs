@@ -111,21 +111,25 @@ impl TestLogger {
 }
 
 impl Actor for TestLogger {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(initialize) = message.downcast_ref::<InitializeLogger>() {
       initialize.bus().subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>());
       context.tell(&context.sender(), LoggerInitialized);
-      return;
+      return Ok(());
     }
     if let Some(set) = message.downcast_ref::<SetTarget>() {
       if set.qualifier == self.qualifier {
         self.target = Some(set.target.clone());
         context.tell(&set.target, String::from("OK"));
       }
-      return;
+      return Ok(());
     }
     let Some(event) = as_log_event(&message) else {
-      return;
+      return Ok(());
     };
     StdOutLogger::print(&self.out, event);
     if let Some(target) = self.target.clone() {
@@ -134,7 +138,8 @@ impl Actor for TestLogger {
       } else {
         context.tell(&target, message);
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -187,10 +192,15 @@ struct ActorWithMdc {
 }
 
 impl Actor for ActorWithMdc {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.log.log::<&str>(LogLevel::Warning, text, &[]);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -279,14 +289,19 @@ struct SlowLogger {
 }
 
 impl Actor for SlowLogger {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<InitializeLogger>() {
       context.tell(&context.sender(), LoggerInitialized);
-      return;
+      return Ok(());
     }
     if let Some(event) = as_log_event(&message) {
       StdOutLogger::print(&self.out, event);
-    }
+    };
+    Ok(())
   }
 }
 

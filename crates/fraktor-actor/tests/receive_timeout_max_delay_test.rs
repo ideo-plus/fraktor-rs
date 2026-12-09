@@ -144,32 +144,57 @@ impl World {
 struct PingActor;
 
 impl Actor for PingActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"ping") {
       context.sender().tell("pong", context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 
 struct PreStartOverActor;
 
 impl Actor for PreStartOverActor {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(OVER));
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct PostRestartOverActor;
 
 impl Actor for PostRestartOverActor {
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(OVER));
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"crash"), "trigger restart");
+    Ok(())
   }
 }
 
@@ -178,10 +203,14 @@ struct ReceiveActor {
 }
 
 impl Actor for ReceiveActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(timeout) = message.downcast_ref::<ReceiveTimeout>() {
       self.events.lock().unwrap().push(format!("timeout:{}", timeout.timeout().as_millis()));
-      return;
+      return Ok(());
     }
     match message.downcast_ref::<&'static str>().copied() {
       | Some("exact") => context.set_receive_timeout(ReceiveTimeoutSetting::Finite(FSM_TIMER_MAX_DELAY)),
@@ -193,7 +222,8 @@ impl Actor for ReceiveActor {
       },
       | Some("ping") => context.sender().tell("pong", context.self_ref()),
       | _ => {},
-    }
+    };
+    Ok(())
   }
 }
 

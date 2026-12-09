@@ -19,11 +19,12 @@
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
+#[cfg(feature = "test-support")]
 use core::any::Any;
 
-use crate::kernel::actor::supervision::FailureCause;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::supervision::SupervisorStrategy;
+use crate::kernel::actor::supervision::{run_actor_hook, ActorError, FailureCause, HookOutcome};
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::{
@@ -38,7 +39,7 @@ use crate::kernel::{
   executor::{FailedMessage, SharedTables},
   message::{Envelope, Message},
 };
-use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
+use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::PanicPayload;
 
 /// A reply to send to `reply_to` after the actor it was registered on stops.
@@ -435,47 +436,43 @@ impl ActorCell {
   /// The strategy the behaviour applies to its own children is read from
   /// `Actor::supervisor_strategy` and registered with the executor before
   /// `pre_start`, so a child that `pre_start` starts is placed under it.
-  pub(crate) fn create(&mut self, context: &mut ActorContext<'_>) {
+  pub(crate) fn create(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.ensure_parent_entry();
     let mut behavior = self.props.create_actor(context);
     context.register_parent_strategy(behavior.supervisor_strategy());
-    behavior.pre_start(context);
+    behavior.pre_start(context)?;
     self.behavior = Some(behavior);
     #[cfg(feature = "test-support")]
     if let Some(handle) = &self.handle {
       handle.mark_started();
     }
+    Ok(())
   }
 
   /// Hands one message from `sender` to the current behaviour, under
   /// `catcher` when there is one, and returns how it ended with the sender.
   ///
   /// The context borrows the cell's own handle and behaviour stack, so the
-  /// delivery copies neither, and a panic that unwinds out of it leaves the
-  /// stack in the cell.
+  /// delivery copies neither, and a failure or panic that unwinds out of it
+  /// leaves the stack in the cell.
   pub(crate) fn receive(
     &mut self,
     shared: &SharedTables,
     message: Message,
     sender: ActorRef,
     catcher: Option<&dyn FailureCatcher>,
-  ) -> (RunOutcome, ActorRef, Option<DeathPactException>) {
+  ) -> (HookOutcome, ActorRef, Option<DeathPactException>) {
     let Self { behavior, stack, self_ref, local, .. } = self;
     let mut context = ActorContext::new(self_ref, sender, shared, stack, local);
-    let outcome = match (behavior.as_mut(), catcher) {
-      | (Some(behavior), Some(catcher)) => {
+    let outcome = match behavior.as_mut() {
+      | Some(behavior) => {
         let mut message = Some(message);
-        catcher.run(&mut || {
-          if let Some(message) = message.take() {
-            context.run_behavior(behavior.as_mut(), message);
-          }
+        run_actor_hook(catcher, false, || match message.take() {
+          | Some(message) => context.run_behavior(behavior.as_mut(), message),
+          | None => Ok(()),
         })
       },
-      | (Some(behavior), None) => {
-        context.run_behavior(behavior.as_mut(), message);
-        RunOutcome::Completed
-      },
-      | (None, _) => RunOutcome::Completed,
+      | None => HookOutcome::Completed,
     };
     if let Some(behavior) = behavior.as_mut() {
       behavior.leave_delivery(DeliveryToken::new());
@@ -488,12 +485,13 @@ impl ActorCell {
   pub(crate) fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    reason: &(dyn Any + Send),
+    reason: &FailureCause,
     message: Option<&Message>,
-  ) {
+  ) -> Result<(), ActorError> {
     if let Some(behavior) = self.behavior.as_mut() {
-      behavior.pre_restart(context, reason, message);
+      behavior.pre_restart(context, reason, message)?;
     }
+    Ok(())
   }
 
   /// Replaces the behaviour with a fresh instance from the recipe and runs its
@@ -511,19 +509,20 @@ impl ActorCell {
   /// after the recipe builds it and before `post_restart` runs, so the strategy
   /// is built from the fields the recipe sets, as Pekko evaluates
   /// `supervisorStrategy` when it constructs the instance.
-  pub(crate) fn restart(&mut self, context: &mut ActorContext<'_>, reason: &FailureCause) {
+  pub(crate) fn restart(&mut self, context: &mut ActorContext<'_>, reason: &FailureCause) -> Result<(), ActorError> {
     context.ensure_parent_entry();
     let mut behavior = self.props.create_actor(context);
-    behavior.initialize_before_install(context, BeforeInstallToken::new());
+    behavior.initialize_before_install(context, BeforeInstallToken::new())?;
     context.register_parent_strategy(behavior.supervisor_strategy());
     self.behavior = Some(behavior);
     if let Some(behavior) = self.behavior.as_mut() {
-      behavior.post_restart(context, reason);
+      behavior.post_restart(context, reason)?;
     }
     #[cfg(feature = "test-support")]
     if let Some(handle) = &self.handle {
       handle.note_restart();
     }
+    Ok(())
   }
 
   /// Runs the context-carrying stop hook on the behaviour, if the actor was
@@ -534,10 +533,11 @@ impl ActorCell {
   /// original sender in `post_stop_with_context` receives it. This is the hook
   /// the stop path runs, so the failing child's original sender reaches only
   /// it.
-  pub(crate) fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  pub(crate) fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if let Some(behavior) = self.behavior.as_mut() {
-      behavior.post_stop_with_context(context);
+      behavior.post_stop_with_context(context)?;
     }
+    Ok(())
   }
 
   /// Returns whether a restart of this cell failed in its recipe or in

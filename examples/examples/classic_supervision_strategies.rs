@@ -17,7 +17,6 @@
 //! `cargo run -p fraktor-examples --example classic_supervision_strategies`
 
 use std::{
-  any::Any,
   io::{self, Write},
   panic::panic_any,
   sync::{Arc, Mutex},
@@ -58,7 +57,11 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<ChildCommand>() {
       match cmd {
         | ChildCommand::Set(value) => self.state = *value,
@@ -68,7 +71,8 @@ impl Actor for Child {
         | ChildCommand::RaiseIllegalArgument => panic_any(IllegalArgumentError),
         | ChildCommand::RaiseCrash => panic_any(CrashError),
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -94,12 +98,17 @@ impl Actor for Supervisor {
     fault_handling_strategy()
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(SpawnChild(name)) = message.downcast_ref::<SpawnChild>() {
       if let Ok(child) = ctx.actor_of(Props::new(|| Child { state: 0 }), name) {
         ctx.sender().tell(child, ctx.self_ref());
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -110,14 +119,26 @@ impl Actor for Supervisor2 {
     fault_handling_strategy()
   }
 
-  fn pre_restart(&mut self, _ctx: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {}
+  fn pre_restart(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _message: Option<&Message>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(SpawnChild(name)) = message.downcast_ref::<SpawnChild>() {
       if let Ok(child) = ctx.actor_of(Props::new(|| Child { state: 0 }), name) {
         ctx.sender().tell(child, ctx.self_ref());
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -135,12 +156,17 @@ impl Actor for Supervisor3 {
       })
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(SpawnChild(name)) = message.downcast_ref::<SpawnChild>() {
       if let Ok(child) = ctx.actor_of(Props::new(|| Child { state: 0 }), name) {
         ctx.sender().tell(child, ctx.self_ref());
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -151,12 +177,17 @@ impl Actor for AllForOneSupervisor {
     SupervisorStrategy::all_for_one(10, RestartWindow::Within(Duration::from_secs(60)))
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(SpawnChild(name)) = message.downcast_ref::<SpawnChild>() {
       if let Ok(child) = ctx.actor_of(Props::new(|| Child { state: 0 }), name) {
         ctx.sender().tell(child, ctx.self_ref());
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -166,18 +197,27 @@ struct TerminatedRecorder {
 }
 
 impl Actor for TerminatedRecorder {
-  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     ctx.watch(&self.target);
+    Ok(())
   }
 
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       if terminated.target() == &self.target {
         if let Ok(mut slot) = self.recorded.lock() {
           *slot = Some(terminated.existence_confirmed());
         }
       }
-    }
+    };
+    Ok(())
   }
 }
 

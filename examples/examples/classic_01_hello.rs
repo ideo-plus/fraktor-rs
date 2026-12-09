@@ -46,12 +46,17 @@ impl MyActor {
 }
 
 impl Actor for MyActor {
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let name = ctx.self_ref().path().name().to_string();
     match message.downcast_ref::<String>().map(String::as_str) {
       | Some("test") => self.emit(format!("{name}: received test")),
       | _ => self.emit(format!("{name}: received unknown message")),
-    }
+    };
+    Ok(())
   }
 }
 
@@ -66,10 +71,15 @@ impl DemoActor {
 }
 
 impl Actor for DemoActor {
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(&value) = message.downcast_ref::<i32>() {
       ctx.sender().tell(value + self.magic_number, ctx.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -92,21 +102,29 @@ impl FirstActor {
 }
 
 impl Actor for FirstActor {
-  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Ok(child) = ctx.actor_of(MyActor::props(Arc::clone(&self.events)), "myChild") {
       self.child = Some(child);
     }
     if let Ok(demo) = ctx.actor_of(DemoActor::props(42), "demo") {
       self.demo = Some(demo);
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<String>() {
       if let Some(child) = &self.child {
         child.tell(text.clone(), ctx.self_ref());
       }
-      return;
+      return Ok(());
     }
     if let Some(&value) = message.downcast_ref::<i32>() {
       if ctx.sender().path().name() == "demo" {
@@ -114,7 +132,8 @@ impl Actor for FirstActor {
       } else if let Some(demo) = &self.demo {
         demo.tell(value, ctx.self_ref());
       }
-    }
+    };
+    Ok(())
   }
 }
 

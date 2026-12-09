@@ -88,8 +88,13 @@ struct Holder {
 }
 
 impl Actor for Holder {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.senders.lock().expect("the senders are not poisoned").push(context.sender());
+    Ok(())
   }
 }
 

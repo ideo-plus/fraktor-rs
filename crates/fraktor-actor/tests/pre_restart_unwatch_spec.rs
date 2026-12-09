@@ -23,7 +23,6 @@
 // `Terminated` or `watch_with` message enqueued during restart is observed
 // deterministically.
 
-use core::any::Any;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -55,17 +54,30 @@ struct TrackedChild {
 }
 
 impl Actor for TrackedChild {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.post_stop_count.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
 struct PassiveActor;
 
 impl Actor for PassiveActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct ThirdPartyWatcher {
@@ -73,14 +85,19 @@ struct ThirdPartyWatcher {
 }
 
 impl Actor for ThirdPartyWatcher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       let _ = context.watch(target);
-      return;
+      return Ok(());
     }
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.received.lock().expect("third-party terminated log is not poisoned").push(terminated.target().clone());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -101,39 +118,54 @@ struct MultiChildDefaultPreRestartParent {
 }
 
 impl Actor for MultiChildDefaultPreRestartParent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger default pre_restart");
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.terminated_log.lock().expect("terminated log is not poisoned").push(terminated.target().clone());
-      return;
+      return Ok(());
     }
     if message.downcast_ref::<PingMyself>().is_some() {
       let self_ref = context.self_ref();
       context.tell(&self_ref, RestartedSafely);
-      return;
+      return Ok(());
     }
     if message.downcast_ref::<RestartedSafely>().is_some() {
       let probe = self.probe.clone();
       context.tell(&probe, RestartedSafely);
-    }
+    };
+    Ok(())
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let mut children = self.children_log.lock().expect("children log is not poisoned");
     for name in ["child-1", "child-2"] {
       let child = spawn_tracked_child(context, name, &self.child_post_stop_count);
       let _ = context.watch(&child);
       children.push(child);
     }
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.parent_post_stop_count.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
+    Ok(())
   }
 }
 
@@ -145,32 +177,46 @@ struct WatchWithDefaultPreRestartParent {
 }
 
 impl Actor for WatchWithDefaultPreRestartParent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger default pre_restart with watch_with");
     if message.downcast_ref::<CustomChildStopped>().is_some() {
       self.custom_terminated_count.fetch_add(1, Ordering::SeqCst);
-      return;
+      return Ok(());
     }
     if message.downcast_ref::<PingMyself>().is_some() {
       let self_ref = context.self_ref();
       context.tell(&self_ref, RestartedSafely);
-      return;
+      return Ok(());
     }
     if message.downcast_ref::<RestartedSafely>().is_some() {
       let probe = self.probe.clone();
       context.tell(&probe, RestartedSafely);
-    }
+    };
+    Ok(())
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let child = spawn_tracked_child(context, "watch-with-child", &self.child_post_stop_count);
     let _ = context.watch_with(&child, CustomChildStopped);
     *self.child_slot.lock().expect("child slot is not poisoned") = Some(child);
+    Ok(())
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
+    Ok(())
   }
 }
 
@@ -181,28 +227,42 @@ struct SharedChildDefaultPreRestartParent {
 }
 
 impl Actor for SharedChildDefaultPreRestartParent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger default pre_restart with third-party watcher");
     if message.downcast_ref::<PingMyself>().is_some() {
       let self_ref = context.self_ref();
       context.tell(&self_ref, RestartedSafely);
-      return;
+      return Ok(());
     }
     if message.downcast_ref::<RestartedSafely>().is_some() {
       let probe = self.probe.clone();
       context.tell(&probe, RestartedSafely);
-    }
+    };
+    Ok(())
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let child = spawn_tracked_child(context, "shared-child", &self.child_post_stop_count);
     let _ = context.watch(&child);
     *self.child_slot.lock().expect("child slot is not poisoned") = Some(child);
+    Ok(())
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
+    Ok(())
   }
 }
 
@@ -214,34 +274,48 @@ struct NonChildWatchParent {
 }
 
 impl Actor for NonChildWatchParent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger default pre_restart while watching non-child");
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       if terminated.target() == &self.outsider {
         self.outsider_terminated_count.fetch_add(1, Ordering::SeqCst);
       }
-      return;
+      return Ok(());
     }
     if message.downcast_ref::<PingMyself>().is_some() {
       let self_ref = context.self_ref();
       context.tell(&self_ref, RestartedSafely);
-      return;
+      return Ok(());
     }
     if message.downcast_ref::<RestartedSafely>().is_some() {
       let probe = self.probe.clone();
       context.tell(&probe, RestartedSafely);
-    }
+    };
+    Ok(())
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let child = spawn_tracked_child(context, "child", &self.child_post_stop_count);
     let _ = context.watch(&child);
     let _ = context.watch(&self.outsider);
+    Ok(())
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
+    Ok(())
   }
 }
 
@@ -254,40 +328,60 @@ struct OverriddenPreRestartWithoutUnwatchParent {
 }
 
 impl Actor for OverriddenPreRestartWithoutUnwatchParent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger overridden pre_restart without unwatch");
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.terminated_log.lock().expect("terminated log is not poisoned").push(terminated.target().clone());
-      return;
+      return Ok(());
     }
     if message.downcast_ref::<PingMyself>().is_some() {
       let self_ref = context.self_ref();
       context.tell(&self_ref, RestartedSafely);
-      return;
+      return Ok(());
     }
     if message.downcast_ref::<RestartedSafely>().is_some() {
       let probe = self.probe.clone();
       context.tell(&probe, RestartedSafely);
-    }
+    };
+    Ok(())
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let child = spawn_tracked_child(context, "overridden-child", &self.child_post_stop_count);
     let _ = context.watch(&child);
     *self.child_slot.lock().expect("child slot is not poisoned") = Some(child.clone());
     self.child = Some(child);
+    Ok(())
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _message: Option<&Message>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(child) = self.child.take() {
       context.stop(&child);
     }
-    self.post_stop_with_context(context);
+    self.post_stop_with_context(context)?;
+    Ok(())
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
+    Ok(())
   }
 }
 

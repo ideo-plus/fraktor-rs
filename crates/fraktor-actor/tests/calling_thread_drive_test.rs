@@ -43,9 +43,14 @@ struct Holds {
 }
 
 impl Actor for Holds {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.entered.lock().unwrap().send(()).unwrap();
     self.release.lock().unwrap().recv_timeout(WAIT).expect("the test lets the actor go");
+    Ok(())
   }
 }
 
@@ -99,13 +104,18 @@ struct Counts {
 }
 
 impl Actor for Counts {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "queue_two" {
       context.self_ref().tell(1_i32, context.self_ref());
       context.self_ref().tell(2_i32, context.self_ref());
-      return;
+      return Ok(());
     }
     *self.handled.lock().unwrap() += 1;
+    Ok(())
   }
 }
 

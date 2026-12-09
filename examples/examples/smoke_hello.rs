@@ -30,13 +30,18 @@ struct GreeterActor {
 }
 
 impl Actor for GreeterActor {
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(name) = message.downcast_ref::<String>() {
       let greeting = format!("hello, {name}");
       if let Ok(tx) = self.replies.lock() {
         let _sent = tx.send(greeting);
       }
-    }
+    };
+    Ok(())
   }
 }
 

@@ -48,15 +48,26 @@ const SYSTEM_NAME: &str = "TerminationSpec";
 struct DyingActor;
 
 impl Actor for DyingActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"die"), "hello");
+    Ok(())
   }
 }
 
 struct IdleActor;
 
 impl Actor for IdleActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct CountingWaker {
@@ -491,8 +502,13 @@ struct DrivesAnotherSystem {
 }
 
 impl Actor for DrivesAnotherSystem {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.other.run_until_idle();
+    Ok(())
   }
 }
 

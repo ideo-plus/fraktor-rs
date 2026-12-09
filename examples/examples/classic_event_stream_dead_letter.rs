@@ -58,17 +58,22 @@ struct MusicListener {
 }
 
 impl Actor for MusicListener {
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let artist = if let Some(jazz) = message.downcast_ref::<Jazz>() {
       jazz.artist
     } else if let Some(electronic) = message.downcast_ref::<Electronic>() {
       electronic.artist
     } else {
-      return;
+      return Ok(());
     };
     if let Ok(mut guard) = self.log.lock() {
       guard.push(format!("{} is listening to: {artist}", self.name));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -77,7 +82,11 @@ struct DeadLetterObserver {
 }
 
 impl Actor for DeadLetterObserver {
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let entry = if let Some(letter) = message.downcast_ref::<DeadLetter>() {
       letter.message().downcast_ref::<NormalNotice>().map(|notice| format!("dead-letter:{}", notice.0))
     } else if let Some(letter) = message.downcast_ref::<SuppressedDeadLetter>() {
@@ -87,7 +96,8 @@ impl Actor for DeadLetterObserver {
     };
     if let (Some(line), Ok(mut guard)) = (entry, self.log.lock()) {
       guard.push(line);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -96,7 +106,11 @@ struct AllDeadLettersObserver {
 }
 
 impl Actor for AllDeadLettersObserver {
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let entry = match AnyDeadLetter::from_message(&message) {
       | Some(AnyDeadLetter::DeadLetter(letter)) => {
         letter.message().downcast_ref::<NormalNotice>().map(|notice| format!("all:dead:{}", notice.0))
@@ -108,14 +122,21 @@ impl Actor for AllDeadLettersObserver {
     };
     if let (Some(line), Ok(mut guard)) = (entry, self.log.lock()) {
       guard.push(line);
-    }
+    };
+    Ok(())
   }
 }
 
 struct ShortLivedWorker;
 
 impl Actor for ShortLivedWorker {
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn drain_log(log: &Arc<Mutex<Vec<String>>>) -> Vec<String> {

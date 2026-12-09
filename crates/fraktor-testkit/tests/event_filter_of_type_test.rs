@@ -37,7 +37,11 @@ struct Other;
 struct ThrowingActor;
 
 impl Actor for ThrowingActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     std::panic::panic_any(Thrown);
   }
 }

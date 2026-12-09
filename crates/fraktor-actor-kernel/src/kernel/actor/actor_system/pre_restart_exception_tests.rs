@@ -86,7 +86,13 @@ impl EventSink for RecordingSink {
 struct Guardian;
 
 impl Actor for Guardian {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// The parent: its decider panics on the child's failure, and its
@@ -97,14 +103,20 @@ struct Escalating {
 }
 
 impl Actor for Escalating {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &crate::kernel::actor::supervision::FailureCause,
     message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     *self.seen_sender.lock().unwrap() = Some(context.sender());
     *self.seen_failure_message.lock().unwrap() = Some(message.is_some_and(|msg| msg.is::<Failure>()));
     panic!("Don't wanna!");
@@ -119,8 +131,13 @@ impl Actor for Escalating {
 struct Failing;
 
 impl Actor for Failing {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "Expected");
+    Ok(())
   }
 }
 
@@ -196,7 +213,13 @@ fn a_parent_restarted_by_an_escalation_sees_the_failure_as_its_message_and_the_c
 struct AllForOneGuardian;
 
 impl Actor for AllForOneGuardian {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded)
@@ -207,7 +230,13 @@ impl Actor for AllForOneGuardian {
 struct Leaf;
 
 impl Actor for Leaf {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// A parent whose child-terminated hook tries to spawn a replacement child
@@ -215,7 +244,13 @@ impl Actor for Leaf {
 struct RefusingHookParent;
 
 impl Actor for RefusingHookParent {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     SupervisorStrategy::one_for_one(3).with_child_terminated(|context, _child, _siblings| {
@@ -229,14 +264,20 @@ impl Actor for RefusingHookParent {
 struct FailingPreRestartSibling;
 
 impl Actor for FailingPreRestartSibling {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &crate::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     panic!("sibling pre_restart boom");
   }
 }

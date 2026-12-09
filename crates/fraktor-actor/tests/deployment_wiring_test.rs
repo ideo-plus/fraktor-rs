@@ -46,10 +46,15 @@ type Received = Arc<Mutex<Vec<&'static str>>>;
 struct Recorder(Received);
 
 impl Actor for Recorder {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(&text) = message.downcast_ref::<&'static str>() {
       self.0.lock().unwrap().push(text);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -129,16 +134,26 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let child = if self.named {
       context.actor_of(self.child.clone(), "child").unwrap()
     } else {
       context.actor_of_with_strategy(self.child.clone(), SupervisorStrategy::default_strategy())
     };
     self.report.send(child).unwrap();
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn child_of(system: &mut ActorSystem, child: Props, named: bool) -> ActorRef {
@@ -208,12 +223,22 @@ struct PoolParent {
 }
 
 impl Actor for PoolParent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let refused = matches!(context.actor_of(self.pool.clone(), "pool"), Err(ActorCreationError::Configuration(_)));
     self.report.send(refused).unwrap();
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 #[test]

@@ -45,7 +45,11 @@ struct Observed {
 struct WatchingResponder(Arc<Mutex<Observed>>);
 
 impl Actor for WatchingResponder {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(StopReply(replier)) = message.downcast_ref::<StopReply>() {
       context.stop(replier);
     } else if let Some(notice) = message.downcast_ref::<Terminated>() {
@@ -54,7 +58,8 @@ impl Actor for WatchingResponder {
       let replier = context.sender();
       context.watch(&replier);
       self.0.lock().unwrap().replier = Some(replier);
-    }
+    };
+    Ok(())
   }
 }
 

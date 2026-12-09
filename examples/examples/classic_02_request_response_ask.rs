@@ -59,10 +59,15 @@ struct DivideStatusReply {
 struct EchoActor;
 
 impl Actor for EchoActor {
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<String>() {
       ctx.sender().tell(format!("echo:{text}"), ctx.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -71,8 +76,13 @@ struct ProxyActor {
 }
 
 impl Actor for ProxyActor {
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.target.forward(message, ctx);
+    Ok(())
   }
 }
 
@@ -81,25 +91,34 @@ struct PipeActor {
 }
 
 impl Actor for PipeActor {
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<String>() {
       let future = self.target.ask_with_timeout(text.clone(), Timeout::new(Duration::from_secs(5)));
       future.pipe_to(ctx.sender());
-    }
+    };
+    Ok(())
   }
 }
 
 struct DividerActor;
 
 impl Actor for DividerActor {
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(req) = message.downcast_ref::<DivideStatus>() {
       if req.denominator == 0 {
         ctx.sender().tell(Status::failure(DivideByZero), ctx.self_ref());
       } else {
         ctx.sender().tell(req.numerator / req.denominator, ctx.self_ref());
       }
-      return;
+      return Ok(());
     }
     if let Some(req) = message.downcast_ref::<DivideStatusReply>() {
       let reply = if req.denominator == 0 {
@@ -108,7 +127,8 @@ impl Actor for DividerActor {
         StatusReply::success(req.numerator / req.denominator)
       };
       ctx.sender().tell(reply, ctx.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -117,7 +137,11 @@ struct CollectorActor {
 }
 
 impl Actor for CollectorActor {
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let line = if let Some(text) = message.downcast_ref::<String>() {
       format!("collector received: {text}")
     } else if let Some(status) = message.downcast_ref::<Status>() {
@@ -130,7 +154,8 @@ impl Actor for CollectorActor {
     };
     if let Ok(tx) = self.events.lock() {
       let _sent = tx.send(line);
-    }
+    };
+    Ok(())
   }
 }
 

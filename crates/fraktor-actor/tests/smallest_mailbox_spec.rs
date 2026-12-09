@@ -43,7 +43,13 @@ fn new_system(name: &str) -> ActorSystem {
 struct IgnoringActor;
 
 impl Actor for IgnoringActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct ForwardWhileProcessingRoutee {
@@ -52,7 +58,11 @@ struct ForwardWhileProcessingRoutee {
 }
 
 impl Actor for ForwardWhileProcessingRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"trigger-idle") {
       let router = self.router.lock().unwrap().clone().expect("router must be stored");
       let self_ref = context.self_ref();
@@ -62,7 +72,7 @@ impl Actor for ForwardWhileProcessingRoutee {
       for _ in 0..2 {
         router.tell(self_ref.clone(), self_ref.clone());
       }
-      return;
+      return Ok(());
     }
     if message.downcast_ref::<&'static str>() == Some(&"trigger-busy") {
       let router = self.router.lock().unwrap().clone().expect("router must be stored");
@@ -73,11 +83,12 @@ impl Actor for ForwardWhileProcessingRoutee {
       for _ in 0..4 {
         router.tell(self_ref.clone(), self_ref.clone());
       }
-      return;
+      return Ok(());
     }
     if let Some(origin) = message.downcast_ref::<ActorRef>() {
       self.forward_targets.lock().unwrap().push((origin.clone(), context.self_ref()));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -86,12 +97,17 @@ struct DeadLetterCollector {
 }
 
 impl Actor for DeadLetterCollector {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(dead_letter) = message.downcast_ref::<DeadLetter>() {
       if let Some(&text) = dead_letter.message().downcast_ref::<&'static str>() {
         self.payloads.lock().unwrap().push(text.to_owned());
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -108,7 +124,11 @@ struct UsedActorRoutee {
 }
 
 impl Actor for UsedActorRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let path = context.self_ref().path().to_string();
     if let Some(busy) = message.downcast_ref::<Busy>() {
       self.used_actors.lock().unwrap().insert(0, path);
@@ -120,7 +140,8 @@ impl Actor for UsedActorRoutee {
       }
     } else if let Some(&msg) = message.downcast_ref::<u32>() {
       self.used_actors.lock().unwrap().insert(msg, path);
-    }
+    };
+    Ok(())
   }
 }
 

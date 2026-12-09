@@ -40,19 +40,28 @@ struct SelfSendingControlActor {
 }
 
 impl Actor for SelfSendingControlActor {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let me = context.self_ref().clone();
     me.tell("test", me.clone());
     me.tell("test2", me.clone());
     me.tell(ImportantMessage, me.clone());
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<ImportantMessage>() {
       self.sink.lock().unwrap().push(String::from("ImportantMessage"));
     } else if let Some(text) = message.downcast_ref::<&'static str>() {
       self.sink.lock().unwrap().push((*text).to_string());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -62,14 +71,24 @@ struct SpawningParent {
 }
 
 impl Actor for SpawningParent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let sink = Arc::clone(&self.sink);
     let child_props =
       Props::new(move || SelfSendingControlActor { sink: Arc::clone(&sink) }).with_dispatcher(self.dispatcher);
     context.actor_of(child_props, "child").expect("configured control-aware dispatcher must succeed");
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn run_control_aware_dispatcher_case(dispatcher_key: &'static str) {
@@ -314,9 +333,13 @@ fn unbounded_mailbox_kind_with_finite_capacity_unstashes_without_dead_letters() 
   }
 
   impl Actor for StashingActor {
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       let Some(text) = message.downcast_ref::<&'static str>() else {
-        return;
+        return Ok(());
       };
       if *text == "flush" {
         self.stashing = false;
@@ -325,7 +348,8 @@ fn unbounded_mailbox_kind_with_finite_capacity_unstashes_without_dead_letters() 
         context.stash();
       } else {
         self.delivered.lock().unwrap().push((*text).to_string());
-      }
+      };
+      Ok(())
     }
   }
 
@@ -370,10 +394,15 @@ fn default_mailbox_with_bounded_definition_enforces_capacity_without_explicit_ki
   struct RecordingActor(Arc<Mutex<Vec<String>>>);
 
   impl Actor for RecordingActor {
-    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         self.0.lock().unwrap().push((*text).to_string());
-      }
+      };
+      Ok(())
     }
   }
 

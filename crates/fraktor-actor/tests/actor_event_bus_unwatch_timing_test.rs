@@ -36,8 +36,13 @@ struct ForwardActor {
 }
 
 impl Actor for ForwardActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.tell(&self.target, message);
+    Ok(())
   }
 }
 

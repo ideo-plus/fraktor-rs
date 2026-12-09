@@ -69,15 +69,25 @@ fn text_of(message: &Message) -> &'static str {
 struct BecomerOneFrame;
 
 impl Actor for BecomerOneFrame {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.change_behavior(|context: &mut ActorContext<'_>, message: Message| {
       let reply = String::from(text_of(&message));
       context.sender().tell(reply, context.self_ref());
+      Ok(())
     });
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.sender().tell(String::from("FAILURE"), context.self_ref());
+    Ok(())
   }
 }
 
@@ -88,17 +98,27 @@ impl Actor for BecomerOneFrame {
 struct BecomerFourFramesDiscarding;
 
 impl Actor for BecomerFourFramesDiscarding {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     for i in 1..=4_u32 {
       context.change_behavior(move |context: &mut ActorContext<'_>, message: Message| {
         let reply = format!("{i}:{}", text_of(&message));
         context.sender().tell(reply, context.self_ref());
+        Ok(())
       });
     }
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.sender().tell(String::from("FAILURE"), context.self_ref());
+    Ok(())
   }
 }
 
@@ -112,17 +132,27 @@ impl Actor for BecomerFourFramesDiscarding {
 struct BecomerStackedOnce;
 
 impl Actor for BecomerStackedOnce {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.push_behavior(|context: &mut ActorContext<'_>, message: Message| {
       let reply = format!("pigdog:{}", text_of(&message));
       context.sender().tell(reply, context.self_ref());
       context.pop_behavior();
+      Ok(())
     });
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let reply = format!("badass:{}", text_of(&message));
     context.sender().tell(reply, context.self_ref());
+    Ok(())
   }
 }
 
@@ -134,18 +164,28 @@ impl Actor for BecomerStackedOnce {
 struct BecomerFourFramesStacked;
 
 impl Actor for BecomerFourFramesStacked {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     for i in 1..=4_u32 {
       context.push_behavior(move |context: &mut ActorContext<'_>, message: Message| {
         let reply = format!("{i}:{}", text_of(&message));
         context.sender().tell(reply, context.self_ref());
         context.pop_behavior();
+        Ok(())
       });
     }
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.sender().tell(String::from("FAILURE"), context.self_ref());
+    Ok(())
   }
 }
 
@@ -154,16 +194,22 @@ impl Actor for BecomerFourFramesStacked {
 struct SwapToEcho;
 
 impl Actor for SwapToEcho {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "init" {
       context.sender().tell(String::from("init"), context.self_ref());
     } else if message == "swap" {
       context.change_behavior(|context: &mut ActorContext<'_>, message: Message| {
         if let Some(text) = message.downcast_ref::<&'static str>() {
           context.sender().tell((*text).to_string(), context.self_ref());
-        }
+        };
+        Ok(())
       });
-    }
+    };
+    Ok(())
   }
 }
 
@@ -172,7 +218,11 @@ impl Actor for SwapToEcho {
 struct SwapAndRevert;
 
 impl Actor for SwapAndRevert {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "init" {
       context.sender().tell(String::from("init"), context.self_ref());
     } else if message == "swap" {
@@ -181,9 +231,11 @@ impl Actor for SwapAndRevert {
           context.sender().tell(String::from("swapped"), context.self_ref());
         } else if message == "revert" {
           context.pop_behavior();
-        }
+        };
+        Ok(())
       });
-    }
+    };
+    Ok(())
   }
 }
 
@@ -196,7 +248,11 @@ impl Actor for SwapAndRevert {
 struct SwapThenCrash;
 
 impl Actor for SwapThenCrash {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "state" {
       context.sender().tell(String::from("0"), context.self_ref());
     } else if message == "swap" {
@@ -207,10 +263,12 @@ impl Actor for SwapThenCrash {
           context.sender().tell(String::from("swapped"), context.self_ref());
         } else if message == "crash" {
           panic!("{CRASH_MESSAGE}");
-        }
+        };
+        Ok(())
       });
       context.sender().tell(String::from("swapped"), context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -226,21 +284,32 @@ impl Actor for SwapThenCrash {
 struct PushFromRunningFrame;
 
 impl Actor for PushFromRunningFrame {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.push_behavior(|context: &mut ActorContext<'_>, message: Message| {
       if message == "go" {
         context.push_behavior(|context: &mut ActorContext<'_>, message: Message| {
           if message == "go" {
             context.sender().tell(String::from("inner"), context.self_ref());
-          }
+          };
+          Ok(())
         });
         context.sender().tell(String::from("outer"), context.self_ref());
-      }
+      };
+      Ok(())
     });
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.sender().tell(String::from("receive"), context.self_ref());
+    Ok(())
   }
 }
 
@@ -251,11 +320,15 @@ impl Actor for PushFromRunningFrame {
 struct ChangeFromRunningFrame;
 
 impl Actor for ChangeFromRunningFrame {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.push_behavior(|context: &mut ActorContext<'_>, message: Message| {
       if message == "below" {
         context.sender().tell(String::from("below"), context.self_ref());
-      }
+      };
+      Ok(())
     });
     context.push_behavior(|context: &mut ActorContext<'_>, message: Message| {
       if message == "swap" {
@@ -263,15 +336,23 @@ impl Actor for ChangeFromRunningFrame {
           if message == "top" {
             context.sender().tell(String::from("top"), context.self_ref());
             context.pop_behavior();
-          }
+          };
+          Ok(())
         });
         context.sender().tell(String::from("swapped"), context.self_ref());
-      }
+      };
+      Ok(())
     });
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.sender().tell(String::from("receive"), context.self_ref());
+    Ok(())
   }
 }
 
@@ -280,22 +361,33 @@ impl Actor for ChangeFromRunningFrame {
 struct PopFromRunningFrame;
 
 impl Actor for PopFromRunningFrame {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.push_behavior(|context: &mut ActorContext<'_>, message: Message| {
       if message == "below" {
         context.sender().tell(String::from("below"), context.self_ref());
-      }
+      };
+      Ok(())
     });
     context.push_behavior(|context: &mut ActorContext<'_>, message: Message| {
       if message == "pop" {
         context.sender().tell(String::from("top"), context.self_ref());
         context.pop_behavior();
-      }
+      };
+      Ok(())
     });
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.sender().tell(String::from("receive"), context.self_ref());
+    Ok(())
   }
 }
 
@@ -307,20 +399,31 @@ impl Actor for PopFromRunningFrame {
 struct MultiOpFromRunningFrame;
 
 impl Actor for MultiOpFromRunningFrame {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.push_behavior(|context: &mut ActorContext<'_>, message: Message| {
       if message == "go" {
         context.push_behavior(|context: &mut ActorContext<'_>, _message: Message| {
           context.sender().tell(String::from("inner"), context.self_ref());
+          Ok(())
         });
         context.pop_behavior();
         context.sender().tell(String::from("outer"), context.self_ref());
-      }
+      };
+      Ok(())
     });
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.sender().tell(String::from("receive"), context.self_ref());
+    Ok(())
   }
 }
 
@@ -330,16 +433,26 @@ impl Actor for MultiOpFromRunningFrame {
 struct SteadyFrame;
 
 impl Actor for SteadyFrame {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.push_behavior(|context: &mut ActorContext<'_>, message: Message| {
       let reply = format!("steady:{}", text_of(&message));
       context.sender().tell(reply, context.self_ref());
+      Ok(())
     });
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let reply = format!("receive:{}", text_of(&message));
     context.sender().tell(reply, context.self_ref());
+    Ok(())
   }
 }
 

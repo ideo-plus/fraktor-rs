@@ -112,7 +112,13 @@ fn assert_failure_message_contains(expected_hint: &str, block: impl FnOnce() + s
 struct EmptyActor;
 
 impl Actor for EmptyActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 // The inline `TestActor.AutoPilot` of the original: forward every message to
@@ -188,12 +194,21 @@ fn restart_a_failing_child_if_the_given_supervisor_says_so() {
   }
 
   impl Actor for FailingActor {
-    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    fn receive(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      _message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       panic!("simulated failure");
     }
 
-    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+    fn post_restart(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      _reason: &FailureCause,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       self.restarts.fetch_add(1, Ordering::SeqCst);
+      Ok(())
     }
   }
 

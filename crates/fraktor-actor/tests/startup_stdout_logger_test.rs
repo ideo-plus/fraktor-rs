@@ -141,10 +141,11 @@ fn start_default_loggers_must_publish_logger_started_and_default_loggers_started
       &mut self,
       _context: &mut fraktor_actor_kernel::kernel::actor::ActorContext<'_>,
       message: fraktor_actor_kernel::kernel::message::Message,
-    ) {
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if let Some(debug) = message.downcast_ref::<fraktor_actor_kernel::kernel::actor::logging::Debug>() {
         self.seen.lock().unwrap().push((debug.log_source().to_string(), debug.message().to_string()));
-      }
+      };
+      Ok(())
     }
   }
 
@@ -154,10 +155,11 @@ fn start_default_loggers_must_publish_logger_started_and_default_loggers_started
       &mut self,
       context: &mut fraktor_actor_kernel::kernel::actor::ActorContext<'_>,
       message: fraktor_actor_kernel::kernel::message::Message,
-    ) {
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if message.is::<fraktor_actor_kernel::kernel::actor::logging::InitializeLogger>() {
         context.sender().tell(fraktor_actor_kernel::kernel::actor::logging::LoggerInitialized, context.self_ref());
-      }
+      };
+      Ok(())
     }
   }
 
@@ -206,10 +208,11 @@ fn start_default_loggers_must_write_error_to_stderr_when_a_logger_fails_to_start
       &mut self,
       context: &mut fraktor_actor_kernel::kernel::actor::ActorContext<'_>,
       message: fraktor_actor_kernel::kernel::message::Message,
-    ) {
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if message.is::<fraktor_actor_kernel::kernel::actor::logging::InitializeLogger>() {
         context.sender().tell("not-initialized", context.self_ref());
-      }
+      };
+      Ok(())
     }
   }
 
@@ -284,14 +287,20 @@ fn actor_system_startup_failure_terminates_half_started_system() {
   }
 
   impl Actor for StopTracker {
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if message.is::<InitializeLogger>() && self.reply {
         context.tell(&context.sender(), LoggerInitialized);
-      }
+      };
+      Ok(())
     }
 
-    fn post_stop(&mut self) {
+    fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       self.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+      Ok(())
     }
   }
 

@@ -35,7 +35,13 @@ use fraktor_testkit::test_kit::ReceiveWhile;
 struct IgnoringActor;
 
 impl Actor for IgnoringActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn expect_unhandled_debug(spec: &mut FraktorSpec, sender: &ActorRef, recipient: &ActorRef, expected_class: i32) {
@@ -153,9 +159,14 @@ fn unhandled_delivery_names_the_sender_as_its_reference_prints_itself() {
 struct MakeDetachedRef;
 
 impl Actor for MakeDetachedRef {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let stopped = message.downcast_ref::<ActorRef>().unwrap();
     context.sender().tell(context.stopped_noop_ref(stopped), context.self_ref());
+    Ok(())
   }
 }
 

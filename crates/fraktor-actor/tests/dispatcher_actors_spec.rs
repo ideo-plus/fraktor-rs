@@ -69,21 +69,31 @@ impl CountDownLatch {
 struct SlowActor(CountDownLatch);
 
 impl Actor for SlowActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<i32>().is_some() {
       std::thread::sleep(Duration::from_millis(50));
       self.0.count_down();
-    }
+    };
+    Ok(())
   }
 }
 
 struct FastActor(CountDownLatch);
 
 impl Actor for FastActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<i32>().is_some() {
       self.0.count_down();
-    }
+    };
+    Ok(())
   }
 }
 

@@ -267,41 +267,56 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     assert!(message != "fail", "receive failed");
     self.shared.lock().unwrap().ran_user_message = true;
+    Ok(())
   }
 
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &crate::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let panics = {
       let mut script = self.shared.lock().unwrap();
       script.pre_hooks.push(self.instance);
       script.restarts.front().is_some_and(|&(_, pre_panics)| pre_panics)
     };
     assert!(!panics, "pre_restart failed");
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let ok = {
       let mut script = self.shared.lock().unwrap();
       script.post_hooks.push(self.instance);
       script.restarts.pop_front().is_none_or(|(ok, _)| ok)
     };
     assert!(ok, "post_restart failed");
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     // The parent's child record is still present when the final hook runs.
     let requests =
       self.tables.upgrade().and_then(|tables| restart_requests(&tables, &self.parent, &context.self_ref()));
     let mut script = self.shared.lock().unwrap();
     script.stop_hooks.push(self.instance);
     script.restart_requests_at_stop = requests;
+    Ok(())
   }
 }
 

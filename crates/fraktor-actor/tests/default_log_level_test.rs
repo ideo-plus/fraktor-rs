@@ -50,12 +50,21 @@ struct Logged {
 }
 
 impl Actor for Logged {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.receive = Some(LoggingReceive::apply_with_level(context, self.level, Box::new(Accept)));
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.receive.as_mut().expect("pre_start installs the receive").receive(context, message);
+    Ok(())
   }
 }
 

@@ -130,16 +130,25 @@ struct Target {
 }
 
 impl Actor for Target {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(period) = self.period {
       context.set_receive_timeout(ReceiveTimeoutSetting::Finite(period));
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<ReceiveTimeout>() {
       self.timeouts.fetch_add(1, Ordering::Relaxed);
-    }
+    };
+    Ok(())
   }
 
   fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
@@ -217,10 +226,15 @@ struct Observer {
 }
 
 impl Actor for Observer {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let read = || answer(&self.target, self.read);
     let seen = if self.concurrent { std::thread::scope(|scope| scope.spawn(read).join().unwrap()) } else { read() };
     *self.seen.lock().unwrap() = Some(seen);
+    Ok(())
   }
 }
 
@@ -513,19 +527,32 @@ impl Counted {
 }
 
 impl Actor for Counted {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(!self.shared.fail_start.load(Ordering::SeqCst), "the start fails");
     if let Some(period) = self.shared.period {
       context.set_receive_timeout(ReceiveTimeoutSetting::Finite(period));
-    }
+    };
+    Ok(())
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(!self.shared.fail_restart.load(Ordering::SeqCst), "the restart fails");
-    self.pre_start(context);
+    self.pre_start(context)?;
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<ReceiveTimeout>() {
       self.shared.timeouts.fetch_add(1, Ordering::SeqCst);
     } else if message.is::<Work>() {
@@ -539,7 +566,8 @@ impl Actor for Counted {
       context.stop(&me);
     } else if message.is::<Fail>() {
       panic!("the test fails the actor");
-    }
+    };
+    Ok(())
   }
 
   fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
@@ -554,7 +582,13 @@ impl Actor for Counted {
 struct Parent;
 
 impl Actor for Parent {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// Watches the actor and keeps whether the handle was marked when it learnt
@@ -565,10 +599,15 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<Terminated>() {
       *self.seen.lock().unwrap() = Some(self.handle.is_terminated());
-    }
+    };
+    Ok(())
   }
 }
 

@@ -8,6 +8,7 @@ import unittest
 
 
 ACTOR = """
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext};
 use fraktor_actor_kernel::kernel::message::Message;
 
@@ -18,7 +19,7 @@ pub struct ExternalActor;
 def actor_impl(extra=""):
     return f"""
 impl Actor for ExternalActor {{
-    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {{}}
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {{ Ok(()) }}
     {extra}
 }}
 """

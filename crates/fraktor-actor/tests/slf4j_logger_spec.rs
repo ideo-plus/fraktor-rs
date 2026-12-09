@@ -104,7 +104,11 @@ struct LogProducer {
 }
 
 impl Actor for LogProducer {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(Fail(text)) = message.downcast_ref::<Fail>() {
       self.log.error::<_, &str>(Arc::new(RuntimeException(text)), text, &[]);
     } else if let Some(WithParameters(template, x, y)) = message.downcast_ref::<WithParameters>() {
@@ -115,7 +119,8 @@ impl Actor for LogProducer {
       self.log.set_mdc(Some(mdc));
       self.log.log::<&str>(LogLevel::Info, text, &[]);
       self.log.clear_mdc();
-    }
+    };
+    Ok(())
   }
 }
 

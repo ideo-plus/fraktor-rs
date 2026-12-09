@@ -23,6 +23,7 @@ use fraktor_actor_kernel::kernel::actor::dispatch_settings::{MailboxRequirement,
 use fraktor_actor_kernel::kernel::actor::logging::{
   Debug, Error, Info, InitializeLogger, LogEvent, LoggerInitialized, Mdc, Warning,
 };
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext};
 use fraktor_actor_kernel::kernel::message::Message;
 use tracing_core::metadata::Level;
@@ -138,14 +139,15 @@ impl Actor for TracingLogger {
     Some(MailboxRequirement::Semantics(MailboxSemantics::Logger))
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let path = context.self_ref().path();
     let address = path.root().address();
     let uid = context.system().uid().to_string();
     self.system = Some(SystemOrigin { name: String::from(address.system()), address: address.to_string(), uid });
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     // Anything else is unhandled, as Pekko's partial `receive` leaves it.
     if let Some(event) = message.downcast_ref::<Error>() {
       self.log(Level::ERROR, event);
@@ -166,6 +168,7 @@ impl Actor for TracingLogger {
     } else {
       context.unhandled(message);
     }
+    Ok(())
   }
 }
 

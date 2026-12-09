@@ -40,11 +40,21 @@ enum Creation {
 }
 struct Child(Creation);
 impl Actor for Child {
-  fn pre_start(&mut self, _: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert_ne!(self.0, Creation::BadStart, "injected pre_start failure");
+    Ok(())
   }
 
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 #[derive(Default)]
@@ -55,7 +65,11 @@ struct Observations {
 struct Parent(Arc<Mutex<Observations>>);
 struct Query;
 impl Actor for Parent {
-  fn receive(&mut self, ctx: &mut ActorContext<'_>, msg: Message) {
+  fn receive(
+    &mut self,
+    ctx: &mut ActorContext<'_>,
+    msg: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(&(slot, mode)) = msg.downcast_ref::<(usize, Creation)>() {
       let props = Props::new(move || {
         assert_ne!(mode, Creation::BadFactory, "injected factory failure");
@@ -64,7 +78,8 @@ impl Actor for Parent {
       self.0.lock().unwrap().created = ctx.actor_of(props, NAMES[slot]).ok();
     } else if msg.is::<Query>() {
       self.0.lock().unwrap().children = NAMES.iter().map(|name| ctx.child(name)).collect();
-    }
+    };
+    Ok(())
   }
 }
 
