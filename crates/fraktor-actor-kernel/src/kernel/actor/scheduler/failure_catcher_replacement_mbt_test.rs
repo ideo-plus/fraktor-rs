@@ -139,18 +139,23 @@ fn observe() -> Vec<String> {
 /// How what the observer saw differs from the run's states, or `None`. Each
 /// state is what had happened by then, so each is a prefix of `seen`, and the
 /// last is all of it.
-fn difference(seen: &[String], states: &[State]) -> Option<String> {
-  if let Some(state) = states.iter().find(|state| !seen.starts_with(&state.log)) {
-    return Some(format!("the trace state {:?} is not what happened first: {seen:?}", state.log));
+fn difference(seen: &[String], states: &[State]) -> Result<(), String> {
+  for state in states {
+    if !seen.starts_with(&state.log) {
+      return Err(format!("the trace state {:?} is not what happened first: {seen:?}", state.log));
+    }
   }
   let last = &states.last().expect("the run has states").log;
-  (seen != last.as_slice()).then(|| format!("the run ends at {last:?}, the scheduler at {seen:?}"))
+  if seen != last.as_slice() {
+    return Err(format!("the run ends at {last:?}, the scheduler at {seen:?}"));
+  }
+  Ok(())
 }
 
 #[test]
 fn failure_catcher_replacement_replay() {
   let seen = observe();
-  if let Some(difference) = difference(
+  if let Err(difference) = difference(
     &seen,
     &states(include_str!("../../../../../fraktor-actor/tests/failure_catcher_replacement_traces.json")),
   ) {
@@ -169,6 +174,7 @@ fn failure_catcher_replacement_replay_rejects_the_drops_under_the_lock_mutant() 
     &states(include_str!(
       "../../../../../fraktor-actor/tests/failure_catcher_replacement_drops_under_the_lock_traces.json"
     )),
-  );
+  )
+  .err();
   assert!(difference.as_deref().is_some_and(|text| text.starts_with("the trace state")), "{difference:?}");
 }

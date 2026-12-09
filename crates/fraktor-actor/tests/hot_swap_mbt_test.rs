@@ -231,7 +231,15 @@ fn constructions(rows: &[Row]) -> VecDeque<Vec<Call>> {
     match row.name() {
       | "ctorBecomeWith" => calls.push(row.call()),
       | "finishConstructWith" => all.push_back(std::mem::take(&mut calls)),
-      | _ => {},
+      | "init"
+      | "beginReceiveWith"
+      | "becomeInReceiveWith"
+      | "unbecomeInReceiveWith"
+      | "finishReceive"
+      | "failAndRestartWith"
+      | "failAndResume"
+      | "stopActor" => {},
+      | other => panic!("unexpected action: {other}"),
     }
   }
   all

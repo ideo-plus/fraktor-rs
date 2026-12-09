@@ -55,23 +55,27 @@ impl Subscriber<i32> for RecordingSubscriber {
 fn virtual_publisher_runs_replay() {
   // Witness 1: subscribeBeforeRegisterAttachesOnceTest (SCN-SVP-001)
   let vp1 = Arc::new(VirtualPublisher::<i32>::new());
-  assert_eq!(vp1.state_name(), "Empty");
   let s1 = Arc::new(RecordingSubscriber::default());
-  vp1.subscribe(s1.clone());
-  assert_eq!(vp1.state_name(), "HasSubscriber");
-  assert_eq!(s1.on_subscribe_count.load(Ordering::SeqCst), 0);
-
-  let pub1 = ActorOutputBoundary::<i32>::new();
-  vp1.register_publisher(pub1);
-  assert_eq!(vp1.state_name(), "Inert");
-  assert_eq!(vp1.real_subscriber_count(), 1);
-  assert_eq!(s1.on_subscribe_count.load(Ordering::SeqCst), 1);
-
   let s2 = Arc::new(RecordingSubscriber::default());
-  vp1.subscribe(s2.clone());
-  assert_eq!(vp1.state_name(), "Inert");
-  assert_eq!(vp1.real_subscriber_count(), 1);
-  assert_eq!(vp1.rejected_subscribers(), 1);
+  let witness1_steps = [
+    ("initial", "Empty", 0, 0),
+    ("subscribe_first", "HasSubscriber", 0, 0),
+    ("register_publisher", "Inert", 1, 0),
+    ("subscribe_second", "Inert", 1, 1),
+  ];
+  for (step, expected_state, expected_real, expected_rejected) in witness1_steps {
+    match step {
+      | "initial" => {},
+      | "subscribe_first" => vp1.subscribe(s1.clone()),
+      | "register_publisher" => vp1.register_publisher(ActorOutputBoundary::<i32>::new()),
+      | "subscribe_second" => vp1.subscribe(s2.clone()),
+      | other => panic!("unexpected step: {other}"),
+    }
+    assert_eq!(vp1.state_name(), expected_state);
+    assert_eq!(vp1.real_subscriber_count(), expected_real);
+    assert_eq!(vp1.rejected_subscribers(), expected_rejected);
+  }
+  assert_eq!(s1.on_subscribe_count.load(Ordering::SeqCst), 1);
   assert_eq!(s2.on_error_count.load(Ordering::SeqCst), 1);
 
   // Witness 2: registerBeforeSubscribeAttachesOnceTest (SCN-SVP-002)

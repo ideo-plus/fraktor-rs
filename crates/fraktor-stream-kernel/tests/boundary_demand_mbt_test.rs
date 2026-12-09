@@ -99,6 +99,7 @@ fn boundary_demand_runs_replay() {
   assert_eq!(input.budget().buffered, 0);
   for elem in 1..=4 {
     input.receive_next(elem).expect("within requested budget");
+    assert_eq!(input.budget().buffered, u32::try_from(elem).expect("positive element index"));
   }
   assert_eq!(input.budget().buffered, 4);
   assert_eq!(input.total_received(), 4);

@@ -1,5 +1,11 @@
 {
   "spec": "crates/fraktor-stream-kernel/specs/virtual_publisher.qnt",
+  "source": "crates/fraktor-stream-kernel/tests/virtual_publisher_mbt_test.rs",
+  "layer": "runtime",
+  "target_crate": "fraktor-stream-kernel",
+  "role": "positive",
+  "mode": "quint-connect",
+  "negative_controls": ["stream-virtual-publisher-mutants"],
   "package": "fraktor-stream-kernel",
   "target": "virtual_publisher_mbt_test",
   "job": "check",

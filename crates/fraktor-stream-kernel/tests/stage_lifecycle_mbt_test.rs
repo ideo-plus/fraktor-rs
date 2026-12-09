@@ -82,53 +82,66 @@ fn observe(interpreter: &GraphInterpreter) -> ExpectedLifecycle {
 fn stage_lifecycle_runs_replay_on_interpreter() {
   // Witness 1: normalPortCloseFinalizesStageTest (SCN-SSL-001)
   let (mut interp, pre, post) = make_middle_stage_interpreter();
-  assert_eq!(
-    observe(&interp),
-    ExpectedLifecycle {
-      started: false,
-      pre_start_count: 0,
-      post_stop_count: 0,
-      keep_going: false,
-      finalized: false,
-      active_ports: 2,
+  let witness1_steps: &[(&str, ExpectedLifecycle)] = &[
+    (
+      "initial",
+      ExpectedLifecycle {
+        started: false,
+        pre_start_count: 0,
+        post_stop_count: 0,
+        keep_going: false,
+        finalized: false,
+        active_ports: 2,
+      },
+    ),
+    (
+      "init",
+      ExpectedLifecycle {
+        started: true,
+        pre_start_count: 1,
+        post_stop_count: 0,
+        keep_going: false,
+        finalized: false,
+        active_ports: 2,
+      },
+    ),
+    (
+      "cancel_inlet",
+      ExpectedLifecycle {
+        started: true,
+        pre_start_count: 1,
+        post_stop_count: 0,
+        keep_going: false,
+        finalized: false,
+        active_ports: 1,
+      },
+    ),
+    (
+      "complete_outlet",
+      ExpectedLifecycle {
+        started: true,
+        pre_start_count: 1,
+        post_stop_count: 1,
+        keep_going: false,
+        finalized: true,
+        active_ports: 0,
+      },
+    ),
+  ];
+  for &(step, expected) in witness1_steps {
+    match step {
+      | "initial" => {},
+      | "init" => interp.init(),
+      | "cancel_inlet" => {
+        interp.with_stage_context(1, |cx| cx.cancel(InletId::new(0), None));
+      },
+      | "complete_outlet" => {
+        interp.with_stage_context(1, |cx| cx.complete(OutletId::new(0)));
+      },
+      | other => panic!("unexpected step: {other}"),
     }
-  );
-  interp.init();
-  assert_eq!(
-    observe(&interp),
-    ExpectedLifecycle {
-      started: true,
-      pre_start_count: 1,
-      post_stop_count: 0,
-      keep_going: false,
-      finalized: false,
-      active_ports: 2,
-    }
-  );
-  interp.with_stage_context(1, |cx| cx.cancel(InletId::new(0), None));
-  assert_eq!(
-    observe(&interp),
-    ExpectedLifecycle {
-      started: true,
-      pre_start_count: 1,
-      post_stop_count: 0,
-      keep_going: false,
-      finalized: false,
-      active_ports: 1,
-    }
-  );
-  interp.with_stage_context(1, |cx| cx.complete(OutletId::new(0)));
-  assert_eq!(
-    observe(&interp),
-    ExpectedLifecycle {
-      started: true,
-      pre_start_count: 1,
-      post_stop_count: 1,
-      keep_going: false,
-      finalized: true,
-      active_ports: 0,
-    }
-  );
+    assert_eq!(observe(&interp), expected);
+  }
   assert_eq!(pre.load(Ordering::SeqCst), 1);
   assert_eq!(post.load(Ordering::SeqCst), 1);
 
