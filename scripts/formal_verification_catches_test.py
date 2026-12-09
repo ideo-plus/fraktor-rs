@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Fail-First unit tests for formal-verification catch validation, aggregation, and extraction."""
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+
+import formal_verification_catches as fvc  # noqa: E402
+from formal_verification_catches_extract import extract_from_runs  # noqa: E402
+
+
+def _base_record(**overrides: Any) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "id": "2026-12-09-sample-catch",
+        "detected_at": "2026-12-09",
+        "summary": "sample formal verification catch",
+        "detection_stage": "dev",
+        "detection_method": "quint-verify",
+        "target": "crates/fraktor-actor/specs/sample.qnt",
+        "prevented_before_merge": True,
+        "is_negative_control": False,
+        "issue": 2155,
+        "pr": None,
+        "evidence": {
+            "detail": "quint verify caught an invariant violation",
+            "command": "quint verify crates/fraktor-actor/specs/sample.qnt",
+        },
+    }
+    record.update(overrides)
+    return record
+
+
+class LiveLedgerAggregationTests(unittest.TestCase):
+    """Fail-First verification against the real initial records checked into the repo."""
+
+    def test_live_records_validate_and_aggregate_exact_n_over_m(self) -> None:
+        records = fvc.load_records(fvc.DEFAULT_DIR)
+        self.assertGreaterEqual(len(records), 4)
+        ids = {r.id for r in records}
+        expected_ids = {
+            "2026-12-07-issue-1742-quint-verify-deadlock",
+            "2026-12-08-pr-2132-lean-charon-token-bucket-path",
+            "2026-12-08-issue-2107-merge-group-mbt-event-stream",
+            "2026-12-08-issue-2037-typed-context-log-noop",
+        }
+        self.assertTrue(expected_ids.issubset(ids), f"missing initial records: {expected_ids - ids}")
+
+        summary = fvc.summarize_records(records)
+        m = summary["metrics"]
+        self.assertEqual(m["m_total_defects"], len(records))
+        self.assertGreaterEqual(m["n_formal_prevented"], 3)
+        self.assertGreaterEqual(m["post_merge_total"], 1)
+        self.assertEqual(summary["by_stage"]["dev"]["formal_prevented"], 1)
+        self.assertEqual(summary["by_stage"]["ci-pr"]["formal_prevented"], 1)
+        self.assertEqual(summary["by_stage"]["ci-merge-group"]["formal_prevented"], 1)
+        self.assertEqual(summary["by_stage"]["post-merge"]["formal_prevented"], 0)
+
+        markdown = fvc.render_markdown(summary)
+        self.assertIn(f"**`{m['n_formal_prevented']}/{m['m_total_defects']}`**", markdown)
+        self.assertIn(f"| `quint-test` | `0/{m['m_total_defects']}` | `0/{m['m_total_defects']}` |", markdown)
+
+    def test_cli_check_and_report_json_roundtrip(self) -> None:
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = fvc.main(["check"])
+        self.assertEqual(rc, 0)
+        self.assertIn("records valid", out.getvalue())
+
+        json_out = io.StringIO()
+        with redirect_stdout(json_out):
+            rc = fvc.main(["report", "--format", "json"])
+        self.assertEqual(rc, 0)
+        payload = json.loads(json_out.getvalue())
+        self.assertIn("metrics", payload)
+        self.assertEqual(payload["metrics"]["ratio"], f"{payload['metrics']['n_formal_prevented']}/{payload['metrics']['m_total_defects']}")
+
+
+class PeriodAndEmptyAggregationTests(unittest.TestCase):
+    def test_period_filtering_counts_excluded_and_empty_safely(self) -> None:
+        r1 = fvc.parse_record(_base_record(id="2026-12-01-early", detected_at="2026-12-01"), "2026-12-01-early", "r1.json")
+        r2 = fvc.parse_record(
+            _base_record(
+                id="2026-12-05-mid-other",
+                detected_at="2026-12-05",
+                detection_stage="ci-pr",
+                detection_method="other",
+            ),
+            "2026-12-05-mid-other",
+            "r2.json",
+        )
+        r3 = fvc.parse_record(_base_record(id="2026-12-09-late", detected_at="2026-12-09"), "2026-12-09-late", "r3.json")
+
+        mid = fvc.summarize_records([r1, r2, r3], since=date(2026, 12, 2), until=date(2026, 12, 8))
+        self.assertEqual(mid["metrics"]["ratio"], "0/1")
+        self.assertEqual(mid["metrics"]["pre_merge_other"], 1)
+        self.assertEqual(mid["metrics"]["excluded_by_period"], 2)
+
+        empty = fvc.summarize_records([r1, r2, r3], since=date(2027, 1, 1), until=date(2027, 1, 31))
+        self.assertEqual(empty["metrics"]["ratio"], "0/0")
+        self.assertIsNone(empty["metrics"]["rate"])
+        self.assertEqual(empty["metrics"]["percent"], "N/A")
+        self.assertIn("記録なし (0/0)", fvc.render_markdown(empty))
+
+
+class SchemaValidationNegativeTests(unittest.TestCase):
+    """Fail-First negative tests ensuring invalid records and negative controls are rejected."""
+
+    def test_rejects_negative_control_record(self) -> None:
+        raw = _base_record(is_negative_control=True)
+        with self.assertRaises(fvc.ValidationError):
+            fvc.parse_record(raw, raw["id"], "neg.json")
+
+    def test_rejects_stage_and_prevented_mismatch(self) -> None:
+        post_true = _base_record(detection_stage="post-merge", prevented_before_merge=True)
+        with self.assertRaises(fvc.ValidationError):
+            fvc.parse_record(post_true, post_true["id"], "post_true.json")
+
+        dev_false = _base_record(detection_stage="dev", prevented_before_merge=False)
+        with self.assertRaises(fvc.ValidationError):
+            fvc.parse_record(dev_false, dev_false["id"], "dev_false.json")
+
+    def test_rejects_invalid_enums_unknown_keys_and_id_mismatch(self) -> None:
+        for bad in (
+            _base_record(detection_stage="nightly"),
+            _base_record(detection_method="miri"),
+            _base_record(extra_field="nope"),
+            _base_record(detected_at="2026-02-30"),
+            _base_record(issue=None, pr=None),
+            _base_record(evidence={"detail": "no primary reference"}),
+            _base_record(evidence={"detail": "bad sha", "commit": "not-a-sha"}),
+            _base_record(evidence={"detail": "bad url", "url": "http://insecure.example"}),
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(fvc.ValidationError):
+                    fvc.parse_record(bad, bad["id"], "bad.json")
+
+        mismatch = _base_record(id="2026-12-09-actual-id")
+        with self.assertRaises(fvc.ValidationError):
+            fvc.parse_record(mismatch, "2026-12-09-different-file", "2026-12-09-different-file.json")
+
+    def test_rejects_legacy_single_file_and_cli_exits_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            records_dir = root / "formal-verification-catches"
+            records_dir.mkdir()
+            (root / fvc.LEGACY_SINGLE_FILE).write_text("[]\n", encoding="utf-8")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                rc = fvc.main(["check", "--dir", str(records_dir)])
+            self.assertEqual(rc, 1)
+            self.assertIn("使用禁止", err.getvalue())
+
+
+class CandidateExtractionTests(unittest.TestCase):
+    def test_classifies_formal_candidates_and_excludes_timeouts_and_non_formal(self) -> None:
+        runs = [
+            {
+                "databaseId": 48018661195,
+                "workflowName": "Main PR CI",
+                "name": "Main PR CI merge group",
+                "event": "merge_group",
+                "headBranch": "gh-readonly-queue/main/pr-2102",
+                "headSha": "f78f3c98233a",
+                "createdAt": "2026-12-08T08:20:34Z",
+                "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/48018661195",
+                "jobs": [{"name": "Run CI / quint (mbt)", "conclusion": "failure"}],
+                "log_text": "Specification and implementation states diverge / State invariant failed",
+            },
+            {
+                "databaseId": 48096090789,
+                "workflowName": "Lean Verify",
+                "name": "Lean Verify",
+                "event": "pull_request",
+                "headBranch": "j5ik2o/seapen-2",
+                "headSha": "c9411fdcf36d",
+                "createdAt": "2026-12-08T15:38:43Z",
+                "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/48096090789",
+                "jobs": [{"name": "Lean proofs", "conclusion": "failure"}],
+                "log_text": "warning: failed to resolve item path",
+            },
+            {
+                "databaseId": 48178753077,
+                "workflowName": "Quint Verify",
+                "name": "Quint Verify",
+                "event": "pull_request",
+                "headBranch": "j5ik2o/tang-2",
+                "headSha": "e624283a2e88",
+                "createdAt": "2026-12-08T22:39:45Z",
+                "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/48178753077",
+                "jobs": [{"name": "Quint Verify (Full, changed specs)", "conclusion": "failure"}],
+                "log_text": "ERROR: failure_cause.qnt timed out after 120s | 124 | TIMEOUT |",
+            },
+            {
+                "databaseId": 99999999999,
+                "workflowName": "Review Thread Resolution",
+                "name": "Review Thread Resolution",
+                "event": "pull_request",
+                "headBranch": "topic",
+                "headSha": "abcdef1",
+                "createdAt": "2026-12-08T10:00:00Z",
+                "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/99999999999",
+                "jobs": [{"name": "Check unresolved comments", "conclusion": "failure"}],
+                "log_text": "1 unresolved review thread",
+            },
+        ]
+
+        report = extract_from_runs(runs)
+        self.assertEqual(report["scanned_runs"], 4)
+        self.assertEqual(report["candidates_count"], 2)
+        self.assertEqual(report["excluded_count"], 1)
+        self.assertEqual(report["ignored_non_formal_count"], 1)
+
+        by_id = {c["run_id"]: c for c in report["candidates"]}
+        self.assertEqual(by_id[48018661195]["detection_stage"], "ci-merge-group")
+        self.assertEqual(by_id[48018661195]["detection_method"], "mbt")
+        self.assertEqual(by_id[48096090789]["detection_stage"], "ci-pr")
+        self.assertEqual(by_id[48096090789]["detection_method"], "lean")
+
+        self.assertEqual(report["excluded"][0]["run_id"], 48178753077)
+        self.assertEqual(report["excluded"][0]["exclusion_reason"], "timeout")
+
+    def test_cli_extract_candidates_from_input_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "runs.json"
+            sample.write_text(
+                json.dumps([
+                    {
+                        "databaseId": 12345,
+                        "workflowName": "Quint Verify",
+                        "event": "pull_request",
+                        "headBranch": "fix/spec",
+                        "headSha": "deadbeef",
+                        "createdAt": "2026-12-09T01:00:00Z",
+                        "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/12345",
+                        "log_text": "state invariant 1 violated",
+                    }
+                ]),
+                encoding="utf-8",
+            )
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = fvc.main(["extract-candidates", "--input", str(sample), "--format", "markdown"])
+            self.assertEqual(rc, 0)
+            self.assertIn("`ci-pr` | `quint-verify`", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
