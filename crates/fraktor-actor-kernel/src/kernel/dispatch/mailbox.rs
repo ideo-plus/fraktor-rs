@@ -132,6 +132,7 @@ pub(crate) struct Mailbox<C> {
   status: MailboxStatus,
   processing: AtomicBool,
   started: AtomicBool,
+  pub(crate) ctd_lock: super::CallingThreadLock,
   gate: LockCell<MailboxGate<C>>,
   queue: Arc<dyn MessageQueue>,
   shares_queue: bool,
@@ -202,6 +203,7 @@ impl<C: MailboxCell> Mailbox<C> {
       status: MailboxStatus::new(),
       processing: AtomicBool::new(false),
       started: AtomicBool::new(true),
+      ctd_lock: super::CallingThreadLock::new(),
       gate: LockCell::new(
         locks.new_lock(),
         "Mailbox::gate",
