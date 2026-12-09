@@ -47,7 +47,13 @@ use fraktor_actor_kernel::kernel::message::Message;
 struct Sink;
 
 impl Actor for Sink {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

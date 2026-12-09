@@ -29,7 +29,6 @@
 // two observation points that Pekko expresses as effects, the lifecycle reports
 // and the intercepted log event, keep their order and values.
 
-use core::any::Any;
 use core::sync::atomic::AtomicI32;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
@@ -121,21 +120,31 @@ impl Report {
 
 impl Actor for LifeCycleTestActor {
   // Original: `def receive = { case "status" => sender() ! message("OK") }`
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "status" {
       let reply = Report::new("OK", &self.id, self.generation);
       context.sender().tell(reply, context.self_ref());
-    }
+    };
+    Ok(())
   }
 
   // Original: `override def preStart(): Unit = { report("preStart") }`
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.report("preStart");
+    Ok(())
   }
 
   // Original: `override def postStop(): Unit = { report("postStop") }`
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.report("postStop");
+    Ok(())
   }
 }
 
@@ -146,24 +155,42 @@ struct RestartReportingActor {
 }
 
 impl Actor for RestartReportingActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    self.inner.receive(context, message);
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.inner.receive(context, message)
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    self.inner.pre_start(context);
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.inner.pre_start(context)
   }
 
-  fn post_stop(&mut self) {
-    self.inner.post_stop();
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.inner.post_stop()
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _message: Option<&Message>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.inner.report("preRestart");
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.inner.report("postRestart");
+    Ok(())
   }
 }
 
@@ -181,7 +208,11 @@ impl BehaviorStackActor {
 }
 
 impl Actor for BehaviorStackActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<Become>() {
       // The original stacks `beh(context)` above the current behavior with
       // `discardOld = false`, so the stacked behavior answers the next message.
@@ -189,12 +220,14 @@ impl Actor for BehaviorStackActor {
         assert!(stacked_message != "fail", "buh");
         if stacked_message == "hello" {
           stacked_context.sender().tell(43_i32, stacked_context.self_ref());
-        }
+        };
+        Ok(())
       });
       context.sender().tell("ok", context.self_ref());
-      return;
+      return Ok(());
     }
     context.sender().tell(42_i32, context.self_ref());
+    Ok(())
   }
 }
 
@@ -202,9 +235,15 @@ impl Actor for BehaviorStackActor {
 struct PostStopThrowingActor;
 
 impl Actor for PostStopThrowingActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     panic!("hurrah");
   }
 }
@@ -215,17 +254,24 @@ struct PreStartThrowingActor {
 }
 
 impl Actor for PreStartThrowingActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    self.inner.receive(context, message);
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.inner.receive(context, message)
   }
 
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.inner.report("preStart");
     panic!("test exception");
   }
 
-  fn post_stop(&mut self) {
-    self.inner.post_stop();
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.inner.post_stop()
   }
 }
 
@@ -246,12 +292,17 @@ impl TestSupervisor {
 
 impl Actor for TestSupervisor {
   // Original: `case x: Props => sender() ! context.actorOf(x)`
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
-      return;
+      return Ok(());
     };
     let child = context.actor_of_with_strategy(props.clone(), self.strategy.clone());
     context.sender().tell(child, context.self_ref());
+    Ok(())
   }
 }
 
@@ -269,7 +320,11 @@ impl StopBeforeFutureFinishes {
 }
 
 impl Actor for StopBeforeFutureFinishes {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "ping" {
       let reply_to = context.sender();
       let weak_system = context.system();
@@ -288,7 +343,8 @@ impl Actor for StopBeforeFutureFinishes {
         reply_to.tell("pong", dead_letters);
       });
       *self.worker.lock().unwrap() = Some(handle);
-    }
+    };
+    Ok(())
   }
 }
 

@@ -85,6 +85,11 @@ impl<T> ActorRef<T> {
   pub fn path(&self) -> &ActorPath {
     self.inner.path()
   }
+
+  /// Returns the unique identifier of the actor incarnation.
+  pub fn uid(&self) -> i32 {
+    self.inner.uid()
+  }
 }
 
 impl<T: 'static> ActorRef<T> {

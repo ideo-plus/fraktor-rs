@@ -412,7 +412,13 @@ struct SuspendForQueue;
 struct ResumingGrandparent;
 
 impl Actor for ResumingGrandparent {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     SupervisorStrategy::one_for_one(100).with_logging_enabled(false).with_decider(|_, _| Directive::Resume)
@@ -422,8 +428,13 @@ impl Actor for ResumingGrandparent {
 struct RestartingParent;
 
 impl Actor for RestartingParent {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(!message.is::<SuspendForQueue>(), "suspend child mailbox for queued replay");
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {

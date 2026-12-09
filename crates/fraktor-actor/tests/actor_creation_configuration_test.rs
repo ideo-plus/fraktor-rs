@@ -58,10 +58,20 @@ fn system() -> ActorSystem {
 struct CountStarts(Arc<AtomicUsize>);
 
 impl Actor for CountStarts {
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn pre_start(&mut self, _: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.0.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -251,7 +261,13 @@ fn bounded_capacity_names_make_a_bounded_queue_of_that_capacity() {
   struct Silent;
 
   impl Actor for Silent {
-    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+    fn receive(
+      &mut self,
+      _: &mut ActorContext<'_>,
+      _: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+      Ok(())
+    }
   }
 
   let mut settings = DispatchSettings::new();
@@ -569,8 +585,13 @@ type ContextAction = Box<dyn Fn(&mut ActorContext<'_>) + Send + Sync>;
 struct Parent(SupervisorStrategy);
 
 impl Actor for Parent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     message.downcast_ref::<ContextAction>().expect("a context action")(context);
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -922,22 +943,36 @@ struct RouteeProbe {
 }
 
 impl Actor for RouteeProbe {
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.received.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 
-  fn pre_start(&mut self, _: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.starts.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
 struct UnhandledCollector(mpsc::Sender<UnhandledMessage>);
 
 impl Actor for UnhandledCollector {
-  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(unhandled) = message.downcast_ref::<UnhandledMessage>() {
       self.0.send(unhandled.clone()).unwrap();
-    }
+    };
+    Ok(())
   }
 }
 
@@ -1762,10 +1797,15 @@ impl MessageQueueFactory for CountingQueue {
 struct Recording(Arc<Mutex<Vec<u32>>>);
 
 impl Actor for Recording {
-  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(number) = message.downcast_ref::<u32>() {
       self.0.lock().unwrap().push(*number);
-    }
+    };
+    Ok(())
   }
 }
 

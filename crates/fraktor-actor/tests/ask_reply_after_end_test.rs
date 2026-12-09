@@ -38,8 +38,13 @@ use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 struct KeepsAsker(Arc<Mutex<Option<ActorRef>>>);
 
 impl Actor for KeepsAsker {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     *self.0.lock().unwrap() = Some(context.sender());
+    Ok(())
   }
 }
 

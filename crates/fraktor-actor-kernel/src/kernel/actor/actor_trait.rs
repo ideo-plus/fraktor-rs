@@ -16,9 +16,7 @@
 
 //! The behaviour of an actor.
 
-use core::any::Any;
-
-use crate::kernel::actor::supervision::{FailureCause, SupervisorStrategy};
+use crate::kernel::actor::supervision::{ActorError, FailureCause, SupervisorStrategy};
 use crate::kernel::actor::{dispatch_settings::MailboxRequirement, ActorContext};
 use crate::kernel::message::Message;
 
@@ -87,7 +85,10 @@ pub trait Actor: Send {
   }
 
   /// Handles one message.
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message);
+  ///
+  /// Returning `Err(error)` enters the same supervision funnel as a caught
+  /// panic in `std`, and works identically in `no_std`.
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError>;
 
   /// Runs after the actor has been started and before its first message.
   ///
@@ -97,13 +98,17 @@ pub trait Actor: Send {
   /// active before the first message arrives. The context's `sender()` is
   /// dead letters: the hook runs inside a system message, so there is no
   /// current message.
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {}
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
+    Ok(())
+  }
 
   /// Runs after the actor has stopped.
   ///
   /// Mirrors `org.apache.pekko.actor.Actor.postStop`, which does nothing by
   /// default.
-  fn post_stop(&mut self) {}
+  fn post_stop(&mut self) -> Result<(), ActorError> {
+    Ok(())
+  }
 
   /// Runs after the actor has stopped, with the actor's context lent out.
   ///
@@ -116,8 +121,8 @@ pub trait Actor: Send {
   /// the failing message. During an ordinary stop, and when the actor stops
   /// while its restart waits for children, it carries dead letters.
   /// When the default `pre_restart` calls this hook, it passes its own context.
-  fn post_stop_with_context(&mut self, _context: &mut ActorContext<'_>) {
-    self.post_stop();
+  fn post_stop_with_context(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
+    self.post_stop()
   }
 
   /// Runs on the old instance before it is replaced by a restart.
@@ -125,17 +130,21 @@ pub trait Actor: Send {
   /// Mirrors `org.apache.pekko.actor.Actor.preRestart`. Pekko's default
   /// unwatches every child and then stops it, and then runs `postStop`; the
   /// unwatching is what keeps the old children's `Terminated` notices from
-  /// reaching the restarted instance. The `reason` is
-  /// the cause of the failure that triggered the restart, given as the port's
-  /// error event, which an actor can downcast when it needs the cause. The
-  /// `message` is the message whose handling failed, or `None` when no
+  /// reaching the restarted instance. The `reason` is the [`FailureCause`]
+  /// that triggered the restart, the same value the parent's decider received.
+  /// The `message` is the message whose handling failed, or `None` when no
   /// message is at fault, as in Pekko's `preRestart(reason, message: Option[Any])`.
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+    _message: Option<&Message>,
+  ) -> Result<(), ActorError> {
     for child in context.children() {
       context.unwatch(&child);
       context.stop(&child);
     }
-    self.post_stop_with_context(context);
+    self.post_stop_with_context(context)
   }
 
   /// Runs on the new instance after a restart re-created the actor.
@@ -144,8 +153,8 @@ pub trait Actor: Send {
   /// default runs `preStart`. The `reason` is the cause the restart answered,
   /// the same value the parent's decider received for the failure. The
   /// context's `sender()` is dead letters, as in `pre_start`.
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
-    self.pre_start(context);
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
+    self.pre_start(context)
   }
 
   /// Initializes a candidate instance before a restart installs it in
@@ -155,7 +164,7 @@ pub trait Actor: Send {
   /// before the cell holds it and before `post_restart` runs. Work a
   /// type must do before it can be installed, and whose effects must
   /// survive the discard of a candidate that fails later in its start,
-  /// belongs here: when this hook panics, the candidate is dropped
+  /// belongs here: when this hook fails, the candidate is dropped
   /// without its `post_stop`, the instance already in the cell stays
   /// installed, and the restart fails. The default does nothing, so
   /// the ordinary order stands: the instance is installed first and
@@ -166,7 +175,13 @@ pub trait Actor: Send {
   /// a type private to the crate, so outside code can neither call
   /// the hook nor override it.
   #[allow(private_interfaces)]
-  fn initialize_before_install(&mut self, _context: &mut ActorContext<'_>, _token: BeforeInstallToken) {}
+  fn initialize_before_install(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _token: BeforeInstallToken,
+  ) -> Result<(), ActorError> {
+    Ok(())
+  }
 
   /// Runs before the behaviour handles `message`, whether the initial
   /// `receive` or a frame that `push_behavior` or `change_behavior` installed
@@ -178,7 +193,14 @@ pub trait Actor: Send {
   /// log. The hook is an internal entry of the kernel: its last parameter is
   /// a [`DeliveryToken`], a type private to the crate.
   #[allow(private_interfaces)]
-  fn enter_delivery(&mut self, _context: &mut ActorContext<'_>, _message: &Message, _token: DeliveryToken) {}
+  fn enter_delivery(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: &Message,
+    _token: DeliveryToken,
+  ) -> Result<(), ActorError> {
+    Ok(())
+  }
 
   /// Runs after the behaviour has handled a message, also when the delivery
   /// failed.

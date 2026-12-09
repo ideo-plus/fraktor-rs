@@ -56,7 +56,13 @@ impl EventSink for Errors {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// A calling-thread parent with a child-terminated hook of its own, and a
@@ -66,14 +72,24 @@ struct Inner {
 }
 
 impl Actor for Inner {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let child = context
       .actor_of(Props::new(|| Idle).with_dispatcher(CALLING_THREAD_DISPATCHER_ID), "c")
       .expect("the inner child starts");
     *self.child.lock().unwrap() = Some(child);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     SupervisorStrategy::default_strategy().with_child_terminated(|_context, _child, _siblings| {})
@@ -87,11 +103,21 @@ struct Outer {
 }
 
 impl Actor for Outer {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.actor_of(Props::new(|| Idle), "w").expect("the worker starts");
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     let inner_child = Arc::clone(&self.inner_child);

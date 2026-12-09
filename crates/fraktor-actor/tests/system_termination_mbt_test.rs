@@ -292,10 +292,14 @@ struct Leaf {
 }
 
 impl Actor for Leaf {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "stopAndReply" {
       context.stop_and_reply_after_termination(context.sender(), "done");
-      return;
+      return Ok(());
     }
     self.log.push("receive");
     let calls = self.reentries.calls.lock().expect("the calls").clone();
@@ -313,25 +317,40 @@ impl Actor for Leaf {
       }
     }
     self.log.push("receiveReturns");
+    Ok(())
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let log = self.log.clone();
     let reference = context.add_function_ref(move |_: Option<&ActorRef>, _: Message| log.push("handler"));
     *self.reference.lock().expect("the slot") = Some(reference);
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push("postStop");
     let reference = self.reference.lock().expect("the slot").clone().expect("the leaf made its ref");
     reference.tell("from post_stop", context.self_ref());
+    Ok(())
   }
 }
 
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct ReplyReceiver {
@@ -340,7 +359,11 @@ struct ReplyReceiver {
 }
 
 impl Actor for ReplyReceiver {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "done" {
       let sender = context.sender();
       let entry = if sender == self.leaf {
@@ -351,7 +374,8 @@ impl Actor for ReplyReceiver {
         "deferredReply:other"
       };
       self.log.push(entry);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -363,9 +387,18 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let reference = self.reference.clone();
     let log = self.log.clone();
     let reentries = self.reentries.clone();
@@ -376,6 +409,7 @@ impl Actor for Parent {
       )
       .expect("the leaf's name is free");
     context.actor_of(Props::new(|| Idle), "sibling").expect("the sibling's name is free");
+    Ok(())
   }
 }
 
@@ -387,14 +421,19 @@ struct Hook {
 }
 
 impl Actor for Hook {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<TerminationHook>() {
       *self.notified.lock().expect("the count") += 1;
     } else if message == "register" {
       context.tell(&self.system_guardian, RegisterTerminationHook);
     } else if message == "release" {
       context.tell(&self.system_guardian, TerminationHookDone);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -543,7 +582,29 @@ impl World {
             | other => panic!("{action} outside a call into user code: {other}"),
           }
         },
-        | _ => {},
+        | "init"
+        | "request(Individual)"
+        | "requestDeferredReply"
+        | "request(System)"
+        | "terminateStarts"
+        | "driveEnd"
+        | "request(SystemFailure)"
+        | "request(RootFailure)"
+        | "stopSystemChild"
+        | "postStop"
+        | "closeRef"
+        | "enterSgTerminating"
+        | "completeSgHooks"
+        | "settleReserved"
+        | "flushDeferredReply"
+        | "completeWhenTerminated" => {},
+        | _ if action.starts_with("registerCallback(")
+          || action.starts_with("registerHook(")
+          || action.starts_with("hookDieBeforeUser(")
+          || action.starts_with("hookDieWhileWaiting(")
+          || action.starts_with("hookFinish(")
+          || action.starts_with("finish(") => {},
+        | other => panic!("unknown system termination action {other}"),
       }
     }
   }

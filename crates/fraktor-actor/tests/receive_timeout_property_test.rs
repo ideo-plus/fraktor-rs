@@ -180,7 +180,13 @@ struct StopAChild(Vec<ReceiveTimeoutSetting>);
 struct Child;
 
 impl Actor for Child {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 type Deliveries = Arc<Mutex<Vec<Delivery>>>;
@@ -210,29 +216,37 @@ impl Actor for RecordingActor {
   // The initial setting is applied on the first start only; a restart runs
   // `pre_start` again through the default `post_restart` and must find the
   // setting the cell kept.
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if !self.started.swap(true, Ordering::SeqCst) {
       if let Some(setting) = self.initial {
         context.set_receive_timeout(setting);
       }
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(timeout) = message.downcast_ref::<ReceiveTimeout>() {
       if context.sender() != context.dead_letters() {
         self.sent_by_someone.fetch_add(1, Ordering::SeqCst);
       }
       self.deliveries.lock().unwrap().push(Delivery { at: self.clock.monotonic(), timeout: timeout.timeout() });
-      return;
+      return Ok(());
     }
     if let Some(Influencing(settings)) = message.downcast_ref::<Influencing>() {
       apply(context, settings);
-      return;
+      return Ok(());
     }
     if let Some(Transparent(settings)) = message.downcast_ref::<Transparent>() {
       apply(context, settings);
-      return;
+      return Ok(());
     }
     if let Some(Crash(settings)) = message.downcast_ref::<Crash>() {
       apply(context, settings);
@@ -243,7 +257,8 @@ impl Actor for RecordingActor {
       let name = format!("child-{}", self.children.fetch_add(1, Ordering::SeqCst));
       let child = context.actor_of(Props::new(|| Child), &name).expect("the child starts");
       context.stop(&child);
-    }
+    };
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {

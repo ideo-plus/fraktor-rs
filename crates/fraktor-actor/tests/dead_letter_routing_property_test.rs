@@ -471,9 +471,13 @@ fn listener_with_no_suspend_duration_stops_itself_after_a_direct_tell_to_dead_le
 struct StashAndStop;
 
 impl Actor for StashAndStop {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(text) = message.downcast_ref::<&'static str>() else {
-      return;
+      return Ok(());
     };
     match *text {
       | "hold" => context.stash(),
@@ -482,7 +486,8 @@ impl Actor for StashAndStop {
         context.stop(&me);
       },
       | _ => {},
-    }
+    };
+    Ok(())
   }
 }
 

@@ -50,8 +50,13 @@ struct Forwarder {
 }
 
 impl Actor for Forwarder {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.target.lock().unwrap().push(message);
+    Ok(())
   }
 }
 

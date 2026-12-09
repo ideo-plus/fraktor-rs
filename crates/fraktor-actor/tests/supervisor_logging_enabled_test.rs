@@ -71,12 +71,17 @@ struct StreamLogCollector {
 }
 
 impl Actor for StreamLogCollector {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(error) = message.downcast_ref::<LogError>() {
       self.recorder.stream_errors.lock().unwrap().push(error.message().to_string());
     } else if let Some(warning) = message.downcast_ref::<Warning>() {
       self.recorder.stream_warnings.lock().unwrap().push(warning.message().to_string());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -87,14 +92,31 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
-
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
-    self.log.lock().unwrap().push(format!("{}:pre_restart", self.name));
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _message: Option<&Message>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.log.lock().unwrap().push(format!("{}:pre_restart", self.name));
+    Ok(())
+  }
+
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.lock().unwrap().push(format!("{}:post_restart", self.name));
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -114,26 +136,43 @@ impl Worker {
 }
 
 impl Actor for Worker {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(&text) = message.downcast_ref::<&'static str>() {
       match text {
         | "die" => panic!("worker boom"),
         | "ping" => self.record("ping"),
         | _ => {},
       }
-    }
+    };
+    Ok(())
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _message: Option<&Message>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.record("pre_restart");
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.record("post_restart");
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.record("post_stop");
+    Ok(())
   }
 }
 

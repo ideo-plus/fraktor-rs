@@ -8,7 +8,8 @@ use syn::{
 };
 
 use super::{
-  Alias, FileFacts, ImplTarget, OwnedField, ResolveScope, positional_args, positional_params, user_call::FieldUse,
+  Alias, FileFacts, FnBody, ImplTarget, OwnedField, ResolveScope, positional_args, positional_params,
+  user_call::FieldUse,
 };
 
 /// What the scan of one function body knows besides the body: the trait
@@ -33,6 +34,10 @@ pub(super) struct FnContext<'a> {
   /// Parameters whose type is a closure: `impl FnMut(..)`, `&dyn Fn(..)`,
   /// `Box<dyn FnOnce(..)>` or a generic bounded by one of them.
   closure_params: BTreeSet<String>,
+  /// Typed identifier parameters of the function, in declaration order.
+  fn_params:      Vec<(String, Type)>,
+  /// The module and block-local scope where the function is declared.
+  scope:          ResolveScope,
   /// The struct of the file that the enclosing `impl` is for, which owns the
   /// fields read right on `self`.
   target:         Option<ImplTarget>,
@@ -51,6 +56,7 @@ impl<'a> FnContext<'a> {
     let mut param_traits = BTreeMap::new();
     let mut bindings = Bindings::default();
     let mut closure_params = BTreeSet::new();
+    let mut fn_params = Vec::new();
     for input in &signature.inputs {
       if let FnArg::Typed(typed) = input {
         bindings.visit_pat(&typed.pat);
@@ -59,6 +65,7 @@ impl<'a> FnContext<'a> {
           if is_closure_type(&typed.ty, &by_param) {
             closure_params.insert(name.clone());
           }
+          fn_params.push((name.clone(), typed.ty.as_ref().clone()));
           param_traits.insert(name, carried_traits(&typed.ty, scope, &by_param, facts, 0));
         }
       }
@@ -69,7 +76,7 @@ impl<'a> FnContext<'a> {
     };
     bindings.visit_block(body);
     let callables = bindings.names;
-    Self { by_param, param_traits, return_traits, facts, callables, closure_params, target }
+    Self { by_param, param_traits, return_traits, facts, callables, closure_params, fn_params, scope: scope.clone(), target }
   }
 
   /// Whether `name` is a parameter whose type holds a generic bounded by
@@ -182,6 +189,96 @@ impl<'a> FnContext<'a> {
 
   pub(super) fn is_closure_param(&self, name: &str) -> bool {
     self.closure_params.contains(name)
+  }
+
+  pub(super) fn fn_params(&self) -> &[(String, Type)] {
+    &self.fn_params
+  }
+
+  pub(super) fn scope(&self) -> &ResolveScope {
+    &self.scope
+  }
+
+  pub(super) fn fn_bodies(&self, name: &str) -> &[FnBody] {
+    self.facts.fn_bodies.get(name).map_or(&[], Vec::as_slice)
+  }
+
+  pub(super) fn resolve_struct(&self, scope: &ResolveScope, path: &Path) -> Option<String> {
+    self.facts.types.resolve_struct(scope, path)
+  }
+
+  pub(super) fn has_closure_supertrait(&self, scope: &ResolveScope, path: &Path) -> bool {
+    let Some(id) = self.facts.traits.resolve(scope, path) else {
+      return false;
+    };
+    let mut pending = vec![id];
+    let mut seen = BTreeSet::new();
+    while let Some(current) = pending.pop() {
+      if !seen.insert(current.clone()) {
+        continue;
+      }
+      for (name, parent) in self.facts.traits.supertraits(&current) {
+        if CLOSURE_TRAITS.contains(&name.as_str()) {
+          return true;
+        }
+        if let Some(parent) = parent {
+          pending.push(parent);
+        }
+      }
+    }
+    false
+  }
+
+  /// Extracts the struct type name declared for `field`, unwrapping wrapper
+  /// containers like `LockCell<T>`, `Mutex<T>`, `Option<T>`, `Box<T>`, or
+  /// `Arc<T>`, and expanding same-file type aliases in the declaring struct's
+  /// scope. When `field.on_self`, narrows lookup to the enclosing `impl`
+  /// target struct so unrelated structs with the same field name do not
+  /// interfere.
+  pub(super) fn field_inner_struct_name(&self, field: &FieldUse) -> Option<String> {
+    let owner = if field.on_self { self.self_struct() } else { None };
+    let mut found: Option<String> = None;
+    for decl in &self.facts.owned_fields {
+      if decl.name != field.name || owner.is_some_and(|expected| expected != decl.owner) {
+        continue;
+      }
+      let scope = self.struct_scope(&decl.owner);
+      let candidate = unwrap_wrapper_struct_name(&decl.ty, scope, self.facts, 0)?;
+      match &found {
+        | None => found = Some(candidate),
+        | Some(existing) if existing == &candidate => {},
+        | Some(_) => return None,
+      }
+    }
+    found
+  }
+}
+
+fn unwrap_wrapper_struct_name(ty: &Type, scope: &ResolveScope, facts: &FileFacts, depth: usize) -> Option<String> {
+  match ty {
+    | Type::Reference(reference) => unwrap_wrapper_struct_name(&reference.elem, scope, facts, depth),
+    | Type::Paren(paren) => unwrap_wrapper_struct_name(&paren.elem, scope, facts, depth),
+    | Type::Group(group) => unwrap_wrapper_struct_name(&group.elem, scope, facts, depth),
+    | Type::Path(path) if path.qself.is_none() => {
+      if depth < MAX_ALIAS_DEPTH
+        && let Some((_, alias)) = facts.resolve_alias(scope, &path.path)
+      {
+        return unwrap_wrapper_struct_name(&alias.ty, &alias.scope, facts, depth + 1);
+      }
+      let last = path.path.segments.last()?;
+      let name = last.ident.to_string();
+      if matches!(name.as_str(), "LockCell" | "Mutex" | "RwLock" | "Option" | "Box" | "Arc" | "RefCell" | "Cell")
+        && let PathArguments::AngleBracketed(args) = &last.arguments
+      {
+        for arg in &args.args {
+          if let GenericArgument::Type(inner) = arg {
+            return unwrap_wrapper_struct_name(inner, scope, facts, depth);
+          }
+        }
+      }
+      Some(name)
+    },
+    | _ => None,
   }
 }
 

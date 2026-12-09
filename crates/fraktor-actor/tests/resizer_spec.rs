@@ -64,10 +64,15 @@ impl Latch {
 struct TestActor;
 
 impl Actor for TestActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(latch) = message.downcast_ref::<Latch>() {
       latch.0.fetch_add(1, Ordering::SeqCst);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -78,8 +83,13 @@ struct Worker {
 }
 
 impl Actor for Worker {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.done.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -396,12 +406,17 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let result = context.actor_of(Props::new(|| TestActor).with_router((self.pool)()), "router");
     *self.outcome.lock().unwrap() = Some(match result {
       | Ok(_) => "created".to_string(),
       | Err(error) => format!("{error}"),
     });
+    Ok(())
   }
 }
 
@@ -516,10 +531,15 @@ struct SendingParent {
 }
 
 impl Actor for SendingParent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let resizer = SendingResizer { system: context.system(), latch: self.latch.clone() };
     let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
     context.actor_of(Props::new(|| TestActor).with_router(pool), "router").expect("the pool is created");
+    Ok(())
   }
 }
 
@@ -574,7 +594,11 @@ struct ThrowingAfterHoldParent {
 }
 
 impl Actor for ThrowingAfterHoldParent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let resizer = ThrowingAfterHoldResizer { system: context.system(), latch: self.latch.clone() };
     let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
     let error = context
@@ -586,6 +610,7 @@ impl Actor for ThrowingAfterHoldParent {
     let cause = error.with_cause_ref::<&'static str, _>(|message| *message).expect("cause is readable");
     assert_eq!(cause, Some("is_time_for_resize failed while draining held messages"));
     *self.outcome.lock().unwrap() = Some(format!("{error}"));
+    Ok(())
   }
 }
 

@@ -43,9 +43,14 @@ struct Holds {
 }
 
 impl Actor for Holds {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.entered.lock().unwrap().send(()).unwrap();
     self.release.lock().unwrap().recv_timeout(WAIT).expect("the test lets the actor go");
+    Ok(())
   }
 }
 
@@ -91,30 +96,36 @@ fn driving_the_system_while_another_thread_runs_a_calling_thread_actor_waits_for
   spec.terminate();
 }
 
-/// Counts the messages it handles.
+/// Counts the messages it handles, and queues two follow-up messages when
+/// invoked with `"queue_two"` (used inside `receive_directly` where the cell
+/// is out so the self-sends stay queued for `run_one`).
 struct Counts {
   handled: Arc<Mutex<usize>>,
 }
 
 impl Actor for Counts {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    if message == "queue_two" {
+      context.self_ref().tell(1_i32, context.self_ref());
+      context.self_ref().tell(2_i32, context.self_ref());
+      return Ok(());
+    }
     *self.handled.lock().unwrap() += 1;
+    Ok(())
   }
 }
 
 #[test]
 fn one_drive_step_runs_one_message_of_a_calling_thread_actor() {
-  // Two messages wait for the system while another thread held its permit.
-  // A `run_one` that then runs the actor handles one of them and leaves the
-  // other for the next step, as it does for any actor (#259).
+  // Two messages queued while the actor's cell is out (`receive_directly`)
+  // wait for the manual driver. A `run_one` that then runs the actor handles
+  // one of them and leaves the other for the next step, as it does for any
+  // actor (#259, #1831).
   let mut spec = FraktorSpec::new("CallingThreadDriveStepTest");
-  let (entered_sender, entered) = channel();
-  let (release, release_receiver) = channel();
-  let parts = Arc::new(Mutex::new(Some((Mutex::new(entered_sender), Mutex::new(release_receiver)))));
-  let holder = spec.system_mut().actor_of(Props::new(move || {
-    let (entered, release) = parts.lock().unwrap().take().expect("the actor starts once");
-    Holds { entered, release }
-  }));
   let handled = Arc::new(Mutex::new(0));
   let target = spec.system_mut().actor_of(
     Props::new({
@@ -125,17 +136,9 @@ fn one_drive_step_runs_one_message_of_a_calling_thread_actor() {
   );
   spec.system_mut().run_until_idle();
 
-  holder.tell("hold", holder.clone());
-  let system = spec.system().downgrade();
-  let driver = thread::spawn(move || {
-    system.run_one();
-  });
-  entered.recv_timeout(WAIT).expect("another thread holds the permit");
-  target.tell(1_i32, target.clone());
-  target.tell(2_i32, target.clone());
-  release.send(()).unwrap();
-  driver.join().unwrap();
-  assert_eq!(*handled.lock().unwrap(), 0, "the messages waited for the system");
+  let sender = spec.system().dead_letters();
+  spec.system().downgrade().receive_directly(&target, Message::new("queue_two"), sender);
+  assert_eq!(*handled.lock().unwrap(), 0, "the messages waited for the driver");
 
   spec.system_mut().run_one();
   assert_eq!(*handled.lock().unwrap(), 1, "one step ran the whole mailbox");

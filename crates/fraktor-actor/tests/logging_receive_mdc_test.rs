@@ -62,11 +62,19 @@ struct RequestActor {
 }
 
 impl Actor for RequestActor {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.receive = Some(LoggingReceive::apply(context, Box::new(Accept)));
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     match self.change {
       | Change::Keep => {},
       | Change::Replace => self.log.set_mdc(Some(&request("B"))),
@@ -74,6 +82,7 @@ impl Actor for RequestActor {
       | Change::ReplaceOnClone => self.log.clone().set_mdc(Some(&request("B"))),
     }
     self.receive.as_mut().expect("pre_start installs the receive").receive(context, message);
+    Ok(())
   }
 }
 

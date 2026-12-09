@@ -42,7 +42,13 @@ mod ask_start_mbt_test;
 struct SilentActor;
 
 impl Actor for SilentActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// Collects what a function reference receives, so a test can read it back.
@@ -254,9 +260,14 @@ fn an_unanswered_ask_on_a_registered_driver_times_out_within_max() {
 struct DelayedReply;
 
 impl Actor for DelayedReply {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     std::thread::sleep(Duration::from_millis(150));
     context.sender().tell(message, context.self_ref());
+    Ok(())
   }
 }
 
@@ -650,8 +661,13 @@ fn an_ask_to_a_stopped_function_reference_is_sent_and_fails_at_once_even_with_a_
 struct SenderRecorder(Arc<Mutex<Vec<ActorRef>>>);
 
 impl Actor for SenderRecorder {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.0.lock().unwrap().push(context.sender());
+    Ok(())
   }
 }
 

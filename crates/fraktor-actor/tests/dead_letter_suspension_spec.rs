@@ -69,11 +69,16 @@ impl Clock for ManualClock {
 struct Dropping;
 
 impl Actor for Dropping {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(number) = message.downcast_ref::<i32>() {
       let dropped = Dropped::new(*number, "Don't like numbers", None, context.self_ref());
       context.publish_event(dropped);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -81,10 +86,15 @@ impl Actor for Dropping {
 struct UnhandledActor;
 
 impl Actor for UnhandledActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(number) = message.downcast_ref::<i32>() {
       context.unhandled(*number);
-    }
+    };
+    Ok(())
   }
 }
 

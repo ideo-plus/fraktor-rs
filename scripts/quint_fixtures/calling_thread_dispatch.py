@@ -105,7 +105,7 @@ FIXTURE = actor_fixture(
             "sender_enters",
             (mode("SenderEnters"),),
             runs=("sendFromAnotherThreadWhilePermitTakenTest",),
-            skips=(("sendFromAnotherThreadWhilePermitTakenTest", ('drive("T1")', 'process("T1")', 'finishRun("T1")')),),
+            skips=(("sendFromAnotherThreadWhilePermitTakenTest", ('process("T2")', 'finishRun("T2")')),),
         ),
         # A send from inside a direct receive runs the actor while the direct
         # receive has its cell out (the kernel's I1 panic, #259).

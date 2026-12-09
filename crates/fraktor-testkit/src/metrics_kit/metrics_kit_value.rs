@@ -36,8 +36,8 @@ mod tests;
 
 /// Where the scheduled report thread is in its life.
 enum ReporterThreadState {
-  /// The thread is running; the handle is taken out only to join it.
-  Running(Option<JoinHandle<()>>),
+  /// The thread is running; its handle is moved out when transitioning to `Joining`.
+  Running(JoinHandle<()>),
   /// One caller is joining the thread; other callers wait for `Finished`.
   Joining,
   /// There is no thread, or the thread has been joined.
@@ -140,14 +140,15 @@ impl MetricsKitShared {
     self.stop_condvar.notify_all();
     let mut state = self.reporter_thread.lock().expect("reporter thread lock");
     loop {
-      match &mut *state {
-        | ReporterThreadState::Finished => return,
+      match core::mem::replace(&mut *state, ReporterThreadState::Joining) {
+        | ReporterThreadState::Finished => {
+          *state = ReporterThreadState::Finished;
+          return;
+        },
         | ReporterThreadState::Joining => {
           state = self.reporter_thread_changed.wait(state).expect("reporter thread condvar");
         },
         | ReporterThreadState::Running(handle) => {
-          let handle = handle.take().expect("a running reporter thread has its handle");
-          *state = ReporterThreadState::Joining;
           drop(state);
           drop(handle.join());
           let mut state = self.reporter_thread.lock().expect("reporter thread lock");
@@ -304,7 +305,7 @@ impl MetricsKit {
         drop(stop_requested);
         thread_shared.report_once().ok();
       });
-      *shared.reporter_thread.lock().expect("reporter thread lock") = ReporterThreadState::Running(Some(handle));
+      *shared.reporter_thread.lock().expect("reporter thread lock") = ReporterThreadState::Running(handle);
     }
     Self { shared }
   }

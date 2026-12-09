@@ -16,6 +16,7 @@
 
 //! An actor that sends back the messages it receives.
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 
@@ -32,8 +33,9 @@ impl EchoActor {
 }
 
 impl Actor for EchoActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let sender = context.sender();
     context.tell(&sender, message);
+    Ok(())
   }
 }

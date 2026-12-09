@@ -235,6 +235,41 @@ where
     true
   }
 
+  /// Runs the initial `state -> state` transition captured at `initialize()`,
+  /// invoking only the first `handler_count` transition handlers and leaving
+  /// `self.current` intact when a later `start_with` overwrote it.
+  pub(super) fn run_initial_handlers(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    state: &S,
+    saved_data: Option<&D>,
+    handler_count: usize,
+  ) {
+    let Some(data) = saved_data.or_else(|| self.current.as_ref().map(|(_, data)| data)) else {
+      return;
+    };
+    let count = handler_count.min(self.transition_handlers.len());
+    for handler in &mut self.transition_handlers[..count] {
+      match handler {
+        | TransitionHandler::Plain(handler) => {
+          handler(context, state, state, data, data);
+        },
+        | TransitionHandler::WithView(handler) => {
+          let view = FsmView::with_timers(
+            self.listeners.len(),
+            state.clone(),
+            self.timer_state.clone(),
+            Some(context.fsm_clock_source()),
+            context.scheduler_tick_duration(),
+          );
+          handler(context, &view, state, state);
+        },
+      }
+    }
+    self.notify_listeners(context, state, state);
+    self.stop_reason = None;
+  }
+
   fn notify_listeners(&mut self, context: &mut ActorContext<'_>, from: &S, to: &S) {
     if self.listeners.is_empty() {
       return;

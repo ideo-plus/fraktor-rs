@@ -43,7 +43,7 @@ typed `TestProbe<M>`（`test_probe_value.rs`）は全メソッドが `&self` を
 
 ## 3. 試験
 
-- 原典の10ケースは `tests/testkit/test_probe_spec.rs`（6件）と `tests/testkit/test_probe_test.rs`（4件）に `#[ignore]` なしで置く。失敗するケースは `#[should_panic(expected = …)]` で原典の文面を見る（時間切れと不一致を取り違えないため）。
+- 原典の10ケースは `tests/test_probe_spec.rs`（6件）と `tests/test_probe_test.rs`（4件）に `#[ignore]` なしで置く。失敗するケースは `#[should_panic(expected = …)]` で原典の文面を見る（時間切れと不一致を取り違えないため）。
 - `testAwaitAssertThrowingCheckedException`（`TestProbeTest.java:97-107`）は原典どおり期限なしの `awaitAssert` を使う。Rust に検査例外は無いので、失敗は panic として呼び手に届くことを見る。
 - 原典の Spec が見ない `within` の帳簿（入れ子、`min` の違反、`max` の超過、`expect_no_message` の後の超過の許し、panic 後の締切の戻し、`remaining` の外での panic）は `src/test_probe/test_probe_value_test.rs` で見る。
 

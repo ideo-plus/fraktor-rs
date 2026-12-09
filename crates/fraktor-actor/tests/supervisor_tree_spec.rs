@@ -48,12 +48,17 @@ impl Actor for TreeLinkActor {
   // The original asks for a child with no name, so each child gets a generated
   // name. The port's `actor_of` takes a name, and the tree is linked once at
   // startup, so a fixed name per level keeps the paths stable.
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
-      return;
+      return Ok(());
     };
     let child = context.actor_of(props.clone(), self.child_name).expect("the supervisor can start its child");
     context.sender().tell(child, context.self_ref());
+    Ok(())
   }
 
   // Original: `override val supervisorStrategy = OneForOneStrategy(maxNrOfRetries
@@ -74,11 +79,12 @@ impl Actor for TreeLinkActor {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let path = context.self_ref().path();
     self.test_actor.tell(path, self.test_actor.clone());
+    Ok(())
   }
 }
 

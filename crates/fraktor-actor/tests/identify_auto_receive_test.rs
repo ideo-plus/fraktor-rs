@@ -95,10 +95,14 @@ struct RecordingBehaviorActor {
 }
 
 impl Actor for RecordingBehaviorActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<Identify>() {
       self.seen.lock().unwrap().push("initial:Identify".to_string());
-      return;
+      return Ok(());
     }
     if let Some(cmd) = message.downcast_ref::<&'static str>() {
       let reply_to = context.sender();
@@ -119,7 +123,7 @@ impl Actor for RecordingBehaviorActor {
           context.change_behavior(move |ctx: &mut ActorContext<'_>, msg: Message| {
             if msg.is::<Identify>() {
               seen.lock().unwrap().push("swapped:Identify".to_string());
-              return;
+              return Ok(());
             }
             if let Some(text) = msg.downcast_ref::<&'static str>() {
               seen.lock().unwrap().push(format!("swapped:{text}"));
@@ -127,7 +131,8 @@ impl Actor for RecordingBehaviorActor {
               ctx.tell(&swapped_reply_to, "swapped-pong");
             } else {
               ctx.unhandled(msg);
-            }
+            };
+            Ok(())
           });
           context.tell(&reply_to, "swapped");
         },
@@ -139,9 +144,10 @@ impl Actor for RecordingBehaviorActor {
           self.seen.lock().unwrap().push(format!("initial:{other}"));
         },
       }
-      return;
+      return Ok(());
     }
     context.unhandled(message);
+    Ok(())
   }
 }
 
@@ -285,7 +291,13 @@ fn r5_stopped_actor_replies_none_without_publishing_dead_letter() {
 struct PassiveActor;
 
 impl Actor for PassiveActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 #[test]
@@ -521,14 +533,23 @@ struct TimeoutWatcher {
 }
 
 impl Actor for TimeoutWatcher {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(self.timeout));
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<ReceiveTimeout>() {
       context.tell(&self.notify, "timeout-fired");
-    }
+    };
+    Ok(())
   }
 }
 
@@ -603,8 +624,13 @@ fn r11_panicking_function_ref_reply_is_caught_by_supervision_and_guardian_failur
   }
 
   impl Actor for RecordingActor {
-    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       self.seen.lock().unwrap().push(message.payload_type_name().to_owned());
+      Ok(())
     }
   }
 

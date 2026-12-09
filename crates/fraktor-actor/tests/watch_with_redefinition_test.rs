@@ -59,7 +59,11 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(command) = message.downcast_ref::<Command>() {
       match command {
         | Command::StartWatching => {
@@ -73,7 +77,7 @@ impl Actor for Watcher {
         },
       }
       self.report.tell(Done, context.self_ref());
-      return;
+      return Ok(());
     }
     let notice = if message.is::<Terminated>() {
       Notice::Terminated
@@ -81,6 +85,7 @@ impl Actor for Watcher {
       Notice::Custom(message.downcast_ref::<String>().cloned().expect("a custom termination message"))
     };
     self.report.tell(notice, context.self_ref());
+    Ok(())
   }
 }
 

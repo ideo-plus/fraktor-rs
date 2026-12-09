@@ -70,6 +70,7 @@ if selected python; then
     fi
   done <<< "$python_tests"
   uv run python3 scripts/mbt_registry.py check
+  uv run python3 scripts/quint_lean_inventory.py --check docs/design/quint-lean-coverage.md --max-p 9
 fi
 
 if selected ledger; then
@@ -92,6 +93,8 @@ if selected hygiene; then
   echo "==> [4/5] src hygiene"
   uv run python3 scripts/check_src_hygiene.py
   uv run python3 scripts/check_ignored_tests.py
+  uv run python3 scripts/check_typed_actor_context_tests.py
+  uv run python3 scripts/check_direct_spin_mutex.py
 fi
 
 if selected aislop; then

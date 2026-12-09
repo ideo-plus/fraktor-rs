@@ -72,7 +72,11 @@ struct Probe {
 }
 
 impl Actor for Probe {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(reply) = message.downcast_ref::<ReplyAt>() {
       *reply.clock.0.lock() = reply.now;
       context.sender().tell("reply", context.self_ref());
@@ -86,7 +90,8 @@ impl Actor for Probe {
       }
     } else {
       *self.asked.lock() = Some((context.self_ref(), context.sender()));
-    }
+    };
+    Ok(())
   }
 }
 

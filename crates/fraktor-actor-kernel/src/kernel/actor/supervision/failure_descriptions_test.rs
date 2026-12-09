@@ -50,7 +50,11 @@ struct Unlisted;
 struct Thrower(fn() -> Box<dyn Any + Send>);
 
 impl Actor for Thrower {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     std::panic::resume_unwind((self.0)());
   }
 }

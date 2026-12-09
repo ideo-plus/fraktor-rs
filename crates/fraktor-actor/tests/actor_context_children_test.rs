@@ -55,7 +55,13 @@ struct Report {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct Parent {
@@ -75,7 +81,11 @@ impl Parent {
 }
 
 impl Actor for Parent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(Spawn(name)) = message.downcast_ref::<Spawn>() {
       let _ = context.actor_of(Props::new(|| Idle), name).expect("the parent starts its child");
       self.report(context, None);
@@ -97,7 +107,8 @@ impl Actor for Parent {
       self.report(context, Some(&name));
     } else if message.downcast_ref::<List>().is_some() {
       self.report(context, None);
-    }
+    };
+    Ok(())
   }
 }
 

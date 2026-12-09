@@ -16,13 +16,17 @@
 
 //! Unit tests for blocking on a future until a deadline.
 
-use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::{
+  sync::Arc,
+  thread,
+  time::{Duration, Instant},
+};
 
 use tokio::sync::Notify;
 
 use super::{block_until, deadline_after};
+
+mod tokio_wait_mbt_test;
 
 #[test]
 fn a_ready_future_returns_its_output_at_once() {

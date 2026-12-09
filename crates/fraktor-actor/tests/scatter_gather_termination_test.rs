@@ -71,7 +71,11 @@ struct WatchingRoutee {
 }
 
 impl Actor for WatchingRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(notice) = message.downcast_ref::<Terminated>() {
       self.notices.lock().unwrap().push(notice.clone());
     } else if let Some(WatchAgain::Watch(target)) = message.downcast_ref::<WatchAgain>() {
@@ -80,7 +84,8 @@ impl Actor for WatchingRoutee {
       let replier = context.sender();
       context.watch(&replier);
       self.repliers.lock().unwrap().push(replier);
-    }
+    };
+    Ok(())
   }
 }
 

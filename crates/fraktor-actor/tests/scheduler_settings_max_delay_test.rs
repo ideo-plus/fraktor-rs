@@ -228,17 +228,22 @@ struct ReceiveTimeoutActor {
 }
 
 impl Actor for ReceiveTimeoutActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<ReceiveTimeout>() {
       self.log.lock().unwrap().push("receive-timeout".to_string());
-      return;
+      return Ok(());
     }
     match message.downcast_ref::<&'static str>().copied() {
       | Some("exact") => context.set_receive_timeout(ReceiveTimeoutSetting::Finite(self.exact)),
       | Some("over") => context.set_receive_timeout(ReceiveTimeoutSetting::Finite(self.over)),
       | Some("ping") => context.sender().tell("pong", context.self_ref()),
       | _ => {},
-    }
+    };
+    Ok(())
   }
 }
 

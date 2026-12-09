@@ -57,18 +57,28 @@ impl Recorder {
 }
 
 impl Actor for Recorder {
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("{}:pre_start", self.name));
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("{}:post_stop", self.name));
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.log.push(format!("{}:{text}", self.name));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -78,9 +88,14 @@ struct Spawner {
 }
 
 impl Actor for Spawner {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let created = context.system().system_actor_of(Recorder::props("fromActor", &self.log), "fromActor");
     *self.slot.lock().expect("slot lock") = Some(created);
+    Ok(())
   }
 }
 

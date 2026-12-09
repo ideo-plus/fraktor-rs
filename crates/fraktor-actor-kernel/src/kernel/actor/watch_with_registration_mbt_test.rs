@@ -85,7 +85,11 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(command) = message.downcast_ref::<Command>() {
       match command {
         | Command::Watch => {
@@ -111,6 +115,7 @@ impl Actor for Watcher {
       self.seen.lock().received = received;
     }
     self.seen.lock().watching = context.is_watching(&self.target);
+    Ok(())
   }
 }
 

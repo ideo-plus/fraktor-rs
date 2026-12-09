@@ -32,8 +32,13 @@ struct CountingActor {
 }
 
 impl Actor for CountingActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.received.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 

@@ -161,15 +161,21 @@ struct Worker {
 }
 
 impl Actor for Worker {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"fatal") {
       panic::panic_any(FATAL);
     }
     self.counts.delivered.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.counts.post_stops.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -312,7 +318,11 @@ struct NestedDriver {
 }
 
 impl Actor for NestedDriver {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.worker.tell("fatal", context.self_ref());
     let panic_returned = returned_fatal(|| self.target.run_one());
     *self.caught.lock().unwrap() = Observation {
@@ -321,6 +331,7 @@ impl Actor for NestedDriver {
       nested_completed: self.future.is_completed(),
       ..Observation::default()
     };
+    Ok(())
   }
 }
 
@@ -346,10 +357,17 @@ fn spawn_system_actor(system: &ActorSystem, name: &str, props: Props) -> ActorRe
 struct FailOnUserStop(ActorRef, ActorRef);
 
 impl Actor for FailOnUserStop {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.0.tell("fatal", self.1.clone());
+    Ok(())
   }
 }
 
@@ -359,16 +377,25 @@ struct WaitingHook {
 }
 
 impl Actor for WaitingHook {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.tell(&self.guardian, RegisterTerminationHook);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<TerminationHook>() {
       self.received.fetch_add(1, Ordering::SeqCst);
     } else {
       context.tell(&self.guardian, TerminationHookDone);
-    }
+    };
+    Ok(())
   }
 }
 

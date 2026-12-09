@@ -23,5 +23,6 @@
 - 設計判断の記録：[docs/decisions/pekko-semantics-first.md](../decisions/pekko-semantics-first.md)・[docs/decisions/scala-java-to-rust-correspondence.md](../decisions/scala-java-to-rust-correspondence.md)
 - Pekko v2.0.0 との差の一覧：[docs/pekko-differences.md](../pekko-differences.md)
 - バグのシフトレフト分類と検査：[docs/design/bug-shift-left.md](../design/bug-shift-left.md)
+- 形式検証の未然防止件数（N/M）仕様：[docs/design/formal-verification-catches.md](../design/formal-verification-catches.md)
 - Lean 検証の試行と構成：[docs/design/lean-pilot.md](../design/lean-pilot.md)
 - MBT / Quint 登録形式：[docs/design/issue-1341-registry-split.md](../design/issue-1341-registry-split.md)

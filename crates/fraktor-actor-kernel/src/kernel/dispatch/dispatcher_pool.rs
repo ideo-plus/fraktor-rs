@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 
 use fraktor_actor_port::{DispatcherExecutor, RejectedExecution};
 
-use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
+use portable_atomic::{AtomicUsize, Ordering};
 
 use super::execution_context_executor::ExecutionContextExecutor;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
@@ -32,13 +32,24 @@ use fraktor_actor_port::sync::LockFactory;
 #[path = "dispatcher_pool_test.rs"]
 mod tests;
 
-/// Lets the next refusal be reported once the one being reported is, also
-/// when its report unwinds.
-struct ReportDone<'a>(&'a AtomicBool);
+/// The value that names no execution context, under the contract of
+/// `ExecutionHost::context_id` and `ShardBoundary::reentry_context_id`.
+const NO_CONTEXT: usize = usize::MAX;
+
+/// Removes the calling context from `reporting` once its publication ends,
+/// also when the report unwinds.
+struct ReportDone<'a> {
+  reporting: &'a LockCell<Vec<usize>>,
+  context: usize,
+}
 
 impl Drop for ReportDone<'_> {
   fn drop(&mut self) {
-    self.0.store(false, Ordering::Release);
+    self.reporting.with(|reporting| {
+      if let Some(at) = reporting.iter().position(|context| *context == self.context) {
+        reporting.swap_remove(at);
+      }
+    });
   }
 }
 
@@ -99,9 +110,10 @@ pub(crate) struct DispatcherPool {
   /// The number of tickets kept, so that a run that ends with none kept does
   /// not take the lock. It changes only under the lock.
   parked_total: AtomicUsize,
-  /// Set while a refusal is reported, so that a refusal met while it is
-  /// published is not published again.
-  reporting: AtomicBool,
+  /// Execution contexts currently reporting a refusal, so nested refusals on
+  /// the same context are not re-published while independent contexts report
+  /// concurrently (C6).
+  reporting: LockCell<Vec<usize>>,
   default_slot: Option<usize>,
   /// Set when `default_slot` is backed by a `BootstrapSetup`
   /// [`ExecutionContextExecutor`], so internal tasks can detect whether they
@@ -128,7 +140,7 @@ impl DispatcherPool {
       slots: LockCell::new(SpinLockFactory.new_lock(), "DispatcherPool::slots", slots),
       next_slot,
       parked_total: AtomicUsize::new(0),
-      reporting: AtomicBool::new(false),
+      reporting: LockCell::new(SpinLockFactory.new_lock(), "DispatcherPool::reporting", Vec::new()),
       default_slot,
       default_execution_context: LockCell::new(
         SpinLockFactory.new_lock(),
@@ -147,17 +159,29 @@ impl DispatcherPool {
   }
 
   /// Runs `publish` unless a report of a refusal is being published already
-  /// on this thread.
+  /// on `context` (#1564, C6).
   ///
-  /// The caller holds the system's permit, so a report under way on another
-  /// thread has ended before this one starts; one under way here is a
-  /// refusal met while the report itself is delivered, which is not reported
-  /// again (#1564).
-  pub(crate) fn publish_once(&self, publish: impl FnOnce()) {
-    if self.reporting.swap(true, Ordering::AcqRel) {
+  /// Keyed per execution context ID (mirroring `DispatchFailureReporting`), so
+  /// a nested refusal on the same context is suppressed while an independent
+  /// refusal on another thread/context is still reported. Callers resolve the
+  /// effective context ID from the execution host with fallback to the
+  /// boundary's reentry context ID.
+  pub(crate) fn publish_once(&self, context: Option<usize>, publish: impl FnOnce()) {
+    let Some(context) = context.filter(|context| *context != NO_CONTEXT) else {
+      publish();
+      return;
+    };
+    let entered = self.reporting.with(|reporting| {
+      if reporting.contains(&context) {
+        return false;
+      }
+      reporting.push(context);
+      true
+    });
+    if !entered {
       return;
     }
-    let _done = ReportDone(&self.reporting);
+    let _done = ReportDone { reporting: &self.reporting, context };
     publish();
   }
 

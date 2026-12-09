@@ -74,12 +74,17 @@ struct Received {
 struct Recipient(Arc<Mutex<Received>>);
 
 impl Actor for Recipient {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&str>() == Some(&QUESTION) {
       let mut received = self.0.lock();
       received.questions += 1;
       received.sender = Some(context.sender());
-    }
+    };
+    Ok(())
   }
 }
 

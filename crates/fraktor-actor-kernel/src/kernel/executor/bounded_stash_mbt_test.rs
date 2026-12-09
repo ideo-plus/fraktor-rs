@@ -74,10 +74,14 @@ struct ControlledStasher {
 }
 
 impl Actor for ControlledStasher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if message.is::<Unstash>() {
       context.unstash_all();
-      return;
+      return Ok(());
     }
     match self.mode.load(Ordering::SeqCst) {
       | MODE_STASH => {
@@ -94,11 +98,16 @@ impl Actor for ControlledStasher {
         self.notice.lock().receives += 1;
       },
       | other => panic!("unexpected stash actor mode `{other}`"),
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     context.unstash_all();
+    Ok(())
   }
 }
 

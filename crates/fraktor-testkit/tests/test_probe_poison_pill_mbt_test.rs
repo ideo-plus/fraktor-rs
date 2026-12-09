@@ -93,16 +93,21 @@ struct Relay {
 }
 
 impl Actor for Relay {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(PillFromAnotherThread(target)) = message.downcast_ref::<PillFromAnotherThread>() else {
-      return;
+      return Ok(());
     };
     let target = target.clone();
     let sender = context.self_ref();
     let sent = thread::spawn(move || target.tell(PoisonPill, sender)).join();
     if sent.is_err() {
       self.sender_failed.store(true, Ordering::SeqCst);
-    }
+    };
+    Ok(())
   }
 }
 

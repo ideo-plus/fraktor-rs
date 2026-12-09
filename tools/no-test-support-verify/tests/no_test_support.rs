@@ -26,10 +26,10 @@ use std::sync::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
-  actor::{Actor, ActorContext, Props},
   actor::actor_path::ActorPath,
   actor::actor_ref::ActorRef,
   actor::actor_system::ActorSystem,
+  actor::{Actor, ActorContext, Props},
   message::Message,
 };
 
@@ -49,7 +49,13 @@ impl Log {
 struct TargetActor;
 
 impl Actor for TargetActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct SystemProbeActor {
@@ -58,13 +64,18 @@ struct SystemProbeActor {
 }
 
 impl Actor for SystemProbeActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"probe") {
       let weak = context.system();
       let dead_letters = weak.dead_letters();
       let resolved = weak.resolve_actor_ref(&self.target_path);
       *self.observed.lock().expect("observed lock") = Some((dead_letters, resolved));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -75,9 +86,18 @@ struct RegistersInPostStop {
 }
 
 impl Actor for RegistersInPostStop {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("post_stop:{}", self.name));
     let log = self.log.clone();
     let label = format!("cb:from_post_stop:{}", self.name);
@@ -88,6 +108,7 @@ impl Actor for RegistersInPostStop {
       })
       .is_ok();
     self.registration_ok.store(ok, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -98,17 +119,25 @@ struct CombinedParityActor {
 }
 
 impl Actor for CombinedParityActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"inspect") {
       let weak = context.system();
       let dead_letters = weak.dead_letters();
       let resolved = weak.resolve_actor_ref(&self.target_path);
       self.log.push(format!("dead_letters:{}", dead_letters.path()));
       self.log.push(format!("resolved:{}", resolved.path()));
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push("post_stop:parity");
     let log = self.log.clone();
     let ok = context
@@ -118,6 +147,7 @@ impl Actor for CombinedParityActor {
       })
       .is_ok();
     self.registration_ok.store(ok, Ordering::SeqCst);
+    Ok(())
   }
 }
 

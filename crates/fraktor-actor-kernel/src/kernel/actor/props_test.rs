@@ -25,7 +25,13 @@ use crate::kernel::message::Message;
 struct NoOp;
 
 impl Actor for NoOp {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn assert_send_sync<T: Send + Sync>() {}

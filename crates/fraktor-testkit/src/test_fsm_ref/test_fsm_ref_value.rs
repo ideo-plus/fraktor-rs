@@ -411,7 +411,10 @@ where
   /// has stopped, as Pekko's `underlyingActor` throws then.
   pub fn state_name(&self) -> S {
     self.check_not_terminated();
-    self.handle.state_name().expect("the machine has written its starting state")
+    let Some(state) = self.handle.state_name() else {
+      panic!("underlying actor is terminated");
+    };
+    state
   }
 
   /// Returns a copy of the current state data.
@@ -424,7 +427,10 @@ where
   /// has stopped, as Pekko's `underlyingActor` throws then.
   pub fn state_data(&self) -> D {
     self.check_not_terminated();
-    self.handle.state_data().expect("the machine has written its starting state")
+    let Some(data) = self.handle.state_data() else {
+      panic!("underlying actor is terminated");
+    };
+    data
   }
 
   /// Moves the machine to `state_name` with `state_data`, keeping the current

@@ -200,11 +200,19 @@ struct QueuesOnStop {
 }
 
 impl Actor for QueuesOnStop {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     context.stash();
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.stop_hooks.fetch_add(1, Ordering::SeqCst);
     let mailbox = self.mailbox.get().unwrap().upgrade().unwrap();
     for message in [SystemMessage::Create, SystemMessage::Suspend].into_iter().take(self.queued) {
@@ -212,6 +220,7 @@ impl Actor for QueuesOnStop {
     }
     context.unstash_all();
     assert!(!self.hook_fails, "post_stop fails after unstash");
+    Ok(())
   }
 }
 

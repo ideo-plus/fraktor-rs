@@ -92,7 +92,11 @@ struct Worker {
 }
 
 impl Actor for Worker {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<&'static str>() {
       match *cmd {
         | "stop-self" => context.stop(&context.self_ref()),
@@ -102,7 +106,8 @@ impl Actor for Worker {
         },
         | _ => {},
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -119,11 +124,20 @@ fn counting_worker_props(pings: &Arc<AtomicUsize>) -> Props {
 struct FailingStartWorker;
 
 impl Actor for FailingStartWorker {
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     panic!("pre_start boom");
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct ParentActor {
@@ -136,11 +150,16 @@ impl Actor for ParentActor {
     self.strategy.clone()
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(name) = message.downcast_ref::<&'static str>() {
       let child = context.actor_of(worker_props(), name).expect("parent spawns child");
       self.spawned.lock().unwrap().push(child);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -148,7 +167,16 @@ fn system_with_guardian_strategy<F>(create: F) -> ActorSystem
 where
   F: Fn() -> SupervisorStrategy + Send + Sync + 'static,
 {
-  let setup = ActorSystemSetup::empty().with_setup(GuardianSupervisorStrategy::new(create));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(GuardianSupervisorStrategy::new(create))
+    .with_setup(
+      fraktor_actor_kernel::kernel::actor::LoggingSettings::defaults()
+        .with_stdout_log_level(fraktor_actor_kernel::kernel::actor::logging::LogLevel::Off),
+    )
+    .with_setup(
+      fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+        .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+    );
   ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), setup)
 }
 
@@ -802,23 +830,41 @@ fn assert_overlapping_stop_senders(public_stop: bool) {
   struct HoldingChild(u8);
 
   impl Actor for HoldingChild {
-    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    fn pre_start(
+      &mut self,
+      context: &mut ActorContext<'_>,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if let Some(depth) = self.0.checked_sub(1) {
         context.actor_of(Props::new(move || HoldingChild(depth)), "held").unwrap();
-      }
+      };
+      Ok(())
     }
 
-    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+    fn receive(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      _message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+      Ok(())
+    }
   }
 
   struct FailingParent;
 
   impl Actor for FailingParent {
-    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    fn pre_start(
+      &mut self,
+      context: &mut ActorContext<'_>,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       context.actor_of(Props::new(|| HoldingChild(3)), "holds-a-open").expect("A starts its child");
+      Ok(())
     }
 
-    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    fn receive(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      _message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       panic!("A fails");
     }
   }

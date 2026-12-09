@@ -46,8 +46,13 @@ impl Error for Failed {}
 struct ForwardTo(ActorRef);
 
 impl Actor for ForwardTo {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.0.forward(message, context);
+    Ok(())
   }
 }
 

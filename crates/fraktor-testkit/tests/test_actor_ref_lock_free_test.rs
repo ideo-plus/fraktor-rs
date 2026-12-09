@@ -64,15 +64,25 @@ struct SnapshotActor {
 }
 
 impl Actor for SnapshotActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "expected");
     if let Some(value) = message.downcast_ref::<i64>() {
       self.counter += value;
-    }
+    };
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.post_restart_called = true;
+    Ok(())
   }
 
   fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
@@ -83,11 +93,20 @@ impl Actor for SnapshotActor {
 struct FailingPreStartActor;
 
 impl Actor for FailingPreStartActor {
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     panic!("pre_start failure");
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct TerminatedObserver {
@@ -97,10 +116,15 @@ struct TerminatedObserver {
 }
 
 impl Actor for TerminatedObserver {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let check = || catch_unwind(AssertUnwindSafe(|| self.target.is_terminated())).map_err(panic_text);
     let result = if self.concurrent { std::thread::scope(|scope| scope.spawn(check).join().unwrap()) } else { check() };
     self.observed.lock().unwrap().push(result);
+    Ok(())
   }
 }
 
@@ -118,7 +142,11 @@ struct ProbeAccessorObserver {
 }
 
 impl Actor for ProbeAccessorObserver {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let call = || match self.accessor {
       | ProbeAccessor::UnderlyingSnapshot => catch_panic_text(|| {
         let _ = self.target.underlying_snapshot::<SnapshotActor>();
@@ -129,6 +157,7 @@ impl Actor for ProbeAccessorObserver {
     };
     let result = if self.concurrent { std::thread::scope(|scope| scope.spawn(call).join().unwrap()) } else { call() };
     self.observed.lock().unwrap().push(result);
+    Ok(())
   }
 }
 
@@ -305,10 +334,15 @@ fn r7_live_probe_accessors_during_receive_return_and_refuse_another_thread() {
 struct ReceivesDirectlyIntoSelf;
 
 impl Actor for ReceivesDirectlyIntoSelf {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(target) = message.downcast_ref::<Arc<TestActorRef>>() {
       target.receive("inner");
-    }
+    };
+    Ok(())
   }
 }
 
@@ -329,7 +363,11 @@ struct Untold(u32);
 struct UntoldPanicActor;
 
 impl Actor for UntoldPanicActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     std::panic::panic_any(Untold(7));
   }
 }

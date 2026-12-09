@@ -15,7 +15,7 @@ def project(_field: str, value: object) -> object:
 
 FIXTURE = Fixture(
     spec="crates/fraktor-actor-typed/specs/actor_context_adapter_real_system.qnt",
-    out="crates/fraktor-testkit-typed/tests/typed/actor_context_adapter_real_system_traces.json",
+    out="crates/fraktor-testkit-typed/tests/actor_context_adapter_real_system_traces.json",
     runs=(
         "adapterReplaceAndUnhandledTest",
         "adapterDeadLetterAfterStopTest",

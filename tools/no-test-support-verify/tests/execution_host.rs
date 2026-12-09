@@ -32,9 +32,9 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 #[cfg(feature = "std")]
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::Envelope;
 #[cfg(feature = "std")]
@@ -74,9 +74,14 @@ struct CallBack(Outcome);
 
 #[cfg(feature = "std")]
 impl Actor for CallBack {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let outcome = catch_unwind(AssertUnwindSafe(|| context.system().run_one())).map_err(panic_text);
     *self.0.lock().unwrap() = Some(outcome);
+    Ok(())
   }
 }
 

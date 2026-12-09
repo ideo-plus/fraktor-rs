@@ -115,7 +115,11 @@ impl<N: QueueNeed> Actor for Recorder<N> {
     N::REQUIREMENT
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<Control>() {
       self.received.lock().unwrap().push("control");
     } else if let Some(probe) = message.downcast_ref::<StashProbe>() {
@@ -129,7 +133,8 @@ impl<N: QueueNeed> Actor for Recorder<N> {
         },
         | _ => self.received.lock().unwrap().push(text),
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -146,7 +151,10 @@ fn fixture() -> DispatchSettings {
 }
 
 fn system(settings: DispatchSettings, dispatchers: Dispatchers) -> ActorSystem {
-  let setup = ActorSystemSetup::empty().with_setup(settings).with_setup(dispatchers);
+  let setup = ActorSystemSetup::empty().with_setup(settings).with_setup(dispatchers).with_setup(
+    fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+      .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+  );
   let system = ActorSystem::with_setup("ActorMailboxSpec", Arc::new(ChannelBoundary::new()), setup);
   system.register_control_message::<Control>();
   system

@@ -14,7 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Model-based tests that replay `docs/design/issue-333/child_order.qnt`
+//! Model-based tests that replay `crates/fraktor-actor/specs/child_order.qnt`
 //! traces against an ordinary all-for-one parent via `quint-connect` (#333).
 //!
 //! The parent creates b, then a, and supervises them with `all_for_one(1)`
@@ -136,7 +136,7 @@ impl Driver for ChildOrderDriver {
 }
 
 fn design_spec() -> std::path::PathBuf {
-  std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/issue-333/child_order.qnt")
+  std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/fraktor-actor/specs/child_order.qnt")
 }
 
 // The model's whole trace: both permitted at round 1, then a refused first

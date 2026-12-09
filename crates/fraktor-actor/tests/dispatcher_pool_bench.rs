@@ -43,8 +43,13 @@ struct Counter {
 }
 
 impl Actor for Counter {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.handled.fetch_add(1, Ordering::Relaxed);
+    Ok(())
   }
 }
 
@@ -149,10 +154,15 @@ struct Stepper {
 }
 
 impl Actor for Stepper {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&str>() == Some(&"done") {
       self.handled.fetch_add(1, Ordering::Relaxed);
-    }
+    };
+    Ok(())
   }
 }
 

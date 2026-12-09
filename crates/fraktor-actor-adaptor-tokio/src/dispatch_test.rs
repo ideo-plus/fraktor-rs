@@ -23,6 +23,8 @@ use fraktor_actor_port::WakeSignal;
 
 use super::TokioSignal;
 
+mod tokio_signal_mbt_test;
+
 #[test]
 fn a_wait_with_the_longest_max_returns_at_once_for_a_raised_signal() {
   let signal = TokioSignal::new();

@@ -75,8 +75,13 @@ impl TestActorWrapperActor {
 }
 
 impl Actor for TestActorWrapperActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.tell(&self.test_actor, message);
+    Ok(())
   }
 }
 

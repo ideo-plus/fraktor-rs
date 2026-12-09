@@ -140,6 +140,286 @@ def event.logger_init_verdict.LoggerInitVerdict.should_warn
   | event.logger_init_verdict.LoggerInitVerdict.FailUnexpected => ok false
   | event.logger_init_verdict.LoggerInitVerdict.FailAsk => ok false
 
+/-- [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 25:9-25:14
+    Visibility: public -/
+def
+  executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreCloneClone.clone
+  (self : executor.calling_thread_lock_decision.CallingThreadLockDecision) :
+  Result executor.calling_thread_lock_decision.CallingThreadLockDecision
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 25:9-25:14 -/
+@[reducible]
+def
+  executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreCloneClone
+  : core.clone.Clone
+  executor.calling_thread_lock_decision.CallingThreadLockDecision := {
+  clone :=
+    executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::{impl core::marker::Copy for fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 25:16-25:20 -/
+@[reducible]
+def
+  executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreMarkerCopy
+  : core.marker.Copy
+  executor.calling_thread_lock_decision.CallingThreadLockDecision := {
+  cloneInst :=
+    executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision> for fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 25:22-25:31
+    Visibility: public -/
+def
+  executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreCmpPartialEqCallingThreadLockDecision.eq
+  (self : executor.calling_thread_lock_decision.CallingThreadLockDecision)
+  (other : executor.calling_thread_lock_decision.CallingThreadLockDecision) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision> for fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 25:22-25:31 -/
+@[reducible]
+impl_def
+  executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreCmpPartialEqCallingThreadLockDecision
+  : core.cmp.PartialEq
+  executor.calling_thread_lock_decision.CallingThreadLockDecision
+  executor.calling_thread_lock_decision.CallingThreadLockDecision := {
+  eq :=
+    executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreCmpPartialEqCallingThreadLockDecision.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreCmpPartialEqCallingThreadLockDecision
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 25:22-25:31 -/
+@[reducible]
+def
+  executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  executor.calling_thread_lock_decision.CallingThreadLockDecision := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::{impl core::cmp::Eq for fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 25:33-25:35 -/
+@[reducible]
+impl_def
+  executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreCmpEq
+  : core.cmp.Eq executor.calling_thread_lock_decision.CallingThreadLockDecision
+  := {
+  partialEqInst :=
+    executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreCmpPartialEqCallingThreadLockDecision
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    executor.calling_thread_lock_decision.CallingThreadLockDecision.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::{fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 46:2-56:3
+    Visibility: public -/
+def executor.calling_thread_lock_decision.CallingThreadLockDecision.decide
+  (is_held_by_current : Bool) (is_free : Bool) (has_work : Bool) :
+  Result executor.calling_thread_lock_decision.CallingThreadLockDecision
+  := do
+  if is_held_by_current
+  then
+    ok
+      executor.calling_thread_lock_decision.CallingThreadLockDecision.EnqueueOnly
+  else
+    if has_work
+    then
+      if is_free
+      then
+        ok
+          executor.calling_thread_lock_decision.CallingThreadLockDecision.AcquireAndProcess
+      else
+        ok
+          executor.calling_thread_lock_decision.CallingThreadLockDecision.WaitAndRetry
+    else
+      ok executor.calling_thread_lock_decision.CallingThreadLockDecision.Done
+
+/-- [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 25:9-25:14
+    Visibility: public -/
+def executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreCloneClone.clone
+  (self : executor.fatal_delivery_state.FatalDeliveryState) :
+  Result executor.fatal_delivery_state.FatalDeliveryState
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 25:9-25:14 -/
+@[reducible]
+def executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreCloneClone :
+  core.clone.Clone executor.fatal_delivery_state.FatalDeliveryState := {
+  clone :=
+    executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{impl core::marker::Copy for fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 25:16-25:20 -/
+@[reducible]
+def executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreMarkerCopy :
+  core.marker.Copy executor.fatal_delivery_state.FatalDeliveryState := {
+  cloneInst :=
+    executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState> for fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 25:22-25:31
+    Visibility: public -/
+def
+  executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreCmpPartialEqFatalDeliveryState.eq
+  (self : executor.fatal_delivery_state.FatalDeliveryState)
+  (other : executor.fatal_delivery_state.FatalDeliveryState) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState> for fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 25:22-25:31 -/
+@[reducible]
+impl_def
+  executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreCmpPartialEqFatalDeliveryState
+  : core.cmp.PartialEq executor.fatal_delivery_state.FatalDeliveryState
+  executor.fatal_delivery_state.FatalDeliveryState := {
+  eq :=
+    executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreCmpPartialEqFatalDeliveryState.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreCmpPartialEqFatalDeliveryState
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 25:22-25:31 -/
+@[reducible]
+def
+  executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  executor.fatal_delivery_state.FatalDeliveryState := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{impl core::cmp::Eq for fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 25:33-25:35 -/
+@[reducible]
+impl_def executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreCmpEq :
+  core.cmp.Eq executor.fatal_delivery_state.FatalDeliveryState := {
+  partialEqInst :=
+    executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreCmpPartialEqFatalDeliveryState
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    executor.fatal_delivery_state.FatalDeliveryState.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}::record_escape]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 40:2-45:3
+    Visibility: public -/
+def executor.fatal_delivery_state.FatalDeliveryState.record_escape
+  (self : executor.fatal_delivery_state.FatalDeliveryState) :
+  Result (executor.fatal_delivery_state.FatalDeliveryState × Bool)
+  := do
+  match self with
+  | executor.fatal_delivery_state.FatalDeliveryState.Idle =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Escaped, true)
+  | executor.fatal_delivery_state.FatalDeliveryState.Escaped =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Escaped, false)
+  | executor.fatal_delivery_state.FatalDeliveryState.Handling =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Handling, false)
+  | executor.fatal_delivery_state.FatalDeliveryState.ShutdownRequested =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.ShutdownRequested,
+      false)
+
+/-- [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}::begin_handling]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 49:2-54:3
+    Visibility: public -/
+def executor.fatal_delivery_state.FatalDeliveryState.begin_handling
+  (self : executor.fatal_delivery_state.FatalDeliveryState) :
+  Result (executor.fatal_delivery_state.FatalDeliveryState × Bool)
+  := do
+  match self with
+  | executor.fatal_delivery_state.FatalDeliveryState.Idle =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Idle, false)
+  | executor.fatal_delivery_state.FatalDeliveryState.Escaped =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Handling, true)
+  | executor.fatal_delivery_state.FatalDeliveryState.Handling =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Handling, false)
+  | executor.fatal_delivery_state.FatalDeliveryState.ShutdownRequested =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.ShutdownRequested,
+      false)
+
+/-- [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}::request_shutdown]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 58:2-63:3
+    Visibility: public -/
+def executor.fatal_delivery_state.FatalDeliveryState.request_shutdown
+  (self : executor.fatal_delivery_state.FatalDeliveryState) :
+  Result (executor.fatal_delivery_state.FatalDeliveryState × Bool)
+  := do
+  match self with
+  | executor.fatal_delivery_state.FatalDeliveryState.Idle =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Idle, false)
+  | executor.fatal_delivery_state.FatalDeliveryState.Escaped =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Escaped, false)
+  | executor.fatal_delivery_state.FatalDeliveryState.Handling =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.ShutdownRequested,
+      true)
+  | executor.fatal_delivery_state.FatalDeliveryState.ShutdownRequested =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.ShutdownRequested,
+      false)
+
+/-- [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}::begin_shutdown]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 67:2-72:3
+    Visibility: public -/
+def executor.fatal_delivery_state.FatalDeliveryState.begin_shutdown
+  (self : executor.fatal_delivery_state.FatalDeliveryState) :
+  Result (executor.fatal_delivery_state.FatalDeliveryState × Bool)
+  := do
+  match self with
+  | executor.fatal_delivery_state.FatalDeliveryState.Idle =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Idle, false)
+  | executor.fatal_delivery_state.FatalDeliveryState.Escaped =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Escaped, false)
+  | executor.fatal_delivery_state.FatalDeliveryState.Handling =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Handling, false)
+  | executor.fatal_delivery_state.FatalDeliveryState.ShutdownRequested =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Handling, true)
+
+/-- [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}::finish]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 76:2-81:3
+    Visibility: public -/
+def executor.fatal_delivery_state.FatalDeliveryState.finish
+  (self : executor.fatal_delivery_state.FatalDeliveryState) :
+  Result (executor.fatal_delivery_state.FatalDeliveryState × Bool)
+  := do
+  match self with
+  | executor.fatal_delivery_state.FatalDeliveryState.Idle =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Idle, false)
+  | executor.fatal_delivery_state.FatalDeliveryState.Escaped =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Escaped, false)
+  | executor.fatal_delivery_state.FatalDeliveryState.Handling =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.Idle, true)
+  | executor.fatal_delivery_state.FatalDeliveryState.ShutdownRequested =>
+    ok (executor.fatal_delivery_state.FatalDeliveryState.ShutdownRequested,
+      false)
+
+/-- [fraktor_actor_kernel_domain::executor::fatal_delivery_state::{fraktor_actor_kernel_domain::executor::fatal_delivery_state::FatalDeliveryState}::is_shutdown_requested]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs', lines 85:2-87:3
+    Visibility: public -/
+def executor.fatal_delivery_state.FatalDeliveryState.is_shutdown_requested
+  (self : executor.fatal_delivery_state.FatalDeliveryState) : Result Bool := do
+  match self with
+  | executor.fatal_delivery_state.FatalDeliveryState.Idle => ok false
+  | executor.fatal_delivery_state.FatalDeliveryState.Escaped => ok false
+  | executor.fatal_delivery_state.FatalDeliveryState.Handling => ok false
+  | executor.fatal_delivery_state.FatalDeliveryState.ShutdownRequested =>
+    ok true
+
 /-- [fraktor_actor_kernel_domain::executor::permit_acquire_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::permit_acquire_decision::PermitAcquireDecision}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs', lines 20:9-20:14
     Visibility: public -/
@@ -239,6 +519,244 @@ def executor.permit_acquire_decision.PermitAcquireDecision.decide
           then ok executor.permit_acquire_decision.PermitAcquireDecision.Defer
           else ok executor.permit_acquire_decision.PermitAcquireDecision.Refuse
       else ok executor.permit_acquire_decision.PermitAcquireDecision.Refuse
+
+/-- [fraktor_actor_kernel_domain::executor::termination_settle_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs', lines 22:9-22:14
+    Visibility: public -/
+def
+  executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreCloneClone.clone
+  (self : executor.termination_settle_decision.TerminationSettleDecision) :
+  Result executor.termination_settle_decision.TerminationSettleDecision
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::termination_settle_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs', lines 22:9-22:14 -/
+@[reducible]
+def
+  executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreCloneClone
+  : core.clone.Clone
+  executor.termination_settle_decision.TerminationSettleDecision := {
+  clone :=
+    executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::termination_settle_decision::{impl core::marker::Copy for fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs', lines 22:16-22:20 -/
+@[reducible]
+def
+  executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreMarkerCopy
+  : core.marker.Copy
+  executor.termination_settle_decision.TerminationSettleDecision := {
+  cloneInst :=
+    executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::executor::termination_settle_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision> for fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs', lines 22:22-22:31
+    Visibility: public -/
+def
+  executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreCmpPartialEqTerminationSettleDecision.eq
+  (self : executor.termination_settle_decision.TerminationSettleDecision)
+  (other : executor.termination_settle_decision.TerminationSettleDecision) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::termination_settle_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision> for fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs', lines 22:22-22:31 -/
+@[reducible]
+impl_def
+  executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreCmpPartialEqTerminationSettleDecision
+  : core.cmp.PartialEq
+  executor.termination_settle_decision.TerminationSettleDecision
+  executor.termination_settle_decision.TerminationSettleDecision := {
+  eq :=
+    executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreCmpPartialEqTerminationSettleDecision.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreCmpPartialEqTerminationSettleDecision
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::termination_settle_decision::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs', lines 22:22-22:31 -/
+@[reducible]
+def
+  executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  executor.termination_settle_decision.TerminationSettleDecision := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::termination_settle_decision::{impl core::cmp::Eq for fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs', lines 22:33-22:35 -/
+@[reducible]
+impl_def
+  executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreCmpEq
+  : core.cmp.Eq executor.termination_settle_decision.TerminationSettleDecision
+  := {
+  partialEqInst :=
+    executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreCmpPartialEqTerminationSettleDecision
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    executor.termination_settle_decision.TerminationSettleDecision.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::executor::termination_settle_decision::{fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs', lines 40:2-58:3
+    Visibility: public -/
+def executor.termination_settle_decision.TerminationSettleDecision.decide
+  (input : executor.termination_settle_input.TerminationSettleInput) :
+  Result executor.termination_settle_decision.TerminationSettleDecision
+  := do
+  if input.active_runs > 0#usize
+  then ok executor.termination_settle_decision.TerminationSettleDecision.Idle
+  else
+    if input.driving_callbacks
+    then ok executor.termination_settle_decision.TerminationSettleDecision.Idle
+    else
+      if input.fatal_shutdown_requested
+      then
+        if input.is_terminating
+        then
+          ok
+            executor.termination_settle_decision.TerminationSettleDecision.Idle
+        else
+          ok
+            executor.termination_settle_decision.TerminationSettleDecision.DriveFatalShutdown
+      else
+        if input.finish_ready
+        then
+          ok
+            executor.termination_settle_decision.TerminationSettleDecision.FinishSystem
+        else
+          if input.is_terminating
+          then
+            ok
+              executor.termination_settle_decision.TerminationSettleDecision.Idle
+          else
+            if input.end_requested
+            then
+              ok
+                executor.termination_settle_decision.TerminationSettleDecision.AdvanceEnd
+            else
+              if input.reserved
+              then
+                if input.manual_empty
+                then
+                  ok
+                    executor.termination_settle_decision.TerminationSettleDecision.AdvanceEnd
+                else
+                  ok
+                    executor.termination_settle_decision.TerminationSettleDecision.Idle
+              else
+                ok
+                  executor.termination_settle_decision.TerminationSettleDecision.Idle
+
+/-- [fraktor_actor_kernel_domain::executor::termination_settle_input::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::termination_settle_input::TerminationSettleInput}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_input.rs', lines 20:9-20:14
+    Visibility: public -/
+def
+  executor.termination_settle_input.TerminationSettleInput.Insts.CoreCloneClone.clone
+  (self : executor.termination_settle_input.TerminationSettleInput) :
+  Result executor.termination_settle_input.TerminationSettleInput
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::termination_settle_input::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::termination_settle_input::TerminationSettleInput}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_input.rs', lines 20:9-20:14 -/
+@[reducible]
+def
+  executor.termination_settle_input.TerminationSettleInput.Insts.CoreCloneClone
+  : core.clone.Clone executor.termination_settle_input.TerminationSettleInput
+  := {
+  clone :=
+    executor.termination_settle_input.TerminationSettleInput.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::termination_settle_input::{impl core::marker::Copy for fraktor_actor_kernel_domain::executor::termination_settle_input::TerminationSettleInput}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_input.rs', lines 20:16-20:20 -/
+@[reducible]
+def
+  executor.termination_settle_input.TerminationSettleInput.Insts.CoreMarkerCopy
+  : core.marker.Copy executor.termination_settle_input.TerminationSettleInput
+  := {
+  cloneInst :=
+    executor.termination_settle_input.TerminationSettleInput.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::executor::termination_settle_input::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::termination_settle_input::TerminationSettleInput> for fraktor_actor_kernel_domain::executor::termination_settle_input::TerminationSettleInput}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_input.rs', lines 20:22-20:31
+    Visibility: public -/
+def
+  executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpPartialEqTerminationSettleInput.eq
+  (self : executor.termination_settle_input.TerminationSettleInput)
+  (other : executor.termination_settle_input.TerminationSettleInput) :
+  Result Bool
+  := do
+  if self.driving_callbacks = other.driving_callbacks
+  then
+    if self.is_terminating = other.is_terminating
+    then
+      if self.fatal_shutdown_requested = other.fatal_shutdown_requested
+      then
+        if self.finish_ready = other.finish_ready
+        then
+          if self.end_requested = other.end_requested
+          then
+            if self.reserved = other.reserved
+            then
+              if self.manual_empty = other.manual_empty
+              then ok (self.active_runs = other.active_runs)
+              else ok false
+            else ok false
+          else ok false
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::termination_settle_input::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::termination_settle_input::TerminationSettleInput> for fraktor_actor_kernel_domain::executor::termination_settle_input::TerminationSettleInput}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_input.rs', lines 20:22-20:31 -/
+@[reducible]
+impl_def
+  executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpPartialEqTerminationSettleInput
+  : core.cmp.PartialEq executor.termination_settle_input.TerminationSettleInput
+  executor.termination_settle_input.TerminationSettleInput := {
+  eq :=
+    executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpPartialEqTerminationSettleInput.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpPartialEqTerminationSettleInput
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::termination_settle_input::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::executor::termination_settle_input::TerminationSettleInput}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_input.rs', lines 20:22-20:31 -/
+@[reducible]
+def
+  executor.termination_settle_input.TerminationSettleInput.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  executor.termination_settle_input.TerminationSettleInput := {
+}
+
+/-- [fraktor_actor_kernel_domain::executor::termination_settle_input::{impl core::cmp::Eq for fraktor_actor_kernel_domain::executor::termination_settle_input::TerminationSettleInput}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_input.rs', lines 20:33-20:35
+    Visibility: public -/
+def
+  executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : executor.termination_settle_input.TerminationSettleInput) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::termination_settle_input::{impl core::cmp::Eq for fraktor_actor_kernel_domain::executor::termination_settle_input::TerminationSettleInput}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_input.rs', lines 20:33-20:35 -/
+@[reducible]
+def executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpEq :
+  core.cmp.Eq executor.termination_settle_input.TerminationSettleInput := {
+  partialEqInst :=
+    executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpPartialEqTerminationSettleInput
+  assert_fields_are_eq :=
+    executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpEq.assert_fields_are_eq
+}
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:9-26:14
@@ -933,6 +1451,157 @@ def routing.resizer_bounds.ResizerBounds.clamp_delta
       let i ← lift (core.num.I32.wrapping_sub proposed upper)
       ok (core.num.I32.wrapping_sub delta i)
     else ok delta
+
+/-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:9-32:14
+    Visibility: public -/
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCloneClone.clone
+  (self : supervision.hook_outcome_resolution.HookOutcomeResolution) :
+  Result supervision.hook_outcome_resolution.HookOutcomeResolution
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:9-32:14 -/
+@[reducible]
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCloneClone
+  : core.clone.Clone supervision.hook_outcome_resolution.HookOutcomeResolution
+  := {
+  clone :=
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:16-32:20 -/
+@[reducible]
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreMarkerCopy
+  : core.marker.Copy supervision.hook_outcome_resolution.HookOutcomeResolution
+  := {
+  cloneInst :=
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::fmt::Debug for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:22-32:27
+    Visibility: public -/
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreFmtDebug.fmt
+  (self : supervision.hook_outcome_resolution.HookOutcomeResolution)
+  (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | supervision.hook_outcome_resolution.HookOutcomeResolution.Completed =>
+    core.fmt.Formatter.write_str f (toStr "Completed")
+  | supervision.hook_outcome_resolution.HookOutcomeResolution.Panic =>
+    core.fmt.Formatter.write_str f (toStr "Panic")
+  | supervision.hook_outcome_resolution.HookOutcomeResolution.ActorError =>
+    core.fmt.Formatter.write_str f (toStr "ActorError")
+  | supervision.hook_outcome_resolution.HookOutcomeResolution.DeathPact =>
+    core.fmt.Formatter.write_str f (toStr "DeathPact")
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::fmt::Debug for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:22-32:27 -/
+@[reducible]
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreFmtDebug
+  : core.fmt.Debug supervision.hook_outcome_resolution.HookOutcomeResolution
+  := {
+  fmt :=
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution> for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:29-32:38
+    Visibility: public -/
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpPartialEqHookOutcomeResolution.eq
+  (self : supervision.hook_outcome_resolution.HookOutcomeResolution)
+  (other : supervision.hook_outcome_resolution.HookOutcomeResolution) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution> for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:29-32:38 -/
+@[reducible]
+impl_def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpPartialEqHookOutcomeResolution
+  : core.cmp.PartialEq
+  supervision.hook_outcome_resolution.HookOutcomeResolution
+  supervision.hook_outcome_resolution.HookOutcomeResolution := {
+  eq :=
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpPartialEqHookOutcomeResolution.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpPartialEqHookOutcomeResolution
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:29-32:38 -/
+@[reducible]
+def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  supervision.hook_outcome_resolution.HookOutcomeResolution := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::cmp::Eq for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:40-32:42 -/
+@[reducible]
+impl_def
+  supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpEq :
+  core.cmp.Eq supervision.hook_outcome_resolution.HookOutcomeResolution := {
+  partialEqInst :=
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpPartialEqHookOutcomeResolution
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    supervision.hook_outcome_resolution.HookOutcomeResolution.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::resolve]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 55:2-71:3
+    Visibility: public -/
+def supervision.hook_outcome_resolution.HookOutcomeResolution.resolve
+  (caught_panic : Bool) (returned_error : Bool) (has_death_pact : Bool) :
+  Result supervision.hook_outcome_resolution.HookOutcomeResolution
+  := do
+  if caught_panic
+  then
+    if has_death_pact
+    then ok supervision.hook_outcome_resolution.HookOutcomeResolution.DeathPact
+    else ok supervision.hook_outcome_resolution.HookOutcomeResolution.Panic
+  else
+    if returned_error
+    then
+      if has_death_pact
+      then
+        ok supervision.hook_outcome_resolution.HookOutcomeResolution.DeathPact
+      else
+        ok supervision.hook_outcome_resolution.HookOutcomeResolution.ActorError
+    else ok supervision.hook_outcome_resolution.HookOutcomeResolution.Completed
+
+/-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::is_failed]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 76:2-78:3
+    Visibility: public -/
+def supervision.hook_outcome_resolution.HookOutcomeResolution.is_failed
+  (self : supervision.hook_outcome_resolution.HookOutcomeResolution) :
+  Result Bool
+  := do
+  let b ←
+    match self with
+    | supervision.hook_outcome_resolution.HookOutcomeResolution.Completed =>
+      ok true
+    | supervision.hook_outcome_resolution.HookOutcomeResolution.Panic =>
+      ok false
+    | supervision.hook_outcome_resolution.HookOutcomeResolution.ActorError =>
+      ok false
+    | supervision.hook_outcome_resolution.HookOutcomeResolution.DeathPact =>
+      ok false
+  ok (¬ b)
 
 /-- [fraktor_actor_kernel_domain::supervision::restart_history::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::restart_history::RestartHistory}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs', lines 36:9-36:14

@@ -40,10 +40,15 @@ struct NonReplyingActor {
 }
 
 impl Actor for NonReplyingActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&str>() == Some(&"hallo") {
       self.received_hallo.store(true, Ordering::SeqCst);
-    }
+    };
+    Ok(())
   }
 }
 

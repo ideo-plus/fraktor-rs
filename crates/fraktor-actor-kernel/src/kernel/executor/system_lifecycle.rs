@@ -14,6 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use fraktor_actor_kernel_domain::executor::FatalDeliveryState;
+
 use super::end_stage::EndStage;
 
 /// One of the three built-in guardians.
@@ -51,15 +53,6 @@ pub(super) struct EndProgress {
   pub(super) order: TerminationOrder,
 }
 
-/// Tracks the first delivery failure through its exit hook and shutdown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FatalDelivery {
-  Idle,
-  Escaped,
-  Handling,
-  ShutdownRequested,
-}
-
 /// The order in which the branches below `/user`, `/system` and the root
 /// guardian are stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +85,7 @@ pub(super) struct SystemLifecycle {
   termination_reserved: bool,
   end_requested: bool,
   terminating_system: bool,
-  fatal_delivery: FatalDelivery,
+  fatal_delivery: FatalDeliveryState,
   pending_termination_completion: bool,
   end: Option<EndProgress>,
   finish_ready: bool,
@@ -118,7 +111,7 @@ impl SystemLifecycle {
       termination_reserved: false,
       end_requested: false,
       terminating_system: false,
-      fatal_delivery: FatalDelivery::Idle,
+      fatal_delivery: FatalDeliveryState::Idle,
       pending_termination_completion: false,
       end: None,
       finish_ready: false,
@@ -259,47 +252,42 @@ impl SystemLifecycle {
   /// Records a delivery panic that has not reached an executor caller yet.
   /// Only the first one counts.
   pub(super) fn mark_delivery_escaped(&mut self) {
-    if self.fatal_delivery == FatalDelivery::Idle {
-      self.fatal_delivery = FatalDelivery::Escaped;
-    }
+    let (next, _) = self.fatal_delivery.record_escape();
+    self.fatal_delivery = next;
   }
 
   /// Takes an escaped delivery to handle it, and returns where it stood
   /// before.
-  pub(super) fn claim_escaped_delivery(&mut self) -> FatalDelivery {
+  pub(super) fn claim_escaped_delivery(&mut self) -> FatalDeliveryState {
     let previous = self.fatal_delivery;
-    if previous == FatalDelivery::Escaped {
-      self.fatal_delivery = FatalDelivery::Handling;
-    }
+    let (next, _) = previous.begin_handling();
+    self.fatal_delivery = next;
     previous
   }
 
   /// Asks for the fatal shutdown once the delivery being handled has applied
   /// the system's policy.
   pub(super) fn request_fatal_shutdown(&mut self) {
-    if self.fatal_delivery == FatalDelivery::Handling {
-      self.fatal_delivery = FatalDelivery::ShutdownRequested;
-    }
+    let (next, _) = self.fatal_delivery.request_shutdown();
+    self.fatal_delivery = next;
   }
 
   /// Returns whether the fatal shutdown waits to be driven.
-  pub(super) fn is_fatal_shutdown_requested(&self) -> bool {
-    self.fatal_delivery == FatalDelivery::ShutdownRequested
+  pub(super) const fn is_fatal_shutdown_requested(&self) -> bool {
+    self.fatal_delivery.is_shutdown_requested()
   }
 
   /// Takes the requested fatal shutdown to drive it, and returns whether one
   /// was requested.
   pub(super) fn take_fatal_shutdown_request(&mut self) -> bool {
-    if self.fatal_delivery != FatalDelivery::ShutdownRequested {
-      return false;
-    }
-    self.fatal_delivery = FatalDelivery::Handling;
-    true
+    let (next, taken) = self.fatal_delivery.begin_shutdown();
+    self.fatal_delivery = next;
+    taken
   }
 
   /// Forgets the fatal delivery.
   pub(super) const fn reset_fatal_delivery(&mut self) {
-    self.fatal_delivery = FatalDelivery::Idle;
+    self.fatal_delivery = FatalDeliveryState::Idle;
   }
 
   /// Leaves the completion of the end to the outermost call, which publishes
@@ -353,6 +341,11 @@ impl SystemLifecycle {
   /// Records that every stage is done and the system may close.
   pub(super) const fn ready_to_finish(&mut self) {
     self.finish_ready = true;
+  }
+
+  /// Returns whether every stage is done and the system is ready to close.
+  pub(super) const fn is_finish_ready(&self) -> bool {
+    self.finish_ready
   }
 
   /// Takes the readiness to close, and returns whether the system was ready.

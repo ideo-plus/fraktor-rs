@@ -51,15 +51,26 @@ struct TestActor {
 }
 
 impl Actor for TestActor {
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert_ne!(self.magic_number, 0);
+    Ok(())
   }
 }
 
 struct OtherActor;
 
 impl Actor for OtherActor {
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn lifecycle_system() -> (ActorSystem, TestProbe) {

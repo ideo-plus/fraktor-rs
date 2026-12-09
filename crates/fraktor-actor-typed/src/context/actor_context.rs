@@ -20,6 +20,7 @@ use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{
   any::{Any, TypeId},
   convert::Infallible,
+  error::Error,
   time::Duration,
 };
 
@@ -31,6 +32,7 @@ use crate::{
   context::{AskRequest, ChildBehavior, ScheduleOncePayload},
   internal::context::TypedScheduleOncePayload,
   logging::ActorLogger,
+  pattern::StatusReply,
   timer::TimerScheduler,
 };
 
@@ -342,5 +344,27 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     map_response: impl Fn(Result<Res, TimeoutException>) -> T + Send + Sync + 'static,
   ) {
     self.ask_erased(AskRequest::new(target, response_timeout, create_request, map_response));
+  }
+
+  /// Sends a request created by `create_request` to `target` expecting a
+  /// [`StatusReply<Res>`], unwrapping a successful reply into `Ok(Res)` and
+  /// turning either a failed `StatusReply` or a [`TimeoutException`] into
+  /// `Err(Arc<dyn Error + Send + Sync>)` before passing it to `map_response`.
+  ///
+  /// Mirrors `ActorContext.askWithStatus` (`ActorContextImpl.scala:236-243`).
+  pub fn ask_with_status<Req: Clone + Send + Sync + 'static, Res: Send + 'static>(
+    &mut self,
+    target: &ActorRef<Req>,
+    response_timeout: Duration,
+    create_request: impl FnOnce(ActorRef<StatusReply<Res>>) -> Req + Send + 'static,
+    map_response: impl Fn(Result<Res, Arc<dyn Error + Send + Sync>>) -> T + Send + Sync + 'static,
+  ) {
+    self.ask(target, response_timeout, create_request, move |res| match res {
+      | Ok(reply) => map_response(reply.into_result()),
+      | Err(timeout) => {
+        let boxed: Box<dyn Error + Send + Sync> = Box::new(timeout);
+        map_response(Err(Arc::from(boxed)))
+      },
+    });
   }
 }

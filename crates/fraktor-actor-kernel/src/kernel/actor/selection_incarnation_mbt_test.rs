@@ -102,8 +102,13 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.received.send(self.incarnation).ok();
+    Ok(())
   }
 }
 
@@ -115,7 +120,10 @@ struct Anchor {
 }
 
 impl Actor for Anchor {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let incarnation = self.incarnation;
     let received = self.received.clone();
     let child = context
@@ -126,15 +134,21 @@ impl Actor for Anchor {
       .actor_of(Props::new(move || Child { incarnation, received: received2.clone() }), "child2")
       .expect("the child2 name is free");
     self.children.send((child, child2)).ok();
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&str>() == Some(&"select") {
       *self.selection.lock().expect("the selection slot is not poisoned") =
         Some(context.actor_selection_from_string("child"));
     } else {
       self.received.send(self.incarnation).ok();
-    }
+    };
+    Ok(())
   }
 }
 

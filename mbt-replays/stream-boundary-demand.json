@@ -1,0 +1,8 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/boundary_demand.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "boundary_demand_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "boundary_demand_runs_replay"
+}

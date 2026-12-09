@@ -58,9 +58,9 @@ module stdout_logger {
     phase' = "starting",
   }
 
-  // The system's start ends at the point `startDefaultLoggers` runs; the
-  // port starts no default logger there.
-  action endStartupLoggingWith(bug: str): bool = all {
+  // The system starts the configured loggers (`start_configured_loggers`),
+  // defaulting to `DefaultLogger`, and unsubscribes `StandardOutLogger`.
+  action startConfiguredLoggersWith(bug: str): bool = all {
     phase == "starting",
     subs' = if (bug == "keep_after_start") subs else Set(),
     level' = LogLevel,
@@ -97,7 +97,7 @@ module stdout_logger {
   action step: bool = any {
     stayStopped,
     startStdoutLogger,
-    endStartupLoggingWith("none"),
+    startConfiguredLoggersWith("none"),
     nondet names = Set(true, false).oneOf()
     startDefaultLoggersWith("none", names),
     stopDefaultLoggersWith("none"),
@@ -115,7 +115,7 @@ module stdout_logger {
     init
       .then(startStdoutLogger)
       .expect(subs == Set(1, 2) and level == 2)
-      .then(endStartupLoggingWith("none"))
+      .then(startConfiguredLoggersWith("none"))
       .expect(subs == Set() and level == 3)
       .then(stopDefaultLoggersWith("none"))
       .expect(subs == Set(1, 2) and level == 2 and invariant)
@@ -139,7 +139,7 @@ module stdout_logger {
   run bugKeepAfterStartTest =
     init
       .then(startStdoutLogger)
-      .then(endStartupLoggingWith("keep_after_start"))
+      .then(startConfiguredLoggersWith("keep_after_start"))
       .expect(not(startedIsQuiet))
 
   run bugDefaultKeepsTest =
@@ -151,7 +151,7 @@ module stdout_logger {
   run bugNoResetupTest =
     init
       .then(startStdoutLogger)
-      .then(endStartupLoggingWith("none"))
+      .then(startConfiguredLoggersWith("none"))
       .then(stopDefaultLoggersWith("no_resetup"))
       .expect(not(stoppedPrints))
 }

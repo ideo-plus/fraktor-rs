@@ -33,6 +33,9 @@ KERNEL = "fraktor-actor-kernel"
 KERNEL_DOMAIN = "fraktor-actor-kernel-domain"
 BUNDLE = "fraktor-actor"
 TYPED = "fraktor-actor-typed"
+STREAM_KERNEL_DOMAIN = "fraktor-stream-kernel-domain"
+STREAM_KERNEL = "fraktor-stream-kernel"
+STREAM_TESTKIT = "fraktor-stream-testkit"
 TESTKIT_TYPED = "fraktor-testkit-typed"
 KERNEL_TESTS = "kernel-source-tests"
 KERNEL_TEST_HOST = "kernel-test-host"
@@ -45,14 +48,17 @@ ALLOWED = {
     KERNEL: {PORT, KERNEL_DOMAIN},
     BUNDLE: {PORT, KERNEL, ADAPTOR_STD, ADAPTOR_TOKIO},
     TYPED: {PORT, KERNEL},
+    STREAM_KERNEL_DOMAIN: set(),
+    STREAM_KERNEL: {PORT, KERNEL, STREAM_KERNEL_DOMAIN},
+    STREAM_TESTKIT: {STREAM_KERNEL, BUNDLE},
     # As actor-testkit-typed depends on testkit in Pekko's build.sbt (owner, 2026-12-07, #1728).
     TESTKIT_TYPED: {PORT, KERNEL, TYPED, BUNDLE, "fraktor-testkit"},
 }
 KERNEL_TEST_ALLOWED = {KERNEL_TESTS: {PORT, KERNEL_DOMAIN}, KERNEL_TEST_HOST: {PORT}}
-DEV_ONLY = {BUNDLE: {"fraktor-testkit"}, KERNEL_TESTS: {KERNEL_TEST_HOST}}
+DEV_ONLY = {BUNDLE: {"fraktor-testkit"}, STREAM_KERNEL: {BUNDLE}, KERNEL_TESTS: {KERNEL_TEST_HOST}}
 LOGGING_FACADES = {"log", "tracing", "tracing-core", "tracing-log", "tracing-subscriber"}
-FACADE_FREE = {PORT, KERNEL, KERNEL_TESTS, KERNEL_TEST_HOST}
-DEPENDENCY_FREE = {KERNEL_DOMAIN}
+FACADE_FREE = {PORT, KERNEL, STREAM_KERNEL, KERNEL_TESTS, KERNEL_TEST_HOST}
+DEPENDENCY_FREE = {KERNEL_DOMAIN, STREAM_KERNEL_DOMAIN}
 # Only the kernel's side may use the kernel's domain crate (#1760), also among the packages the
 # tables above do not list (the classic test kit, the tools).
 DOMAIN_USERS = {KERNEL, KERNEL_TESTS}

@@ -68,14 +68,20 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.history.lock().lifecycle.push(Event::ChildStopped(self.attempt));
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(ping) = message.downcast_ref::<Ping>() {
       context.tell(&ping.0, self.attempt);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -104,26 +110,41 @@ impl Parent {
 }
 
 impl Actor for Parent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     assert!(context.child(CHILD_NAME).is_some(), "the constructor's child must be visible in pre_start");
     self.history.lock().lifecycle.push(Event::PreStarted(self.attempt));
+    Ok(())
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.history.lock().lifecycle.push(Event::PostRestarted(self.attempt));
-    self.pre_start(context);
+    self.pre_start(context)?;
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.history.lock().parent_stops.push(self.attempt);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     assert!(!message.is::<Crash>(), "restart the constructed parent");
     if let Some(ping) = message.downcast_ref::<Ping>() {
       let child = context.child(CHILD_NAME).expect("the parent must still have its child");
       context.tell(&child, ping.clone());
-    }
+    };
+    Ok(())
   }
 }
 

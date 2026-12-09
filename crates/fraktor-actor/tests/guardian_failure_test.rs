@@ -133,18 +133,28 @@ struct Member {
 }
 
 impl Actor for Member {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"die"), "hello");
+    Ok(())
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(child) = self.child {
       context.actor_of(member(child, None, &self.log), child).expect("the child is started");
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.lock().unwrap().push(format!("{}:post_stop", self.name));
+    Ok(())
   }
 }
 
@@ -163,7 +173,13 @@ impl World {
   /// The system of every case, with the failure catcher that its
   /// `ChannelBoundary` supplies.
   fn new() -> Self {
-    let system = ActorSystem::new(SYSTEM_NAME, Arc::new(ChannelBoundary::new()));
+    let setup = fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup::empty()
+      .with_setup(fraktor_actor_kernel::kernel::actor::LoggingSettings::defaults().with_stdout_log_level(LogLevel::Off))
+      .with_setup(
+        fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+          .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+      );
+    let system = ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), setup);
     let sink = Arc::new(ErrorSink::default());
     system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
     Self { system, sink, log: Arc::new(Mutex::new(Vec::new())) }
@@ -586,16 +602,27 @@ struct OrderedMember {
 }
 
 impl Actor for OrderedMember {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
-
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    if let Some(child) = self.child {
-      context.actor_of(ordered_member(child, None, &self.log), child).expect("the child is started");
-    }
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    if let Some(child) = self.child {
+      context.actor_of(ordered_member(child, None, &self.log), child).expect("the child is started");
+    };
+    Ok(())
+  }
+
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.lock().unwrap().push(format!("post_stop:{}", self.name));
+    Ok(())
   }
 }
 
@@ -773,14 +800,20 @@ struct GuardianStopper {
 }
 
 impl Actor for GuardianStopper {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(target) = message.downcast_ref::<ActorRef>() {
       context.stop(target);
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.lock().unwrap().push(format!("{}:post_stop", self.name));
+    Ok(())
   }
 }
 

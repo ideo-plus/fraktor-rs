@@ -180,26 +180,37 @@ struct Wrapper {
 }
 
 impl Actor for Wrapper {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    self.fsm.pre_start(context);
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    self.fsm.pre_start(context)?;
     if let Some(after) = self.after_pre_start {
       after(&mut self.fsm);
     }
     if self.initialize_in_pre_start {
       self.fsm.initialize();
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"arm") {
       self.fsm.start_single_timer("T", Message::new("t"), LONG);
-      return;
+      return Ok(());
     }
-    self.fsm.receive(context, message);
+    self.fsm.receive(context, message)
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
-    self.fsm.post_stop_with_context(context);
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    self.fsm.post_stop_with_context(context)
   }
 }
 
@@ -265,14 +276,22 @@ fn enabling_logging_after_the_start_keeps_the_debug_setting() {
     seen: Arc<Mutex<Option<bool>>>,
   }
   impl Actor for Late {
-    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-      self.fsm.pre_start(context);
+    fn pre_start(
+      &mut self,
+      context: &mut ActorContext<'_>,
+    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+      self.fsm.pre_start(context)?;
       self.fsm.enable_logging_fsm();
       *self.seen.lock() = Some(self.fsm.timer_state.with(|timers| timers.debug_event));
+      Ok(())
     }
 
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-      self.fsm.receive(context, message);
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+      self.fsm.receive(context, message)
     }
   }
   let _actor = system.actor_of(Props::new(move || Late { fsm: machine(1, &Log::default()), seen: answer.clone() }));

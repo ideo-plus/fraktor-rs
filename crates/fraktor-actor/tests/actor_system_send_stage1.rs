@@ -61,11 +61,16 @@ struct Reentering {
 }
 
 impl Actor for Reentering {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     // The call reaches the executor that is delivering this message, on the
     // same thread, and returns, as a call from Pekko's `receive` does.
     self.system.run_one();
     self.returned.store(true, Ordering::SeqCst);
+    Ok(())
   }
 }
 

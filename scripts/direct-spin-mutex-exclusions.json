@@ -1,0 +1,50 @@
+{
+  "notice": "この一覧に足すにはオーナーの許可が要る",
+  "entries": [
+    {
+      "id": "kernel-sync-lock",
+      "category": "definition",
+      "reason": "kernel::sync::lock: 取れなければ already borrowed で panic する直の spin::Mutex を受ける関数そのもの",
+      "issue": "#1737",
+      "locations": [
+        {
+          "path": "crates/fraktor-actor-kernel/src/kernel/sync.rs",
+          "lines": [
+            "pub(crate) fn lock<T>(mutex: &spin::Mutex<T>) -> spin::MutexGuard<'_, T> {"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "spin-raw-lock",
+      "category": "definition",
+      "reason": "SpinRawLock の実装: LockCell が既定で乗る port の RawLock の spin による実装そのもの",
+      "issue": null,
+      "locations": [
+        {
+          "path": "crates/fraktor-actor-kernel/src/kernel/sync/spin_lock_factory.rs",
+          "lines": [
+            "pub(crate) struct SpinRawLock(spin::Mutex<()>);",
+            "Self(spin::Mutex::new(()))"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gated-executor-permit",
+      "category": "deferred",
+      "reason": "GatedExecutor の permit: ガードを関数の間で渡し利用者の work を走らせる実行許可（lock-callback に当たるため #1737 で構造検討）",
+      "issue": "#1737",
+      "locations": [
+        {
+          "path": "crates/fraktor-actor-kernel/src/kernel/executor/gated_executor.rs",
+          "lines": [
+            "permit: spin::Mutex<()>,",
+            "Refusing { _guard: spin::MutexGuard<'a, ()> },",
+            "permit: spin::Mutex::new(()),"
+          ]
+        }
+      ]
+    }
+  ]
+}

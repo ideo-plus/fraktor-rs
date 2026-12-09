@@ -55,7 +55,7 @@ use crate::kernel::{
 struct Probe;
 
 impl MailboxCell for Probe {
-  type Env = ();
+  type Env<'a> = ();
 
   fn invoke(&mut self, _env: &mut (), _mailbox: &Mailbox<Self>, _envelope: Envelope) -> Next {
     Next::Continue

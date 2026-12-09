@@ -237,6 +237,9 @@ name = "fraktor-actor-adaptor-tokio"
 version = "0.0.0"
 dependencies = [
  "fraktor-actor-port",
+ "itf",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -279,6 +282,33 @@ version = "0.0.0"
 dependencies = [
  "fraktor-actor",
  "fraktor-actor-kernel",
+ "fraktor-testkit",
+]
+
+[[package]]
+name = "fraktor-stream-kernel"
+version = "0.0.0"
+dependencies = [
+ "critical-section",
+ "fraktor-actor",
+ "fraktor-actor-kernel",
+ "fraktor-actor-port",
+ "fraktor-stream-kernel-domain",
+ "portable-atomic",
+ "portable-atomic-util",
+ "spin",
+]
+
+[[package]]
+name = "fraktor-stream-kernel-domain"
+version = "0.0.0"
+
+[[package]]
+name = "fraktor-stream-testkit"
+version = "0.0.0"
+dependencies = [
+ "fraktor-actor",
+ "fraktor-stream-kernel",
 ]
 
 [[package]]

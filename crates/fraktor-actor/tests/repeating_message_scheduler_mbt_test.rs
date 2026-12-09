@@ -56,12 +56,17 @@ struct Scheduled;
 struct ObserveDeliveries(Arc<Mutex<Deliveries>>);
 
 impl Actor for ObserveDeliveries {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<Scheduled>() {
       self.0.lock().unwrap().live += 1;
     } else if message.downcast_ref::<DeadLetter>().is_some_and(|letter| letter.message().is::<Scheduled>()) {
       self.0.lock().unwrap().dead += 1;
-    }
+    };
+    Ok(())
   }
 }
 

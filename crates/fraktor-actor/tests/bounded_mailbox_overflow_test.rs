@@ -60,10 +60,15 @@ struct RecordingActor {
 }
 
 impl Actor for RecordingActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.received.lock().unwrap().push(*text);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -353,7 +358,13 @@ mod death_watch_retention {
   struct Target;
 
   impl Actor for Target {
-    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+    fn receive(
+      &mut self,
+      _: &mut ActorContext<'_>,
+      _: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+      Ok(())
+    }
   }
 
   struct Watcher {
@@ -362,7 +373,11 @@ mod death_watch_retention {
   }
 
   impl Actor for Watcher {
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       match message.downcast_ref::<Command>() {
         | Some(Command::Watch) => {
           context.watch_with(&self.target, "OLD");
@@ -379,7 +394,8 @@ mod death_watch_retention {
           let notice = message.downcast_ref::<&'static str>().copied().expect("custom notice");
           self.seen.lock().unwrap().push(notice);
         },
-      }
+      };
+      Ok(())
     }
   }
 

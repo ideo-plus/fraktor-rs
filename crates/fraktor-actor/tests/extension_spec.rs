@@ -182,14 +182,25 @@ type Lifecycle = Arc<Mutex<Vec<&'static str>>>;
 struct RecordsLifecycle(Lifecycle);
 
 impl Actor for RecordsLifecycle {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
-
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
-    self.0.lock().expect("the lifecycle").push("pre_start");
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.0.lock().expect("the lifecycle").push("pre_start");
+    Ok(())
+  }
+
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.0.lock().expect("the lifecycle").push("post_stop");
+    Ok(())
   }
 }
 

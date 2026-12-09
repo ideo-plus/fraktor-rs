@@ -96,13 +96,18 @@ struct Broadcaster {
 }
 
 impl Actor for Broadcaster {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if self.subscribers.handle_management(&message) {
-      return;
+      return Ok(());
     }
     if message == "foo" {
       self.subscribers.broadcast("bar", context);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -119,11 +124,16 @@ struct Listener {
 }
 
 impl Actor for Listener {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "bar" {
       self.bar_count.fetch_add(1, Ordering::SeqCst);
     }
     self.probe.tell(message, context.self_ref());
+    Ok(())
   }
 }
 

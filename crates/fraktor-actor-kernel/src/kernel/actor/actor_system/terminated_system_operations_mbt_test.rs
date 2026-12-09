@@ -70,10 +70,15 @@ const POSITIVE: Duration = Duration::from_secs(5);
 struct Counting(Arc<Mutex<usize>>);
 
 impl Actor for Counting {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&str>().is_some_and(|text| MARKERS.contains(text)) {
       *self.0.lock() += 1;
-    }
+    };
+    Ok(())
   }
 }
 

@@ -16,8 +16,10 @@
 
 //! The judgments a parent makes about a child that fails.
 
+mod hook_outcome_resolution;
 mod restart_history;
 mod retry_limit;
 
+pub use hook_outcome_resolution::HookOutcomeResolution;
 pub use restart_history::RestartHistory;
 pub use retry_limit::RetryLimit;

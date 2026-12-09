@@ -19,6 +19,7 @@
 use alloc::{
   boxed::Box,
   collections::{BTreeMap, VecDeque},
+  vec::Vec,
 };
 
 use fraktor_actor_kernel_domain::executor::PermitAcquireDecision;
@@ -94,25 +95,30 @@ pub(crate) struct GatedExecutor {
   calling_thread_entries: AtomicUsize,
   /// How many callers wait for a calling-thread run to give the permit back.
   calling_thread_waiters: AtomicUsize,
-  /// How many spawns of test actors are in progress. While one is, a run of a
-  /// calling-thread mailbox is queued instead of run on the sender's thread,
-  /// so that the actor starts once it is fully registered, as
-  /// `CallingThreadDispatcher.register` runs the queue after
-  /// `super.register` (`CallingThreadDispatcher.scala:183-191`).
-  calling_thread_holds: AtomicUsize,
+  /// Execution contexts currently running a calling-thread actor under a
+  /// per-actor `ctdLock` without holding the system permit (`holder` stays
+  /// owned by the permit holder). Unbounded so any number of concurrent
+  /// calling-thread runs can reenter `Executor::lend` without deadlocking
+  /// against the permit holder (#2224).
+  calling_thread_contexts: StaticLockCell<Vec<usize>>,
 }
 
-#[cfg(feature = "test-support")]
-/// Holds back the runs of calling-thread mailboxes on the sender's thread,
-/// while it lives.
-pub(crate) struct CallingThreadHold<'a> {
+/// Keeps a permit-less calling-thread execution context registered for
+/// reentrant `Executor::lend` checks until the calling-thread run ends (#2224).
+pub(crate) struct CallingThreadContextGuard<'a> {
   gate: &'a GatedExecutor,
+  context: Option<usize>,
 }
 
-#[cfg(feature = "test-support")]
-impl Drop for CallingThreadHold<'_> {
+impl Drop for CallingThreadContextGuard<'_> {
   fn drop(&mut self) {
-    self.gate.calling_thread_holds.fetch_sub(1, Ordering::AcqRel);
+    if let Some(context) = self.context {
+      self.gate.calling_thread_contexts.with(|contexts| {
+        if let Some(pos) = contexts.iter().rposition(|&c| c == context) {
+          contexts.remove(pos);
+        }
+      });
+    }
   }
 }
 
@@ -217,21 +223,6 @@ pub(crate) struct HolderRecord<'a> {
   recorded: bool,
 }
 
-/// Proof that the caller is the outermost holder of the permit, after its
-/// work has returned: no `receive` and no termination callback of this
-/// system is on the stack. Only a [`HolderRecord`] makes one, so the system
-/// can close only there.
-pub(crate) struct SettlePoint<'a> {
-  _record: &'a HolderRecord<'a>,
-}
-
-impl<'a> HolderRecord<'a> {
-  /// Returns the proof that the work of this holder has returned.
-  pub(crate) const fn settle_point(&'a self) -> SettlePoint<'a> {
-    SettlePoint { _record: self }
-  }
-}
-
 impl Drop for HolderRecord<'_> {
   fn drop(&mut self) {
     if self.recorded {
@@ -262,7 +253,7 @@ impl GatedExecutor {
       calling_thread_runs: AtomicUsize::new(0),
       calling_thread_entries: AtomicUsize::new(0),
       calling_thread_waiters: AtomicUsize::new(0),
-      calling_thread_holds: AtomicUsize::new(0),
+      calling_thread_contexts: StaticLockCell::new_static("GatedExecutor::calling_thread_contexts", Vec::new()),
     }
   }
 
@@ -344,15 +335,17 @@ impl GatedExecutor {
     loop {
       let entries = self.calling_thread_entries.load(Ordering::SeqCst);
       let runs = self.calling_thread_runs.load(Ordering::SeqCst);
-      if let Some(guard) = self.permit.try_lock() {
-        // Counted until the permit is taken, so that no one finds it free
-        // ahead of this waiter.
-        drop(waiting);
-        return Permit::Refusing { _guard: guard };
-      }
-      if runs == 0 && self.calling_thread_entries.load(Ordering::SeqCst) == entries {
-        drop(waiting);
-        panic!("already borrowed: re-entrant or concurrent use");
+      if runs == 0 {
+        if let Some(guard) = self.permit.try_lock() {
+          // Counted until the permit is taken, so that no one finds it free
+          // ahead of this waiter.
+          drop(waiting);
+          return Permit::Refusing { _guard: guard };
+        }
+        if self.calling_thread_entries.load(Ordering::SeqCst) == entries {
+          drop(waiting);
+          panic!("already borrowed: re-entrant or concurrent use");
+        }
       }
       if waiting.is_none() {
         waiting = Some(CallingThreadWaiter::join(self));
@@ -369,19 +362,6 @@ impl GatedExecutor {
     self.calling_thread_runs.fetch_add(1, Ordering::SeqCst);
     self.calling_thread_entries.fetch_add(1, Ordering::SeqCst);
     CallingThreadRun { gate: self, held }
-  }
-
-  #[cfg(feature = "test-support")]
-  /// Queues the runs of calling-thread mailboxes instead of running them on
-  /// the sender's thread, for as long as the returned record lives.
-  pub(crate) fn hold_calling_thread_runs(&self) -> CallingThreadHold<'_> {
-    self.calling_thread_holds.fetch_add(1, Ordering::AcqRel);
-    CallingThreadHold { gate: self }
-  }
-
-  /// Returns whether the runs of calling-thread mailboxes are held back.
-  pub(crate) fn calling_thread_runs_held(&self) -> bool {
-    self.calling_thread_holds.load(Ordering::Acquire) > 0
   }
 
   /// Takes the permit when no other caller holds it or waits for it.
@@ -446,9 +426,27 @@ impl GatedExecutor {
   }
 
   /// Returns whether `context` holds the permit further out on its call
-  /// stack. No context, `None`, never does.
+  /// stack, or is currently inside a permit-less calling-thread run. No
+  /// context, `None`, never does.
   pub(crate) fn is_held_by(&self, context: Option<usize>) -> bool {
-    context.is_some_and(|context| context != NO_HOLDER && self.holder.load(Ordering::Acquire) == context)
+    context.is_some_and(|context| {
+      context != NO_HOLDER
+        && (self.holder.load(Ordering::Acquire) == context
+          || (self.calling_thread_runs.load(Ordering::Acquire) > 0
+            && self.calling_thread_contexts.with(|contexts| contexts.contains(&context))))
+    })
+  }
+
+  /// Registers `context` as an active permit-less calling-thread runner
+  /// without overwriting `holder`, so reentrant `Executor::lend` calls from
+  /// that handler reuse executor access without deadlocking on the permit
+  /// holder (#2224).
+  pub(crate) fn record_calling_thread_context(&self, context: Option<usize>) -> CallingThreadContextGuard<'_> {
+    let context = context.filter(|context| *context != NO_HOLDER);
+    if let Some(context) = context {
+      self.calling_thread_contexts.with(|contexts| contexts.push(context));
+    }
+    CallingThreadContextGuard { gate: self, context }
   }
 
   /// Records `context` as the holder of the permit just taken, for as long

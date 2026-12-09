@@ -49,7 +49,6 @@
 // mode changes what the actor shows.
 
 use core::time::Duration;
-use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -168,11 +167,19 @@ impl TimerActor {
 }
 
 impl Actor for TimerActor {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.observed.lock().unwrap().timers = Self::active(context);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(command) = message.downcast_ref::<Command>() {
       self.command(context, command);
     } else if message.is::<Marker>() {
@@ -188,9 +195,15 @@ impl Actor for TimerActor {
       }
     }
     self.observed.lock().unwrap().timers = Self::active(context);
+    Ok(())
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), message: Option<&Message>) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    message: Option<&Message>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let active = !Self::active(context).is_empty();
     // The failing message must reach `pre_restart` as the payload the timer
     // carried (or the command that threw); a timer message the actor did not
@@ -199,18 +212,28 @@ impl Actor for TimerActor {
       message.is::<Payload>() || matches!(message.downcast_ref::<Command>(), Some(Command::Throw))
     });
     self.observed.lock().unwrap().pre_restart.push((active, unwrapped));
+    Ok(())
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.observed.lock().unwrap().timers = Self::active(context);
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let timers = Self::active(context);
     let mut observed = self.observed.lock().unwrap();
     observed.post_stop.push(!timers.is_empty());
     observed.timers = timers;
     observed.alive = false;
+    Ok(())
   }
 }
 
@@ -312,7 +335,16 @@ struct World {
 
 impl World {
   fn new(mailbox: &str, marker: bool) -> Self {
-    let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32));
+    let setup = ActorSystemSetup::empty()
+      .with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32))
+      .with_setup(
+        fraktor_actor_kernel::kernel::actor::LoggingSettings::defaults()
+          .with_stdout_log_level(fraktor_actor_kernel::kernel::actor::logging::LogLevel::Off),
+      )
+      .with_setup(
+        fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+          .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+      );
     let mut system = ActorSystem::with_setup_and_failure_catcher(
       "ActorTimers",
       Arc::new(ChannelBoundary::new()),

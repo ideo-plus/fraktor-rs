@@ -92,12 +92,21 @@ impl OneParamActor {
 }
 
 impl Actor for OneParamActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.unhandled(message);
+    Ok(())
   }
 
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.lock().expect("observation log").push(Observed::One(self.param.is_some()));
+    Ok(())
   }
 }
 
@@ -117,13 +126,22 @@ impl TwoParamActor {
 }
 
 impl Actor for TwoParamActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.unhandled(message);
+    Ok(())
   }
 
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let observed = Observed::Two(self.first.is_some(), self.second.is_some());
     self.log.lock().expect("observation log").push(observed);
+    Ok(())
   }
 }
 

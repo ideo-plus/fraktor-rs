@@ -279,16 +279,21 @@ struct TransitionTester {
 }
 
 impl Actor for TransitionTester {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<Transition<LockState>>().is_some() {
       self.transition_callback.open();
-      return;
+      return Ok(());
     }
     if let Some(current) = message.downcast_ref::<CurrentState<LockState>>() {
       if current.state == LockState::Locked {
         self.initial_state.open();
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -298,14 +303,19 @@ struct LockTester {
 }
 
 impl Actor for LockTester {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<Hello>().is_some() {
       self.lock.tell("hello", context.self_ref());
     } else if word(&message) == Some("world") {
       self.answer_latch.open();
     } else if message.downcast_ref::<Bye>().is_some() {
       self.lock.tell("bye", context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 

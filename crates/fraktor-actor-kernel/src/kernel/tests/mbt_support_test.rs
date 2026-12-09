@@ -99,7 +99,7 @@ pub(crate) fn replay_mbt<D: Driver>(
   run_test(driver, config)
 }
 
-/// A parameterised model of `docs/design/specs` run on its own: a copy of
+/// A parameterised model of `crates/fraktor-actor/specs` run on its own: a copy of
 /// `<model>.qnt`, with `from` replaced by `to` when a mutation is given, next
 /// to a module `main` that imports it with `params`. Both live in a temporary
 /// directory that is removed on drop. quint resolves an import relative to the
@@ -112,7 +112,8 @@ pub(crate) struct ModelEntry {
 impl ModelEntry {
   pub(crate) fn new(model: &str, main: &str, params: &str, mutation: Option<(&str, &str)>) -> Self {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let source = std::fs::read_to_string(format!("../../docs/design/specs/{model}.qnt")).expect("read the model");
+    let source =
+      std::fs::read_to_string(format!("../../crates/fraktor-actor/specs/{model}.qnt")).expect("read the model");
     let text = match mutation {
       | Some((from, to)) => {
         assert_eq!(source.matches(from).count(), 1, "the mutation names one place in {model}.qnt");
@@ -128,7 +129,7 @@ impl ModelEntry {
     std::fs::create_dir_all(&dir).expect("create the model directory");
     std::fs::write(dir.join(format!("{model}.qnt")), text).expect("copy the model");
     let entry = dir.join("entry.qnt");
-    std::fs::write(&entry, format!("module {main} {{\n  import {model}({params}).* from \"./{model}\"\n}}\n"))
+    std::fs::write(&entry, format!("module {main} {{\n  import {model}_model({params}).* from \"./{model}\"\n}}\n"))
       .expect("write the entry module");
     let spec = entry.to_str().expect("a UTF-8 temporary path").to_string();
     Self { dir, spec }

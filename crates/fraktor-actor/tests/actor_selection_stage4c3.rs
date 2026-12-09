@@ -52,7 +52,11 @@ impl TreeNode {
 }
 
 impl Actor for TreeNode {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(spawn) = message.downcast_ref::<SpawnChild>() {
       let log = self.log.clone();
       let identify_log = self.identify_log.clone();
@@ -61,7 +65,7 @@ impl Actor for TreeNode {
         .expect("child name is free");
       let sender = context.sender().clone();
       context.tell(&sender, child);
-      return;
+      return Ok(());
     }
     if let Some(req) = message.downcast_ref::<SpawnFunctionRef>() {
       let log = self.log.clone();
@@ -72,19 +76,20 @@ impl Actor for TreeNode {
         }
       });
       context.tell(&reply_to, fref);
-      return;
+      return Ok(());
     }
     if let Some(ping) = message.downcast_ref::<Ping>() {
       let name = context.self_ref().path().name().to_string();
       self.log.lock().expect("log lock").push((name, ping.0));
-      return;
+      return Ok(());
     }
     if let Some(identify) = message.downcast_ref::<Identify>() {
       if let Some(id) = identify.message_id().downcast_ref::<u64>() {
         let name = context.self_ref().path().name().to_string();
         self.identify_log.lock().expect("identify log lock").push((name, *id));
       }
-    }
+    };
+    Ok(())
   }
 }
 

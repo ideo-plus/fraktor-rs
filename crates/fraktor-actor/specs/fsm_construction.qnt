@@ -49,6 +49,25 @@ module fsm_construction {
   var lateFailurePending: bool
   // Each handler call, as (handler version, reason).
   var calls: List[(int, int)]
+  // Transition handlers registered so far (0..MAX_TRANS_HANDLER), whether
+  // state 1 has a state timeout registered, and the state last passed to
+  // `start_with` (1 or 2).
+  var transHandlers: int
+  var hasTimeout1: bool
+  var currentState: int
+  // Snapshot captured at `initPresent`: transition handler count, whether
+  // the initial state had a state timeout, and the initial state itself.
+  var initTransHandlers: int
+  var initTimeoutArmed: bool
+  var initState: int
+  // Observed initial transition once the actor starts: how many transition
+  // handlers heard it, which state it reported, whether the state timer is
+  // active, and the running actor's current state (0 when not running in a
+  // present state).
+  var observedInitHandlers: int
+  var observedInitState: int
+  var stateTimerActive: bool
+  var observedState: int
 
   pure val BUILDING = 0
   pure val RUNNING = 1
@@ -58,6 +77,7 @@ module fsm_construction {
   pure val SHUTDOWN = 2
   pure val FAILURE = 3
   pure val MAX_HANDLER = 2
+  pure val MAX_TRANS_HANDLER = 2
 
   action init = all {
     phase' = BUILDING,
@@ -73,6 +93,16 @@ module fsm_construction {
     initInPreStart' = false,
     lateFailurePending' = false,
     calls' = List(),
+    transHandlers' = 1,
+    hasTimeout1' = false,
+    currentState' = 1,
+    initTransHandlers' = 0,
+    initTimeoutArmed' = false,
+    initState' = 0,
+    observedInitHandlers' = 0,
+    observedInitState' = 0,
+    stateTimerActive' = false,
+    observedState' = 0,
   }
 
   action building(t: Set[str], h: int): bool = all {
@@ -91,6 +121,16 @@ module fsm_construction {
     initInPreStart' = initInPreStart,
     lateFailurePending' = lateFailurePending,
     calls' = calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = stateTimerActive,
+    observedState' = observedState,
   }
 
   action startTimer(name: str): bool = building(table.union(Set(name)), handler)
@@ -98,6 +138,95 @@ module fsm_construction {
   action startU = startTimer("U")
   action cancelT = building(table.exclude(Set("T")), handler)
   action register = all { handler < MAX_HANDLER, building(table, handler + 1) }
+
+  action addTransHandler = all {
+    phase == BUILDING,
+    not(hasLong),
+    transHandlers < MAX_TRANS_HANDLER,
+    phase' = phase,
+    table' = table,
+    registered' = registered,
+    handler' = handler,
+    heardBy' = heardBy,
+    failedAtInitialize' = failedAtInitialize,
+    initialized' = initialized,
+    reason' = reason,
+    hasLong' = hasLong,
+    keptAtLong' = keptAtLong,
+    initInPreStart' = initInPreStart,
+    lateFailurePending' = lateFailurePending,
+    calls' = calls,
+    transHandlers' = transHandlers + 1,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = stateTimerActive,
+    observedState' = observedState,
+  }
+
+  action setStateTimeout = all {
+    phase == BUILDING,
+    not(hasLong),
+    not(hasTimeout1),
+    phase' = phase,
+    table' = table,
+    registered' = registered,
+    handler' = handler,
+    heardBy' = heardBy,
+    failedAtInitialize' = failedAtInitialize,
+    initialized' = initialized,
+    reason' = reason,
+    hasLong' = hasLong,
+    keptAtLong' = keptAtLong,
+    initInPreStart' = initInPreStart,
+    lateFailurePending' = lateFailurePending,
+    calls' = calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = true,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = stateTimerActive,
+    observedState' = observedState,
+  }
+
+  action startWith2 = all {
+    phase == BUILDING,
+    not(hasLong),
+    not(failedAtInitialize),
+    not(initInPreStart),
+    currentState != 2,
+    phase' = phase,
+    table' = table,
+    registered' = registered,
+    handler' = handler,
+    heardBy' = heardBy,
+    failedAtInitialize' = failedAtInitialize,
+    initialized' = initialized,
+    reason' = reason,
+    hasLong' = hasLong,
+    keptAtLong' = keptAtLong,
+    initInPreStart' = initInPreStart,
+    lateFailurePending' = lateFailurePending,
+    calls' = calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = 2,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = stateTimerActive,
+    observedState' = observedState,
+  }
 
   // A start the scheduler rejects: the constructor fails at this call.
   action startLong = all {
@@ -116,10 +245,21 @@ module fsm_construction {
     initInPreStart' = initInPreStart,
     lateFailurePending' = lateFailurePending,
     calls' = calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = stateTimerActive,
+    observedState' = observedState,
   }
 
   // `initialize()` in the constructor with the initial state present: the
-  // transition runs when the actor starts.
+  // transition runs when the actor starts, using the handlers, state timeout,
+  // and initial state captured at this call (`FSM.scala:690-701`).
   action initPresent = all {
     not(initialized),
     not(initInPreStart),
@@ -138,6 +278,16 @@ module fsm_construction {
     initInPreStart' = initInPreStart,
     lateFailurePending' = lateFailurePending,
     calls' = calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = transHandlers,
+    initTimeoutArmed' = (currentState == 1 and hasTimeout1),
+    initState' = currentState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = stateTimerActive,
+    observedState' = observedState,
   }
 
   // `initialize()` in the constructor with the initial state missing:
@@ -145,6 +295,7 @@ module fsm_construction {
   action initMissing = all {
     not(initialized),
     not(initInPreStart),
+    currentState == 1,
     phase == BUILDING,
     not(hasLong),
     phase' = phase,
@@ -160,6 +311,16 @@ module fsm_construction {
     initInPreStart' = initInPreStart,
     lateFailurePending' = lateFailurePending,
     calls' = calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = stateTimerActive,
+    observedState' = observedState,
   }
 
   // The constructor leaves `initialize()` with the state missing to
@@ -167,6 +328,7 @@ module fsm_construction {
   action initMissingInPreStart = all {
     not(initialized),
     not(initInPreStart),
+    currentState == 1,
     phase == BUILDING,
     not(hasLong),
     phase' = phase,
@@ -182,12 +344,24 @@ module fsm_construction {
     initInPreStart' = true,
     lateFailurePending' = lateFailurePending,
     calls' = calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = stateTimerActive,
+    observedState' = observedState,
   }
 
   // The actor starts: the timers of the table reach the scheduler, and the
   // handler `initialize()` found is called for a missing state. A rejected
   // start fails it with the timers started before that call registered,
-  // after the handler of an `initialize()` that came before it.
+  // after the handler of an `initialize()` that came before it. For a
+  // present initial state, the initial transition uses what `initialize()`
+  // captured at its call.
   action start = all {
     phase == BUILDING,
     phase' = if (hasLong) FAILED else RUNNING,
@@ -203,6 +377,16 @@ module fsm_construction {
     initInPreStart' = initInPreStart,
     lateFailurePending' = (initInPreStart and not(hasLong)),
     calls' = if (failedAtInitialize and heardBy > 0) calls.append((heardBy, FAILURE)) else calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = if (not(hasLong) and initialized and not(failedAtInitialize)) initTransHandlers else 0,
+    observedInitState' = if (not(hasLong) and initialized and not(failedAtInitialize) and initTransHandlers > 0) initState else 0,
+    stateTimerActive' = if (not(hasLong) and initialized and not(failedAtInitialize)) initTimeoutArmed else false,
+    observedState' = if (not(hasLong) and not(failedAtInitialize) and not(initInPreStart)) currentState else 0,
   }
 
   // The report of `initialize()` in `preStart`: the timers it ended leave
@@ -227,6 +411,16 @@ module fsm_construction {
     initInPreStart' = initInPreStart,
     lateFailurePending' = false,
     calls' = lateReport(calls),
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = if (lateFailurePending) false else stateTimerActive,
+    observedState' = observedState,
   }
 
   // A stop from outside: `postStop` runs `terminate` with `Shutdown`, which
@@ -249,6 +443,16 @@ module fsm_construction {
     calls' = if (lateFailurePending) lateReport(calls)
       else if (reason == NONE and handler > 0) calls.append((handler, SHUTDOWN))
       else calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = if (lateFailurePending) false else stateTimerActive,
+    observedState' = 0,
   }
 
   // Defects the replay must reject (the behaviour before #1209, #1426, and
@@ -271,6 +475,16 @@ module fsm_construction {
     initInPreStart' = initInPreStart,
     lateFailurePending' = (initInPreStart and not(hasLong)),
     calls' = if (failedAtInitialize and handler > 0) calls.append((handler, FAILURE)) else calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = if (not(hasLong) and initialized and not(failedAtInitialize)) initTransHandlers else 0,
+    observedInitState' = if (not(hasLong) and initialized and not(failedAtInitialize) and initTransHandlers > 0) initState else 0,
+    stateTimerActive' = if (not(hasLong) and initialized and not(failedAtInitialize)) initTimeoutArmed else false,
+    observedState' = if (not(hasLong) and not(failedAtInitialize) and not(initInPreStart)) currentState else 0,
   }
 
   // A machine whose constructor did not call `initialize()` never reflects
@@ -290,12 +504,23 @@ module fsm_construction {
     initInPreStart' = initInPreStart,
     lateFailurePending' = (initInPreStart and not(hasLong)),
     calls' = if (failedAtInitialize and heardBy > 0) calls.append((heardBy, FAILURE)) else calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = if (not(hasLong) and initialized and not(failedAtInitialize)) initTransHandlers else 0,
+    observedInitState' = if (not(hasLong) and initialized and not(failedAtInitialize) and initTransHandlers > 0) initState else 0,
+    stateTimerActive' = if (not(hasLong) and initialized and not(failedAtInitialize)) initTimeoutArmed else false,
+    observedState' = if (not(hasLong) and not(failedAtInitialize) and not(initInPreStart)) currentState else 0,
   }
 
   // A missing initial state leaves the timers started before `initialize()`.
   action initMissingBugKeepsTimers = all {
     not(initialized),
     not(initInPreStart),
+    currentState == 1,
     phase == BUILDING,
     not(hasLong),
     phase' = phase,
@@ -311,6 +536,16 @@ module fsm_construction {
     initInPreStart' = initInPreStart,
     lateFailurePending' = lateFailurePending,
     calls' = calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = stateTimerActive,
+    observedState' = observedState,
   }
 
   // A rejected start drops the timers started before it.
@@ -329,6 +564,16 @@ module fsm_construction {
     initInPreStart' = initInPreStart,
     lateFailurePending' = (initInPreStart and not(hasLong)),
     calls' = if (failedAtInitialize and heardBy > 0) calls.append((heardBy, FAILURE)) else calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = if (not(hasLong) and initialized and not(failedAtInitialize)) initTransHandlers else 0,
+    observedInitState' = if (not(hasLong) and initialized and not(failedAtInitialize) and initTransHandlers > 0) initState else 0,
+    stateTimerActive' = if (not(hasLong) and initialized and not(failedAtInitialize)) initTimeoutArmed else false,
+    observedState' = if (not(hasLong) and not(failedAtInitialize) and not(initInPreStart)) currentState else 0,
   }
 
   // The stop after a failed `initialize()` ends the timers started after it.
@@ -349,6 +594,16 @@ module fsm_construction {
     calls' = if (lateFailurePending) lateReport(calls)
       else if (reason == NONE and handler > 0) calls.append((handler, SHUTDOWN))
       else calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = if (lateFailurePending) false else stateTimerActive,
+    observedState' = 0,
   }
 
   // `initialize()` in `preStart` ends the timers but never calls the handler.
@@ -367,6 +622,99 @@ module fsm_construction {
     initInPreStart' = initInPreStart,
     lateFailurePending' = false,
     calls' = calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = observedInitHandlers,
+    observedInitState' = observedInitState,
+    stateTimerActive' = if (lateFailurePending) false else stateTimerActive,
+    observedState' = observedState,
+  }
+
+  // Defects before #1688: transition handlers, state timeout, or `start_with`
+  // registered after `initialize()` take effect on the initial transition.
+  action startBugLateTransHandler = all {
+    phase == BUILDING,
+    phase' = if (hasLong) FAILED else RUNNING,
+    table' = table,
+    registered' = if (hasLong) keptAtLong else table,
+    handler' = handler,
+    heardBy' = heardBy,
+    failedAtInitialize' = failedAtInitialize,
+    initialized' = (initialized or initInPreStart),
+    reason' = if (initInPreStart and not(hasLong)) FAILURE else reason,
+    hasLong' = hasLong,
+    keptAtLong' = keptAtLong,
+    initInPreStart' = initInPreStart,
+    lateFailurePending' = (initInPreStart and not(hasLong)),
+    calls' = if (failedAtInitialize and heardBy > 0) calls.append((heardBy, FAILURE)) else calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = if (not(hasLong) and initialized and not(failedAtInitialize)) transHandlers else 0,
+    observedInitState' = if (not(hasLong) and initialized and not(failedAtInitialize) and transHandlers > 0) initState else 0,
+    stateTimerActive' = if (not(hasLong) and initialized and not(failedAtInitialize)) initTimeoutArmed else false,
+    observedState' = if (not(hasLong) and not(failedAtInitialize) and not(initInPreStart)) currentState else 0,
+  }
+
+  action startBugLateStateTimeout = all {
+    phase == BUILDING,
+    phase' = if (hasLong) FAILED else RUNNING,
+    table' = table,
+    registered' = if (hasLong) keptAtLong else table,
+    handler' = handler,
+    heardBy' = heardBy,
+    failedAtInitialize' = failedAtInitialize,
+    initialized' = (initialized or initInPreStart),
+    reason' = if (initInPreStart and not(hasLong)) FAILURE else reason,
+    hasLong' = hasLong,
+    keptAtLong' = keptAtLong,
+    initInPreStart' = initInPreStart,
+    lateFailurePending' = (initInPreStart and not(hasLong)),
+    calls' = if (failedAtInitialize and heardBy > 0) calls.append((heardBy, FAILURE)) else calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = if (not(hasLong) and initialized and not(failedAtInitialize)) initTransHandlers else 0,
+    observedInitState' = if (not(hasLong) and initialized and not(failedAtInitialize) and initTransHandlers > 0) initState else 0,
+    stateTimerActive' = if (not(hasLong) and initialized and not(failedAtInitialize) and initState == 1) hasTimeout1 else false,
+    observedState' = if (not(hasLong) and not(failedAtInitialize) and not(initInPreStart)) currentState else 0,
+  }
+
+  action startBugLateStartWith = all {
+    phase == BUILDING,
+    phase' = if (hasLong) FAILED else RUNNING,
+    table' = table,
+    registered' = if (hasLong) keptAtLong else table,
+    handler' = handler,
+    heardBy' = heardBy,
+    failedAtInitialize' = failedAtInitialize,
+    initialized' = (initialized or initInPreStart),
+    reason' = if (initInPreStart and not(hasLong)) FAILURE else reason,
+    hasLong' = hasLong,
+    keptAtLong' = keptAtLong,
+    initInPreStart' = initInPreStart,
+    lateFailurePending' = (initInPreStart and not(hasLong)),
+    calls' = if (failedAtInitialize and heardBy > 0) calls.append((heardBy, FAILURE)) else calls,
+    transHandlers' = transHandlers,
+    hasTimeout1' = hasTimeout1,
+    currentState' = currentState,
+    initTransHandlers' = initTransHandlers,
+    initTimeoutArmed' = initTimeoutArmed,
+    initState' = initState,
+    observedInitHandlers' = if (not(hasLong) and initialized and not(failedAtInitialize)) initTransHandlers else 0,
+    observedInitState' = if (not(hasLong) and initialized and not(failedAtInitialize) and initTransHandlers > 0) currentState else 0,
+    stateTimerActive' = if (not(hasLong) and initialized and not(failedAtInitialize)) initTimeoutArmed else false,
+    observedState' = if (not(hasLong) and not(failedAtInitialize) and not(initInPreStart)) currentState else 0,
   }
 
   action step = any {
@@ -375,6 +723,9 @@ module fsm_construction {
     startU,
     cancelT,
     register,
+    addTransHandler,
+    setStateTimeout,
+    startWith2,
     startLong,
     initPresent,
     initMissing,
@@ -397,12 +748,20 @@ module fsm_construction {
   // A failed start registered only timers the constructor started before
   // the rejected start.
   val failedStartKeepsEarlierTimers = phase == FAILED implies registered == keptAtLong
+  // Initial transition uses only the transition handlers, state timeout, and
+  // initial state captured at `initialize()`, ignoring later registrations.
+  val initialTransitionUsesSnapshot =
+    (phase != BUILDING and initialized and not(failedAtInitialize) and not(initInPreStart) and not(hasLong))
+      implies (observedInitHandlers == initTransHandlers
+        and (initTransHandlers > 0 implies observedInitState == initState)
+        and stateTimerActive == initTimeoutArmed)
 
   val invariant = atMostOneCall
     and failureHeardByEarlyHandler
     and buildingRegistersNothing
     and stopWithoutFailureEndsTimers
     and failedStartKeepsEarlierTimers
+    and initialTransitionUsesSnapshot
 
   run lateHandlerIsNotCalledTest =
     init.then(initMissing).then(register).then(start).then(stop)
@@ -438,6 +797,18 @@ module fsm_construction {
       .then(message)
       .expect(registered == Set() and calls == List((1, FAILURE)))
 
+  run lateTransHandlerIsNotCalledTest =
+    init.then(initPresent).then(addTransHandler).then(start)
+      .expect(observedInitHandlers == 1 and observedInitState == 1)
+
+  run lateStateTimeoutIsNotArmedTest =
+    init.then(initPresent).then(setStateTimeout).then(start)
+      .expect(not(stateTimerActive) and observedInitState == 1)
+
+  run lateStartWithKeepsInitialStateTest =
+    init.then(initPresent).then(startWith2).then(start)
+      .expect(observedInitState == 1 and observedState == 2 and observedInitHandlers == 1)
+
   run bugLateHandlerTest =
     init.then(initMissing).then(register).then(startBugLateHandler)
       .expect(calls == List((1, FAILURE)))
@@ -461,4 +832,16 @@ module fsm_construction {
   run bugLateInitializeUnreportedTest =
     init.then(register).then(initMissingInPreStart).then(start).then(messageBugLateInitializeUnreported)
       .expect(calls == List())
+
+  run bugLateTransHandlerTest =
+    init.then(initPresent).then(addTransHandler).then(startBugLateTransHandler)
+      .expect(observedInitHandlers == 2 and not(initialTransitionUsesSnapshot))
+
+  run bugLateStateTimeoutTest =
+    init.then(initPresent).then(setStateTimeout).then(startBugLateStateTimeout)
+      .expect(stateTimerActive and not(initialTransitionUsesSnapshot))
+
+  run bugLateStartWithTest =
+    init.then(initPresent).then(startWith2).then(startBugLateStartWith)
+      .expect(observedInitState == 2 and not(initialTransitionUsesSnapshot))
 }

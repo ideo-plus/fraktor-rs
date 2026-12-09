@@ -56,8 +56,13 @@ struct Custom(u8);
 struct Rejector;
 
 impl Actor for Rejector {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.unhandled(message);
+    Ok(())
   }
 }
 
@@ -252,7 +257,11 @@ struct Pusher {
 }
 
 impl Actor for Pusher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let number = number_of(&message);
     self.trace.lock().unwrap().push(format!("base:{number}"));
     if number == 0 {
@@ -260,8 +269,10 @@ impl Actor for Pusher {
       context.push_behavior(move |context: &mut ActorContext<'_>, message: Message| {
         trace.lock().unwrap().push(format!("pushed:{}", number_of(&message)));
         context.unhandled(message);
+        Ok(())
       });
-    }
+    };
+    Ok(())
   }
 }
 
@@ -326,11 +337,15 @@ impl Stasher {
 }
 
 impl Actor for Stasher {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "release" {
       self.released = true;
       context.unstash_all();
-      return;
+      return Ok(());
     }
     let number = number_of(&message);
     if self.released {
@@ -350,7 +365,8 @@ impl Actor for Stasher {
           context.stash();
         },
       }
-    }
+    };
+    Ok(())
   }
 }
 

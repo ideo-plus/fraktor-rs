@@ -14,7 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Model-based tests that replay `docs/design/specs/double_linked_list_test.qnt`
+//! Model-based tests that replay `crates/fraktor-actor/specs/double_linked_list_test.qnt`
 //! (`main = "fixed"`) traces against [`DoubleLinkedList`](super::super::DoubleLinkedList)
 //! via `quint-connect`.
 
@@ -53,11 +53,11 @@ struct GEntry {
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct DoubleLinkedListState {
-  #[serde(rename = "fixed::double_linked_list::ghost")]
+  #[serde(rename = "fixed::double_linked_list_model::ghost")]
   ghost: BTreeMap<i64, Vec<GEntry>>,
-  #[serde(rename = "fixed::double_linked_list::issueCount")]
+  #[serde(rename = "fixed::double_linked_list_model::issueCount")]
   issue_count: i64,
-  #[serde(rename = "fixed::double_linked_list::resultOk")]
+  #[serde(rename = "fixed::double_linked_list_model::resultOk")]
   result_ok: bool,
 }
 
@@ -358,7 +358,7 @@ impl Driver for DoubleLinkedListDriver {
 fn double_linked_list_matches_quint_spec() {
   run_mbt(
     "double_linked_list_matches_quint_spec",
-    "../../docs/design/specs/double_linked_list_test.qnt",
+    "../../crates/fraktor-actor/specs/double_linked_list_test.qnt",
     Some("fixed"),
     "0x12345",
     50,
@@ -367,7 +367,7 @@ fn double_linked_list_matches_quint_spec() {
   );
 }
 
-// The model `docs/design/specs/double_linked_list.qnt` on its own (#739, item
+// The model `crates/fraktor-actor/specs/double_linked_list.qnt` on its own (#739, item
 // 29), instantiated as the `fixed` module of `double_linked_list_test.qnt`
 // does, from a seed of its own.
 #[test]

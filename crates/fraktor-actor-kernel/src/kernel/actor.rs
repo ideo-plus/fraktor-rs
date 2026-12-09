@@ -126,6 +126,8 @@ mod unsupported_operation_exception;
 mod watch_notice;
 #[cfg(test)]
 mod watch_with_registration_mbt_test;
+#[cfg(test)]
+mod watch_with_stash_mbt_test;
 
 pub use actor_context::ActorContext;
 pub use actor_creation_error::ActorCreationError;

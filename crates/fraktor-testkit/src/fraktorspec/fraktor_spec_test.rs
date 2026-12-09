@@ -147,7 +147,13 @@ fn dropping_a_dead_letter_payload_can_publish_another_letter() {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 // The capability that Pekko's "terminate all actors" (PekkoSpecSpec) uses:
