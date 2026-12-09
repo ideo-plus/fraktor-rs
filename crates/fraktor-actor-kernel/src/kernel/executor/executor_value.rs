@@ -6917,7 +6917,7 @@ impl SharedTables {
     }
     let mut driver = TerminationCallbackDriver { shared: self, armed: true };
     let catcher = self.inner.with(|s| s.catcher.clone());
-    let mut first_failure: Option<Box<dyn core::any::Any + Send>> = None;
+    let mut first_failure = ForgetFailureOnUnwind(None);
     while let Some((target, callbacks)) = self.inner.with(|s| {
       let next = s.termination_callback_queue.pop_front();
       if next.is_none() {
@@ -6937,8 +6937,8 @@ impl SharedTables {
           | Some(catcher) => {
             if let RunOutcome::Failed { message, payload, .. } = catcher.run(&mut || function(&target)) {
               let failure = payload.unwrap_or_else(|| Box::new(message));
-              if first_failure.is_none() {
-                first_failure = Some(failure);
+              if first_failure.0.is_none() {
+                first_failure.0 = Some(failure);
               } else {
                 Self::drop_caught(failure, catcher);
               }
@@ -6949,7 +6949,7 @@ impl SharedTables {
       }
     }
     driver.armed = false;
-    first_failure.zip(catcher)
+    first_failure.0.take().zip(catcher)
   }
 
   /// Returns the effective execution context ID, preferring the execution host
@@ -10536,6 +10536,19 @@ impl Drop for TerminationCallbackDriver<'_> {
   fn drop(&mut self) {
     if self.armed {
       self.shared.inner.with(|s| s.driving_termination_callbacks = false);
+    }
+  }
+}
+
+/// Suppresses `Drop` of a locally held callback failure payload if
+/// `drive_termination_callbacks` unwinds for another reason, preventing a
+/// double-panic abort when the payload's own `Drop` panics.
+struct ForgetFailureOnUnwind(Option<Box<dyn core::any::Any + Send>>);
+
+impl Drop for ForgetFailureOnUnwind {
+  fn drop(&mut self) {
+    if let Some(payload) = self.0.take() {
+      core::mem::forget(payload);
     }
   }
 }
