@@ -431,6 +431,38 @@ class ExclusionAndStageRegressionTests(unittest.TestCase):
         self.assertEqual(feature_push.detection_stage, "ci-pr")
         self.assertEqual(main_push.detection_stage, "post-merge")
 
+    def test_pull_request_from_fork_main_branch_is_ci_pr(self) -> None:
+        fork_pr = classify_ci_failure(_quint_verify_run("pull_request", "main"), "error: invariant violated")
+        assert fork_pr is not None
+        self.assertEqual(fork_pr.detection_stage, "ci-pr")
+
+    def test_non_formal_gate_failure_does_not_keep_infra_excluded_formal_job(self) -> None:
+        run = {
+            "databaseId": 48018661999,
+            "workflowName": "Main PR CI",
+            "name": "Main PR CI",
+            "event": "pull_request",
+            "headBranch": "j5ik2o/tang-2",
+            "headSha": "f78f3c98233a",
+            "createdAt": "2026-12-08T08:20:34Z",
+            "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/48018661999",
+            "jobs": [
+                {"name": "Run CI / quint (mbt)", "conclusion": "failure"},
+                {"name": "Fraktor CI Gate", "conclusion": "failure"},
+            ],
+        }
+        log = "\n".join([
+            "Run CI / quint (mbt)\trun mbt\tNo space left on device",
+            "Fraktor CI Gate\tgate\tupstream job failed",
+        ])
+
+        report = extract_from_runs([{**run, "log_text": log}])
+        self.assertEqual(report["candidates_count"], 0)
+        self.assertEqual(report["excluded_count"], 1)
+        self.assertEqual(report["excluded"][0]["exclusion_reason"], "runner-outage")
+        self.assertEqual(report["excluded"][0]["excluded_jobs"], ["Run CI / quint (mbt)"])
+        self.assertEqual(report["excluded"][0]["kept_jobs"], [])
+
 
 class FetchFailedRunsTests(unittest.TestCase):
     def test_fetch_reads_failed_job_names_before_deciding_to_read_the_log(self) -> None:
@@ -492,6 +524,17 @@ class FetchFailedRunsTests(unittest.TestCase):
 
         self.assertNotIn("log_text", runs[0])
         self.assertFalse(any(cmd[1:2] == ["run"] for cmd in calls))
+
+    def test_fetch_passes_supported_run_list_fields_as_one_string(self) -> None:
+        with mock.patch.object(fvc_extract.subprocess, "check_output", return_value="[]") as check_output:
+            fvc_extract.fetch_failed_runs("ideo-plus/fraktor-rs", 1, include_logs=False)
+        cmd = check_output.call_args.args[0]
+        fields = cmd[cmd.index("--json") + 1]
+        self.assertIsInstance(fields, str)
+        self.assertEqual(
+            fields.split(","),
+            ["databaseId", "name", "workflowName", "event", "headBranch", "headSha", "createdAt", "url"],
+        )
 
 
 if __name__ == "__main__":

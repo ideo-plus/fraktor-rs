@@ -112,17 +112,21 @@ def run_haystack(run: dict[str, Any]) -> str:
 
 
 def detection_stage(run: dict[str, Any]) -> str:
-    """Return the stage of the run; anything running on `main` is `post-merge`.
+    """Return the stage of the run; `pull_request`/`merge_group` win over branch name.
 
-    `workflow_dispatch` is a manual run and `push` runs on any pushed branch.
-    When `headBranch` is `main`, a defect was already merged so it is reported
-    as `post-merge`; on any other branch it runs pre-merge code and falls back
-    to `ci-pr`.
+    A PR opened from a fork's `main` branch carries `event="pull_request"` and
+    `headBranch="main"` at the same time, so pre-merge PR/merge-group events
+    are checked before `headBranch`. For `workflow_dispatch` and `push`, a run
+    on `main` inspects already-merged code and is reported as `post-merge`,
+    while any other branch falls back to `ci-pr`.
     """
+    event = str(run.get("event") or "unknown")
+    if event in ("pull_request", "merge_group"):
+        return EVENT_STAGE[event]
     head_branch = str(run.get("headBranch") or "")
     if MAIN_REF_RE.match(head_branch):
         return "post-merge"
-    return EVENT_STAGE.get(str(run.get("event") or "unknown"), "ci-pr")
+    return EVENT_STAGE.get(event, "ci-pr")
 
 
 def job_log_section(log_text: str, job: str, other_jobs: tuple[str, ...] = ()) -> str:
@@ -163,7 +167,12 @@ def split_failed_jobs(run: dict[str, Any], log_text: str) -> tuple[tuple[str, ..
     reasons: list[str] = []
     sections = {job: job_log_section(log_text, job, jobs) for job in jobs}
     sectioned = any(sections.values())
-    for job in jobs:
+    formal_jobs = [
+        job for job in jobs
+        if detect_method(job) is not None or detect_method(sections[job]) is not None
+    ]
+    target_jobs = formal_jobs or list(jobs)
+    for job in target_jobs:
         # `gh run view --log-failed` prefixes every line with its job name. A log
         # without that prefix belongs to no job, so it is read whole.
         failure_text = sections[job] if sectioned else log_text
@@ -244,9 +253,7 @@ def load_runs_from_file(path: Path) -> list[dict[str, Any]]:
     return [item for item in data if isinstance(item, dict)]
 
 
-RUN_LIST_FIELDS = (
-    "databaseId,name,workflowName,event,headBranch,headSha,createdAt,url,headRepository,headRepositoryOwner,workflowRepository",
-)
+RUN_LIST_FIELDS = "databaseId,name,workflowName,event,headBranch,headSha,createdAt,url"
 
 
 def fetch_failed_jobs(repo: str, run_id: int) -> list[dict[str, Any]]:
