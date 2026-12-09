@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/bidi_coupled_flow.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "bidi_coupled_flow_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "bidi_coupled_flow_runs_replay",
+  "selection_tracking_issue": 1891
+}
