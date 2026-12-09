@@ -1,5 +1,11 @@
+mod capture;
+
 use std::collections::{BTreeMap, BTreeSet};
 
+use capture::{
+  captures_by_value, closure_param_names, collect_pat_names, is_known_non_locking_with, is_wrapper_callee,
+  mentions_any, mentions_any_block, remove_pat_names, single_pat_ident,
+};
 use syn::{Block, Expr, ExprCall, ExprClosure, ExprIf, ExprMatch, ExprMethodCall, Member, Pat, Path, Stmt};
 use syn_check_judge::section_drop::{PathFate, discard_fate, join_fate};
 
@@ -17,18 +23,31 @@ const PRESERVING_METHODS: [&str; 7] =
 
 const DISCARDING_METHODS: [&str; 6] = ["is_ok", "is_err", "is_some", "is_none", "is_empty", "len"];
 
+const BORROWING_RECEIVER_METHODS: [&str; 6] = ["as_ref", "as_mut", "as_deref", "as_deref_mut", "borrow", "borrow_mut"];
+
+const LOCK_METHOD_NAMES: [&str; 8] =
+  ["lock", "try_lock", "read", "write", "try_read", "try_write", "upgradeable_read", "with"];
+
 const MAX_HELPER_DEPTH: usize = 32;
+
+pub(super) fn expr_carries_param(expr: &Expr, resolve: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+  capture::expr_carries_param(expr, resolve)
+}
 
 /// Checks every candidate parameter (and local binding carrying one) against a
 /// `with` section closure, returning the names of parameters that can be
 /// dropped inside the section (#1424).
 pub(super) fn check_section(
+  receiver: &Expr,
   closure: &ExprClosure,
   receiver_fields: &[FieldUse],
   visible_origins: &BTreeMap<String, String>,
   already_reported: &BTreeSet<String>,
   cx: &FnContext<'_>,
 ) -> Vec<String> {
+  if is_known_non_locking_with(receiver, receiver_fields, cx) {
+    return Vec::new();
+  }
   let closure_params = closure_param_names(closure);
   let section_param = closure.inputs.first().and_then(single_pat_ident);
   let section_owner = receiver_fields.first().and_then(|field| cx.field_inner_struct_name(field));
@@ -53,6 +72,7 @@ pub(super) fn check_section(
         section_owner: section_owner.as_deref(),
         section_locals: BTreeSet::new(),
         active_helpers: BTreeSet::new(),
+        helper_cache: BTreeMap::new(),
         depth: 0,
       };
       eval.eval_body(&closure.body, tracked)
@@ -66,64 +86,31 @@ pub(super) fn check_section(
   violations
 }
 
-/// Returns the originating parameter if `expr` transfers ownership of a
-/// tracked value into its result (e.g. `Box::new(callback)`, `Some(callback)`),
-/// excluding calls that invoke the closure (`callback()`).
-pub(super) fn expr_carries_param(expr: &Expr, resolve: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-  match strip_parens(expr) {
-    | Expr::Path(path) => resolve(&path.path.get_ident()?.to_string()),
-    | Expr::Cast(cast) => expr_carries_param(&cast.expr, resolve),
-    | Expr::Try(expr_try) => expr_carries_param(&expr_try.expr, resolve),
-    | Expr::Tuple(tuple) => tuple.elems.iter().find_map(|elem| expr_carries_param(elem, resolve)),
-    | Expr::Array(array) => array.elems.iter().find_map(|elem| expr_carries_param(elem, resolve)),
-    | Expr::Struct(expr_struct) => expr_struct
-      .fields
-      .iter()
-      .map(|field| &field.expr)
-      .chain(expr_struct.rest.as_deref())
-      .find_map(|elem| expr_carries_param(elem, resolve)),
-    | Expr::Call(call) => {
-      let callee = call_last_ident(call)?;
-      if is_wrapper_callee(&callee) {
-        call.args.iter().find_map(|arg| expr_carries_param(arg, resolve))
-      } else {
-        None
-      }
-    },
-    | Expr::MethodCall(call) => {
-      let method = call.method.to_string();
-      if PRESERVING_METHODS.contains(&method.as_str()) || matches!(method.as_str(), "ok" | "err") {
-        expr_carries_param(&call.receiver, resolve)
-      } else {
-        None
-      }
-    },
-    | Expr::Block(block) => block_tail(&block.block).and_then(|tail| expr_carries_param(tail, resolve)),
-    | Expr::Unsafe(block) => block_tail(&block.block).and_then(|tail| expr_carries_param(tail, resolve)),
-    | _ => None,
-  }
-}
-
-fn block_tail(block: &Block) -> Option<&Expr> {
-  match block.stmts.last()? {
-    | Stmt::Expr(expr, None) => Some(expr),
-    | _ => None,
-  }
-}
-
-/// Which variant of a `Result` carries the returned closure, when known.
+/// Set of `Result` variants (or general value positions) that may carry a
+/// returned closure across reachable paths.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ReturnSlot {
-  Any,
-  Ok,
-  Err,
+struct ReturnSlots {
+  ok:    bool,
+  err:   bool,
+  other: bool,
+}
+
+impl ReturnSlots {
+  const EMPTY: Self = Self { ok: false, err: false, other: false };
+  const OK: Self = Self { ok: true, err: false, other: false };
+  const ERR: Self = Self { ok: false, err: true, other: false };
+  const OTHER: Self = Self { ok: false, err: false, other: true };
+
+  fn union(self, rhs: Self) -> Self {
+    Self { ok: self.ok || rhs.ok, err: self.err || rhs.err, other: self.other || rhs.other }
+  }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExprFate {
   None,
   Stored,
-  Returned(ReturnSlot),
+  Returned(ReturnSlots),
   Dropped,
 }
 
@@ -136,14 +123,14 @@ struct EvalOutcome {
 
 #[derive(Clone, Copy)]
 struct HelperSummary {
-  fate: PathFate,
-  slot: ReturnSlot,
+  fate:  PathFate,
+  slots: ReturnSlots,
 }
 
 #[derive(Clone, Copy)]
 struct PathExit {
-  fate: PathFate,
-  slot: ReturnSlot,
+  fate:  PathFate,
+  slots: ReturnSlots,
 }
 
 type HelperKey = (Vec<String>, Option<String>, String, usize, usize);
@@ -155,6 +142,7 @@ struct Evaluator<'c> {
   section_owner:  Option<&'c str>,
   section_locals: BTreeSet<String>,
   active_helpers: BTreeSet<HelperKey>,
+  helper_cache:   BTreeMap<HelperKey, HelperSummary>,
   depth:          usize,
 }
 
@@ -233,7 +221,7 @@ impl<'c> Evaluator<'c> {
         if let Some(ident) = path.path.get_ident()
           && tracked.contains(&ident.to_string())
         {
-          return EvalOutcome { fate: ExprFate::Returned(ReturnSlot::Any), live: false, diverges: false };
+          return EvalOutcome { fate: ExprFate::Returned(ReturnSlots::OTHER), live: false, diverges: false };
         }
         EvalOutcome { fate: ExprFate::None, live, diverges: false }
       },
@@ -246,7 +234,10 @@ impl<'c> Evaluator<'c> {
             early.push(exit_path(out.fate, out.live));
           }
         } else {
-          early.push(PathExit { fate: if live { PathFate::Dropped } else { PathFate::Stored }, slot: ReturnSlot::Any });
+          early.push(PathExit {
+            fate:  if live { PathFate::Dropped } else { PathFate::Stored },
+            slots: ReturnSlots::EMPTY,
+          });
         }
         EvalOutcome { fate: ExprFate::Stored, live: false, diverges: true }
       },
@@ -261,14 +252,14 @@ impl<'c> Evaluator<'c> {
           remove_pat_names(input, &mut inner);
         }
         if !inner.is_empty() && mentions_any(&closure.body, &inner) {
-          EvalOutcome { fate: ExprFate::Returned(ReturnSlot::Any), live: false, diverges: false }
+          EvalOutcome { fate: ExprFate::Returned(ReturnSlots::OTHER), live: false, diverges: false }
         } else {
           EvalOutcome { fate: ExprFate::None, live, diverges: false }
         }
       },
       | Expr::Async(expr_async) => {
         if mentions_any_block(&expr_async.block, tracked) {
-          EvalOutcome { fate: ExprFate::Returned(ReturnSlot::Any), live: false, diverges: false }
+          EvalOutcome { fate: ExprFate::Returned(ReturnSlots::OTHER), live: false, diverges: false }
         } else {
           EvalOutcome { fate: ExprFate::None, live, diverges: false }
         }
@@ -308,17 +299,18 @@ impl<'c> Evaluator<'c> {
     }
     match out.fate {
       | ExprFate::None if out.live => {
-        // Early `Err` return from `?` drops the still-live closure inside `with`.
-        early.push(PathExit { fate: PathFate::Dropped, slot: ReturnSlot::Any });
+        early.push(PathExit { fate: PathFate::Dropped, slots: ReturnSlots::EMPTY });
         out
       },
-      | ExprFate::Returned(ReturnSlot::Err) => {
-        // On `Err`, `?` returns the closure out of `with`; on `Ok`, it was already stored.
-        early.push(PathExit { fate: PathFate::Returned, slot: ReturnSlot::Err });
-        EvalOutcome { fate: ExprFate::Stored, live: false, diverges: false }
-      },
-      | ExprFate::Returned(ReturnSlot::Ok | ReturnSlot::Any) => {
-        EvalOutcome { fate: ExprFate::Returned(ReturnSlot::Any), live: false, diverges: false }
+      | ExprFate::Returned(slots) => {
+        if slots.err {
+          early.push(PathExit { fate: PathFate::Returned, slots: ReturnSlots::ERR });
+        }
+        if slots.ok || slots.other {
+          EvalOutcome { fate: ExprFate::Returned(ReturnSlots::OTHER), live: false, diverges: false }
+        } else {
+          EvalOutcome { fate: ExprFate::Stored, live: false, diverges: false }
+        }
       },
       | _ => out,
     }
@@ -351,6 +343,7 @@ impl<'c> Evaluator<'c> {
     live: bool,
     early: &mut Vec<PathExit>,
   ) -> EvalOutcome {
+    let tuple_carried = tuple_elem_carried(&expr_match.expr, tracked);
     let head = self.eval_expr(&expr_match.expr, tracked, live, early);
     if head.diverges {
       return head;
@@ -363,20 +356,13 @@ impl<'c> Evaluator<'c> {
       let mut arm_live = arm_entry_live;
       remove_pat_names(&arm.pat, &mut arm_tracked);
       if scrutinee_carried {
-        let mut bound = BTreeSet::new();
-        collect_pat_names(&arm.pat, &mut bound);
-        if !bound.is_empty() {
-          arm_tracked.extend(bound);
-          arm_live = true;
-        } else if pat_drops_payload(&arm.pat) {
-          arm_live = true;
-        }
+        bind_scrutinee_pat(&arm.pat, tuple_carried.as_deref(), &mut arm_tracked, &mut arm_live, early);
       }
       if let Some((_, guard)) = &arm.guard {
         let g = self.eval_expr(guard, &mut arm_tracked, arm_live, early);
         let after_guard = apply_discarded_stmt(g, early);
         arm_live = after_guard;
-        if !scrutinee_carried {
+        if !scrutinee_carried && pat_is_irrefutable(&arm.pat) {
           arm_entry_live = after_guard;
         }
       }
@@ -392,6 +378,13 @@ impl<'c> Evaluator<'c> {
     live: bool,
     early: &mut Vec<PathExit>,
   ) -> EvalOutcome {
+    let method = call.method.to_string();
+    if BORROWING_RECEIVER_METHODS.contains(&method.as_str())
+      && let Expr::Path(path) = strip_parens(&call.receiver)
+      && path.path.get_ident().is_some_and(|ident| tracked.contains(&ident.to_string()))
+    {
+      return EvalOutcome { fate: ExprFate::None, live, diverges: false };
+    }
     let recv = self.eval_expr(&call.receiver, tracked, live, early);
     let mut cur_live = recv.live;
     let mut arg_outcomes = Vec::with_capacity(call.args.len());
@@ -400,7 +393,6 @@ impl<'c> Evaluator<'c> {
       cur_live = out.live;
       arg_outcomes.push(out);
     }
-    let method = call.method.to_string();
     if let Some(pos) = arg_outcomes.iter().position(|out| matches!(out.fate, ExprFate::Returned(_) | ExprFate::Dropped))
     {
       if arg_outcomes[pos].fate == ExprFate::Dropped {
@@ -418,8 +410,8 @@ impl<'c> Evaluator<'c> {
       }
       return EvalOutcome { fate: ExprFate::Dropped, live: false, diverges: false };
     }
-    if let ExprFate::Returned(slot) = recv.fate {
-      let fate = apply_receiver_method(&method, slot);
+    if let ExprFate::Returned(slots) = recv.fate {
+      let fate = apply_receiver_method(&method, slots);
       return EvalOutcome { fate, live: cur_live, diverges: false };
     }
     EvalOutcome { fate: recv.fate, live: cur_live, diverges: false }
@@ -464,13 +456,13 @@ impl<'c> Evaluator<'c> {
       return EvalOutcome { fate: ExprFate::Stored, live: false, diverges: false };
     }
     if callee == "Ok" {
-      return EvalOutcome { fate: ExprFate::Returned(ReturnSlot::Ok), live: false, diverges: false };
+      return EvalOutcome { fate: ExprFate::Returned(ReturnSlots::OK), live: false, diverges: false };
     }
     if callee == "Err" {
-      return EvalOutcome { fate: ExprFate::Returned(ReturnSlot::Err), live: false, diverges: false };
+      return EvalOutcome { fate: ExprFate::Returned(ReturnSlots::ERR), live: false, diverges: false };
     }
     if is_wrapper_callee(&callee) {
-      return EvalOutcome { fate: ExprFate::Returned(ReturnSlot::Any), live: false, diverges: false };
+      return EvalOutcome { fate: ExprFate::Returned(ReturnSlots::OTHER), live: false, diverges: false };
     }
     if let Some(summary) = self.eval_free_helper(&func_path.path, &callee, call.args.len(), pos) {
       return EvalOutcome { fate: summary_to_expr_fate(summary), live: false, diverges: false };
@@ -491,12 +483,15 @@ impl<'c> Evaluator<'c> {
     {
       let name = ident.to_string();
       if self.section_locals.contains(&name) {
+        if tracked.remove(&name) {
+          early.push(PathExit { fate: PathFate::Dropped, slots: ReturnSlots::EMPTY });
+        }
         return match right.fate {
           | ExprFate::Returned(_) => {
             tracked.insert(name);
             EvalOutcome { fate: ExprFate::None, live: true, diverges: false }
           },
-          | other => EvalOutcome { fate: other, live: right.live, diverges: right.diverges },
+          | other => EvalOutcome { fate: other, live: right.live && !tracked.is_empty(), diverges: right.diverges },
         };
       }
     }
@@ -597,36 +592,40 @@ impl<'c> Evaluator<'c> {
       return None;
     }
     let mut combined_fate: Option<PathFate> = None;
-    let mut combined_slot: Option<ReturnSlot> = None;
+    let mut combined_slots = ReturnSlots::EMPTY;
     for body in bodies {
       let key: HelperKey = (body.module.clone(), body.owner.clone(), name.to_string(), arity, arg_pos);
-      if !self.active_helpers.insert(key.clone()) {
-        return None;
-      }
-      let summary = if body.is_async {
-        HelperSummary { fate: PathFate::Returned, slot: ReturnSlot::Any }
+      let summary = if let Some(cached) = self.helper_cache.get(&key).copied() {
+        cached
       } else {
-        self.eval_single_helper_body(body, arg_pos)
+        if !self.active_helpers.insert(key.clone()) {
+          return None;
+        }
+        let evaluated = if body.is_async {
+          HelperSummary { fate: PathFate::Returned, slots: ReturnSlots::OTHER }
+        } else {
+          self.eval_single_helper_body(body, arg_pos)
+        };
+        self.active_helpers.remove(&key);
+        if self.active_helpers.is_empty() || evaluated.fate != PathFate::Dropped {
+          self.helper_cache.insert(key, evaluated);
+        }
+        evaluated
       };
-      self.active_helpers.remove(&key);
       combined_fate = Some(match combined_fate {
         | Some(prev) => join_fate(prev, summary.fate),
         | None => summary.fate,
       });
       if summary.fate == PathFate::Returned {
-        combined_slot = Some(match combined_slot {
-          | Some(prev) if prev == summary.slot => prev,
-          | Some(_) => ReturnSlot::Any,
-          | None => summary.slot,
-        });
+        combined_slots = combined_slots.union(summary.slots);
       }
     }
-    combined_fate.map(|fate| HelperSummary { fate, slot: combined_slot.unwrap_or(ReturnSlot::Any) })
+    combined_fate.map(|fate| HelperSummary { fate, slots: combined_slots })
   }
 
   fn eval_single_helper_body(&mut self, body: &FnBody, arg_pos: usize) -> HelperSummary {
     let Some(param) = body.params.get(arg_pos).and_then(Option::as_ref) else {
-      return HelperSummary { fate: PathFate::Dropped, slot: ReturnSlot::Any };
+      return HelperSummary { fate: PathFate::Dropped, slots: ReturnSlots::EMPTY };
     };
     let saved_module = core::mem::replace(&mut self.module, body.module.clone());
     let saved_locals = core::mem::take(&mut self.section_locals);
@@ -642,18 +641,67 @@ impl<'c> Evaluator<'c> {
     self.section_locals = saved_locals;
     self.module = saved_module;
     let mut fate = PathFate::Stored;
-    let mut slot: Option<ReturnSlot> = None;
+    let mut slots = ReturnSlots::EMPTY;
     for exit in early {
       fate = join_fate(fate, exit.fate);
       if exit.fate == PathFate::Returned {
-        slot = Some(match slot {
-          | Some(prev) if prev == exit.slot => prev,
-          | Some(_) => ReturnSlot::Any,
-          | None => exit.slot,
-        });
+        slots = slots.union(exit.slots);
       }
     }
-    HelperSummary { fate, slot: if fate == PathFate::Returned { slot.unwrap_or(ReturnSlot::Any) } else { ReturnSlot::Any } }
+    HelperSummary { fate, slots: if fate == PathFate::Returned { slots } else { ReturnSlots::EMPTY } }
+  }
+}
+
+fn tuple_elem_carried(expr: &Expr, tracked: &BTreeSet<String>) -> Option<Vec<bool>> {
+  let Expr::Tuple(tuple) = strip_parens(expr) else {
+    return None;
+  };
+  Some(tuple.elems.iter().map(|elem| mentions_any(elem, tracked)).collect())
+}
+
+fn bind_scrutinee_pat(
+  pat: &Pat,
+  tuple_carried: Option<&[bool]>,
+  arm_tracked: &mut BTreeSet<String>,
+  arm_live: &mut bool,
+  early: &mut Vec<PathExit>,
+) {
+  if let (Some(flags), Pat::Tuple(pat_tuple)) = (tuple_carried, pat)
+    && flags.len() == pat_tuple.elems.len()
+  {
+    for (carried, elem_pat) in flags.iter().copied().zip(&pat_tuple.elems) {
+      if !carried {
+        continue;
+      }
+      let mut bound = BTreeSet::new();
+      collect_pat_names(elem_pat, &mut bound);
+      if !bound.is_empty() {
+        arm_tracked.extend(bound);
+        *arm_live = true;
+      } else {
+        early.push(PathExit { fate: PathFate::Dropped, slots: ReturnSlots::EMPTY });
+      }
+    }
+    return;
+  }
+  let mut bound = BTreeSet::new();
+  collect_pat_names(pat, &mut bound);
+  if !bound.is_empty() {
+    arm_tracked.extend(bound);
+    *arm_live = true;
+  } else if pat_drops_payload(pat) {
+    *arm_live = true;
+  }
+}
+
+fn pat_is_irrefutable(pat: &Pat) -> bool {
+  match pat {
+    | Pat::Wild(_) => true,
+    | Pat::Ident(ident) => !ident.ident.to_string().starts_with(|c: char| c.is_uppercase()),
+    | Pat::Tuple(tuple) => tuple.elems.iter().all(pat_is_irrefutable),
+    | Pat::Type(typed) => pat_is_irrefutable(&typed.pat),
+    | Pat::Paren(paren) => pat_is_irrefutable(&paren.pat),
+    | _ => false,
   }
 }
 
@@ -687,17 +735,23 @@ fn resolve_call_module(current: &[String], path: &Path) -> Option<Vec<String>> {
   Some(resolved)
 }
 
-fn apply_receiver_method(method: &str, slot: ReturnSlot) -> ExprFate {
+fn apply_receiver_method(method: &str, slots: ReturnSlots) -> ExprFate {
   match method {
-    | "ok" => match slot {
-      | ReturnSlot::Err => path_to_expr_fate(discard_fate(PathFate::Returned)),
-      | ReturnSlot::Ok | ReturnSlot::Any => ExprFate::Returned(ReturnSlot::Any),
+    | "ok" => {
+      if slots.err {
+        path_to_expr_fate(discard_fate(PathFate::Returned))
+      } else {
+        ExprFate::Returned(ReturnSlots::OTHER)
+      }
     },
-    | "err" => match slot {
-      | ReturnSlot::Ok => path_to_expr_fate(discard_fate(PathFate::Returned)),
-      | ReturnSlot::Err | ReturnSlot::Any => ExprFate::Returned(ReturnSlot::Any),
+    | "err" => {
+      if slots.ok {
+        path_to_expr_fate(discard_fate(PathFate::Returned))
+      } else {
+        ExprFate::Returned(ReturnSlots::OTHER)
+      }
     },
-    | _ if PRESERVING_METHODS.contains(&method) => ExprFate::Returned(ReturnSlot::Any),
+    | _ if PRESERVING_METHODS.contains(&method) => ExprFate::Returned(ReturnSlots::OTHER),
     | _ if DISCARDING_METHODS.contains(&method) => path_to_expr_fate(discard_fate(PathFate::Returned)),
     | _ => ExprFate::Dropped,
   }
@@ -705,12 +759,12 @@ fn apply_receiver_method(method: &str, slot: ReturnSlot) -> ExprFate {
 
 fn exit_path(fate: ExprFate, live: bool) -> PathExit {
   match fate {
-    | ExprFate::Returned(slot) => PathExit { fate: PathFate::Returned, slot },
-    | ExprFate::Stored => PathExit { fate: PathFate::Stored, slot: ReturnSlot::Any },
-    | ExprFate::Dropped => PathExit { fate: PathFate::Dropped, slot: ReturnSlot::Any },
+    | ExprFate::Returned(slots) => PathExit { fate: PathFate::Returned, slots },
+    | ExprFate::Stored => PathExit { fate: PathFate::Stored, slots: ReturnSlots::EMPTY },
+    | ExprFate::Dropped => PathExit { fate: PathFate::Dropped, slots: ReturnSlots::EMPTY },
     | ExprFate::None => PathExit {
-      fate: if live { PathFate::Dropped } else { PathFate::Stored },
-      slot: ReturnSlot::Any,
+      fate:  if live { PathFate::Dropped } else { PathFate::Stored },
+      slots: ReturnSlots::EMPTY,
     },
   }
 }
@@ -722,7 +776,7 @@ fn exit_fate(fate: ExprFate, live: bool) -> PathFate {
 fn path_to_expr_fate(fate: PathFate) -> ExprFate {
   match fate {
     | PathFate::Stored => ExprFate::Stored,
-    | PathFate::Returned => ExprFate::Returned(ReturnSlot::Any),
+    | PathFate::Returned => ExprFate::Returned(ReturnSlots::OTHER),
     | PathFate::Dropped => ExprFate::Dropped,
   }
 }
@@ -730,7 +784,7 @@ fn path_to_expr_fate(fate: PathFate) -> ExprFate {
 fn summary_to_expr_fate(summary: HelperSummary) -> ExprFate {
   match summary.fate {
     | PathFate::Stored => ExprFate::Stored,
-    | PathFate::Returned => ExprFate::Returned(summary.slot),
+    | PathFate::Returned => ExprFate::Returned(summary.slots),
     | PathFate::Dropped => ExprFate::Dropped,
   }
 }
@@ -762,12 +816,12 @@ fn apply_local_binding(
         tracked.insert(name);
         true
       } else {
-        early.push(PathExit { fate: discard_fate(PathFate::Returned), slot: ReturnSlot::Any });
+        early.push(PathExit { fate: discard_fate(PathFate::Returned), slots: ReturnSlots::EMPTY });
         false
       }
     },
     | ExprFate::Dropped => {
-      early.push(PathExit { fate: PathFate::Dropped, slot: ReturnSlot::Any });
+      early.push(PathExit { fate: PathFate::Dropped, slots: ReturnSlots::EMPTY });
       false
     },
     | ExprFate::Stored => false,
@@ -781,11 +835,11 @@ fn apply_local_binding(
 fn apply_discarded_stmt(out: EvalOutcome, early: &mut Vec<PathExit>) -> bool {
   match out.fate {
     | ExprFate::Dropped => {
-      early.push(PathExit { fate: PathFate::Dropped, slot: ReturnSlot::Any });
+      early.push(PathExit { fate: PathFate::Dropped, slots: ReturnSlots::EMPTY });
       false
     },
     | ExprFate::Returned(_) => {
-      early.push(PathExit { fate: discard_fate(PathFate::Returned), slot: ReturnSlot::Any });
+      early.push(PathExit { fate: discard_fate(PathFate::Returned), slots: ReturnSlots::EMPTY });
       false
     },
     | ExprFate::Stored => false,
@@ -805,19 +859,15 @@ fn combine_branches(outcomes: &[EvalOutcome]) -> EvalOutcome {
     return EvalOutcome { fate: ExprFate::None, live: true, diverges: false };
   }
   let mut joined = exit_fate(active[0].fate, active[0].live);
-  let mut slot: Option<ReturnSlot> = None;
+  let mut slots = ReturnSlots::EMPTY;
   for out in &active {
     joined = join_fate(joined, exit_fate(out.fate, out.live));
     if let ExprFate::Returned(s) = out.fate {
-      slot = Some(match slot {
-        | Some(prev) if prev == s => prev,
-        | Some(_) => ReturnSlot::Any,
-        | None => s,
-      });
+      slots = slots.union(s);
     }
   }
   let fate = match joined {
-    | PathFate::Returned => ExprFate::Returned(slot.unwrap_or(ReturnSlot::Any)),
+    | PathFate::Returned => ExprFate::Returned(slots),
     | other => path_to_expr_fate(other),
   };
   EvalOutcome { fate, live: false, diverges: false }
@@ -834,162 +884,9 @@ fn combine_seq_fates(left: EvalOutcome, right: EvalOutcome) -> EvalOutcome {
 fn merge_expr_fates(a: ExprFate, b: ExprFate) -> ExprFate {
   match (a, b) {
     | (ExprFate::Dropped, _) | (_, ExprFate::Dropped) => ExprFate::Dropped,
-    | (ExprFate::Returned(sa), ExprFate::Returned(sb)) => {
-      ExprFate::Returned(if sa == sb { sa } else { ReturnSlot::Any })
-    },
+    | (ExprFate::Returned(sa), ExprFate::Returned(sb)) => ExprFate::Returned(sa.union(sb)),
     | (ExprFate::Returned(s), _) | (_, ExprFate::Returned(s)) => ExprFate::Returned(s),
     | (ExprFate::Stored, _) | (_, ExprFate::Stored) => ExprFate::Stored,
     | (ExprFate::None, ExprFate::None) => ExprFate::None,
-  }
-}
-
-fn call_last_ident(call: &ExprCall) -> Option<String> {
-  let Expr::Path(path) = strip_parens(&call.func) else {
-    return None;
-  };
-  path.path.segments.last().map(|seg| seg.ident.to_string())
-}
-
-fn is_wrapper_callee(name: &str) -> bool {
-  matches!(name, "new" | "from" | "into") || name.starts_with(|c: char| c.is_uppercase())
-}
-
-fn closure_param_names(closure: &ExprClosure) -> BTreeSet<String> {
-  let mut names = BTreeSet::new();
-  for input in &closure.inputs {
-    collect_pat_names(input, &mut names);
-  }
-  names
-}
-
-fn single_pat_ident(pat: &Pat) -> Option<String> {
-  match pat {
-    | Pat::Ident(ident) => Some(ident.ident.to_string()),
-    | Pat::Type(typed) => single_pat_ident(&typed.pat),
-    | Pat::TupleStruct(tuple) if tuple.elems.len() == 1 => single_pat_ident(&tuple.elems[0]),
-    | _ => None,
-  }
-}
-
-fn remove_pat_names(pat: &Pat, names: &mut BTreeSet<String>) {
-  let mut bound = BTreeSet::new();
-  collect_pat_names(pat, &mut bound);
-  for name in bound {
-    names.remove(&name);
-  }
-}
-
-fn collect_pat_names(pat: &Pat, names: &mut BTreeSet<String>) {
-  struct Finder<'a>(&'a mut BTreeSet<String>);
-  impl<'ast> syn::visit::Visit<'ast> for Finder<'_> {
-    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-      self.0.insert(pat.ident.to_string());
-      syn::visit::visit_pat_ident(self, pat);
-    }
-  }
-  let mut finder = Finder(names);
-  syn::visit::Visit::visit_pat(&mut finder, pat);
-}
-
-fn captures_by_value(expr: &Expr, tracked: &BTreeSet<String>, is_move: bool) -> bool {
-  find_used_name(expr, tracked, is_move).is_some()
-}
-
-fn mentions_any(expr: &Expr, tracked: &BTreeSet<String>) -> bool {
-  find_used_name(expr, tracked, true).is_some()
-}
-
-fn mentions_any_block(block: &Block, tracked: &BTreeSet<String>) -> bool {
-  let mut finder = ScopeFinder { tracked: tracked.clone(), include_refs: true, found: None };
-  finder.walk_block(block);
-  finder.found.is_some()
-}
-
-fn find_used_name(expr: &Expr, tracked: &BTreeSet<String>, include_refs: bool) -> Option<String> {
-  let mut finder = ScopeFinder { tracked: tracked.clone(), include_refs, found: None };
-  syn::visit::Visit::visit_expr(&mut finder, expr);
-  finder.found
-}
-
-struct ScopeFinder {
-  tracked:      BTreeSet<String>,
-  include_refs: bool,
-  found:        Option<String>,
-}
-
-impl ScopeFinder {
-  fn walk_block(&mut self, block: &Block) {
-    let saved = self.tracked.clone();
-    for stmt in &block.stmts {
-      if self.found.is_some() {
-        break;
-      }
-      match stmt {
-        | Stmt::Local(local) => {
-          if let Some(init) = &local.init {
-            if !(!self.include_refs && is_wildcard_place_read(&local.pat, &init.expr)) {
-              syn::visit::Visit::visit_expr(self, &init.expr);
-            }
-            if let Some((_, diverge)) = &init.diverge {
-              syn::visit::Visit::visit_expr(self, diverge);
-            }
-          }
-          remove_pat_names(&local.pat, &mut self.tracked);
-        },
-        | Stmt::Expr(expr, _) => syn::visit::Visit::visit_expr(self, expr),
-        | Stmt::Item(_) | Stmt::Macro(_) => {},
-      }
-    }
-    self.tracked = saved;
-  }
-}
-
-impl<'ast> syn::visit::Visit<'ast> for ScopeFinder {
-  fn visit_block(&mut self, block: &'ast Block) {
-    self.walk_block(block);
-  }
-
-  fn visit_expr_closure(&mut self, closure: &'ast ExprClosure) {
-    let saved = self.tracked.clone();
-    for input in &closure.inputs {
-      remove_pat_names(input, &mut self.tracked);
-    }
-    syn::visit::Visit::visit_expr(self, &closure.body);
-    self.tracked = saved;
-  }
-
-  fn visit_arm(&mut self, arm: &'ast syn::Arm) {
-    let saved = self.tracked.clone();
-    remove_pat_names(&arm.pat, &mut self.tracked);
-    if let Some((_, guard)) = &arm.guard {
-      syn::visit::Visit::visit_expr(self, guard);
-    }
-    syn::visit::Visit::visit_expr(self, &arm.body);
-    self.tracked = saved;
-  }
-
-  fn visit_expr_for_loop(&mut self, for_loop: &'ast syn::ExprForLoop) {
-    syn::visit::Visit::visit_expr(self, &for_loop.expr);
-    let saved = self.tracked.clone();
-    remove_pat_names(&for_loop.pat, &mut self.tracked);
-    self.walk_block(&for_loop.body);
-    self.tracked = saved;
-  }
-
-  fn visit_expr_reference(&mut self, reference: &'ast syn::ExprReference) {
-    if self.include_refs {
-      syn::visit::visit_expr_reference(self, reference);
-    }
-  }
-
-  fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
-    if self.found.is_none()
-      && let Some(ident) = path.path.get_ident()
-    {
-      let name = ident.to_string();
-      if self.tracked.contains(&name) {
-        self.found = Some(name);
-      }
-    }
   }
 }

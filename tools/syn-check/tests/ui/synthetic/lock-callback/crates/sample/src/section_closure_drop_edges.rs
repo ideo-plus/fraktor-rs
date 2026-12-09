@@ -2,9 +2,9 @@
 // 早期 ?・match スクルーティニー・.ok()/.err()・局所変数代入・let _ 場所読み・同名 push 本体）。
 use spin::Mutex;
 
-pub struct Rejected;
+struct Rejected;
 
-pub struct LockCell<T>(Mutex<T>);
+struct LockCell<T>(Mutex<T>);
 
 impl<T> LockCell<T> {
   pub fn with<R>(&self, _section: impl FnOnce(&mut T) -> R) -> R {
@@ -31,7 +31,7 @@ async fn save_async<F: FnOnce()>(cb: F) {
   drop(cb);
 }
 
-pub struct DroppingPush;
+struct DroppingPush;
 
 impl DroppingPush {
   fn push(&mut self, cb: SystemTerminationCallback) {
@@ -39,7 +39,7 @@ impl DroppingPush {
   }
 }
 
-pub struct ReturningCallbacks {
+struct ReturningCallbacks {
   pending: Option<Vec<SystemTerminationCallback>>,
 }
 
@@ -55,12 +55,12 @@ impl ReturningCallbacks {
   }
 }
 
-pub struct State {
+struct State {
   returning: ReturningCallbacks,
   dropping_push: DroppingPush,
 }
 
-pub struct Holder {
+struct Holder {
   inner: LockCell<State>,
 }
 

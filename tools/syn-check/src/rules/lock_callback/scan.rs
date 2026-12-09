@@ -531,7 +531,14 @@ impl<'c, 's> Scan<'c, 's> {
       self.sections -= 1;
       let reported_here = core::mem::replace(&mut self.section_reported, outer_reported);
       self.bindings = outside;
-      for name in section_drop::check_section(closure, &fields, &visible_origins, &reported_here, self.cx) {
+      for name in section_drop::check_section(
+        &call.receiver,
+        closure,
+        &fields,
+        &visible_origins,
+        &reported_here,
+        self.cx,
+      ) {
         let what = format!("`with` の区間へ値で持ち込んだクロージャ `{name}` の `Drop`（持たせない道では区間の外へ返して落とす）");
         self.report_with(call.method.span(), Some(what));
       }

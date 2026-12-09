@@ -227,7 +227,8 @@ impl<'a> FnContext<'a> {
 
   /// Extracts the struct type name declared for `field`, unwrapping wrapper
   /// containers like `LockCell<T>`, `Mutex<T>`, `Option<T>`, `Box<T>`, or
-  /// `Arc<T>`. When `field.on_self`, narrows lookup to the enclosing `impl`
+  /// `Arc<T>`, and expanding same-file type aliases in the declaring struct's
+  /// scope. When `field.on_self`, narrows lookup to the enclosing `impl`
   /// target struct so unrelated structs with the same field name do not
   /// interfere.
   pub(super) fn field_inner_struct_name(&self, field: &FieldUse) -> Option<String> {
@@ -237,7 +238,8 @@ impl<'a> FnContext<'a> {
       if decl.name != field.name || owner.is_some_and(|expected| expected != decl.owner) {
         continue;
       }
-      let candidate = unwrap_wrapper_struct_name(&decl.ty)?;
+      let scope = self.struct_scope(&decl.owner);
+      let candidate = unwrap_wrapper_struct_name(&decl.ty, scope, self.facts, 0)?;
       match &found {
         | None => found = Some(candidate),
         | Some(existing) if existing == &candidate => {},
@@ -248,12 +250,17 @@ impl<'a> FnContext<'a> {
   }
 }
 
-fn unwrap_wrapper_struct_name(ty: &Type) -> Option<String> {
+fn unwrap_wrapper_struct_name(ty: &Type, scope: &ResolveScope, facts: &FileFacts, depth: usize) -> Option<String> {
   match ty {
-    | Type::Reference(reference) => unwrap_wrapper_struct_name(&reference.elem),
-    | Type::Paren(paren) => unwrap_wrapper_struct_name(&paren.elem),
-    | Type::Group(group) => unwrap_wrapper_struct_name(&group.elem),
+    | Type::Reference(reference) => unwrap_wrapper_struct_name(&reference.elem, scope, facts, depth),
+    | Type::Paren(paren) => unwrap_wrapper_struct_name(&paren.elem, scope, facts, depth),
+    | Type::Group(group) => unwrap_wrapper_struct_name(&group.elem, scope, facts, depth),
     | Type::Path(path) if path.qself.is_none() => {
+      if depth < MAX_ALIAS_DEPTH
+        && let Some((_, alias)) = facts.resolve_alias(scope, &path.path)
+      {
+        return unwrap_wrapper_struct_name(&alias.ty, &alias.scope, facts, depth + 1);
+      }
       let last = path.path.segments.last()?;
       let name = last.ident.to_string();
       if matches!(name.as_str(), "LockCell" | "Mutex" | "RwLock" | "Option" | "Box" | "Arc" | "RefCell" | "Cell")
@@ -261,7 +268,7 @@ fn unwrap_wrapper_struct_name(ty: &Type) -> Option<String> {
       {
         for arg in &args.args {
           if let GenericArgument::Type(inner) = arg {
-            return unwrap_wrapper_struct_name(inner);
+            return unwrap_wrapper_struct_name(inner, scope, facts, depth);
           }
         }
       }

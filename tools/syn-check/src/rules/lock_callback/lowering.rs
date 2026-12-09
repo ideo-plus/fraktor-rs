@@ -78,7 +78,8 @@ pub(super) fn section_drop_judge(
   let mut aliases = AliasParts::default();
   let scope = cx.scope();
   let hidden: BTreeSet<String> = cx.generics().keys().cloned().collect();
-  let is_reference = is_reference_type(param_ty, scope, &[], &[], &hidden, cx, 0);
+  let mut visiting = BTreeSet::new();
+  let is_reference = is_reference_type(param_ty, scope, &[], &[], &hidden, cx, &mut visiting);
   let ty: Vec<TyNode> = parts(param_ty, scope, &[], &hidden, cx, &mut aliases, &mut names)
     .into_iter()
     .filter_map(|part| match part {
@@ -105,13 +106,13 @@ fn is_reference_type(
   param_refs: &[bool],
   hidden: &BTreeSet<String>,
   cx: &FnContext<'_>,
-  depth: usize,
+  visiting: &mut BTreeSet<String>,
 ) -> bool {
   match ty {
     | Type::Reference(_) => true,
-    | Type::Paren(paren) => is_reference_type(&paren.elem, scope, params, param_refs, hidden, cx, depth),
-    | Type::Group(group) => is_reference_type(&group.elem, scope, params, param_refs, hidden, cx, depth),
-    | Type::Path(path) if path.qself.is_none() && depth < 16 => {
+    | Type::Paren(paren) => is_reference_type(&paren.elem, scope, params, param_refs, hidden, cx, visiting),
+    | Type::Group(group) => is_reference_type(&group.elem, scope, params, param_refs, hidden, cx, visiting),
+    | Type::Path(path) if path.qself.is_none() => {
       if let Some(ident) = path.path.get_ident() {
         let name = ident.to_string();
         if let Some(index) = params.iter().position(|param| param == &name) {
@@ -123,10 +124,14 @@ fn is_reference_type(
       if is_hidden {
         return false;
       }
-      let Some((_, alias)) = cx.resolve_alias(scope, &path.path) else {
+      let Some((id, alias)) = cx.resolve_alias(scope, &path.path) else {
         return false;
       };
+      if !visiting.insert(id.clone()) {
+        return false;
+      }
       let Some(last) = path.path.segments.last() else {
+        visiting.remove(&id);
         return false;
       };
       let given = positional_args(&last.arguments);
@@ -135,15 +140,18 @@ fn is_reference_type(
       let mut resolved_args = Vec::with_capacity(alias.params.len());
       for (index, param) in alias.params.iter().enumerate() {
         let is_ref = match (given.get(index), &param.default) {
-          | (Some(Some(arg)), _) => is_reference_type(arg, scope, params, param_refs, hidden, cx, depth + 1),
+          | (Some(Some(arg)), _) => is_reference_type(arg, scope, params, param_refs, hidden, cx, visiting),
           | (None, Some(default)) => {
-            is_reference_type(default, &alias.scope, &alias_params, &resolved_args, &alias_hidden, cx, depth + 1)
+            is_reference_type(default, &alias.scope, &alias_params, &resolved_args, &alias_hidden, cx, visiting)
           },
           | _ => false,
         };
         resolved_args.push(is_ref);
       }
-      is_reference_type(&alias.ty, &alias.scope, &alias_params, &resolved_args, &alias_hidden, cx, depth + 1)
+      let result =
+        is_reference_type(&alias.ty, &alias.scope, &alias_params, &resolved_args, &alias_hidden, cx, visiting);
+      visiting.remove(&id);
+      result
     },
     | _ => false,
   }
