@@ -10,7 +10,8 @@ pekko:
   ref: v2.0.0
   commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
 ledger:
-  nodes: []
+  nodes:
+    - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/KeepGoingStageSpec.scala
 
 scenarios:
   SCN-SSL-001:
@@ -53,6 +54,28 @@ scenarios:
       - crates/fraktor-stream-kernel/tests/stage_lifecycle_mbt_test.rs::stage_lifecycle_runs_replay_on_interpreter
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:957-975
+  SCN-SSL-005:
+    quint_runs: [deferredEmitCompletesAfterFlushTest]
+    quint_invariants: [noOutCloseWhilePendingEmit, deferredCompleteRequiresPendingEmit, noFinalizationWhilePortsOpenOrKeepGoing]
+    quint_actions: [preStartStage, startEmitting, completeStageAction, flushPendingEmit, finalizeStageAction]
+    mbt_replays: []
+    mbt_excluded_reason: Stage 2A（EmittingCompletion 完全化）では quint test と Apalache で検証し、Stage 2B（#1886）で stage_lifecycle_mbt_test.rs へ延期完了再生を追加する
+    rust_tests: []
+    pekko_sources:
+      - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:910-914
+      - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:970-974
+      - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:1241-1247
+      - stream-tests/src/test/scala/org/apache/pekko/stream/impl/GraphStageLogicSpec.scala:193-205
+  SCN-SSL-006:
+    quint_runs: [failStageAbortsPendingEmitTest]
+    quint_invariants: [noOutCloseWhilePendingEmit, failStageMarksOutClosed]
+    quint_actions: [preStartStage, startEmitting, failStageAction, finalizeStageAction]
+    mbt_replays: []
+    mbt_excluded_reason: Stage 2A（EmittingCompletion 完全化）では quint test と Apalache で検証し、Stage 2B（#1886）で stage_lifecycle_mbt_test.rs へ失敗打切り再生を追加する
+    rust_tests: []
+    pekko_sources:
+      - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:957-979
+      - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/KeepGoingStageSpec.scala:137-197
 
 negative_control_runs:
   bugDoublePreStartTest:
@@ -79,7 +102,27 @@ negative_control_runs:
     ears_ids: [EARS-SSL-006]
     breaks: [failStageMarksOutClosed]
     mbt_excluded_reason: 壊れたモード。Stage 1A では quint test が不変条件破綻を検証し、Stage 1B（#1884）で Rust 負の対照へ接続する
+  bugCloseOutWhilePendingEmitTest:
+    ears_ids: [EARS-SSL-007]
+    breaks: [noOutCloseWhilePendingEmit]
+    mbt_excluded_reason: 壊れたモード。Stage 2A では quint test が不変条件破綻を検証し、Stage 2B（#1886）で Rust 負の対照へ接続する
+  bugFailLeavesPendingEmitTest:
+    ears_ids: [EARS-SSL-008]
+    breaks: [noOutCloseWhilePendingEmit]
+    mbt_excluded_reason: 壊れたモード。Stage 2A では quint test が不変条件破綻を検証し、Stage 2B（#1886）で Rust 負の対照へ接続する
 
-source_cases: []
+source_cases:
+  - node: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/KeepGoingStageSpec.scala
+    case: still be alive after all ports have been closed until explicitly closed
+    scenarios: [SCN-SSL-002, SCN-SSL-003]
+  - node: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/KeepGoingStageSpec.scala
+    case: still be alive after all ports have been closed until explicitly failed
+    scenarios: [SCN-SSL-002, SCN-SSL-004]
+  - node: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/KeepGoingStageSpec.scala
+    case: still be alive after all ports have been closed until implicitly failed (via exception)
+    scenarios: [SCN-SSL-002, SCN-SSL-006]
+  - node: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/KeepGoingStageSpec.scala
+    case: close down early if keepAlive is not requested
+    scenarios: [SCN-SSL-001]
 
 gaps: []

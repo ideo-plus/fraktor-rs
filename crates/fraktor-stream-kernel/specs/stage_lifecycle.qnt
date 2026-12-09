@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// Clean-room Quint specification of GraphStageLogic lifecycle in Stage 1 scope
+// Clean-room Quint specification of GraphStageLogic lifecycle in Stage 1 + Stage 2
+// complete scope including deferred EmittingCompletion
 // (Pekko v2.0.0, commit 9fbd2283b1cf701c90a1223bf621942c191db61f).
 //
 // Sources:
-//   - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:904-975,1241-1246,1684-1690
+//   - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:904-979,1241-1270,1684-1690
 //   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:60-61,752-781,825-868,900-916
-//
-// Stage 1 scope note: assumes no pending Emitting handler on completeStage
-// (deferred EmittingCompletion at GraphStage.scala:971-974,1241-1246 is expanded in Stage 2 #1886).
+//   - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/KeepGoingStageSpec.scala:106-216
+//   - stream-tests/src/test/scala/org/apache/pekko/stream/impl/GraphStageLogicSpec.scala:193-241
 module stage_lifecycle {
   var started: bool
   var preStartCount: int
@@ -16,6 +16,8 @@ module stage_lifecycle {
   var outPortClosed: bool
   var outPortFailed: bool
   var keepGoing: bool
+  var pendingEmit: bool
+  var deferredComplete: bool
   var pendingFinalization: bool
   var finalized: bool
   var eventBeforeStart: bool
@@ -29,6 +31,8 @@ module stage_lifecycle {
     outPortClosed' = false,
     outPortFailed' = false,
     keepGoing' = false,
+    pendingEmit' = false,
+    deferredComplete' = false,
     pendingFinalization' = false,
     finalized' = false,
     eventBeforeStart' = false,
@@ -46,7 +50,51 @@ module stage_lifecycle {
     outPortClosed' = outPortClosed,
     outPortFailed' = outPortFailed,
     keepGoing' = keepGoing,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = deferredComplete,
     pendingFinalization' = pendingFinalization,
+    finalized' = finalized,
+    eventBeforeStart' = eventBeforeStart,
+    handlerAfterStop' = handlerAfterStop,
+  }
+
+  // GraphStage.scala:1241-1247 — install suspended Emitting handler on open output port.
+  action startEmitting: bool = all {
+    started,
+    not(finalized),
+    not(outPortClosed),
+    not(pendingEmit),
+    started' = started,
+    preStartCount' = preStartCount,
+    postStopCount' = postStopCount,
+    inPortClosed' = inPortClosed,
+    outPortClosed' = outPortClosed,
+    outPortFailed' = outPortFailed,
+    keepGoing' = keepGoing,
+    pendingEmit' = true,
+    deferredComplete' = deferredComplete,
+    pendingFinalization' = pendingFinalization,
+    finalized' = finalized,
+    eventBeforeStart' = eventBeforeStart,
+    handlerAfterStop' = handlerAfterStop,
+  }
+
+  // GraphStage.scala:910-914,971-974 — flush suspended Emitting; if EmittingCompletion was
+  // deferred, close output and schedule finalization when input is closed and !keepGoing.
+  action flushPendingEmit: bool = all {
+    started,
+    not(finalized),
+    pendingEmit,
+    started' = started,
+    preStartCount' = preStartCount,
+    postStopCount' = postStopCount,
+    inPortClosed' = inPortClosed,
+    outPortClosed' = if (deferredComplete) true else outPortClosed,
+    outPortFailed' = outPortFailed,
+    keepGoing' = keepGoing,
+    pendingEmit' = false,
+    deferredComplete' = false,
+    pendingFinalization' = if (deferredComplete and inPortClosed and not(keepGoing)) true else pendingFinalization,
     finalized' = finalized,
     eventBeforeStart' = eventBeforeStart,
     handlerAfterStop' = handlerAfterStop,
@@ -64,17 +112,20 @@ module stage_lifecycle {
     outPortClosed' = outPortClosed,
     outPortFailed' = outPortFailed,
     keepGoing' = keepGoing,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = deferredComplete,
     pendingFinalization' = if (outPortClosed and not(keepGoing)) true else pendingFinalization,
     finalized' = finalized,
     eventBeforeStart' = eventBeforeStart,
     handlerAfterStop' = handlerAfterStop,
   }
 
-  // GraphInterpreter.scala:835-843 — output port closes; triggers finalization if all ports closed and !keepGoing.
+  // GraphInterpreter.scala:835-843 — output port closes when no Emitting is pending.
   action closeOutPort: bool = all {
     started,
     not(finalized),
     not(outPortClosed),
+    not(pendingEmit),
     started' = started,
     preStartCount' = preStartCount,
     postStopCount' = postStopCount,
@@ -82,6 +133,8 @@ module stage_lifecycle {
     outPortClosed' = true,
     outPortFailed' = outPortFailed,
     keepGoing' = keepGoing,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = deferredComplete,
     pendingFinalization' = if (inPortClosed and not(keepGoing)) true else pendingFinalization,
     finalized' = finalized,
     eventBeforeStart' = eventBeforeStart,
@@ -101,6 +154,8 @@ module stage_lifecycle {
     outPortClosed' = outPortClosed,
     outPortFailed' = outPortFailed,
     keepGoing' = true,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = deferredComplete,
     pendingFinalization' = pendingFinalization,
     finalized' = finalized,
     eventBeforeStart' = eventBeforeStart,
@@ -119,13 +174,16 @@ module stage_lifecycle {
     outPortClosed' = outPortClosed,
     outPortFailed' = outPortFailed,
     keepGoing' = false,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = deferredComplete,
     pendingFinalization' = if (inPortClosed and outPortClosed) true else pendingFinalization,
     finalized' = finalized,
     eventBeforeStart' = eventBeforeStart,
     handlerAfterStop' = handlerAfterStop,
   }
 
-  // GraphStage.scala:925-926,963-975 — completeStage cancels inputs, completes outputs, clears keepGoing.
+  // GraphStage.scala:925-926,963-978 — completeStage cancels inputs, clears keepGoing,
+  // and either defers output completion via EmittingCompletion or completes output immediately.
   action completeStageAction: bool = all {
     started,
     not(finalized),
@@ -133,17 +191,19 @@ module stage_lifecycle {
     preStartCount' = preStartCount,
     postStopCount' = postStopCount,
     inPortClosed' = true,
-    outPortClosed' = true,
+    outPortClosed' = if (pendingEmit) false else true,
     outPortFailed' = outPortFailed,
     keepGoing' = false,
-    pendingFinalization' = true,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = if (pendingEmit) true else false,
+    pendingFinalization' = if (pendingEmit) false else true,
     finalized' = finalized,
     eventBeforeStart' = eventBeforeStart,
     handlerAfterStop' = handlerAfterStop,
   }
 
-  // GraphStage.scala:957,963-975, GraphInterpreter.scala:900-916 — failStage cancels inputs,
-  // marks only not-yet-closed outputs as failed (already OutClosed outputs stay non-failed), clears keepGoing.
+  // GraphStage.scala:957,963-978, GraphInterpreter.scala:900-916 — failStage cancels inputs,
+  // aborts any pending Emitting, marks not-yet-closed outputs as failed, clears keepGoing.
   action failStageAction: bool = all {
     started,
     not(finalized),
@@ -154,6 +214,8 @@ module stage_lifecycle {
     outPortClosed' = true,
     outPortFailed' = if (not(outPortClosed)) true else outPortFailed,
     keepGoing' = false,
+    pendingEmit' = false,
+    deferredComplete' = false,
     pendingFinalization' = true,
     finalized' = finalized,
     eventBeforeStart' = eventBeforeStart,
@@ -172,6 +234,8 @@ module stage_lifecycle {
     outPortClosed' = outPortClosed,
     outPortFailed' = outPortFailed,
     keepGoing' = keepGoing,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = deferredComplete,
     pendingFinalization' = false,
     finalized' = true,
     eventBeforeStart' = eventBeforeStart,
@@ -187,6 +251,8 @@ module stage_lifecycle {
     outPortClosed' = outPortClosed,
     outPortFailed' = outPortFailed,
     keepGoing' = keepGoing,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = deferredComplete,
     pendingFinalization' = pendingFinalization,
     finalized' = finalized,
     eventBeforeStart' = eventBeforeStart,
@@ -195,6 +261,8 @@ module stage_lifecycle {
 
   action step = any {
     preStartStage,
+    startEmitting,
+    flushPendingEmit,
     closeInPort,
     closeOutPort,
     enableKeepGoing,
@@ -220,6 +288,10 @@ module stage_lifecycle {
 
   val failStageMarksOutClosed: bool = outPortFailed implies outPortClosed
 
+  val noOutCloseWhilePendingEmit: bool = pendingEmit implies not(outPortClosed)
+
+  val deferredCompleteRequiresPendingEmit: bool = deferredComplete implies pendingEmit
+
   val invariant = and {
     preStartAtMostOnce,
     postStopAtMostOnce,
@@ -227,6 +299,8 @@ module stage_lifecycle {
     noFinalizationWhilePortsOpenOrKeepGoing,
     noHandlerBeforeStartOrAfterStop,
     failStageMarksOutClosed,
+    noOutCloseWhilePendingEmit,
+    deferredCompleteRequiresPendingEmit,
   }
 
   // --- Negative-control defect actions (not in step) ---
@@ -240,6 +314,8 @@ module stage_lifecycle {
     outPortClosed' = outPortClosed,
     outPortFailed' = outPortFailed,
     keepGoing' = keepGoing,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = deferredComplete,
     pendingFinalization' = pendingFinalization,
     finalized' = finalized,
     eventBeforeStart' = eventBeforeStart,
@@ -255,6 +331,8 @@ module stage_lifecycle {
     outPortClosed' = outPortClosed,
     outPortFailed' = outPortFailed,
     keepGoing' = keepGoing,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = deferredComplete,
     pendingFinalization' = pendingFinalization,
     finalized' = true,
     eventBeforeStart' = eventBeforeStart,
@@ -270,6 +348,8 @@ module stage_lifecycle {
     outPortClosed' = true,
     outPortFailed' = outPortFailed,
     keepGoing' = false,
+    pendingEmit' = false,
+    deferredComplete' = false,
     pendingFinalization' = false,
     finalized' = true,
     eventBeforeStart' = eventBeforeStart,
@@ -288,6 +368,8 @@ module stage_lifecycle {
     outPortClosed' = outPortClosed,
     outPortFailed' = outPortFailed,
     keepGoing' = true,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = deferredComplete,
     pendingFinalization' = false,
     finalized' = true,
     eventBeforeStart' = eventBeforeStart,
@@ -303,6 +385,8 @@ module stage_lifecycle {
     outPortClosed' = outPortClosed,
     outPortFailed' = outPortFailed,
     keepGoing' = keepGoing,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = deferredComplete,
     pendingFinalization' = pendingFinalization,
     finalized' = finalized,
     eventBeforeStart' = eventBeforeStart,
@@ -319,7 +403,45 @@ module stage_lifecycle {
     outPortClosed' = false,
     outPortFailed' = true,
     keepGoing' = keepGoing,
+    pendingEmit' = pendingEmit,
+    deferredComplete' = deferredComplete,
     pendingFinalization' = pendingFinalization,
+    finalized' = finalized,
+    eventBeforeStart' = eventBeforeStart,
+    handlerAfterStop' = handlerAfterStop,
+  }
+
+  action bugCloseOutWhilePendingEmit: bool = all {
+    started,
+    pendingEmit,
+    started' = started,
+    preStartCount' = preStartCount,
+    postStopCount' = postStopCount,
+    inPortClosed' = true,
+    outPortClosed' = true,
+    outPortFailed' = outPortFailed,
+    keepGoing' = false,
+    pendingEmit' = true,
+    deferredComplete' = deferredComplete,
+    pendingFinalization' = true,
+    finalized' = finalized,
+    eventBeforeStart' = eventBeforeStart,
+    handlerAfterStop' = handlerAfterStop,
+  }
+
+  action bugFailLeavesPendingEmit: bool = all {
+    started,
+    pendingEmit,
+    started' = started,
+    preStartCount' = preStartCount,
+    postStopCount' = postStopCount,
+    inPortClosed' = true,
+    outPortClosed' = true,
+    outPortFailed' = true,
+    keepGoing' = false,
+    pendingEmit' = true,
+    deferredComplete' = false,
+    pendingFinalization' = true,
     finalized' = finalized,
     eventBeforeStart' = eventBeforeStart,
     handlerAfterStop' = handlerAfterStop,
@@ -369,6 +491,26 @@ module stage_lifecycle {
       .then(failStageAction)
       .then(finalizeStageAction)
       .expect(invariant and inPortClosed and outPortClosed and outPortFailed and finalized)
+
+  run deferredEmitCompletesAfterFlushTest =
+    init
+      .then(preStartStage)
+      .then(startEmitting)
+      .then(completeStageAction)
+      .expect(invariant and inPortClosed and not(outPortClosed) and pendingEmit and deferredComplete and not(pendingFinalization))
+      .then(flushPendingEmit)
+      .expect(invariant and outPortClosed and not(pendingEmit) and pendingFinalization)
+      .then(finalizeStageAction)
+      .expect(invariant and finalized and postStopCount == 1)
+
+  run failStageAbortsPendingEmitTest =
+    init
+      .then(preStartStage)
+      .then(startEmitting)
+      .then(failStageAction)
+      .expect(invariant and inPortClosed and outPortClosed and outPortFailed and not(pendingEmit) and pendingFinalization)
+      .then(finalizeStageAction)
+      .expect(invariant and finalized and postStopCount == 1)
 
   // --- Negative-control runs ---
 
@@ -432,4 +574,18 @@ module stage_lifecycle {
       .then(preStartStage)
       .then(bugFailWithoutClosingOut)
       .expect(not(failStageMarksOutClosed) and not(invariant) and cancellationStrategyMatchesPekko)
+
+  run bugCloseOutWhilePendingEmitTest =
+    init
+      .then(preStartStage)
+      .then(startEmitting)
+      .then(bugCloseOutWhilePendingEmit)
+      .expect(not(noOutCloseWhilePendingEmit) and not(invariant))
+
+  run bugFailLeavesPendingEmitTest =
+    init
+      .then(preStartStage)
+      .then(startEmitting)
+      .then(bugFailLeavesPendingEmit)
+      .expect(not(noOutCloseWhilePendingEmit) and not(invariant))
 }
