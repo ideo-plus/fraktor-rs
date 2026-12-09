@@ -639,10 +639,10 @@ class MultiSpecAndSyntaxTests(unittest.TestCase):
         self.fx.save()
         self.assertIn(("quint-untraced", "run.extra::incTest"),
                       {(f.rule, f.key) for f in rt.findings(Tree(self.fx.root))})
-        # Dropping one spec's replay fails mbt even when another spec's replay remains
+        # Dropping one spec's replay fails mbt even when another spec's replay remains or prefix matches
         self.fx.links["scenarios"]["SCN-MN-001"]["quint_runs"].append("extra::incTest")
         self.fx.links["scenarios"]["SCN-MN-001"]["mbt_replays"] = ["mbt-replays/mini.json"]
-        self.fx.links["scenarios"]["SCN-MN-001"]["mbt_excluded_reason"] = "mini::incTest は対象外"
+        self.fx.links["scenarios"]["SCN-MN-001"]["mbt_excluded_reason"] = "mini::incTest と extra::incTestExtended は対象外"
         self.fx.save()
         self.assertIn(("mbt", "SCN-MN-001.extra::incTest"),
                       {(f.rule, f.key) for f in rt.findings(Tree(self.fx.root))})

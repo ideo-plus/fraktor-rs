@@ -108,6 +108,11 @@ def check_other_domains(ctx: Context) -> Iterator[Finding]:
             yield ctx.finding("other-domain", key, f"領域 {name} の spec {spec!r} が無い")
 
 
+def _mentions_run(reason: str, run: str) -> bool:
+    """除外理由に run 名が識別子境界つきで含まれるか（部分一致による別 run 誤免除を防ぐ）。"""
+    return bool(re.search(rf"(?<![A-Za-z0-9_:]){re.escape(run)}(?![A-Za-z0-9_:])", reason))
+
+
 def check_mbt_and_rust(ctx: Context) -> Iterator[Finding]:
     replays: dict[str, dict | None] = {}
     for where, link in [*ctx.scenario_links.items(), *ctx.negative_controls.items()]:
@@ -134,13 +139,13 @@ def check_mbt_and_rust(ctx: Context) -> Iterator[Finding]:
                     if spec != replay_spec:
                         continue
                     bare = run.split("::", 1)[-1]
-                    if bare in excluded and run not in reason:
+                    if bare in excluded and not _mentions_run(reason, run):
                         yield ctx.finding("mbt", f"{where}.{bare}", f"{bare} は {path} の excluded_runs にあり再生されない")
         if runs and not link.get("mbt_replays") and not reason:
             yield ctx.finding("mbt", where, "mbt_replays も mbt_excluded_reason も無い")
         elif link.get("mbt_replays"):
             for run, spec in run_specs.items():
-                if spec not in covered_specs and run not in reason:
+                if spec not in covered_specs and not _mentions_run(reason, run):
                     yield ctx.finding("mbt", f"{where}.{run}", f"{run} の仕様 {spec!r} に対応する mbt_replays が無い")
         for test in link.get("rust_tests") or []:
             yield from _check_rust_test(ctx, where, test)
