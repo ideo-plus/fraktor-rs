@@ -390,12 +390,16 @@ module fanout_ring_buffer {
     }
   }
 
-  // FanoutPublisherBridgeStage.scala:78-81 — partial cancel keeps remaining alive; last cancel shuts down normally.
+  // FanoutPublisherBridgeStage.scala:78-81 — partial cancel deactivates cancelled subscriber's cursor and keeps remaining alive; last cancel shuts down normally.
   action fanoutCancelSub: bool = all {
     stageState == 0,
     subCount > 0,
     val nextSub = subCount - 1
     val nextStage = if (nextSub == 0) 1 else 0
+    val dropC2 = subCount == 2 and c2Active
+    val nextC2Active = if (dropC2) false else c2Active
+    val nextC2Pos = if (dropC2) 0 else c2Pos
+    val nextRead = minActiveCursor(c1Active, c1Pos, nextC2Active, nextC2Pos, writeIx)
     all {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
@@ -404,14 +408,14 @@ module fanout_ring_buffer {
       cap' = cap,
       maxCap' = maxCap,
       writeIx' = writeIx,
-      readIx' = readIx,
+      readIx' = nextRead,
       c1Active' = c1Active,
       c1Pos' = c1Pos,
-      c2Active' = c2Active,
-      c2Pos' = c2Pos,
-      expectedUsed' = expectedUsed,
+      c2Active' = nextC2Active,
+      c2Pos' = nextC2Pos,
+      expectedUsed' = writeIx - nextRead,
       expectedC1Rem' = expectedC1Rem,
-      expectedC2Rem' = expectedC2Rem,
+      expectedC2Rem' = if (dropC2) 0 else expectedC2Rem,
       fullWriteChecked' = fullWriteChecked,
       fullWriteAccepted' = fullWriteAccepted,
       upstreamState' = upstreamState,
@@ -691,9 +695,8 @@ module fanout_ring_buffer {
       .then(fanoutSubscribe)
       .then(fanoutCancelSub)
       .then(bufWrite)
-      .then(all { assert(invariant), assert(subCount == 1), assert(stageState == 0), fanoutUpstreamComplete })
+      .then(all { assert(invariant), assert(subCount == 1), assert(not(c2Active)), assert(stageState == 0), fanoutUpstreamComplete })
       .then(all { assert(invariant), assert(stageState == 0), bufReadCursor1 })
-      .then(bufReadCursor2)
       .then(bufModuloRebase)
       .then(fanoutCompleteAfterDrain)
       .then(fanoutSubscribe)
