@@ -298,6 +298,11 @@ impl<A> FrequencyBuckets<A> {
 
   fn remove(&mut self, bucket: BucketId) {
     self.unlink(bucket);
+    if self.first.is_none() {
+      self.slots = Vec::new();
+      self.free_slots = Vec::new();
+      return;
+    }
     if let Some(slot) = self.slots.get_mut(bucket.0) {
       if matches!(slot, BucketSlot::Occupied(_)) {
         *slot = BucketSlot::Vacant;

@@ -134,3 +134,45 @@ fn allocating_past_u64_max_nodes_panics() {
   list.arena.next_id = u64::MAX;
   list.append("overflow");
 }
+
+#[test]
+fn removing_all_nodes_releases_arena_capacity_and_keeps_removed_ids_invalid() {
+  let mut list = DoubleLinkedList::new();
+  let ids: Vec<_> = (0..1024_u32).map(|value| list.append(value)).collect();
+  assert!(list.arena.slots.capacity() >= 1024);
+
+  for &id in &ids {
+    list.remove(id);
+  }
+
+  assert!(list.is_empty());
+  assert!(list.arena.slots.is_empty());
+  assert_eq!(list.arena.slots.capacity(), 0);
+  assert!(list.arena.free_slots.is_empty());
+  assert_eq!(list.arena.free_slots.capacity(), 0);
+
+  let again = list.append(9999);
+  assert_eq!(list.get(again), Some(&9999));
+  for &old_id in &ids {
+    assert_ne!(again, old_id);
+    assert_eq!(list.get(old_id), None);
+  }
+}
+
+#[test]
+fn non_empty_list_reuses_free_slots_without_growing_arena() {
+  let mut list = DoubleLinkedList::new();
+  let a = list.append("a");
+  let b = list.append("b");
+  let c = list.append("c");
+  let slots_len = list.arena.slots.len();
+
+  assert_eq!(list.remove(b), "b");
+  assert!(!list.is_empty());
+
+  let d = list.append("d");
+  assert_eq!(list.arena.slots.len(), slots_len);
+  assert_ne!(d, b);
+  assert_eq!(list.get(b), None);
+  assert_eq!(list.forward_iter().collect::<Vec<_>>(), [a, c, d]);
+}

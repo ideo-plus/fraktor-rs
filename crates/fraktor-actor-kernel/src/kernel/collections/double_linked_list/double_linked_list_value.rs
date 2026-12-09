@@ -176,6 +176,11 @@ impl<A> NodeArena<A> {
       | _ => None,
     }
   }
+
+  fn release_all(&mut self) {
+    self.slots = Vec::new();
+    self.free_slots = Vec::new();
+  }
 }
 
 impl<A> DoubleLinkedList<A> {
@@ -272,6 +277,9 @@ impl<A> DoubleLinkedList<A> {
       panic!("the node is in this list");
     };
     self.detach_neighbors(removed.previous, removed.next);
+    if self.is_empty() {
+      self.arena.release_all();
+    }
     removed.value
   }
 
