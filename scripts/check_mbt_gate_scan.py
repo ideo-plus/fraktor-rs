@@ -23,13 +23,13 @@ SPEC_LOCATION_RE = re.compile(r"^(?:crates|tools)/[^/]+/specs/.+\.qnt$")
 QNT_IMPORT_RE = re.compile(r'\bimport\b[^\n]*\bfrom\s+"([^"]+)"')
 QNT_ACTION_OR_RUN_RE = re.compile(r"\b(?:action|run)\s+[A-Za-z_][A-Za-z0-9_]*\b")
 TEST_ATTR_RE = re.compile(r"#\[(?:[A-Za-z0-9_:]+::)?test\b")
-PROD_IMPORT_RE = re.compile(r"\b(?:crate|fraktor_[a-z0-9_]+)::")
 DRIVER_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bDriver\b")
-STEP_LOOP_RE = re.compile(r"\b(?:for|while)\s+")
-STEP_CHECK_RE = re.compile(r"\b(?:assert\w*!|Err\s*\(|panic!|bail!|Diverged\b)")
+STEP_LOOP_HEAD_RE = re.compile(r"\b(?:for|while)\s+[^{;]+\{")
+STEP_CHECK_RE = re.compile(r"\b(?:assert\w*!|Err\s*\(|panic!|bail!|Diverged\b)|\?;")
 COMMENT_OR_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
 MATCH_HEAD_RE = re.compile(r"\bmatch\s+([^{;]+?)\{")
-ACTION_SCRUTINEE_RE = re.compile(r"\b(?:action|action_taken|action_name|step_action|quint_action)\b", re.I)
+ACTION_SCRUTINEE_RE = re.compile(r"\b(?:action|action_taken|action_name|step_action|quint_action|step)\b", re.I)
+STRING_ARM_RE = re.compile(r'"[^"]+"\s*=>')
 SWALLOWED_ARM_RE = re.compile(
     r"(?:^|[|,{\s])_\s*=>\s*"
     r"(?:\{\s*\}|\{\s*(?:Ok\(\s*\(\s*\)\s*\)|continue)\s*;?\s*\}|Ok\(\s*\(\s*\)\s*\)|continue)"
@@ -42,7 +42,8 @@ STATEFUL_PRIMITIVE_RE = re.compile(
     r"|thread_local!"
     r"|impl(?:<[^>]*>)?\s+Drop\b"
 )
-PUB_ITEM_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+(?:struct|enum|fn|trait)\s+([A-Za-z_][A-Za-z0-9_]*)")
+PUB_TYPE_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)")
+PUB_FN_LINE_RE = re.compile(r"^\s*pub(?:\([^)]*\))?\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,19 @@ def strip_comments(text: str) -> str:
     return COMMENT_OR_STRING_RE.sub(lambda m: m.group(0) if m.group(0).startswith('"') else "", text)
 
 
+def extract_brace_body(text: str, open_end: int) -> str:
+    """Return the substring inside `{ ... }` starting right after the opening `{`."""
+    depth = 1
+    cursor = open_end
+    while cursor < len(text) and depth > 0:
+        if text[cursor] == "{":
+            depth += 1
+        elif text[cursor] == "}":
+            depth -= 1
+        cursor += 1
+    return text[open_end:cursor - 1]
+
+
 def strip_cfg_test(text: str) -> str:
     """Remove inline `#[cfg(test)]` items from Rust source."""
     out: list[str] = []
@@ -92,15 +106,7 @@ def strip_cfg_test(text: str) -> str:
         if text[cursor] == ";":
             pos = cursor + 1
             continue
-        depth = 1
-        cursor += 1
-        while cursor < len(text) and depth > 0:
-            if text[cursor] == "{":
-                depth += 1
-            elif text[cursor] == "}":
-                depth -= 1
-            cursor += 1
-        pos = cursor
+        pos = cursor + 1 + len(extract_brace_body(text, cursor + 1)) + 1
     out.append(text[pos:])
     return "".join(out)
 
@@ -196,40 +202,75 @@ def check_unregistered_mbt_files(root: Path, registered_sources: set[str], viola
 
 
 def find_swallowed_action_wildcards(clean_source: str) -> list[str]:
-    """Return scrutinees of action `match` blocks that swallow unknown actions with a no-op `_ =>` arm."""
+    """Return scrutinees of action/string-dispatch `match` blocks that swallow `_ =>` without failing."""
     hits: list[str] = []
     for match in MATCH_HEAD_RE.finditer(clean_source):
         scrutinee = match.group(1).strip()
-        if not ACTION_SCRUTINEE_RE.search(scrutinee):
+        body = extract_brace_body(clean_source, match.end())
+        if not (ACTION_SCRUTINEE_RE.search(scrutinee) or STRING_ARM_RE.search(body)):
             continue
-        depth = 1
-        cursor = match.end()
-        while cursor < len(clean_source) and depth > 0:
-            if clean_source[cursor] == "{":
-                depth += 1
-            elif clean_source[cursor] == "}":
-                depth -= 1
-            cursor += 1
-        if SWALLOWED_ARM_RE.search(clean_source[match.end():cursor - 1]):
+        if SWALLOWED_ARM_RE.search(body):
             hits.append(scrutinee)
     return hits
 
 
-def check_mbt_source_quality(root: Path, registered_sources: set[str], violations: list[Violation]) -> None:
-    """Verify production crate import, no swallowed action wildcards, and per-step verification."""
-    for rel in sorted(registered_sources):
+def has_verified_step_loop(clean_source: str) -> bool:
+    """Return True if at least one `for`/`while` loop body performs per-step verification."""
+    for match in STEP_LOOP_HEAD_RE.finditer(clean_source):
+        if STEP_CHECK_RE.search(extract_brace_body(clean_source, match.end())):
+            return True
+    return False
+
+
+def imports_target_crate(rel_source: str, target_crate: str | None, clean_source: str) -> bool:
+    """Verify `clean_source` imports `target_crate` (or `crate::` when inside `target_crate`)."""
+    if not target_crate:
+        return bool(re.search(r"\b(?:crate|fraktor_[a-z0-9_]+)::", clean_source))
+    crate_ident = target_crate.replace("-", "_")
+    if re.search(rf"\b{re.escape(crate_ident)}::", clean_source):
+        return True
+    in_same_crate = rel_source.startswith(f"crates/{target_crate}/") or rel_source.startswith(f"tools/{target_crate}/")
+    return in_same_crate and bool(re.search(r"\bcrate::", clean_source))
+
+
+def check_mbt_source_quality(root: Path, replays: dict[str, ReplayEntry], violations: list[Violation]) -> None:
+    """Verify target-crate import, no swallowed action wildcards, and per-step verification."""
+    checked_quality: set[str] = set()
+    checked_pairs: set[tuple[str, str]] = set()
+    for entry in replays.values():
+        rel = entry.data.get("source")
+        if not isinstance(rel, str) or not rel:
+            continue
         src_path = root / rel
         if not src_path.is_file():
             continue
         clean = strip_comments(src_path.read_text(encoding="utf-8"))
-        if not PROD_IMPORT_RE.search(clean):
-            fail(violations, "NO_PRODUCTION_CRATE_IMPORT", rel, "MBT source imports neither `crate::` nor `fraktor_*::`")
+        target_crate = entry.data.get("target_crate") if isinstance(entry.data.get("target_crate"), str) else None
+        pair = (rel, target_crate or "")
+        if pair not in checked_pairs:
+            checked_pairs.add(pair)
+            if not imports_target_crate(rel, target_crate, clean):
+                fail(violations, "NO_PRODUCTION_CRATE_IMPORT", rel, f"MBT source does not import target crate `{target_crate}`")
+        if rel in checked_quality:
+            continue
+        checked_quality.add(rel)
         for scrutinee in find_swallowed_action_wildcards(clean):
             fail(violations, "SWALLOWED_ACTION_WILDCARD", rel, f"action match `{scrutinee}` swallows unknown arm with `_ =>`")
-        has_driver = bool(DRIVER_IMPL_RE.search(clean))
-        has_step_loop = bool(STEP_LOOP_RE.search(clean) and STEP_CHECK_RE.search(clean))
-        if not (has_driver or has_step_loop):
-            fail(violations, "MISSING_STEP_VERIFICATION", rel, "MBT source has neither `Driver` impl nor step verification loop")
+        if not (DRIVER_IMPL_RE.search(clean) or has_verified_step_loop(clean)):
+            fail(violations, "MISSING_STEP_VERIFICATION", rel, "MBT source has neither `Driver` impl nor per-step check in loop")
+
+
+def top_level_pub_symbols(clean_body: str) -> set[str]:
+    """Return public types/traits and depth-0 free functions (excluding `impl` methods like `new`)."""
+    symbols = set(PUB_TYPE_RE.findall(clean_body))
+    depth = 0
+    for line in clean_body.splitlines():
+        if depth == 0:
+            found = PUB_FN_LINE_RE.match(line)
+            if found:
+                symbols.add(found.group(1))
+        depth += line.count("{") - line.count("}")
+    return symbols
 
 
 def io_adaptor_file_covered(
@@ -241,7 +282,7 @@ def io_adaptor_file_covered(
 ) -> bool:
     """Return True if a stateful `io-adaptor` file is covered by at least one positive `io-adaptor` replay."""
     stem = src_path.stem
-    pub_items = set(PUB_ITEM_RE.findall(clean_body))
+    pub_symbols = top_level_pub_symbols(clean_body)
     for entry in positive_io_entries:
         target_files = entry.data.get("target_files")
         if isinstance(target_files, list) and rel_path in target_files:
@@ -252,7 +293,7 @@ def io_adaptor_file_covered(
         if Path(source_rel).stem in (f"{stem}_mbt_test", f"{stem}_replay_test"):
             return True
         source_text = source_cache.get(source_rel, "")
-        if any(re.search(rf"\b{re.escape(item)}\b", source_text) for item in pub_items):
+        if any(re.search(rf"\b{re.escape(sym)}\b", source_text) for sym in pub_symbols):
             return True
     return False
 

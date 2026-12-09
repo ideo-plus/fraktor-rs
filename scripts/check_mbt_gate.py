@@ -30,6 +30,9 @@ from check_mbt_gate_scan import (  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 VALID_LAYERS = frozenset({"runtime", "io-adaptor", "domain"})
+VALID_ROLES = frozenset({"positive", "negative"})
+VALID_MODES = frozenset({"fixture", "quint-connect"})
+REQUIRED_STR_FIELDS = ("spec", "source", "target", "test", "job", "step")
 
 
 def discover_crates(root: Path) -> set[str]:
@@ -160,10 +163,30 @@ def check_negative_controls(entry: ReplayEntry, replays: dict[str, ReplayEntry],
             fail(violations, "INVALID_NEGATIVE_CONTROL_REF", entry.path, f"negative control `{ref_id}` targets different spec")
 
 
+def check_required_schema(entry: ReplayEntry, violations: list[Violation]) -> None:
+    """Validate required fields, enums (`role`, `mode`), and `package`/`manifest` exclusivity."""
+    data = entry.data
+    for field in REQUIRED_STR_FIELDS:
+        value = data.get(field)
+        if not isinstance(value, str) or not value.strip():
+            fail(violations, "INVALID_SCHEMA", entry.path, f"missing or empty required field `{field}`")
+    role = data.get("role")
+    if not isinstance(role, str) or role not in VALID_ROLES:
+        fail(violations, "INVALID_SCHEMA", entry.path, f"`role` must be one of {sorted(VALID_ROLES)}, got {role!r}")
+    mode = data.get("mode")
+    if not isinstance(mode, str) or mode not in VALID_MODES:
+        fail(violations, "INVALID_SCHEMA", entry.path, f"`mode` must be one of {sorted(VALID_MODES)}, got {mode!r}")
+    has_pkg = isinstance(data.get("package"), str) and bool(data["package"].strip())
+    has_manifest = isinstance(data.get("manifest"), str) and bool(data["manifest"].strip())
+    if has_pkg == has_manifest:
+        fail(violations, "INVALID_SCHEMA", entry.path, "exactly one non-empty `package` or `manifest` is required")
+
+
 def check_replays(replays: dict[str, ReplayEntry], crates: set[str], root: Path, violations: list[Violation]) -> None:
     """Validate all `mbt-replays/*.json` entries including duplicate `(unit, target, test)` detection."""
     seen_tests: dict[tuple[str, str, str], str] = {}
     for entry in replays.values():
+        check_required_schema(entry, violations)
         check_layer_crate(entry, crates, violations)
         check_replay_files_exist(entry, root, violations)
         check_negative_controls(entry, replays, violations)
@@ -221,7 +244,7 @@ def check_repository(root: Path) -> list[Violation]:
     }
     check_qnt_files(root, replay_specs, quint_specs, violations)
     check_unregistered_mbt_files(root, registered_sources, violations)
-    check_mbt_source_quality(root, registered_sources, violations)
+    check_mbt_source_quality(root, replays, violations)
     check_io_adaptor_coverage(root, replays, violations)
     return violations
 

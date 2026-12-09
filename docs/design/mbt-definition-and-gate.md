@@ -128,6 +128,7 @@
 | 11 | `SWALLOWED_ACTION_WILDCARD` | 登録済み MBT テスト `source` 内に未知アクションを握り潰す `_ => {}` / `_ => Ok(())` / `_ => continue` がある |
 | 12 | `MISSING_STEP_VERIFICATION` | 登録済み MBT テスト `source` に `Driver` 実装もステップ反復（`for` / `while`）も存在しない |
 | 13 | `IO_ADAPTOR_UNCOVERED_STATEFUL_FILE` | `adaptor-std` / `adaptor-tokio` 配下で状態・並行プリミティブを持つ本番 `.rs` が `io-adaptor` MBT に未登録 |
+| 14 | `INVALID_SCHEMA` | `role` / `mode` の欠落・未知値、`package` と `manifest` の排他違反、または必須文字列フィールド（`spec`/`source`/`target`/`test`/`job`/`step`）の欠落・空文字 |
 
 ## 6. 段階適用（段 1 → 段 2 → 段 3）
 
