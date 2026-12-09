@@ -16,7 +16,12 @@
 
 //! A mutable frequency list that orders values by how often they were updated.
 
-use alloc::{collections::BTreeMap, vec::Vec};
+#![cfg_attr(not(test), deny(clippy::expect_used))]
+
+use alloc::{
+  collections::{btree_map::Entry, BTreeMap},
+  vec::Vec,
+};
 use core::time::Duration;
 
 use crate::kernel::sync::Arc;
@@ -53,22 +58,29 @@ mod tests;
 ///
 /// Pekko pairs a doubly linked list of frequency buckets with a doubly linked
 /// list of values in each bucket and a hash map of values. The kernel has no
-/// hash map, so the port keeps the buckets in a double-linked list keyed by
-/// bucket id, each bucket's values in a map keyed by a placement sequence
-/// number, and looks values up in an ordered map, as
+/// hash map, so the port keeps the buckets in an arena-backed double-linked
+/// list, each bucket's values in a map keyed by a placement sequence number,
+/// and looks values up in an ordered map, as
 /// [`RecencyList`](crate::kernel::collections::recency_list::RecencyList) does. Values
 /// therefore need `Ord` instead of a hash. Each value remembers its placement
 /// sequence, so placing a value in a bucket, looking it up and taking it out
 /// of its bucket each take logarithmic time, and an operation that walks `k`
 /// values takes `O(k log n)` instead of Pekko's `O(k)`. Under dynamic aging,
-/// finding the target bucket walks the buckets forward as Pekko does, with
-/// each step taking logarithmic time.
+/// finding the target bucket walks the buckets forward in constant time per
+/// step, as Pekko does.
 pub struct FrequencyList<A> {
   buckets: FrequencyBuckets<A>,
   nodes: BTreeMap<A, Node>,
   overall: Option<OverallRecency<A>>,
   aging: Option<Age>,
-  next_sequence: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BucketId(usize);
+
+enum BucketSlot<A> {
+  Occupied(Bucket<A>),
+  Vacant,
 }
 
 // A frequency bucket. Values with the same `priority` live in `values`, ordered
@@ -77,8 +89,8 @@ pub struct FrequencyList<A> {
 // `DoubleLinkedList[FrequencyNode]` links them.
 struct Bucket<A> {
   priority: Priority,
-  less: Option<u64>,
-  more: Option<u64>,
+  less: Option<BucketId>,
+  more: Option<BucketId>,
   values: BTreeMap<u64, A>,
 }
 
@@ -88,7 +100,7 @@ struct Bucket<A> {
 #[derive(Clone, Copy)]
 struct Node {
   accesses: Accesses,
-  bucket: u64,
+  bucket: BucketId,
   bucket_sequence: u64,
   overall_sequence: Option<u64>,
 }
@@ -132,6 +144,26 @@ impl Priority {
 struct OverallRecency<A> {
   clock: Arc<dyn Clock>,
   by_recency: BTreeMap<u64, Stamped<A>>,
+  next_sequence: u64,
+}
+
+impl<A: Clone> OverallRecency<A> {
+  fn new(clock: Arc<dyn Clock>) -> Self {
+    Self { clock, by_recency: BTreeMap::new(), next_sequence: 0 }
+  }
+
+  // Stamps the value as the most recent one overall. A value stamped before is
+  // moved with the value it was stamped with, so the held value stays.
+  fn stamp(&mut self, held_key: &A, overall_sequence: &mut Option<u64>) {
+    let sequence = self.next_sequence;
+    self.next_sequence += 1;
+    let timestamp = self.clock.monotonic();
+    let held_value = overall_sequence
+      .and_then(|previous| self.by_recency.remove(&previous))
+      .map_or_else(|| held_key.clone(), |stamped| stamped.value);
+    self.by_recency.insert(sequence, Stamped { value: held_value, timestamp });
+    *overall_sequence = Some(sequence);
+  }
 }
 
 struct Stamped<A> {
@@ -139,107 +171,176 @@ struct Stamped<A> {
   timestamp: Duration,
 }
 
-// The double-linked list of frequency buckets. A bucket is identified by the
-// `u64` id it was allocated. The list keeps the least and the most frequent
-// bucket ids in `first` and `last`, and each bucket names its `less`/`more`
-// neighbour.
+// The double-linked list of frequency buckets. Each bucket lives in a typed
+// slot arena addressed by `BucketId`. The list keeps the least and the most
+// frequent bucket ids in `first` and `last`, and each bucket names its
+// `less`/`more` neighbour.
 //
 // Keeping the link fields in `Bucket` and the bucket store here mirrors Pekko's
 // `DoubleLinkedList[FrequencyNode]`, where `getFirstOrElsePrepend`,
 // `getNextOrElseInsert` and `findNextOrElseInsert` move along `getNext`.
 struct FrequencyBuckets<A> {
-  buckets: BTreeMap<u64, Bucket<A>>,
-  first: Option<u64>,
-  last: Option<u64>,
-  next_bucket_id: u64,
+  slots: Vec<BucketSlot<A>>,
+  free_slots: Vec<usize>,
+  first: Option<BucketId>,
+  last: Option<BucketId>,
+  next_sequence: u64,
 }
 
 impl<A> FrequencyBuckets<A> {
-  fn new() -> Self {
-    Self { buckets: BTreeMap::new(), first: None, last: None, next_bucket_id: 0 }
+  const fn new() -> Self {
+    Self { slots: Vec::new(), free_slots: Vec::new(), first: None, last: None, next_sequence: 0 }
   }
 
-  fn first(&self) -> Option<u64> {
+  const fn first(&self) -> Option<BucketId> {
     self.first
   }
 
-  fn last(&self) -> Option<u64> {
+  const fn last(&self) -> Option<BucketId> {
     self.last
   }
 
-  fn priority_of(&self, bucket: u64) -> Priority {
-    self.buckets[&bucket].priority
+  fn get(&self, bucket: BucketId) -> Option<&Bucket<A>> {
+    match self.slots.get(bucket.0) {
+      | Some(BucketSlot::Occupied(entry)) => Some(entry),
+      | _ => None,
+    }
   }
 
-  fn less_of(&self, bucket: u64) -> Option<u64> {
-    self.buckets[&bucket].less
+  fn get_mut(&mut self, bucket: BucketId) -> Option<&mut Bucket<A>> {
+    match self.slots.get_mut(bucket.0) {
+      | Some(BucketSlot::Occupied(entry)) => Some(entry),
+      | _ => None,
+    }
   }
 
-  fn more_of(&self, bucket: u64) -> Option<u64> {
-    self.buckets[&bucket].more
+  fn priority_of(&self, bucket: BucketId) -> Option<Priority> {
+    self.get(bucket).map(|entry| entry.priority)
   }
 
-  fn values_of(&self, bucket: u64) -> &BTreeMap<u64, A> {
-    &self.buckets[&bucket].values
+  fn less_of(&self, bucket: BucketId) -> Option<BucketId> {
+    self.get(bucket).and_then(|entry| entry.less)
   }
 
-  fn values_of_mut(&mut self, bucket: u64) -> &mut BTreeMap<u64, A> {
-    &mut self.buckets.get_mut(&bucket).expect("the bucket exists").values
+  fn more_of(&self, bucket: BucketId) -> Option<BucketId> {
+    self.get(bucket).and_then(|entry| entry.more)
   }
 
-  fn allocate(&mut self, priority: Priority) -> u64 {
-    let bucket = self.next_bucket_id;
-    self.next_bucket_id += 1;
-    self.buckets.insert(bucket, Bucket { priority, less: None, more: None, values: BTreeMap::new() });
-    bucket
+  fn values_of(&self, bucket: BucketId) -> Option<&BTreeMap<u64, A>> {
+    self.get(bucket).map(|entry| &entry.values)
   }
 
-  fn link(&mut self, less: Option<u64>, bucket: u64, more: Option<u64>) {
-    self.buckets.get_mut(&bucket).expect("the bucket to link exists").less = less;
-    self.buckets.get_mut(&bucket).expect("the bucket to link exists").more = more;
+  fn allocate(&mut self, priority: Priority) -> BucketId {
+    let index = self.free_slots.pop().unwrap_or(self.slots.len());
+    let bucket = Bucket { priority, less: None, more: None, values: BTreeMap::new() };
+    if index == self.slots.len() {
+      self.slots.push(BucketSlot::Occupied(bucket));
+    } else if let Some(slot) = self.slots.get_mut(index) {
+      *slot = BucketSlot::Occupied(bucket);
+    }
+    BucketId(index)
+  }
+
+  fn link(&mut self, less: Option<BucketId>, bucket: BucketId, more: Option<BucketId>) {
+    if let Some(entry) = self.get_mut(bucket) {
+      entry.less = less;
+      entry.more = more;
+    }
     match less {
-      | Some(less) => self.buckets.get_mut(&less).expect("the less bucket exists").more = Some(bucket),
+      | Some(less) => {
+        if let Some(entry) = self.get_mut(less) {
+          entry.more = Some(bucket);
+        }
+      },
       | None => self.first = Some(bucket),
     }
     match more {
-      | Some(more) => self.buckets.get_mut(&more).expect("the more bucket exists").less = Some(bucket),
+      | Some(more) => {
+        if let Some(entry) = self.get_mut(more) {
+          entry.less = Some(bucket);
+        }
+      },
       | None => self.last = Some(bucket),
     }
   }
 
-  fn unlink(&mut self, bucket: u64) {
-    let less = self.buckets[&bucket].less;
-    let more = self.buckets[&bucket].more;
+  fn unlink(&mut self, bucket: BucketId) {
+    let Some((less, more)) = self.get(bucket).map(|entry| (entry.less, entry.more)) else {
+      return;
+    };
     match less {
-      | Some(less) => self.buckets.get_mut(&less).expect("the less bucket exists").more = more,
+      | Some(less) => {
+        if let Some(entry) = self.get_mut(less) {
+          entry.more = more;
+        }
+      },
       | None => self.first = more,
     }
     match more {
-      | Some(more) => self.buckets.get_mut(&more).expect("the more bucket exists").less = less,
+      | Some(more) => {
+        if let Some(entry) = self.get_mut(more) {
+          entry.less = less;
+        }
+      },
       | None => self.last = less,
     }
   }
 
-  fn prepend(&mut self, bucket: u64) {
+  fn prepend(&mut self, bucket: BucketId) {
     let first = self.first;
     self.link(None, bucket, first);
   }
 
-  fn insert_after(&mut self, previous: u64, bucket: u64) {
+  fn insert_after(&mut self, previous: BucketId, bucket: BucketId) {
     let next = self.more_of(previous);
     self.link(Some(previous), bucket, next);
   }
 
-  fn remove(&mut self, bucket: u64) {
+  fn remove(&mut self, bucket: BucketId) {
     self.unlink(bucket);
-    self.buckets.remove(&bucket);
+    if self.first.is_none() {
+      self.slots = Vec::new();
+      self.free_slots = Vec::new();
+      return;
+    }
+    if let Some(slot) = self.slots.get_mut(bucket.0) {
+      if matches!(slot, BucketSlot::Occupied(_)) {
+        *slot = BucketSlot::Vacant;
+        self.free_slots.push(bucket.0);
+      }
+    }
+  }
+
+  // Appends the value as the most recently placed one in the bucket and returns
+  // its placement sequence.
+  fn append_value(&mut self, bucket: BucketId, value: A) -> u64 {
+    let sequence = self.next_sequence;
+    self.next_sequence += 1;
+    if let Some(entry) = self.get_mut(bucket) {
+      entry.values.insert(sequence, value);
+    }
+    sequence
+  }
+
+  // Takes the value at the placement sequence out of the bucket, and removes
+  // the bucket once it is empty.
+  fn remove_value(&mut self, bucket: BucketId, sequence: u64) -> Option<A> {
+    let (removed, is_empty) = {
+      let entry = self.get_mut(bucket)?;
+      let removed = entry.values.remove(&sequence);
+      (removed, entry.values.is_empty())
+    };
+    if is_empty {
+      self.remove(bucket);
+    }
+    removed
   }
 
   // Pekko's `getFirstOrElsePrepend`: use the first bucket if it passes the
   // check, otherwise prepend a new one.
-  fn first_or_else_prepend(&mut self, priority: Priority) -> u64 {
+  fn first_or_else_prepend(&mut self, priority: Priority) -> BucketId {
     match self.first {
-      | Some(first) if self.priority_of(first) == priority => first,
+      | Some(first) if self.priority_of(first) == Some(priority) => first,
       | _ => {
         let bucket = self.allocate(priority);
         self.prepend(bucket);
@@ -250,9 +351,9 @@ impl<A> FrequencyBuckets<A> {
 
   // Pekko's `getNextOrElseInsert`: use the next bucket if it passes the check,
   // otherwise insert a new one right after `bucket`.
-  fn next_or_else_insert(&mut self, bucket: u64, priority: Priority) -> u64 {
+  fn next_or_else_insert(&mut self, bucket: BucketId, priority: Priority) -> BucketId {
     match self.more_of(bucket) {
-      | Some(next) if self.priority_of(next) == priority => next,
+      | Some(next) if self.priority_of(next) == Some(priority) => next,
       | _ => {
         let new = self.allocate(priority);
         self.insert_after(bucket, new);
@@ -264,16 +365,54 @@ impl<A> FrequencyBuckets<A> {
   // Pekko's `findNextOrElseInsert`: walk forward while the next bucket is
   // `priority < target`, then use the next bucket if it equals the target,
   // otherwise insert a new one right after the last walked bucket.
-  fn find_next_or_else_insert(&mut self, bucket: u64, priority: Priority) -> u64 {
+  fn find_next_or_else_insert(&mut self, bucket: BucketId, priority: Priority) -> BucketId {
     let mut current = bucket;
     while let Some(next) = self.more_of(current) {
-      if self.priority_of(next) < priority {
+      if self.priority_of(next).is_some_and(|next_priority| next_priority < priority) {
         current = next;
       } else {
         break;
       }
     }
     self.next_or_else_insert(current, priority)
+  }
+
+  // Places a new value in its initial bucket and returns the bucket id and the
+  // value's placement sequence within it.
+  fn add_initial(&mut self, value: A, aging: Option<Age>) -> (BucketId, u64) {
+    let priority = Priority::of(Accesses::FIRST, aging);
+    let bucket = if aging.is_some() {
+      match self.first() {
+        | Some(first) if self.priority_of(first).is_some_and(|first_priority| first_priority < priority) => {
+          self.find_next_or_else_insert(first, priority)
+        },
+        | _ => self.first_or_else_prepend(priority),
+      }
+    } else {
+      self.first_or_else_prepend(priority)
+    };
+    let bucket_sequence = self.append_value(bucket, value);
+    (bucket, bucket_sequence)
+  }
+
+  // Moves the held value to the next bucket, so that an equal value passed to
+  // `update` only serves as the key.
+  fn advance(&mut self, node: &mut Node, held_key: &A, aging: Option<Age>)
+  where
+    A: Clone,
+  {
+    let accesses = node.accesses.next();
+    let priority = Priority::of(accesses, aging);
+    let bucket = if aging.is_some() {
+      self.find_next_or_else_insert(node.bucket, priority)
+    } else {
+      self.next_or_else_insert(node.bucket, priority)
+    };
+    let held_value = self.remove_value(node.bucket, node.bucket_sequence).unwrap_or_else(|| held_key.clone());
+    let bucket_sequence = self.append_value(bucket, held_value);
+    node.accesses = accesses;
+    node.bucket = bucket;
+    node.bucket_sequence = bucket_sequence;
   }
 }
 
@@ -289,9 +428,8 @@ impl<A: Ord + Clone> FrequencyList<A> {
     Self {
       buckets: FrequencyBuckets::new(),
       nodes: BTreeMap::new(),
-      overall: clock.map(|clock| OverallRecency { clock, by_recency: BTreeMap::new() }),
+      overall: clock.map(OverallRecency::new),
       aging: dynamic_aging.then(Age::default),
-      next_sequence: 0,
     }
   }
 
@@ -313,13 +451,17 @@ impl<A: Ord + Clone> FrequencyList<A> {
   /// Iterates the values from the least to the most frequently updated. Values
   /// with the same frequency come in the order they were last updated.
   pub fn least_to_most_frequent(&self) -> impl Iterator<Item = &A> {
-    self.forward_sequence().flat_map(|bucket| self.buckets.values_of(bucket).values())
+    self
+      .forward_sequence()
+      .flat_map(|bucket| self.buckets.values_of(bucket).into_iter().flat_map(|values| values.values()))
   }
 
   /// Iterates the values from the most to the least frequently updated. Values
   /// with the same frequency come in the reverse of their last-updated order.
   pub fn most_to_least_frequent(&self) -> impl Iterator<Item = &A> {
-    self.backward_sequence().flat_map(|bucket| self.buckets.values_of(bucket).values().rev())
+    self
+      .backward_sequence()
+      .flat_map(|bucket| self.buckets.values_of(bucket).into_iter().flat_map(|values| values.values().rev()))
   }
 
   /// Iterates the values from the least to the most recently updated.
@@ -340,17 +482,23 @@ impl<A: Ord + Clone> FrequencyList<A> {
   /// list already holds an equal value, it keeps the value it holds and only
   /// moves it, as Pekko keeps the existing node.
   pub fn update(&mut self, value: A) -> &mut Self {
-    match self.nodes.get(&value).copied() {
-      | Some(node) => {
-        self.increase_frequency(&value, node);
-        self.stamp(&value);
+    match self.nodes.entry(value) {
+      | Entry::Occupied(mut entry) => {
+        let held_key = entry.key().clone();
+        let node = entry.get_mut();
+        self.buckets.advance(node, &held_key, self.aging);
+        if let Some(overall) = &mut self.overall {
+          overall.stamp(&held_key, &mut node.overall_sequence);
+        }
       },
-      | None => {
-        let (bucket, bucket_sequence) = self.add_initial_frequency(value.clone());
-        self
-          .nodes
-          .insert(value.clone(), Node { accesses: Accesses::FIRST, bucket, bucket_sequence, overall_sequence: None });
-        self.stamp(&value);
+      | Entry::Vacant(entry) => {
+        let held_key = entry.key().clone();
+        let (bucket, bucket_sequence) = self.buckets.add_initial(held_key.clone(), self.aging);
+        let mut overall_sequence = None;
+        if let Some(overall) = &mut self.overall {
+          overall.stamp(&held_key, &mut overall_sequence);
+        }
+        entry.insert(Node { accesses: Accesses::FIRST, bucket, bucket_sequence, overall_sequence });
       },
     }
     self
@@ -470,81 +618,8 @@ impl<A: Ord + Clone> FrequencyList<A> {
     victims.into_iter().filter_map(|value| self.remove_node_by_value(value)).collect()
   }
 
-  // Places a new value in its initial bucket and returns the bucket id and the
-  // value's placement sequence within it.
-  fn add_initial_frequency(&mut self, value: A) -> (u64, u64) {
-    let priority = Priority::of(Accesses::FIRST, self.aging);
-    let bucket = if self.aging.is_some() {
-      match self.buckets.first() {
-        | Some(first) if self.buckets.priority_of(first) < priority => {
-          self.buckets.find_next_or_else_insert(first, priority)
-        },
-        | _ => self.buckets.first_or_else_prepend(priority),
-      }
-    } else {
-      self.buckets.first_or_else_prepend(priority)
-    };
-    let bucket_sequence = self.append_to_bucket(value, bucket);
-    (bucket, bucket_sequence)
-  }
-
-  // Moves the held value, not `value`, to the next bucket, so that an equal
-  // value passed to `update` only serves as the key.
-  fn increase_frequency(&mut self, value: &A, node: Node) {
-    let accesses = node.accesses.next();
-    let priority = Priority::of(accesses, self.aging);
-    let bucket = if self.aging.is_some() {
-      self.buckets.find_next_or_else_insert(node.bucket, priority)
-    } else {
-      self.buckets.next_or_else_insert(node.bucket, priority)
-    };
-    let held_value = self.remove_from_bucket(node.bucket, node.bucket_sequence);
-    let bucket_sequence = self.append_to_bucket(held_value, bucket);
-    let held = self.nodes.get_mut(value).expect("the value to move is held");
-    held.accesses = accesses;
-    held.bucket = bucket;
-    held.bucket_sequence = bucket_sequence;
-  }
-
-  // Appends the value as the most recently placed one in the bucket and returns
-  // its placement sequence.
-  fn append_to_bucket(&mut self, value: A, bucket: u64) -> u64 {
-    let sequence = self.next_sequence;
-    self.next_sequence += 1;
-    self.buckets.values_of_mut(bucket).insert(sequence, value);
-    sequence
-  }
-
-  // Takes the value at the placement sequence out of the bucket, and removes
-  // the bucket once it is empty.
-  fn remove_from_bucket(&mut self, bucket: u64, sequence: u64) -> A {
-    let value = self.buckets.values_of_mut(bucket).remove(&sequence).expect("the value sits at its placement sequence");
-    if self.buckets.values_of(bucket).is_empty() {
-      self.buckets.remove(bucket);
-    }
-    value
-  }
-
-  // Stamps the value as the most recent one overall. A value stamped before is
-  // moved with the value it was stamped with, so the held value stays.
-  fn stamp(&mut self, value: &A) {
-    let Some(overall) = &mut self.overall else {
-      return;
-    };
-    let sequence = self.next_sequence;
-    self.next_sequence += 1;
-    let timestamp = overall.clock.monotonic();
-    let node = self.nodes.get_mut(value).expect("the value to stamp is held");
-    let held_value = match node.overall_sequence {
-      | Some(previous) => overall.by_recency.remove(&previous).expect("the value sits at its overall sequence").value,
-      | None => value.clone(),
-    };
-    overall.by_recency.insert(sequence, Stamped { value: held_value, timestamp });
-    node.overall_sequence = Some(sequence);
-  }
-
   fn remove_node(&mut self, value: &A, node: Node) {
-    self.remove_from_bucket(node.bucket, node.bucket_sequence);
+    self.buckets.remove_value(node.bucket, node.bucket_sequence);
     if let Some(overall) = &mut self.overall {
       if let Some(sequence) = node.overall_sequence {
         overall.by_recency.remove(&sequence);
@@ -561,15 +636,15 @@ impl<A: Ord + Clone> FrequencyList<A> {
 
   fn remove_least_frequent_node(&mut self, value: A) -> A {
     if let Some(node) = self.nodes.get(&value).copied() {
-      if let Some(age) = &mut self.aging {
-        *age = Age::of_removed(self.buckets.priority_of(node.bucket));
+      if let (Some(age), Some(priority)) = (&mut self.aging, self.buckets.priority_of(node.bucket)) {
+        *age = Age::of_removed(priority);
       }
       self.remove_node(&value, node);
     }
     value
   }
 
-  fn forward_sequence(&self) -> impl Iterator<Item = u64> + '_ {
+  fn forward_sequence(&self) -> impl Iterator<Item = BucketId> + '_ {
     let mut current = self.buckets.first();
     core::iter::from_fn(move || {
       let bucket = current?;
@@ -578,7 +653,7 @@ impl<A: Ord + Clone> FrequencyList<A> {
     })
   }
 
-  fn backward_sequence(&self) -> impl Iterator<Item = u64> + '_ {
+  fn backward_sequence(&self) -> impl Iterator<Item = BucketId> + '_ {
     let mut current = self.buckets.last();
     core::iter::from_fn(move || {
       let bucket = current?;
@@ -594,7 +669,10 @@ impl<A: Ord + Clone> FrequencyList<A> {
   fn forward_values(&self, n: usize, skip: Option<&A>) -> Vec<A> {
     let mut victims = Vec::new();
     for bucket in self.forward_sequence() {
-      for value in self.buckets.values_of(bucket).values() {
+      let Some(values) = self.buckets.values_of(bucket) else {
+        continue;
+      };
+      for value in values.values() {
         if skip.is_some_and(|skip| skip == value) {
           continue;
         }
@@ -610,7 +688,10 @@ impl<A: Ord + Clone> FrequencyList<A> {
   fn backward_values(&self, n: usize, skip: Option<&A>) -> Vec<A> {
     let mut victims = Vec::new();
     for bucket in self.backward_sequence() {
-      for value in self.buckets.values_of(bucket).values().rev() {
+      let Some(values) = self.buckets.values_of(bucket) else {
+        continue;
+      };
+      for value in values.values().rev() {
         if skip.is_some_and(|skip| skip == value) {
           continue;
         }

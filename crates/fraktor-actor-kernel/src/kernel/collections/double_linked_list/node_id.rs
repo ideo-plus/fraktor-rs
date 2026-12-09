@@ -30,10 +30,19 @@
 pub struct NodeId {
   list: u64,
   node: u64,
+  slot: usize,
 }
 
 impl NodeId {
-  pub(crate) const fn new(list: u64, node: u64) -> Self {
-    Self { list, node }
+  pub(crate) const fn new(list: u64, node: u64, slot: usize) -> Self {
+    Self { list, node, slot }
+  }
+
+  pub(crate) const fn list(self) -> u64 {
+    self.list
+  }
+
+  pub(crate) const fn slot(self) -> usize {
+    self.slot
   }
 }
