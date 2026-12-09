@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from quint_fixtures import Fixture
+from quint_fixtures import Fixture, Mutant
 
 
 def project(_field: str, value: object) -> object:
@@ -30,6 +30,13 @@ FIXTURE = Fixture(
         "rejectedSubscribers",
         "timedOut",
         "warnLogged",
+    ),
+    mutants=(
+        Mutant(
+            name="skip_reject_count",
+            edits=(("rejectedSubscribers' = rejectedSubscribers + 1,", "rejectedSubscribers' = rejectedSubscribers,"),),
+            runs=("subscribeBeforeRegisterAttachesOnceTest",),
+        ),
     ),
     project=project,
 )

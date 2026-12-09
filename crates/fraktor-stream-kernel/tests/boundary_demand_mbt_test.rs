@@ -108,33 +108,32 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
   let sub = Arc::new(CollectingSubscriber::default());
   out.subscribe(sub.clone());
 
-  let mut in_subscribed = false;
-  let mut in_upstream_completed = false;
-  let mut in_downstream_cancelled = false;
   let mut next_elem = 1_i32;
+  let mut next_expected_dequeue = 1_i32;
 
   for (idx, row) in rows.iter().enumerate() {
     match row.action.as_str() {
       | "init" | "idle" => {},
       | "inReceiveSubscribe" => {
         input.receive_subscribe(upstream_sub.clone());
-        in_subscribed = true;
       },
       | "inReceiveNext" => {
         input.receive_next(next_elem).expect("within requested budget");
         next_elem += 1;
       },
       | "inDequeueToStage" => {
-        assert!(input.dequeue().is_some(), "{run_name} step {idx}: expected buffered element");
+        assert_eq!(
+          input.dequeue(),
+          Some(next_expected_dequeue),
+          "{run_name} step {idx}: expected FIFO element {next_expected_dequeue}"
+        );
+        next_expected_dequeue += 1;
       },
       | "inCompleteUpstream" => {
         input.receive_complete();
-        in_upstream_completed = true;
       },
       | "inCancelDownstream" => {
         input.cancel();
-        in_downstream_cancelled = true;
-        in_upstream_completed = true;
       },
       | "outRequestPositive(1)" => {
         sub.subscription().request(1);
@@ -157,7 +156,7 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
       | other => panic!("{run_name} step {idx}: unexpected Quint action: {other}"),
     }
 
-    assert_eq!(in_subscribed, row.in_subscribed, "{run_name} step {idx} ({}) inSubscribed", row.action);
+    assert_eq!(input.is_subscribed(), row.in_subscribed, "{run_name} step {idx} ({}) inSubscribed", row.action);
     assert_eq!(input.budget().buffered, row.in_buf_count, "{run_name} step {idx} ({}) inBufCount", row.action);
     assert_eq!(
       input.total_requested(),
@@ -173,12 +172,14 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
     );
     assert_eq!(input.total_received(), row.in_total_received, "{run_name} step {idx} ({}) inTotalReceived", row.action);
     assert_eq!(
-      in_upstream_completed, row.in_upstream_completed,
+      input.budget().upstream_completed,
+      row.in_upstream_completed,
       "{run_name} step {idx} ({}) inUpstreamCompleted",
       row.action
     );
     assert_eq!(
-      in_downstream_cancelled, row.in_downstream_cancelled,
+      input.is_downstream_cancelled(),
+      row.in_downstream_cancelled,
       "{run_name} step {idx} ({}) inDownstreamCancelled",
       row.action
     );
@@ -199,17 +200,12 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
       row.action
     );
     assert_eq!(
-      sub.completed.load(Ordering::SeqCst) || !sub.errors.lock().unwrap().is_empty(),
+      out.is_upstream_completed(),
       row.out_upstream_completed,
       "{run_name} step {idx} ({}) outUpstreamCompleted",
       row.action
     );
-    assert_eq!(
-      !sub.errors.lock().unwrap().is_empty(),
-      row.out_failed,
-      "{run_name} step {idx} ({}) outFailed",
-      row.action
-    );
+    assert_eq!(out.is_failed(), row.out_failed, "{run_name} step {idx} ({}) outFailed", row.action);
   }
 }
 
@@ -225,6 +221,19 @@ fn boundary_demand_runs_replay() {
 
 #[test]
 fn boundary_demand_rejects_broken_modes() {
+  // Mutant fixture negative control: replay harness must reject a mutant trace that fails to
+  // decrement demand on delivery.
+  let mutant_traces: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("boundary_demand_keep_demand_traces.json"))
+      .expect("decode boundary_demand_keep_demand_traces.json");
+  assert!(!mutant_traces.is_empty());
+  for (run_name, rows) in &mutant_traces {
+    assert!(
+      std::panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
+      "{run_name}: replay harness must reject keep_demand mutant trace"
+    );
+  }
+
   // Negative control 1 (bugInputBufferOverrunTest): invalid capacity rejected & 5th element fails.
   assert!(BatchingActorInputBoundary::<i32>::try_new(0).is_err());
   assert!(BatchingActorInputBoundary::<i32>::try_new(3).is_err());

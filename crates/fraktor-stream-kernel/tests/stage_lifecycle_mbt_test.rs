@@ -134,6 +134,19 @@ fn stage_lifecycle_runs_replay_on_interpreter() {
 
 #[test]
 fn stage_lifecycle_rejects_broken_modes() {
+  // Mutant fixture negative control: replay harness must reject a mutant trace that omits
+  // incrementing postStopCount on finalization.
+  let mutant_traces: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("stage_lifecycle_skip_post_stop_traces.json"))
+      .expect("decode stage_lifecycle_skip_post_stop_traces.json");
+  assert!(!mutant_traces.is_empty());
+  for (run_name, rows) in &mutant_traces {
+    assert!(
+      std::panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
+      "{run_name}: replay harness must reject skip_post_stop mutant trace"
+    );
+  }
+
   // Negative control 1 (bugDoublePreStartTest): calling init() twice never runs preStart twice.
   let (mut interp, pre, post) = make_middle_stage_interpreter();
   interp.init();

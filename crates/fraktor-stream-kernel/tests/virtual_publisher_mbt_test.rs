@@ -43,8 +43,7 @@ struct TraceRow {
   rejected_subscribers: usize,
   #[serde(rename = "timedOut")]
   _timed_out: bool,
-  #[serde(rename = "warnLogged")]
-  _warn_logged: bool,
+  warn_logged: bool,
 }
 
 #[derive(Default)]
@@ -105,11 +104,12 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
 
     assert_eq!(vp.state_name(), row.vp_state, "{run_name} step {idx} ({}) vpState", row.action);
     assert_eq!(
-      publisher.is_some(),
+      vp.is_publisher_registered(),
       row.publisher_registered,
       "{run_name} step {idx} ({}) publisherRegistered",
       row.action
     );
+    assert_eq!(vp.warn_logged(), row.warn_logged, "{run_name} step {idx} ({}) warnLogged", row.action);
     assert_eq!(
       vp.real_subscriber_count(),
       row.real_subscriber_count,
@@ -157,6 +157,19 @@ fn virtual_publisher_runs_replay() {
 
 #[test]
 fn virtual_publisher_rejects_broken_modes() {
+  // Mutant fixture negative control: replay harness must reject a mutant trace that omits
+  // incrementing rejectedSubscribers.
+  let mutant_traces: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("virtual_publisher_skip_reject_count_traces.json"))
+      .expect("decode virtual_publisher_skip_reject_count_traces.json");
+  assert!(!mutant_traces.is_empty());
+  for (run_name, rows) in &mutant_traces {
+    assert!(
+      std::panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
+      "{run_name}: replay harness must reject skip_reject_count mutant trace"
+    );
+  }
+
   // Negative control 1 (bugAcceptSecondSubscriberTest): second subscriber is always rejected.
   let vp = Arc::new(VirtualPublisher::<i32>::new());
   vp.register_publisher(ActorOutputBoundary::<i32>::new());

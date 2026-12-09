@@ -5,7 +5,7 @@
   "target_crate": "fraktor-stream-kernel",
   "role": "negative",
   "mode": "fixture",
-  "fixture": "crates/fraktor-stream-kernel/tests/stage_lifecycle_traces.json",
+  "fixture": "crates/fraktor-stream-kernel/tests/stage_lifecycle_skip_post_stop_traces.json",
   "generator": "scripts/quint_run_fixtures.py",
   "package": "fraktor-stream-kernel",
   "target": "stage_lifecycle_mbt_test",

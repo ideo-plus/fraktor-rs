@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from quint_fixtures import Fixture
+from quint_fixtures import Fixture, Mutant
 
 
 def project(_field: str, value: object) -> object:
@@ -34,6 +34,13 @@ FIXTURE = Fixture(
         "outDownstreamCancelled",
         "outUpstreamCompleted",
         "outFailed",
+    ),
+    mutants=(
+        Mutant(
+            name="keep_demand",
+            edits=(("outDemand' = outDemand - 1,", "outDemand' = outDemand,"),),
+            runs=("singleSourceRequestOneDeliverAndCompleteTest",),
+        ),
     ),
     project=project,
 )

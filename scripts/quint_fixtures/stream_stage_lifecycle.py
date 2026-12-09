@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from quint_fixtures import Fixture
+from quint_fixtures import Fixture, Mutant
 
 
 def project(_field: str, value: object) -> object:
@@ -30,6 +30,18 @@ FIXTURE = Fixture(
         "outPortFailed",
         "keepGoing",
         "finalized",
+    ),
+    mutants=(
+        Mutant(
+            name="skip_post_stop",
+            edits=(
+                (
+                    "pendingFinalization,\n    not(finalized),\n    started' = started,\n    preStartCount' = preStartCount,\n    postStopCount' = postStopCount + 1,",
+                    "pendingFinalization,\n    not(finalized),\n    started' = started,\n    preStartCount' = preStartCount,\n    postStopCount' = postStopCount,",
+                ),
+            ),
+            runs=("normalPortCloseFinalizesStageTest",),
+        ),
     ),
     project=project,
 )

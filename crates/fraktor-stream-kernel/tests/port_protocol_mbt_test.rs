@@ -243,12 +243,25 @@ fn port_protocol_runs_replay_on_interpreter() {
   for (run_name, rows) in &traces {
     let delivered = replay_run(run_name, rows);
     let expected_pushes = rows.last().map_or(0, |r| r.pushes_delivered);
-    assert_eq!(delivered.len(), expected_pushes, "{run_name}: grabbed elements count");
+    assert_eq!(delivered, vec![42_i32; expected_pushes], "{run_name}: grabbed elements");
   }
 }
 
 #[test]
 fn port_protocol_rejects_broken_modes() {
+  // Mutant fixture negative control: replay harness must reject a mutant trace that omits
+  // incrementing pullsDelivered.
+  let mutant_traces: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("port_protocol_skip_pull_count_traces.json"))
+      .expect("decode port_protocol_skip_pull_count_traces.json");
+  assert!(!mutant_traces.is_empty());
+  for (run_name, rows) in &mutant_traces {
+    assert!(
+      std::panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
+      "{run_name}: replay harness must reject skip_pull_count mutant trace"
+    );
+  }
+
   // Negative control 1 (bugDoublePullTest): second pull while Pulling is rejected.
   let mut h1 = Harness::new();
   assert!(h1.apply(Action::PullIn).is_ok());
