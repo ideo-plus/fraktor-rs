@@ -21,9 +21,9 @@ use std::sync::Mutex;
 
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::supervision::FailureCause;
-use crate::kernel::actor::Actor;
-use crate::kernel::actor::StashOverflowException;
+use crate::kernel::actor::{Actor, FsmTimerMode, ReceiveTimeoutSetting, StashOverflowException};
 use crate::kernel::dispatch::AcquireCell;
+use crate::kernel::executor::FsmTimerRequest;
 use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::UnwindCatcher;
 
