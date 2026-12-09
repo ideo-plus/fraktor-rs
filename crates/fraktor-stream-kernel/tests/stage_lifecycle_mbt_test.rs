@@ -19,9 +19,12 @@
 
 extern crate fraktor_actor;
 
-use std::sync::{
-  atomic::{AtomicUsize, Ordering},
-  Arc,
+use std::{
+  collections::BTreeMap,
+  sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+  },
 };
 
 use fraktor_stream_kernel::kernel::{
@@ -30,15 +33,20 @@ use fraktor_stream_kernel::kernel::{
   shape::{InletId, OutletId},
   stage::StageLogic,
 };
+use serde::Deserialize;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ExpectedLifecycle {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TraceRow {
+  action: String,
   started: bool,
   pre_start_count: usize,
   post_stop_count: usize,
+  in_port_closed: bool,
+  out_port_closed: bool,
+  out_port_failed: bool,
   keep_going: bool,
   finalized: bool,
-  active_ports: u32,
 }
 
 fn make_middle_stage_interpreter() -> (GraphInterpreter, Arc<AtomicUsize>, Arc<AtomicUsize>) {
@@ -65,152 +73,63 @@ fn make_middle_stage_interpreter() -> (GraphInterpreter, Arc<AtomicUsize>, Arc<A
   (interpreter, pre_hits, post_hits)
 }
 
-fn observe(interpreter: &GraphInterpreter) -> ExpectedLifecycle {
-  let stage = interpreter.stage(1);
-  let counter = stage.shutdown_counter();
-  ExpectedLifecycle {
-    started: stage.is_started(),
-    pre_start_count: stage.pre_start_count(),
-    post_stop_count: stage.post_stop_count(),
-    keep_going: counter.keep_going,
-    finalized: stage.is_finalized(),
-    active_ports: counter.active_ports,
+fn replay_run(run_name: &str, rows: &[TraceRow]) {
+  let (mut interp, pre, post) = make_middle_stage_interpreter();
+  for (idx, row) in rows.iter().enumerate() {
+    match row.action.as_str() {
+      | "init" | "finalizeStageAction" | "idle" => {},
+      | "preStartStage" => interp.init(),
+      | "enableKeepGoing" => {
+        interp.with_stage_context(1, |cx| cx.set_keep_going(true));
+      },
+      | "disableKeepGoing" => {
+        interp.with_stage_context(1, |cx| cx.set_keep_going(false));
+      },
+      | "closeInPort" => {
+        interp.with_stage_context(1, |cx| cx.cancel(InletId::new(0), None));
+      },
+      | "closeOutPort" => {
+        interp.with_stage_context(1, |cx| cx.complete(OutletId::new(0)));
+      },
+      | "completeStageAction" => {
+        interp.with_stage_context(1, |cx| cx.complete_stage());
+      },
+      | "failStageAction" => {
+        interp.with_stage_context(1, |cx| cx.fail_stage(StreamError::from_message("stage-fail")));
+      },
+      | other => panic!("{run_name} step {idx}: unexpected Quint action: {other}"),
+    }
+
+    let stage = interp.stage(1);
+    let counter = stage.shutdown_counter();
+    let in_port = interp.port_state(0);
+    let out_port = interp.port_state(1);
+
+    assert_eq!(stage.is_started(), row.started, "{run_name} step {idx} ({}) started", row.action);
+    assert_eq!(stage.pre_start_count(), row.pre_start_count, "{run_name} step {idx} ({}) preStartCount", row.action);
+    assert_eq!(pre.load(Ordering::SeqCst), row.pre_start_count, "{run_name} step {idx} ({}) pre_hits", row.action);
+    assert_eq!(in_port.in_closed, row.in_port_closed, "{run_name} step {idx} ({}) inPortClosed", row.action);
+    assert_eq!(out_port.out_closed, row.out_port_closed, "{run_name} step {idx} ({}) outPortClosed", row.action);
+    assert_eq!(out_port.in_failed, row.out_port_failed, "{run_name} step {idx} ({}) outPortFailed", row.action);
+    assert_eq!(counter.keep_going, row.keep_going, "{run_name} step {idx} ({}) keepGoing", row.action);
+
+    let next_is_finalize = rows.get(idx + 1).is_some_and(|next| next.action == "finalizeStageAction");
+    if !next_is_finalize {
+      assert_eq!(stage.is_finalized(), row.finalized, "{run_name} step {idx} ({}) finalized", row.action);
+      assert_eq!(stage.post_stop_count(), row.post_stop_count, "{run_name} step {idx} ({}) postStopCount", row.action);
+      assert_eq!(post.load(Ordering::SeqCst), row.post_stop_count, "{run_name} step {idx} ({}) post_hits", row.action);
+    }
   }
 }
 
 #[test]
 fn stage_lifecycle_runs_replay_on_interpreter() {
-  // Witness 1: normalPortCloseFinalizesStageTest (SCN-SSL-001)
-  let (mut interp, pre, post) = make_middle_stage_interpreter();
-  let witness1_steps: &[(&str, ExpectedLifecycle)] = &[
-    (
-      "initial",
-      ExpectedLifecycle {
-        started: false,
-        pre_start_count: 0,
-        post_stop_count: 0,
-        keep_going: false,
-        finalized: false,
-        active_ports: 2,
-      },
-    ),
-    (
-      "init",
-      ExpectedLifecycle {
-        started: true,
-        pre_start_count: 1,
-        post_stop_count: 0,
-        keep_going: false,
-        finalized: false,
-        active_ports: 2,
-      },
-    ),
-    (
-      "cancel_inlet",
-      ExpectedLifecycle {
-        started: true,
-        pre_start_count: 1,
-        post_stop_count: 0,
-        keep_going: false,
-        finalized: false,
-        active_ports: 1,
-      },
-    ),
-    (
-      "complete_outlet",
-      ExpectedLifecycle {
-        started: true,
-        pre_start_count: 1,
-        post_stop_count: 1,
-        keep_going: false,
-        finalized: true,
-        active_ports: 0,
-      },
-    ),
-  ];
-  for &(step, expected) in witness1_steps {
-    match step {
-      | "initial" => {},
-      | "init" => interp.init(),
-      | "cancel_inlet" => {
-        interp.with_stage_context(1, |cx| cx.cancel(InletId::new(0), None));
-      },
-      | "complete_outlet" => {
-        interp.with_stage_context(1, |cx| cx.complete(OutletId::new(0)));
-      },
-      | other => panic!("unexpected step: {other}"),
-    }
-    assert_eq!(observe(&interp), expected);
+  let traces: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("stage_lifecycle_traces.json")).expect("decode stage_lifecycle_traces.json");
+  assert!(!traces.is_empty());
+  for (run_name, rows) in &traces {
+    replay_run(run_name, rows);
   }
-  assert_eq!(pre.load(Ordering::SeqCst), 1);
-  assert_eq!(post.load(Ordering::SeqCst), 1);
-
-  // Witness 2: keepGoingDelaysFinalizationUntilClearedTest (SCN-SSL-002)
-  let (mut interp2, _, post2) = make_middle_stage_interpreter();
-  interp2.init();
-  interp2.with_stage_context(1, |cx| cx.set_keep_going(true));
-  interp2.with_stage_context(1, |cx| cx.cancel(InletId::new(0), None));
-  interp2.with_stage_context(1, |cx| cx.complete(OutletId::new(0)));
-  assert_eq!(
-    observe(&interp2),
-    ExpectedLifecycle {
-      started: true,
-      pre_start_count: 1,
-      post_stop_count: 0,
-      keep_going: true,
-      finalized: false,
-      active_ports: 0,
-    }
-  );
-  interp2.with_stage_context(1, |cx| cx.set_keep_going(false));
-  assert_eq!(
-    observe(&interp2),
-    ExpectedLifecycle {
-      started: true,
-      pre_start_count: 1,
-      post_stop_count: 1,
-      keep_going: false,
-      finalized: true,
-      active_ports: 0,
-    }
-  );
-  assert_eq!(post2.load(Ordering::SeqCst), 1);
-
-  // Witness 3: completeStageClosesBothPortsAndFinalizesTest (SCN-SSL-003)
-  let (mut interp3, _, post3) = make_middle_stage_interpreter();
-  interp3.init();
-  interp3.with_stage_context(1, |cx| cx.set_keep_going(true));
-  interp3.with_stage_context(1, |cx| cx.complete_stage());
-  assert_eq!(
-    observe(&interp3),
-    ExpectedLifecycle {
-      started: true,
-      pre_start_count: 1,
-      post_stop_count: 1,
-      keep_going: false,
-      finalized: true,
-      active_ports: 0,
-    }
-  );
-  assert_eq!(post3.load(Ordering::SeqCst), 1);
-
-  // Witness 4: failStageClosesBothPortsAndMarksFailedTest (SCN-SSL-004)
-  let (mut interp4, _, post4) = make_middle_stage_interpreter();
-  interp4.init();
-  interp4.with_stage_context(1, |cx| cx.fail_stage(StreamError::from_message("stage-fail")));
-  assert_eq!(
-    observe(&interp4),
-    ExpectedLifecycle {
-      started: true,
-      pre_start_count: 1,
-      post_stop_count: 1,
-      keep_going: false,
-      finalized: true,
-      active_ports: 0,
-    }
-  );
-  assert!(interp4.port_state(1).out_closed && interp4.port_state(1).in_failed);
-  assert_eq!(post4.load(Ordering::SeqCst), 1);
 }
 
 #[test]
