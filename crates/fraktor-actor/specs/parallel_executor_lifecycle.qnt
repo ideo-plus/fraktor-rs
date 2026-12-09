@@ -419,6 +419,7 @@ module parallel_executor_lifecycle {
     tWaitCtOf(t) == 0,
     termDriver != t,
     cbRunning != t,
+    queueOf(a) < 4,
     val decision = decideCallingThreadLock(ctLockOf(a) == t, ctLockOf(a) == 0 and runnerOf(a) == 0, true)
     if (decision == CT_ENQUEUE_ONLY) all {
       ctDepthOf(a) < 2,
@@ -514,6 +515,18 @@ module parallel_executor_lifecycle {
       ctLock1' = ctLock1, ctLock2' = ctLock2,
       ctDepth1' = if (a == 1) ctDepth1 - 1 else ctDepth1,
       ctDepth2' = if (a == 2) ctDepth2 - 1 else ctDepth2,
+      keepThreads,
+      keepSystem,
+      keepFlags,
+    } else if (queueOf(a) > 1) all {
+      // Drain remaining queued messages before releasing ctdLock (CallingThreadDispatcher.scala:279-306).
+      runner1' = runner1, runner2' = runner2,
+      sched1' = sched1, sched2' = sched2,
+      q1' = if (a == 1) q1 - 1 else q1,
+      q2' = if (a == 2) q2 - 1 else q2,
+      hook1' = hook1, hook2' = hook2,
+      ctLock1' = ctLock1, ctLock2' = ctLock2,
+      ctDepth1' = ctDepth1, ctDepth2' = ctDepth2,
       keepThreads,
       keepSystem,
       keepFlags,
@@ -642,7 +655,7 @@ module parallel_executor_lifecycle {
       cbRunning' = cbRunning,
       whenTerminated' = whenTerminated,
       lastSpawnResult' = lastSpawnResult,
-      lateCbAccepted' = if (cbClosed and acceptAfterClose) true else lateCbAccepted,
+      lateCbAccepted' = if (cbClosed and accepted) true else lateCbAccepted,
       unrelatedHookRefused' = unrelatedHookRefused,
       earlyUserFailRelease' = earlyUserFailRelease,
       ctDeferredWhileActorIdle' = ctDeferredWhileActorIdle,
@@ -978,6 +991,16 @@ module parallel_executor_lifecycle {
       .then(finishSystem(2)).expect(endState == END_TERMINATED and whenTerminated)
       .then(fatalBeginHandle(2)).expect(fatalState == FATAL_HANDLING)
       .then(fatalRequestShutdownStep(2)).expect(fatalState == FATAL_SHUTDOWN_REQUESTED and endState == END_TERMINATED and invariant)
+      .then(beginAdvanceEnd(2).fail())
+
+  // Normal registration after cbClosed leaves an open slot untouched.
+  run closedCallbackRejectsWithOpenSlotTest =
+    init
+      .then(registerTerminationCallback(1)).expect(cbPending == 1 and cbSlot1 == 1 and cbSlot2 == 0)
+      .then(requestEnd(1))
+      .then(beginAdvanceEnd(1))
+      .then(completeEndStages(1)).expect(cbClosed)
+      .then(registerTerminationCallback(2)).expect(cbPending == 1 and cbSlot2 == 0 and not(lateCbAccepted) and invariant)
 
   // Per-actor child_terminated hook refuses only the hooked actor, not a concurrent unrelated actor.
   run hookRefusesOnlyOwnActorTest =
@@ -994,15 +1017,18 @@ module parallel_executor_lifecycle {
       .then(callingThreadSend(1, 1)).expect(ctLock1 == 1 and ctDepth1 == 1 and activeRuns == 1)
       .then(callingThreadSend(1, 1)).expect(ctLock1 == 1 and ctDepth1 == 2 and activeRuns == 1)
       .then(callingThreadSend(2, 1)).expect(tWaitCt2 == 1 and ctLock1 == 1 and q1 == 4 and invariant)
-      .then(finishCallingThread(1, 1)).expect(ctLock1 == 1 and ctDepth1 == 1)
-      .then(finishCallingThread(1, 1)).expect(ctLock1 == 2 and tAct2 == 1 and tWaitCt2 == 0 and activeRuns == 1 and q1 >= 1)
-      .then(finishCallingThread(2, 1)).expect(ctLock1 == 0 and activeRuns == 0 and invariant)
+      .then(finishCallingThread(1, 1)).expect(ctLock1 == 1 and ctDepth1 == 1 and q1 == 3)
+      .then(finishCallingThread(1, 1)).expect(ctLock1 == 1 and ctDepth1 == 1 and q1 == 2)
+      .then(finishCallingThread(1, 1)).expect(ctLock1 == 1 and ctDepth1 == 1 and q1 == 1)
+      .then(finishCallingThread(1, 1)).expect(ctLock1 == 2 and tAct2 == 1 and tWaitCt2 == 0 and activeRuns == 1 and q1 == 0)
+      .then(finishCallingThread(2, 1)).expect(ctLock1 == 0 and activeRuns == 0 and q1 == 0 and invariant)
 
   run callingThreadNestedOtherActorTest =
     init
       .then(startRun(1, 1)).expect(tAct1 == 1 and activeRuns == 1)
-      .then(callingThreadSend(1, 2)).expect(tAct1 == 2 and tPrevAct1 == 1 and ctLock2 == 1 and activeRuns == 2 and invariant)
-      .then(finishCallingThread(1, 2)).expect(tAct1 == 1 and tPrevAct1 == 0 and ctLock2 == 0 and activeRuns == 1 and invariant)
+      .then(callingThreadSend(1, 2)).expect(tAct1 == 2 and tPrevAct1 == 1 and ctLock2 == 1 and q2 == 2 and activeRuns == 2 and invariant)
+      .then(finishCallingThread(1, 2)).expect(tAct1 == 2 and ctLock2 == 1 and q2 == 1)
+      .then(finishCallingThread(1, 2)).expect(tAct1 == 1 and tPrevAct1 == 0 and ctLock2 == 0 and q2 == 0 and activeRuns == 1 and invariant)
       .then(finishRun(1, 1)).expect(tAct1 == 0 and activeRuns == 0 and invariant)
 
   // Negative-control runs (each must break its target invariant).

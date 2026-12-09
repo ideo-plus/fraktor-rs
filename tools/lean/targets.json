@@ -187,7 +187,9 @@
       ],
       "lean_paths": [
         "tools/lean/TerminationSettle.lean",
-        "tools/lean/TerminationSettle/*"
+        "tools/lean/TerminationSettle/*",
+        "tools/lean/RestartHistory/Types.lean",
+        "tools/lean/RestartHistory/Funs.lean"
       ],
       "axioms_file": "TerminationSettle/Axioms.lean",
       "extract": {
@@ -212,7 +214,9 @@
       ],
       "lean_paths": [
         "tools/lean/FatalDelivery.lean",
-        "tools/lean/FatalDelivery/*"
+        "tools/lean/FatalDelivery/*",
+        "tools/lean/RestartHistory/Types.lean",
+        "tools/lean/RestartHistory/Funs.lean"
       ],
       "axioms_file": "FatalDelivery/Axioms.lean",
       "extract": {
@@ -237,7 +241,9 @@
       ],
       "lean_paths": [
         "tools/lean/CallingThreadLock.lean",
-        "tools/lean/CallingThreadLock/*"
+        "tools/lean/CallingThreadLock/*",
+        "tools/lean/RestartHistory/Types.lean",
+        "tools/lean/RestartHistory/Funs.lean"
       ],
       "axioms_file": "CallingThreadLock/Axioms.lean",
       "extract": {
