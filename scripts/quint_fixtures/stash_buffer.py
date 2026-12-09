@@ -36,6 +36,10 @@ FIXTURE = Fixture(
                     "val start = { store: current, delivered: delivered, remaining: count, taken: 0 }",
                     "val start = { store: current, delivered: delivered, remaining: MaxSteps, taken: 0 }",
                 ),
+                (
+                    "val done = range(0, 2).foldl(start, (c, i) => takeOne(c, [r0, r1], i))",
+                    "val done = range(0, MaxSteps).foldl({ ...start, remaining: MaxSteps }, (c, i) => takeOne(c, [r0, r1], i))",
+                ),
             ),
             runs=("stashWhileUnstashingTest",),
         ),
