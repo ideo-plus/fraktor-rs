@@ -33,6 +33,7 @@ GATE_INPUTS = {
         "scripts/check_thread_fix_commits*.py",
         "scripts/mbt_registry*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
         "scripts/formal_verification_catches*.py", "ledger/formal-verification-catches/*",
+        "ledger/formal-verification-catches.json",
         "mbt-replays/*", "quint-verify.json", "quint-verify/*",
         "scripts/gha_expr.py", "scripts/workflow_triggers_test.py", "scripts/check_workflows*.py",
         "scripts/check_test_files_run*.py", "scripts/check_examples_output*.py",

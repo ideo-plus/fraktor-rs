@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,12 +14,14 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
 import formal_verification_catches as fvc  # noqa: E402
-from formal_verification_catches_extract import extract_from_runs  # noqa: E402
+import formal_verification_catches_extract as fvc_extract  # noqa: E402
+from formal_verification_catches_extract import classify_ci_failure, extract_from_runs  # noqa: E402
 
 
 def _base_record(**overrides: Any) -> dict[str, Any]:
@@ -43,11 +46,19 @@ def _base_record(**overrides: Any) -> dict[str, Any]:
 
 
 class LiveLedgerAggregationTests(unittest.TestCase):
-    """Fail-First verification against the real initial records checked into the repo."""
+    """Consistency checks against the records checked into the repo.
 
-    def test_live_records_validate_and_aggregate_exact_n_over_m(self) -> None:
+    The live ledger grows with every catch, so these checks never pin a count
+    per stage: adding a valid record of any stage must keep them passing. The
+    exact N/M arithmetic is checked against a fixed fixture below.
+    """
+
+    def test_live_records_validate_and_aggregate_consistently(self) -> None:
         records = fvc.load_records(fvc.DEFAULT_DIR)
         self.assertGreaterEqual(len(records), 4)
+        for record in records:
+            self.assertEqual(record.detection_stage, record.detection_stage.strip())
+            self.assertEqual(record.prevented_before_merge, record.detection_stage != "post-merge")
         ids = {r.id for r in records}
         expected_ids = {
             "2026-12-07-issue-1742-quint-verify-deadlock",
@@ -60,16 +71,65 @@ class LiveLedgerAggregationTests(unittest.TestCase):
         summary = fvc.summarize_records(records)
         m = summary["metrics"]
         self.assertEqual(m["m_total_defects"], len(records))
-        self.assertGreaterEqual(m["n_formal_prevented"], 3)
-        self.assertGreaterEqual(m["post_merge_total"], 1)
+        self.assertEqual(m["n_formal_prevented"], sum(1 for r in records if r.is_formal_prevented))
+        self.assertEqual(m["post_merge_total"], sum(1 for r in records if r.detection_stage == "post-merge"))
+        for stage in ("dev", "ci-pr", "ci-merge-group", "post-merge"):
+            self.assertEqual(
+                summary["by_stage"][stage]["count"],
+                sum(1 for r in records if r.detection_stage == stage),
+            )
+        for method in fvc.DETECTION_METHODS:
+            self.assertEqual(
+                summary["by_method"][method]["count"],
+                sum(1 for r in records if r.detection_method == method),
+            )
+
+        markdown = fvc.render_markdown(summary)
+        self.assertIn(f"**`{m['n_formal_prevented']}/{m['m_total_defects']}`**", markdown)
+        for method in fvc.DETECTION_METHODS:
+            self.assertIn(f"| `{method}` |", markdown)
+
+    def test_fixture_records_aggregate_exact_n_over_m(self) -> None:
+        raws = [
+            _base_record(id="2026-12-01-dev-quint", detected_at="2026-12-01", detection_stage="dev"),
+            _base_record(
+                id="2026-12-02-ci-pr-lean",
+                detected_at="2026-12-02",
+                detection_stage="ci-pr",
+                detection_method="lean",
+            ),
+            _base_record(
+                id="2026-12-03-merge-group-mbt",
+                detected_at="2026-12-03",
+                detection_stage="ci-merge-group",
+                detection_method="mbt",
+            ),
+            _base_record(
+                id="2026-12-04-post-merge-other",
+                detected_at="2026-12-04",
+                detection_stage="post-merge",
+                detection_method="other",
+                prevented_before_merge=False,
+            ),
+        ]
+        records = [fvc.parse_record(raw, str(raw["id"]), f"{raw['id']}.json") for raw in raws]
+        summary = fvc.summarize_records(records)
+        m = summary["metrics"]
+        self.assertEqual(m["m_total_defects"], 4)
+        self.assertEqual(m["n_formal_prevented"], 3)
+        self.assertEqual(m["ratio"], "3/4")
+        self.assertEqual(m["post_merge_total"], 1)
+        self.assertEqual(m["pre_merge_other"], 0)
         self.assertEqual(summary["by_stage"]["dev"]["formal_prevented"], 1)
         self.assertEqual(summary["by_stage"]["ci-pr"]["formal_prevented"], 1)
         self.assertEqual(summary["by_stage"]["ci-merge-group"]["formal_prevented"], 1)
         self.assertEqual(summary["by_stage"]["post-merge"]["formal_prevented"], 0)
 
         markdown = fvc.render_markdown(summary)
-        self.assertIn(f"**`{m['n_formal_prevented']}/{m['m_total_defects']}`**", markdown)
-        self.assertIn(f"| `quint-test` | `0/{m['m_total_defects']}` | `0/{m['m_total_defects']}` |", markdown)
+        self.assertIn("**`3/4`**", markdown)
+        self.assertIn("| `quint-test` | `0/4` | `0/4` |", markdown)
+        self.assertIn("| `quint-verify` | `1/4` | `1/4` |", markdown)
+        self.assertIn("| `post-merge` | `1/4` | `0/4` |", markdown)
 
     def test_cli_check_and_report_json_roundtrip(self) -> None:
         out = io.StringIO()
@@ -254,6 +314,160 @@ class CandidateExtractionTests(unittest.TestCase):
                 rc = fvc.main(["extract-candidates", "--input", str(sample), "--format", "markdown"])
             self.assertEqual(rc, 0)
             self.assertIn("`ci-pr` | `quint-verify`", out.getvalue())
+
+
+def _quint_verify_run(event: str, head_branch: str, *, jobs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    run: dict[str, Any] = {
+        "databaseId": 48178753077,
+        "workflowName": "Quint Verify",
+        "name": "Quint Verify",
+        "event": event,
+        "headBranch": head_branch,
+        "headSha": "e624283a2e88",
+        "createdAt": "2026-12-08T22:39:45Z",
+        "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/48178753077",
+    }
+    if jobs is not None:
+        run["jobs"] = jobs
+    return run
+
+
+class ExclusionAndStageRegressionTests(unittest.TestCase):
+    def test_timeout_only_shard_does_not_hide_a_violation_in_another_shard(self) -> None:
+        run = _quint_verify_run(
+            "pull_request",
+            "j5ik2o/tang-2",
+            jobs=[
+                {"name": "Quint Verify (PR, shard 1/4)", "conclusion": "failure"},
+                {"name": "Quint Verify (PR, shard 2/4)", "conclusion": "failure"},
+            ],
+        )
+        log = "\n".join([
+            "Quint Verify (PR, shard 1/4)\tquint verify\tTIMEOUT after 600s",
+            "Quint Verify (PR, shard 2/4)\tquint verify\terror: an invariant violated: inv_no_lost",
+        ])
+
+        report = extract_from_runs([{**run, "log_text": log}])
+        self.assertEqual(report["candidates_count"], 1)
+        self.assertEqual(report["excluded_count"], 0)
+        candidate = report["candidates"][0]
+        self.assertFalse(candidate["excluded"])
+        self.assertEqual(candidate["excluded_jobs"], ["Quint Verify (PR, shard 1/4)"])
+        self.assertEqual(candidate["kept_jobs"], ["Quint Verify (PR, shard 2/4)"])
+
+    def test_timeout_only_failure_stays_excluded(self) -> None:
+        run = _quint_verify_run(
+            "pull_request",
+            "j5ik2o/tang-2",
+            jobs=[{"name": "Quint Verify (Full, changed specs)", "conclusion": "failure"}],
+        )
+        report = extract_from_runs([{**run, "log_text": "ERROR: failure_cause.qnt timed out after 120s | TIMEOUT |"}])
+        self.assertEqual(report["candidates_count"], 0)
+        self.assertEqual(report["excluded"][0]["exclusion_reason"], "timeout")
+        self.assertEqual(report["excluded"][0]["excluded_jobs"], ["Quint Verify (Full, changed specs)"])
+
+    def test_action_level_timeout_of_a_failed_job_is_excluded(self) -> None:
+        run = _quint_verify_run(
+            "pull_request",
+            "j5ik2o/tang-2",
+            jobs=[{"name": "Quint Verify (PR, shard 3/4)", "conclusion": "failure"}],
+        )
+        report = extract_from_runs([{**run, "log_text": "Quint Verify (PR, shard 3/4)\tThe action has timed out."}])
+        self.assertEqual(report["candidates_count"], 0)
+        self.assertEqual(report["excluded"][0]["exclusion_reason"], "timeout")
+
+    def test_lowercase_timeout_word_is_not_an_infrastructure_failure(self) -> None:
+        run = _quint_verify_run("pull_request", "j5ik2o/tang-2")
+        log = "error: an invariant violated: ask_timeout_is_idempotent\nassertion about timeout failed"
+        report = extract_from_runs([{**run, "log_text": log}])
+        self.assertEqual(report["candidates_count"], 1)
+        self.assertIsNone(report["candidates"][0]["exclusion_reason"])
+
+    def test_manual_workflow_dispatch_on_main_is_post_merge(self) -> None:
+        run = _quint_verify_run("workflow_dispatch", "main")
+        candidate = classify_ci_failure(run, "error: invariant violated")
+        assert candidate is not None
+        self.assertEqual(candidate.detection_stage, "post-merge")
+
+    def test_manual_workflow_dispatch_on_a_pr_branch_is_still_ci_pr(self) -> None:
+        run = _quint_verify_run("workflow_dispatch", "j5ik2o/tang-2")
+        candidate = classify_ci_failure(run, "error: invariant violated")
+        assert candidate is not None
+        self.assertEqual(candidate.detection_stage, "ci-pr")
+
+    def test_scheduled_run_on_main_is_post_merge_and_pull_request_is_ci_pr(self) -> None:
+        scheduled = classify_ci_failure(_quint_verify_run("schedule", "main"), "error: invariant violated")
+        pull = classify_ci_failure(_quint_verify_run("pull_request", "j5ik2o/tang-2"), "error: invariant violated")
+        assert scheduled is not None and pull is not None
+        self.assertEqual(scheduled.detection_stage, "post-merge")
+        self.assertEqual(pull.detection_stage, "ci-pr")
+
+
+class FetchFailedRunsTests(unittest.TestCase):
+    def test_fetch_reads_failed_job_names_before_deciding_to_read_the_log(self) -> None:
+        run_row = {
+            "databaseId": 48018661195,
+            "name": "Main PR CI #2102 base=abc head=def",
+            "workflowName": "Main PR CI",
+            "event": "merge_group",
+            "headBranch": "gh-readonly-queue/main/pr-2102",
+            "headSha": "f78f3c98233a",
+            "createdAt": "2026-12-08T08:20:34Z",
+            "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/48018661195",
+        }
+        jobs = [
+            {"name": "Run CI", "conclusion": "failure"},
+            {"name": "Run CI / quint (mbt)", "conclusion": "failure"},
+        ]
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            if "/actions/runs/48018661195/jobs" in cmd[2]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(jobs), "")
+            if cmd[:4] == ["gh", "run", "view", "48018661195"]:
+                return subprocess.CompletedProcess(cmd, 0, "Specification and implementation states diverge", "")
+            raise AssertionError(f"unexpected command: {cmd}")
+
+        with mock.patch.object(fvc_extract.subprocess, "check_output", return_value=json.dumps([run_row])), \
+                mock.patch.object(fvc_extract.subprocess, "run", side_effect=fake_run):
+            runs = fvc_extract.fetch_failed_runs("ideo-plus/fraktor-rs", 1, include_logs=True)
+
+        self.assertEqual(runs[0]["jobs"], jobs)
+        report = extract_from_runs(runs)
+        self.assertEqual(report["candidates_count"], 1)
+        self.assertEqual(report["candidates"][0]["detection_method"], "mbt")
+        self.assertEqual(report["candidates"][0]["failed_jobs"], ["Run CI", "Run CI / quint (mbt)"])
+        self.assertTrue(any(cmd[:4] == ["gh", "run", "view", "48018661195"] for cmd in calls))
+
+    def test_fetch_skips_the_log_when_no_run_or_job_names_a_method(self) -> None:
+        run_row = {
+            "databaseId": 99999999999,
+            "name": "Review Thread Resolution",
+            "workflowName": "Review Thread Resolution",
+            "event": "pull_request",
+            "headBranch": "topic",
+            "headSha": "abcdef1",
+            "createdAt": "2026-12-08T10:00:00Z",
+            "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/99999999999",
+        }
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps([{"name": "Check unresolved comments", "conclusion": "failure"}]), "")
+
+        with mock.patch.object(fvc_extract.subprocess, "check_output", return_value=json.dumps([run_row])), \
+                mock.patch.object(fvc_extract.subprocess, "run", side_effect=fake_run):
+            runs = fvc_extract.fetch_failed_runs("ideo-plus/fraktor-rs", 1, include_logs=True)
+
+        self.assertNotIn("log_text", runs[0])
+        self.assertFalse(any(cmd[1:2] == ["run"] for cmd in calls))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
 
 
 if __name__ == "__main__":
