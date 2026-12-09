@@ -240,8 +240,11 @@
 //
 // CI runs 20 steps (scripts/quint-check-specs.sh), which do not reach every
 // deep state (a Recreate kept aside while an actor waits for its restart's
-// children, a child created under a parent that waits); the runs below pin
-// those states and the mistakes about them on every check. For deeper runs:
+// children, a child created under a parent that waits); the runs in
+// actor_termination_tests.qnt pin those states and the mistakes about them on
+// every check. That module imports this one, so `quint` looks up here the names
+// of the runs it does not declare, as it does the model of every run. For
+// deeper runs:
 //   quint run --invariant=invariant --max-steps=40 --max-samples=50000 \
 //     crates/fraktor-actor/specs/actor_termination.qnt
 module actor_termination_model {
@@ -1564,16 +1567,16 @@ module actor_termination_model {
     // are spent (otherwise 38% of the traces took it and the restarts were
     // reached about half as often; design 11.13.21 (d)).
     // A run that threw unwinds before anything else happens.
-    if (w.unwinding != "") unwindMode(Fixed, w.unwinding, rd)
+    if (w.unwinding != "") unwindMode(mode, w.unwinding, rd)
     else any {
-      spawnMode(Fixed, n), send(n), stopMode(Fixed, n),
-      runSysMode(Fixed, n, ok, d, rd, stopKids, d != DEscalate), runSysPostStopFailMode(Fixed, n),
-      receiveMode(Fixed, n, fails, rd), tellRestMode(Fixed, n),
-      all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardianMode(Fixed) },
+      spawnMode(mode, n), send(n), stopMode(mode, n),
+      runSysMode(mode, n, ok, d, rd, stopKids, d != DEscalate), runSysPostStopFailMode(mode, n),
+      receiveMode(mode, n, fails, rd), tellRestMode(mode, n),
+      all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardianMode(mode) },
     }
   }
   // Minimal smoke run so scripts/quint-check-specs.sh validates this spec directly.
-  // The full 109-run regression suite lives in actor_termination_tests.qnt.
+  // The regression and negative-control runs live in actor_termination_tests.qnt.
 }
 
 module actor_termination {

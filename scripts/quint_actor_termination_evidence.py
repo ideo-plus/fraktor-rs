@@ -2,36 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """Rebuilds the evidence behind crates/fraktor-actor/specs/actor_termination.qnt.
 
-Design of #234, section 11.13.17 ((a) and (b)). Every check works on a copy of
-the spec in a temporary directory and never writes to the repository. Each
-edit of a copy must match its spot exactly once, so a change of the spec that
-moves a spot stops the script instead of measuring the unchanged spec.
+Design of #234, section 11.13.17 ((a) and (b)). Every check works on a copy in a
+temporary directory and never writes to the repository. Each edit must match its
+spot once so a moved spot stops the script.
 
-  mutants    (a) a broken copy for each invariant that no mode breaks, and the
-             postStopOnce group: the expected outcome is a violation, except
-             for the postStopOnce singles and pairs that are expected to hold.
-  modes      (a) `quint run --invariant=invariant` from each mistake's mode
-             (the `init` of a copy starts in that mode).
-  controls   (a) each negative-control run with its mode turned into Fixed
-             (it must fail: the run depends on the mistake; the run of
-             HandleRecreateUnderCreation only pins a state and passes), the
-             boundary run of UntoldEscalation (it must pass), and a broad UntoldEscalation
-             that also leaves an escalated failure untold (the boundary run
-             must fail).
-  witnesses  (b) how many traces take each action and each branch of runSys
-             and receive (a Recreate whose preRestart panics, #336, among
-             them), and how many reach the deep states.
+  mutants    (a) broken copies for invariants no mode breaks and postStopOnce.
+  modes      (a) `quint run --invariant=invariant` from each mistake's mode.
+  controls   (a) negative-control runs turned into Fixed plus broad UntoldEscalation.
+  witnesses  (b) trace counts for each action, runSys/receive branch, and deep state.
 
 Run from the repository root, after `npm ci`:
-
   python3 scripts/quint_actor_termination_evidence.py all
   python3 scripts/quint_actor_termination_evidence.py modes --repeat 3
   python3 scripts/quint_actor_termination_evidence.py witnesses --steps 40 --samples 50000
-
-`--seed` fixes the seed of every `quint run` (with --repeat, the i-th run takes
-seed + i), so a result can be measured again; without it each run takes a
-random seed, and a violation prints the seed that reproduces it. Every quint
-process runs one after another (at most one heavy check at a time).
 """
 
 import argparse
@@ -41,7 +24,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-SPEC = Path("crates/fraktor-actor/specs/actor_termination.qnt")
+MODEL = Path("crates/fraktor-actor/specs/actor_termination.qnt")
+TESTS = Path("crates/fraktor-actor/specs/actor_termination_tests.qnt")
 QUINT = "./node_modules/.bin/quint"
 
 
@@ -80,7 +64,8 @@ def seed_args(seed, index):
 def simulate(path, invariant, steps, samples, seed, index=0, extra=()):
     # The path goes first: --witnesses takes every argument after it.
     code, out = run_quint([
-        "run", str(path), f"--invariant={invariant}", f"--max-steps={steps}", f"--max-samples={samples}",
+        "run", str(path), "--main=actor_termination_model",
+        f"--invariant={invariant}", f"--max-steps={steps}", f"--max-samples={samples}",
         *seed_args(seed, index), *extra,
     ])
     violated = "Found an issue" in out or "[violation]" in out
@@ -97,7 +82,10 @@ def simulate(path, invariant, steps, samples, seed, index=0, extra=()):
 RECEIVE_GUARD = ("      isOpen(w, n),\n      a.suspend == 0,\n", "      isOpen(w, n),\n")
 SEND_GUARD = ("    if (isOpen(x, n)) updA(x, n, a => { ...a, sys: a.sys.append(m) })",
               "    if (true) updA(x, n, a => { ...a, sys: a.sys.append(m) })")
-RUN_GUARD = ("      isOpen(w, n),\n      a.sys.length() > 0,\n", "      a.sys.length() > 0,\n")
+# The guard of `runSysMode`, the run of a system message that `runSysPostStopFailMode` does not take:
+# the second of the two.
+RUN_GUARD = ("      isOpen(w, n),\n      a.sys.length() > 0,\n      w.unwinding == \"\",\n      d != DEscalate",
+             "      a.sys.length() > 0,\n      w.unwinding == \"\",\n      d != DEscalate")
 KEEP_INSTANCE = ("      ...a, phase: Closed, inst: false,", "      ...a, phase: Closed, inst: a.inst,")
 
 # (invariant, what the copy breaks, edits, steps, samples, expect a violation)
@@ -114,9 +102,10 @@ MUTANTS = [
     ("terminatingMarksSelfFailed", "handleTerminate keeps a prior FailedRef instead of overwriting with self (#490)",
      [("          failed: if (md == NoSetFailedOnTerminate or y.fatal) y.failed else n,",
        "          failed: if (md == NoSetFailedOnTerminate or y.fatal or y.failed != \"\") y.failed else n,")], 30, 20000, True),
-    ("failedStartStaysSuspended", "failActor adds no suspend for a failed start",
+    # A failed start is the failure `failActor` reads from its argument (`start` of the old spec).
+    ("failedStartStaysSuspended", "failActorWith adds no suspend for a failed start",
      [("    val x1 = updA(x0, n, y => { ...y, suspend: y.suspend + 1, failed:",
-       "    val x1 = updA(x0, n, y => { ...y, suspend: if (start) y.suspend else y.suspend + 1, failed:")],
+       "    val x1 = updA(x0, n, y => { ...y, suspend: if (kind == StartFailure) y.suspend else y.suspend + 1, failed:")],
      20, 10000, True),
     ("stashOnlyWhileSuspended", "unstashIfDown never gives back what the run kept aside",
      [("    if (isOpen(x, n) and stateOf(md, a) < before and a.stash.length() > 0)", "    if (false)")],
@@ -147,14 +136,18 @@ def check_mutants(spec, work, args):
 
 
 def modes_of(spec):
-    body = re.search(r"type Mode = (.*?)\n\n", spec, re.S).group(1)
-    return [name.strip() for name in body.split("|") if name.strip() != "Fixed"]
+    """The modes other than Fixed, from the `type Mode = int` constants block (#1709)."""
+    match = re.search(r"^  type Mode = int\n((?:  pure val \w+ = \d+\n)+)", spec, re.M)
+    if match is None:
+        raise SpotError("the model no longer declares `type Mode = int` constants")
+    return [name for name in re.findall(r"^  pure val (\w+) = \d+$", match.group(1), re.M) if name != "Fixed"]
 
 
 def check_modes(spec, work, args):
     rows = []
     init = "    initWithRoot(Fixed, afo, fnRoot)\n  }"
     for mode in modes_of(spec):
+        # `step` reaches every mode through the argument it passes on, `mode` (the variable of `init`).
         path = write_copy(work, f"mode_{mode}", edit(spec, init, f"    initWithRoot({mode}, afo, fnRoot)\n  }}"))
         found = 0
         seeds = []
@@ -193,9 +186,11 @@ def run_one_test(path, name):
     return passed, out
 
 
-def check_controls(spec, work, args):
+def check_controls(model, work, args):
+    runs = args.runs.read_text(encoding="utf-8")
+    write_copy(work, "actor_termination", model)
     rows = []
-    for name, body in runs_of(spec):
+    for name, body in runs_of(runs):
         initializer = re.match(
             r"\s*(?:initWith(?:RestartBudget)?|reachG2Wait|leafPostRestartFails|replaceChildAndDeliverOldFailure)\(\s*(\w+)\s*[,)]",
             body,
@@ -207,15 +202,16 @@ def check_controls(spec, work, args):
             continue
         start, end = initializer.span(1)
         fixed_body = body[:start] + "Fixed" + body[end:]
-        path = write_copy(work, f"control_{name}", edit(spec, body, fixed_body))
+        path = write_copy(work, f"control_{name}", edit(runs, body, fixed_body))
         passed, _ = run_one_test(path, name)
         expect_pass = name in BOUNDARY_RUNS or name in PINS_ONLY_RUNS
         rows.append((name, mode, "Fixed", "passes" if passed else "fails",
                      "ok" if passed == expect_pass else "UNEXPECTED"))
-    broad = edit(spec, "md == UntoldEscalation and not(isAllForOne(x, n)) and not(escalated)",
+    broad = edit(model, "md == UntoldEscalation and not(isAllForOne(x, n)) and not(escalated)",
                  "md == UntoldEscalation and not(isAllForOne(x, n))")
+    write_copy(work, "actor_termination", broad)
     for name in sorted(BOUNDARY_RUNS):
-        passed, _ = run_one_test(write_copy(work, f"broad_{name}", broad), name)
+        passed, _ = run_one_test(write_copy(work, f"broad_{name}", runs), name)
         rows.append((name, "UntoldEscalation", "broad (escalation untold too)", "passes" if passed else "fails",
                      "ok" if not passed else "UNEXPECTED"))
     return ["run", "mode of the run", "copy", "result", "vs expected"], rows
@@ -298,17 +294,13 @@ LABELS = '''
 
 '''
 
-STEP = """    if (w.unwinding != "") unwind(w.unwinding, rd)
-    else any {
-      spawn(n), send(n), stop(n), runSysWith(n, ok, d, rd, stopKids, d != DEscalate), receive(n, fails, rd), tellRest(n),
-      all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardian },
-    }"""
 LABELLED_STEP = """    if (w.unwinding != "") all { unwind(w.unwinding, rd), last' = "unwind" }
     else any {
       all { spawn(n), last' = labelSpawn(n) },
       all { send(n), last' = labelSend(n) },
       all { stop(n), last' = "stop" },
       all { runSysWith(n, ok, d, rd, stopKids, d != DEscalate), last' = labelRunSys(n, ok, d, stopKids) },
+      all { runSysPostStopFail(n), last' = "runSysPostStopFail" },
       all { receive(n, fails, rd), last' = labelReceive(n, fails, rd) },
       all { tellRest(n), last' = "tellRest" },
       all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardian, last' = "killGuardian" },
@@ -344,13 +336,8 @@ DEEP_STATES = {
     # #348: a stop came after the undo (the actor itself or one above it
     # handled a Terminate since), which ends the actor created again.
     "deep_stoppedAfterAnUndoneStop": 'ACTORS.exists(n => act(w, n).undone > 0 and act(w, n).stoppedSinceUndo)',
-    # #490: stale Failed envelope in handleChildTerminated skips Suspend for
-    # the old failed child (allowing unsuspended Recreate), and entering
-    # WTermination sets failed = self (unless cleared by Resume(true)).
     "deep_staleFailedSkippedChild": 'w.g.staleFailedSkipped.size() > 0',
-    "deep_recreatedUnsuspendedByStaleFailed": 'w.g.recreatedUnsuspended',
-    # #1278: a run of a system message threw (the assert of faultRecreate)
-    # and unwinds.
+    "deep_recreatedUnsuspendedByStaleFailed": 'w.g.flags.contains(F_RECREATED_UNSUSPENDED)',
     "deep_unwinding": 'w.unwinding != ""',
     "deep_terminatingWithSelfFailed":
         'ACTORS.exists(n => isOpen(w, n) and act(w, n).wait == WTermination and act(w, n).failed == n)',
@@ -375,26 +362,31 @@ def instrumented(spec):
     witnesses = {f"label_{x}": f'last == "{x}"' for x in labels}
     witnesses.update({k: " or ".join(f'last == "{x}"' for x in v) for k, v in actions.items()})
     witnesses.update(DEEP_STATES)
-    head = spec[: spec.index("  // ---- runs: the fixed design, stage 4a")]
-    head = edited(head, [
+    head = edited(spec, [
         ("  var w: World\n", "  var w: World\n  var last: str\n"),
         ("  action init = {\n    nondet afo = Bool.oneOf()\n    nondet fnRoot = Bool.oneOf()\n    initWithRoot(Fixed, afo, fnRoot)\n  }",
          LABELS + "  action init = {\n    nondet afo = Bool.oneOf()\n    nondet fnRoot = Bool.oneOf()\n"
          "    all { initWithRoot(Fixed, afo, fnRoot), last' = \"init\" }\n  }"),
-        (STEP, LABELLED_STEP),
+        ("    if (w.unwinding != \"\") unwindMode(mode, w.unwinding, rd)\n    else any {\n"
+         "      spawnMode(mode, n), send(n), stopMode(mode, n),\n"
+         "      runSysMode(mode, n, ok, d, rd, stopKids, d != DEscalate), runSysPostStopFailMode(mode, n),\n"
+         "      receiveMode(mode, n, fails, rd), tellRestMode(mode, n),\n"
+         "      all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardianMode(mode) },\n    }",
+         LABELLED_STEP),
     ])
     defs = "".join(f"  val {name} = {expr}\n" for name, expr in witnesses.items())
-    return head + "\n" + defs + "}\n", actions, list(witnesses)
+    cut = head.index("\n}\n")
+    return head[:cut] + "\n\n" + defs + "}\n", actions, list(witnesses)
 
 
-def check_witnesses(spec, work, args):
-    text, actions, names = instrumented(spec)
+def check_witnesses(model, work, args):
+    text, actions, names = instrumented(model)
     path = write_copy(work, "witnesses", text)
     violated, seed, out = simulate(path, "invariant", args.steps, args.samples, args.seed, 0,
                                    extra=["--witnesses", *names])
     if violated:
         raise SystemExit(f"the instrumented copy violates invariant (seed {seed}):\n{out}")
-    counts = dict(re.findall(r"(\w+) was witnessed in (\d+) trace", out))
+    counts = dict(re.findall(r"(\w+) was (?:witnessed|observed) in (\d+) trace", out))
     rows = [(name, counts.get(name, "?"), f"{100 * int(counts.get(name, 0)) / args.samples:.2f}%") for name in names]
     return [f"witness ({args.steps} steps, {args.samples} samples, seed {seed})", "traces", "share"], rows
 
@@ -419,14 +411,15 @@ def main():
     parser.add_argument("--repeat", type=int, default=1, help="quint runs per mode (modes only)")
     parser.add_argument("--steps", type=int, default=20, help="max steps (modes, witnesses)")
     parser.add_argument("--samples", type=int, default=10000, help="max samples (modes, witnesses)")
-    parser.add_argument("--spec", type=Path, default=SPEC, help="the spec to copy (default: %(default)s)")
+    parser.add_argument("--model", type=Path, default=MODEL, help="the model to copy (default: %(default)s)")
+    parser.add_argument("--runs", type=Path, default=TESTS, help="the runs that import it (default: %(default)s)")
     args = parser.parse_args()
-    spec = args.spec.read_text(encoding="utf-8")
+    model = args.model.read_text(encoding="utf-8")
     unexpected = False
     with tempfile.TemporaryDirectory() as work:
         for name in CHECKS if args.check == "all" else [args.check]:
             try:
-                header, rows = CHECKS[name](spec, work, args)
+                header, rows = CHECKS[name](model, work, args)
             except SpotError as err:
                 raise SystemExit(f"{name}: the spec moved under a spot of this script: {err}")
             print_table(name, header, rows)
