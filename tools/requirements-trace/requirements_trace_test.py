@@ -642,9 +642,11 @@ class MultiSpecAndSyntaxTests(unittest.TestCase):
         # Dropping one spec's replay fails mbt even when another spec's replay remains
         self.fx.links["scenarios"]["SCN-MN-001"]["quint_runs"].append("extra::incTest")
         self.fx.links["scenarios"]["SCN-MN-001"]["mbt_replays"] = ["mbt-replays/mini.json"]
+        self.fx.links["scenarios"]["SCN-MN-001"]["mbt_excluded_reason"] = "mini::incTest は対象外"
         self.fx.save()
         self.assertIn(("mbt", "SCN-MN-001.extra::incTest"),
                       {(f.rule, f.key) for f in rt.findings(Tree(self.fx.root))})
+        self.fx.links["scenarios"]["SCN-MN-001"].pop("mbt_excluded_reason", None)
         # Excluding a bare run name in mini.json does not flag extra::incTest
         self.fx.write("mbt-replays/mini.json", '{"spec": "crates/x/specs/mini.qnt", "excluded_runs": ["incTest"]}')
         self.fx.links["scenarios"]["SCN-MN-001"]["mbt_replays"] = ["mbt-replays/mini.json", "mbt-replays/extra.json"]

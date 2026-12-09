@@ -134,14 +134,13 @@ def check_mbt_and_rust(ctx: Context) -> Iterator[Finding]:
                     if spec != replay_spec:
                         continue
                     bare = run.split("::", 1)[-1]
-                    if bare in excluded and bare not in reason and run not in reason:
+                    if bare in excluded and run not in reason:
                         yield ctx.finding("mbt", f"{where}.{bare}", f"{bare} は {path} の excluded_runs にあり再生されない")
         if runs and not link.get("mbt_replays") and not reason:
             yield ctx.finding("mbt", where, "mbt_replays も mbt_excluded_reason も無い")
         elif link.get("mbt_replays"):
             for run, spec in run_specs.items():
-                bare = run.split("::", 1)[-1]
-                if spec not in covered_specs and bare not in reason and run not in reason:
+                if spec not in covered_specs and run not in reason:
                     yield ctx.finding("mbt", f"{where}.{run}", f"{run} の仕様 {spec!r} に対応する mbt_replays が無い")
         for test in link.get("rust_tests") or []:
             yield from _check_rust_test(ctx, where, test)
