@@ -36,6 +36,7 @@ module event_stream_subchannel {
     | BugAcceptNullUnsubscribe({ channel: Channel })
     | BugAcceptNullUnsubscribeAll
     | BugUnsubscribeKeepsSubclass({ who: Subscriber, channel: Channel })
+    | BugUnsubscribeKeepsTarget({ who: Subscriber, channel: Channel })
     | BugUnsubscribeRemovesOtherBranch({ who: Subscriber, channel: Channel })
     | BugUnsubscribeSubclassRemovesSuper({ who: Subscriber })
     | BugUnsubscribeAllKeepsSubclass({ who: Subscriber })
@@ -130,7 +131,9 @@ module event_stream_subchannel {
     | At => ({ ...st, at: true, atSub: true }, not(st.at) or not(st.atSub))
     | Bt => ({ ...st, bt: true, btSub: true }, not(st.bt) or not(st.btSub))
     | Cc => ({ ...st, cc: true, ccSub: true }, not(st.cc) or not(st.ccSub))
-    | CcAtBt => ({ ...st, directSub: true }, not(effectiveCcAtBtSub(st)))
+    | CcAtBt =>
+      if (effectiveCcAtBtSub(st)) (st, false)
+      else ({ ...st, directSub: true }, true)
   }
 
   pure def applyUnsubscribeSub(st: SubState, ch: Channel): (SubState, bool) = match ch {
@@ -149,6 +152,13 @@ module event_stream_subchannel {
 
   pure def subCleared(st: SubState): bool =
     not(st.at) and not(st.bt) and not(st.cc) and not(effectiveCcAtBtSub(st))
+
+  pure def targetCleared(st: SubState, ch: Channel): bool = match ch {
+    | At => not(st.at) and not(st.atSub)
+    | Bt => not(st.bt) and not(st.btSub)
+    | Cc => not(st.cc) and not(st.ccSub)
+    | CcAtBt => not(effectiveCcAtBtSub(st))
+  }
 
   pure def otherBranchesPreserved(cur: SubState, prev: SubState, ch: Channel): bool = match ch {
     | At => cur.bt == prev.bt and cur.btSub == prev.btSub and cur.cc == prev.cc and cur.ccSub == prev.ccSub
@@ -249,6 +259,11 @@ module event_stream_subchannel {
       BugUnsubscribeKeepsSubclass({ who: who, channel: ch }))
   }
 
+  // Negative control (GAP-ES-009): unsubscribe(who, ch) returns true without clearing target ch.
+  action bugUnsubscribeKeepsTarget(who: Subscriber, ch: Channel): bool =
+    record(subs, { outcome: Changed({ value: true }), delivered: Set(), mutated: false },
+      BugUnsubscribeKeepsTarget({ who: who, channel: ch }))
+
   // Negative control (GAP-ES-009): unsubscribe(who, Cc) also removes who from Bt's CcAtBt branch.
   action bugUnsubscribeRemovesOtherBranch(who: Subscriber, ch: Channel): bool = {
     val res = applyUnsubscribeSub(getSub(subs, who), ch)
@@ -307,6 +322,15 @@ module event_stream_subchannel {
   val inheritedSubclassBoundedBySuper =
     subBounded(subs.a1) and subBounded(subs.a2) and subBounded(subs.a3) and subBounded(subs.a4)
 
+  val targetChannelClearedOnUnsubscribe = match lastAction {
+    | Unsubscribe(u) => match u.who {
+        | NullSubscriber => true
+        | Present(p) => targetCleared(getSub(subs, p.who), u.channel)
+      }
+    | BugUnsubscribeKeepsTarget(b) => targetCleared(getSub(subs, b.who), b.channel)
+    | _ => true
+  }
+
   val unrelatedBranchesPreservedOnUnsubscribe = match lastAction {
     | Unsubscribe(u) => match u.who {
         | NullSubscriber => true
@@ -356,6 +380,7 @@ module event_stream_subchannel {
   val invariant =
     nullArgumentsAreRejected
       and inheritedSubclassBoundedBySuper
+      and targetChannelClearedOnUnsubscribe
       and unrelatedBranchesPreservedOnUnsubscribe
       and superclassPreservedOnSubclassUnsubscribe
       and unsubscribeAllClearsSubscriber
@@ -378,9 +403,13 @@ module event_stream_subchannel {
       .expect(observed.outcome == Changed({ value: true }) and invariant)
       .then(unsubscribe(NullSubscriber, Cc))
       .expect(observed.outcome == RejectedNullSubscriber and not(observed.mutated) and invariant)
+      .then(publish(CcAtBt))
+      .expect(observed.delivered == Set(A1) and invariant)
       .then(unsubscribeAll(NullSubscriber))
       .expect(observed.outcome == RejectedNullSubscriber and not(observed.mutated) and invariant)
       .then(publish(Cc))
+      .expect(observed.delivered == Set(A1) and invariant)
+      .then(publish(CcAtBt))
       .expect(observed.delivered == Set(A1) and invariant)
 
   // GAP-ES-009: EventStreamSpec.scala:221-241 ("update on unsubscribe").
@@ -457,6 +486,36 @@ module event_stream_subchannel {
       .then(unsubscribe(Present({ who: A3 }), Cc))
       .expect(observed.outcome == Changed({ value: true }) and invariant)
 
+  // GAP-ES-009: Unsubscribing an unsubscribed sibling supertype neither reports
+  // a change nor resurrects a previously unsubscribed subclass, and re-subscribing
+  // a supertype restores its own subclass branch independently of other branches.
+  run subchannelMultiParentBranchIsolationTest =
+    init
+      .then(subscribe(Present({ who: A1 }), Bt))
+      .expect(observed.outcome == Changed({ value: true }) and invariant)
+      .then(unsubscribe(Present({ who: A1 }), Cc))
+      .expect(observed.outcome == Changed({ value: false }) and invariant)
+      .then(publish(CcAtBt))
+      .expect(observed.delivered == Set(A1) and invariant)
+      .then(unsubscribe(Present({ who: A1 }), CcAtBt))
+      .expect(observed.outcome == Changed({ value: true }) and invariant)
+      .then(unsubscribe(Present({ who: A1 }), Cc))
+      .expect(observed.outcome == Changed({ value: false }) and invariant)
+      .then(publish(CcAtBt))
+      .expect(observed.delivered == Set() and invariant)
+      .then(subscribe(Present({ who: A1 }), At))
+      .expect(observed.outcome == Changed({ value: true }) and invariant)
+      .then(unsubscribe(Present({ who: A1 }), CcAtBt))
+      .expect(observed.outcome == Changed({ value: true }) and invariant)
+      .then(subscribe(Present({ who: A1 }), Bt))
+      .expect(observed.outcome == Changed({ value: true }) and invariant)
+      .then(subscribe(Present({ who: A1 }), At))
+      .expect(observed.outcome == Changed({ value: true }) and invariant)
+      .then(unsubscribe(Present({ who: A1 }), Bt))
+      .expect(observed.outcome == Changed({ value: true }) and invariant)
+      .then(publish(CcAtBt))
+      .expect(observed.delivered == Set(A1) and invariant)
+
   // Negative controls: one per leaf invariant.
   run bugAcceptNullSubscribeBreaksInvariantTest =
     init
@@ -480,6 +539,15 @@ module event_stream_subchannel {
       .expect(not(inheritedSubclassBoundedBySuper) and not(invariant))
       .then(publish(CcAtBt))
       .expect(observed.delivered == Set(A3))
+
+  run bugUnsubscribeKeepsTargetBreaksInvariantTest =
+    init
+      .then(subscribe(Present({ who: A1 }), At))
+      .then(subscribe(Present({ who: A1 }), Bt))
+      .then(bugUnsubscribeKeepsTarget(A1, At))
+      .expect(not(targetChannelClearedOnUnsubscribe) and not(invariant))
+      .then(publish(At))
+      .expect(observed.delivered == Set(A1))
 
   run bugUnsubscribeRemovesOtherBranchBreaksInvariantTest =
     init

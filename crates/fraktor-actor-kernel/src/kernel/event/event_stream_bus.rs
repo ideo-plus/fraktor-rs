@@ -255,9 +255,17 @@ impl EventStreamBusWeak {
   }
 }
 
+type InheritedBranches = Vec<(EventClass, Vec<ActorRef>)>;
+type ChannelEntry = (EventClass, Vec<ActorRef>, InheritedBranches);
+
 /// The channels of a bus and the subclass links declared on it.
+///
+/// Each channel stores its direct subscribers and the subscribers inherited
+/// through each direct parent branch, mirroring Pekko's `SubclassifiedIndex`
+/// so removing a subscriber from one supertype branch neither drops nor
+/// resurrects another branch.
 struct BusState {
-  channels: Vec<(EventClass, Vec<ActorRef>)>,
+  channels: Vec<ChannelEntry>,
   subclass_links: Vec<(EventClass, EventClass)>,
   debug: bool,
   notices_in_flight: usize,
@@ -284,35 +292,43 @@ impl BusState {
   /// the subscribers of the new parent's channel, plus the seed of a channel
   /// created by this declaration. The older parents are not re-read, so a
   /// subscriber explicitly removed from `child` is not brought back by an
-  /// unrelated link. The same set is then pushed directly into every
-  /// descendant channel, so the order in which descendants are visited does
-  /// not affect the result: a deep descendant receives the new subscribers
-  /// even when its channel was created before its parent's.
+  /// unrelated link. Descendants are updated in parent-first order so a deep
+  /// descendant receives the new subscribers even when its channel was created
+  /// before its parent's.
   fn propagate_subclass_link(&mut self, child: EventClass, new_parent: EventClass) {
     self.ensure(new_parent);
     let before = self.channel(child);
     self.ensure(child);
     let contributed = self.channel(new_parent);
-    let Some(index) = self.channel_index(child) else {
-      return;
-    };
     for subscriber in contributed {
-      push_unique(&mut self.channels[index].1, subscriber);
+      self.insert_inherited(child, new_parent, &subscriber);
     }
     let added: Vec<ActorRef> =
-      self.channels[index].1.iter().filter(|subscriber| !before.contains(subscriber)).cloned().collect();
-    let descendants = self.descendants_of(child);
+      self.channel(child).into_iter().filter(|subscriber| !before.contains(subscriber)).collect();
+    if added.is_empty() {
+      return;
+    }
+    let mut descendants = self.descendants_of(child);
+    descendants.sort_by_key(|known| self.ancestors(*known).len());
     for descendant in descendants {
-      let Some(descendant_index) = self.channel_index(descendant) else {
-        continue;
-      };
-      for subscriber in &added {
-        push_unique(&mut self.channels[descendant_index].1, subscriber.clone());
+      let parents: Vec<EventClass> = self
+        .direct_parents(descendant)
+        .into_iter()
+        .filter(|parent| *parent == child || self.is_descendant_of(*parent, child))
+        .collect();
+      for parent in parents {
+        let parent_subs = self.channel(parent);
+        for subscriber in &added {
+          if parent_subs.contains(subscriber) {
+            self.insert_inherited(descendant, parent, subscriber);
+          }
+        }
       }
     }
   }
 
-  /// Returns the parents that `class` directly declares, plus `any`.
+  /// Returns the parents that `class` directly declares, or `any` when `class`
+  /// has no declared parent.
   ///
   /// This is the "most specific known super-class" set that Pekko's
   /// `SubclassifiedIndex.innerAddKey` inherits from. `any` stands for the root
@@ -326,7 +342,7 @@ impl BusState {
       }
     }
     let any = EventClass::any();
-    if class != any && !parents.contains(&any) {
+    if class != any && parents.is_empty() {
       parents.push(any);
     }
     parents
@@ -351,14 +367,24 @@ impl BusState {
   }
 
   fn channel_index(&self, class: EventClass) -> Option<usize> {
-    self.channels.iter().position(|(known, _)| *known == class)
+    self.channels.iter().position(|(known, _, _)| *known == class)
   }
 
   fn channel(&self, class: EventClass) -> Vec<ActorRef> {
-    match self.channel_index(class) {
-      | Some(index) => self.channels[index].1.clone(),
-      | None => Vec::new(),
+    let Some(index) = self.channel_index(class) else {
+      return Vec::new();
+    };
+    let (_, own, inherited) = &self.channels[index];
+    let mut result = Vec::new();
+    for subscriber in own {
+      push_unique(&mut result, subscriber.clone());
     }
+    for (_, subscribers) in inherited {
+      for subscriber in subscribers {
+        push_unique(&mut result, subscriber.clone());
+      }
+    }
+    result
   }
 
   /// Creates the channel of `class` when it is unknown, seeded with the
@@ -372,15 +398,14 @@ impl BusState {
       return index;
     }
     let index = self.channels.len();
-    self.channels.push((class, Vec::new()));
-    let mut inherited = Vec::new();
+    self.channels.push((class, Vec::new(), Vec::new()));
     for parent in self.direct_parents(class) {
       self.ensure(parent);
-      for subscriber in self.channel(parent) {
-        push_unique(&mut inherited, subscriber);
+      let inherited = self.channel(parent);
+      if !inherited.is_empty() {
+        self.channels[index].2.push((parent, inherited));
       }
     }
-    self.channels[index].1 = inherited;
     index
   }
 
@@ -388,74 +413,137 @@ impl BusState {
     self
       .channels
       .iter()
-      .map(|(known, _)| *known)
+      .map(|(known, _, _)| *known)
       .filter(|known| *known != class && self.is_descendant_of(*known, class))
       .collect()
   }
 
-  fn insert(&mut self, class: EventClass, subscriber: &ActorRef) -> bool {
+  fn insert_own(&mut self, class: EventClass, subscriber: &ActorRef) -> bool {
     let index = self.ensure(class);
-    if self.channels[index].1.iter().any(|existing| existing == subscriber) {
+    let own = &mut self.channels[index].1;
+    if own.iter().any(|existing| existing == subscriber) {
       return false;
     }
-    self.channels[index].1.push(subscriber.clone());
+    own.push(subscriber.clone());
     true
   }
 
-  fn remove(&mut self, class: EventClass, subscriber: &ActorRef) -> bool {
+  fn insert_inherited(&mut self, class: EventClass, parent: EventClass, subscriber: &ActorRef) -> bool {
+    let index = self.ensure(class);
+    let inherited = &mut self.channels[index].2;
+    if let Some((_, subscribers)) = inherited.iter_mut().find(|(p, _)| *p == parent) {
+      if subscribers.iter().any(|existing| existing == subscriber) {
+        return false;
+      }
+      subscribers.push(subscriber.clone());
+      return true;
+    }
+    inherited.push((parent, alloc::vec![subscriber.clone()]));
+    true
+  }
+
+  fn remove_own(&mut self, class: EventClass, subscriber: &ActorRef) -> bool {
     let Some(index) = self.channel_index(class) else {
       return false;
     };
-    let before = self.channels[index].1.len();
-    self.channels[index].1.retain(|existing| existing != subscriber);
-    self.channels[index].1.len() != before
+    let own = &mut self.channels[index].1;
+    let before = own.len();
+    own.retain(|existing| existing != subscriber);
+    own.len() != before
+  }
+
+  fn remove_inherited(&mut self, class: EventClass, parent: EventClass, subscriber: &ActorRef) -> bool {
+    let Some(index) = self.channel_index(class) else {
+      return false;
+    };
+    let inherited = &mut self.channels[index].2;
+    let Some((_, subscribers)) = inherited.iter_mut().find(|(p, _)| *p == parent) else {
+      return false;
+    };
+    let before = subscribers.len();
+    subscribers.retain(|existing| existing != subscriber);
+    subscribers.len() != before
+  }
+
+  fn remove_all_from_channel(&mut self, class: EventClass, subscriber: &ActorRef) -> bool {
+    let Some(index) = self.channel_index(class) else {
+      return false;
+    };
+    let (_, own, inherited) = &mut self.channels[index];
+    let before_own = own.len();
+    own.retain(|existing| existing != subscriber);
+    let mut changed = own.len() != before_own;
+    for (_, subscribers) in inherited.iter_mut() {
+      let before = subscribers.len();
+      subscribers.retain(|existing| existing != subscriber);
+      changed |= subscribers.len() != before;
+    }
+    changed
   }
 
   fn subscribe(&mut self, subscriber: &ActorRef, class: EventClass) -> bool {
     self.ensure(class);
-    let mut changed = self.insert(class, subscriber);
-    for descendant in self.descendants_of(class) {
-      changed |= self.insert(descendant, subscriber);
+    let mut changed = if self.channel(class).contains(subscriber) { false } else { self.insert_own(class, subscriber) };
+    let mut descendants = self.descendants_of(class);
+    descendants.sort_by_key(|known| self.ancestors(*known).len());
+    for descendant in descendants {
+      let parents: Vec<EventClass> = self
+        .direct_parents(descendant)
+        .into_iter()
+        .filter(|parent| *parent == class || self.is_descendant_of(*parent, class))
+        .collect();
+      for parent in parents {
+        changed |= self.insert_inherited(descendant, parent, subscriber);
+      }
     }
     changed
   }
 
   fn unsubscribe(&mut self, subscriber: &ActorRef, class: EventClass) -> bool {
     self.ensure(class);
-    let mut changed = self.remove(class, subscriber);
+    let mut changed = self.remove_all_from_channel(class, subscriber);
     let mut descendants = self.descendants_of(class);
-    // Parents before their descendants, so a re-derived child reads the
-    // already-updated cache of a parent that is itself under `class`.
     descendants.sort_by_key(|known| self.ancestors(*known).len());
     for descendant in descendants {
-      changed |= self.remove(descendant, subscriber);
-      // Mirrors `SubclassifiedIndex.removeValue` re-deriving each changed key
-      // from the remaining paths: the subscriber returns when another direct
-      // super-class channel still holds it.
-      let restored =
-        self.direct_parents(descendant).into_iter().any(|parent| self.channel(parent).contains(subscriber));
-      if restored {
-        changed |= self.insert(descendant, subscriber);
+      changed |= self.remove_own(descendant, subscriber);
+      let parents: Vec<EventClass> = self
+        .direct_parents(descendant)
+        .into_iter()
+        .filter(|parent| *parent == class || self.is_descendant_of(*parent, class))
+        .collect();
+      for parent in parents {
+        changed |= self.remove_inherited(descendant, parent, subscriber);
       }
     }
     changed
   }
 
   fn unsubscribe_all(&mut self, subscriber: &ActorRef) {
-    for (_, subscribers) in &mut self.channels {
-      subscribers.retain(|existing| existing != subscriber);
+    for (_, own, inherited) in &mut self.channels {
+      own.retain(|existing| existing != subscriber);
+      for (_, subscribers) in inherited.iter_mut() {
+        subscribers.retain(|existing| existing != subscriber);
+      }
     }
   }
 
   fn has_subscriptions(&self, subscriber: &ActorRef) -> bool {
-    self.channels.iter().any(|(_, subscribers)| subscribers.iter().any(|existing| existing == subscriber))
+    self.channels.iter().any(|(_, own, inherited)| {
+      own.iter().any(|existing| existing == subscriber)
+        || inherited.iter().any(|(_, subscribers)| subscribers.iter().any(|existing| existing == subscriber))
+    })
   }
 
   fn subscribers(&self) -> Vec<ActorRef> {
     let mut all = Vec::new();
-    for (_, subscribers) in &self.channels {
-      for subscriber in subscribers {
+    for (_, own, inherited) in &self.channels {
+      for subscriber in own {
         push_unique(&mut all, subscriber.clone());
+      }
+      for (_, subscribers) in inherited {
+        for subscriber in subscribers {
+          push_unique(&mut all, subscriber.clone());
+        }
       }
     }
     all

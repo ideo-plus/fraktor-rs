@@ -16,7 +16,7 @@
 
 //! Replays the named runs of `specs/event_stream_subchannel.qnt` on `EventStream`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 
@@ -67,10 +67,12 @@ struct Traces {
   subchannel_update_on_unsubscribe_test: Vec<Step>,
   subchannel_update_on_unsubscribe_all_test: Vec<Step>,
   subchannel_unsubscribe_classes_with_trait_test: Vec<Step>,
+  subchannel_multi_parent_branch_isolation_test: Vec<Step>,
   bug_accept_null_subscribe_breaks_invariant_test: Vec<Step>,
   bug_accept_null_unsubscribe_breaks_invariant_test: Vec<Step>,
   bug_accept_null_unsubscribe_all_breaks_invariant_test: Vec<Step>,
   bug_unsubscribe_keeps_subclass_breaks_invariant_test: Vec<Step>,
+  bug_unsubscribe_keeps_target_breaks_invariant_test: Vec<Step>,
   bug_unsubscribe_removes_other_branch_breaks_invariant_test: Vec<Step>,
   bug_unsubscribe_subclass_removes_super_breaks_invariant_test: Vec<Step>,
   bug_unsubscribe_all_keeps_subclass_breaks_invariant_test: Vec<Step>,
@@ -82,8 +84,8 @@ struct Difference {
   action: String,
   model_outcome: Outcome,
   actual_outcome: Outcome,
-  model_delivered: BTreeSet<Subscriber>,
-  actual_delivered: BTreeSet<Subscriber>,
+  model_delivered: BTreeMap<Subscriber, usize>,
+  actual_delivered: BTreeMap<Subscriber, usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -173,11 +175,15 @@ fn build_system() -> ActorSystem {
   ActorSystem::with_setup("eventStreamSubchannel", Arc::new(ChannelBoundary::new()), setup)
 }
 
-fn make_receiver(system: &mut ActorSystem, who: Subscriber, seen: &Arc<Mutex<BTreeSet<Subscriber>>>) -> ActorRef {
+fn make_receiver(
+  system: &mut ActorSystem,
+  who: Subscriber,
+  seen: &Arc<Mutex<BTreeMap<Subscriber, usize>>>,
+) -> ActorRef {
   let name = format!("sub-{who:?}");
   let seen = Arc::clone(seen);
   system.function_ref(&name, move |_: Option<&ActorRef>, _: Message| {
-    seen.lock().unwrap().insert(who);
+    *seen.lock().unwrap().entry(who).or_insert(0) += 1;
   })
 }
 
@@ -252,6 +258,7 @@ fn execute_action(bus: &EventStream, refs: &[ActorRef; 4], action: &str) -> Outc
   }
   if let Some(inner) = action
     .strip_prefix("bugUnsubscribeKeepsSubclass(")
+    .or_else(|| action.strip_prefix("bugUnsubscribeKeepsTarget("))
     .or_else(|| action.strip_prefix("bugUnsubscribeRemovesOtherBranch("))
     .and_then(|s| s.strip_suffix(')'))
   {
@@ -291,7 +298,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
   bus.declare_subclass::<CcAtBt, At>();
   bus.declare_subclass::<CcAtBt, Bt>();
 
-  let seen = Arc::new(Mutex::new(BTreeSet::new()));
+  let seen = Arc::new(Mutex::new(BTreeMap::new()));
   let refs = [
     make_receiver(&mut system, Subscriber::A1, &seen),
     make_receiver(&mut system, Subscriber::A2, &seen),
@@ -303,12 +310,14 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
     let actual_outcome = execute_action(&bus, &refs, &step.action);
     system.run_until_idle();
     let actual_delivered = std::mem::take(&mut *seen.lock().unwrap());
-    if actual_outcome != step.observed.outcome || actual_delivered != step.observed.delivered {
+    let model_delivered: BTreeMap<Subscriber, usize> =
+      step.observed.delivered.iter().map(|&subscriber| (subscriber, 1)).collect();
+    if actual_outcome != step.observed.outcome || actual_delivered != model_delivered {
       return Err(Difference {
         action: step.action.clone(),
         model_outcome: step.observed.outcome,
         actual_outcome,
-        model_delivered: step.observed.delivered.clone(),
+        model_delivered,
         actual_delivered,
       });
     }
@@ -325,6 +334,7 @@ fn event_stream_subchannel_replays_positive_runs() {
     traces.subchannel_update_on_unsubscribe_test,
     traces.subchannel_update_on_unsubscribe_all_test,
     traces.subchannel_unsubscribe_classes_with_trait_test,
+    traces.subchannel_multi_parent_branch_isolation_test,
   ] {
     assert!(!trace.is_empty());
     replay(&trace).unwrap();
@@ -367,7 +377,17 @@ fn event_stream_subchannel_rejects_unsubscribe_keeps_subclass() {
     itf::from_str(include_str!("event_stream_subchannel_unsubscribe_keeps_subclass_traces.json")).unwrap();
   let diff = replay(&traces.bug_unsubscribe_keeps_subclass_breaks_invariant_test).unwrap_err();
   assert_eq!(diff.action, "publish(CcAtBt)");
-  assert_eq!(diff.model_delivered, BTreeSet::from([Subscriber::A3]));
+  assert_eq!(diff.model_delivered, BTreeMap::from([(Subscriber::A3, 1)]));
+  assert!(diff.actual_delivered.is_empty());
+}
+
+#[test]
+fn event_stream_subchannel_rejects_unsubscribe_keeps_target() {
+  let traces: Traces =
+    itf::from_str(include_str!("event_stream_subchannel_unsubscribe_keeps_target_traces.json")).unwrap();
+  let diff = replay(&traces.bug_unsubscribe_keeps_target_breaks_invariant_test).unwrap_err();
+  assert_eq!(diff.action, "publish(At)");
+  assert_eq!(diff.model_delivered, BTreeMap::from([(Subscriber::A1, 1)]));
   assert!(diff.actual_delivered.is_empty());
 }
 
@@ -378,7 +398,7 @@ fn event_stream_subchannel_rejects_unsubscribe_removes_other_branch() {
   let diff = replay(&traces.bug_unsubscribe_removes_other_branch_breaks_invariant_test).unwrap_err();
   assert_eq!(diff.action, "publish(CcAtBt)");
   assert!(diff.model_delivered.is_empty());
-  assert_eq!(diff.actual_delivered, BTreeSet::from([Subscriber::A2]));
+  assert_eq!(diff.actual_delivered, BTreeMap::from([(Subscriber::A2, 1)]));
 }
 
 #[test]
@@ -388,7 +408,7 @@ fn event_stream_subchannel_rejects_unsubscribe_subclass_removes_super() {
   let diff = replay(&traces.bug_unsubscribe_subclass_removes_super_breaks_invariant_test).unwrap_err();
   assert_eq!(diff.action, "publish(Cc)");
   assert!(diff.model_delivered.is_empty());
-  assert_eq!(diff.actual_delivered, BTreeSet::from([Subscriber::A3]));
+  assert_eq!(diff.actual_delivered, BTreeMap::from([(Subscriber::A3, 1)]));
 }
 
 #[test]
@@ -397,7 +417,7 @@ fn event_stream_subchannel_rejects_unsubscribe_all_keeps_subclass() {
     itf::from_str(include_str!("event_stream_subchannel_unsubscribe_all_keeps_subclass_traces.json")).unwrap();
   let diff = replay(&traces.bug_unsubscribe_all_keeps_subclass_breaks_invariant_test).unwrap_err();
   assert_eq!(diff.action, "publish(CcAtBt)");
-  assert_eq!(diff.model_delivered, BTreeSet::from([Subscriber::A3]));
+  assert_eq!(diff.model_delivered, BTreeMap::from([(Subscriber::A3, 1)]));
   assert!(diff.actual_delivered.is_empty());
 }
 
@@ -407,6 +427,6 @@ fn event_stream_subchannel_rejects_publish_delivers_stale() {
     itf::from_str(include_str!("event_stream_subchannel_publish_delivers_stale_traces.json")).unwrap();
   let diff = replay(&traces.bug_publish_delivers_stale_breaks_invariant_test).unwrap_err();
   assert_eq!(diff.action, "bugPublishDeliversStale(At, A3)");
-  assert_eq!(diff.model_delivered, BTreeSet::from([Subscriber::A1, Subscriber::A3]));
-  assert_eq!(diff.actual_delivered, BTreeSet::from([Subscriber::A1]));
+  assert_eq!(diff.model_delivered, BTreeMap::from([(Subscriber::A1, 1), (Subscriber::A3, 1)]));
+  assert_eq!(diff.actual_delivered, BTreeMap::from([(Subscriber::A1, 1)]));
 }

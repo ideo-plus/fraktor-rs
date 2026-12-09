@@ -12,6 +12,7 @@ FIXTURE = actor_fixture(
         "subchannelUpdateOnUnsubscribeTest",
         "subchannelUpdateOnUnsubscribeAllTest",
         "subchannelUnsubscribeClassesWithTraitTest",
+        "subchannelMultiParentBranchIsolationTest",
     ),
     fields=("observed",),
     mutants=(
@@ -19,6 +20,7 @@ FIXTURE = actor_fixture(
         Mutant("accept_null_unsubscribe", (), ("bugAcceptNullUnsubscribeBreaksInvariantTest",)),
         Mutant("accept_null_unsubscribe_all", (), ("bugAcceptNullUnsubscribeAllBreaksInvariantTest",)),
         Mutant("unsubscribe_keeps_subclass", (), ("bugUnsubscribeKeepsSubclassBreaksInvariantTest",)),
+        Mutant("unsubscribe_keeps_target", (), ("bugUnsubscribeKeepsTargetBreaksInvariantTest",)),
         Mutant("unsubscribe_removes_other_branch", (), ("bugUnsubscribeRemovesOtherBranchBreaksInvariantTest",)),
         Mutant("unsubscribe_subclass_removes_super", (), ("bugUnsubscribeSubclassRemovesSuperBreaksInvariantTest",)),
         Mutant("unsubscribe_all_keeps_subclass", (), ("bugUnsubscribeAllKeepsSubclassBreaksInvariantTest",)),
