@@ -286,7 +286,7 @@ class Workflow(unittest.TestCase):
     def test_the_bots_of_the_job_and_of_the_script_agree(self):
         text = (ROOT / ".github/workflows/review-thread-resolution.yml").read_text(encoding="utf-8")
         self.assertIn("""contains(fromJSON('["coderabbitai", "cursor"]'), github.event.check_run.app.slug)""", text)
-        self.assertEqual(text.count("review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60"), 4)
+        self.assertEqual(text.count("review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60"), 6)
         self.assertIn("needs: [review-bots, refresh]", text)
         self.assertIn("select held", text)
         self.assertIn("select unheld", text)

@@ -1504,7 +1504,10 @@ class ExecutionHostLinkCheckRunners(unittest.TestCase):
 def rerun_finalize_problems(workflow: dict) -> list[str]:
     """Why a GITHUB_TOKEN rerun could leave Check unresolved comments pending (#2082)."""
     found = []
-    for job_id, dep_id in (("refresh-after-rerun", "sync-pr-ci"), ("refresh-selected-after-rerun", "sync-selected-pr-ci")):
+    for job_id, dep_id, recheck_id in (
+        ("refresh-after-rerun", "sync-pr-ci", "review-bots-recheck-after-rerun"),
+        ("refresh-selected-after-rerun", "sync-selected-pr-ci", "review-bots-recheck-selected-after-rerun"),
+    ):
         job = workflow["jobs"].get(job_id)
         if not job:
             found.append(f"{job_id}: missing")
@@ -1516,6 +1519,11 @@ def rerun_finalize_problems(workflow: dict) -> list[str]:
         group = str((job.get("concurrency") or {}).get("group", ""))
         if "review-thread-writer-pr-" not in group:
             found.append(f"{job_id}: missing PR writer concurrency queue")
+        recheck = workflow["jobs"].get(recheck_id)
+        if not recheck or job_id not in (recheck.get("needs") or []):
+            found.append(f"{recheck_id}: missing bot-wait recheck after {job_id}")
+        elif "review-thread-writer-pr-" not in str((recheck.get("concurrency") or {}).get("group", "")):
+            found.append(f"{recheck_id}: missing PR writer concurrency queue")
     return found
 
 
@@ -1545,6 +1553,19 @@ class ReviewCiSyncWorkflow(unittest.TestCase):
                 },
             }
             self.assertFalse(evaluate(condition, ctx), job_id)
+
+    def test_ten_minute_schedule_sweeps_resolved_prs_even_when_no_held_prs_selected(self):
+        condition = str(self.workflow["jobs"]["sync-selected-pr-ci"]["if"]).replace("!cancelled()", "true")
+        ctx_10m = {
+            "github": {"event_name": "schedule", "event": {"schedule": "*/10 * * * *"}},
+            "needs": {"select-prs": {"result": "success", "outputs": {"numbers": "[]"}}},
+        }
+        self.assertTrue(evaluate(condition, ctx_10m))
+        ctx_daily_empty = {
+            "github": {"event_name": "schedule", "event": {"schedule": "17 18 * * *"}},
+            "needs": {"select-prs": {"result": "success", "outputs": {"numbers": "[]"}}},
+        }
+        self.assertFalse(evaluate(condition, ctx_daily_empty))
 
     def test_rerun_deterministically_finalizes_status_without_waiting_for_other_checks(self):
         self.assertEqual(rerun_finalize_problems(self.workflow), [])

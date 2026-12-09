@@ -165,6 +165,23 @@ class CancelSafetyBoundaryTests(unittest.TestCase):
         self.assertEqual(github.cancelled, [])
         self.assertEqual(outcome.cancelled_ids, ())
 
+    def test_race_guard_rechecks_pr_state_before_each_cancel_call(self):
+        github = FakeGitHub(
+            states=[
+                make_pr(unresolved_threads=1, total_threads=1),
+                make_pr(unresolved_threads=1, total_threads=1),
+                make_pr(unresolved_threads=0, total_threads=1),
+            ],
+            runs=[
+                make_run(404, path=".github/workflows/main-pr-ci.yml"),
+                make_run(405, path=".github/workflows/quint-verify.yml"),
+            ],
+        )
+        outcome = sync_pr(github, 42, allow_rerun=True)
+        self.assertEqual(github.cancelled, [404])
+        self.assertEqual(outcome.cancelled_ids, (404,))
+        self.assertEqual(outcome.skipped_reason, "PR state changed during cancel")
+
 
 class NoChangeResolutionRerunTests(unittest.TestCase):
     def test_reruns_latest_cancelled_attempt_one_per_target_workflow(self):
@@ -176,6 +193,16 @@ class NoChangeResolutionRerunTests(unittest.TestCase):
             make_run(504, path=".github/workflows/lean-verify.yml", status="completed", conclusion="cancelled", run_attempt=1),
         ]
         self.assertEqual([r.id for r in runs_to_rerun(pr, runs)], [502, 503, 504])
+
+    def test_reruns_newer_cancelled_attempt_one_even_after_older_success_or_attempt_two(self):
+        pr = make_pr(unresolved_threads=0, total_threads=1)
+        runs = [
+            make_run(510, path=".github/workflows/main-pr-ci.yml", status="completed", conclusion="success", run_attempt=1),
+            make_run(511, path=".github/workflows/main-pr-ci.yml", status="completed", conclusion="cancelled", run_attempt=1),
+            make_run(512, path=".github/workflows/quint-verify.yml", status="completed", conclusion="failure", run_attempt=2),
+            make_run(513, path=".github/workflows/quint-verify.yml", status="completed", conclusion="cancelled", run_attempt=1),
+        ]
+        self.assertEqual([r.id for r in runs_to_rerun(pr, runs)], [511, 513])
 
     def test_idempotent_skips_workflow_already_reran_running_or_passed(self):
         pr = make_pr(unresolved_threads=0, total_threads=1)
@@ -326,6 +353,43 @@ class CliAndApiTests(unittest.TestCase):
         with mock.patch.object(client, "_run", side_effect=[json.dumps(page1), json.dumps(page2)]):
             pr = client.pr_state(42)
         self.assertEqual(pr, make_pr(number=42, unresolved_threads=2, total_threads=3))
+
+    def test_open_resolved_pr_numbers_filters_for_sweep(self):
+        payload = {
+            "data": {"repository": {"pullRequests": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [
+                    {
+                        "number": 10, "isInMergeQueue": False,
+                        "reviewThreads": {"totalCount": 2, "nodes": [{"isResolved": True}, {"isResolved": True}]},
+                        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+                    },
+                    {
+                        "number": 11, "isInMergeQueue": False,
+                        "reviewThreads": {"totalCount": 1, "nodes": [{"isResolved": True}]},
+                        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]},
+                    },
+                    {
+                        "number": 12, "isInMergeQueue": False,
+                        "reviewThreads": {"totalCount": 1, "nodes": [{"isResolved": False}]},
+                        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+                    },
+                    {
+                        "number": 13, "isInMergeQueue": True,
+                        "reviewThreads": {"totalCount": 1, "nodes": [{"isResolved": True}]},
+                        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+                    },
+                    {
+                        "number": 14, "isInMergeQueue": False,
+                        "reviewThreads": {"totalCount": 0, "nodes": []},
+                        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+                    },
+                ],
+            }}}
+        }
+        client = GhApiClient("ideo-plus/fraktor-rs")
+        with mock.patch.object(client, "_run", return_value=json.dumps(payload)):
+            self.assertEqual(client.open_resolved_pr_numbers(), [10])
 
 
 if __name__ == "__main__":

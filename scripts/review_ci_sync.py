@@ -54,6 +54,32 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
 """
 
 
+OPEN_PRS_QUERY = """
+query($owner: String!, $name: String!, $base: String!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: [OPEN], baseRefName: $base, first: 100, after: $cursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        isInMergeQueue
+        reviewThreads(first: 100) {
+          totalCount
+          nodes { isResolved }
+        }
+        commits(last: 1) {
+          nodes {
+            commit {
+              statusCheckRollup { state }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
 @dataclass(frozen=True)
 class PrState:
     number: int
@@ -145,17 +171,11 @@ def runs_to_rerun(pr: PrState, runs: list[WorkflowRun]) -> list[WorkflowRun]:
             by_workflow[run.path].append(run)
     selected: list[WorkflowRun] = []
     for group in by_workflow.values():
-        if any(
-            run.status in CANCELABLE_STATUSES or run.conclusion == "success" or run.run_attempt >= 2
-            for run in group
-        ):
+        if any(run.status in CANCELABLE_STATUSES for run in group):
             continue
-        cancelled = [
-            run for run in group
-            if run.status == "completed" and run.conclusion == "cancelled" and run.run_attempt == 1
-        ]
-        if cancelled:
-            selected.append(max(cancelled, key=lambda run: run.id))
+        latest = max(group, key=lambda run: run.id)
+        if latest.status == "completed" and latest.conclusion == "cancelled" and latest.run_attempt == 1:
+            selected.append(latest)
     return sorted(selected, key=lambda run: run.id)
 
 
@@ -167,38 +187,44 @@ def sync_pr(github: GitHubClient, pr_number: int, allow_rerun: bool) -> SyncOutc
 
     cancel_candidates = runs_to_cancel(pr, runs)
     if cancel_candidates:
-        fresh_pr = github.pr_state(pr_number)
-        confirmed = runs_to_cancel(fresh_pr, cancel_candidates)
-        if not confirmed:
-            return SyncOutcome(pr_number, fresh_pr.head_sha, (), (), "PR state changed before cancel")
         cancelled: list[int] = []
         failed: list[int] = []
-        for run in confirmed:
+        latest_head = pr.head_sha
+        for run in cancel_candidates:
+            fresh_pr = github.pr_state(pr_number)
+            latest_head = fresh_pr.head_sha
+            if not is_cancelable_run(fresh_pr, run):
+                if not cancelled and not failed:
+                    return SyncOutcome(pr_number, latest_head, (), (), "PR state changed before cancel")
+                return SyncOutcome(pr_number, latest_head, tuple(cancelled), (), "PR state changed during cancel", tuple(failed))
             try:
                 github.cancel_run(run.id)
                 cancelled.append(run.id)
             except subprocess.CalledProcessError as error:
                 failed.append(run.id)
                 print(f"::warning::PR #{pr_number} cancel run {run.id} failed: {error.stderr.strip()[:120]}")
-        return SyncOutcome(pr_number, fresh_pr.head_sha, tuple(cancelled), (), failed_ids=tuple(failed))
+        return SyncOutcome(pr_number, latest_head, tuple(cancelled), (), failed_ids=tuple(failed))
 
     if allow_rerun:
         rerun_candidates = runs_to_rerun(pr, runs)
         if rerun_candidates:
-            fresh_pr = github.pr_state(pr_number)
-            confirmed = runs_to_rerun(fresh_pr, rerun_candidates)
-            if not confirmed:
-                return SyncOutcome(pr_number, fresh_pr.head_sha, (), (), "PR state changed before rerun")
             reran: list[int] = []
             failed = []
-            for run in confirmed:
+            latest_head = pr.head_sha
+            for run in rerun_candidates:
+                fresh_pr = github.pr_state(pr_number)
+                latest_head = fresh_pr.head_sha
+                if not runs_to_rerun(fresh_pr, [run]):
+                    if not reran and not failed:
+                        return SyncOutcome(pr_number, latest_head, (), (), "PR state changed before rerun")
+                    return SyncOutcome(pr_number, latest_head, (), tuple(reran), "PR state changed during rerun", tuple(failed))
                 try:
                     github.rerun(run.id)
                     reran.append(run.id)
                 except subprocess.CalledProcessError as error:
                     failed.append(run.id)
                     print(f"::warning::PR #{pr_number} rerun {run.id} failed: {error.stderr.strip()[:120]}")
-            return SyncOutcome(pr_number, fresh_pr.head_sha, (), tuple(reran), failed_ids=tuple(failed))
+            return SyncOutcome(pr_number, latest_head, (), tuple(reran), failed_ids=tuple(failed))
 
     return SyncOutcome(pr_number, pr.head_sha, (), (), "no action needed")
 
@@ -266,6 +292,41 @@ class GhApiClient:
     def rerun(self, run_id: int) -> None:
         self._run("api", "-X", "POST", f"repos/{self.repo}/actions/runs/{run_id}/rerun")
 
+    def open_resolved_pr_numbers(self, base_branch: str = "main") -> list[int]:
+        """List open PRs with all visible threads resolved and non-green rollup (for 10m rerun sweep)."""
+        cursor: str | None = None
+        selected: list[int] = []
+        while True:
+            args = [
+                "api", "graphql",
+                "-f", f"query={OPEN_PRS_QUERY}",
+                "-F", f"owner={self.owner}",
+                "-F", f"name={self.name}",
+                "-F", f"base={base_branch}",
+            ]
+            if cursor:
+                args += ["-F", f"cursor={cursor}"]
+            payload = json.loads(self._run(*args))
+            prs = payload["data"]["repository"]["pullRequests"]
+            for node in prs["nodes"]:
+                if node.get("isInMergeQueue"):
+                    continue
+                threads = node.get("reviewThreads") or {}
+                total = int(threads.get("totalCount") or 0)
+                if total == 0:
+                    continue
+                if any(not t.get("isResolved") for t in threads.get("nodes") or []):
+                    continue
+                commit_nodes = (node.get("commits") or {}).get("nodes") or []
+                rollup = (commit_nodes[0].get("commit") or {}).get("statusCheckRollup") if commit_nodes else None
+                if rollup and rollup.get("state") == "SUCCESS":
+                    continue
+                selected.append(int(node["number"]))
+            if not prs["pageInfo"]["hasNextPage"]:
+                break
+            cursor = prs["pageInfo"]["endCursor"]
+        return selected
+
 
 def write_output(name: str, value: str) -> None:
     output = os.environ.get("GITHUB_OUTPUT")
@@ -292,6 +353,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prs-json", default="", help="JSON array of PR numbers to sync")
     parser.add_argument("--allow-rerun", action="store_true",
                         help="Allow rerunning cancelled attempt-1 runs when all threads are resolved")
+    parser.add_argument("--sweep-resolved", action="store_true",
+                        help="Also sweep open PRs whose threads are resolved and rollup is not SUCCESS")
+    parser.add_argument("--base-branch", default="main", help="Base branch for --sweep-resolved")
     args = parser.parse_args(argv)
 
     if not args.repo:
@@ -309,6 +373,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     client = GhApiClient(args.repo)
+    if args.sweep_resolved:
+        try:
+            swept = client.open_resolved_pr_numbers(base_branch=args.base_branch)
+        except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+            print(f"::warning::sweep-resolved skipped due to API read error: {error}")
+            swept = []
+        pr_numbers = list(dict.fromkeys([*pr_numbers, *swept]))
     total_cancelled = 0
     total_reran = 0
     reran_prs: list[str] = []
