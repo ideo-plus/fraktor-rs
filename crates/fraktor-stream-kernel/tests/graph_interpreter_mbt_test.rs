@@ -358,6 +358,81 @@ fn graph_interpreter_runs_replay() {
   exp3.cancelled_hits = 1;
   d3.assert_matches("w3:failure-propagated", exp3);
 
+  // Witness 3b (SCN-SGI-003): predecessor chases pull on an unrelated connection AND push to
+  // FailingIn; FailingIn fails -> interpreter-wide chase abort must NOT execute the unrelated
+  // chased pull in the same chase phase and must re-enqueue it onto the FIFO queue.
+  struct PushAndChaseOtherPullIn;
+  impl InHandler for PushAndChaseOtherPullIn {
+    fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+      let elem = cx.grab::<i32>(InletId::new(0))?;
+      cx.pull(InletId::new(1)).map_err(|_| StreamError::from_message("other pull failed"))?;
+      cx.push(OutletId::new(0), elem).map_err(|_| StreamError::from_message("forward push failed"))
+    }
+
+    fn on_upstream_finish(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+      Ok(())
+    }
+
+    fn on_upstream_failure(&mut self, cx: &mut StageContext<'_>, error: StreamError) -> Result<(), StreamError> {
+      cx.fail_stage(error);
+      Ok(())
+    }
+  }
+  struct NoopIn;
+  impl InHandler for NoopIn {
+    fn on_push(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+      Ok(())
+    }
+
+    fn on_upstream_finish(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+      Ok(())
+    }
+
+    fn on_upstream_failure(&mut self, _cx: &mut StageContext<'_>, _error: StreamError) -> Result<(), StreamError> {
+      Ok(())
+    }
+  }
+  let other_pulls = Arc::new(AtomicUsize::new(0));
+  let other_cancelled = Arc::new(AtomicUsize::new(0));
+  let main_pulls = Arc::new(AtomicUsize::new(0));
+  let main_cancelled = Arc::new(AtomicUsize::new(0));
+  let mut src_main = StageLogic::new(vec![], vec![0]);
+  src_main.set_out_handler(0, Box::new(SourceOut { cancelled: main_cancelled, pulls: main_pulls }));
+  let mut src_other = StageLogic::new(vec![], vec![1]);
+  src_other.set_out_handler(0, Box::new(SourceOut { cancelled: other_cancelled, pulls: other_pulls.clone() }));
+  let mut mid3b = StageLogic::new(vec![0, 1], vec![2]);
+  mid3b.set_in_handler(0, Box::new(PushAndChaseOtherPullIn));
+  mid3b.set_in_handler(1, Box::new(NoopIn));
+  mid3b.set_out_handler(0, Box::new(PassThroughOut));
+  let mut fail3b = StageLogic::new(vec![2], vec![3]);
+  fail3b.set_in_handler(0, Box::new(FailingIn(true)));
+  fail3b.set_out_handler(0, Box::new(PassThroughOut));
+  let rec3b = Arc::new(Mutex::new(Vec::new()));
+  let fail3b_hits = Arc::new(AtomicUsize::new(0));
+  let comp3b_hits = Arc::new(AtomicUsize::new(0));
+  let mut sink3b = StageLogic::new(vec![3], vec![]);
+  sink3b.set_in_handler(0, Box::new(SinkIn { received: rec3b, failed: fail3b_hits.clone(), completed: comp3b_hits }));
+  let mut interp3b = GraphInterpreter::new(
+    vec![src_main, src_other, mid3b, fail3b, sink3b],
+    vec![
+      Connection::new(Some((0, 0)), Some((2, 0))),
+      Connection::new(Some((1, 0)), Some((2, 1))),
+      Connection::new(Some((2, 0)), Some((3, 0))),
+      Connection::new(Some((3, 0)), Some((4, 0))),
+    ],
+  );
+  interp3b.init();
+  interp3b.with_stage_context(4, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
+  interp3b.execute(8);
+  assert_eq!(other_pulls.load(Ordering::SeqCst), 0);
+  interp3b.with_stage_context(0, |cx| cx.push(OutletId::new(0), 55_i32)).unwrap().unwrap();
+  assert_eq!(interp3b.execute(3), 3);
+  assert_eq!(other_pulls.load(Ordering::SeqCst), 0, "aborted chased pull must not run in same chase");
+  assert!(interp3b.is_suspended(), "re-enqueued chased pull must remain queued");
+  interp3b.execute(8);
+  assert_eq!(other_pulls.load(Ordering::SeqCst), 1, "re-enqueued chased pull must be delivered via queue");
+  assert_eq!(fail3b_hits.load(Ordering::SeqCst), 1);
+
   // Witness 4 (SCN-SGI-004): supervisionResumeRestartStopTest
   let err = StreamError::from_message("op-err");
   assert_eq!(SupervisionDecider::resuming().resolve_outcome(&err), SupervisionOutcome::DropAndPull);

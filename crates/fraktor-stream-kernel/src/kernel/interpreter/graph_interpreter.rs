@@ -234,6 +234,23 @@ impl GraphInterpreter {
     self.connections[conn_id].port_state()
   }
 
+  /// Runs a fallible external/async callback on `stage_id` through the interpreter's panic/error
+  /// boundary (`reportStageError` + `afterStageHasRun`).
+  pub fn invoke_stage_callback(
+    &mut self,
+    stage_id: usize,
+    action: impl FnOnce(&mut StageContext<'_>) -> Result<(), StreamError>,
+  ) {
+    if self.finished || self.stages[stage_id].is_finalized() {
+      return;
+    }
+    let outcome = self.run_stage_action(stage_id, action);
+    if let Err(error) = outcome {
+      self.report_stage_error(stage_id, error);
+    }
+    self.after_stage_has_run(stage_id);
+  }
+
   /// Runs an external operation inside `StageContext` for `stage_id`.
   pub fn with_stage_context<R>(
     &mut self,
@@ -349,15 +366,8 @@ impl GraphInterpreter {
       if self.stages[stage_id].is_finalized() {
         return;
       }
-      if let Some((elem, should_complete)) = self.stages[stage_id].pop_pending_emit(out_idx) {
-        let outcome = self.run_stage_action(stage_id, |cx| {
-          let outlet = OutletId::new(out_idx);
-          cx.push_any(outlet, elem).map_err(|_| StreamError::from_message("emit push protocol error"))?;
-          if should_complete {
-            cx.complete_now(outlet);
-          }
-          Ok(())
-        });
+      if self.stages[stage_id].has_pending_emit(out_idx) {
+        let outcome = self.run_stage_action(stage_id, |cx| cx.flush_one_pending_emit(OutletId::new(out_idx)));
         if let Err(error) = outcome {
           self.report_stage_error(stage_id, error);
         }

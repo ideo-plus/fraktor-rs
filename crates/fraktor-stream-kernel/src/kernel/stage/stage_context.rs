@@ -43,7 +43,7 @@ pub struct StageContext<'a> {
   out_connections: &'a [usize],
   shutdown: &'a mut ShutdownCounter,
   emitting: &'a mut [EmittingLifecycleState],
-  emit_queues: &'a mut [VecDeque<Box<dyn Any + Send>>],
+  emit_heads: &'a mut [Option<Box<dyn Any + Send>>],
   emit_iters: &'a mut [VecDeque<EmitIter>],
   pending_finalizations: &'a mut usize,
 }
@@ -59,7 +59,7 @@ impl<'a> StageContext<'a> {
     parts: StagePartsMut<'a>,
     pending_finalizations: &'a mut usize,
   ) -> Self {
-    let (in_connections, out_connections, shutdown, emitting, emit_queues, emit_iters) = parts;
+    let (in_connections, out_connections, shutdown, emitting, emit_heads, emit_iters) = parts;
     Self {
       connections,
       event_queue,
@@ -70,7 +70,7 @@ impl<'a> StageContext<'a> {
       out_connections,
       shutdown,
       emitting,
-      emit_queues,
+      emit_heads,
       emit_iters,
       pending_finalizations,
     }
@@ -121,15 +121,20 @@ impl<'a> StageContext<'a> {
     Ok(())
   }
 
-  /// Emits `element` on `outlet`, suspending in the emit queue if `outlet` is not yet available
-  /// (`GraphStage.scala:1241-1255`).
+  /// Emits `element` on `outlet`, suspending in the FIFO emit queue if `outlet` is not yet
+  /// available (`GraphStage.scala:1241-1255`).
   pub fn emit<T: Send + 'static>(&mut self, outlet: OutletId, element: T) -> Result<(), PortProtocolError> {
     let idx = outlet.index();
-    if self.is_available_out(outlet) && self.emit_queues[idx].is_empty() {
+    if self.is_available_out(outlet) && self.emit_heads[idx].is_none() {
       return self.push(outlet, element);
     }
     if !self.is_closed_out(outlet) {
-      self.emit_queues[idx].push_back(Box::new(element));
+      let boxed: Box<dyn Any + Send> = Box::new(element);
+      if self.emit_heads[idx].is_none() {
+        self.emit_heads[idx] = Some(boxed);
+      } else {
+        self.emit_iters[idx].push_back(Box::new(core::iter::once(boxed)));
+      }
       if let Some(next) = self.emitting[idx].start_emitting() {
         self.emitting[idx] = next;
       }
@@ -137,8 +142,8 @@ impl<'a> StageContext<'a> {
     Ok(())
   }
 
-  /// Emits multiple elements on `outlet`, consuming the iterator lazily on demand as downstream
-  /// pulls (`GraphStage.scala:1147-1232`).
+  /// Emits multiple elements on `outlet`, consuming the iterator lazily on demand in FIFO order
+  /// with any interleaved `emit` calls (`GraphStage.scala:1147-1232`).
   pub fn emit_multiple<T, I>(&mut self, outlet: OutletId, elements: I) -> Result<(), PortProtocolError>
   where
     T: Send + 'static,
@@ -151,8 +156,14 @@ impl<'a> StageContext<'a> {
       if !self.is_closed_out(outlet) {
         if let Some(second) = iter.next() {
           let idx = outlet.index();
-          self.emit_queues[idx].push_back(Box::new(second));
-          self.emit_iters[idx].push_back(Box::new(iter.map(|e| Box::new(e) as Box<dyn Any + Send>)));
+          let second_box: Box<dyn Any + Send> = Box::new(second);
+          let rest = iter.map(|e| Box::new(e) as Box<dyn Any + Send>);
+          if self.emit_heads[idx].is_none() {
+            self.emit_heads[idx] = Some(second_box);
+            self.emit_iters[idx].push_back(Box::new(rest));
+          } else {
+            self.emit_iters[idx].push_back(Box::new(core::iter::once(second_box).chain(rest)));
+          }
           if let Some(next) = self.emitting[idx].start_emitting() {
             self.emitting[idx] = next;
           }
@@ -162,10 +173,34 @@ impl<'a> StageContext<'a> {
     Ok(())
   }
 
+  pub(crate) fn flush_one_pending_emit(&mut self, outlet: OutletId) -> Result<(), StreamError> {
+    let idx = outlet.index();
+    let Some(elem) = self.emit_heads[idx].take() else {
+      return Ok(());
+    };
+    self.push_any(outlet, elem).map_err(|_| StreamError::from_message("emit push protocol error"))?;
+    while let Some(front_iter) = self.emit_iters[idx].front_mut() {
+      if let Some(next_elem) = front_iter.next() {
+        self.emit_heads[idx] = Some(next_elem);
+        break;
+      }
+      self.emit_iters[idx].pop_front();
+    }
+    if self.emit_heads[idx].is_none() {
+      let next = self.emitting[idx].on_flush_emit();
+      let closed = next.out_closed;
+      self.emitting[idx] = next;
+      if closed {
+        self.complete_now(outlet);
+      }
+    }
+    Ok(())
+  }
+
   /// Aborts any pending suspended emissions on `outlet` (`GraphStage.scala:1266-1270`).
   pub fn abort_emitting(&mut self, outlet: OutletId) {
     let idx = outlet.index();
-    self.emit_queues[idx].clear();
+    self.emit_heads[idx] = None;
     self.emit_iters[idx].clear();
     self.emitting[idx].pending_emit = false;
     self.emitting[idx].deferred_complete = false;
@@ -219,7 +254,7 @@ impl<'a> StageContext<'a> {
   /// (`GraphInterpreter.scala:900-917`).
   pub fn fail(&mut self, outlet: OutletId, error: StreamError) {
     let idx = outlet.index();
-    self.emit_queues[idx].clear();
+    self.emit_heads[idx] = None;
     self.emit_iters[idx].clear();
     self.emitting[idx] = self.emitting[idx].on_fail_stage();
     let conn_id = self.out_connections[idx];

@@ -309,7 +309,6 @@ version = "0.0.0"
 dependencies = [
  "fraktor-actor",
  "fraktor-stream-kernel",
- "fraktor-stream-kernel-domain",
 ]
 
 [[package]]

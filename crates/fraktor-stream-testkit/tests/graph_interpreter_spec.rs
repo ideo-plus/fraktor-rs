@@ -30,7 +30,6 @@ use fraktor_stream_kernel::kernel::{
   stage::{InHandler, OutHandler, StageContext, StageLogic},
   supervision::SupervisionDecider,
 };
-use fraktor_stream_kernel_domain::supervision::SupervisionDirective;
 use fraktor_stream_testkit::testkit::{GraphInterpreterSpecKit, InterpreterTestEvent};
 
 struct IdentityIn;
@@ -170,6 +169,8 @@ impl InHandler for ZipIn {
       let a = cx.grab::<i32>(InletId::new(0))?;
       let b = cx.grab::<i32>(InletId::new(1))?;
       cx.push(OutletId::new(0), (a, b)).map_err(|_| StreamError::from_message("zip push failed"))?;
+      cx.pull(InletId::new(0)).map_err(|_| StreamError::from_message("zip re-pull 0 failed"))?;
+      cx.pull(InletId::new(1)).map_err(|_| StreamError::from_message("zip re-pull 1 failed"))?;
     }
     Ok(())
   }
@@ -234,7 +235,11 @@ fn implement_zip_operator() {
   kit.push_upstream(0, 10_i32, 16);
   assert!(kit.last_events().is_empty());
   kit.push_upstream(1, 20_i32, 16);
-  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::OnNext(String::from("d0"), String::from("(10, 20)"))]);
+  let evs = kit.last_events();
+  assert_eq!(evs.len(), 3);
+  assert!(evs.contains(&InterpreterTestEvent::OnNext(String::from("d0"), String::from("(10, 20)"))));
+  assert!(evs.contains(&InterpreterTestEvent::RequestOne(String::from("u0"))));
+  assert!(evs.contains(&InterpreterTestEvent::RequestOne(String::from("u1"))));
 }
 
 struct BroadcastIn;
@@ -302,6 +307,7 @@ fn implement_broadcast_operator() {
   kit.clear_events();
   kit.push_upstream(0, 42_i32, 16);
   let evs = kit.last_events();
+  assert_eq!(evs.len(), 2);
   assert!(evs.contains(&InterpreterTestEvent::OnNext(String::from("d0"), String::from("42"))));
   assert!(evs.contains(&InterpreterTestEvent::OnNext(String::from("d1"), String::from("42"))));
 }
@@ -309,8 +315,11 @@ fn implement_broadcast_operator() {
 struct MergeIn(usize);
 impl InHandler for MergeIn {
   fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
-    let v = cx.grab::<i32>(InletId::new(self.0))?;
-    cx.push(OutletId::new(0), v).map_err(|_| StreamError::from_message("merge push failed"))
+    if cx.is_available_out(OutletId::new(0)) {
+      let v = cx.grab::<i32>(InletId::new(self.0))?;
+      cx.push(OutletId::new(0), v).map_err(|_| StreamError::from_message("merge push failed"))?;
+    }
+    Ok(())
   }
 
   fn on_upstream_finish(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
@@ -329,6 +338,17 @@ impl InHandler for MergeIn {
 struct MergeOut;
 impl OutHandler for MergeOut {
   fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    for idx in 0..2 {
+      let inlet = InletId::new(idx);
+      if cx.is_available_in(inlet) {
+        let v = cx.grab::<i32>(inlet)?;
+        cx.push(OutletId::new(0), v).map_err(|_| StreamError::from_message("merge drain push failed"))?;
+        if !cx.is_closed_in(inlet) && !cx.has_been_pulled(inlet) {
+          cx.pull(inlet).map_err(|_| StreamError::from_message("merge re-pull failed"))?;
+        }
+        return Ok(());
+      }
+    }
     if !cx.is_closed_in(InletId::new(0)) && !cx.has_been_pulled(InletId::new(0)) {
       cx.pull(InletId::new(0)).map_err(|_| StreamError::from_message("merge pull 0 failed"))?;
     }
@@ -368,8 +388,15 @@ fn implement_merge_operator() {
   kit.init();
   kit.request_downstream(3, 16);
   kit.clear_events();
+  kit.push_upstream(0, 10_i32, 16);
+  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::OnNext(String::from("d0"), String::from("10"))]);
+  kit.clear_events();
+  // Second upstream pushes while downstream has no demand -> held until next request.
   kit.push_upstream(1, 99_i32, 16);
-  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::OnNext(String::from("d0"), String::from("99"))]);
+  assert!(kit.last_events().is_empty());
+  kit.request_downstream(3, 16);
+  let evs = kit.last_events();
+  assert!(evs.contains(&InterpreterTestEvent::OnNext(String::from("d0"), String::from("99"))));
 }
 
 struct BalanceIn;
@@ -377,10 +404,16 @@ impl InHandler for BalanceIn {
   fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     let v = cx.grab::<i32>(InletId::new(0))?;
     if cx.is_available_out(OutletId::new(0)) {
-      cx.push(OutletId::new(0), v).map_err(|_| StreamError::from_message("balance push 0 failed"))
+      cx.push(OutletId::new(0), v).map_err(|_| StreamError::from_message("balance push 0 failed"))?;
     } else {
-      cx.push(OutletId::new(1), v).map_err(|_| StreamError::from_message("balance push 1 failed"))
+      cx.push(OutletId::new(1), v).map_err(|_| StreamError::from_message("balance push 1 failed"))?;
     }
+    if (cx.is_available_out(OutletId::new(0)) || cx.is_available_out(OutletId::new(1)))
+      && !cx.has_been_pulled(InletId::new(0))
+    {
+      cx.pull(InletId::new(0)).map_err(|_| StreamError::from_message("balance re-pull failed"))?;
+    }
+    Ok(())
   }
 
   fn on_upstream_finish(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
@@ -432,11 +465,19 @@ fn implement_balance_operator() {
     events,
   );
   kit.init();
-  kit.request_downstream(3, 16);
+  kit.request_downstream(2, 16);
   assert_eq!(kit.last_events(), vec![InterpreterTestEvent::RequestOne(String::from("u0"))]);
   kit.clear_events();
+  kit.request_downstream(3, 16);
+  assert!(kit.last_events().is_empty());
   kit.push_upstream(0, 77_i32, 16);
-  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::OnNext(String::from("d1"), String::from("77"))]);
+  let evs1 = kit.last_events();
+  assert_eq!(evs1.len(), 2);
+  assert!(evs1.contains(&InterpreterTestEvent::OnNext(String::from("d0"), String::from("77"))));
+  assert!(evs1.contains(&InterpreterTestEvent::RequestOne(String::from("u0"))));
+  kit.clear_events();
+  kit.push_upstream(0, 88_i32, 16);
+  assert_eq!(kit.last_events(), vec![InterpreterTestEvent::OnNext(String::from("d1"), String::from("88"))]);
 }
 
 #[test]
@@ -456,23 +497,37 @@ fn enforce_fuzzing_zero_chase_and_reject_init_after_finish() {
   assert!(finished_early.is_finished());
   assert!(!finished_early.is_completed());
 
-  // with_fuzzing_seed(...).with_chase_limit(16) must still disable chasing.
-  let events = Arc::new(Mutex::new(Vec::new()));
-  let src = GraphInterpreterSpecKit::upstream_probe("u0", 0, events.clone());
-  let id0 = identity_logic(0, 1);
-  let sink = GraphInterpreterSpecKit::downstream_probe::<i32>("d0", 1, events.clone());
-  let mut interp = GraphInterpreter::new(
-    vec![src, id0, sink],
-    vec![Connection::new(Some((0, 0)), Some((1, 0))), Connection::new(Some((1, 0)), Some((2, 0)))],
-  )
-  .with_fuzzing_seed(7)
-  .with_chase_limit(16);
-  interp.init();
-  interp.with_stage_context(2, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
-  assert_eq!(interp.execute(1), 1);
-  // Because chase is disabled in fuzzing mode, the pull forwarded by id0 stays queued.
-  assert!(interp.is_suspended());
-  assert!(events.lock().unwrap().is_empty());
+  // Two-stage Identity chain with execute(2):
+  // - Without fuzzing (chase_limit=16), chasing reaches upstream within execute(2).
+  // - With fuzzing + with_chase_limit(16), chase is forced to 0 so final pull stays queued.
+  let make_chain = |fuzz: bool| {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let src = GraphInterpreterSpecKit::upstream_probe("u0", 0, events.clone());
+    let id0 = identity_logic(0, 1);
+    let id1 = identity_logic(1, 2);
+    let sink = GraphInterpreterSpecKit::downstream_probe::<i32>("d0", 2, events.clone());
+    let mut interp = GraphInterpreter::new(
+      vec![src, id0, id1, sink],
+      vec![
+        Connection::new(Some((0, 0)), Some((1, 0))),
+        Connection::new(Some((1, 0)), Some((2, 0))),
+        Connection::new(Some((2, 0)), Some((3, 0))),
+      ],
+    );
+    interp = if fuzz { interp.with_fuzzing_seed(7).with_chase_limit(16) } else { interp.with_chase_limit(16) };
+    interp.init();
+    interp.with_stage_context(3, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
+    (interp, events)
+  };
+  let (mut normal, normal_events) = make_chain(false);
+  normal.execute(2);
+  assert!(!normal.is_suspended());
+  assert_eq!(*normal_events.lock().unwrap(), vec![InterpreterTestEvent::RequestOne(String::from("u0"))]);
+
+  let (mut fuzzed, fuzzed_events) = make_chain(true);
+  assert_eq!(fuzzed.execute(2), 2);
+  assert!(fuzzed.is_suspended());
+  assert!(fuzzed_events.lock().unwrap().is_empty());
 }
 
 struct SelfLoopPullThenCompleteIn(Arc<AtomicUsize>);
@@ -551,9 +606,10 @@ fn consume_emit_multiple_lazily_and_release_custom_decider_on_finish() {
   let weak_captured = Arc::downgrade(&captured);
   let mut src = StageLogic::new(vec![], vec![0]);
   let decider_ref = captured.clone();
-  src.set_supervision_decider(SupervisionDecider::new(move |_| {
+  let stopping = SupervisionDecider::stopping();
+  src.set_supervision_decider(SupervisionDecider::new(move |err| {
     let _ = decider_ref.load(Ordering::SeqCst);
-    SupervisionDirective::Stop
+    stopping.decide(err)
   }));
   drop(captured);
   src.set_out_handler(0, Box::new(LazyRepeatOut));
@@ -583,4 +639,84 @@ fn consume_emit_multiple_lazily_and_release_custom_decider_on_finish() {
   });
   assert!(imm.stage(0).emitting_state(0).out_closed);
   assert!(!imm.stage(0).emitting_state(0).out_failed);
+
+  // Interleaved emit_multiple([1, 2, 3]) + emit(4) + complete_stage() must preserve FIFO 1, 2, 3, 4.
+  struct InterleavedEmitOut;
+  impl OutHandler for InterleavedEmitOut {
+    fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+      cx.emit_multiple(OutletId::new(0), vec![1_i32, 2, 3]).map_err(|_| StreamError::from_message("emit_m failed"))?;
+      cx.emit(OutletId::new(0), 4_i32).map_err(|_| StreamError::from_message("emit failed"))?;
+      cx.complete_stage();
+      Ok(())
+    }
+
+    fn on_downstream_finish(
+      &mut self,
+      _cx: &mut StageContext<'_>,
+      _cause: Option<StreamError>,
+    ) -> Result<(), StreamError> {
+      Ok(())
+    }
+  }
+  let fifo_events = Arc::new(Mutex::new(Vec::new()));
+  let mut fifo_src = StageLogic::new(vec![], vec![0]);
+  fifo_src.set_out_handler(0, Box::new(InterleavedEmitOut));
+  let fifo_sink = GraphInterpreterSpecKit::downstream_probe::<i32>("d0", 0, fifo_events.clone());
+  let mut fifo_kit = GraphInterpreterSpecKit::uninitialized(
+    vec![fifo_src, fifo_sink],
+    vec![Connection::new(Some((0, 0)), Some((1, 0)))],
+    fifo_events,
+  );
+  fifo_kit.init();
+  for expected in ["1", "2", "3", "4"] {
+    fifo_kit.clear_events();
+    fifo_kit.request_downstream(1, 16);
+    let evs = fifo_kit.last_events();
+    assert!(evs.contains(&InterpreterTestEvent::OnNext(String::from("d0"), String::from(expected))));
+    if expected == "4" {
+      assert!(evs.contains(&InterpreterTestEvent::OnComplete(String::from("d0"))));
+    }
+  }
+
+  // Panicking lazy iterator during flush must be caught by run_stage_action as stage failure.
+  struct PanicAfterTwo(u8);
+  impl Iterator for PanicAfterTwo {
+    type Item = i32;
+    fn next(&mut self) -> Option<i32> {
+      self.0 += 1;
+      if self.0 <= 2 {
+        Some(i32::from(self.0))
+      } else {
+        panic!("lazy-iter-boom")
+      }
+    }
+  }
+  struct PanickingLazyOut;
+  impl OutHandler for PanickingLazyOut {
+    fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+      cx.emit_multiple(OutletId::new(0), PanicAfterTwo(0)).map_err(|_| StreamError::from_message("emit failed"))
+    }
+
+    fn on_downstream_finish(
+      &mut self,
+      _cx: &mut StageContext<'_>,
+      _cause: Option<StreamError>,
+    ) -> Result<(), StreamError> {
+      Ok(())
+    }
+  }
+  let panic_events = Arc::new(Mutex::new(Vec::new()));
+  let mut panic_src = StageLogic::new(vec![], vec![0]);
+  panic_src.set_out_handler(0, Box::new(PanickingLazyOut));
+  let panic_sink = GraphInterpreterSpecKit::downstream_probe::<i32>("d0", 0, panic_events.clone());
+  let mut panic_kit = GraphInterpreterSpecKit::uninitialized(
+    vec![panic_src, panic_sink],
+    vec![Connection::new(Some((0, 0)), Some((1, 0)))],
+    panic_events,
+  );
+  panic_kit.init();
+  panic_kit.request_downstream(1, 16);
+  panic_kit.clear_events();
+  panic_kit.request_downstream(1, 16);
+  assert!(panic_kit.last_events().iter().any(|e| matches!(e, InterpreterTestEvent::OnError(p, _) if p == "d0")));
 }

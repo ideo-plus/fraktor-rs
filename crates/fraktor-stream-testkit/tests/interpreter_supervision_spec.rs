@@ -310,6 +310,9 @@ impl InHandler for ExpandIn {
         }
       }
     }
+    if !cx.has_been_pulled(InletId::new(0)) {
+      cx.pull(InletId::new(0)).map_err(|_| StreamError::from_message("pull failed"))?;
+    }
     Ok(())
   }
 
@@ -360,35 +363,51 @@ fn expand_stage(
 
 #[test]
 fn fail_when_expand_seed_or_expander_throws() {
-  // 1. Seed function fails on input 2.
+  // 1. Seed function fails on input 2 while input 1's iterator still has remaining elements.
   let seed_fail = expand_stage(0, 1, |x| {
     if x == 2 {
       Err(StreamError::from_message("TE-seed"))
     } else {
-      Ok(Box::new(std::iter::once(Ok(x))))
+      Ok(Box::new(vec![Ok(x), Ok(x), Ok(x)].into_iter()))
     }
   });
   let mut kit1 = GraphInterpreterSpecKit::one_bounded::<i32>(vec![seed_fail]);
   kit1.request_downstream(2, 16);
   kit1.clear_events();
   kit1.push_upstream(0, 1_i32, 16);
-  assert_eq!(kit1.last_events(), vec![InterpreterTestEvent::OnNext(String::from("downstream"), String::from("1"))]);
-  kit1.request_downstream(2, 16);
+  let evs1_first = kit1.last_events();
+  assert!(evs1_first.contains(&InterpreterTestEvent::OnNext(String::from("downstream"), String::from("1"))));
+  assert!(evs1_first.contains(&InterpreterTestEvent::RequestOne(String::from("upstream"))));
   kit1.clear_events();
+  // Push 2 while input 1's iterator still has elements -> seed fails immediately on push 2.
   kit1.push_upstream(0, 2_i32, 16);
   let evs1 = kit1.last_events();
   assert!(evs1.contains(&InterpreterTestEvent::Cancel(String::from("upstream"), Some(String::from("TE-seed")))));
   assert!(evs1.contains(&InterpreterTestEvent::OnError(String::from("downstream"), String::from("TE-seed"))));
 
-  // 2. Expander iterator fails on subsequent pull.
-  let expander_fail =
-    expand_stage(0, 1, |x| Ok(Box::new(vec![Ok(x), Err(StreamError::from_message("TE-expand"))].into_iter())));
+  // 2. Expander iterator fails on subsequent downstream pull after input 2 replaces input 1's
+  //    still-active iterator (no failure on push 2 itself).
+  let expander_fail = expand_stage(0, 1, |x| {
+    if x == 2 {
+      Ok(Box::new(std::iter::once(Err(StreamError::from_message("TE-expand")))))
+    } else {
+      Ok(Box::new(vec![Ok(x), Ok(x), Ok(x)].into_iter()))
+    }
+  });
   let mut kit2 = GraphInterpreterSpecKit::one_bounded::<i32>(vec![expander_fail]);
   kit2.request_downstream(2, 16);
   kit2.clear_events();
-  kit2.push_upstream(0, 10_i32, 16);
-  assert_eq!(kit2.last_events(), vec![InterpreterTestEvent::OnNext(String::from("downstream"), String::from("10"))]);
+  kit2.push_upstream(0, 1_i32, 16);
+  let evs2_first = kit2.last_events();
+  assert!(evs2_first.contains(&InterpreterTestEvent::OnNext(String::from("downstream"), String::from("1"))));
+  assert!(evs2_first.contains(&InterpreterTestEvent::RequestOne(String::from("upstream"))));
   kit2.clear_events();
+  // Push 2 while downstream has NOT pulled again -> replaces iterator without failing yet.
+  kit2.push_upstream(0, 2_i32, 16);
+  let evs2_push2 = kit2.last_events();
+  assert!(!evs2_push2.iter().any(|e| matches!(e, InterpreterTestEvent::OnError(_, _))));
+  kit2.clear_events();
+  // Next downstream pull advances input 2's expander iterator and propagates Cancel + OnError.
   kit2.request_downstream(2, 16);
   let evs2 = kit2.last_events();
   assert!(evs2.contains(&InterpreterTestEvent::Cancel(String::from("upstream"), Some(String::from("TE-expand")))));
