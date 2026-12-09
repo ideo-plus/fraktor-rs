@@ -17,13 +17,64 @@ from trace_refs import _pekko_refs, source_case_files
 from trace_rules import PEKKO_REF, Context
 from trace_model import REQUIREMENTS
 
-CASE = re.compile(r'^\s*"((?:[^"\\]|\\.)*)"\s+(?:taggedAs\b[^{]*?)?in\s*\{')
+CASE = re.compile(r'^\s*s?"((?:[^"\\]|\\.)*)"\s+(?:taggedAs\b[^{]*?)?in\s*\{')
+ABSTRACT_CLASS = re.compile(r"^\s*abstract\s+class\s+(\w+)\b")
+SUBCLASS = re.compile(r'^\s*class\s+(\w+)\b[^\{]*\bextends\s+(\w+)\s*\(\s*"([^"]+)"')
+
+
+def _class_end(lines: list[str], start_idx: int) -> int:
+    """`start_idx` 行から始まるクラス定義の閉じ `}` の行番号（0 始まり）を返す。波括弧の無い本体なしクラスは開始行を返す。"""
+    depth, paren, opened = 0, 0, False
+    for idx in range(start_idx, len(lines)):
+        line = lines[idx]
+        if idx > start_idx and not opened and paren == 0:
+            stripped = line.lstrip()
+            if stripped and not stripped.startswith("{") and not stripped.startswith(("extends", "with")):
+                return start_idx
+        for ch in line:
+            if not opened and ch == "(":
+                paren += 1
+            elif not opened and ch == ")":
+                paren = max(0, paren - 1)
+            elif ch == "{":
+                depth += 1
+                opened = True
+            elif ch == "}":
+                depth -= 1
+                if opened and depth == 0:
+                    return idx
+    return start_idx if not opened else len(lines) - 1
 
 
 def spec_cases(text: str) -> list[dict]:
-    """ScalaTest の `"name" in {` のケースを行番号つきで拾う。"""
-    return [{"line": number, "name": m.group(1)} for number, line in enumerate(text.splitlines(), 1)
-            if (m := CASE.match(line))]
+    """ScalaTest の `"name" in {`（および `s"name" in {`）のケースを行番号つきで拾う。
+    同一ファイル内の `abstract class Base` を継承する具象クラス `class Sub extends Base("Suite")` が
+    ある場合は、基底クラスのケースを各具象スイート名で展開する。"""
+    lines = text.splitlines()
+    raw = [{"line": number, "name": m.group(1)} for number, line in enumerate(lines, 1)
+           if (m := CASE.match(line))]
+    bases: dict[str, tuple[int, int]] = {}
+    subs: list[tuple[str, str, int, int]] = []
+    for idx, line in enumerate(lines):
+        if (m := ABSTRACT_CLASS.match(line)):
+            bases[m.group(1)] = (idx + 1, _class_end(lines, idx) + 1)
+        elif (m := SUBCLASS.match(line)) and m.group(2) in bases:
+            subs.append((m.group(2), m.group(3), idx + 1, _class_end(lines, idx) + 1))
+    if not subs:
+        return raw
+    expanded: list[dict] = []
+    claimed_bases = {b for b, _, _, _ in subs}
+    for base_name, suite_name, sub_start, sub_end in subs:
+        b_start, b_end = bases[base_name]
+        for case in raw:
+            if b_start <= case["line"] <= b_end or sub_start <= case["line"] <= sub_end:
+                expanded.append({"line": case["line"], "name": f"{suite_name}: {case['name']}"})
+    for case in raw:
+        in_base = any(bases[b][0] <= case["line"] <= bases[b][1] for b in claimed_bases)
+        in_sub = any(s <= case["line"] <= e for _, _, s, e in subs)
+        if not in_base and not in_sub:
+            expanded.append(case)
+    return expanded
 
 
 def read_pekko(pekko: Path, commit: str, path: str) -> str | None:
