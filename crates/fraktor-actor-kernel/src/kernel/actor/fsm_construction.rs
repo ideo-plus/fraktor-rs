@@ -33,6 +33,17 @@ use crate::kernel::message::Message;
 #[path = "fsm_construction_test.rs"]
 mod tests;
 
+/// Snapshot of what `initialize()` captured at its call (`FSM.scala:690-701`):
+/// the initial state, any data displaced by a subsequent `start_with`, the
+/// number of transition handlers registered so far, and the state timeout
+/// defined for the initial state at the call.
+pub(super) struct InitialTransition<S, D> {
+  pub(super) state: S,
+  pub(super) data: Option<D>,
+  pub(super) handler_count: usize,
+  pub(super) timeout: Option<Duration>,
+}
+
 impl<S, D> Fsm<S, D>
 where
   S: Clone + PartialEq + Send + Sync + 'static,
@@ -77,7 +88,18 @@ where
     let Some((state, _)) = self.current.as_ref() else {
       return;
     };
-    if self.has_state(state) || self.stop_reason.is_some() {
+    if self.has_state(state) {
+      let timeout = self.state_timeouts.iter().find(|(name, _)| name == state).and_then(|(_, timeout)| *timeout);
+      self.initial_transition = Some(InitialTransition {
+        state: state.clone(),
+        data: None,
+        handler_count: self.transition_handlers.len(),
+        timeout,
+      });
+      return;
+    }
+    self.initial_transition = None;
+    if self.stop_reason.is_some() {
       return;
     }
     let reason = self.missing_state_reason(state);

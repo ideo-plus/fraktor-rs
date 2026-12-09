@@ -63,7 +63,7 @@ use crate::kernel::tests::{assert_rejects_mutants, run_mbt, TraceMutant};
 const SPEC: &str = "../../crates/fraktor-actor/specs/fsm_construction.qnt";
 const TEST_NAME: &str = "fsm_construction_matches_quint_spec";
 const SEED: &str = "0x1209";
-const MAX_SAMPLES: usize = 200;
+const MAX_SAMPLES: usize = 300;
 const MAX_STEPS: usize = 12;
 
 const BUILDING: i64 = 0;
@@ -78,6 +78,7 @@ const NOWHERE: i32 = 9;
 const TIMER_NAMES: [&str; 2] = ["T", "U"];
 
 type Calls = Arc<Mutex<Vec<(i64, i64)>>>;
+type InitTransitions = Arc<Mutex<Vec<(i32, i32, i32, i32)>>>;
 
 /// One step of the constructor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +87,9 @@ enum Ctor {
   StartU,
   CancelT,
   Register,
+  AddTransHandler,
+  SetStateTimeout,
+  StartWith2,
   InitPresent,
   InitMissing,
   StartLong,
@@ -101,13 +105,25 @@ fn reason_code(reason: &FsmStopReason) -> i64 {
 }
 
 /// The constructor the recipe describes.
-fn machine(recipe: &[Ctor], calls: &Calls, handle: FsmHandle<i32, i32>) -> Fsm<i32, i32> {
+fn machine(
+  recipe: &[Ctor],
+  calls: &Calls,
+  init_transitions: &InitTransitions,
+  handle: FsmHandle<i32, i32>,
+) -> Fsm<i32, i32> {
   let mut fsm = Fsm::new();
   let missing = recipe.contains(&Ctor::InitMissing) || recipe.contains(&Ctor::InitMissingInPreStart);
   let initial = if missing { NOWHERE } else { 1 };
-  fsm.start_with(initial, 0);
+  fsm.start_with(initial, initial * 10);
   fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _data: &i32| {
     Some(FsmState::stay())
+  });
+  fsm.when(2, |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _data: &i32| {
+    Some(FsmState::stay())
+  });
+  let base_log = init_transitions.clone();
+  fsm.on_transition_with_data(move |_context, from, to, prev, next| {
+    base_log.lock().push((*from, *to, *prev, *next));
   });
   let mut version = 0;
   for build in recipe {
@@ -122,6 +138,20 @@ fn machine(recipe: &[Ctor], calls: &Calls, handle: FsmHandle<i32, i32>) -> Fsm<i
           calls.lock().push((version, reason_code(reason)));
         });
       },
+      | Ctor::AddTransHandler => {
+        let log = init_transitions.clone();
+        fsm.on_transition_with_data(move |_context, from, to, prev, next| {
+          log.lock().push((*from, *to, *prev, *next));
+        });
+      },
+      | Ctor::SetStateTimeout => {
+        fsm.when_with_state_timeout(
+          1,
+          Some(Duration::from_secs(60)),
+          |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _data: &i32| None,
+        );
+      },
+      | Ctor::StartWith2 => fsm.start_with(2, 20),
       | Ctor::InitPresent | Ctor::InitMissing => fsm.initialize(),
       | Ctor::StartLong => {
         fsm.start_single_timer("L", Message::new("L"), FSM_TIMER_MAX_DELAY + Duration::from_millis(10));
@@ -161,6 +191,7 @@ impl Actor for Wrapper {
 struct Running {
   system: ActorSystem,
   fsm: ActorRef,
+  handle: FsmHandle<i32, i32>,
 }
 
 #[derive(Default)]
@@ -169,20 +200,22 @@ struct World {
   running: Option<Running>,
   stopped: bool,
   calls: Calls,
+  init_transitions: InitTransitions,
 }
 
 impl World {
   fn start(&mut self) {
     let mut system = ActorSystem::new("FsmConstructionMbt", Arc::new(ChannelBoundary::new()));
     let handle = FsmHandle::new();
-    let (recipe, calls, machine_handle) = (self.recipe.clone(), self.calls.clone(), handle.clone());
+    let (recipe, calls, init_transitions, machine_handle) =
+      (self.recipe.clone(), self.calls.clone(), self.init_transitions.clone(), handle.clone());
     let initialize_in_pre_start = recipe.contains(&Ctor::InitMissingInPreStart);
     let fsm = system.actor_of(Props::new(move || Wrapper {
-      fsm: machine(&recipe, &calls, machine_handle.clone()),
+      fsm: machine(&recipe, &calls, &init_transitions, machine_handle.clone()),
       initialize_in_pre_start,
     }));
     system.run_until_idle();
-    self.running = Some(Running { system, fsm });
+    self.running = Some(Running { system, fsm, handle });
   }
 
   fn stop(&mut self) {
@@ -229,6 +262,9 @@ impl Action {
       | "startU" => Self::Build(Ctor::StartU),
       | "cancelT" => Self::Build(Ctor::CancelT),
       | "register" => Self::Build(Ctor::Register),
+      | "addTransHandler" => Self::Build(Ctor::AddTransHandler),
+      | "setStateTimeout" => Self::Build(Ctor::SetStateTimeout),
+      | "startWith2" => Self::Build(Ctor::StartWith2),
       | "initPresent" => Self::Build(Ctor::InitPresent),
       | "initMissing" => Self::Build(Ctor::InitMissing),
       | "startLong" => Self::Build(Ctor::StartLong),
@@ -242,10 +278,15 @@ impl Action {
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct FsmConstructionState {
   phase: i64,
   registered: BTreeSet<String>,
   calls: Vec<(i64, i64)>,
+  observed_init_handlers: i64,
+  observed_init_state: i64,
+  state_timer_active: bool,
+  observed_state: i64,
 }
 
 #[derive(Default)]
@@ -266,8 +307,8 @@ impl FsmConstructionDriver {
 
   fn observe(&self) -> FsmConstructionState {
     let world = &self.world;
-    let (phase, registered) = match &world.running {
-      | None => (BUILDING, BTreeSet::new()),
+    let (phase, registered, state_timer_active, observed_state) = match &world.running {
+      | None => (BUILDING, BTreeSet::new(), false, 0),
       | Some(running) => {
         let phase = if world.stopped {
           STOPPED
@@ -279,10 +320,36 @@ impl FsmConstructionDriver {
         // The executor's deadline index, which keeps a reservation after
         // the actor stopped or failed to start until it is cancelled.
         let names = running.system.scheduled_fsm_timer_names(&running.fsm);
-        (phase, names.into_iter().filter(|name| TIMER_NAMES.contains(&name.as_str())).collect())
+        let registered = names.into_iter().filter(|name| TIMER_NAMES.contains(&name.as_str())).collect();
+        let state_timer_active = running.handle.is_state_timer_active();
+        let observed_state = if phase == RUNNING {
+          match running.handle.state_name() {
+            | Some(s @ (1 | 2)) => i64::from(s),
+            | _ => 0,
+          }
+        } else {
+          0
+        };
+        (phase, registered, state_timer_active, observed_state)
       },
     };
-    FsmConstructionState { phase, registered, calls: world.calls.lock().clone() }
+    let transitions = world.init_transitions.lock();
+    for &(from, to, prev, next) in transitions.iter() {
+      assert_eq!(from, to, "initial transition must be S -> S");
+      assert_eq!(prev, next, "initial transition must keep data unchanged");
+      assert_eq!(prev, from * 10, "initial transition must carry the state's data");
+    }
+    let observed_init_handlers = transitions.len() as i64;
+    let observed_init_state = transitions.first().map_or(0, |&(from, _, _, _)| i64::from(from));
+    FsmConstructionState {
+      phase,
+      registered,
+      calls: world.calls.lock().clone(),
+      observed_init_handlers,
+      observed_init_state,
+      state_timer_active,
+      observed_state,
+    }
   }
 }
 
@@ -402,6 +469,37 @@ fn initialize_in_pre_start_is_reported_at_the_next_message() {
   assert_eq!(observed.calls, [(1, FAILURE)]);
 }
 
+// The input of the model's `lateTransHandlerIsNotCalledTest` and of its
+// negative control `bugLateTransHandlerTest`.
+#[test]
+fn a_transition_handler_registered_after_initialize_does_not_hear_the_initial_transition() {
+  use Action::*;
+  let observed = observe_after(&[Build(Ctor::InitPresent), Build(Ctor::AddTransHandler), Start]);
+  assert_eq!(observed.observed_init_handlers, 1);
+  assert_eq!(observed.observed_init_state, 1);
+}
+
+// The input of the model's `lateStateTimeoutIsNotArmedTest` and of its
+// negative control `bugLateStateTimeoutTest`.
+#[test]
+fn a_state_timeout_registered_after_initialize_is_not_armed_on_initial_transition() {
+  use Action::*;
+  let observed = observe_after(&[Build(Ctor::InitPresent), Build(Ctor::SetStateTimeout), Start]);
+  assert!(!observed.state_timer_active);
+  assert_eq!(observed.observed_init_state, 1);
+}
+
+// The input of the model's `lateStartWithKeepsInitialStateTest` and of its
+// negative control `bugLateStartWithTest`.
+#[test]
+fn a_start_with_after_initialize_keeps_the_initial_transition_state_and_data() {
+  use Action::*;
+  let observed = observe_after(&[Build(Ctor::InitPresent), Build(Ctor::StartWith2), Start]);
+  assert_eq!(observed.observed_init_handlers, 1);
+  assert_eq!(observed.observed_init_state, 1);
+  assert_eq!(observed.observed_state, 2);
+}
+
 type Mutant = TraceMutant<'static, FsmConstructionState>;
 
 // Negative controls: each mutant puts the behaviour before #1209 and #1426
@@ -450,6 +548,24 @@ fn fsm_construction_rejects_each_mutant() {
         from: "action message = all {",
         to: "action message = messageBugLateInitializeUnreported\n  action messageFixed = all {",
         differs: |model, rust| model.calls != rust.calls,
+      },
+      Mutant {
+        name: "late-transition-handler-hears-initial",
+        from: "action start = all {",
+        to: "action start = startBugLateTransHandler\n  action startFixed = all {",
+        differs: |model, rust| model.observed_init_handlers != rust.observed_init_handlers,
+      },
+      Mutant {
+        name: "late-state-timeout-arms-initial",
+        from: "action start = all {",
+        to: "action start = startBugLateStateTimeout\n  action startFixed = all {",
+        differs: |model, rust| model.state_timer_active != rust.state_timer_active,
+      },
+      Mutant {
+        name: "late-start-with-changes-initial",
+        from: "action start = all {",
+        to: "action start = startBugLateStartWith\n  action startFixed = all {",
+        differs: |model, rust| model.observed_init_state != rust.observed_init_state,
       },
     ],
     FsmConstructionDriver::default,

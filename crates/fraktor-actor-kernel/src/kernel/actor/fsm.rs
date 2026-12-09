@@ -24,6 +24,7 @@ use core::time::Duration;
 use portable_atomic::AtomicU64;
 use portable_atomic::Ordering;
 
+use crate::kernel::actor::fsm_construction::InitialTransition;
 use crate::kernel::actor::fsm_state::UnhandledChange;
 use crate::kernel::actor::fsm_transition::Termination;
 use crate::kernel::actor::fsm_transition::TerminationHandler;
@@ -138,7 +139,7 @@ struct ListenerTerminated(ActorRef);
 pub struct Fsm<S, D> {
   pub(super) current: Option<(S, D)>,
   state_functions: Vec<(S, StateFunction<S, D>)>,
-  state_timeouts: Vec<(S, Option<Duration>)>,
+  pub(super) state_timeouts: Vec<(S, Option<Duration>)>,
   pub(super) transition_handlers: Vec<TransitionHandler<S, D>>,
   pub(super) termination_handler: Option<TerminationHandler<S, D>>,
   unhandled_function: Option<StateFunction<S, D>>,
@@ -146,6 +147,7 @@ pub struct Fsm<S, D> {
   watched_listeners: Vec<ActorRef>,
   pub(super) initialized: bool,
   pub(super) initial_transition_done: bool,
+  pub(super) initial_transition: Option<InitialTransition<S, D>>,
   pub(super) initial_termination: Option<Option<TerminationHandler<S, D>>>,
   pub(super) initial_failure_mark: Option<usize>,
   pub(super) tick_duration: Option<Duration>,
@@ -183,6 +185,7 @@ where
       watched_listeners: Vec::new(),
       initialized: false,
       initial_transition_done: false,
+      initial_transition: None,
       initial_termination: None,
       initial_failure_mark: None,
       started: false,
@@ -207,7 +210,12 @@ where
   ///
   /// Mirrors `FSM.startWith(stateName, stateData)`.
   pub fn start_with(&mut self, state: S, data: D) {
-    self.current = Some((state, data));
+    let previous = self.current.replace((state, data));
+    if let Some(init) = self.initial_transition.as_mut() {
+      if init.data.is_none() {
+        init.data = previous.map(|(_, data)| data);
+      }
+    }
     #[cfg(feature = "test-support")]
     if let (Some(handle), Some((state, data))) = (&self.handle, &self.current) {
       handle.write_snapshot(state, data);
@@ -930,15 +938,15 @@ where
     }
     self.initial_transition_done = true;
     if !self.start_constructed(context) && self.initialized {
-      let initial = self.current.as_ref().map(|(state, _)| state.clone());
-      let missing_reason = initial.as_ref().map(|state| self.missing_state_reason(state));
-      let sender = context.self_ref();
+      let Some(init) = self.initial_transition.take() else {
+        return;
+      };
       // The guard flushes the timer operations the transition queued
       // if a handler panics, so a candidate that fails here keeps the
       // timers it reserved, as a constructor failure in Pekko leaves
       // them standing to fire at the stopped actor.
       let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
-      let moved = guard.fsm.make_transition(guard.context, initial, None, Vec::new(), sender);
+      guard.fsm.run_initial_handlers(guard.context, &init.state, init.data.as_ref(), init.handler_count);
       guard.active = false;
       let flush_result = guard.fsm.flush_timer_ops_result(guard.context);
       drop(guard);
@@ -946,19 +954,8 @@ where
         | Ok(()) => {},
         | Err(message) => panic!("{message}"),
       }
-      if moved {
-        let selected = self.current.as_ref().and_then(|(state, _)| {
-          self.state_timeouts.iter().find(|(name, _)| name == state).and_then(|(_, timeout)| *timeout)
-        });
-        if let Some(duration) = selected {
-          self.arm_state_timer_with_context(context, duration);
-        }
-      } else {
-        // The first move into a state with no state function runs
-        // `terminate`, as `initialize()` goes through `makeTransition`
-        // in the original.
-        let reason = missing_reason.unwrap_or(FsmStopReason::Normal);
-        self.terminate(context, None, None, Termination::FailedTransition(reason));
+      if let Some(duration) = init.timeout {
+        self.arm_state_timer_with_context(context, duration);
       }
     }
   }
