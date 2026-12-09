@@ -49,8 +49,6 @@ use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use serde::Deserialize;
 
 const WAIT: Duration = Duration::from_secs(5);
-const NEGATIVE_HOLD_WAIT: Duration = Duration::from_millis(50);
-
 const END_TERMINATED: i64 = 5;
 
 struct PassThroughCatcher;
@@ -105,23 +103,42 @@ struct Diverged {
 }
 
 #[derive(Clone, Copy)]
-enum ReleaseMode {
-  Normal,
-  FatalPanic,
+enum ActorCommand {
+  RequestEnd,
+  FinishNormal,
+  FinishFatal,
 }
 
 struct HoldActor {
+  system: Arc<Mutex<Option<ActorSystem>>>,
   entered: Sender<()>,
-  release: Arc<Mutex<Receiver<ReleaseMode>>>,
+  ack: Sender<()>,
+  commands: Arc<Mutex<Receiver<ActorCommand>>>,
 }
 
 impl Actor for HoldActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message == "hold" {
-      let _ = self.entered.send(());
-      let mode = self.release.lock().expect("release receiver").recv_timeout(WAIT).expect("release signal");
-      if matches!(mode, ReleaseMode::FatalPanic) {
-        panic!("fatal delivery escape");
+    assert!(message != "fatal_now", "post-termination fatal delivery attempt");
+    if message != "hold" {
+      return;
+    }
+    let _ = self.entered.send(());
+    loop {
+      let cmd = self.commands.lock().expect("actor command receiver").recv_timeout(WAIT).expect("actor command");
+      match cmd {
+        | ActorCommand::RequestEnd => {
+          // Same-thread reentry: reuses the permit and directly exercises
+          // `TerminationSettleDecision` while `active_runs == 1`.
+          let mut guard = self.system.lock().expect("shared system");
+          if let Some(sys) = guard.as_mut() {
+            drop(sys.terminate());
+            sys.run_until_idle();
+          }
+          drop(guard);
+          let _ = self.ack.send(());
+        },
+        | ActorCommand::FinishNormal => return,
+        | ActorCommand::FinishFatal => panic!("fatal delivery escape"),
       }
     }
   }
@@ -161,15 +178,17 @@ impl CallbackTracker {
 }
 
 struct Replay {
-  system: Option<ActorSystem>,
+  system: Arc<Mutex<Option<ActorSystem>>>,
   weak: WeakActorSystem,
   future: TerminationFuture,
   actor1: ActorRef,
   actor_entered_rx: Receiver<()>,
-  actor_release_tx: Sender<ReleaseMode>,
+  actor_ack_rx: Receiver<()>,
+  actor_cmd_tx: Sender<ActorCommand>,
   actor_thread: Option<JoinHandle<()>>,
   terminator_thread: Option<JoinHandle<ActorSystem>>,
   active_runs: i64,
+  end_requested_in_run: bool,
   cb_next_id: i64,
   cb_tracker: Arc<CallbackTracker>,
   cb_entered_rx: Receiver<i64>,
@@ -196,23 +215,33 @@ impl Replay {
     let future = system.when_terminated();
 
     let (actor_entered_tx, actor_entered_rx) = mpsc::channel();
-    let (actor_release_tx, actor_release_rx) = mpsc::channel();
-    let release = Arc::new(Mutex::new(actor_release_rx));
-    let actor1 = system
-      .actor_of(Props::new(move || HoldActor { entered: actor_entered_tx.clone(), release: Arc::clone(&release) }));
+    let (actor_ack_tx, actor_ack_rx) = mpsc::channel();
+    let (actor_cmd_tx, actor_cmd_rx) = mpsc::channel();
+    let commands = Arc::new(Mutex::new(actor_cmd_rx));
+    let shared_system = Arc::new(Mutex::new(None));
+    let actor_system = Arc::clone(&shared_system);
+    let actor1 = system.actor_of(Props::new(move || HoldActor {
+      system: Arc::clone(&actor_system),
+      entered: actor_entered_tx.clone(),
+      ack: actor_ack_tx.clone(),
+      commands: Arc::clone(&commands),
+    }));
     system.run_until_idle();
+    *shared_system.lock().expect("store system") = Some(system);
 
     let (cb_tracker, cb_entered_rx, cb_release_tx) = CallbackTracker::new();
     Self {
-      system: Some(system),
+      system: shared_system,
       weak,
       future,
       actor1,
       actor_entered_rx,
-      actor_release_tx,
+      actor_ack_rx,
+      actor_cmd_tx,
       actor_thread: None,
       terminator_thread: None,
       active_runs: 0,
+      end_requested_in_run: false,
       cb_next_id: 1,
       cb_tracker,
       cb_entered_rx,
@@ -234,20 +263,38 @@ impl Replay {
     self.active_runs += 1;
   }
 
+  fn request_end_while_active(&mut self) {
+    assert!(self.active_runs > 0, "request_end_while_active requires an active actor run");
+    self.actor_cmd_tx.send(ActorCommand::RequestEnd).expect("send RequestEnd to active actor");
+    self.actor_ack_rx.recv_timeout(WAIT).expect("active actor completed reentrant terminate()");
+    self.end_requested_in_run = true;
+  }
+
   fn finish_run(&mut self) {
-    let mode =
-      if self.fatal_escape_armed && self.fatal_shutdown_armed { ReleaseMode::FatalPanic } else { ReleaseMode::Normal };
-    self.actor_release_tx.send(mode).expect("release actor 1");
+    let cmd = if self.fatal_escape_armed && self.fatal_shutdown_armed {
+      ActorCommand::FinishFatal
+    } else {
+      ActorCommand::FinishNormal
+    };
+    self.actor_cmd_tx.send(cmd).expect("release actor 1");
+    self.active_runs -= 1;
+    // If termination was requested during the run and callbacks are registered,
+    // `with_permit` immediately advances termination and pauses at the first callback
+    // on `actor_thread`; wait for that callback entry and join after the last callback.
+    if self.end_requested_in_run && self.cb_tracker.pending.load(Ordering::SeqCst) > 0 {
+      self.cb_entered_rx.recv_timeout(WAIT).expect("first termination callback entered after active run");
+      self.cb_paused = true;
+      return;
+    }
     if let Some(handle) = self.actor_thread.take() {
       handle.join().expect("actor 1 runner joined");
     }
-    self.active_runs -= 1;
   }
 
   fn register_callback(&mut self) {
     let id = self.cb_next_id;
     let tracker = Arc::clone(&self.cb_tracker);
-    let was_closed = self.terminator_thread.is_some() || self.future.is_completed();
+    let was_closed = self.cb_paused || self.terminator_thread.is_some() || self.future.is_completed();
     let res = self.weak.register_on_termination(move || tracker.run_callback(id));
     if res.is_ok() {
       self.cb_next_id += 1;
@@ -259,10 +306,11 @@ impl Replay {
   }
 
   fn start_terminator_if_needed(&mut self) {
-    if self.terminator_thread.is_some() {
+    if self.cb_paused || self.terminator_thread.is_some() {
       return;
     }
-    if let Some(mut system) = self.system.take() {
+    let taken = self.system.lock().expect("take system").take();
+    if let Some(mut system) = taken {
       self.terminator_thread = Some(thread::spawn(move || {
         drop(system.terminate());
         system.run_until_idle();
@@ -272,7 +320,7 @@ impl Replay {
   }
 
   fn complete_end_stages(&mut self) {
-    if self.cb_tracker.pending.load(Ordering::SeqCst) > 0 {
+    if !self.cb_paused && self.cb_tracker.pending.load(Ordering::SeqCst) > 0 {
       self.start_terminator_if_needed();
       self.cb_entered_rx.recv_timeout(WAIT).expect("first termination callback entered");
       self.cb_paused = true;
@@ -290,27 +338,41 @@ impl Replay {
     }
     self.start_terminator_if_needed();
     if let Some(handle) = self.terminator_thread.take() {
-      self.system = Some(handle.join().expect("terminator joined"));
+      *self.system.lock().expect("restore system") = Some(handle.join().expect("terminator joined"));
     }
   }
 
-  fn bug_finish_while_active(&mut self) {
-    self.start_terminator_if_needed();
-    // Give the terminator thread time to attempt closing while actor 1 is active.
-    thread::sleep(NEGATIVE_HOLD_WAIT);
+  fn drive_post_termination_fatal_attempt(&mut self) {
+    if !self.future.is_completed() {
+      return;
+    }
+    self.actor1.tell("fatal_now", self.actor1.clone());
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+      self.weak.run_until_idle();
+    }));
+    let mut guard = self.system.lock().expect("shared system");
+    if let Some(sys) = guard.as_mut() {
+      drop(sys.terminate());
+      sys.run_until_idle();
+    }
   }
 
   fn run_one_callback(&mut self) {
     assert!(self.cb_paused, "callback must be paused before releasing");
-    self.cb_release_tx.send(()).expect("release paused callback");
+    // Read remaining count BEFORE releasing so the callback's `fetch_sub` cannot race ahead.
     let remaining_after = self.cb_tracker.pending.load(Ordering::SeqCst) - 1;
+    self.cb_release_tx.send(()).expect("release paused callback");
     if remaining_after > 0 {
       self.cb_entered_rx.recv_timeout(WAIT).expect("next termination callback entered");
       self.cb_paused = true;
     } else {
       self.cb_paused = false;
       if let Some(handle) = self.terminator_thread.take() {
-        self.system = Some(handle.join().expect("terminator finished after last callback"));
+        *self.system.lock().expect("restore system") =
+          Some(handle.join().expect("terminator finished after last callback"));
+      }
+      if let Some(handle) = self.actor_thread.take() {
+        handle.join().expect("actor runner finished after last callback");
       }
     }
   }
@@ -322,19 +384,22 @@ impl Replay {
       | "registerTerminationCallback" => self.register_callback(),
       | "startRun" => self.start_run(),
       | "finishRun" => self.finish_run(),
-      | "requestEnd" => {},
-      | "fatalEscape" => self.fatal_escape_armed = true,
-      | "fatalBeginHandle" => {},
-      | "fatalRequestShutdownStep" => self.fatal_shutdown_armed = true,
-      | "beginAdvanceEnd" => {
-        if self.future.is_completed() {
-          self.weak.run_until_idle();
+      | "requestEnd" => {
+        if self.active_runs > 0 {
+          self.request_end_while_active();
         }
       },
+      | "fatalEscape" => self.fatal_escape_armed = true,
+      | "fatalBeginHandle" => self.drive_post_termination_fatal_attempt(),
+      | "fatalRequestShutdownStep" => {
+        self.fatal_shutdown_armed = true;
+        self.drive_post_termination_fatal_attempt();
+      },
+      | "beginAdvanceEnd" => self.drive_post_termination_fatal_attempt(),
       | "completeEndStages" => self.complete_end_stages(),
       | "finishSystem" => self.finish_system(),
       | "runOneTerminationCallback" => self.run_one_callback(),
-      | "bugFinishWhileActive" => self.bug_finish_while_active(),
+      | "bugFinishWhileActive" => self.request_end_while_active(),
       | "bugCompleteBeforeCallbacks" => self.finish_system(),
       | other => panic!("unmapped Quint action {other} in {action}"),
     }
@@ -354,15 +419,15 @@ impl Replay {
 
 impl Drop for Replay {
   fn drop(&mut self) {
-    if self.actor_thread.is_some() {
-      let _ = self.actor_release_tx.send(ReleaseMode::Normal);
-      if let Some(handle) = self.actor_thread.take() {
-        let _ = handle.join();
-      }
-    }
     let remaining = self.cb_tracker.pending.load(Ordering::SeqCst);
     for _ in 0..remaining {
       let _ = self.cb_release_tx.send(());
+    }
+    if self.actor_thread.is_some() {
+      let _ = self.actor_cmd_tx.send(ActorCommand::FinishNormal);
+      if let Some(handle) = self.actor_thread.take() {
+        let _ = handle.join();
+      }
     }
     if let Some(handle) = self.terminator_thread.take() {
       let _ = handle.join();
