@@ -20,11 +20,11 @@ use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
 use core::{any::Any, convert::Infallible};
 
 use fraktor_actor_kernel::kernel::{
-  actor::actor_ref::ActorRef as ClassicActorRef,
-  actor::supervision::{ActorError, Directive, FailureCause, SupervisorStrategy},
   actor::{
-    dispatch_settings::DispatchSettings, Actor, ActorContext as ClassicActorContext, Props,
-    Terminated as ClassicTerminated,
+    actor_ref::ActorRef as ClassicActorRef,
+    dispatch_settings::DispatchSettings,
+    supervision::{ActorError, Directive, FailureCause, SupervisorStrategy},
+    Actor, ActorContext as ClassicActorContext, Props, Terminated as ClassicTerminated,
   },
   message::Message,
 };
@@ -196,9 +196,25 @@ impl<T: Send + 'static> ActorAdapter<T> {
     }
   }
 
+  fn drain_pending_supervisor_signals(&mut self, classic: &mut ClassicActorContext<'_>) -> Result<(), ActorError> {
+    let signals = {
+      let mut guard = self.state.pending_supervisor_signals.lock();
+      core::mem::take(&mut *guard)
+    };
+    for signal in signals {
+      self.handle_supervisor_signal(classic, signal)?;
+    }
+    Ok(())
+  }
+
   fn terminated(&self, classic: &ClassicActorContext<'_>, terminated: &ClassicTerminated) -> Signal {
     let actor_ref: ActorRef<Infallible> =
       ActorRef::new(Arc::new(ClassicRef::new(terminated.target().clone(), classic.dead_letters())));
+    let removed_watch = {
+      let mut watched = self.state.watched_refs.lock();
+      watched.iter().position(|w| w == terminated.target()).map(|idx| watched.swap_remove(idx))
+    };
+    drop(removed_watch);
     let cause = {
       let mut failures = self.child_failures.lock();
       failures.iter().position(|(child, _)| child == terminated.target()).map(|idx| failures.swap_remove(idx).1)
@@ -230,11 +246,12 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
   }
 
   fn receive(&mut self, classic: &mut ClassicActorContext<'_>, message: Message) -> Result<(), ActorError> {
+    self.drain_pending_supervisor_signals(classic)?;
     if let Some(terminated) = message.downcast_ref::<ClassicTerminated>() {
       let signal = self.terminated(classic, terminated);
       self.handle_signal(classic, &signal)?;
-    } else if let Some(supervisor_signal) = message.downcast_ref::<SupervisorSignal>() {
-      self.handle_supervisor_signal(classic, *supervisor_signal)?;
+    } else if message.downcast_ref::<SupervisorSignal>().is_some() {
+      // Already drained above via `drain_pending_supervisor_signals`.
     } else if let Some(timer) = message.downcast_ref::<TimerMsg>() {
       // Mirrors `ActorAdapter.handleMessage`, which asks the timers before the
       // behavior sees a `TimerMsg` and drops one they no longer stand for.
@@ -303,7 +320,12 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     let failures = Arc::clone(&self.child_failures);
+    let watched_refs = Arc::clone(&self.state.watched_refs);
     SupervisorStrategy::stopping_strategy().with_decider(move |child: &ClassicActorRef, cause: &FailureCause| {
+      let is_watched = watched_refs.lock().iter().any(|w| w == child);
+      if !is_watched {
+        return Directive::Stop;
+      }
       let recorded_cause = cause
         .with_ref::<TypedActorFailedError, _>(|wrapped| FailureCause::from(wrapped.cause().clone()))
         .ok()

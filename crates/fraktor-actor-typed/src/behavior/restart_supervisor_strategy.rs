@@ -51,8 +51,13 @@ impl RestartSupervisorStrategy {
   /// Limits restarts to `max_nr_of_retries` within `within_time_range`.
   ///
   /// A limit of `0` stops the actor on the first failure.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `within_time_range` is zero.
   #[must_use]
-  pub const fn with_limit(mut self, max_nr_of_retries: u32, within_time_range: Duration) -> Self {
+  pub fn with_limit(mut self, max_nr_of_retries: u32, within_time_range: Duration) -> Self {
+    assert!(within_time_range > Duration::ZERO, "within_time_range must be > 0");
     self.max_restarts = Some(max_nr_of_retries);
     self.within_time_range = within_time_range;
     self

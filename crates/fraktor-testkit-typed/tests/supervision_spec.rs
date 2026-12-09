@@ -411,3 +411,151 @@ fn live_actor_context_supervision_helpers_work_in_real_system() {
   actor.tell(());
   assert_eq!(probe.receive_message(), 1000);
 }
+
+#[test]
+fn live_backoff_setup_retry_stops_at_max_restarts() {
+  let kit = ActorTestKit::new("supervision-backoff-start-limit");
+  let starts = Arc::new(AtomicUsize::new(0));
+  let starts_c = Arc::clone(&starts);
+  let actor = kit.spawn(
+    Behaviors::supervise(Behaviors::try_setup::<(), _>(move |_ctx| {
+      starts_c.fetch_add(1, Ordering::SeqCst);
+      Err(ActorError::from(Exc1("start-boom")))
+    }))
+    .on_failure::<Exc1>(
+      SupervisorStrategy::restart_with_backoff(Duration::from_millis(10), Duration::from_millis(20), 0.0)
+        .with_max_restarts(1),
+    ),
+  );
+  let probe = kit.create_test_probe::<()>();
+  probe.expect_terminated(&actor);
+  // Initial attempt + 1 backoff retry = 2 total setup attempts, then stops.
+  assert_eq!(starts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn live_unstash_canonicalize_error_preserves_remaining_stashed_messages() {
+  let kit = ActorTestKit::new("supervision-unstash-canonicalize");
+  let fail_once = Arc::new(AtomicUsize::new(0));
+  let seen = kit.create_test_probe::<String>();
+  let seen_ref = seen.actor_ref().clone();
+
+  let actor = kit.spawn(
+    Behaviors::supervise(Behaviors::setup(move |_ctx| {
+      let fail_once = Arc::clone(&fail_once);
+      let seen_ref = seen_ref.clone();
+      Behaviors::try_receive(move |_c, msg: &'static str| {
+        if msg == "trigger_backoff" {
+          Err(ActorError::from(Exc1("initial")))
+        } else if msg == "msg_a" {
+          if fail_once.fetch_add(1, Ordering::SeqCst) == 0 {
+            // Return a deferred behavior whose factory fails during canonicalize.
+            Ok(Behaviors::try_setup(|_c| Err(ActorError::from(Exc1("canon-boom")))))
+          } else {
+            seen_ref.tell("a-ok".to_string());
+            Ok(Behaviors::same())
+          }
+        } else {
+          seen_ref.tell(msg.to_string());
+          Ok(Behaviors::same())
+        }
+      })
+    }))
+    .on_failure::<Exc1>(
+      SupervisorStrategy::restart_with_backoff(Duration::from_millis(30), Duration::from_millis(60), 0.0)
+        .with_stash_capacity(8),
+    ),
+  );
+
+  actor.tell("trigger_backoff");
+  actor.tell("msg_a");
+  actor.tell("msg_b");
+  assert_eq!(seen.receive_message(), "msg_b");
+}
+
+#[test]
+fn live_nested_supervisors_catch_inner_backoff_restart_failure() {
+  let kit = ActorTestKit::new("supervision-nested-backoff");
+  let starts = Arc::new(AtomicUsize::new(0));
+  let starts_c = Arc::clone(&starts);
+  let started_probe = kit.create_test_probe::<usize>();
+  let started_reply = started_probe.actor_ref().clone();
+  let probe = kit.create_test_probe::<usize>();
+  let reply = probe.actor_ref().clone();
+  let inner = Behaviors::supervise(Behaviors::try_setup::<&'static str, _>(move |_ctx| {
+    let gen = starts_c.fetch_add(1, Ordering::SeqCst) + 1;
+    started_reply.tell(gen);
+    if gen == 2 {
+      // Inner backoff restart fails with Exc2, which only the outer supervisor handles.
+      return Err(ActorError::from(Exc2("outer-catch")));
+    }
+    let reply = reply.clone();
+    Ok(Behaviors::try_receive(move |_c, msg: &'static str| {
+      if msg == "fail1" {
+        Err(ActorError::from(Exc1("inner-backoff")))
+      } else {
+        reply.tell(gen);
+        Ok(Behaviors::same())
+      }
+    }))
+  }))
+  .on_failure::<Exc1>(SupervisorStrategy::restart_with_backoff(
+    Duration::from_millis(15),
+    Duration::from_millis(30),
+    0.0,
+  ));
+  let outer = Behaviors::supervise(inner).on_failure::<Exc2>(SupervisorStrategy::restart());
+  let actor = kit.spawn(outer);
+  assert_eq!(started_probe.receive_message(), 1);
+  actor.tell("fail1");
+  assert_eq!(started_probe.receive_message(), 2, "inner backoff must attempt gen 2");
+  assert_eq!(started_probe.receive_message(), 3, "outer supervisor must restart on inner Exc2");
+  actor.tell("ping");
+  assert_eq!(probe.receive_message(), 3, "outer-restarted generation must handle messages");
+}
+
+#[test]
+fn live_signal_handler_failure_receives_pre_restart() {
+  let kit = ActorTestKit::new("supervision-signal-prerestart");
+  let pre_restarts = Arc::new(AtomicUsize::new(0));
+  let pre_c = Arc::clone(&pre_restarts);
+  let probe = kit.create_test_probe::<usize>();
+  let reply = probe.actor_ref().clone();
+
+  let doomed = kit.spawn(Behaviors::receive(|_c, _m: ()| Behaviors::stopped()));
+  let doomed_c = doomed.clone();
+  let actor = kit.spawn(
+    Behaviors::supervise(Behaviors::setup(move |ctx| {
+      let pre_msg = Arc::clone(&pre_c);
+      let pre_sig = Arc::clone(&pre_c);
+      let reply = reply.clone();
+      if pre_msg.load(Ordering::SeqCst) == 0 {
+        ctx.watch(&doomed_c);
+      }
+      Behaviors::try_receive_with_signal(
+        move |_c, _m: ()| {
+          reply.tell(pre_msg.load(Ordering::SeqCst));
+          Ok(Behaviors::same())
+        },
+        move |_c, sig| match sig {
+          | Signal::Terminated(_) => Err(ActorError::from(Exc1("terminated-boom"))),
+          | Signal::PreRestart => {
+            pre_sig.fetch_add(1, Ordering::SeqCst);
+            Ok(Behaviors::same())
+          },
+          | _ => Ok(Behaviors::same()),
+        },
+      )
+    }))
+    .on_failure::<Exc1>(SupervisorStrategy::restart()),
+  );
+  // Ensure watcher's setup (ctx.watch) has executed before stopping doomed.
+  actor.tell(());
+  assert_eq!(probe.receive_message(), 0);
+
+  doomed.tell(());
+  probe.expect_terminated(&doomed);
+  std::thread::sleep(Duration::from_millis(60));
+  actor.tell(());
+  assert_eq!(probe.receive_message(), 1);
+}

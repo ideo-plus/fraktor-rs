@@ -14,6 +14,7 @@ FIXTURE = Fixture(
         "backoffRestartAndResetTest",
         "unlimitedStartFailureStopsTest",
         "restartWaitsForChildTest",
+        "backoffStartRetryHitsMaxRestartsTest",
     ),
     fields=(
         "strategy",

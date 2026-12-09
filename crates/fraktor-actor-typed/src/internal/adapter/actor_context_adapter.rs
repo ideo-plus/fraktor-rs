@@ -24,10 +24,12 @@ use core::{
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::actor_ref::ActorRef as ClassicActorRef,
-  actor::scheduler::{Cancellable, FnSchedulerTask},
-  actor::supervision::SupervisorStrategy,
-  actor::{ActorContext as ClassicActorContext, DeadLetter, Dropped},
+  actor::{
+    actor_ref::ActorRef as ClassicActorRef,
+    scheduler::{Cancellable, FnSchedulerTask},
+    supervision::SupervisorStrategy,
+    ActorContext as ClassicActorContext, DeadLetter, Dropped,
+  },
   routing::TimeoutException,
 };
 use spin::Mutex;
@@ -167,18 +169,38 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   }
 
   fn watch_ref(&mut self, other: &ActorRef<Infallible>) {
-    self.classic.watch(&Self::to_classic(other));
+    let target = Self::to_classic(other);
+    {
+      let mut watched = self.state.watched_refs.lock();
+      if !watched.iter().any(|existing| existing == &target) {
+        watched.push(target.clone());
+      }
+    }
+    self.classic.watch(&target);
   }
 
   fn unwatch_ref(&mut self, other: &ActorRef<Infallible>) {
-    self.classic.unwatch(&Self::to_classic(other));
+    let target = Self::to_classic(other);
+    let removed = {
+      let mut watched = self.state.watched_refs.lock();
+      watched.iter().position(|existing| existing == &target).map(|idx| watched.swap_remove(idx))
+    };
+    drop(removed);
+    self.classic.unwatch(&target);
   }
 
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T)
   where
     T: PartialEq,
   {
-    self.classic.watch_with(&Self::to_classic(other), CarriedMessage::new(message));
+    let target = Self::to_classic(other);
+    {
+      let mut watched = self.state.watched_refs.lock();
+      if !watched.iter().any(|existing| existing == &target) {
+        watched.push(target.clone());
+      }
+    }
+    self.classic.watch_with(&target, CarriedMessage::new(message));
   }
 
   fn log(&self) -> &dyn ActorLogger {
@@ -223,7 +245,9 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable> {
     let self_classic = self.classic.self_ref();
     let no_sender = self.classic.dead_letters();
+    let pending = Arc::clone(&self.state.pending_supervisor_signals);
     let task = Arc::new(FnSchedulerTask::new(move || {
+      pending.lock().push(signal);
       self_classic.tell(signal, no_sender.clone());
     }));
     let scheduler = self.classic.scheduler();

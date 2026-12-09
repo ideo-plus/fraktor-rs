@@ -31,7 +31,7 @@ inductive internal.supervision.supervisor_decision.SupervisorDecision where
   internal.supervision.supervisor_decision.SupervisorDecision
 
 /-- [fraktor_actor_typed::internal::supervision::supervisor_decision::{fraktor_actor_typed::internal::supervision::supervisor_decision::SupervisorDecision}::decide_restart_on_start]:
-    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 46:2-65:3 -/
+    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 48:2-70:3 -/
 def
   internal.supervision.supervisor_decision.SupervisorDecision.decide_restart_on_start
   (is_backoff : Bool) (max_restarts : Option Std.U32) (count : Std.U32)
@@ -40,29 +40,44 @@ def
   := do
   if is_backoff
   then
-    ok
-      internal.supervision.supervisor_decision.SupervisorDecision.PrepareRestart
+    match max_restarts with
+    | none =>
+      ok
+        internal.supervision.supervisor_decision.SupervisorDecision.PrepareRestart
+    | some limit =>
+      if count >= limit
+      then
+        ok
+          internal.supervision.supervisor_decision.SupervisorDecision.FailStopped
+      else
+        ok
+          internal.supervision.supervisor_decision.SupervisorDecision.PrepareRestart
   else
     match max_restarts with
     | none =>
       ok internal.supervision.supervisor_decision.SupervisorDecision.Propagate
     | some limit =>
-      if deadline_has_time_left
-      then
-        let i ← lift (core.num.U32.saturating_add count 1#u32)
-        if i >= limit
+      match limit with
+      | 0#uscalar =>
+        ok
+          internal.supervision.supervisor_decision.SupervisorDecision.Propagate
+      | _ =>
+        if deadline_has_time_left
         then
-          ok
-            internal.supervision.supervisor_decision.SupervisorDecision.Propagate
+          let i ← lift (core.num.U32.saturating_add count 1#u32)
+          if i >= limit
+          then
+            ok
+              internal.supervision.supervisor_decision.SupervisorDecision.Propagate
+          else
+            ok
+              internal.supervision.supervisor_decision.SupervisorDecision.PrepareRestart
         else
           ok
             internal.supervision.supervisor_decision.SupervisorDecision.PrepareRestart
-      else
-        ok
-          internal.supervision.supervisor_decision.SupervisorDecision.PrepareRestart
 
 /-- [fraktor_actor_typed::internal::supervision::supervisor_decision::{fraktor_actor_typed::internal::supervision::supervisor_decision::SupervisorDecision}::decide_restart_on_failure]:
-    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 69:2-85:3 -/
+    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 74:2-97:3 -/
 def
   internal.supervision.supervisor_decision.SupervisorDecision.decide_restart_on_failure
   (is_backoff : Bool) (max_restarts : Option Std.U32) (count : Std.U32)
@@ -74,26 +89,36 @@ def
     ok
       internal.supervision.supervisor_decision.SupervisorDecision.SignalPreRestartAndPrepare
   | some limit =>
-    if deadline_has_time_left
-    then
-      if count >= limit
+    match limit with
+    | 0#uscalar =>
+      if is_backoff
       then
-        if is_backoff
+        ok
+          internal.supervision.supervisor_decision.SupervisorDecision.FailStopped
+      else
+        ok
+          internal.supervision.supervisor_decision.SupervisorDecision.Propagate
+    | _ =>
+      if deadline_has_time_left
+      then
+        if count >= limit
         then
-          ok
-            internal.supervision.supervisor_decision.SupervisorDecision.FailStopped
+          if is_backoff
+          then
+            ok
+              internal.supervision.supervisor_decision.SupervisorDecision.FailStopped
+          else
+            ok
+              internal.supervision.supervisor_decision.SupervisorDecision.Propagate
         else
           ok
-            internal.supervision.supervisor_decision.SupervisorDecision.Propagate
+            internal.supervision.supervisor_decision.SupervisorDecision.SignalPreRestartAndPrepare
       else
         ok
           internal.supervision.supervisor_decision.SupervisorDecision.SignalPreRestartAndPrepare
-    else
-      ok
-        internal.supervision.supervisor_decision.SupervisorDecision.SignalPreRestartAndPrepare
 
 /-- [fraktor_actor_typed::internal::supervision::supervisor_decision::{fraktor_actor_typed::internal::supervision::supervisor_decision::SupervisorDecision}::update_restart_count]:
-    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 89:2-95:3 -/
+    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 101:2-107:3 -/
 def
   internal.supervision.supervisor_decision.SupervisorDecision.update_restart_count
   (is_backoff : Bool) (count : Std.U32) (deadline_has_time_left : Bool) :
@@ -107,7 +132,7 @@ def
     else ok 1#u32
 
 /-- [fraktor_actor_typed::internal::supervision::supervisor_decision::{fraktor_actor_typed::internal::supervision::supervisor_decision::SupervisorDecision}::capped_exponential_backoff_nanos]: loop body 0:
-    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 106:4-115:3 -/
+    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 118:4-127:3 -/
 @[rust_loop_body]
 def
   internal.supervision.supervisor_decision.SupervisorDecision.capped_exponential_backoff_nanos_loop.body
@@ -124,7 +149,7 @@ def
   else ok (done delay)
 
 /-- [fraktor_actor_typed::internal::supervision::supervisor_decision::{fraktor_actor_typed::internal::supervision::supervisor_decision::SupervisorDecision}::capped_exponential_backoff_nanos]: loop 0:
-    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 106:4-115:3 -/
+    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 118:4-127:3 -/
 @[rust_loop]
 def
   internal.supervision.supervisor_decision.SupervisorDecision.capped_exponential_backoff_nanos_loop
@@ -138,7 +163,7 @@ def
     (delay, i)
 
 /-- [fraktor_actor_typed::internal::supervision::supervisor_decision::{fraktor_actor_typed::internal::supervision::supervisor_decision::SupervisorDecision}::capped_exponential_backoff_nanos]:
-    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 99:2-115:3 -/
+    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 111:2-127:3 -/
 def
   internal.supervision.supervisor_decision.SupervisorDecision.capped_exponential_backoff_nanos
   (restart_count : Std.U32) (min_nanos : Std.U64) (max_nanos : Std.U64) :
@@ -155,7 +180,7 @@ def
       max_nanos min_nanos steps 0#u32
 
 /-- [fraktor_actor_typed::internal::supervision::supervisor_decision::{fraktor_actor_typed::internal::supervision::supervisor_decision::SupervisorDecision}::select_backoff_log_level]:
-    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 119:2-125:3 -/
+    Source: 'crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs', lines 131:2-137:3 -/
 def
   internal.supervision.supervisor_decision.SupervisorDecision.select_backoff_log_level
   (error_count : Std.U32) (critical_after : Std.U32) (normal : Std.U8)

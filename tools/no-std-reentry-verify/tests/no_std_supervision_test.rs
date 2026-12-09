@@ -36,7 +36,8 @@ use fraktor_actor_kernel::kernel::{
     supervision::{ActorError, Directive, FailureCause, SupervisorStrategy as ClassicStrategy},
     Actor, ActorContext as ClassicContext, Props,
   },
-  message::Message,
+  executor::ShardBoundary,
+  message::{Envelope, Message},
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef as TypedActorRef,
@@ -184,8 +185,31 @@ fn no_std_typed_on_failure_all_four_strategies_and_death_pact_work_without_catch
     assert!(mismatch_failed_seen.load(Ordering::SeqCst), "Mismatch must escalate ChildFailed(OtherErr)");
   }
 
-  // 4. RestartWithBackoff + DeathPactException recovery
+  // 4. RestartWithBackoff + DeathPactException recovery with controllable monotonic clock
   {
+    struct ManualClockBoundary {
+      now_ms: Arc<AtomicUsize>,
+    }
+
+    impl ShardBoundary for ManualClockBoundary {
+      fn post(&self, _envelope: Envelope) {}
+      fn poll(&self) -> Option<Envelope> {
+        None
+      }
+      fn poll_within(&self, _max: Duration) -> Option<Envelope> {
+        None
+      }
+      fn has_pending(&self) -> bool {
+        false
+      }
+      fn close(&self) {}
+      fn monotonic_time(&self) -> Option<Duration> {
+        Some(Duration::from_millis(self.now_ms.load(Ordering::SeqCst) as u64))
+      }
+    }
+
+    let now_ms = Arc::new(AtomicUsize::new(0));
+    let boundary = Arc::new(ManualClockBoundary { now_ms: Arc::clone(&now_ms) });
     let backoff_restarts = Arc::new(AtomicUsize::new(0));
     let br_c = Arc::clone(&backoff_restarts);
 
@@ -199,13 +223,21 @@ fn no_std_typed_on_failure_all_four_strategies_and_death_pact_work_without_catch
       Behaviors::receive(|_c, _m: &'static str| Behaviors::same())
     }))
     .on_failure::<DeathPactException>(
-      SupervisorStrategy::restart_with_backoff(Duration::from_millis(1), Duration::from_millis(2), 0.0)
+      SupervisorStrategy::restart_with_backoff(Duration::from_millis(20), Duration::from_millis(40), 0.0)
         .with_max_restarts(2),
     );
 
-    let mut typed = TypedActorSystem::new(guardian, "no-std-typed-backoff-deathpact", Arc::new(LocalBoundary));
+    let mut typed = TypedActorSystem::new(guardian, "no-std-typed-backoff-deathpact", boundary);
     typed.run_until_idle();
-    assert!(backoff_restarts.load(Ordering::SeqCst) >= 1);
+    // After child termination triggers DeathPactException, backoff timer is pending: still gen 1.
+    assert_eq!(backoff_restarts.load(Ordering::SeqCst), 1);
+
+    // Advance the controllable monotonic clock past min_backoff (20ms) and drive due tasks.
+    for tick in 1..=6 {
+      now_ms.store(tick * 10, Ordering::SeqCst);
+      typed.run_until_idle();
+    }
+    assert_eq!(backoff_restarts.load(Ordering::SeqCst), 2);
   }
 }
 

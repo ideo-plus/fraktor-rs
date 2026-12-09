@@ -67,7 +67,7 @@ module typed_supervision {
   action init: bool = {
     nondet strat = oneOf(Set("Resume", "Stop", "Restart", "Backoff"))
     nondet target = oneOf(Set("ErrA", "ErrB", "Any"))
-    nondet maxR = oneOf(if (strat == "Backoff") Set(-1, 1, MaxRestarts) else Set(-1, 0, 1, MaxRestarts))
+    nondet maxR = oneOf(Set(-1, 0, 1, MaxRestarts))
     nondet stopCh = oneOf(Set(true, false))
     nondet catcher = oneOf(Set(true, false))
     initWith(strat, target, maxR, stopCh, catcher)
@@ -479,6 +479,57 @@ module typed_supervision {
     lastVia' = lastVia,
   }
 
+  action scheduledRestartSetupFailed(err: str, via: str): bool = {
+    val caught = canCatch(via, catcherEnabled)
+    val matched = caught and matchesTarget(targetErr, err)
+    val limitReached = maxRestarts >= 0 and restartCount >= maxRestarts
+    all {
+      phase == "WaitingRestart",
+      strategy == "Backoff",
+      not(gotScheduledRestart),
+      waitingChildren == 0,
+      caught,
+      lastErrType' = err,
+      lastVia' = via,
+      timersActive' = false,
+      if (not(matched)) all {
+        phase' = "Stopped",
+        escalated' = true,
+        childFailedSent' = true,
+        restartCount' = restartCount,
+        gotScheduledRestart' = true,
+        stashLen' = stashLen,
+        lastAction' = "scheduledRestartSetupMismatch",
+      } else if (limitReached) all {
+        phase' = "Failed",
+        escalated' = false,
+        childFailedSent' = true,
+        restartCount' = restartCount,
+        gotScheduledRestart' = true,
+        stashLen' = stashLen,
+        lastAction' = "scheduledRestartSetupLimitFailed",
+      } else all {
+        phase' = "WaitingRestart",
+        escalated' = false,
+        childFailedSent' = false,
+        restartCount' = restartCount + 1,
+        gotScheduledRestart' = false,
+        stashLen' = stashLen,
+        lastAction' = "scheduledRestartSetupRetry",
+      },
+      strategy' = strategy,
+      targetErr' = targetErr,
+      maxRestarts' = maxRestarts,
+      stopChildren' = stopChildren,
+      catcherEnabled' = catcherEnabled,
+      windowActive' = windowActive,
+      activeChildren' = activeChildren,
+      waitingChildren' = waitingChildren,
+      droppedCount' = droppedCount,
+      preRestartCount' = preRestartCount,
+    }
+  }
+
   action step: bool = any {
     startOk,
     spawnChild,
@@ -494,6 +545,9 @@ module typed_supervision {
     receiveWhileRestarting,
     childTerminated,
     scheduledRestartFired,
+    nondet err = oneOf(Set("ErrA", "ErrB"))
+    nondet via = oneOf(Set("ActorError", "Panic"))
+    scheduledRestartSetupFailed(err, via),
   }
 
   // Invariants (blueprint §3.1)
@@ -569,4 +623,11 @@ module typed_supervision {
       .then(spawnChild)
       .then(failOnMessage("ErrA", "ActorError"))
       .expect(phase == "WaitingRestart" and waitingChildren == 1 and invariant)
+
+  run backoffStartRetryHitsMaxRestartsTest =
+    initWith("Backoff", "ErrA", 1, false, false)
+      .then(failOnStart("ErrA", "ActorError"))
+      .then(receiveWhileRestarting)
+      .then(scheduledRestartSetupFailed("ErrA", "ActorError"))
+      .expect(phase == "Failed" and childFailedSent and restartCount == 1 and stashLen == 1 and invariant)
 }

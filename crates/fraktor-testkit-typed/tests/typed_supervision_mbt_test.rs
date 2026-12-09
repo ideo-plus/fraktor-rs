@@ -468,6 +468,33 @@ impl ReplayHarness {
         self.restart_count = 0;
         self.last_action = "resetBackoffCount".to_string();
       },
+      | a if a.starts_with("scheduledRestartSetupFailed(") => {
+        let err_name = if a.contains("\"ErrA\"") { "ErrA" } else { "ErrB" };
+        *self.start_fail_err.lock().unwrap() = Some(err_name.to_string());
+        let sig = self.ctx.scheduled_restart.take().expect("scheduled_restart must be pending");
+        match self.behavior.interpret_supervisor_signal(&mut self.ctx, sig) {
+          | Err(_) => {
+            self.phase = "Stopped".to_string();
+            self.escalated = true;
+            self.child_failed_sent = true;
+            self.timers_active.store(false, Ordering::SeqCst);
+            self.last_action = "scheduledRestartSetupMismatch".to_string();
+          },
+          | Ok(next) if !next.is_alive() => {
+            self.phase = "Failed".to_string();
+            self.escalated = false;
+            self.child_failed_sent = true;
+            self.timers_active.store(false, Ordering::SeqCst);
+            self.last_action = "scheduledRestartSetupLimitFailed".to_string();
+          },
+          | Ok(next) => {
+            self.behavior = next.canonicalize(&self.behavior, &mut self.ctx).expect("canon");
+            self.restart_count += 1;
+            self.phase = "WaitingRestart".to_string();
+            self.last_action = "scheduledRestartSetupRetry".to_string();
+          },
+        }
+      },
       | a if a.starts_with("failOnStart(") => {
         let err_name = if a.contains("\"ErrA\"") { "ErrA" } else { "ErrB" };
         *self.start_fail_err.lock().unwrap() = Some(err_name.to_string());
@@ -589,7 +616,7 @@ fn replay_run(run_name: &str, rows: &[Row]) -> Result<(), String> {
 fn typed_supervision_replays_selected_runs() {
   let traces: BTreeMap<String, Vec<Row>> =
     serde_json::from_str(include_str!("typed_supervision_traces.json")).expect("parse positive traces");
-  assert_eq!(traces.len(), 5, "expected 5 positive runs");
+  assert_eq!(traces.len(), 6, "expected 6 positive runs");
   for (run_name, rows) in &traces {
     if let Err(err) = replay_run(run_name, rows) {
       panic!("positive trace diverged: {err}");

@@ -23,7 +23,7 @@ use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use crate::{
   behavior::{Behavior, BehaviorInterceptor, Behaviors, PreStartTarget, ReceiveTarget, Signal, SignalTarget},
   context::ActorContext,
-  internal::supervision::FailureMatcher,
+  internal::supervision::{FailureMatcher, SupervisorSignal},
   logging::LogLevel,
 };
 
@@ -88,6 +88,18 @@ impl<T: 'static> BehaviorInterceptor<T> for ResumeSupervisor<T> {
     target: &SignalTarget<'_, T>,
   ) -> Result<Behavior<T>, ActorError> {
     match FailureMatcher::run_intercepted(|| target.apply(ctx, signal)) {
+      | Ok(behavior) => Ok(behavior),
+      | Err(error) => self.handle_error(ctx, error),
+    }
+  }
+
+  fn around_supervisor_signal(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    signal: SupervisorSignal,
+    target: &Behavior<T>,
+  ) -> Result<Behavior<T>, ActorError> {
+    match FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, signal)) {
       | Ok(behavior) => Ok(behavior),
       | Err(error) => self.handle_error(ctx, error),
     }

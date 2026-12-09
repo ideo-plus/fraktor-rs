@@ -81,11 +81,11 @@ impl BackoffSupervisorStrategy {
 
   /// Sets the maximum number of consecutive restarts before stopping.
   ///
-  /// Passing `0` removes the limit (unlimited restarts), matching Pekko's
-  /// `BackoffSupervisorStrategy.withMaxRestarts`.
+  /// Passing `0` stops the actor on the first failure without restarting it.
+  /// The default limit is unlimited (`None`).
   #[must_use]
   pub const fn with_max_restarts(mut self, max_restarts: u32) -> Self {
-    self.max_restarts = if max_restarts == 0 { None } else { Some(max_restarts) };
+    self.max_restarts = Some(max_restarts);
     self
   }
 

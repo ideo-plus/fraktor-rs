@@ -370,13 +370,16 @@ impl<T: 'static> RestartSupervisor<T> {
         break;
       }
       let current = behavior.clone();
-      let step_result = FailureMatcher::run_intercepted(|| match input {
-        | StashedInput::Message(msg) => current.interpret_message(ctx, msg),
-        | StashedInput::Signal(sig) => current.interpret_signal(ctx, &sig),
+      let step_result = FailureMatcher::run_intercepted(|| {
+        let next = match input {
+          | StashedInput::Message(msg) => current.interpret_message(ctx, msg)?,
+          | StashedInput::Signal(sig) => current.interpret_signal(ctx, &sig)?,
+        };
+        next.canonicalize(&current, ctx)
       });
       match step_result {
         | Ok(next) => {
-          behavior = next.canonicalize(&current, ctx)?;
+          behavior = next;
         },
         | Err(error) => {
           self.restore_stash_front(inputs);
@@ -563,7 +566,7 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
 
     match FailureMatcher::run_intercepted(|| target.apply(ctx, signal)) {
       | Ok(behavior) => Ok(behavior),
-      | Err(error) => self.handle_runtime_failure(ctx, error, None),
+      | Err(error) => self.handle_runtime_failure(ctx, error, Some(target.behavior())),
     }
   }
 
@@ -603,7 +606,10 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
         drop(old_timer);
         Ok(Behaviors::same())
       },
-      | other => target.interpret_supervisor_signal(ctx, other),
+      | other => match FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, other)) {
+        | Ok(behavior) => Ok(behavior),
+        | Err(error) => self.handle_runtime_failure(ctx, error, Some(target)),
+      },
     }
   }
 
