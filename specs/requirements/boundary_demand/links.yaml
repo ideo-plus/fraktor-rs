@@ -2,7 +2,7 @@
 domain: boundary_demand
 domain_code: SBD
 quint:
-  spec: crates/fraktor-actor/specs/boundary_demand.qnt
+  spec: crates/fraktor-stream-kernel/specs/boundary_demand.qnt
   invariant_root: invariant
   step_action: step
   model_internal: [init, step, idle]
@@ -20,7 +20,10 @@ scenarios:
     quint_invariants: [outputNoDeliveryWithoutDemand]
     quint_actions: [outRequestAny, outDeliverNext, outCompleteUpstream]
     mbt_replays: [mbt-replays/stream-boundary-demand.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/boundary_demand_mbt_test.rs::boundary_demand_runs_replay
+      - crates/fraktor-stream-testkit/tests/stream_test_kit_spec.rs::probe_to_strict_collects_all_elements
+      - crates/fraktor-stream-testkit/tests/test_publisher_subscriber_spec.rs::properly_update_pending_request_in_expect_request
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala:457-461
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala:517-525
@@ -32,7 +35,10 @@ scenarios:
     quint_invariants: [inputBufferNeverOverruns, inputRequestedMatchesBufferBudget]
     quint_actions: [inReceiveSubscribe, inReceiveNext, inDequeueToStage, inCompleteUpstream, inCancelDownstream]
     mbt_replays: [mbt-replays/stream-boundary-demand.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/boundary_demand_mbt_test.rs::boundary_demand_runs_replay
+      - crates/fraktor-stream-testkit/tests/stream_test_kit_spec.rs::probe_to_strict_collects_all_elements
+      - crates/fraktor-stream-testkit/tests/test_publisher_subscriber_spec.rs::properly_update_pending_request_in_expect_request
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala:162-175
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala:209-248
@@ -42,7 +48,10 @@ scenarios:
     quint_invariants: [outputDemandWithinBounds, outputNoDeliveryAfterCancel]
     quint_actions: [outRequestAny, outDeliverNext, outCancelDownstream]
     mbt_replays: [mbt-replays/stream-boundary-demand.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/boundary_demand_mbt_test.rs::boundary_demand_runs_replay
+      - crates/fraktor-stream-testkit/tests/stream_test_kit_spec.rs::probe_to_strict_collects_all_elements
+      - crates/fraktor-stream-testkit/tests/test_publisher_subscriber_spec.rs::properly_update_pending_request_in_expect_request
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala:457-461
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala:589-603
@@ -51,7 +60,10 @@ scenarios:
     quint_invariants: [outputNonPositiveRequestFailsAndCancels]
     quint_actions: [outRequestNonPositive, inCancelDownstream]
     mbt_replays: [mbt-replays/stream-boundary-demand.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/boundary_demand_mbt_test.rs::boundary_demand_runs_replay
+      - crates/fraktor-stream-testkit/tests/stream_test_kit_spec.rs::probe_to_strict_collects_all_elements
+      - crates/fraktor-stream-testkit/tests/test_publisher_subscriber_spec.rs::properly_update_pending_request_in_expect_request
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala:584-588
 

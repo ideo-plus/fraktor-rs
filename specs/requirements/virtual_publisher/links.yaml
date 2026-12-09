@@ -2,7 +2,7 @@
 domain: virtual_publisher
 domain_code: SVP
 quint:
-  spec: crates/fraktor-actor/specs/virtual_publisher.qnt
+  spec: crates/fraktor-stream-kernel/specs/virtual_publisher.qnt
   invariant_root: invariant
   step_action: step
   model_internal: [init, step, idle]
@@ -18,7 +18,9 @@ scenarios:
     quint_invariants: [atMostOneRealSubscriber, realSubscriberRequiresPublisher, inertAfterRealSubscription]
     quint_actions: [userSubscribeFirst, registerPublisherAfterSubscribe, userSubscribeRejected]
     mbt_replays: [mbt-replays/stream-virtual-publisher.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/virtual_publisher_mbt_test.rs::virtual_publisher_runs_replay
+      - crates/fraktor-stream-testkit/tests/source_spec.rs::single_source_must_reject_later_subscriber
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/StreamLayout.scala:477-516
       - stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SourceSpec.scala:56-64
@@ -28,7 +30,9 @@ scenarios:
     quint_invariants: [atMostOneRealSubscriber, realSubscriberRequiresPublisher, inertAfterRealSubscription]
     quint_actions: [registerPublisherFirst, userSubscribeAfterRegister, userSubscribeRejected]
     mbt_replays: [mbt-replays/stream-virtual-publisher.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/virtual_publisher_mbt_test.rs::virtual_publisher_runs_replay
+      - crates/fraktor-stream-testkit/tests/source_spec.rs::single_source_must_reject_later_subscriber
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/StreamLayout.scala:477-516
       - stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SourceSpec.scala:56-64
@@ -38,7 +42,9 @@ scenarios:
     quint_invariants: [noRealSubscriberAfterCancelTimeout]
     quint_actions: [timeoutCancelEmpty, registerPublisherAfterSubscribe, userSubscribeRejected]
     mbt_replays: [mbt-replays/stream-virtual-publisher.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/virtual_publisher_mbt_test.rs::virtual_publisher_runs_replay
+      - crates/fraktor-stream-testkit/tests/source_spec.rs::single_source_must_reject_later_subscriber
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/StreamLayout.scala:520-533
       - stream/src/main/scala/org/apache/pekko/stream/impl/Sinks.scala:98-104
@@ -47,7 +53,9 @@ scenarios:
     quint_invariants: [noRealSubscriberAfterCancelTimeout]
     quint_actions: [registerPublisherFirst, timeoutCancelWithPublisher, userSubscribeRejected]
     mbt_replays: [mbt-replays/stream-virtual-publisher.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/virtual_publisher_mbt_test.rs::virtual_publisher_runs_replay
+      - crates/fraktor-stream-testkit/tests/source_spec.rs::single_source_must_reject_later_subscriber
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/StreamLayout.scala:520-533
       - stream/src/main/scala/org/apache/pekko/stream/impl/Sinks.scala:98-104
@@ -56,7 +64,9 @@ scenarios:
     quint_invariants: [realSubscriberRequiresPublisher, inertAfterRealSubscription]
     quint_actions: [registerPublisherFirst, timeoutWarn, userSubscribeAfterRegister]
     mbt_replays: [mbt-replays/stream-virtual-publisher.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/virtual_publisher_mbt_test.rs::virtual_publisher_runs_replay
+      - crates/fraktor-stream-testkit/tests/source_spec.rs::single_source_must_reject_later_subscriber
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/StreamLayout.scala:520-533
 

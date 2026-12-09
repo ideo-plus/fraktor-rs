@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Stage 1 port of Pekko v2.0.0 `SourceSpec.scala` (`Single Source`, lines 56-93)
+//! and unified failure contract verification (`Err(StreamError)` + `ExecutionHost::catch`).
+
+use std::sync::{
+  atomic::{AtomicBool, Ordering},
+  Arc,
+};
+
+use fraktor_stream_kernel::kernel::{
+  attributes::StreamAttributes,
+  boundary::Publisher,
+  dsl::{Sink, Source},
+  error::StreamError,
+  interpreter::{Connection, GraphInterpreter},
+  materializer::StreamMaterializer,
+  shape::InletId,
+  stage::{InHandler, OutHandler, StageContext, StageLogic},
+};
+use fraktor_stream_testkit::testkit::TestSubscriber;
+
+/// Port of `SourceSpec.scala:56-64`: "Single Source must produce element".
+#[test]
+fn single_source_must_produce_element() {
+  let mat = StreamMaterializer::new(StreamAttributes::default());
+  let p = Source::single(1).run_with(Sink::as_publisher(false), &mat);
+  let c = TestSubscriber::manual_probe();
+  p.subscribe(c.clone());
+  let sub = c.expect_subscription();
+  sub.request(1);
+  c.expect_next(1);
+  c.expect_complete();
+}
+
+/// Port of `SourceSpec.scala:78-93`: "Single Source must reject later subscriber".
+#[test]
+fn single_source_must_reject_later_subscriber() {
+  let mat = StreamMaterializer::new(StreamAttributes::default());
+  let p = Source::single(1).run_with(Sink::as_publisher(false), &mat);
+  let c1 = TestSubscriber::manual_probe();
+  let c2 = TestSubscriber::manual_probe();
+  p.subscribe(c1.clone());
+  p.subscribe(c2.clone());
+
+  let sub1 = c1.expect_subscription();
+  let _sub2 = c2.expect_subscription();
+  let err2 = c2.expect_error();
+  assert!(err2.to_string().contains("only supports one subscriber"), "unexpected error: {err2}");
+
+  sub1.request(1);
+  c1.expect_next(1);
+  c1.expect_complete();
+}
+
+/// Unified failure contract: handler returning `Err(StreamError)` fails the stage and downstream.
+#[test]
+fn handler_returning_stream_error_fails_downstream() {
+  struct FailingOut;
+  impl OutHandler for FailingOut {
+    fn on_pull(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+      Err(StreamError::from_message("explicit-stream-error"))
+    }
+  }
+
+  struct ObservingIn(Arc<AtomicBool>);
+  impl InHandler for ObservingIn {
+    fn on_push(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+      Ok(())
+    }
+
+    fn on_upstream_failure(&mut self, _cx: &mut StageContext<'_>, error: StreamError) -> Result<(), StreamError> {
+      assert!(error.to_string().contains("explicit-stream-error"));
+      self.0.store(true, Ordering::SeqCst);
+      Ok(())
+    }
+  }
+
+  let observed = Arc::new(AtomicBool::new(false));
+  let mut up = StageLogic::new(vec![], vec![0]);
+  up.set_out_handler(0, Box::new(FailingOut));
+  let mut down = StageLogic::new(vec![0], vec![]);
+  down.set_in_handler(0, Box::new(ObservingIn(observed.clone())));
+
+  let mut interp = GraphInterpreter::new(vec![up, down], vec![Connection::new(Some((0, 0)), Some((1, 0)))]);
+  interp.init();
+  interp.with_stage_context(1, |cx| cx.pull(InletId::new(0))).expect("initial pull");
+  interp.execute(8);
+  assert!(observed.load(Ordering::SeqCst), "downstream must receive onUpstreamFailure");
+}
+
+/// Unified failure contract (std safety net): handler panic is caught via `ExecutionHost::catch`
+/// and routed into the exact same `StreamError` failure channel.
+#[test]
+fn handler_panic_caught_by_execution_host_fails_downstream() {
+  struct PanickingOut;
+  impl OutHandler for PanickingOut {
+    fn on_pull(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+      panic!("handler-panic-safety-net");
+    }
+  }
+
+  struct ObservingIn(Arc<AtomicBool>);
+  impl InHandler for ObservingIn {
+    fn on_push(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+      Ok(())
+    }
+
+    fn on_upstream_failure(&mut self, _cx: &mut StageContext<'_>, error: StreamError) -> Result<(), StreamError> {
+      assert!(error.to_string().contains("handler-panic-safety-net"), "unexpected error: {error}");
+      self.0.store(true, Ordering::SeqCst);
+      Ok(())
+    }
+  }
+
+  let observed = Arc::new(AtomicBool::new(false));
+  let mut up = StageLogic::new(vec![], vec![0]);
+  up.set_out_handler(0, Box::new(PanickingOut));
+  let mut down = StageLogic::new(vec![0], vec![]);
+  down.set_in_handler(0, Box::new(ObservingIn(observed.clone())));
+
+  let mut interp = GraphInterpreter::new(vec![up, down], vec![Connection::new(Some((0, 0)), Some((1, 0)))]);
+  interp.init();
+  interp.with_stage_context(1, |cx| cx.pull(InletId::new(0))).expect("initial pull");
+  interp.execute(8);
+  assert!(observed.load(Ordering::SeqCst), "downstream must receive caught panic as StreamError");
+}

@@ -2,7 +2,7 @@
 domain: port_protocol
 domain_code: SPP
 quint:
-  spec: crates/fraktor-actor/specs/port_protocol.qnt
+  spec: crates/fraktor-stream-kernel/specs/port_protocol.qnt
   invariant_root: invariant
   step_action: step
   model_internal: [init, step, idle]
@@ -18,7 +18,9 @@ scenarios:
     quint_invariants: [atMostOneActivePhase, noPushWithoutPull, pendingPushDeliveredBeforeClose, terminalSignalAtMostOnce]
     quint_actions: [pullIn, deliverPull, pushOut, completeOut, deliverPush, deliverCompleteOrFail]
     mbt_replays: [mbt-replays/stream-port-protocol.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/port_protocol_mbt_test.rs::port_protocol_runs_replay_on_interpreter
+      - crates/fraktor-stream-testkit/tests/source_spec.rs::single_source_must_produce_element
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:46-58
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:655-694
@@ -30,7 +32,9 @@ scenarios:
     quint_invariants: [pendingPushDeliveredBeforeClose, terminalSignalAtMostOnce, failedFlagRequiresOutClosed]
     quint_actions: [pullIn, deliverPull, pushOut, failOut, deliverPush, deliverCompleteOrFail]
     mbt_replays: [mbt-replays/stream-port-protocol.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/port_protocol_mbt_test.rs::port_protocol_runs_replay_on_interpreter
+      - crates/fraktor-stream-testkit/tests/source_spec.rs::single_source_must_produce_element
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:674-694
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:900-917
@@ -39,7 +43,9 @@ scenarios:
     quint_invariants: [noPushDeliveredAfterCancel, terminalSignalAtMostOnce]
     quint_actions: [cancelIn, deliverCancel, dropStaleClosedEvent]
     mbt_replays: [mbt-replays/stream-port-protocol.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/port_protocol_mbt_test.rs::port_protocol_runs_replay_on_interpreter
+      - crates/fraktor-stream-testkit/tests/source_spec.rs::single_source_must_produce_element
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:663-673
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:920-935
