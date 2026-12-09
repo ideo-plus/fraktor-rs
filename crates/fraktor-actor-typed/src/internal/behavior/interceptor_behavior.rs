@@ -18,6 +18,8 @@
 
 use alloc::sync::Arc;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+
 use crate::{
   behavior::{Behavior, BehaviorInterceptor, PreStartTarget, ReceiveTarget, Signal, SignalTarget},
   context::ActorContext,
@@ -55,34 +57,38 @@ impl<T: 'static> InterceptorBehavior<T> {
   /// Starts the intercepted behavior through the interceptor.
   ///
   /// Mirrors `InterceptorImpl.preStart`.
-  pub(crate) fn pre_start(&self, ctx: &mut dyn ActorContext<T>) -> Behavior<T> {
-    let started = self.interceptor.around_start(ctx, &PreStartTarget::new(&self.nested));
+  pub(crate) fn pre_start(&self, ctx: &mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> {
+    let started = self.interceptor.around_start(ctx, &PreStartTarget::new(&self.nested))?;
     self.deduplicate(started, ctx)
   }
 
-  pub(crate) fn receive(&self, ctx: &mut dyn ActorContext<T>, message: T) -> Behavior<T> {
-    let result = self.interceptor.around_receive(ctx, message, &ReceiveTarget::new(&self.nested));
+  pub(crate) fn receive(&self, ctx: &mut dyn ActorContext<T>, message: T) -> Result<Behavior<T>, ActorError> {
+    let result = self.interceptor.around_receive(ctx, message, &ReceiveTarget::new(&self.nested))?;
     self.deduplicate(result, ctx)
   }
 
-  pub(crate) fn receive_signal(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Behavior<T> {
-    let result = self.interceptor.around_signal(ctx, signal, &SignalTarget::new(&self.nested));
+  pub(crate) fn receive_signal(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    signal: &Signal,
+  ) -> Result<Behavior<T>, ActorError> {
+    let result = self.interceptor.around_signal(ctx, signal, &SignalTarget::new(&self.nested))?;
     self.deduplicate(result, ctx)
   }
 
-  fn deduplicate(&self, result: Behavior<T>, ctx: &mut dyn ActorContext<T>) -> Behavior<T> {
-    let started = result.start(ctx);
+  fn deduplicate(&self, result: Behavior<T>, ctx: &mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> {
+    let started = result.start(ctx)?;
     if started.is_unhandled() || started.is_same() || !started.is_alive() {
-      return started;
+      return Ok(started);
     }
     let interceptor = self.interceptor.as_ref();
     let duplicate = started.exists_in_stack(&|behavior: &Behavior<T>| {
       behavior.interceptor().is_some_and(|other| interceptor.is_same(other))
     });
     if duplicate {
-      started
+      Ok(started)
     } else {
-      Behavior::intercepted(self.replace_nested(started))
+      Ok(Behavior::intercepted(self.replace_nested(started)))
     }
   }
 }

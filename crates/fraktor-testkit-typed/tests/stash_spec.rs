@@ -40,6 +40,7 @@
 
 use std::{panic::panic_any, sync::Mutex};
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, ExtensibleBehavior, Signal},
@@ -181,7 +182,11 @@ struct MutableState {
 }
 
 impl ExtensibleBehavior<Command> for MutableStash {
-  fn receive(&self, context: &mut dyn ActorContext<Command>, command: Command) -> Behavior<Command> {
+  fn receive(
+    &self,
+    context: &mut dyn ActorContext<Command>,
+    command: Command,
+  ) -> Result<Behavior<Command>, ActorError> {
     let mut state = self.state.lock().unwrap();
     match command {
       | Command::Msg(text) => {
@@ -190,7 +195,7 @@ impl ExtensibleBehavior<Command> for MutableStash {
         } else {
           state.processed.push(text);
         }
-        Behaviors::same()
+        Ok(Behaviors::same())
       },
       | Command::GetProcessed(reply_to) => {
         if state.stashing {
@@ -198,47 +203,47 @@ impl ExtensibleBehavior<Command> for MutableStash {
         } else {
           reply_to.tell(state.processed.clone());
         }
-        Behaviors::same()
+        Ok(Behaviors::same())
       },
       | Command::GetStashSize(reply_to) => {
         reply_to.tell(self.buffer.size());
-        Behaviors::same()
+        Ok(Behaviors::same())
       },
       | Command::Stash => {
         state.stashing = true;
-        Behaviors::same()
+        Ok(Behaviors::same())
       },
       | Command::UnstashAll => {
         state.stashing = false;
         drop(state);
-        self.buffer.unstash_all(context, Behaviors::same())
+        self.buffer.try_unstash_all(context, Behaviors::same())
       },
       | Command::Unstash => {
         if self.buffer.is_empty() {
           state.stashing = false;
-          Behaviors::same()
+          Ok(Behaviors::same())
         } else {
           drop(state);
           context.self_ref().tell(Command::Unstash);
-          self.buffer.unstash(context, Behaviors::same(), 2, unstashed)
+          self.buffer.try_unstash(context, Behaviors::same(), 2, unstashed)
         }
       },
       | Command::Unstashed(command) => match *command {
         | Command::Msg(text) => {
           state.processed.push(text);
-          Behaviors::same()
+          Ok(Behaviors::same())
         },
         | Command::GetProcessed(reply_to) => {
           reply_to.tell(state.processed.clone());
-          Behaviors::same()
+          Ok(Behaviors::same())
         },
-        | _ => Behaviors::unhandled(),
+        | _ => Ok(Behaviors::unhandled()),
       },
     }
   }
 
-  fn receive_signal(&self, _: &mut dyn ActorContext<Command>, _: &Signal) -> Behavior<Command> {
-    Behaviors::unhandled()
+  fn receive_signal(&self, _: &mut dyn ActorContext<Command>, _: &Signal) -> Result<Behavior<Command>, ActorError> {
+    Ok(Behaviors::unhandled())
   }
 }
 

@@ -37,7 +37,7 @@ use std::{
   panic::{self, AssertUnwindSafe},
 };
 
-use fraktor_actor_kernel::kernel::actor::InvalidMessageException;
+use fraktor_actor_kernel::kernel::actor::{supervision::ActorError, InvalidMessageException};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, BehaviorInterceptor, Behaviors, ReceiveTarget, Signal},
@@ -50,7 +50,9 @@ use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe}
 fn an_actor_context_must_be_usable_from_behavior_interpret_message() {
   // The original only compiles this behavior and never runs it.
   fn behavior() -> Behavior<String> {
-    Behaviors::receive(|ctx: &mut dyn ActorContext<String>, message: String| behavior().interpret_message(ctx, message))
+    Behaviors::try_receive(|ctx: &mut dyn ActorContext<String>, message: String| {
+      behavior().interpret_message(ctx, message)
+    })
   }
   assert!(behavior().is_alive());
 }
@@ -109,7 +111,12 @@ impl Decoration {
 struct Tap;
 
 impl<T: 'static> BehaviorInterceptor<T> for Tap {
-  fn around_receive(&self, ctx: &mut dyn ActorContext<T>, message: T, target: &ReceiveTarget<'_, T>) -> Behavior<T> {
+  fn around_receive(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    message: T,
+    target: &ReceiveTarget<'_, T>,
+  ) -> Result<Behavior<T>, ActorError> {
     target.apply(ctx, message)
   }
 }

@@ -25,6 +25,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{
@@ -325,13 +326,13 @@ struct Mutable {
 // The original returns `this` where this returns `same`; both leave the actor
 // with its current behavior.
 impl ExtensibleBehavior<Command> for Mutable {
-  fn receive(&self, ctx: &mut dyn ActorContext<Command>, message: Command) -> Behavior<Command> {
+  fn receive(&self, ctx: &mut dyn ActorContext<Command>, message: Command) -> Result<Behavior<Command>, ActorError> {
     let mut state = self.state.lock().unwrap();
     match message {
       | Command::GetSelf => self.monitor.tell(Event::SelfRef(ctx.self_ref())),
       | Command::Miss => {
         self.monitor.tell(Event::Missed);
-        return Behaviors::unhandled();
+        return Ok(Behaviors::unhandled());
       },
       | Command::Ignore => self.monitor.tell(Event::Ignored),
       | Command::Ping => self.monitor.tell(Event::Pong),
@@ -340,13 +341,17 @@ impl ExtensibleBehavior<Command> for Mutable {
         *state = state.next();
       },
       | Command::GetState(_) => self.monitor.tell(Event::State(*state)),
-      | Command::Stop => return Behaviors::stopped(),
+      | Command::Stop => return Ok(Behaviors::stopped()),
     }
-    Behaviors::same()
+    Ok(Behaviors::same())
   }
 
-  fn receive_signal(&self, _ctx: &mut dyn ActorContext<Command>, _signal: &Signal) -> Behavior<Command> {
-    Behaviors::unhandled()
+  fn receive_signal(
+    &self,
+    _ctx: &mut dyn ActorContext<Command>,
+    _signal: &Signal,
+  ) -> Result<Behavior<Command>, ActorError> {
+    Ok(Behaviors::unhandled())
   }
 }
 
@@ -377,7 +382,7 @@ impl BehaviorInterceptor<Command> for Tap {
     ctx: &mut dyn ActorContext<Command>,
     message: Command,
     target: &ReceiveTarget<'_, Command>,
-  ) -> Behavior<Command> {
+  ) -> Result<Behavior<Command>, ActorError> {
     self.listener.tell(Tapped::Command(message.clone()));
     target.apply(ctx, message)
   }
@@ -387,7 +392,7 @@ impl BehaviorInterceptor<Command> for Tap {
     ctx: &mut dyn ActorContext<Command>,
     signal: &Signal,
     target: &SignalTarget<'_, Command>,
-  ) -> Behavior<Command> {
+  ) -> Result<Behavior<Command>, ActorError> {
     self.listener.tell(Tapped::Signal(signal.clone()));
     target.apply(ctx, signal)
   }
@@ -486,7 +491,7 @@ fn unhandled_must_return_unhandled() {
   for_each_variant(Suite::Unhandled, |init| {
     let Setup { mut kit, .. } = init.mk_ctx();
     let current = kit.current_behavior().clone();
-    let next = current.interpret_message(kit.context_mut(), Command::Miss);
+    let next = current.interpret_message(kit.context_mut(), Command::Miss).expect("interpret_message succeeds");
     assert!(next.is_unhandled(), "{}", init.variant);
     assert_eq!(init.inbox.receive_all(), vec![Event::Missed], "{}", init.variant);
     init.aux.check_command(&Command::Miss, init.variant);

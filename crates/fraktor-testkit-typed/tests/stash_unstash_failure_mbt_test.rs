@@ -27,6 +27,7 @@ use std::sync::{
   Arc, Mutex,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal},
@@ -92,7 +93,7 @@ impl Script {
   fn behavior(&self, id: u32) -> Behavior<u32> {
     let script = self.clone();
     let signal_probe = self.signal.clone();
-    Behaviors::receive_with_signal(
+    Behaviors::try_receive_with_signal(
       move |context, _: u32| script.handle(id, context),
       move |_, signal| {
         match signal {
@@ -100,19 +101,19 @@ impl Script {
           | Signal::PreRestart => signal_probe.tell((true, id)),
           | _ => {},
         }
-        Behaviors::same()
+        Ok(Behaviors::same())
       },
     )
   }
 
-  fn handle(&self, id: u32, context: &mut dyn ActorContext<u32>) -> Behavior<u32> {
+  fn handle(&self, id: u32, context: &mut dyn ActorContext<u32>) -> Result<Behavior<u32>, ActorError> {
     if self.peek().is_some_and(|row| row.action == "handle") {
       self.advance();
       self.handlers.lock().expect("handlers").push(id);
     }
     loop {
       let Some(row) = self.peek() else {
-        return Behaviors::same();
+        return Ok(Behaviors::same());
       };
       match row.action.as_str() {
         | "unstash" => {
@@ -120,23 +121,27 @@ impl Script {
           let row = self.advance();
           let unstashing = self.behavior(*row.frames.last().expect("the new unstash"));
           let outermost = row.frames.len() == 1;
-          let result = self.stash.unstash(context, unstashing, self.messages_of(at), |message| message);
+          let result = self.stash.try_unstash(context, unstashing, self.messages_of(at), |message| message)?;
           assert_eq!(self.advance().action, "finishUnstash", "the unstash returns where the run finishes it");
           if outermost {
-            return result;
+            return Ok(result);
           }
         },
         | "handled(true)" => {
           let row = self.advance();
-          return self.behavior(*row.frames.last().expect("the unstash in progress"));
+          return Ok(self.behavior(*row.frames.last().expect("the unstash in progress")));
         },
         | "handled(false)" => {
           self.advance();
-          return Behaviors::same();
+          return Ok(Behaviors::same());
         },
         | "crash" | "crashRestart" => {
           self.advance();
           panic!("the run fails here");
+        },
+        | "failError" | "failErrorRestart" => {
+          self.advance();
+          return Err(ActorError::custom("the run fails with ActorError"));
         },
         | other => panic!("unmapped Quint action {other}"),
       }
@@ -155,9 +160,9 @@ fn runs(json: &str) -> Vec<(String, Vec<Row>)> {
 fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
   assert_eq!(rows.first().map(|row| row.action.as_str()), Some("init"), "the run starts with init");
   let restart = match rows.last().map(|row| row.action.as_str()) {
-    | Some("crash") => false,
-    | Some("crashRestart") => true,
-    | other => panic!("the run must end with crash or crashRestart, got {other:?}"),
+    | Some("crash" | "failError") => false,
+    | Some("crashRestart" | "failErrorRestart") => true,
+    | other => panic!("the run must end with crash/crashRestart/failError/failErrorRestart, got {other:?}"),
   };
   let kit = ActorTestKit::new("StashUnstashFailureMbt");
   let probe = kit.create_test_probe::<(bool, u32)>();
@@ -187,7 +192,7 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
   let mut crashed = false;
   for row in script.rows.iter() {
     handled += usize::from(row.action == "handle");
-    crashed |= matches!(row.action.as_str(), "crash" | "crashRestart");
+    crashed |= matches!(row.action.as_str(), "crash" | "crashRestart" | "failError" | "failErrorRestart");
     let actor = Observed {
       handlers: handlers[..handled.min(handlers.len())].to_vec(),
       post_stop: if crashed { post_stop } else { 0 },
@@ -203,7 +208,7 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
 #[test]
 fn stash_unstash_failure_replays_the_selected_runs() {
   let runs = runs(include_str!("stash_unstash_failure_traces.json"));
-  assert_eq!(runs.len(), 7, "every run of the fixture is replayed");
+  assert_eq!(runs.len(), 10, "every run of the fixture is replayed");
   for (run, rows) in runs {
     if let Err(diverged) = replay(rows) {
       panic!("{run}: {diverged:?}");
@@ -269,5 +274,23 @@ fn stash_unstash_failure_rejects_pre_restart_to_the_innermost_behavior() {
     "failInNestedUnstashRestartTest",
     "crashRestart",
     |model, actor| model.pre_restart == 3 && actor.pre_restart == 2 && actor.post_stop == 0,
+  );
+}
+
+// #2195: forgetting `kept` when `try_unstash` returns `Err(ActorError)` must
+// diverge from the real actor, which keeps the active unstashed behavior.
+#[test]
+fn stash_unstash_failure_rejects_error_forgetting_kept_behavior() {
+  rejects(
+    include_str!("stash_unstash_failure_forgets_kept_on_error_traces.json"),
+    "failByErrorWhileUnstashingTest",
+    "failError",
+    |model, actor| model.post_stop == 1 && actor.post_stop == 4 && actor.pre_restart == 0,
+  );
+  rejects(
+    include_str!("stash_unstash_failure_forgets_kept_on_error_traces.json"),
+    "failByErrorWhileUnstashingRestartTest",
+    "failErrorRestart",
+    |model, actor| model.pre_restart == 1 && actor.pre_restart == 4 && actor.post_stop == 0,
   );
 }
