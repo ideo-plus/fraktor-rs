@@ -33,7 +33,7 @@ requirements:
 - id: EARS-STT-005
   parent: SRS-STT-002
   pattern: event_driven
-  text: Delay の DelayOverflowStrategy が Fail でバッファが容量上限に達したとき、ステージは容量上限を超過させずに失敗しなければならない。
+  text: Delay の DelayOverflowStrategy が Fail でバッファが容量上限に達している状態でさらに要素を受信したとき、ステージは容量上限を超過させずに失敗しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/Ops.scala:2076-2227

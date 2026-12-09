@@ -22,7 +22,8 @@ module lazy_future_unfold {
   var factoryCalls: int
   var eagerMaterialized: bool
 
-  // Resource lifecycle per creation generation: 0 = NotCreated, 1 = Open, 2 = ReadingAsync, 3 = Closed
+  // Resource lifecycle per creation generation:
+  // 0 = NotCreated, 1 = Open, 2 = ReadingAsync, 3 = Closed, 4 = ClosedForRestart
   var resPhase: int
   var resCreateCount: int
   var closeCallsInGen: int
@@ -117,9 +118,9 @@ module lazy_future_unfold {
   }
 
   // UnfoldResourceSource.scala:52, UnfoldResourceSourceAsync.scala:103
-  // Also supports Restart supervision creating a new generation after previous generation closed.
+  // Allows initial creation (resPhase == 0) or recreation strictly after Restart supervision (resPhase == 4).
   action resourceCreate: bool = all {
-    (resPhase == 0) or (resPhase == 3),
+    (resPhase == 0) or (resPhase == 4),
     resCreateCount < MAX_RES_GENS,
     lazyPhase' = lazyPhase,
     triggerReceived' = triggerReceived,
@@ -170,6 +171,24 @@ module lazy_future_unfold {
   action resourceClose: bool = all {
     resPhase == 1,
     doCloseResource,
+  }
+
+  // UnfoldResourceSource.scala:65-75 — Restart supervision closes current resource and enters ClosedForRestart (4)
+  action resourceRestartClose: bool = all {
+    resPhase == 1,
+    resCreateCount < MAX_RES_GENS,
+    lazyPhase' = lazyPhase,
+    triggerReceived' = triggerReceived,
+    factoryCalls' = factoryCalls,
+    eagerMaterialized' = eagerMaterialized,
+    resPhase' = 4,
+    resCreateCount' = resCreateCount,
+    closeCallsInGen' = closeCallsInGen + 1,
+    totalCloseCalls' = totalCloseCalls + 1,
+    closedWhileReading' = (closedWhileReading or (resPhase == 2)),
+    closedWithoutCreate' = (closedWithoutCreate or (resPhase == 0)),
+    closeElemEmitted' = closeElemEmitted,
+    boundaryFlushes' = boundaryFlushes,
   }
 
   // AggregateWithBoundary.scala:30-182
@@ -228,6 +247,7 @@ module lazy_future_unfold {
     resourceStartAsyncRead,
     resourceFinishAsyncRead,
     resourceClose,
+    resourceRestartClose,
     aggregateFlushBoundary,
     completeLazyStage,
     idle,
@@ -307,8 +327,10 @@ module lazy_future_unfold {
       .then(resourceCreate)
       .then(resourceStartAsyncRead)
       .then(resourceFinishAsyncRead)
-      .then(resourceClose)
+      .then(resourceRestartClose)
       .then(resourceCreate)
+      .then(resourceStartAsyncRead)
+      .then(resourceFinishAsyncRead)
       .then(resourceClose)
       .then(aggregateFlushBoundary)
       .then(completeLazyStage)
