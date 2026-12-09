@@ -251,7 +251,19 @@ impl<T: 'static> RestartSupervisor<T> {
     Duration::from_nanos(nanos)
   }
 
-  fn prepare_restart(&self, ctx: &mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> {
+  fn clear_in_progress(&self) {
+    let cleared = {
+      let mut guard = self.state.lock();
+      guard.in_progress.take()
+    };
+    drop(cleared);
+  }
+
+  fn prepare_restart(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    reset_window_if_expired: bool,
+  ) -> Result<Behavior<T>, ActorError> {
     let now = ctx.now_monotonic();
     let stash_capacity = self.config.stash_capacity.unwrap_or_else(|| ctx.restart_stash_capacity());
     let children_to_stop = if self.config.stop_children { ctx.children() } else { Vec::new() };
@@ -264,7 +276,8 @@ impl<T: 'static> RestartSupervisor<T> {
     let (old_timer, schedule_delay) = {
       let mut guard = self.state.lock();
       let old_timer = guard.reset_timer.take();
-      let has_time_left = guard.deadline_has_time_left(now, self.config.is_backoff);
+      let has_time_left =
+        if reset_window_if_expired { guard.deadline_has_time_left(now, self.config.is_backoff) } else { true };
       let next_count =
         SupervisorDecision::update_restart_count(self.config.is_backoff, guard.restart_count, has_time_left);
       let delay_count = guard.restart_count;
@@ -397,6 +410,7 @@ impl<T: 'static> RestartSupervisor<T> {
 
   fn handle_start_failure(&self, ctx: &mut dyn ActorContext<T>, error: ActorError) -> Result<Behavior<T>, ActorError> {
     if !self.matcher.matches(&error) {
+      self.clear_in_progress();
       return Err(error);
     }
     ctx.cancel_all_timers();
@@ -414,8 +428,12 @@ impl<T: 'static> RestartSupervisor<T> {
     };
 
     match decision {
-      | SupervisorDecision::Propagate => Err(error),
+      | SupervisorDecision::Propagate => {
+        self.clear_in_progress();
+        Err(error)
+      },
       | SupervisorDecision::FailStopped => {
+        self.clear_in_progress();
         FailureMatcher::log_failure(
           ctx,
           self.config.logging_enabled,
@@ -433,7 +451,7 @@ impl<T: 'static> RestartSupervisor<T> {
           "saw failure during start, restarting",
           &error,
         );
-        self.prepare_restart(ctx)
+        self.prepare_restart(ctx, false)
       },
     }
   }
@@ -445,6 +463,7 @@ impl<T: 'static> RestartSupervisor<T> {
     failed_behavior: Option<&Behavior<T>>,
   ) -> Result<Behavior<T>, ActorError> {
     if !self.matcher.matches(&error) {
+      self.clear_in_progress();
       return Err(error);
     }
     ctx.cancel_all_timers();
@@ -462,8 +481,12 @@ impl<T: 'static> RestartSupervisor<T> {
     };
 
     match decision {
-      | SupervisorDecision::Propagate => Err(error),
+      | SupervisorDecision::Propagate => {
+        self.clear_in_progress();
+        Err(error)
+      },
       | SupervisorDecision::FailStopped => {
+        self.clear_in_progress();
         FailureMatcher::log_failure(
           ctx,
           self.config.logging_enabled,
@@ -495,7 +518,7 @@ impl<T: 'static> RestartSupervisor<T> {
             );
           }
         }
-        self.prepare_restart(ctx)
+        self.prepare_restart(ctx, true)
       },
     }
   }

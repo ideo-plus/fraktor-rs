@@ -559,3 +559,58 @@ fn live_signal_handler_failure_receives_pre_restart() {
   actor.tell(());
   assert_eq!(probe.receive_message(), 1);
 }
+
+#[test]
+fn live_restart_with_tiny_window_start_failure_terminates_without_overflow() {
+  let kit = ActorTestKit::new("supervision-tiny-window-start");
+  let starts = Arc::new(AtomicUsize::new(0));
+  let starts_c = Arc::clone(&starts);
+  let actor = kit.spawn(
+    Behaviors::supervise(Behaviors::try_setup::<(), _>(move |_ctx| {
+      starts_c.fetch_add(1, Ordering::SeqCst);
+      Err(ActorError::from(Exc1("always-fail-start")))
+    }))
+    .on_failure::<Exc1>(SupervisorStrategy::restart().with_limit(2, Duration::from_nanos(1))),
+  );
+  let probe = kit.create_test_probe::<()>();
+  probe.expect_terminated(&actor);
+  assert_eq!(starts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn live_outer_resume_on_inner_backoff_start_failure_clears_restarting_state() {
+  let kit = ActorTestKit::new("supervision-outer-resume-inner-backoff");
+  let starts = Arc::new(AtomicUsize::new(0));
+  let starts_c = Arc::clone(&starts);
+  let started_probe = kit.create_test_probe::<usize>();
+  let started_reply = started_probe.actor_ref().clone();
+
+  let inner = Behaviors::supervise(Behaviors::try_setup::<&'static str, _>(move |_ctx| {
+    let gen = starts_c.fetch_add(1, Ordering::SeqCst) + 1;
+    started_reply.tell(gen);
+    if gen == 2 {
+      return Err(ActorError::from(Exc2("outer-resume-catches")));
+    }
+    Ok(Behaviors::try_receive(move |_c, msg: &'static str| {
+      if msg == "fail1" {
+        Err(ActorError::from(Exc1("inner-backoff")))
+      } else {
+        Ok(Behaviors::same())
+      }
+    }))
+  }))
+  .on_failure::<Exc1>(
+    SupervisorStrategy::restart_with_backoff(Duration::from_millis(15), Duration::from_millis(30), 0.0)
+      .with_stash_capacity(1),
+  );
+  let outer = Behaviors::supervise(inner).on_failure::<Exc2>(SupervisorStrategy::resume());
+  let actor = kit.spawn(outer);
+  assert_eq!(started_probe.receive_message(), 1);
+  actor.tell("fail1");
+  assert_eq!(started_probe.receive_message(), 2);
+  // After outer Resume handles Exc2, inner must no longer be stuck in restarting/stashing state.
+  actor.tell("after-1");
+  actor.tell("after-2");
+  actor.tell("after-3");
+  started_probe.expect_no_message_within(Duration::from_millis(50));
+}

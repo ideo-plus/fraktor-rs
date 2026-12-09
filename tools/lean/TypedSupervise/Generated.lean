@@ -35,7 +35,7 @@ inductive internal.supervision.supervisor_decision.SupervisorDecision where
 def
   internal.supervision.supervisor_decision.SupervisorDecision.decide_restart_on_start
   (is_backoff : Bool) (max_restarts : Option Std.U32) (count : Std.U32)
-  (deadline_has_time_left : Bool) :
+  (_deadline_has_time_left : Bool) :
   Result internal.supervision.supervisor_decision.SupervisorDecision
   := do
   if is_backoff
@@ -62,16 +62,11 @@ def
         ok
           internal.supervision.supervisor_decision.SupervisorDecision.Propagate
       | _ =>
-        if deadline_has_time_left
+        let i ← lift (core.num.U32.saturating_add count 1#u32)
+        if i >= limit
         then
-          let i ← lift (core.num.U32.saturating_add count 1#u32)
-          if i >= limit
-          then
-            ok
-              internal.supervision.supervisor_decision.SupervisorDecision.Propagate
-          else
-            ok
-              internal.supervision.supervisor_decision.SupervisorDecision.PrepareRestart
+          ok
+            internal.supervision.supervisor_decision.SupervisorDecision.Propagate
         else
           ok
             internal.supervision.supervisor_decision.SupervisorDecision.PrepareRestart

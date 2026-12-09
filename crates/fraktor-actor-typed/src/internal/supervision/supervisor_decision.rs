@@ -36,10 +36,10 @@ impl SupervisorDecision {
   /// fails (`Supervision.scala:298-315`).
   ///
   /// For plain `Restart` (`is_backoff == false`):
-  /// - Unlimited restarts (`max_restarts == None`) propagate immediately to prevent an infinite
-  ///   synchronous restart loop.
-  /// - A finite limit `Some(m)` with `deadline_has_time_left` and `count.saturating_add(1) >= m`
-  ///   propagates.
+  /// - Unlimited restarts (`max_restarts == None`) or zero limit (`Some(0)`) propagate immediately to
+  ///   prevent an infinite synchronous restart loop.
+  /// - A finite limit `Some(m)` with `count.saturating_add(1) >= m` propagates unconditionally
+  ///   (even when the time window expired) so synchronous start retries always terminate.
   /// - Otherwise prepares a restart.
   ///
   /// For `Backoff` (`is_backoff == true`): stops with `FailStopped` once
@@ -49,7 +49,7 @@ impl SupervisorDecision {
     is_backoff: bool,
     max_restarts: Option<u32>,
     count: u32,
-    deadline_has_time_left: bool,
+    _deadline_has_time_left: bool,
   ) -> Self {
     if is_backoff {
       return match max_restarts {
@@ -60,7 +60,7 @@ impl SupervisorDecision {
     match max_restarts {
       | None | Some(0) => Self::Propagate,
       | Some(limit) => {
-        if deadline_has_time_left && count.saturating_add(1) >= limit {
+        if count.saturating_add(1) >= limit {
           Self::Propagate
         } else {
           Self::PrepareRestart

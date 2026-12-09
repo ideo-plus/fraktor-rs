@@ -194,12 +194,11 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     T: PartialEq,
   {
     let target = Self::to_classic(other);
-    {
+    let removed = {
       let mut watched = self.state.watched_refs.lock();
-      if !watched.iter().any(|existing| existing == &target) {
-        watched.push(target.clone());
-      }
-    }
+      watched.iter().position(|existing| existing == &target).map(|idx| watched.swap_remove(idx))
+    };
+    drop(removed);
     self.classic.watch_with(&target, CarriedMessage::new(message));
   }
 
