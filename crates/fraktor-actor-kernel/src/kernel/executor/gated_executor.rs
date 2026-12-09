@@ -438,6 +438,13 @@ impl GatedExecutor {
     })
   }
 
+  /// Returns whether `context` holds either this system's permit or any
+  /// system's waiting permit (W1), so waiting for another worker thread could
+  /// form a cycle.
+  pub(crate) fn holds_any_permit(&self, context: Option<usize>) -> bool {
+    self.is_held_by(context) || context.is_some_and(|context| context != NO_HOLDER && holds_waiting_permit(context))
+  }
+
   /// Registers `context` as an active permit-less calling-thread runner
   /// without overwriting `holder`, so reentrant `Executor::lend` calls from
   /// that handler reuse executor access without deadlocking on the permit

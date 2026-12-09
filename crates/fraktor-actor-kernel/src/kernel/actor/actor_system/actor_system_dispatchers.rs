@@ -76,7 +76,7 @@ impl ActorSystem {
       run(executor);
       executor.take_unsubscriber_debug()
     };
-    let holds_outer_permit = self.executor.is_held_by(self.executor.declared_context());
+    let holds_outer_permit = self.executor.holds_any_permit(self.executor.declared_context());
     loop {
       self.executor.executor().drain_internal_tasks();
       let observed_epoch = self.executor.executor().pool_drain_epoch();
