@@ -1,9 +1,25 @@
 import HeavyQueueGuard
 /-
 Proofs about `fraktor-stream-kernel-domain` (#1884) against the Stage 1A Quint specifications:
-- `crates/fraktor-stream-kernel/specs/port_protocol.qnt`
-- `crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt`
-- `crates/fraktor-stream-kernel/specs/boundary_demand.qnt`
+
+| Theorem | Quint spec | Quint invariant / action / operator |
+|---|---|---|
+| `pull_in_requires_open_in_ready` | `crates/fraktor-stream-kernel/specs/port_protocol.qnt` | `pullIn` precondition, `atMostOneActivePhase` |
+| `push_requires_out_ready` | `crates/fraktor-stream-kernel/specs/port_protocol.qnt` | `pushOut` precondition, `noPushWithoutPull` |
+| `decode_never_push_after_cancel` | `crates/fraktor-stream-kernel/specs/port_protocol.qnt` | `deliverPush` / `deliverCancel`, `noPushDeliveredAfterCancel` |
+| `decode_push_before_close` | `crates/fraktor-stream-kernel/specs/port_protocol.qnt` | `deliverPush` / `deliverCompleteOrFail`, `pendingPushDeliveredBeforeClose` |
+| `fail_sets_out_closed` | `crates/fraktor-stream-kernel/specs/port_protocol.qnt` | `failOut`, `failedFlagRequiresOutClosed` |
+| `non_positive_request_rejected` | `crates/fraktor-stream-kernel/specs/boundary_demand.qnt` | `outRequestNonPositive`, `outputNonPositiveRequestFailsAndCancels` |
+| `saturating_demand_bounds` | `crates/fraktor-stream-kernel/specs/boundary_demand.qnt` | `outRequestAny`, `outputDemandWithinBounds` |
+| `consume_demand_decrements_positive` | `crates/fraktor-stream-kernel/specs/boundary_demand.qnt` | `outDeliverNext`, `outputNoDeliveryWithoutDemand` |
+| `consume_demand_zero_is_none` | `crates/fraktor-stream-kernel/specs/boundary_demand.qnt` | `outDeliverNext`, `outputNoDeliveryWithoutDemand` |
+| `batch_size_bounds` | `crates/fraktor-stream-kernel/specs/boundary_demand.qnt` | `BATCH_SIZE` / `inDequeueToStage`, `inputRequestedMatchesBufferBudget` |
+| `on_next_preserves_budget` | `crates/fraktor-stream-kernel/specs/boundary_demand.qnt` | `inReceiveNext`, `inputBufferNeverOverruns` |
+| `not_completed_while_keep_going` | `crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt` | `finalizeStageAction`, `noFinalizationWhilePortsOpenOrKeepGoing` |
+| `disable_keep_going_triggers_only_when_was_set` | `crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt` | `disableKeepGoing`, `noFinalizationWhilePortsOpenOrKeepGoing` |
+| `complete_strategy_never_fails` | `crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt` | `resolveCancellationStrategy`, `cancellationStrategyMatchesPekko` |
+| `fail_strategy_always_fails` | `crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt` | `resolveCancellationStrategy`, `cancellationStrategyMatchesPekko` |
+| `propagate_failure_distinguishes_normal_cancel` | `crates/fraktor-stream-kernel/specs/stage_lifecycle.qnt` | `resolveCancellationStrategy`, `cancellationStrategyMatchesPekko` |
 -/
 import StreamDomain.Types
 import StreamDomain.Funs

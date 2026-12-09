@@ -24,13 +24,13 @@ pub trait OutHandler: Send {
   /// Invoked when downstream pulls this outlet.
   fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError>;
 
-  /// Invoked when downstream cancels this outlet.
-  fn on_downstream_finish(
-    &mut self,
-    cx: &mut StageContext<'_>,
-    _cause: Option<StreamError>,
-  ) -> Result<(), StreamError> {
-    cx.complete_stage();
+  /// Invoked when downstream cancels this outlet (default: Pekko `PropagateFailure`).
+  fn on_downstream_finish(&mut self, cx: &mut StageContext<'_>, cause: Option<StreamError>) -> Result<(), StreamError> {
+    if let Some(error) = cause {
+      cx.fail_stage(error);
+    } else {
+      cx.complete_stage();
+    }
     Ok(())
   }
 }

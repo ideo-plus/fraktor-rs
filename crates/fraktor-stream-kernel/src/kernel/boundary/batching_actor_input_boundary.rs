@@ -19,7 +19,7 @@
 
 use alloc::collections::VecDeque;
 
-use fraktor_stream_kernel_domain::boundary::InputBufferBudget;
+use fraktor_stream_kernel_domain::boundary::{InputBufferBudget, InputBufferConfig, InputBufferError};
 
 use super::Subscription;
 use crate::kernel::{error::StreamError, sync::Arc};
@@ -37,9 +37,10 @@ pub struct BatchingActorInputBoundary<T> {
 }
 
 impl<T> BatchingActorInputBoundary<T> {
-  /// Creates a new input boundary with validated `capacity`.
+  /// Creates a new input boundary from a validated [`InputBufferConfig`].
   #[must_use]
-  pub fn new(capacity: u32) -> Self {
+  pub fn from_config(config: InputBufferConfig) -> Self {
+    let capacity = config.max();
     Self {
       budget: InputBufferBudget::new(capacity),
       buffer: VecDeque::with_capacity(capacity as usize),
@@ -49,6 +50,15 @@ impl<T> BatchingActorInputBoundary<T> {
       total_requested: 0,
       total_received: 0,
     }
+  }
+
+  /// Validates `capacity` (must be positive and power of two) and creates a new input boundary.
+  ///
+  /// # Errors
+  /// Returns [`InputBufferError`] if `capacity` is zero or not a power of two.
+  pub fn try_new(capacity: u32) -> Result<Self, InputBufferError> {
+    let config = InputBufferConfig::validate(1, capacity)?;
+    Ok(Self::from_config(config))
   }
 
   /// Processes `onSubscribe` and prefetches `capacity` elements
@@ -104,16 +114,19 @@ impl<T> BatchingActorInputBoundary<T> {
     self.budget = self.budget.on_complete();
   }
 
-  /// Marks downstream cancelled, clears buffered elements, and cancels upstream (`:231-238`).
+  /// Marks downstream cancelled, clears buffered elements, and cancels upstream if not yet completed (`:231-238`).
   pub fn cancel(&mut self) {
     if self.downstream_cancelled {
       return;
     }
+    let was_completed = self.budget.upstream_completed;
     self.downstream_cancelled = true;
     self.budget = self.budget.on_cancel();
     self.buffer.clear();
     if let Some(sub) = self.upstream.take() {
-      sub.cancel();
+      if !was_completed {
+        sub.cancel();
+      }
     }
   }
 

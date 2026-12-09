@@ -27,6 +27,7 @@ use crate::kernel::error::StreamError;
 pub struct Connection {
   port_state: PortState,
   slot: Option<Box<dyn Any + Send>>,
+  delivered_slot: Option<Box<dyn Any + Send>>,
   failure: Option<StreamError>,
   cancel_cause: Option<StreamError>,
   queued: bool,
@@ -42,6 +43,7 @@ impl Connection {
     Self {
       port_state: PortState::new(),
       slot: None,
+      delivered_slot: None,
       failure: None,
       cancel_cause: None,
       queued: false,
@@ -72,19 +74,25 @@ impl Connection {
     self.queued = queued;
   }
 
-  /// Stores a pushed element in the connection slot.
+  /// Stores a pushed element in the pending slot until `deliver_push` makes it grabbable.
   pub fn set_slot(&mut self, elem: Option<Box<dyn Any + Send>>) {
     self.slot = elem;
   }
 
-  /// Takes the pushed element from the connection slot.
-  pub fn take_slot(&mut self) -> Option<Box<dyn Any + Send>> {
-    self.slot.take()
+  /// Moves the pending pushed element into the delivered slot for downstream `grab`.
+  pub fn deliver_slot(&mut self) {
+    self.delivered_slot = self.slot.take();
   }
 
-  /// Clears any ungrabbed element from the slot.
+  /// Takes the delivered element from the connection slot (only after `deliver_push`).
+  pub fn take_delivered_slot(&mut self) -> Option<Box<dyn Any + Send>> {
+    self.delivered_slot.take()
+  }
+
+  /// Clears any pending or ungrabbed element from the connection.
   pub fn clear_slot(&mut self) {
     self.slot = None;
+    self.delivered_slot = None;
   }
 
   /// Stores the upstream failure cause.

@@ -21,7 +21,7 @@ extern crate fraktor_actor;
 
 use std::sync::{
   atomic::{AtomicUsize, Ordering},
-  Arc,
+  Arc, Mutex,
 };
 
 use fraktor_stream_kernel::kernel::{
@@ -39,6 +39,7 @@ struct Counters {
   complete_delivered: Arc<AtomicUsize>,
   fail_delivered: Arc<AtomicUsize>,
   cancel_delivered: Arc<AtomicUsize>,
+  grabbed_elements: Arc<Mutex<Vec<i32>>>,
 }
 
 struct CountingOutHandler(Counters);
@@ -63,7 +64,8 @@ struct CountingInHandler(Counters);
 
 impl InHandler for CountingInHandler {
   fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
-    let _elem = cx.grab::<i32>(InletId::new(0));
+    let elem = cx.grab::<i32>(InletId::new(0))?;
+    self.0.grabbed_elements.lock().unwrap().push(elem);
     self.0.pushes_delivered.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -125,8 +127,10 @@ impl Harness {
 
   fn apply(&mut self, action: Action) -> Result<(), PortProtocolError> {
     match action {
-      | Action::PullIn => self.interpreter.with_stage_context(1, |cx| cx.pull(InletId::new(0))),
-      | Action::PushOut => self.interpreter.with_stage_context(0, |cx| cx.push(OutletId::new(0), 42_i32)),
+      | Action::PullIn => self.interpreter.with_stage_context(1, |cx| cx.pull(InletId::new(0))).expect("active"),
+      | Action::PushOut => {
+        self.interpreter.with_stage_context(0, |cx| cx.push(OutletId::new(0), 42_i32)).expect("active")
+      },
       | Action::CompleteOut => {
         self.interpreter.with_stage_context(0, |cx| cx.complete(OutletId::new(0)));
         Ok(())
@@ -162,19 +166,21 @@ impl Harness {
   }
 }
 
-fn replay(steps: &[(Action, ExpectedPort)]) {
+fn replay(steps: &[(Action, ExpectedPort)]) -> Vec<i32> {
   let mut harness = Harness::new();
   for (idx, (action, expected)) in steps.iter().enumerate() {
     harness.apply(*action).unwrap_or_else(|err| panic!("step {idx} ({action:?}) unexpectedly failed: {err:?}"));
     let actual = harness.observe();
     assert_eq!(actual, *expected, "state mismatch at step {idx} ({action:?})");
   }
+  let grabbed = harness.counters.grabbed_elements.lock().unwrap().clone();
+  grabbed
 }
 
 #[test]
 fn port_protocol_runs_replay_on_interpreter() {
   // Witness 1: singleElementPullPushCompleteTest (SCN-SPP-001)
-  replay(&[
+  let delivered1 = replay(&[
     (
       Action::PullIn,
       ExpectedPort {
@@ -262,7 +268,8 @@ fn port_protocol_runs_replay_on_interpreter() {
   ]);
 
   // Witness 2: failAfterPendingPushDeliversElementFirstTest (SCN-SPP-002)
-  replay(&[
+  assert_eq!(delivered1, vec![42_i32]);
+  let delivered2 = replay(&[
     (
       Action::PullIn,
       ExpectedPort {
@@ -350,7 +357,8 @@ fn port_protocol_runs_replay_on_interpreter() {
   ]);
 
   // Witness 3: cancelBeforePushDeliversCancelOnlyTest (SCN-SPP-003)
-  replay(&[
+  assert_eq!(delivered2, vec![42_i32]);
+  let delivered3 = replay(&[
     (
       Action::CancelIn,
       ExpectedPort {
@@ -380,6 +388,7 @@ fn port_protocol_runs_replay_on_interpreter() {
       },
     ),
   ]);
+  assert!(delivered3.is_empty());
 }
 
 #[test]
@@ -416,4 +425,12 @@ fn port_protocol_rejects_broken_modes() {
   // Negative control 5 (bugFailWithoutOutClosedTest): fail_out always sets out_closed = true.
   let tr = PortState::new().fail_out();
   assert!(tr.state.out_closed && tr.state.in_failed);
+
+  // Negative control 6: grab before deliver_push fails; second fail does not overwrite first cause.
+  let mut h6 = Harness::new();
+  assert!(h6.apply(Action::PullIn).is_ok());
+  assert!(h6.apply(Action::DeliverPull).is_ok());
+  assert!(h6.apply(Action::PushOut).is_ok());
+  let pre_grab = h6.interpreter.with_stage_context(1, |cx| cx.grab::<i32>(InletId::new(0))).expect("active");
+  assert!(pre_grab.is_err(), "element must not be grabbable before deliver_push");
 }

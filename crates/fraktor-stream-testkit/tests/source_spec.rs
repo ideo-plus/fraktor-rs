@@ -98,7 +98,7 @@ fn handler_returning_stream_error_fails_downstream() {
 
   let mut interp = GraphInterpreter::new(vec![up, down], vec![Connection::new(Some((0, 0)), Some((1, 0)))]);
   interp.init();
-  interp.with_stage_context(1, |cx| cx.pull(InletId::new(0))).expect("initial pull");
+  interp.with_stage_context(1, |cx| cx.pull(InletId::new(0))).expect("active").expect("initial pull");
   interp.execute(8);
   assert!(observed.load(Ordering::SeqCst), "downstream must receive onUpstreamFailure");
 }
@@ -135,7 +135,27 @@ fn handler_panic_caught_by_execution_host_fails_downstream() {
 
   let mut interp = GraphInterpreter::new(vec![up, down], vec![Connection::new(Some((0, 0)), Some((1, 0)))]);
   interp.init();
-  interp.with_stage_context(1, |cx| cx.pull(InletId::new(0))).expect("initial pull");
+  interp.with_stage_context(1, |cx| cx.pull(InletId::new(0))).expect("active").expect("initial pull");
   interp.execute(8);
   assert!(observed.load(Ordering::SeqCst), "downstream must receive caught panic as StreamError");
+}
+
+/// Asynchronous producer on another thread is awaited cleanly by `TestSubscriber::to_strict`.
+#[test]
+fn test_subscriber_awaits_async_publisher_from_other_thread() {
+  use fraktor_stream_testkit::testkit::{TestPublisher, TestSink};
+
+  let mat = StreamMaterializer::new(StreamAttributes::default());
+  let upstream = TestPublisher::<i32>::probe();
+  let probe = Source::from_publisher(upstream.clone()).run_with(TestSink::probe(), &mat);
+
+  let producer = std::thread::spawn(move || {
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    upstream.send_next(10);
+    upstream.send_next(20);
+    upstream.send_complete();
+  });
+
+  assert_eq!(probe.to_strict(), vec![10, 20]);
+  producer.join().expect("producer thread completes");
 }

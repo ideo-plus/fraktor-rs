@@ -75,7 +75,7 @@ impl<Out: Send + 'static> Source<Out> {
         for element in elements {
           boundary.offer_upstream(element);
         }
-        boundary.fail_upstream(error);
+        boundary.fail_after_pending_elements(error);
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),

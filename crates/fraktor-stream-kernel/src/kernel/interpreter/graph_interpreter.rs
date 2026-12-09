@@ -63,7 +63,12 @@ impl GraphInterpreter {
   }
 
   /// Processes up to `event_limit` queued connection events and returns the number processed.
+  ///
+  /// Does not dispatch any events before [`Self::init`] has completed (`EARS-SSL-005`).
   pub fn execute(&mut self, event_limit: usize) -> usize {
+    if !self.initialized {
+      return 0;
+    }
     let mut processed = 0;
     while processed < event_limit {
       let Some(conn_id) = self.event_queue.pop_front() else {
@@ -102,7 +107,17 @@ impl GraphInterpreter {
 
   /// Runs an external operation inside `StageContext` for `stage_id` (e.g. boundary demand or MBT
   /// step).
-  pub fn with_stage_context<R>(&mut self, stage_id: usize, action: impl FnOnce(&mut StageContext<'_>) -> R) -> R {
+  ///
+  /// Returns `None` without running `action` if `stage_id` is already finalized
+  /// (`stage_lifecycle.qnt`).
+  pub fn with_stage_context<R>(
+    &mut self,
+    stage_id: usize,
+    action: impl FnOnce(&mut StageContext<'_>) -> R,
+  ) -> Option<R> {
+    if self.stages[stage_id].is_finalized() {
+      return None;
+    }
     let (in_conns, out_conns, shutdown) = self.stages[stage_id].split_parts_mut();
     let mut cx = StageContext::new(
       &mut self.connections,
@@ -114,7 +129,7 @@ impl GraphInterpreter {
     );
     let result = action(&mut cx);
     self.after_stage_has_run(stage_id);
-    result
+    Some(result)
   }
 
   fn process_event(&mut self, conn_id: usize) {
@@ -133,6 +148,7 @@ impl GraphInterpreter {
       return;
     };
     self.connections[conn_id].set_port_state(transition.state);
+    self.connections[conn_id].deliver_slot();
     if transition.enqueue && !self.connections[conn_id].is_queued() {
       self.connections[conn_id].set_queued(true);
       self.event_queue.push_back(conn_id);

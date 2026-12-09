@@ -81,6 +81,7 @@ impl<T: Send + 'static> VirtualPublisher<T> {
 
   /// Registers the real island output `publisher` (`StreamLayout.scala:499-516`).
   pub fn register_publisher(&self, publisher: Arc<dyn Publisher<T>>) {
+    let mut pending_pub = Some(publisher);
     let action = self.state.with(|st| {
       if st.publisher_registered {
         return RegisterAction::AlreadyRegistered;
@@ -88,14 +89,19 @@ impl<T: Send + 'static> VirtualPublisher<T> {
       st.publisher_registered = true;
       match core::mem::replace(&mut st.slot, VirtualPublisherSlot::Inert) {
         | VirtualPublisherSlot::Empty => {
-          st.slot = VirtualPublisherSlot::HasPublisher(publisher);
+          if let Some(pub_ref) = pending_pub.take() {
+            st.slot = VirtualPublisherSlot::HasPublisher(pub_ref);
+          }
           RegisterAction::Stored
         },
         | VirtualPublisherSlot::HasSubscriber { subscriber, is_cancelling } => {
           if !is_cancelling {
             st.real_subscriber_count += 1;
           }
-          RegisterAction::Attach { publisher, subscriber }
+          match pending_pub.take() {
+            | Some(pub_ref) => RegisterAction::Attach { publisher: pub_ref, subscriber },
+            | None => RegisterAction::AlreadyRegistered,
+          }
         },
         | VirtualPublisherSlot::HasPublisher(prev) => {
           st.slot = VirtualPublisherSlot::HasPublisher(prev);
@@ -104,6 +110,7 @@ impl<T: Send + 'static> VirtualPublisher<T> {
         | VirtualPublisherSlot::Inert => RegisterAction::Stored,
       }
     });
+    drop(pending_pub);
     if let RegisterAction::Attach { publisher, subscriber } = action {
       publisher.subscribe(subscriber);
     }

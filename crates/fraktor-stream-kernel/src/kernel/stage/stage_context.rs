@@ -73,11 +73,9 @@ impl<'a> StageContext<'a> {
     Ok(())
   }
 
-  /// Grabs the pushed element from `inlet` (`GraphStage.scala:799`).
+  /// Grabs the delivered element from `inlet` (`GraphStage.scala:799`).
   pub fn grab<T: Send + 'static>(&mut self, inlet: InletId) -> Result<T, StreamError> {
-    let conn_id = self.in_connections[inlet.index()];
-    let boxed =
-      self.connections[conn_id].take_slot().ok_or_else(|| StreamError::from_message("cannot grab empty port"))?;
+    let boxed = self.grab_any(inlet).ok_or_else(|| StreamError::from_message("cannot grab empty port"))?;
     boxed
       .downcast::<T>()
       .map(|value| *value)
@@ -102,7 +100,7 @@ impl<'a> StageContext<'a> {
     let conn_id = self.out_connections[outlet.index()];
     let transition = self.connections[conn_id].port_state().fail_out();
     self.connections[conn_id].set_port_state(transition.state);
-    if transition.state.in_failed {
+    if transition.closed_port && transition.state.in_failed {
       self.connections[conn_id].set_failure(Some(error));
     }
     if transition.enqueue {
@@ -162,10 +160,10 @@ impl<'a> StageContext<'a> {
     self.set_keep_going(false);
   }
 
-  /// Grabs the type-erased element from `inlet`.
+  /// Grabs the type-erased delivered element from `inlet`.
   pub fn grab_any(&mut self, inlet: InletId) -> Option<Box<dyn Any + Send>> {
     let conn_id = self.in_connections[inlet.index()];
-    self.connections[conn_id].take_slot()
+    self.connections[conn_id].take_delivered_slot()
   }
 
   fn enqueue_connection(&mut self, conn_id: usize) {

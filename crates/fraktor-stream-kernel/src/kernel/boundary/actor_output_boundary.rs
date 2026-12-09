@@ -14,8 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Island output boundary enforcing `BoundaryDemand` (`ActorOutputBoundary`,
-//! `ActorGraphInterpreter.scala:426-607`).
+//! Island output boundary (`ActorOutputBoundary`, `ActorGraphInterpreter.scala:426-607`).
 
 use alloc::{boxed::Box, collections::VecDeque};
 
@@ -28,11 +27,14 @@ use crate::kernel::{
 };
 
 struct OutputBoundaryState<T> {
-  subscriber: Option<Arc<dyn Subscriber<T>>>,
+  subscriber: Option<Weak<dyn Subscriber<T>>>,
+  subscribing: bool,
+  draining: bool,
   demand: BoundaryDemand,
   pending_elements: VecDeque<T>,
   upstream_completed: bool,
   upstream_error: Option<StreamError>,
+  fail_after_drain: bool,
   downstream_cancelled: bool,
   delivered: u64,
   total_requested: u64,
@@ -68,7 +70,9 @@ impl<T: Send + 'static> Subscription for OutputBoundarySubscription<T> {
 
 /// Output boundary publisher backed by [`BoundaryDemand`] and closed-section [`LockCell`].
 ///
-/// Never invokes [`Subscriber`] callbacks while holding the lock.
+/// Holds only a [`Weak`] reference to the attached [`Subscriber`] so that dropping both ends
+/// without `request` or `cancel` never leaks an `Arc` cycle. All subscriber notifications are
+/// serialized through a single non-reentrant `drain` loop strictly outside the lock.
 pub struct ActorOutputBoundary<T> {
   self_ref: LockCell<Option<Weak<Self>>>,
   state: LockCell<OutputBoundaryState<T>>,
@@ -82,10 +86,13 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
       self_ref: LockCell::new(None),
       state: LockCell::new(OutputBoundaryState {
         subscriber: None,
+        subscribing: false,
+        draining: false,
         demand: BoundaryDemand::zero(),
         pending_elements: VecDeque::new(),
         upstream_completed: false,
         upstream_error: None,
+        fail_after_drain: false,
         downstream_cancelled: false,
         delivered: 0,
         total_requested: 0,
@@ -94,19 +101,22 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
       }),
     });
     let weak = Arc::downgrade(&boundary);
-    boundary.self_ref.with(|slot| {
-      *slot = Some(weak);
-    });
+    let prev = boundary.self_ref.with(|slot| slot.replace(weak));
+    drop(prev);
     boundary
   }
 
   /// Enqueues an upstream element to be emitted only when downstream demand > 0.
   pub fn offer_upstream(&self, element: T) {
+    let mut rejected = Some(element);
     self.state.with(|st| {
       if !st.downstream_cancelled && !st.upstream_completed {
-        st.pending_elements.push_back(element);
+        if let Some(elem) = rejected.take() {
+          st.pending_elements.push_back(elem);
+        }
       }
     });
+    drop(rejected);
     self.drain();
   }
 
@@ -120,54 +130,76 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
     self.drain();
   }
 
-  /// Signals upstream failure (`ActorGraphInterpreter.scala:527-535`).
+  /// Signals immediate upstream failure without waiting for demand (`ActorGraphInterpreter.scala:527-535`).
   pub fn fail_upstream(&self, error: StreamError) {
+    let mut rejected_error = Some(error);
+    let dropped_elements = self.state.with(|st| {
+      if !st.downstream_cancelled && !st.upstream_completed {
+        st.upstream_completed = true;
+        st.upstream_error = rejected_error.take();
+        st.fail_after_drain = false;
+        st.failed = true;
+        core::mem::take(&mut st.pending_elements)
+      } else {
+        VecDeque::new()
+      }
+    });
+    drop(dropped_elements);
+    drop(rejected_error);
+    self.drain();
+  }
+
+  /// Signals upstream failure after all already-queued elements are delivered on demand.
+  pub fn fail_after_pending_elements(&self, error: StreamError) {
+    let mut rejected_error = Some(error);
     self.state.with(|st| {
       if !st.downstream_cancelled && !st.upstream_completed {
         st.upstream_completed = true;
-        st.upstream_error = Some(error);
+        st.upstream_error = rejected_error.take();
+        st.fail_after_drain = true;
         st.failed = true;
       }
     });
+    drop(rejected_error);
     self.drain();
   }
 
   /// Processes `Subscription::request(elements)` (`ActorGraphInterpreter.scala:584-594`).
   pub fn request_more(&self, elements: i64) {
-    let non_positive_sub = self.state.with(|st| {
+    let dropped_elements = self.state.with(|st| {
       if st.downstream_cancelled || st.terminal_sent {
-        return None;
+        return VecDeque::new();
       }
       match st.demand.add_saturating(elements) {
         | Ok(next) => {
           st.demand = next;
           st.total_requested = st.total_requested.saturating_add(elements as u64);
-          None
+          VecDeque::new()
         },
         | Err(_) => {
           st.downstream_cancelled = true;
           st.upstream_completed = true;
+          st.fail_after_drain = false;
           st.failed = true;
-          st.terminal_sent = true;
-          st.pending_elements.clear();
-          st.subscriber.take()
+          if st.upstream_error.is_none() {
+            st.upstream_error = Some(StreamError::from_error(SpecViolationError::non_positive_request()));
+          }
+          core::mem::take(&mut st.pending_elements)
         },
       }
     });
-    if let Some(sub) = non_positive_sub {
-      sub.on_error(StreamError::from_error(SpecViolationError::non_positive_request()));
-      return;
-    }
+    drop(dropped_elements);
     self.drain();
   }
 
   /// Processes `Subscription::cancel()` (`ActorGraphInterpreter.scala:596-603`).
   pub fn cancel_downstream(&self) {
-    let dropped_sub = self.state.with(|st| {
+    let (dropped_elements, dropped_error, dropped_sub) = self.state.with(|st| {
       st.downstream_cancelled = true;
-      st.pending_elements.clear();
-      st.subscriber.take()
+      (core::mem::take(&mut st.pending_elements), st.upstream_error.take(), st.subscriber.take())
     });
+    drop(dropped_elements);
+    drop(dropped_error);
     drop(dropped_sub);
   }
 
@@ -208,31 +240,66 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
   }
 
   fn drain(&self) {
+    let acquired = self.state.with(|st| {
+      if st.draining || st.subscribing || st.terminal_sent {
+        return false;
+      }
+      st.draining = true;
+      true
+    });
+    if !acquired {
+      return;
+    }
+
     loop {
-      let next = self.state.with(|st| {
-        if st.downstream_cancelled || st.terminal_sent {
-          return None;
+      let (next, dropped_sub) = self.state.with(|st| {
+        if st.subscribing || st.terminal_sent {
+          st.draining = false;
+          return (None, None);
         }
-        let sub = st.subscriber.clone()?;
+        let Some(sub) = st.subscriber.as_ref().and_then(Weak::upgrade) else {
+          st.draining = false;
+          return (None, None);
+        };
+        if st.failed && (!st.fail_after_drain || st.pending_elements.is_empty()) {
+          st.terminal_sent = true;
+          let dropped = st.subscriber.take();
+          if let Some(err) = st.upstream_error.take() {
+            return (Some((sub, DrainItem::Error(err))), dropped);
+          }
+          st.draining = false;
+          return (None, dropped);
+        }
+        if st.downstream_cancelled {
+          st.draining = false;
+          return (None, None);
+        }
         if !st.pending_elements.is_empty() {
           if let Some(next_demand) = st.demand.consume_one() {
-            let elem = st.pending_elements.pop_front()?;
+            let Some(elem) = st.pending_elements.pop_front() else {
+              st.draining = false;
+              return (None, None);
+            };
             st.demand = next_demand;
             st.delivered += 1;
-            return Some((sub, DrainItem::Next(elem)));
+            return (Some((sub, DrainItem::Next(elem))), None);
           }
-          return None;
+          st.draining = false;
+          return (None, None);
         }
         if st.upstream_completed {
           st.terminal_sent = true;
-          let sub = st.subscriber.take()?;
+          let dropped = st.subscriber.take();
           if let Some(err) = st.upstream_error.take() {
-            return Some((sub, DrainItem::Error(err)));
+            return (Some((sub, DrainItem::Error(err))), dropped);
           }
-          return Some((sub, DrainItem::Complete));
+          return (Some((sub, DrainItem::Complete)), dropped);
         }
-        None
+        st.draining = false;
+        (None, None)
       });
+      drop(dropped_sub);
+
       let Some((sub, item)) = next else {
         break;
       };
@@ -247,9 +314,11 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
 
 impl<T: Send + 'static> Publisher<T> for ActorOutputBoundary<T> {
   fn subscribe(&self, subscriber: Arc<dyn Subscriber<T>>) {
+    let weak_sub = Arc::downgrade(&subscriber);
     let (accepted, prev_subscriber) = self.state.with(|st| {
-      if st.subscriber.is_none() && !st.downstream_cancelled && !st.terminal_sent {
-        let prev = st.subscriber.replace(subscriber.clone());
+      if st.subscriber.is_none() && !st.subscribing && !st.downstream_cancelled && !st.terminal_sent {
+        st.subscribing = true;
+        let prev = st.subscriber.replace(weak_sub);
         (true, prev)
       } else {
         (false, None)
@@ -262,8 +331,11 @@ impl<T: Send + 'static> Publisher<T> for ActorOutputBoundary<T> {
         let sub: Box<dyn Subscription> =
           Box::new(OutputBoundarySubscription { boundary: LockCell::new(Some(boundary)) });
         subscriber.on_subscribe(Arc::from(sub));
-        self.drain();
       }
+      self.state.with(|st| {
+        st.subscribing = false;
+      });
+      self.drain();
     } else {
       let sub: Box<dyn Subscription> = Box::new(NoopSubscription);
       subscriber.on_subscribe(Arc::from(sub));

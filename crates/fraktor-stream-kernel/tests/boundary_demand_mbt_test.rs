@@ -91,7 +91,7 @@ fn boundary_demand_runs_replay() {
   assert_eq!(out1.remaining_demand(), 0);
 
   // Witness 2: inputBoundaryPrefetchAndBatchReplenishTest (SCN-SBD-002)
-  let mut input = BatchingActorInputBoundary::<i32>::new(4);
+  let mut input = BatchingActorInputBoundary::<i32>::try_new(4).expect("power-of-two capacity");
   let upstream_sub = Arc::new(RecordingSubscription::default());
   input.receive_subscribe(upstream_sub.clone());
   assert_eq!(input.total_requested(), 4);
@@ -138,13 +138,19 @@ fn boundary_demand_runs_replay() {
 
 #[test]
 fn boundary_demand_rejects_broken_modes() {
-  // Negative control 1 (bugInputBufferOverrunTest): 5th element on capacity-4 buffer fails.
-  let mut input = BatchingActorInputBoundary::<i32>::new(4);
-  input.receive_subscribe(Arc::new(RecordingSubscription::default()));
+  // Negative control 1 (bugInputBufferOverrunTest): invalid capacity rejected & 5th element fails.
+  assert!(BatchingActorInputBoundary::<i32>::try_new(0).is_err());
+  assert!(BatchingActorInputBoundary::<i32>::try_new(3).is_err());
+  let mut input = BatchingActorInputBoundary::<i32>::try_new(4).expect("power-of-two capacity");
+  let upstream_sub = Arc::new(RecordingSubscription::default());
+  input.receive_subscribe(upstream_sub.clone());
   for elem in 0..4 {
     input.receive_next(elem).expect("fits in capacity 4");
   }
   assert!(input.receive_next(99).is_err(), "buffer overrun must be rejected");
+  input.receive_complete();
+  input.cancel();
+  assert!(!upstream_sub.cancelled.load(Ordering::SeqCst), "must not cancel already-completed upstream");
 
   // Negative control 2 (bugDeliverWithoutDemandTest): enqueued element is not delivered with 0
   // demand.
@@ -154,6 +160,18 @@ fn boundary_demand_rejects_broken_modes() {
   out.offer_upstream(1);
   assert!(sub.elements.lock().unwrap().is_empty());
   assert_eq!(out.delivered_count(), 0);
+
+  // Leak check: dropping both boundary and subscriber without request/cancel frees both cleanly.
+  let leak_out = ActorOutputBoundary::<i32>::new();
+  let leak_sub = Arc::new(CollectingSubscriber::default());
+  leak_out.subscribe(leak_sub.clone());
+  leak_out.offer_upstream(77);
+  let weak_out = Arc::downgrade(&leak_out);
+  let weak_sub = Arc::downgrade(&leak_sub);
+  drop(leak_out);
+  drop(leak_sub);
+  assert!(weak_out.upgrade().is_none(), "ActorOutputBoundary must not retain Arc cycle");
+  assert!(weak_sub.upgrade().is_none(), "Subscriber must not retain Arc cycle");
 
   // Negative control 3 (bugDemandOverflowWrapsNegativeTest): saturation never wraps negative.
   let d = BoundaryDemand::zero().add_saturating(i64::MAX).expect("valid").add_saturating(1).expect("saturates");

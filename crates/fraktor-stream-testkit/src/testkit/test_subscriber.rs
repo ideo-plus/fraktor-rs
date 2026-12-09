@@ -16,7 +16,12 @@
 
 //! `TestSubscriber` manual and convenience probes (`StreamTestKit.scala:404-760`).
 
-use std::{collections::VecDeque, fmt, sync::Mutex};
+use std::{
+  collections::VecDeque,
+  fmt,
+  sync::{Condvar, Mutex},
+  time::{Duration, Instant},
+};
 
 use fraktor_stream_kernel::kernel::{
   boundary::{Subscriber, Subscription},
@@ -26,6 +31,8 @@ use fraktor_stream_kernel::kernel::{
 
 use super::SubscriberEvent;
 
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3);
+
 struct ProbeState<T> {
   events: VecDeque<SubscriberEvent<T>>,
   subscription: Option<Arc<dyn Subscription>>,
@@ -34,13 +41,17 @@ struct ProbeState<T> {
 /// Probe implementing [`Subscriber`] for testing stream outputs (`StreamTestKit.scala`).
 pub struct TestSubscriber<T> {
   state: Mutex<ProbeState<T>>,
+  notify: Condvar,
 }
 
 impl<T: Send + 'static> TestSubscriber<T> {
   /// Creates a manual probe (`TestSubscriber.manualProbe`).
   #[must_use]
   pub fn manual_probe() -> Arc<Self> {
-    Arc::new(Self { state: Mutex::new(ProbeState { events: VecDeque::new(), subscription: None }) })
+    Arc::new(Self {
+      state: Mutex::new(ProbeState { events: VecDeque::new(), subscription: None }),
+      notify: Condvar::new(),
+    })
   }
 
   /// Creates a convenience probe (`TestSubscriber.probe`).
@@ -49,29 +60,41 @@ impl<T: Send + 'static> TestSubscriber<T> {
     Self::manual_probe()
   }
 
-  /// Pops and returns the next raw [`SubscriberEvent`], panicking if none arrived.
-  pub fn expect_event(&self) -> SubscriberEvent<T> {
+  /// Pops and returns the next raw [`SubscriberEvent`], waiting up to `timeout`.
+  pub fn expect_event_within(&self, timeout: Duration) -> SubscriberEvent<T> {
+    let deadline = Instant::now() + timeout;
     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-    guard.events.pop_front().unwrap_or_else(|| panic!("expected SubscriberEvent, but queue was empty"))
+    loop {
+      if let Some(event) = guard.events.pop_front() {
+        return event;
+      }
+      let remaining = deadline.saturating_duration_since(Instant::now());
+      assert!(!remaining.is_zero(), "expected SubscriberEvent, but timed out after {timeout:?}");
+      let (next_guard, _) = self.notify.wait_timeout(guard, remaining).unwrap_or_else(|e| e.into_inner());
+      guard = next_guard;
+    }
+  }
+
+  /// Pops and returns the next raw [`SubscriberEvent`], waiting up to `DEFAULT_TIMEOUT`.
+  pub fn expect_event(&self) -> SubscriberEvent<T> {
+    self.expect_event_within(DEFAULT_TIMEOUT)
   }
 
   /// Expects `OnSubscribe`, stores the subscription on the probe, and returns it.
   pub fn expect_subscription(&self) -> Arc<dyn Subscription> {
-    let (found, prev) = {
+    let event = self.expect_event();
+    let SubscriberEvent::OnSubscribe(sub) = event else {
+      panic!("expected OnSubscribe event");
+    };
+    let prev = {
       let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-      if let Some(SubscriberEvent::OnSubscribe(sub)) = guard.events.pop_front() {
-        let prev = guard.subscription.replace(sub.clone());
-        (Some(sub), prev)
-      } else {
-        (None, None)
-      }
+      guard.subscription.replace(sub.clone())
     };
     drop(prev);
-    found.unwrap_or_else(|| panic!("expected OnSubscribe event"))
+    sub
   }
 
-  /// Ensures a subscription was obtained (consuming `OnSubscribe` if pending) and calls
-  /// `request(n)`.
+  /// Ensures a subscription was obtained (waiting for `OnSubscribe` if needed) and calls `request(n)`.
   pub fn request(&self, n: i64) -> &Self {
     let sub = self.ensure_subscription();
     sub.request(n);
@@ -126,8 +149,7 @@ impl<T: Send + 'static> TestSubscriber<T> {
     assert!(guard.events.is_empty(), "expected no message, but {} event(s) were queued", guard.events.len());
   }
 
-  /// Requests all elements until completion (`TestSubscriber.Probe#toStrict`,
-  /// `StreamTestKitSpec.scala:32-71`).
+  /// Requests all elements until completion (`TestSubscriber.Probe#toStrict`, `StreamTestKitSpec.scala:32-71`).
   pub fn to_strict(&self) -> Vec<T>
   where
     T: fmt::Debug,
@@ -148,19 +170,14 @@ impl<T: Send + 'static> TestSubscriber<T> {
   }
 
   fn ensure_subscription(&self) -> Arc<dyn Subscription> {
-    let (found, prev) = {
-      let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-      if let Some(sub) = &guard.subscription {
-        (Some(sub.clone()), None)
-      } else if let Some(SubscriberEvent::OnSubscribe(sub)) = guard.events.pop_front() {
-        let prev = guard.subscription.replace(sub.clone());
-        (Some(sub), prev)
-      } else {
-        (None, None)
-      }
+    let existing = {
+      let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+      guard.subscription.clone()
     };
-    drop(prev);
-    found.unwrap_or_else(|| panic!("subscription not yet received on TestSubscriber"))
+    if let Some(sub) = existing {
+      return sub;
+    }
+    self.expect_subscription()
   }
 
   fn consume_head_subscription(&self) {
@@ -246,20 +263,24 @@ impl<T: Send + 'static> Subscriber<T> for TestSubscriber<T> {
   fn on_subscribe(&self, subscription: Arc<dyn Subscription>) {
     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
     guard.events.push_back(SubscriberEvent::OnSubscribe(subscription));
+    self.notify.notify_all();
   }
 
   fn on_next(&self, element: T) {
     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
     guard.events.push_back(SubscriberEvent::OnNext(element));
+    self.notify.notify_all();
   }
 
   fn on_error(&self, error: StreamError) {
     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
     guard.events.push_back(SubscriberEvent::OnError(error));
+    self.notify.notify_all();
   }
 
   fn on_complete(&self) {
     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
     guard.events.push_back(SubscriberEvent::OnComplete);
+    self.notify.notify_all();
   }
 }

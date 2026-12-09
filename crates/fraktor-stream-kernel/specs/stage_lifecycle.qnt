@@ -408,9 +408,28 @@ module stage_lifecycle {
       .then(bugHandlerAfterStop)
       .expect(not(noHandlerBeforeStartOrAfterStop) and not(invariant))
 
+  // GraphStage.scala:1632-1648 — CancellationStrategy resolution (3 strategies x 3 causes).
+  pure def resolveCancellationStrategy(strategy: str, cause: str): str =
+    if (strategy == "CompleteStage") "Complete"
+    else if (strategy == "FailStage") "Fail"
+    else if (cause == "Failure") "Fail"
+    else "Complete"
+
+  pure val cancellationStrategyMatchesPekko: bool = and {
+    resolveCancellationStrategy("CompleteStage", "NoMoreElementsNeeded") == "Complete",
+    resolveCancellationStrategy("CompleteStage", "StageWasCompleted") == "Complete",
+    resolveCancellationStrategy("CompleteStage", "Failure") == "Complete",
+    resolveCancellationStrategy("FailStage", "NoMoreElementsNeeded") == "Fail",
+    resolveCancellationStrategy("FailStage", "StageWasCompleted") == "Fail",
+    resolveCancellationStrategy("FailStage", "Failure") == "Fail",
+    resolveCancellationStrategy("PropagateFailure", "NoMoreElementsNeeded") == "Complete",
+    resolveCancellationStrategy("PropagateFailure", "StageWasCompleted") == "Complete",
+    resolveCancellationStrategy("PropagateFailure", "Failure") == "Fail",
+  }
+
   run bugFailWithoutClosingOutTest =
     init
       .then(preStartStage)
       .then(bugFailWithoutClosingOut)
-      .expect(not(failStageMarksOutClosed) and not(invariant))
+      .expect(not(failStageMarksOutClosed) and not(invariant) and cancellationStrategyMatchesPekko)
 }

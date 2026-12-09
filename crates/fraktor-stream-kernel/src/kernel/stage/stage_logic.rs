@@ -18,6 +18,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
+use fraktor_actor_port::execution_host;
 use fraktor_stream_kernel_domain::lifecycle::ShutdownCounter;
 
 use super::{InHandler, OutHandler, StageContext};
@@ -158,7 +159,13 @@ impl StageLogic {
       self.finalized = true;
       self.post_stop_count += 1;
       if let Some(hook) = self.on_post_stop.take() {
-        hook();
+        let mut hook = Some(hook);
+        let caught = execution_host().catch(&mut || {
+          if let Some(f) = hook.take() {
+            f();
+          }
+        });
+        drop(caught);
       }
       for slot in &mut self.in_handlers {
         *slot = None;

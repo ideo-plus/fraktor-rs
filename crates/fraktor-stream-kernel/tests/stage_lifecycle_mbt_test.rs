@@ -217,9 +217,16 @@ fn stage_lifecycle_rejects_broken_modes() {
   assert!(!interp.stage(1).is_finalized());
   assert_eq!(post.load(Ordering::SeqCst), 0);
 
-  // Negative control 3 (bugDoublePostStopTest): clearing keep_going twice only runs postStop once.
-  interp.with_stage_context(1, |cx| cx.set_keep_going(false));
-  interp.with_stage_context(1, |cx| cx.set_keep_going(false));
+  // Negative control 3 (bugDoublePostStopTest): clearing keep_going twice only runs postStop once,
+  // and with_stage_context on a finalized stage is rejected (returns None).
+  assert!(interp.with_stage_context(1, |cx| cx.set_keep_going(false)).is_some());
+  assert!(interp.with_stage_context(1, |cx| cx.set_keep_going(true)).is_none());
+  assert!(!interp.stage(1).shutdown_counter().keep_going);
   assert_eq!(post.load(Ordering::SeqCst), 1);
   assert_eq!(interp.stage(1).post_stop_count(), 1);
+
+  // Negative control 4 (EARS-SSL-005): execute before init() dispatches zero events.
+  let (mut uninit, _, _) = make_middle_stage_interpreter();
+  uninit.with_stage_context(1, |cx| cx.cancel(InletId::new(0), None));
+  assert_eq!(uninit.execute(4), 0, "must not dispatch events before init()");
 }
