@@ -30716,9 +30716,9 @@ nodes:
     inquiry_doc: "docs/design/stream-exclusion-inquiry/bundle1-javadsl-mapping.md"
     reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
     alternatives:
-      - kind: scaladsl_port
-        target: "scaladsl/FlowFoldAsyncSpec.scala"
-        description: "対応する scaladsl Spec 移植で 1 ケースを検証"
+      - kind: rust_test
+        target: "scaladsl/SourceSpec.scala (Unfold Source) + Source::unfold_async 代替試験"
+        description: "Source::unfold_async の非同期状態更新・0〜9 生成・終了と合計 45 を検証する代替試験を実装・通過"
         fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowWatchSpec.scala
   name: stream-tests:FlowWatchSpec
@@ -32910,8 +32910,8 @@ nodes:
     reason: "Java DSL 固有テスト（Rust は単一 DSL）。対応する scaladsl 移植・独自 27 ケース・コンパイル専用 5 件の代替試験完了をもって閉じる条件付き除外"
     alternatives:
       - kind: scaladsl_port
-        target: "scaladsl/FlowFoldAsyncSpec.scala"
-        description: "対応する scaladsl Spec 移植で 1 ケースを検証"
+        target: "io/OutputStreamSinkSpec.scala"
+        description: "OutputStreamSinkSpec 移植で 6 バイト書込みの 3 バイト後失敗と IOOperationIncompleteException／元原因の伝搬を検証"
         fulfilled: false
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSourceSpec.scala
   name: stream-tests:OutputStreamSourceSpec

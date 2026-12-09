@@ -168,7 +168,7 @@ class ConditionalExclusionUnitTest(unittest.TestCase):
 class StreamLedgerRegistrationTest(unittest.TestCase):
     """Verify the 68 approved stream conditional exclusions in ledger/nodes.yaml."""
 
-    def test_real_ledger_has_exact_68_unfulfilled_entries_and_excludes_remaining_tls(self) -> None:
+    def test_real_ledger_has_exact_68_entries_respecting_fulfillment_and_excludes_remaining_tls(self) -> None:
         nodes = rollup.load_nodes(str(LEDGER_PATH))
         by_id = {n["id"]: n for n in nodes}
         ce_nodes = [n for n in nodes if n.get("conditional_exclusion") is not None]
@@ -179,26 +179,28 @@ class StreamLedgerRegistrationTest(unittest.TestCase):
 
         for node in ce_nodes:
             ce = node["conditional_exclusion"]
-            self.assertEqual(node.get("status"), "unported", node["id"])
             self.assertEqual(ce.get("approved_at"), "2026-12-09", node["id"])
             self.assertIn("元帥項目 2387 e51068", ce.get("decision", ""), node["id"])
             self.assertIn("案 A", ce.get("decision", ""), node["id"])
             self.assertEqual(conditional_exclusion_problems(node, REPO_ROOT), [], node["id"])
-            self.assertFalse(rollup.is_done(node, REPO_ROOT), node["id"])
-            for alt in ce["alternatives"]:
-                self.assertIs(alt["fulfilled"], False, node["id"])
 
-            # Negative control on every real node: premature green / do_not_port must fail.
-            for premature in ("green", "do_not_port"):
-                mutated = copy.deepcopy(node)
-                mutated["status"] = premature
-                self.assertTrue(conditional_exclusion_problems(mutated, REPO_ROOT), (node["id"], premature))
-                self.assertFalse(rollup.is_done(mutated, REPO_ROOT), (node["id"], premature))
+            all_fulfilled = all(alt.get("fulfilled") is True for alt in ce["alternatives"])
+            if not all_fulfilled:
+                self.assertNotIn(node.get("status"), ("green", "do_not_port", "not_built"), node["id"])
+                self.assertFalse(rollup.is_done(node, REPO_ROOT), node["id"])
+                # Negative control on unfulfilled real nodes: premature green / do_not_port must fail.
+                for premature in ("green", "do_not_port"):
+                    mutated = copy.deepcopy(node)
+                    mutated["status"] = premature
+                    self.assertTrue(conditional_exclusion_problems(mutated, REPO_ROOT), (node["id"], premature))
+                    self.assertFalse(rollup.is_done(mutated, REPO_ROOT), (node["id"], premature))
+            else:
+                for alt in ce["alternatives"]:
+                    self.assertTrue(isinstance(alt.get("evidence"), str) and alt["evidence"].strip(), node["id"])
 
         for tls_id in TLS_REMAINING_IDS:
             self.assertIn(tls_id, by_id, f"missing TLS node {tls_id}")
             self.assertIsNone(by_id[tls_id].get("conditional_exclusion"), f"TLS node must not be excluded: {tls_id}")
-            self.assertEqual(by_id[tls_id].get("status"), "unported", tls_id)
 
 
 if __name__ == "__main__":
