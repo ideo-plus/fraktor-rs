@@ -65,24 +65,38 @@ runs:
         DIR: ${{ steps.evaluator.outputs.dir }}
         TARGET: ${{ steps.evaluator.outputs.target }}
         ARCHIVE_SHA256: ${{ steps.evaluator.outputs.archive_sha256 }}
+        EXECUTABLE_SHA256: ${{ steps.evaluator.outputs.executable_sha256 }}
       run: |
         set -euo pipefail
+        if [ -x "$DIR/quint_evaluator" ] \
+           && echo "$EXECUTABLE_SHA256  $DIR/quint_evaluator" | sha256sum -c - >/dev/null 2>&1; then
+          exit 0
+        fi
         archive="$RUNNER_TEMP/quint_evaluator.tar.gz"
+        attempts="${QUINT_EVALUATOR_FETCH_ATTEMPTS:-3}"
+        sleep_base="${QUINT_EVALUATOR_FETCH_RETRY_SLEEP:-10}"
+        timeout_sec="${QUINT_EVALUATOR_FETCH_TIMEOUT_SEC:-120}"
         # A merge group run cannot read another merge group's cache, and the
         # runs on main that save it are X64, so the ARM64 runs download here
-        # every time; a transient error of the API (an HTTP 502 failed a
-        # merge group on 2026-12-06) is tried again.
-        for attempt in 1 2 3; do
-          if gh release download "evaluator/$VERSION" --repo informalsystems/quint \
-               --pattern "quint_evaluator-$TARGET.tar.gz" --output "$archive" --clobber; then
+        # every time unless the runner image pre-installs the pinned binary;
+        # transient API errors (HTTP 502) and corrupted transfers are retried
+        # with a per-attempt timeout and archive digest verification.
+        for (( attempt = 1; attempt <= attempts; attempt++ )); do
+          rm -f "$archive"
+          if timeout "$timeout_sec" gh release download "evaluator/$VERSION" --repo informalsystems/quint \
+               --pattern "quint_evaluator-$TARGET.tar.gz" --output "$archive" --clobber \
+             && echo "$ARCHIVE_SHA256  $archive" | sha256sum -c -; then
             break
           fi
-          if [ "$attempt" = 3 ]; then exit 1; fi
-          sleep $((attempt * 10))
+          rm -f "$archive"
+          echo "quint-evaluator fetch attempt $attempt/$attempts failed" >&2
+          if [ "$attempt" -eq "$attempts" ]; then exit 1; fi
+          sleep $((attempt * sleep_base))
         done
-        echo "$ARCHIVE_SHA256  $archive" | sha256sum -c -
+        rm -rf "$DIR"
         mkdir -p "$DIR"
         tar -xzf "$archive" -C "$DIR"
+        rm -f "$archive"
     - name: check the Rust evaluator
       shell: bash
       env:

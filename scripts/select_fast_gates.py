@@ -20,7 +20,7 @@ GATE_INPUTS = {
     "python": (
         "ledger/tools/*", "tools/license-headers/*", "tools/pekko-source/*",
         "tools/takt-facets/*", "tools/syn-check/*", "tools/merge-gate/*", "tools/lean/*", ".takt/*",
-        ".github/workflows/*",
+        ".github/workflows/*", ".github/actions/*",
         "scripts/check_fast_gates_test.py", "scripts/select_fast_gates.py",
         "scripts/check_pr.sh", "scripts/check_pr_entry_test.py", "scripts/check_pr_formal_gate_test.py",
         "scripts/select_formal_targets.py", "scripts/lean_regenerate_check.py", "scripts/quint_full_frame.py",
@@ -161,6 +161,7 @@ PYTHON_TESTS = (
     PythonTest("scripts/review_bot_wait_test.py", yaml=False),
     PythonTest("scripts/review_ci_sync_test.py", yaml=False),
     PythonTest("scripts/workflow_triggers_test.py", yaml=True),
+    PythonTest("scripts/quint_evaluator_action_test.py", yaml=True),
     PythonTest("scripts/check_workflows_test.py", yaml=True),
     PythonTest("scripts/check_workflows.py", yaml=True),
     PythonTest("scripts/check_lean_targets.py", yaml=True),
