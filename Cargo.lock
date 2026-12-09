@@ -237,6 +237,8 @@ name = "fraktor-actor-adaptor-tokio"
 version = "0.0.0"
 dependencies = [
  "fraktor-actor-port",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
