@@ -18,10 +18,12 @@
 
 mod cancel_cause_kind;
 mod cancellation_strategy_kind;
+mod emitting_lifecycle_state;
 mod shutdown_counter;
 mod stage_outcome;
 
 pub use cancel_cause_kind::CancelCauseKind;
 pub use cancellation_strategy_kind::CancellationStrategyKind;
+pub use emitting_lifecycle_state::EmittingLifecycleState;
 pub use shutdown_counter::ShutdownCounter;
 pub use stage_outcome::StageOutcome;

@@ -27862,7 +27862,7 @@ nodes:
     module: stream-tests
     class: ChasingEventsSpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -27873,14 +27873,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/chasing_events_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
   name: stream-tests:CoderSpec
   kind: test
@@ -31389,10 +31390,10 @@ nodes:
     module: stream-tests
     class: GraphInterpreterFailureModesSpec
     test_cases_approx: 9
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 2B (#1886) で全 9 ケースを graph_interpreter_failure_modes_spec.rs へ移植・緑化済み（in new FailingStageSetup 構文の自動件数抽出待ちのため total: null）。"
   needs:
     testkit: ['extends-stream-spec', 'event-filter']
     premise_flags: []
@@ -31401,12 +31402,12 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 9
+    passing: 9
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_interpreter_failure_modes_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreterPortsSpec.scala
   name: stream-tests:GraphInterpreterPortsSpec
@@ -31415,10 +31416,10 @@ nodes:
     module: stream-tests
     class: GraphInterpreterPortsSpec
     test_cases_approx: 0
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 2B (#1886) で chasing=false/true 双方の基本遷移・未取得要素破棄・終端優先順の 3 群を移植。残余ポートエッジケースは後続で拡充する。"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
@@ -31427,12 +31428,12 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_interpreter_ports_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreterSpec.scala
   name: stream-tests:GraphInterpreterSpec
@@ -31441,10 +31442,10 @@ nodes:
     module: stream-tests
     class: GraphInterpreterSpec
     test_cases_approx: 11
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 2B (#1886) で identity・eventLimit・finish 参照解放・カスケード完了に加え Zip・Broadcast・Merge・Balance 演算子と境界回帰ケースの計 11 件を移植・通過済み。pekko-cases-snapshot のケース抽出対象外のため cases.total=null で追跡する。"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: ['eventually']
@@ -31453,12 +31454,12 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 11
+    passing: 11
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_interpreter_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphMatValueSpec.scala
   name: stream-tests:GraphMatValueSpec
@@ -31753,10 +31754,10 @@ nodes:
     module: stream-tests
     class: GraphStageLogicSpec
     test_cases_approx: 17
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 2B (#1886) で emitMultiple・空イテレータ・ライフサイクル順・ハンドラ欠落検査を移植。readN/SubSource ケースは後続段で拡充する。"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'stream-testkit']
     premise_flags: []
@@ -31764,13 +31765,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 16
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_stage_logic_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphStageTimersSpec.scala
   name: stream-tests:GraphStageTimersSpec
@@ -32262,10 +32263,10 @@ nodes:
     module: stream-tests
     class: InterpreterSpec
     test_cases_approx: 24
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 2B (#1886) で map 鎖・境界のみ・filter/drop/take・fuzzing seed 決定性を移植。残余演算子組合せは段 4 (#1889) で拡充する。"
   needs:
     testkit: ['extends-stream-spec', 'event-filter']
     premise_flags: []
@@ -32274,12 +32275,12 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/interpreter_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/InterpreterStressSpec.scala
   name: stream-tests:InterpreterStressSpec
@@ -32288,10 +32289,10 @@ nodes:
     module: stream-tests
     class: InterpreterStressSpec
     test_cases_approx: 3
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 2B (#1886) で長鎖 map・take カスケード完了の 2 ケースを interpreter_stress_spec.rs へ移植・緑化済み。"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: ['nano-time']
@@ -32300,12 +32301,12 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/interpreter_stress_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/InterpreterSupervisionSpec.scala
   name: stream-tests:InterpreterSupervisionSpec
@@ -32314,10 +32315,10 @@ nodes:
     module: stream-tests
     class: InterpreterSupervisionSpec
     test_cases_approx: 9
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 2B (#1886) で外部失敗・Stop/Resume・Grouped 連携・Expand 失敗の 8 群を移植。"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
@@ -32326,12 +32327,12 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/interpreter_supervision_spec.rs
   goal: null
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/JavaFlowSupportCompileTest.java
   name: stream-tests:JavaFlowSupportCompileTest
@@ -32444,7 +32445,7 @@ nodes:
     module: stream-tests
     class: KeepGoingStageSpec
     test_cases_approx: 4
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -32455,14 +32456,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 4
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/keep_going_stage_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/KillSwitchTest.java
   name: stream-tests:KillSwitchTest
   kind: test
@@ -32724,10 +32726,10 @@ nodes:
     module: stream-tests
     class: LifecycleInterpreterSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 2B (#1886) で preStart/postStop 順序・ゼロポート・preStart/postStop 失敗・pushAndFinish の 8 群を移植。"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'expect-msg', 'expect-no-message']
     premise_flags: []
@@ -32736,12 +32738,12 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/lifecycle_interpreter_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/LinearTraversalBuilderSpec.scala
   name: stream-tests:LinearTraversalBuilderSpec
@@ -34706,7 +34708,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-4-instrumentation・代替未完了のため unported 維持）"
+    reason: "条件付き除外登録（2026-12-09 オーナー承認（元帥項目 2387 e51068・案 A）・bundle-4-instrumentation・push フック試験は追加済みだが tracing span/event 検証未完了のため unported 維持）"
   needs:
     testkit: null
     premise_flags: null
@@ -34719,8 +34721,8 @@ nodes:
     passing: null
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/instrumentation_points_spec.rs
   goal: null
   conditional_exclusion:
     bundle: bundle-4-instrumentation
@@ -34734,6 +34736,7 @@ nodes:
         target: "段 2（#1886）GraphInterpreter push/pull 境界 tracing span/event 検証テスト"
         description: "GraphInterpreter の push/pull 境界で tracing span/event が出力される検証テストを実装・通過"
         fulfilled: false
+        evidence: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/TlsGraphStageCancellationSpec.scala
   name: stream-tests:TlsGraphStageCancellationSpec
   kind: test

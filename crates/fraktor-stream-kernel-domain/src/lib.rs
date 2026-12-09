@@ -22,6 +22,7 @@
 #![no_std]
 
 pub mod boundary;
+pub mod interpreter;
 pub mod lifecycle;
 pub mod port;
 pub mod supervision;

@@ -174,4 +174,29 @@ fn stage_lifecycle_rejects_broken_modes() {
   let (mut uninit, _, _) = make_middle_stage_interpreter();
   uninit.with_stage_context(1, |cx| cx.cancel(InletId::new(0), None));
   assert_eq!(uninit.execute(4), 0, "must not dispatch events before init()");
+
+  // Stage 2 EmittingCompletion witnesses & negative controls (SCN-SSL-005, SCN-SSL-006).
+  let (mut emit_interp, _, emit_post) = make_middle_stage_interpreter();
+  emit_interp.init();
+  emit_interp.with_stage_context(1, |cx| {
+    cx.emit(OutletId::new(0), 77_i32).unwrap();
+    cx.complete_stage();
+  });
+  assert!(emit_interp.stage(1).emitting_state(0).pending_emit);
+  assert!(emit_interp.stage(1).emitting_state(0).deferred_complete);
+  assert!(!emit_interp.stage(1).is_finalized());
+  emit_interp.with_stage_context(2, |cx| cx.pull(InletId::new(0))).unwrap().unwrap();
+  emit_interp.execute(8);
+  assert!(emit_interp.stage(1).is_finalized());
+  assert_eq!(emit_post.load(Ordering::SeqCst), 1);
+
+  let (mut fail_emit, _, fail_post) = make_middle_stage_interpreter();
+  fail_emit.init();
+  fail_emit.with_stage_context(1, |cx| {
+    cx.emit(OutletId::new(0), 88_i32).unwrap();
+    cx.fail_stage(StreamError::from_message("abort-emit"));
+  });
+  assert!(!fail_emit.stage(1).emitting_state(0).pending_emit);
+  assert!(fail_emit.stage(1).is_finalized());
+  assert_eq!(fail_post.load(Ordering::SeqCst), 1);
 }

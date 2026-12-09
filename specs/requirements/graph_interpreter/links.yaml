@@ -27,9 +27,10 @@ scenarios:
     quint_runs: [eventLimitSuspendsAndResumesFairlyTest]
     quint_invariants: [boundedEventExecution, boundedChasing, nonBlockingRequest]
     quint_actions: [initStage0, initStage1, enqueueEvent, executeOneQueued, chasePushStep, chasePullStep, deliverChasedPush, deliverChasedPull, deliverChasedPullReenqueuesPush, resetBudget]
-    mbt_replays: []
-    mbt_excluded_reason: Stage 2A（仕様先行）では quint test と Apalache で検証し、Stage 2B（#1886）で Rust MBT 再生（mbt-replays/stream-graph-interpreter.json）へ接続する
-    rust_tests: []
+    mbt_replays: [mbt-replays/stream-graph-interpreter.json]
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/graph_interpreter_mbt_test.rs::graph_interpreter_runs_replay
+      - crates/fraktor-stream-testkit/tests/graph_interpreter_spec.rs::suspend_and_resume_on_event_limit
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:241-241
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:344-345
@@ -41,9 +42,10 @@ scenarios:
     quint_runs: [chasedTerminalReenqueuesSafelyTest]
     quint_invariants: [chasedTerminalPreserved, asyncBoundaryDispatch, nonBlockingCancel]
     quint_actions: [initStage0, initStage1, enqueueEvent, chasePushStep, chasePullStep, abortChaseOnTerminal, executeOneQueued]
-    mbt_replays: []
-    mbt_excluded_reason: Stage 2A（仕様先行）では quint test と Apalache で検証し、Stage 2B（#1886）で Rust MBT 再生（mbt-replays/stream-graph-interpreter.json）へ接続する
-    rust_tests: []
+    mbt_replays: [mbt-replays/stream-graph-interpreter.json]
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/graph_interpreter_mbt_test.rs::graph_interpreter_runs_replay
+      - crates/fraktor-stream-testkit/tests/chasing_events_spec.rs::propagate_complete_if_enqueued_immediately_after_push
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:884-935
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/ChasingEventsSpec.scala:101-129
@@ -51,9 +53,10 @@ scenarios:
     quint_runs: [handlerFailureAbortsChaseAndPropagatesTest, preStartFailureContinuesInitTest]
     quint_invariants: [failureAbortsChasing, upstreamErrorPropagatesDownstream, singleIslandSerialized, happensBeforePreserved]
     quint_actions: [initStage0, initStage0Fail, initStage1, enqueueEvent, executeOneQueued, chasePushStep, chasePullStep, reportStageErrorAction, propagateUpstreamFailure, finalizeStage0, finalizeStage1]
-    mbt_replays: []
-    mbt_excluded_reason: Stage 2A（仕様先行）では quint test と Apalache で検証し、Stage 2B（#1886）で Rust MBT 再生（mbt-replays/stream-graph-interpreter.json）へ接続する
-    rust_tests: []
+    mbt_replays: [mbt-replays/stream-graph-interpreter.json]
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/graph_interpreter_mbt_test.rs::graph_interpreter_runs_replay
+      - crates/fraktor-stream-testkit/tests/graph_interpreter_failure_modes_spec.rs::handle_failure_on_on_push
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:364-371
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:454-485
@@ -63,9 +66,10 @@ scenarios:
     quint_runs: [supervisionResumeRestartStopTest]
     quint_invariants: [supervisionDirectiveConsistent]
     quint_actions: [initStage0, initStage1, accumulateOperatorState, superviseResume, superviseRestart, enqueueEvent, executeOneQueued, chasePushStep, superviseStop]
-    mbt_replays: []
-    mbt_excluded_reason: Stage 2A（仕様先行）では quint test と Apalache で検証し、Stage 2B（#1886）で Rust MBT 再生（mbt-replays/stream-graph-interpreter.json）へ接続する
-    rust_tests: []
+    mbt_replays: [mbt-replays/stream-graph-interpreter.json]
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/graph_interpreter_mbt_test.rs::graph_interpreter_runs_replay
+      - crates/fraktor-stream-testkit/tests/interpreter_supervision_spec.rs::resume_when_map_throws
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/Supervision.scala:20-99
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/InterpreterSupervisionSpec.scala:31-194
@@ -73,9 +77,10 @@ scenarios:
     quint_runs: [orderedInitAndCascadingFinalizationTest]
     quint_invariants: [finalizationOnlyAfterPreStart, completedRequiresIdleAndNoRunning]
     quint_actions: [initStage0, initStage1, markStage0PendingFinalize, finalizeStage0, markStage1PendingFinalize, finalizeStage1]
-    mbt_replays: []
-    mbt_excluded_reason: Stage 2A（仕様先行）では quint test と Apalache で検証し、Stage 2B（#1886）で Rust MBT 再生（mbt-replays/stream-graph-interpreter.json）へ接続する
-    rust_tests: []
+    mbt_replays: [mbt-replays/stream-graph-interpreter.json]
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/graph_interpreter_mbt_test.rs::graph_interpreter_runs_replay
+      - crates/fraktor-stream-testkit/tests/lifecycle_interpreter_spec.rs::call_pre_start_before_post_stop_for_zero_port_stages
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:250-263
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:346-376
@@ -86,9 +91,10 @@ scenarios:
     quint_runs: [postStopFailureIsolatedAndFinishReleasesAllTest]
     quint_invariants: [postStopFailureIsolated, completedRequiresIdleAndNoRunning]
     quint_actions: [initStage0, initStage1, markStage0PendingFinalize, finalizeStage0WithPostStopError, finishInterpreter]
-    mbt_replays: []
-    mbt_excluded_reason: Stage 2A（仕様先行）では quint test と Apalache で検証し、Stage 2B（#1886）で Rust MBT 再生（mbt-replays/stream-graph-interpreter.json）へ接続する
-    rust_tests: []
+    mbt_replays: [mbt-replays/stream-graph-interpreter.json]
+    rust_tests:
+      - crates/fraktor-stream-kernel/tests/graph_interpreter_mbt_test.rs::graph_interpreter_runs_replay
+      - crates/fraktor-stream-testkit/tests/graph_interpreter_spec.rs::release_all_stage_references_when_finishing_an_active_interpreter
     pekko_sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:381-410
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:801-823

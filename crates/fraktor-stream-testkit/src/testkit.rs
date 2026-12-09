@@ -16,12 +16,16 @@
 
 //! Stream testkit probe types mirroring Pekko `org.apache.pekko.stream.testkit`.
 
+mod graph_interpreter_spec_kit;
+mod interpreter_test_event;
 mod publisher_event;
 mod subscriber_event;
 mod test_publisher;
 mod test_sink;
 mod test_subscriber;
 
+pub use graph_interpreter_spec_kit::GraphInterpreterSpecKit;
+pub use interpreter_test_event::InterpreterTestEvent;
 pub use publisher_event::PublisherEvent;
 pub use subscriber_event::SubscriberEvent;
 pub use test_publisher::TestPublisher;

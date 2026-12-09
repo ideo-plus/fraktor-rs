@@ -17,7 +17,11 @@
 //! Single-island stream graph interpreter (`impl/fusing/GraphInterpreter.scala`).
 
 mod connection;
+mod connection_snapshot_state;
 mod graph_interpreter;
+mod running_interpreter_snapshot;
 
 pub use connection::Connection;
+pub use connection_snapshot_state::ConnectionSnapshotState;
 pub use graph_interpreter::GraphInterpreter;
+pub use running_interpreter_snapshot::RunningInterpreterSnapshot;

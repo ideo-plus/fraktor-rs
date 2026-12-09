@@ -17,5 +17,7 @@
 //! Pure supervision directive value type (`Supervision.scala:20-90`).
 
 mod supervision_directive;
+mod supervision_outcome;
 
 pub use supervision_directive::SupervisionDirective;
+pub use supervision_outcome::SupervisionOutcome;

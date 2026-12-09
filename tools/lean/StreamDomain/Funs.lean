@@ -214,6 +214,64 @@ def boundary.input_buffer_config.InputBufferConfig.validate
             boundary.input_buffer_error.InputBufferError.InitialExceedsMax)
         else ok (core.result.Result.Ok { initial, max })
 
+/-- [fraktor_stream_kernel_domain::interpreter::chase_budget::{fraktor_stream_kernel_domain::interpreter::chase_budget::ChaseBudget}::new]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/interpreter/chase_budget.rs', lines 32:2-35:3
+    Visibility: public -/
+def interpreter.chase_budget.ChaseBudget.new
+  (chase_limit : Std.U32) (events_remaining : Std.U32) :
+  Result interpreter.chase_budget.ChaseBudget
+  := do
+  if chase_limit <= events_remaining
+  then ok { limit := chase_limit, remaining := chase_limit }
+  else ok { limit := chase_limit, remaining := events_remaining }
+
+/-- [fraktor_stream_kernel_domain::interpreter::chase_budget::{fraktor_stream_kernel_domain::interpreter::chase_budget::ChaseBudget}::try_consume]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/interpreter/chase_budget.rs', lines 39:2-45:3
+    Visibility: public -/
+def interpreter.chase_budget.ChaseBudget.try_consume
+  (self : interpreter.chase_budget.ChaseBudget) :
+  Result (Option interpreter.chase_budget.ChaseBudget)
+  := do
+  if self.remaining > 0#u32
+  then let i ← self.remaining - 1#u32
+       ok (some { self with remaining := i })
+  else ok none
+
+/-- [fraktor_stream_kernel_domain::interpreter::chase_budget::{fraktor_stream_kernel_domain::interpreter::chase_budget::ChaseBudget}::abort]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/interpreter/chase_budget.rs', lines 49:2-51:3
+    Visibility: public -/
+def interpreter.chase_budget.ChaseBudget.abort
+  (self : interpreter.chase_budget.ChaseBudget) :
+  Result interpreter.chase_budget.ChaseBudget
+  := do
+  ok { self with remaining := 0#u32 }
+
+/-- [fraktor_stream_kernel_domain::interpreter::event_budget::{fraktor_stream_kernel_domain::interpreter::event_budget::EventBudget}::new]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/interpreter/event_budget.rs', lines 31:2-33:3
+    Visibility: public -/
+def interpreter.event_budget.EventBudget.new
+  (limit : Std.U32) : Result interpreter.event_budget.EventBudget := do
+  ok { limit, processed := 0#u32 }
+
+/-- [fraktor_stream_kernel_domain::interpreter::event_budget::{fraktor_stream_kernel_domain::interpreter::event_budget::EventBudget}::remaining]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/interpreter/event_budget.rs', lines 37:2-39:3
+    Visibility: public -/
+def interpreter.event_budget.EventBudget.remaining
+  (self : interpreter.event_budget.EventBudget) : Result Std.U32 := do
+  ok (core.num.U32.saturating_sub self.limit self.processed)
+
+/-- [fraktor_stream_kernel_domain::interpreter::event_budget::{fraktor_stream_kernel_domain::interpreter::event_budget::EventBudget}::consume_one]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/interpreter/event_budget.rs', lines 43:2-49:3
+    Visibility: public -/
+def interpreter.event_budget.EventBudget.consume_one
+  (self : interpreter.event_budget.EventBudget) :
+  Result (Option interpreter.event_budget.EventBudget)
+  := do
+  if self.processed < self.limit
+  then let i ← self.processed + 1#u32
+       ok (some { self with processed := i })
+  else ok none
+
 /-- [fraktor_stream_kernel_domain::lifecycle::cancellation_strategy_kind::{fraktor_stream_kernel_domain::lifecycle::cancellation_strategy_kind::CancellationStrategyKind}::resolve]:
     Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/cancellation_strategy_kind.rs', lines 35:2-44:3
     Visibility: public -/
@@ -238,6 +296,84 @@ def lifecycle.cancellation_strategy_kind.CancellationStrategyKind.resolve
       ok lifecycle.stage_outcome.StageOutcome.Complete
     | lifecycle.cancel_cause_kind.CancelCauseKind.Failure =>
       ok lifecycle.stage_outcome.StageOutcome.Fail
+
+/-- [fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::{fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::EmittingLifecycleState}::new]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 35:2-37:3
+    Visibility: public -/
+def lifecycle.emitting_lifecycle_state.EmittingLifecycleState.new
+  : Result lifecycle.emitting_lifecycle_state.EmittingLifecycleState := do
+  ok
+    {
+      pending_emit := false,
+      deferred_complete := false,
+      out_closed := false,
+      out_failed := false
+    }
+
+/-- [fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::{fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::EmittingLifecycleState}::start_emitting]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 41:2-47:3
+    Visibility: public -/
+def lifecycle.emitting_lifecycle_state.EmittingLifecycleState.start_emitting
+  (self : lifecycle.emitting_lifecycle_state.EmittingLifecycleState) :
+  Result (Option lifecycle.emitting_lifecycle_state.EmittingLifecycleState)
+  := do
+  if self.out_closed
+  then ok none
+  else
+    if self.pending_emit
+    then ok none
+    else ok (some { self with pending_emit := true })
+
+/-- [fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::{fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::EmittingLifecycleState}::on_complete_stage]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 51:2-67:3
+    Visibility: public -/
+def lifecycle.emitting_lifecycle_state.EmittingLifecycleState.on_complete_stage
+  (self : lifecycle.emitting_lifecycle_state.EmittingLifecycleState) :
+  Result lifecycle.emitting_lifecycle_state.EmittingLifecycleState
+  := do
+  if self.pending_emit
+  then ok { self with deferred_complete := true, out_closed := false }
+  else ok { self with deferred_complete := false, out_closed := true }
+
+/-- [fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::{fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::EmittingLifecycleState}::on_flush_emit]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 71:2-83:3
+    Visibility: public -/
+def lifecycle.emitting_lifecycle_state.EmittingLifecycleState.on_flush_emit
+  (self : lifecycle.emitting_lifecycle_state.EmittingLifecycleState) :
+  Result lifecycle.emitting_lifecycle_state.EmittingLifecycleState
+  := do
+  if self.pending_emit
+  then
+    if self.deferred_complete
+    then
+      ok
+        {
+          self
+            with
+            pending_emit := false,
+            deferred_complete := false,
+            out_closed := true
+        }
+    else ok { self with pending_emit := false }
+  else ok self
+
+/-- [fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::{fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::EmittingLifecycleState}::on_fail_stage]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 88:2-91:3
+    Visibility: public -/
+def lifecycle.emitting_lifecycle_state.EmittingLifecycleState.on_fail_stage
+  (self : lifecycle.emitting_lifecycle_state.EmittingLifecycleState) :
+  Result lifecycle.emitting_lifecycle_state.EmittingLifecycleState
+  := do
+  if self.out_closed
+  then ok { self with pending_emit := false, deferred_complete := false }
+  else
+    ok
+      {
+        pending_emit := false,
+        deferred_complete := false,
+        out_closed := true,
+        out_failed := true
+      }
 
 /-- [fraktor_stream_kernel_domain::lifecycle::shutdown_counter::{fraktor_stream_kernel_domain::lifecycle::shutdown_counter::ShutdownCounter}::new]:
     Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/shutdown_counter.rs', lines 31:2-33:3
@@ -286,6 +422,26 @@ def lifecycle.shutdown_counter.ShutdownCounter.set_keep_going
     then ok ({ self with keep_going := false }, self.active_ports = 0#u32)
     else ok (self, false)
 
+/-- [fraktor_stream_kernel_domain::port::port_state::{fraktor_stream_kernel_domain::port::port_state::PortState}::new]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/port/port_state.rs', lines 37:2-39:3
+    Visibility: public -/
+def port.port_state.PortState.new : Result port.port_state.PortState := do
+  ok
+    {
+      phase := port.port_phase.PortPhase.InReady,
+      in_closed := false,
+      out_closed := false,
+      in_failed := false
+    }
+
+/-- [fraktor_stream_kernel_domain::port::port_chase_state::{fraktor_stream_kernel_domain::port::port_chase_state::PortChaseState}::new]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/port/port_chase_state.rs', lines 36:2-38:3
+    Visibility: public -/
+def port.port_chase_state.PortChaseState.new
+  : Result port.port_chase_state.PortChaseState := do
+  let ps ← port.port_state.PortState.new
+  ok { port := ps, chased_push := false, chased_pull := false }
+
 /-- [fraktor_stream_kernel_domain::port::port_phase::{impl core::cmp::PartialEq<fraktor_stream_kernel_domain::port::port_phase::PortPhase> for fraktor_stream_kernel_domain::port::port_phase::PortPhase}::eq]:
     Source: 'crates/fraktor-stream-kernel-domain/src/port/port_phase.rs', lines 20:29-20:38
     Visibility: public -/
@@ -306,18 +462,6 @@ impl_def port.port_phase.PortPhase.Insts.CoreCmpPartialEqPortPhase :
   ne := core.cmp.PartialEq.ne.trait_default
     port.port_phase.PortPhase.Insts.CoreCmpPartialEqPortPhase
 }
-
-/-- [fraktor_stream_kernel_domain::port::port_state::{fraktor_stream_kernel_domain::port::port_state::PortState}::new]:
-    Source: 'crates/fraktor-stream-kernel-domain/src/port/port_state.rs', lines 37:2-39:3
-    Visibility: public -/
-def port.port_state.PortState.new : Result port.port_state.PortState := do
-  ok
-    {
-      phase := port.port_phase.PortPhase.InReady,
-      in_closed := false,
-      out_closed := false,
-      in_failed := false
-    }
 
 /-- [fraktor_stream_kernel_domain::port::port_state::{fraktor_stream_kernel_domain::port::port_state::PortState}::pull_in]:
     Source: 'crates/fraktor-stream-kernel-domain/src/port/port_state.rs', lines 42:2-51:3
@@ -347,6 +491,39 @@ def port.port_state.PortState.pull_in
           enqueue := (¬ self.out_closed),
           closed_port := false
         })
+
+/-- [fraktor_stream_kernel_domain::port::port_chase_state::{fraktor_stream_kernel_domain::port::port_chase_state::PortChaseState}::pull_in_chased]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/port/port_chase_state.rs', lines 41:2-50:3
+    Visibility: public -/
+def port.port_chase_state.PortChaseState.pull_in_chased
+  (self : port.port_chase_state.PortChaseState) :
+  Result (core.result.Result port.port_chase_transition.PortChaseTransition
+    port.port_protocol_error.PortProtocolError)
+  := do
+  let r ← port.port_state.PortState.pull_in self.port
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    if val.enqueue
+    then
+      ok (core.result.Result.Ok
+        {
+          state :=
+            { port := val.state, chased_push := false, chased_pull := true },
+          enqueue := false,
+          closed_port := false
+        })
+    else
+      ok (core.result.Result.Ok
+        {
+          state := { self with port := val.state },
+          enqueue := false,
+          closed_port := false
+        })
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      port.port_chase_transition.PortChaseTransition (core.convert.FromSame
+      port.port_protocol_error.PortProtocolError) residual
 
 /-- [fraktor_stream_kernel_domain::port::port_state::{fraktor_stream_kernel_domain::port::port_state::PortState}::push_out]:
     Source: 'crates/fraktor-stream-kernel-domain/src/port/port_state.rs', lines 54:2-66:3
@@ -381,6 +558,39 @@ def port.port_state.PortState.push_out
             enqueue := true,
             closed_port := false
           })
+
+/-- [fraktor_stream_kernel_domain::port::port_chase_state::{fraktor_stream_kernel_domain::port::port_chase_state::PortChaseState}::push_out_chased]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/port/port_chase_state.rs', lines 53:2-62:3
+    Visibility: public -/
+def port.port_chase_state.PortChaseState.push_out_chased
+  (self : port.port_chase_state.PortChaseState) :
+  Result (core.result.Result port.port_chase_transition.PortChaseTransition
+    port.port_protocol_error.PortProtocolError)
+  := do
+  let r ← port.port_state.PortState.push_out self.port
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    if val.enqueue
+    then
+      ok (core.result.Result.Ok
+        {
+          state :=
+            { port := val.state, chased_push := true, chased_pull := false },
+          enqueue := false,
+          closed_port := false
+        })
+    else
+      ok (core.result.Result.Ok
+        {
+          state := { self with port := val.state },
+          enqueue := false,
+          closed_port := false
+        })
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      port.port_chase_transition.PortChaseTransition (core.convert.FromSame
+      port.port_protocol_error.PortProtocolError) residual
 
 /-- [fraktor_stream_kernel_domain::port::port_state::{fraktor_stream_kernel_domain::port::port_state::PortState}::complete_out]:
     Source: 'crates/fraktor-stream-kernel-domain/src/port/port_state.rs', lines 70:2-78:3
@@ -417,6 +627,30 @@ def port.port_state.PortState.complete_out
           enqueue,
           closed_port := true
         }
+
+/-- [fraktor_stream_kernel_domain::port::port_chase_state::{fraktor_stream_kernel_domain::port::port_chase_state::PortChaseState}::complete_out_with_chase]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/port/port_chase_state.rs', lines 67:2-72:3
+    Visibility: public -/
+def port.port_chase_state.PortChaseState.complete_out_with_chase
+  (self : port.port_chase_state.PortChaseState) :
+  Result port.port_chase_transition.PortChaseTransition
+  := do
+  let tr ← port.port_state.PortState.complete_out self.port
+  if self.chased_push
+  then
+    ok
+      {
+        state := { self with port := tr.state, chased_push := false },
+        enqueue := true,
+        closed_port := tr.closed_port
+      }
+  else
+    ok
+      {
+        state := { self with port := tr.state },
+        enqueue := tr.enqueue,
+        closed_port := tr.closed_port
+      }
 
 /-- [fraktor_stream_kernel_domain::port::port_state::{fraktor_stream_kernel_domain::port::port_state::PortState}::fail_out]:
     Source: 'crates/fraktor-stream-kernel-domain/src/port/port_state.rs', lines 82:2-94:3
@@ -455,6 +689,39 @@ def port.port_state.PortState.fail_out
           closed_port := true
         }
 
+/-- [fraktor_stream_kernel_domain::port::port_chase_state::{fraktor_stream_kernel_domain::port::port_chase_state::PortChaseState}::fail_out_with_chase]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/port/port_chase_state.rs', lines 76:2-81:3
+    Visibility: public -/
+def port.port_chase_state.PortChaseState.fail_out_with_chase
+  (self : port.port_chase_state.PortChaseState) :
+  Result port.port_chase_transition.PortChaseTransition
+  := do
+  let tr ← port.port_state.PortState.fail_out self.port
+  if self.chased_push
+  then
+    if self.port.in_closed
+    then
+      ok
+        {
+          state := { self with port := tr.state, chased_push := false },
+          enqueue := tr.enqueue,
+          closed_port := tr.closed_port
+        }
+    else
+      ok
+        {
+          state := { self with port := tr.state, chased_push := false },
+          enqueue := true,
+          closed_port := tr.closed_port
+        }
+  else
+    ok
+      {
+        state := { self with port := tr.state },
+        enqueue := tr.enqueue,
+        closed_port := tr.closed_port
+      }
+
 /-- [fraktor_stream_kernel_domain::port::port_state::{fraktor_stream_kernel_domain::port::port_state::PortState}::cancel_in]:
     Source: 'crates/fraktor-stream-kernel-domain/src/port/port_state.rs', lines 98:2-106:3
     Visibility: public -/
@@ -490,6 +757,39 @@ def port.port_state.PortState.cancel_in
           enqueue,
           closed_port := true
         }
+
+/-- [fraktor_stream_kernel_domain::port::port_chase_state::{fraktor_stream_kernel_domain::port::port_chase_state::PortChaseState}::cancel_in_with_chase]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/port/port_chase_state.rs', lines 86:2-91:3
+    Visibility: public -/
+def port.port_chase_state.PortChaseState.cancel_in_with_chase
+  (self : port.port_chase_state.PortChaseState) :
+  Result port.port_chase_transition.PortChaseTransition
+  := do
+  let tr ← port.port_state.PortState.cancel_in self.port
+  if self.chased_pull
+  then
+    if self.port.out_closed
+    then
+      ok
+        {
+          state := { self with port := tr.state, chased_pull := false },
+          enqueue := tr.enqueue,
+          closed_port := tr.closed_port
+        }
+    else
+      ok
+        {
+          state := { self with port := tr.state, chased_pull := false },
+          enqueue := true,
+          closed_port := tr.closed_port
+        }
+  else
+    ok
+      {
+        state := { self with port := tr.state },
+        enqueue := tr.enqueue,
+        closed_port := tr.closed_port
+      }
 
 /-- [fraktor_stream_kernel_domain::port::port_state::{fraktor_stream_kernel_domain::port::port_state::PortState}::decode_event]:
     Source: 'crates/fraktor-stream-kernel-domain/src/port/port_state.rs', lines 110:2-128:3
@@ -904,5 +1204,20 @@ def port.port_state.PortState.deliver_complete_or_fail
           })
       else ok none
   else ok none
+
+/-- [fraktor_stream_kernel_domain::supervision::supervision_outcome::{fraktor_stream_kernel_domain::supervision::supervision_outcome::SupervisionOutcome}::resolve]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/supervision/supervision_outcome.rs', lines 35:2-41:3
+    Visibility: public -/
+def supervision.supervision_outcome.SupervisionOutcome.resolve
+  (directive : supervision.supervision_directive.SupervisionDirective) :
+  Result supervision.supervision_outcome.SupervisionOutcome
+  := do
+  match directive with
+  | supervision.supervision_directive.SupervisionDirective.Stop =>
+    ok supervision.supervision_outcome.SupervisionOutcome.FailStage
+  | supervision.supervision_directive.SupervisionDirective.Resume =>
+    ok supervision.supervision_outcome.SupervisionOutcome.DropAndPull
+  | supervision.supervision_directive.SupervisionDirective.Restart =>
+    ok supervision.supervision_outcome.SupervisionOutcome.ResetAndPull
 
 end fraktor_stream_kernel_domain
