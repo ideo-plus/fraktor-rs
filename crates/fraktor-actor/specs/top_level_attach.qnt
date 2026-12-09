@@ -224,11 +224,11 @@ module top_level_attach {
     queueFails' = queueFails,
     routeeRefused' = routeeRefused,
     pooled' = pooled,
-    pending' = pending,
+    pending' = [],
     obs' = if (Set(Waiting, Running).contains(phase))
-      { ...obs, terminated: true, systemDown: true }
+      { ...obs, terminated: true, systemDown: true, deadLetters: obs.deadLetters.concat(pending) }
     else
-      { ...obs, systemDown: true },
+      { ...obs, systemDown: true, deadLetters: obs.deadLetters.concat(pending) },
     systemState' = SystemTerminated,
     shutdownRequested' = shutdownRequested,
     lastAttempt' = lastAttempt,
@@ -339,9 +339,9 @@ module top_level_attach {
     else obs.started == 0,
   }
 
-  val keepsTheOrder = all {
-    obs.delivered.indices().forall(i => obs.delivered[i] == i + 1),
-    obs.deadLetters.indices().forall(i => obs.deadLetters[i] == i + 1),
+  val keepsTheOrder = {
+    val handled = obs.delivered.concat(obs.deadLetters)
+    handled.indices().forall(i => handled[i] == i + 1)
   }
 
   val queueBuiltInTheGuardianTurn = all {
@@ -352,6 +352,7 @@ module top_level_attach {
   val systemStateMatchesDown = all {
     obs.systemDown iff systemState == SystemTerminated,
     shutdownRequested implies systemState != SystemRunning,
+    phase == Down implies pending == [],
   }
 
   val invalidActorNameIsRefused =
@@ -461,6 +462,15 @@ module top_level_attach {
       .then(attemptRefusedAttachUsing(ValidName, Fixed))
       .expect(invariant and phase == Detached and not(obs.returned) and not(lastAttempt.accepted)
         and lastAttempt.rejection == SystemShuttingDown)
+
+  run completeShutdownDrainsPendingToDeadLettersTest =
+    init.then(attachWith(false)).expect(invariant and phase == Waiting)
+      .then(tell).expect(invariant and pending == [1])
+      .then(drive).expect(invariant and phase == Running and obs.delivered == [1])
+      .then(tell).expect(invariant and pending == [2])
+      .then(beginShutdown).expect(invariant and systemState == SystemTerminating)
+      .then(completeShutdown)
+      .expect(invariant and phase == Down and pending == [] and obs.delivered == [1] and obs.deadLetters == [2])
 
   // Negative controls for synchronous actorOf refusal leaks (#1853).
   run acceptInvalidNameViolatesInvariantTest =
