@@ -303,7 +303,7 @@ const OVER_THE_LIMIT: Duration = Duration::from_nanos(21_474_836_470_000_001);
 /// handler does; a `PoisonPill` timer is sent unwrapped, so when it fires
 /// the instance it reaches stops, which is how a test sees from outside
 /// that a timer was left behind.
-fn reason_machine(log: Log) -> Fsm<u8, u32> {
+fn reason_machine_uninitialized(log: Log) -> Fsm<u8, u32> {
   let mut fsm = Fsm::new();
   fsm.start_with(1, 0);
   let handler_log = log.clone();
@@ -376,6 +376,11 @@ fn reason_machine(log: Log) -> Fsm<u8, u32> {
   fsm.on_transition(move |_context: &mut ActorContext<'_>, from: &u8, to: &u8| {
     log.lock().unwrap().push(format!("T {from}->{to}"));
   });
+  fsm
+}
+
+fn reason_machine(log: Log) -> Fsm<u8, u32> {
+  let mut fsm = reason_machine_uninitialized(log);
   fsm.initialize();
   fsm
 }
@@ -715,7 +720,7 @@ fn a_timer_started_before_a_failed_start_fires_once_into_a_dead_letter() {
   let mut world = World::new();
   let actor = world.spawn(
     |log| {
-      let mut fsm = reason_machine(log);
+      let mut fsm = reason_machine_uninitialized(log);
       fsm.on_transition_with_view(|_context: &mut ActorContext<'_>, view: &FsmView<u8>, _from: &u8, _to: &u8| {
         view.start_single_timer("s", Message::new("tick-s"), Duration::from_millis(100));
       });
@@ -724,6 +729,7 @@ fn a_timer_started_before_a_failed_start_fires_once_into_a_dead_letter() {
         Some(OVER_THE_LIMIT),
         |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| None,
       );
+      fsm.initialize();
       fsm
     },
     restarting(),
@@ -741,10 +747,11 @@ fn a_timer_started_before_a_failed_start_fires_once_into_a_dead_letter() {
 /// `reason_machine` with the timer `s` (300 ms) started on every reported
 /// transition, the initial one of each instance included.
 fn reason_machine_arming_s(log: Log) -> Fsm<u8, u32> {
-  let mut fsm = reason_machine(log);
+  let mut fsm = reason_machine_uninitialized(log);
   fsm.on_transition_with_view(|_context: &mut ActorContext<'_>, view: &FsmView<u8>, _from: &u8, _to: &u8| {
     view.start_single_timer("s", Message::new("tick-s"), Duration::from_millis(300));
   });
+  fsm.initialize();
   fsm
 }
 
@@ -832,8 +839,8 @@ enum RestartTimerPayload {
   PoisonPill,
 }
 
-fn numbered_restart_fsm(log: &Log, number: usize, timer: RestartTimerPayload) -> Fsm<u8, u32> {
-  let mut fsm = reason_machine(log.clone());
+fn numbered_restart_fsm_uninitialized(log: &Log, number: usize, timer: RestartTimerPayload) -> Fsm<u8, u32> {
+  let mut fsm = reason_machine_uninitialized(log.clone());
   let log = log.clone();
   fsm.on_transition_with_view(move |_: &mut ActorContext<'_>, view: &FsmView<u8>, _: &u8, _: &u8| {
     log.lock().unwrap().push(format!("initial transition({number})"));
@@ -845,6 +852,12 @@ fn numbered_restart_fsm(log: &Log, number: usize, timer: RestartTimerPayload) ->
       view.start_single_timer("restart-instance-2", message, RESTART_TIMER_DELAY);
     }
   });
+  fsm
+}
+
+fn numbered_restart_fsm(log: &Log, number: usize, timer: RestartTimerPayload) -> Fsm<u8, u32> {
+  let mut fsm = numbered_restart_fsm_uninitialized(log, number, timer);
+  fsm.initialize();
   fsm
 }
 
@@ -917,7 +930,7 @@ fn reserved_timer_reports_after_failed_restart(payload: RestartTimerPayload) -> 
   let actor = world.spawn(
     move |log| {
       let number = instances.fetch_add(1, Ordering::SeqCst) + 1;
-      let mut fsm = numbered_restart_fsm(&log, number, payload);
+      let mut fsm = numbered_restart_fsm_uninitialized(&log, number, payload);
       if number == 2 {
         let arming = Arc::clone(&arming);
         fsm.on_transition(move |_: &mut ActorContext<'_>, _: &u8, _: &u8| {
@@ -927,6 +940,7 @@ fn reserved_timer_reports_after_failed_restart(payload: RestartTimerPayload) -> 
         });
         fsm.when_with_state_timeout(1, Some(Duration::from_secs(1)), |_, _, _, _| None);
       }
+      fsm.initialize();
       fsm
     },
     restarting(),
@@ -966,12 +980,13 @@ fn issue301_failed_restart_flushes_a_timer_queued_by_bare_fsm_initialization() {
   let actor = world.spawn(
     move |log| {
       let number = instances.fetch_add(1, Ordering::SeqCst) + 1;
-      let mut fsm = numbered_restart_fsm(&log, number, RestartTimerPayload::Ordinary);
+      let mut fsm = numbered_restart_fsm_uninitialized(&log, number, RestartTimerPayload::Ordinary);
       if number == 2 {
         fsm.on_transition(|_: &mut ActorContext<'_>, _: &u8, _: &u8| {
           panic!("instance 2 initialization fails with a timer queued")
         });
       }
+      fsm.initialize();
       fsm
     },
     restarting(),
