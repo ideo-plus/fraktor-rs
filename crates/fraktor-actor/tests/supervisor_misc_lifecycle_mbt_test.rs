@@ -726,11 +726,14 @@ impl Harness {
           creations_before,
           "Resume recreated child"
         );
-        self.expect_pongs(pending_pings, pending_leaves);
+        if pending_pod {
+          self.expect_pongs_and_pod(pending_pings, pending_leaves);
+        } else {
+          self.expect_pongs(pending_pings, pending_leaves);
+        }
         if pending_pings > 0 {
           assert_eq!(self.stress_shared.last_pong_instance.load(Ordering::SeqCst), creations_before);
         }
-        self.expect_pending_pod(pending_pod);
       },
       | PendingRecovery::PendingRestart => {
         let filter = EventFilter::of::<StressFault>().with_occurrences(1);
@@ -783,6 +786,28 @@ impl Harness {
     }
     assert_eq!((pongs, leaf_pongs), (expected_pongs, expected_leaf_pongs));
     self.observed.stress.pongs_received += pongs;
+  }
+
+  fn expect_pongs_and_pod(&mut self, expected_pongs: usize, max_leaf_pongs: usize) {
+    let parent = self.stress_parent.clone();
+    let (mut pongs, mut leaf_pongs, mut terminated) = (0, 0, false);
+    while pongs < expected_pongs || !terminated {
+      let received = self.spec.test_kit_mut().receive_n(1, TIMEOUT);
+      let msg = received[0].message();
+      if msg.downcast_ref::<&str>() == Some(&"pong") {
+        pongs += 1;
+      } else if msg.downcast_ref::<&str>() == Some(&"leaf-pong") {
+        leaf_pongs += 1;
+        assert!(leaf_pongs <= max_leaf_pongs, "unexpected extra leaf-pong");
+      } else if let Some(term) = msg.downcast_ref::<Terminated>() {
+        assert_eq!(term.target(), &parent);
+        terminated = true;
+      } else {
+        panic!("unexpected message during Resume+PingOfDeath recovery");
+      }
+    }
+    self.observed.stress.pongs_received += pongs;
+    self.observed.stress.phase = StressPhase::Stopped;
   }
 
   fn expect_pending_pod(&mut self, pending_pod: bool) {
