@@ -27,15 +27,21 @@
 //! code, go to the delivery threads, so a watcher that blocks does not delay
 //! another ask's deadline.
 
-use alloc::boxed::Box;
-use alloc::collections::BinaryHeap;
-use alloc::string::String;
-use alloc::sync::Arc;
-use core::cmp::{Ordering, Reverse};
-use core::sync::atomic::{AtomicU64, AtomicU8};
-use core::time::Duration;
-use std::sync::{mpsc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
+use alloc::{
+  boxed::Box,
+  collections::{BinaryHeap, VecDeque},
+  string::String,
+  sync::Arc,
+};
+use core::{
+  cmp::{Ordering, Reverse},
+  sync::atomic::{AtomicU64, AtomicU8},
+  time::Duration,
+};
+use std::{
+  sync::{Condvar, Mutex, MutexGuard, OnceLock},
+  time::Instant,
+};
 
 use fraktor_actor_port::{DeadlineDecision, DeadlineJob, DeadlineTimer};
 
@@ -52,9 +58,10 @@ const CANCELLED: u8 = 1;
 /// A decision the timer claimed and ran.
 const RAN: u8 = 2;
 
-/// How many threads deliver notices, so that one blocked watcher leaves
-/// another delivery free.
-const DELIVERY_THREADS: usize = 2;
+/// How many warm delivery threads the pool keeps alive once spawned.
+const MIN_DELIVERY_THREADS: usize = 2;
+/// How long an excess delivery thread waits for another job before exiting.
+const DELIVERY_IDLE_KEEP_ALIVE: Duration = Duration::from_secs(30);
 
 impl DeadlineTimer for StdExecutionHost {
   fn schedule_after(&self, delay: Duration, decide: DeadlineDecision) -> DeadlineJob {
@@ -77,26 +84,101 @@ fn schedule_cancellable(delay: Duration, decide: DeadlineDecision) -> TimerCance
 
 /// Runs `job` soon on a delivery thread, where it may call user code.
 fn deliver(job: DeadlineJob) {
-  static DELIVERY: OnceLock<mpsc::Sender<DeadlineJob>> = OnceLock::new();
-  let sender = DELIVERY.get_or_init(|| {
-    let (sender, receiver) = mpsc::channel::<DeadlineJob>();
-    let receiver = Arc::new(Mutex::new(receiver));
-    for _ in 0..DELIVERY_THREADS {
-      let receiver = Arc::clone(&receiver);
-      std::thread::Builder::new()
-        .name(String::from("fraktor-ask-death-watch"))
-        .spawn(move || loop {
-          let next = lock(&receiver).recv();
-          let Ok(job) = next else {
-            break;
-          };
-          drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)));
-        })
-        .expect("failed to start ask DeathWatch delivery");
+  static DELIVERY: OnceLock<Arc<DeliveryPool>> = OnceLock::new();
+  let pool = DELIVERY.get_or_init(|| DeliveryPool::new(MIN_DELIVERY_THREADS, DELIVERY_IDLE_KEEP_ALIVE));
+  pool.submit(job);
+}
+
+/// On-demand delivery pool for ask deadline notices (#1501).
+///
+/// Reuses idle worker threads when available and spawns an additional worker
+/// whenever every live worker is busy, so blocked `function_ref` callbacks
+/// never starve another ask's deadline delivery. Excess idle workers exit
+/// after `idle_keep_alive`, leaving up to `min_idle_workers` warm threads.
+struct DeliveryPool {
+  state: Mutex<DeliveryPoolState>,
+  available: Condvar,
+  min_idle_workers: usize,
+  idle_keep_alive: Duration,
+}
+
+struct DeliveryPoolState {
+  queue: VecDeque<DeadlineJob>,
+  idle_workers: usize,
+  total_workers: usize,
+}
+
+impl DeliveryPool {
+  fn new(min_idle_workers: usize, idle_keep_alive: Duration) -> Arc<Self> {
+    Arc::new(Self {
+      state: Mutex::new(DeliveryPoolState { queue: VecDeque::new(), idle_workers: 0, total_workers: 0 }),
+      available: Condvar::new(),
+      min_idle_workers,
+      idle_keep_alive,
+    })
+  }
+
+  fn submit(self: &Arc<Self>, job: DeadlineJob) {
+    let need_spawn = {
+      let mut state = lock(&self.state);
+      state.queue.push_back(job);
+      if state.idle_workers >= state.queue.len() {
+        self.available.notify_one();
+        false
+      } else {
+        state.total_workers += 1;
+        true
+      }
+    };
+    if need_spawn && self.spawn_worker().is_err() {
+      let mut state = lock(&self.state);
+      state.total_workers = state.total_workers.saturating_sub(1);
+      self.available.notify_one();
     }
-    sender
-  });
-  sender.send(job).expect("ask DeathWatch delivery remains available");
+  }
+
+  fn spawn_worker(self: &Arc<Self>) -> std::io::Result<()> {
+    let pool = Arc::clone(self);
+    std::thread::Builder::new()
+      .name(String::from("fraktor-ask-death-watch"))
+      .spawn(move || pool.worker_loop())
+      .map(|_| ())
+  }
+
+  fn worker_loop(&self) {
+    loop {
+      let Some(job) = self.next_job() else {
+        break;
+      };
+      drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)));
+    }
+  }
+
+  fn next_job(&self) -> Option<DeadlineJob> {
+    let mut state = lock(&self.state);
+    loop {
+      if let Some(job) = state.queue.pop_front() {
+        return Some(job);
+      }
+      state.idle_workers += 1;
+      let (next_state, timed_out) = if state.total_workers <= self.min_idle_workers {
+        (self.available.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner()), false)
+      } else {
+        let (guard, result) =
+          self.available.wait_timeout(state, self.idle_keep_alive).unwrap_or_else(|poisoned| poisoned.into_inner());
+        (guard, result.timed_out())
+      };
+      state = next_state;
+      state.idle_workers -= 1;
+      if let Some(job) = state.queue.pop_front() {
+        return Some(job);
+      }
+      if timed_out && state.total_workers > self.min_idle_workers {
+        state.total_workers -= 1;
+        return None;
+      }
+    }
+  }
 }
 
 fn timer() -> &'static Timer {
