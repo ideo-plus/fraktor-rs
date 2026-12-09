@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Clean-room Quint specification of CancellationStrategy (including AfterDelay)
-// and lifecycle hooks (DoOnCancel, DoOnFirst, Sink.onComplete)
+// and lifecycle hooks (DoOnCancel, DoOnFirst with Restart, Sink.onComplete)
 // (Pekko v2.0.0, commit 9fbd2283b1cf701c90a1223bf621942c191db61f).
 //
 // Sources:
@@ -13,23 +13,27 @@
 module cancellation_lifecycle {
   // Strategy: 0 = CompleteStage, 1 = FailStage, 2 = PropagateFailure
   var effectiveStrategy: int
-  // Whether AfterDelay wrapper is active
+  // Whether AfterDelay wrapper delays upstream cancel(in, cause)
   var useAfterDelay: bool
   // Cancel cause: 0 = NoMoreElementsNeeded, 1 = StageWasCompleted, 2 = Failure
   var cancelCause: int
-  // Whether a delayed cancel timer is pending
+  // Whether upstream cancel propagation is delayed on timer
   var delayPending: bool
+  var upstreamCancelSent: bool
+  // Whether cancelStage was invoked (vs normal upstreamComplete)
+  var cancelStageInvoked: bool
   // Stage outcome: 0 = Running, 1 = Completed, 2 = Failed
   var outcome: int
-  // Lifecycle hook counters
+  // First terminal outcome recorded (0 = not yet terminal)
+  var firstTerminalOutcome: int
+  // Lifecycle hook counters & DoOnFirst armed state
   var doOnCancelCalls: int
   var doOnCancelNormal: bool
+  var doOnFirstArmed: bool
   var doOnFirstCalls: int
+  var doOnFirstRestarts: int
   var elementsSeen: int
   var onCompleteCalls: int
-  // Defect flags
-  var delayOverwroteTerminal: bool
-  var wrongStrategyOutcome: bool
 
   pure def resolveOutcome(strat: int, cause: int): int =
     if (strat == 0) 1
@@ -46,183 +50,191 @@ module cancellation_lifecycle {
       useAfterDelay' = delayed,
       cancelCause' = cause,
       delayPending' = false,
+      upstreamCancelSent' = false,
+      cancelStageInvoked' = false,
       outcome' = 0,
+      firstTerminalOutcome' = 0,
       doOnCancelCalls' = 0,
       doOnCancelNormal' = false,
+      doOnFirstArmed' = true,
       doOnFirstCalls' = 0,
+      doOnFirstRestarts' = 0,
       elementsSeen' = 0,
       onCompleteCalls' = 0,
-      delayOverwroteTerminal' = false,
-      wrongStrategyOutcome' = false,
     }
 
-  // GraphStage.scala:932-951 — immediate cancelStage resolution when not AfterDelay.
+  // GraphStage.scala:932-951 — cancelStage resolves stage outcome immediately via inner strategy.
+  // When AfterDelay is active, upstream cancel(in, cause) is deferred until timer expires.
   action cancelImmediate: bool = all {
     outcome == 0,
     not(useAfterDelay),
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = false,
-    outcome' = resolveOutcome(effectiveStrategy, cancelCause),
-    doOnCancelCalls' = doOnCancelCalls,
-    doOnCancelNormal' = doOnCancelNormal,
-    doOnFirstCalls' = doOnFirstCalls,
-    elementsSeen' = elementsSeen,
-    onCompleteCalls' = onCompleteCalls,
-    delayOverwroteTerminal' = delayOverwroteTerminal,
-    wrongStrategyOutcome' = wrongStrategyOutcome,
+    val res = resolveOutcome(effectiveStrategy, cancelCause)
+    all {
+      effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+      cancelCause' = cancelCause, delayPending' = false, upstreamCancelSent' = true,
+      cancelStageInvoked' = true, outcome' = res, firstTerminalOutcome' = res,
+      doOnCancelCalls' = doOnCancelCalls, doOnCancelNormal' = doOnCancelNormal,
+      doOnFirstArmed' = doOnFirstArmed, doOnFirstCalls' = doOnFirstCalls,
+      doOnFirstRestarts' = doOnFirstRestarts, elementsSeen' = elementsSeen,
+      onCompleteCalls' = onCompleteCalls,
+    },
   }
 
-  // Attributes.scala:552, GraphStage.scala:768-795 — AfterDelay schedules timer instead of immediate cancel.
+  // Attributes.scala:552, GraphStage.scala:768-795 — AfterDelay schedules upstream cancel timer.
   action cancelScheduleDelay: bool = all {
     outcome == 0,
     useAfterDelay,
     not(delayPending),
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = true,
-    outcome' = 0,
-    doOnCancelCalls' = doOnCancelCalls,
-    doOnCancelNormal' = doOnCancelNormal,
-    doOnFirstCalls' = doOnFirstCalls,
-    elementsSeen' = elementsSeen,
+    effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+    cancelCause' = cancelCause, delayPending' = true, upstreamCancelSent' = false,
+    cancelStageInvoked' = false, outcome' = 0, firstTerminalOutcome' = 0,
+    doOnCancelCalls' = doOnCancelCalls, doOnCancelNormal' = doOnCancelNormal,
+    doOnFirstArmed' = doOnFirstArmed, doOnFirstCalls' = doOnFirstCalls,
+    doOnFirstRestarts' = doOnFirstRestarts, elementsSeen' = elementsSeen,
     onCompleteCalls' = onCompleteCalls,
-    delayOverwroteTerminal' = delayOverwroteTerminal,
-    wrongStrategyOutcome' = wrongStrategyOutcome,
   }
 
-  // GraphStage.scala:947-950 — AfterDelay timer expires while still running.
+  // GraphStage.scala:768-795,947-950 — AfterDelay timer expires; if already terminal, outcome is unchanged.
   action delayTimerExpire: bool = all {
     delayPending,
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = false,
-    outcome' = if (outcome == 0) resolveOutcome(effectiveStrategy, cancelCause) else outcome,
-    doOnCancelCalls' = doOnCancelCalls,
-    doOnCancelNormal' = doOnCancelNormal,
-    doOnFirstCalls' = doOnFirstCalls,
-    elementsSeen' = elementsSeen,
-    onCompleteCalls' = onCompleteCalls,
-    delayOverwroteTerminal' = delayOverwroteTerminal,
-    wrongStrategyOutcome' = wrongStrategyOutcome,
+    val res = if (outcome == 0) resolveOutcome(effectiveStrategy, cancelCause) else outcome
+    all {
+      effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+      cancelCause' = cancelCause, delayPending' = false,
+      upstreamCancelSent' = if (outcome == 0) true else upstreamCancelSent,
+      cancelStageInvoked' = if (outcome == 0) true else cancelStageInvoked,
+      outcome' = res,
+      firstTerminalOutcome' = if (firstTerminalOutcome == 0) res else firstTerminalOutcome,
+      doOnCancelCalls' = doOnCancelCalls, doOnCancelNormal' = doOnCancelNormal,
+      doOnFirstArmed' = doOnFirstArmed, doOnFirstCalls' = doOnFirstCalls,
+      doOnFirstRestarts' = doOnFirstRestarts, elementsSeen' = elementsSeen,
+      onCompleteCalls' = onCompleteCalls,
+    },
   }
 
-  // CancellationStrategySpec.scala:180-285 — alternate path completes stage before delay expires.
-  action alternateCompleteBeforeDelay: bool = all {
+  // Normal upstream completion (including before AfterDelay expires).
+  action upstreamComplete: bool = all {
     outcome == 0,
-    delayPending,
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = delayPending,
-    outcome' = 1,
-    doOnCancelCalls' = doOnCancelCalls,
-    doOnCancelNormal' = doOnCancelNormal,
-    doOnFirstCalls' = doOnFirstCalls,
-    elementsSeen' = elementsSeen,
+    effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+    cancelCause' = cancelCause, delayPending' = delayPending,
+    upstreamCancelSent' = upstreamCancelSent, cancelStageInvoked' = false,
+    outcome' = 1, firstTerminalOutcome' = 1,
+    doOnCancelCalls' = doOnCancelCalls, doOnCancelNormal' = doOnCancelNormal,
+    doOnFirstArmed' = doOnFirstArmed, doOnFirstCalls' = doOnFirstCalls,
+    doOnFirstRestarts' = doOnFirstRestarts, elementsSeen' = elementsSeen,
     onCompleteCalls' = onCompleteCalls,
-    delayOverwroteTerminal' = delayOverwroteTerminal,
-    wrongStrategyOutcome' = wrongStrategyOutcome,
   }
 
-  // DoOnCancel.scala:46-55 — classifies normal vs error cancel and invokes callback once.
+  // DoOnCancel.scala:46-55 — classifies normal vs error cancel, invokes callback once,
+  // and preserves delayPending when AfterDelay is active.
   action doOnCancelTrigger: bool = all {
     outcome == 0,
     doOnCancelCalls == 0,
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = false,
-    outcome' = resolveOutcome(effectiveStrategy, cancelCause),
-    doOnCancelCalls' = 1,
-    doOnCancelNormal' = (cancelCause == 0 or cancelCause == 1),
-    doOnFirstCalls' = doOnFirstCalls,
-    elementsSeen' = elementsSeen,
-    onCompleteCalls' = onCompleteCalls,
-    delayOverwroteTerminal' = delayOverwroteTerminal,
-    wrongStrategyOutcome' = wrongStrategyOutcome,
+    val res = resolveOutcome(effectiveStrategy, cancelCause)
+    all {
+      effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+      cancelCause' = cancelCause,
+      delayPending' = useAfterDelay,
+      upstreamCancelSent' = not(useAfterDelay),
+      cancelStageInvoked' = true,
+      outcome' = res, firstTerminalOutcome' = res,
+      doOnCancelCalls' = 1,
+      doOnCancelNormal' = (cancelCause == 0 or cancelCause == 1),
+      doOnFirstArmed' = doOnFirstArmed, doOnFirstCalls' = doOnFirstCalls,
+      doOnFirstRestarts' = doOnFirstRestarts, elementsSeen' = elementsSeen,
+      onCompleteCalls' = onCompleteCalls,
+    },
   }
 
-  // DoOnFirst.scala:34-77 — invokes callback only on the first element.
+  // DoOnFirst.scala:34-77 — invokes callback when armed, then disarms for subsequent elements.
   action doOnFirstElem: bool = all {
     outcome == 0,
     elementsSeen < 3,
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = delayPending,
-    outcome' = outcome,
-    doOnCancelCalls' = doOnCancelCalls,
-    doOnCancelNormal' = doOnCancelNormal,
-    doOnFirstCalls' = if (elementsSeen == 0) 1 else doOnFirstCalls,
+    effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+    cancelCause' = cancelCause, delayPending' = delayPending,
+    upstreamCancelSent' = upstreamCancelSent, cancelStageInvoked' = cancelStageInvoked,
+    outcome' = outcome, firstTerminalOutcome' = firstTerminalOutcome,
+    doOnCancelCalls' = doOnCancelCalls, doOnCancelNormal' = doOnCancelNormal,
+    doOnFirstArmed' = false,
+    doOnFirstCalls' = if (doOnFirstArmed) doOnFirstCalls + 1 else doOnFirstCalls,
+    doOnFirstRestarts' = doOnFirstRestarts,
     elementsSeen' = elementsSeen + 1,
     onCompleteCalls' = onCompleteCalls,
-    delayOverwroteTerminal' = delayOverwroteTerminal,
-    wrongStrategyOutcome' = wrongStrategyOutcome,
   }
 
-  // FlowOnCompleteSpec.scala:33-105 — Sink.onComplete notifies exactly once on first terminal signal.
+  // DoOnFirst.scala:55-68 — when callback throws and decider returns Restart, re-arm for next element.
+  action doOnFirstRestart: bool = all {
+    outcome == 0,
+    doOnFirstArmed,
+    doOnFirstRestarts < 1,
+    elementsSeen < 3,
+    effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+    cancelCause' = cancelCause, delayPending' = delayPending,
+    upstreamCancelSent' = upstreamCancelSent, cancelStageInvoked' = cancelStageInvoked,
+    outcome' = outcome, firstTerminalOutcome' = firstTerminalOutcome,
+    doOnCancelCalls' = doOnCancelCalls, doOnCancelNormal' = doOnCancelNormal,
+    doOnFirstArmed' = true,
+    doOnFirstCalls' = doOnFirstCalls + 1,
+    doOnFirstRestarts' = doOnFirstRestarts + 1,
+    elementsSeen' = elementsSeen + 1,
+    onCompleteCalls' = onCompleteCalls,
+  }
+
+  // FlowOnCompleteSpec.scala:33-105 — Sink.onComplete notifies once on terminal signal.
   action onCompleteSignal: bool = all {
     outcome != 0,
     onCompleteCalls == 0,
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = delayPending,
-    outcome' = outcome,
-    doOnCancelCalls' = doOnCancelCalls,
-    doOnCancelNormal' = doOnCancelNormal,
-    doOnFirstCalls' = doOnFirstCalls,
-    elementsSeen' = elementsSeen,
+    effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+    cancelCause' = cancelCause, delayPending' = delayPending,
+    upstreamCancelSent' = upstreamCancelSent, cancelStageInvoked' = cancelStageInvoked,
+    outcome' = outcome, firstTerminalOutcome' = firstTerminalOutcome,
+    doOnCancelCalls' = doOnCancelCalls, doOnCancelNormal' = doOnCancelNormal,
+    doOnFirstArmed' = doOnFirstArmed, doOnFirstCalls' = doOnFirstCalls,
+    doOnFirstRestarts' = doOnFirstRestarts, elementsSeen' = elementsSeen,
     onCompleteCalls' = 1,
-    delayOverwroteTerminal' = delayOverwroteTerminal,
-    wrongStrategyOutcome' = wrongStrategyOutcome,
   }
 
   action idle: bool = all {
     outcome != 0,
     not(delayPending),
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = delayPending,
-    outcome' = outcome,
-    doOnCancelCalls' = doOnCancelCalls,
-    doOnCancelNormal' = doOnCancelNormal,
-    doOnFirstCalls' = doOnFirstCalls,
-    elementsSeen' = elementsSeen,
+    onCompleteCalls == 1,
+    effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+    cancelCause' = cancelCause, delayPending' = delayPending,
+    upstreamCancelSent' = upstreamCancelSent, cancelStageInvoked' = cancelStageInvoked,
+    outcome' = outcome, firstTerminalOutcome' = firstTerminalOutcome,
+    doOnCancelCalls' = doOnCancelCalls, doOnCancelNormal' = doOnCancelNormal,
+    doOnFirstArmed' = doOnFirstArmed, doOnFirstCalls' = doOnFirstCalls,
+    doOnFirstRestarts' = doOnFirstRestarts, elementsSeen' = elementsSeen,
     onCompleteCalls' = onCompleteCalls,
-    delayOverwroteTerminal' = delayOverwroteTerminal,
-    wrongStrategyOutcome' = wrongStrategyOutcome,
   }
 
   action step = any {
     cancelImmediate,
     cancelScheduleDelay,
     delayTimerExpire,
-    alternateCompleteBeforeDelay,
+    upstreamComplete,
     doOnCancelTrigger,
     doOnFirstElem,
+    doOnFirstRestart,
     onCompleteSignal,
     idle,
   }
 
-  // --- Leaf invariants ---
+  // --- Leaf invariants (state-based, no shadow defect flags) ---
 
-  val strategyOutcomeMatchesPekko: bool = not(wrongStrategyOutcome)
+  val strategyOutcomeMatchesPekko: bool =
+    cancelStageInvoked implies (outcome == resolveOutcome(effectiveStrategy, cancelCause))
 
-  val alternateTerminalSuppressesDelay: bool = not(delayOverwroteTerminal)
+  val alternateTerminalSuppressesDelay: bool =
+    (firstTerminalOutcome != 0) implies (outcome == firstTerminalOutcome)
 
   val doOnCancelClassifiesNormalCause: bool =
     (doOnCancelCalls > 0) implies (doOnCancelNormal == (cancelCause == 0 or cancelCause == 1))
 
   val doOnCancelAtMostOnce: bool = doOnCancelCalls <= 1
 
-  val doOnFirstOnlyOnce: bool =
-    doOnFirstCalls <= 1 and ((elementsSeen > 0) implies (doOnFirstCalls == 1))
+  val doOnFirstBoundedByRestarts: bool =
+    doOnFirstCalls <= 1 + doOnFirstRestarts and (not(doOnFirstArmed) implies doOnFirstCalls >= 1)
 
   val onCompleteAtMostOnce: bool = onCompleteCalls <= 1
 
@@ -231,7 +243,7 @@ module cancellation_lifecycle {
     alternateTerminalSuppressesDelay,
     doOnCancelClassifiesNormalCause,
     doOnCancelAtMostOnce,
-    doOnFirstOnlyOnce,
+    doOnFirstBoundedByRestarts,
     onCompleteAtMostOnce,
   }
 
@@ -241,86 +253,63 @@ module cancellation_lifecycle {
     outcome == 0,
     effectiveStrategy == 2,
     cancelCause == 2,
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = false,
-    outcome' = 1,
-    doOnCancelCalls' = doOnCancelCalls,
-    doOnCancelNormal' = doOnCancelNormal,
-    doOnFirstCalls' = doOnFirstCalls,
-    elementsSeen' = elementsSeen,
+    effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+    cancelCause' = cancelCause, delayPending' = false, upstreamCancelSent' = true,
+    cancelStageInvoked' = true, outcome' = 1, firstTerminalOutcome' = 1,
+    doOnCancelCalls' = doOnCancelCalls, doOnCancelNormal' = doOnCancelNormal,
+    doOnFirstArmed' = doOnFirstArmed, doOnFirstCalls' = doOnFirstCalls,
+    doOnFirstRestarts' = doOnFirstRestarts, elementsSeen' = elementsSeen,
     onCompleteCalls' = onCompleteCalls,
-    delayOverwroteTerminal' = delayOverwroteTerminal,
-    wrongStrategyOutcome' = true,
   }
 
   action bugDelayOverridesTerminal: bool = all {
     outcome == 1,
     delayPending,
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = false,
-    outcome' = 2,
-    doOnCancelCalls' = doOnCancelCalls,
-    doOnCancelNormal' = doOnCancelNormal,
-    doOnFirstCalls' = doOnFirstCalls,
-    elementsSeen' = elementsSeen,
+    effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+    cancelCause' = cancelCause, delayPending' = false, upstreamCancelSent' = true,
+    cancelStageInvoked' = false, outcome' = 2, firstTerminalOutcome' = firstTerminalOutcome,
+    doOnCancelCalls' = doOnCancelCalls, doOnCancelNormal' = doOnCancelNormal,
+    doOnFirstArmed' = doOnFirstArmed, doOnFirstCalls' = doOnFirstCalls,
+    doOnFirstRestarts' = doOnFirstRestarts, elementsSeen' = elementsSeen,
     onCompleteCalls' = onCompleteCalls,
-    delayOverwroteTerminal' = true,
-    wrongStrategyOutcome' = wrongStrategyOutcome,
   }
 
   action bugDoOnCancelMisclassifiesFailure: bool = all {
     outcome == 0,
     cancelCause == 2,
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = false,
-    outcome' = 2,
-    doOnCancelCalls' = 1,
-    doOnCancelNormal' = true,
-    doOnFirstCalls' = doOnFirstCalls,
-    elementsSeen' = elementsSeen,
+    effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+    cancelCause' = cancelCause, delayPending' = false, upstreamCancelSent' = true,
+    cancelStageInvoked' = true, outcome' = 2, firstTerminalOutcome' = 2,
+    doOnCancelCalls' = 1, doOnCancelNormal' = true,
+    doOnFirstArmed' = doOnFirstArmed, doOnFirstCalls' = doOnFirstCalls,
+    doOnFirstRestarts' = doOnFirstRestarts, elementsSeen' = elementsSeen,
     onCompleteCalls' = onCompleteCalls,
-    delayOverwroteTerminal' = delayOverwroteTerminal,
-    wrongStrategyOutcome' = wrongStrategyOutcome,
   }
 
-  action bugDoOnFirstFiresTwice: bool = all {
+  action bugDoOnFirstFiresTwiceWithoutRestart: bool = all {
     outcome == 0,
-    elementsSeen == 1,
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = delayPending,
-    outcome' = outcome,
-    doOnCancelCalls' = doOnCancelCalls,
-    doOnCancelNormal' = doOnCancelNormal,
-    doOnFirstCalls' = 2,
-    elementsSeen' = 2,
+    not(doOnFirstArmed),
+    effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+    cancelCause' = cancelCause, delayPending' = delayPending,
+    upstreamCancelSent' = upstreamCancelSent, cancelStageInvoked' = cancelStageInvoked,
+    outcome' = outcome, firstTerminalOutcome' = firstTerminalOutcome,
+    doOnCancelCalls' = doOnCancelCalls, doOnCancelNormal' = doOnCancelNormal,
+    doOnFirstArmed' = false, doOnFirstCalls' = doOnFirstCalls + 1,
+    doOnFirstRestarts' = doOnFirstRestarts, elementsSeen' = elementsSeen + 1,
     onCompleteCalls' = onCompleteCalls,
-    delayOverwroteTerminal' = delayOverwroteTerminal,
-    wrongStrategyOutcome' = wrongStrategyOutcome,
   }
 
   action bugOnCompleteFiresTwice: bool = all {
     outcome != 0,
     onCompleteCalls == 1,
-    effectiveStrategy' = effectiveStrategy,
-    useAfterDelay' = useAfterDelay,
-    cancelCause' = cancelCause,
-    delayPending' = delayPending,
-    outcome' = outcome,
-    doOnCancelCalls' = doOnCancelCalls,
-    doOnCancelNormal' = doOnCancelNormal,
-    doOnFirstCalls' = doOnFirstCalls,
-    elementsSeen' = elementsSeen,
+    effectiveStrategy' = effectiveStrategy, useAfterDelay' = useAfterDelay,
+    cancelCause' = cancelCause, delayPending' = delayPending,
+    upstreamCancelSent' = upstreamCancelSent, cancelStageInvoked' = cancelStageInvoked,
+    outcome' = outcome, firstTerminalOutcome' = firstTerminalOutcome,
+    doOnCancelCalls' = doOnCancelCalls, doOnCancelNormal' = doOnCancelNormal,
+    doOnFirstArmed' = doOnFirstArmed, doOnFirstCalls' = doOnFirstCalls,
+    doOnFirstRestarts' = doOnFirstRestarts, elementsSeen' = elementsSeen,
     onCompleteCalls' = 2,
-    delayOverwroteTerminal' = delayOverwroteTerminal,
-    wrongStrategyOutcome' = wrongStrategyOutcome,
   }
 
   // --- Witness runs ---
@@ -328,9 +317,10 @@ module cancellation_lifecycle {
   run immediatePropagateFailureTest =
     all {
       effectiveStrategy' = 2, useAfterDelay' = false, cancelCause' = 2,
-      delayPending' = false, outcome' = 0, doOnCancelCalls' = 0,
-      doOnCancelNormal' = false, doOnFirstCalls' = 0, elementsSeen' = 0,
-      onCompleteCalls' = 0, delayOverwroteTerminal' = false, wrongStrategyOutcome' = false,
+      delayPending' = false, upstreamCancelSent' = false, cancelStageInvoked' = false,
+      outcome' = 0, firstTerminalOutcome' = 0, doOnCancelCalls' = 0,
+      doOnCancelNormal' = false, doOnFirstArmed' = true, doOnFirstCalls' = 0,
+      doOnFirstRestarts' = 0, elementsSeen' = 0, onCompleteCalls' = 0,
     }
       .then(cancelImmediate)
       .then(onCompleteSignal)
@@ -338,81 +328,90 @@ module cancellation_lifecycle {
 
   run afterDelaySuppressedByCompleteTest =
     all {
-      effectiveStrategy' = 1, useAfterDelay' = true, cancelCause' = 2,
-      delayPending' = false, outcome' = 0, doOnCancelCalls' = 0,
-      doOnCancelNormal' = false, doOnFirstCalls' = 0, elementsSeen' = 0,
-      onCompleteCalls' = 0, delayOverwroteTerminal' = false, wrongStrategyOutcome' = false,
+      effectiveStrategy' = 2, useAfterDelay' = true, cancelCause' = 2,
+      delayPending' = false, upstreamCancelSent' = false, cancelStageInvoked' = false,
+      outcome' = 0, firstTerminalOutcome' = 0, doOnCancelCalls' = 0,
+      doOnCancelNormal' = false, doOnFirstArmed' = true, doOnFirstCalls' = 0,
+      doOnFirstRestarts' = 0, elementsSeen' = 0, onCompleteCalls' = 0,
     }
       .then(cancelScheduleDelay)
-      .then(alternateCompleteBeforeDelay)
+      .then(upstreamComplete)
       .then(delayTimerExpire)
-      .expect(outcome == 1 and not(delayPending) and invariant)
+      .then(onCompleteSignal)
+      .expect(outcome == 1 and not(delayPending) and onCompleteCalls == 1 and invariant)
 
-  run doOnFirstAndDoOnCancelTest =
+  run doOnFirstRestartAndDoOnCancelTest =
     all {
-      effectiveStrategy' = 2, useAfterDelay' = false, cancelCause' = 0,
-      delayPending' = false, outcome' = 0, doOnCancelCalls' = 0,
-      doOnCancelNormal' = false, doOnFirstCalls' = 0, elementsSeen' = 0,
-      onCompleteCalls' = 0, delayOverwroteTerminal' = false, wrongStrategyOutcome' = false,
+      effectiveStrategy' = 0, useAfterDelay' = false, cancelCause' = 0,
+      delayPending' = false, upstreamCancelSent' = false, cancelStageInvoked' = false,
+      outcome' = 0, firstTerminalOutcome' = 0, doOnCancelCalls' = 0,
+      doOnCancelNormal' = false, doOnFirstArmed' = true, doOnFirstCalls' = 0,
+      doOnFirstRestarts' = 0, elementsSeen' = 0, onCompleteCalls' = 0,
     }
+      .then(doOnFirstRestart)
       .then(doOnFirstElem)
       .then(doOnFirstElem)
       .then(doOnCancelTrigger)
-      .expect(doOnFirstCalls == 1 and doOnCancelCalls == 1 and doOnCancelNormal and invariant)
+      .expect(doOnFirstCalls == 2 and doOnFirstRestarts == 1 and doOnCancelCalls == 1 and doOnCancelNormal and outcome == 1 and invariant)
 
   // --- Negative-control runs ---
 
   run bugPropagateFailureCompletesOnErrorTest =
     all {
       effectiveStrategy' = 2, useAfterDelay' = false, cancelCause' = 2,
-      delayPending' = false, outcome' = 0, doOnCancelCalls' = 0,
-      doOnCancelNormal' = false, doOnFirstCalls' = 0, elementsSeen' = 0,
-      onCompleteCalls' = 0, delayOverwroteTerminal' = false, wrongStrategyOutcome' = false,
+      delayPending' = false, upstreamCancelSent' = false, cancelStageInvoked' = false,
+      outcome' = 0, firstTerminalOutcome' = 0, doOnCancelCalls' = 0,
+      doOnCancelNormal' = false, doOnFirstArmed' = true, doOnFirstCalls' = 0,
+      doOnFirstRestarts' = 0, elementsSeen' = 0, onCompleteCalls' = 0,
     }
       .then(bugPropagateFailureCompletesOnError)
       .expect(not(strategyOutcomeMatchesPekko))
 
   run bugDelayOverridesTerminalTest =
     all {
-      effectiveStrategy' = 1, useAfterDelay' = true, cancelCause' = 2,
-      delayPending' = false, outcome' = 0, doOnCancelCalls' = 0,
-      doOnCancelNormal' = false, doOnFirstCalls' = 0, elementsSeen' = 0,
-      onCompleteCalls' = 0, delayOverwroteTerminal' = false, wrongStrategyOutcome' = false,
+      effectiveStrategy' = 2, useAfterDelay' = true, cancelCause' = 2,
+      delayPending' = false, upstreamCancelSent' = false, cancelStageInvoked' = false,
+      outcome' = 0, firstTerminalOutcome' = 0, doOnCancelCalls' = 0,
+      doOnCancelNormal' = false, doOnFirstArmed' = true, doOnFirstCalls' = 0,
+      doOnFirstRestarts' = 0, elementsSeen' = 0, onCompleteCalls' = 0,
     }
       .then(cancelScheduleDelay)
-      .then(alternateCompleteBeforeDelay)
+      .then(upstreamComplete)
       .then(bugDelayOverridesTerminal)
       .expect(not(alternateTerminalSuppressesDelay))
 
   run bugDoOnCancelMisclassifiesFailureTest =
     all {
       effectiveStrategy' = 2, useAfterDelay' = false, cancelCause' = 2,
-      delayPending' = false, outcome' = 0, doOnCancelCalls' = 0,
-      doOnCancelNormal' = false, doOnFirstCalls' = 0, elementsSeen' = 0,
-      onCompleteCalls' = 0, delayOverwroteTerminal' = false, wrongStrategyOutcome' = false,
+      delayPending' = false, upstreamCancelSent' = false, cancelStageInvoked' = false,
+      outcome' = 0, firstTerminalOutcome' = 0, doOnCancelCalls' = 0,
+      doOnCancelNormal' = false, doOnFirstArmed' = true, doOnFirstCalls' = 0,
+      doOnFirstRestarts' = 0, elementsSeen' = 0, onCompleteCalls' = 0,
     }
       .then(bugDoOnCancelMisclassifiesFailure)
       .expect(not(doOnCancelClassifiesNormalCause))
 
-  run bugDoOnFirstFiresTwiceTest =
+  run bugDoOnFirstFiresTwiceWithoutRestartTest =
     all {
       effectiveStrategy' = 0, useAfterDelay' = false, cancelCause' = 0,
-      delayPending' = false, outcome' = 0, doOnCancelCalls' = 0,
-      doOnCancelNormal' = false, doOnFirstCalls' = 0, elementsSeen' = 0,
-      onCompleteCalls' = 0, delayOverwroteTerminal' = false, wrongStrategyOutcome' = false,
+      delayPending' = false, upstreamCancelSent' = false, cancelStageInvoked' = false,
+      outcome' = 0, firstTerminalOutcome' = 0, doOnCancelCalls' = 0,
+      doOnCancelNormal' = false, doOnFirstArmed' = true, doOnFirstCalls' = 0,
+      doOnFirstRestarts' = 0, elementsSeen' = 0, onCompleteCalls' = 0,
     }
       .then(doOnFirstElem)
-      .then(bugDoOnFirstFiresTwice)
-      .expect(not(doOnFirstOnlyOnce))
+      .then(bugDoOnFirstFiresTwiceWithoutRestart)
+      .expect(not(doOnFirstBoundedByRestarts))
 
   run bugOnCompleteFiresTwiceTest =
     all {
       effectiveStrategy' = 0, useAfterDelay' = false, cancelCause' = 0,
-      delayPending' = false, outcome' = 0, doOnCancelCalls' = 0,
-      doOnCancelNormal' = false, doOnFirstCalls' = 0, elementsSeen' = 0,
-      onCompleteCalls' = 0, delayOverwroteTerminal' = false, wrongStrategyOutcome' = false,
+      delayPending' = false, upstreamCancelSent' = false, cancelStageInvoked' = false,
+      outcome' = 0, firstTerminalOutcome' = 0, doOnCancelCalls' = 0,
+      doOnCancelNormal' = false, doOnFirstArmed' = true, doOnFirstCalls' = 0,
+      doOnFirstRestarts' = 0, elementsSeen' = 0, onCompleteCalls' = 0,
     }
-      .then(cancelImmediate)
+      .then(upstreamComplete)
       .then(onCompleteSignal)
       .then(bugOnCompleteFiresTwice)
       .expect(not(onCompleteAtMostOnce))

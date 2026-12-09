@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Clean-room Quint specification of rate-decoupling operators:
-// Buffer (OverflowStrategy 5 modes), Batch/Conflate, and Expand/Extrapolate
+// Buffer (OverflowStrategy 5 modes), Batch (unit & heavy cost), Conflate (zero cost),
+// and Expand/Extrapolate (Ops.scala:1245-1293 exact pull & completion semantics)
 // (Pekko v2.0.0, commit 9fbd2283b1cf701c90a1223bf621942c191db61f).
 //
 // Sources:
@@ -8,13 +9,13 @@
 //   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/Ops.scala:951-1319
 //   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Flow.scala:2428-2615
 module rate_buffer_ops {
-  // Operator mode fixed at init: 0 = Buffer, 1 = Batch/Conflate, 2 = Expand/Extrapolate
+  // Mode fixed at init: 0 = Buffer, 1 = Batch, 2 = Conflate (cost=0), 3 = Expand/Extrapolate
   var opMode: int
   // Overflow strategy (for Buffer): 0=DropHead, 1=DropTail, 2=DropBuffer, 3=Backpressure, 4=Fail
   var overflow: int
   // Stage phase: 0 = Running, 1 = Completed, 2 = Failed
   var phase: int
-  // Buffer state (capacity fixed to 2)
+  // Buffer state (capacity = 2)
   var bufLen: int
   var outAvailable: bool
   var inPulled: bool
@@ -23,14 +24,15 @@ module rate_buffer_ops {
   var batchLeft: int
   var hasAgg: bool
   var hasPending: bool
-  // Expand/Extrapolate state
+  // Expand/Extrapolate state (Ops.scala:1254-1289)
   var expandIterRem: int
-  // Defect flags
+  var expanded: bool
+  // Defect flags (only for actions whose violation isn't directly visible in post-state)
   var droppedPendingOnFlush: bool
   var directBypassViolated: bool
 
   action init: bool =
-    nondet mode = oneOf(Set(0, 1, 2))
+    nondet mode = oneOf(Set(0, 1, 2, 3))
     nondet ov = oneOf(Set(0, 1, 2, 3, 4))
     all {
       opMode' = mode,
@@ -44,40 +46,25 @@ module rate_buffer_ops {
       hasAgg' = false,
       hasPending' = false,
       expandIterRem' = 0,
+      expanded' = false,
       droppedPendingOnFlush' = false,
       directBypassViolated' = false,
     }
 
   // Ops.scala:1023-1033 — Buffer direct passthrough when out is already available.
   action bufPushDirect: bool = all {
-    opMode == 0,
-    phase == 0,
-    inPulled,
-    outAvailable,
-    bufLen == 0,
-    opMode' = opMode,
-    overflow' = overflow,
-    phase' = 0,
-    bufLen' = 0,
-    outAvailable' = false,
-    inPulled' = true,
-    upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft,
-    hasAgg' = hasAgg,
-    hasPending' = hasPending,
-    expandIterRem' = expandIterRem,
-    droppedPendingOnFlush' = droppedPendingOnFlush,
-    directBypassViolated' = directBypassViolated,
+    opMode == 0, phase == 0, inPulled, outAvailable, bufLen == 0,
+    opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = 0,
+    outAvailable' = false, inPulled' = true, upstreamDone' = upstreamDone,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
 
   // Ops.scala:961-1017 — Buffer enqueue with 5 OverflowStrategy modes (cap = 2).
   action bufEnqueue: bool = all {
-    opMode == 0,
-    phase == 0,
-    inPulled,
-    not(outAvailable),
-    opMode' = opMode,
-    overflow' = overflow,
+    opMode == 0, phase == 0, inPulled, not(outAvailable),
+    opMode' = opMode, overflow' = overflow,
     phase' = if (overflow == 4 and bufLen == 2) 2 else 0,
     bufLen' =
       if (bufLen < 2) bufLen + 1
@@ -90,194 +77,140 @@ module rate_buffer_ops {
       else if (overflow == 3 and bufLen + 1 >= 2) false
       else true,
     upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft,
-    hasAgg' = hasAgg,
-    hasPending' = hasPending,
-    expandIterRem' = expandIterRem,
-    droppedPendingOnFlush' = droppedPendingOnFlush,
-    directBypassViolated' = directBypassViolated,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
 
   // Ops.scala:1036-1043 — Buffer downstream pull drains one element or marks outAvailable.
   action bufPull: bool = all {
-    opMode == 0,
-    phase == 0,
-    opMode' = opMode,
-    overflow' = overflow,
+    opMode == 0, phase == 0,
+    opMode' = opMode, overflow' = overflow,
     phase' = if (upstreamDone and bufLen <= 1) 1 else 0,
     bufLen' = if (bufLen > 0) bufLen - 1 else 0,
     outAvailable' = if (bufLen == 0 and not(upstreamDone)) true else false,
     inPulled' = if (upstreamDone) false else true,
     upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft,
-    hasAgg' = hasAgg,
-    hasPending' = hasPending,
-    expandIterRem' = expandIterRem,
-    droppedPendingOnFlush' = droppedPendingOnFlush,
-    directBypassViolated' = directBypassViolated,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
 
   // Ops.scala:1045-1047 — Buffer upstream completion completes only when buffer is empty.
   action bufUpstreamComplete: bool = all {
-    opMode == 0,
-    phase == 0,
-    not(upstreamDone),
-    opMode' = opMode,
-    overflow' = overflow,
+    opMode == 0, phase == 0, not(upstreamDone),
+    opMode' = opMode, overflow' = overflow,
     phase' = if (bufLen == 0) 1 else 0,
-    bufLen' = bufLen,
-    outAvailable' = outAvailable,
-    inPulled' = false,
-    upstreamDone' = true,
-    batchLeft' = batchLeft,
-    hasAgg' = hasAgg,
-    hasPending' = hasPending,
-    expandIterRem' = expandIterRem,
-    droppedPendingOnFlush' = droppedPendingOnFlush,
-    directBypassViolated' = directBypassViolated,
+    bufLen' = bufLen, outAvailable' = outAvailable, inPulled' = false,
+    upstreamDone' = true, batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
 
-  // Ops.scala:1109-1195 — Batch/Conflate seeds or aggregates within budget (cost = 1).
+  // Ops.scala:1109-1195 — Batch seeds or aggregates with cost in {1, 3} (heavy element cost=3 > max=2).
   action batchPushAggregate: bool = all {
-    opMode == 1,
-    phase == 0,
-    inPulled,
-    not(hasPending),
-    batchLeft >= 1,
-    opMode' = opMode,
-    overflow' = overflow,
-    phase' = 0,
-    bufLen' = bufLen,
-    outAvailable' = outAvailable,
-    inPulled' = true,
-    upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft - 1,
-    hasAgg' = true,
-    hasPending' = false,
-    expandIterRem' = expandIterRem,
-    droppedPendingOnFlush' = droppedPendingOnFlush,
-    directBypassViolated' = directBypassViolated,
+    opMode == 1, phase == 0, inPulled, not(hasPending),
+    nondet cost = oneOf(Set(1, 3))
+    all {
+      (not(hasAgg) or batchLeft >= cost),
+      opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
+      outAvailable' = outAvailable,
+      inPulled' = if (batchLeft - cost <= 0) false else true,
+      upstreamDone' = upstreamDone,
+      batchLeft' = if (batchLeft - cost < 0) 0 else batchLeft - cost,
+      hasAgg' = true, hasPending' = false,
+      expandIterRem' = expandIterRem, expanded' = expanded,
+      droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
+    },
   }
 
-  // Ops.scala:1160-1195 — Batch defers element to pending and backpressures when budget exhausted.
+  // Ops.scala:1160-1195 — Batch defers element to pending and backpressures when cost > left.
   action batchPushDeferPending: bool = all {
-    opMode == 1,
-    phase == 0,
-    inPulled,
-    hasAgg,
-    not(hasPending),
-    batchLeft == 0,
-    opMode' = opMode,
-    overflow' = overflow,
-    phase' = 0,
-    bufLen' = bufLen,
-    outAvailable' = outAvailable,
-    inPulled' = false,
-    upstreamDone' = upstreamDone,
-    batchLeft' = 0,
-    hasAgg' = true,
-    hasPending' = true,
-    expandIterRem' = expandIterRem,
-    droppedPendingOnFlush' = droppedPendingOnFlush,
-    directBypassViolated' = directBypassViolated,
+    opMode == 1, phase == 0, inPulled, hasAgg, not(hasPending),
+    nondet cost = oneOf(Set(1, 3))
+    all {
+      cost > batchLeft,
+      opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
+      outAvailable' = outAvailable, inPulled' = false, upstreamDone' = upstreamDone,
+      batchLeft' = batchLeft, hasAgg' = true, hasPending' = true,
+      expandIterRem' = expandIterRem, expanded' = expanded,
+      droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
+    },
   }
 
-  // Ops.scala:1079-1105 — Batch flushes agg on downstream pull and reseeds from pending if present.
+  // Ops.scala:1079-1105 — Batch flushes agg on pull and reseeds from pending if present.
   action batchPullFlush: bool = all {
-    opMode == 1,
-    phase == 0,
-    hasAgg,
-    opMode' = opMode,
-    overflow' = overflow,
-    phase' = 0,
-    bufLen' = bufLen,
-    outAvailable' = false,
-    inPulled' = true,
-    upstreamDone' = upstreamDone,
+    opMode == 1, phase == 0, hasAgg,
+    opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
+    outAvailable' = false, inPulled' = true, upstreamDone' = upstreamDone,
     batchLeft' = if (hasPending) 1 else 2,
-    hasAgg' = hasPending,
-    hasPending' = false,
-    expandIterRem' = expandIterRem,
-    droppedPendingOnFlush' = droppedPendingOnFlush,
-    directBypassViolated' = directBypassViolated,
+    hasAgg' = hasPending, hasPending' = false,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
 
-  // Ops.scala:1219-1319 — Expand receives upstream element and installs iterator of length 2.
+  // Flow.scala:2428-2431 — Conflate is Batch(1, cost=0): never defers to pending or backpressures.
+  action conflatePush: bool = all {
+    opMode == 2, phase == 0, inPulled,
+    opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
+    outAvailable' = outAvailable, inPulled' = true, upstreamDone' = upstreamDone,
+    batchLeft' = 1, hasAgg' = true, hasPending' = false,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
+  }
+
+  // Flow.scala:2428-2431 — Conflate emits aggregated value on downstream pull.
+  action conflatePull: bool = all {
+    opMode == 2, phase == 0, hasAgg,
+    opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
+    outAvailable' = false, inPulled' = true, upstreamDone' = upstreamDone,
+    batchLeft' = 1, hasAgg' = false, hasPending' = false,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
+  }
+
+  // Ops.scala:1254-1261 — Expand receives upstream element, installs iterator of length 2, expanded = false.
   action expandPush: bool = all {
-    opMode == 2,
-    phase == 0,
-    inPulled,
-    expandIterRem == 0,
-    opMode' = opMode,
-    overflow' = overflow,
-    phase' = 0,
-    bufLen' = bufLen,
-    outAvailable' = outAvailable,
-    inPulled' = false,
-    upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft,
-    hasAgg' = hasAgg,
-    hasPending' = hasPending,
-    expandIterRem' = 2,
-    droppedPendingOnFlush' = droppedPendingOnFlush,
-    directBypassViolated' = directBypassViolated,
+    opMode == 3, phase == 0, inPulled, not(upstreamDone),
+    opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
+    outAvailable' = outAvailable, inPulled' = false, upstreamDone' = false,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    expandIterRem' = 2, expanded' = false,
+    droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
 
-  // Ops.scala:1265-1300 — Expand emits from current iterator; pulls upstream only when exhausted.
+  // Ops.scala:1274-1289 — First pull sets expanded=true and pulls upstream (or completes if upstream closed).
   action expandPullFromIter: bool = all {
-    opMode == 2,
-    phase == 0,
-    expandIterRem > 0,
-    opMode' = opMode,
-    overflow' = overflow,
-    phase' = if (upstreamDone and expandIterRem == 1) 1 else 0,
-    bufLen' = bufLen,
-    outAvailable' = false,
-    inPulled' = if (expandIterRem == 1 and not(upstreamDone)) true else false,
+    opMode == 3, phase == 0, expandIterRem > 0,
+    opMode' = opMode, overflow' = overflow,
+    phase' = if (not(expanded) and upstreamDone) 1 else 0,
+    bufLen' = bufLen, outAvailable' = false,
+    inPulled' = if (not(expanded) and not(upstreamDone)) true else inPulled,
     upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft,
-    hasAgg' = hasAgg,
-    hasPending' = hasPending,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
     expandIterRem' = expandIterRem - 1,
-    droppedPendingOnFlush' = droppedPendingOnFlush,
-    directBypassViolated' = directBypassViolated,
+    expanded' = true,
+    droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
 
-  // Ops.scala:1280-1315 — Expand upstream complete waits until current iterator drains.
+  // Ops.scala:1266-1272 — Expand onUpstreamFinish waits ONLY if iterator.hasNext && !expanded; else completes immediately.
   action expandUpstreamComplete: bool = all {
-    opMode == 2,
-    phase == 0,
-    not(upstreamDone),
-    opMode' = opMode,
-    overflow' = overflow,
-    phase' = if (expandIterRem == 0) 1 else 0,
-    bufLen' = bufLen,
-    outAvailable' = outAvailable,
-    inPulled' = false,
-    upstreamDone' = true,
-    batchLeft' = batchLeft,
-    hasAgg' = hasAgg,
-    hasPending' = hasPending,
-    expandIterRem' = expandIterRem,
-    droppedPendingOnFlush' = droppedPendingOnFlush,
-    directBypassViolated' = directBypassViolated,
+    opMode == 3, phase == 0, not(upstreamDone),
+    opMode' = opMode, overflow' = overflow,
+    phase' = if (expandIterRem > 0 and not(expanded)) 0 else 1,
+    bufLen' = bufLen, outAvailable' = outAvailable, inPulled' = false,
+    upstreamDone' = true, batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
 
   action idle: bool = all {
     phase != 0,
-    opMode' = opMode,
-    overflow' = overflow,
-    phase' = phase,
-    bufLen' = bufLen,
-    outAvailable' = outAvailable,
-    inPulled' = inPulled,
-    upstreamDone' = upstreamDone,
-    batchLeft' = batchLeft,
-    hasAgg' = hasAgg,
-    hasPending' = hasPending,
-    expandIterRem' = expandIterRem,
-    droppedPendingOnFlush' = droppedPendingOnFlush,
-    directBypassViolated' = directBypassViolated,
+    opMode' = opMode, overflow' = overflow, phase' = phase, bufLen' = bufLen,
+    outAvailable' = outAvailable, inPulled' = inPulled, upstreamDone' = upstreamDone,
+    batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = droppedPendingOnFlush, directBypassViolated' = directBypassViolated,
   }
 
   action step = any {
@@ -288,6 +221,8 @@ module rate_buffer_ops {
     batchPushAggregate,
     batchPushDeferPending,
     batchPullFlush,
+    conflatePush,
+    conflatePull,
     expandPush,
     expandPullFromIter,
     expandUpstreamComplete,
@@ -312,8 +247,11 @@ module rate_buffer_ops {
 
   val batchPreservesPendingOnFlush: bool = not(droppedPendingOnFlush)
 
-  val expandNeverOverPulls: bool =
-    (opMode == 2 and expandIterRem > 0) implies not(inPulled)
+  val conflateNeverBackpressures: bool =
+    (opMode == 2 and phase == 0) implies (inPulled and not(hasPending))
+
+  val expandCompletesWhenExpandedAndUpstreamDone: bool =
+    (opMode == 3 and upstreamDone and expanded) implies (phase == 1)
 
   val invariant = and {
     bufferSizeNeverExceedsCap,
@@ -322,60 +260,55 @@ module rate_buffer_ops {
     backpressureStopsPullWhenFull,
     batchPendingBackpressures,
     batchPreservesPendingOnFlush,
-    expandNeverOverPulls,
+    conflateNeverBackpressures,
+    expandCompletesWhenExpandedAndUpstreamDone,
   }
 
   // --- Negative-control defect actions (not in step) ---
 
   action bugBufferEnqueueWhenOutAvailable: bool = all {
-    opMode == 0,
-    outAvailable,
+    opMode == 0, outAvailable,
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen + 1,
     outAvailable' = true, inPulled' = true, upstreamDone' = upstreamDone,
     batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
-    expandIterRem' = expandIterRem, droppedPendingOnFlush' = false,
-    directBypassViolated' = true,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = false, directBypassViolated' = true,
   }
 
   action bugBackpressurePullsWhenFull: bool = all {
-    opMode == 0,
-    overflow == 3,
-    bufLen == 2,
+    opMode == 0, overflow == 3, bufLen == 2,
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = 2,
     outAvailable' = false, inPulled' = true, upstreamDone' = upstreamDone,
     batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
-    expandIterRem' = expandIterRem, droppedPendingOnFlush' = false,
-    directBypassViolated' = false,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = false, directBypassViolated' = false,
   }
 
   action bugBufferCompleteDropsQueued: bool = all {
-    opMode == 0,
-    bufLen > 0,
+    opMode == 0, bufLen > 0,
     opMode' = opMode, overflow' = overflow, phase' = 1, bufLen' = bufLen,
     outAvailable' = false, inPulled' = false, upstreamDone' = true,
     batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
-    expandIterRem' = expandIterRem, droppedPendingOnFlush' = false,
-    directBypassViolated' = false,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = false, directBypassViolated' = false,
   }
 
   action bugBatchDropsPendingOnFlush: bool = all {
-    opMode == 1,
-    hasPending,
+    opMode == 1, hasPending,
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
     outAvailable' = false, inPulled' = true, upstreamDone' = upstreamDone,
     batchLeft' = 2, hasAgg' = false, hasPending' = false,
-    expandIterRem' = expandIterRem, droppedPendingOnFlush' = true,
-    directBypassViolated' = false,
+    expandIterRem' = expandIterRem, expanded' = expanded,
+    droppedPendingOnFlush' = true, directBypassViolated' = false,
   }
 
-  action bugExpandPullsWhileIterNonEmpty: bool = all {
-    opMode == 2,
-    expandIterRem > 0,
+  action bugExpandStaysRunningAfterExpandedComplete: bool = all {
+    opMode == 3, expanded, expandIterRem > 0,
     opMode' = opMode, overflow' = overflow, phase' = 0, bufLen' = bufLen,
-    outAvailable' = false, inPulled' = true, upstreamDone' = upstreamDone,
+    outAvailable' = false, inPulled' = false, upstreamDone' = true,
     batchLeft' = batchLeft, hasAgg' = hasAgg, hasPending' = hasPending,
-    expandIterRem' = expandIterRem, droppedPendingOnFlush' = false,
-    directBypassViolated' = false,
+    expandIterRem' = expandIterRem, expanded' = true,
+    droppedPendingOnFlush' = false, directBypassViolated' = false,
   }
 
   // --- Witness runs ---
@@ -384,7 +317,8 @@ module rate_buffer_ops {
     all {
       opMode' = 0, overflow' = 3, phase' = 0, bufLen' = 0,
       outAvailable' = false, inPulled' = true, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false, expandIterRem' = 0,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
       .then(bufPull)
@@ -401,29 +335,44 @@ module rate_buffer_ops {
     all {
       opMode' = 1, overflow' = 0, phase' = 0, bufLen' = 0,
       outAvailable' = false, inPulled' = true, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false, expandIterRem' = 0,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
-      .then(batchPushAggregate)
       .then(batchPushAggregate)
       .then(batchPushDeferPending)
       .expect(hasPending and not(inPulled) and invariant)
       .then(batchPullFlush)
-      .expect(hasAgg and not(hasPending) and batchLeft == 1 and invariant)
+      .expect(hasAgg and not(hasPending) and invariant)
 
-  run expandDrainBeforeCompleteTest =
+  run conflateZeroCostTest =
     all {
       opMode' = 2, overflow' = 0, phase' = 0, bufLen' = 0,
       outAvailable' = false, inPulled' = true, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false, expandIterRem' = 0,
+      batchLeft' = 1, hasAgg' = false, hasPending' = false,
+      expandIterRem' = 0, expanded' = false,
+      droppedPendingOnFlush' = false, directBypassViolated' = false,
+    }
+      .then(conflatePush)
+      .then(conflatePush)
+      .then(conflatePush)
+      .expect(inPulled and not(hasPending) and hasAgg and invariant)
+      .then(conflatePull)
+      .expect(not(hasAgg) and invariant)
+
+  run expandPullAndCompleteTest =
+    all {
+      opMode' = 3, overflow' = 0, phase' = 0, bufLen' = 0,
+      outAvailable' = false, inPulled' = true, upstreamDone' = false,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
       .then(expandPush)
+      .then(expandPullFromIter)
+      .expect(expanded and inPulled and phase == 0 and invariant)
       .then(expandUpstreamComplete)
-      .expect(phase == 0 and expandIterRem == 2 and invariant)
-      .then(expandPullFromIter)
-      .then(expandPullFromIter)
-      .expect(phase == 1 and expandIterRem == 0 and invariant)
+      .expect(phase == 1 and invariant)
 
   // --- Negative-control runs ---
 
@@ -431,7 +380,8 @@ module rate_buffer_ops {
     all {
       opMode' = 0, overflow' = 0, phase' = 0, bufLen' = 0,
       outAvailable' = true, inPulled' = true, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false, expandIterRem' = 0,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
       .then(bugBufferEnqueueWhenOutAvailable)
@@ -441,7 +391,8 @@ module rate_buffer_ops {
     all {
       opMode' = 0, overflow' = 3, phase' = 0, bufLen' = 2,
       outAvailable' = false, inPulled' = false, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false, expandIterRem' = 0,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
       .then(bugBackpressurePullsWhenFull)
@@ -451,7 +402,8 @@ module rate_buffer_ops {
     all {
       opMode' = 0, overflow' = 0, phase' = 0, bufLen' = 1,
       outAvailable' = false, inPulled' = true, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false, expandIterRem' = 0,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
       .then(bugBufferCompleteDropsQueued)
@@ -461,19 +413,21 @@ module rate_buffer_ops {
     all {
       opMode' = 1, overflow' = 0, phase' = 0, bufLen' = 0,
       outAvailable' = false, inPulled' = false, upstreamDone' = false,
-      batchLeft' = 0, hasAgg' = true, hasPending' = true, expandIterRem' = 0,
+      batchLeft' = 0, hasAgg' = true, hasPending' = true,
+      expandIterRem' = 0, expanded' = false,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
       .then(bugBatchDropsPendingOnFlush)
       .expect(not(batchPreservesPendingOnFlush))
 
-  run bugExpandPullsWhileIterNonEmptyTest =
+  run bugExpandStaysRunningAfterExpandedCompleteTest =
     all {
-      opMode' = 2, overflow' = 0, phase' = 0, bufLen' = 0,
-      outAvailable' = false, inPulled' = false, upstreamDone' = false,
-      batchLeft' = 2, hasAgg' = false, hasPending' = false, expandIterRem' = 2,
+      opMode' = 3, overflow' = 0, phase' = 0, bufLen' = 0,
+      outAvailable' = false, inPulled' = true, upstreamDone' = false,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false,
+      expandIterRem' = 1, expanded' = true,
       droppedPendingOnFlush' = false, directBypassViolated' = false,
     }
-      .then(bugExpandPullsWhileIterNonEmpty)
-      .expect(not(expandNeverOverPulls))
+      .then(bugExpandStaysRunningAfterExpandedComplete)
+      .expect(not(expandCompletesWhenExpandedAndUpstreamDone))
 }

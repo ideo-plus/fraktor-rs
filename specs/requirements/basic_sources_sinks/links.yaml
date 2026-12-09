@@ -32,12 +32,15 @@ scenarios:
     quint_runs:
     - singleAndIteratorSourceTest
     - iteratorExhaustionTest
+    - failedSourceEmitsErrorImmediatelyTest
     quint_invariants:
     - singleEmitsAtMostOne
     - iteratorBoundedBySource
+    - failedSourceNeverEmits
     quint_actions:
     - singleSourcePull
     - iteratorPull
+    - failedSourcePreStart
     mbt_replays:
     - mbt-replays/stream-basic-sources-sinks.json
     rust_tests: []
@@ -442,8 +445,8 @@ source_cases:
   - GAP-SBS-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/NeverSourceSpec.scala
   case: never completes
-  scenarios:
-  - SCN-SBS-001
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowIteratorSpec.scala
   case: produce onError when iterator throws
   scenarios:
@@ -685,96 +688,96 @@ source_cases:
   - SCN-SBS-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/LastSinkSpec.scala
   case: yield the last value
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/LastSinkSpec.scala
   case: yield the first error
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/LastSinkSpec.scala
   case: yield NoSuchElementException for empty stream
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/LastSinkSpec.scala
   case: yield None for empty stream
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/TakeLastSinkSpec.scala
   case: return the last 3 elements
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/TakeLastSinkSpec.scala
   case: return top three student based on GPA correctly
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/TakeLastSinkSpec.scala
   case: return the number of elements taken when the stream completes
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/TakeLastSinkSpec.scala
   case: fail future when stream abruptly terminated
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/TakeLastSinkSpec.scala
   case: yield empty seq for empty stream
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/TakeLastSinkSpec.scala
   case: return the last element
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SeqSinkSpec.scala
   case: return a Seq[T] from a Source
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SeqSinkSpec.scala
   case: return an empty Seq[T] from an empty Source
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SeqSinkSpec.scala
   case: fail the future on abrupt termination
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CollectionSinkSpec.scala
   case: return a Seq[T] from a Source
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CollectionSinkSpec.scala
   case: return an empty Seq[T] from an empty Source
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CollectionSinkSpec.scala
   case: fail the future on abrupt termination
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CollectionSinkSpec.scala
   case: return a Vector[T] from a Source
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CollectionSinkSpec.scala
   case: return an empty Vector[T] from an empty Source
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SinkFoldSpec.scala
   case: works in happy path
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowForeachSpec.scala
   case: call the procedure for each element
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowForeachSpec.scala
   case: complete the future for an empty stream
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowForeachSpec.scala
   case: yield the first error
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowForeachSpec.scala
   case: complete future with failure when function throws
-  scenarios:
-  - SCN-SBS-003
+  gaps:
+  - GAP-SBS-004
 gaps:
 - id: GAP-SBS-001
   issue: '#1896'
@@ -785,3 +788,7 @@ gaps:
 - id: GAP-SBS-003
   issue: '#1891'
   reason: Source.combine/Merge/ZipN を用いる SourceSpec ケースは段 5（#1891）で解決する
+- id: GAP-SBS-004
+  issue: '#1889'
+  reason: LastSink・SeqSink・CollectionSink・SinkFold・FlowForeach・NeverSource の詳細振る舞いは段
+    4F 実装時に専用モデル・MBT へ接続する

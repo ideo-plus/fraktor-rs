@@ -35,8 +35,8 @@ requirements:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Flow.scala:2428-2525
 - id: EARS-SRB-005
   parent: SRS-SRB-002
-  pattern: state_driven
-  text: Expand の現在イテレータに未送出要素が残っている状態の間、Expand は上流を過剰 pull せずイテレータから送出して完了前にドレインしなければならない。
+  pattern: event_driven
+  text: Expand がイテレータから 1 回以上送出済みの状態で上流完了を受けるとき、ステージは残余があっても即座に完了し初回送出時に上流を pull しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/Ops.scala:1219-1319

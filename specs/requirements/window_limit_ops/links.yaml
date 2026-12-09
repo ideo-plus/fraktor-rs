@@ -40,6 +40,7 @@ scenarios:
     - gwComplete
     - gaPushSameOrOverflow
     - gaPushNewKey
+    - gaComplete
     mbt_replays:
     - mbt-replays/stream-window-limit-ops.json
     rust_tests: []
@@ -63,15 +64,17 @@ scenarios:
     quint_runs:
     - limitAndTakeTest
     - takeCompletesOnNthTest
-    - dropAndIntersperseTest
+    - dropTest
+    - intersperseStartInjectEndTest
     quint_invariants:
     - limitNegativeAlwaysFails
     - takeNeverEmitsMoreThanN
-    - intersperseEmitsStartAndEnd
+    - intersperseExactCount
     quint_actions:
     - limitPush
     - takePush
     - dropPush
+    - interspersePush
     - intersperseComplete
     mbt_replays:
     - mbt-replays/stream-window-limit-ops.json
@@ -127,7 +130,7 @@ negative_control_runs:
     ears_ids:
     - EARS-SWL-007
     breaks:
-    - intersperseEmitsStartAndEnd
+    - intersperseExactCount
     mbt_excluded_reason: 壊れたモード。Stage 4A では quint test と Apalache ミュータントが不変条件破綻を検証し、Stage
       4B〜4F（#1889）で Rust 負の対照へ接続する
 source_cases:
@@ -307,25 +310,25 @@ source_cases:
   - SCN-SWL-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowTakeWhileSpec.scala
   case: take while predicate is true
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowTakeWhileSpec.scala
   case: complete the future for an empty stream
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowTakeWhileSpec.scala
   case: can be used to implemented takeUntil
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowTakeWhileSpec.scala
   case: continue if error
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowTakeWhileSpec.scala
   case: emit the element that caused the predicate to return false and then no more
     with inclusive set
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDropSpec.scala
   case: drop
   scenarios:
@@ -336,36 +339,36 @@ source_cases:
   - SCN-SWL-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDropWhileSpec.scala
   case: drop while predicate is true
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDropWhileSpec.scala
   case: complete the future for an empty stream
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDropWhileSpec.scala
   case: continue if error
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDropWhileSpec.scala
   case: restart with strategy
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDropRepeatedSpec.scala
   case: remove duplicated elements
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDropRepeatedSpec.scala
   case: only distinct with the previous element
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDropRepeatedSpec.scala
   case: continue if error
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDropRepeatedSpec.scala
   case: restart if error
-  scenarios:
-  - SCN-SWL-003
+  gaps:
+  - GAP-SWL-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowIntersperseSpec.scala
   case: inject element between existing elements
   scenarios:
@@ -398,4 +401,8 @@ source_cases:
   case: complete the stage when the Sink has been cancelled
   scenarios:
   - SCN-SWL-003
-gaps: []
+gaps:
+- id: GAP-SWL-001
+  issue: '#1889'
+  reason: TakeWhile(predicate/inclusive)・DropWhile・DropRepeated の述語/等価判定は段 4D 実装時に詳細モデル・MBT
+    へ接続する

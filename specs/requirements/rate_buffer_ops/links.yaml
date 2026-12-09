@@ -43,13 +43,17 @@ scenarios:
   SCN-SRB-002:
     quint_runs:
     - batchDeferAndReseedTest
+    - conflateZeroCostTest
     quint_invariants:
     - batchPendingBackpressures
     - batchPreservesPendingOnFlush
+    - conflateNeverBackpressures
     quint_actions:
     - batchPushAggregate
     - batchPushDeferPending
     - batchPullFlush
+    - conflatePush
+    - conflatePull
     mbt_replays:
     - mbt-replays/stream-rate-buffer-ops.json
     rust_tests: []
@@ -58,9 +62,9 @@ scenarios:
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Flow.scala:2428-2525
   SCN-SRB-003:
     quint_runs:
-    - expandDrainBeforeCompleteTest
+    - expandPullAndCompleteTest
     quint_invariants:
-    - expandNeverOverPulls
+    - expandCompletesWhenExpandedAndUpstreamDone
     quint_actions:
     - expandPush
     - expandPullFromIter
@@ -100,11 +104,11 @@ negative_control_runs:
     - batchPreservesPendingOnFlush
     mbt_excluded_reason: 壊れたモード。Stage 4A では quint test と Apalache ミュータントが不変条件破綻を検証し、Stage
       4B〜4F（#1889）で Rust 負の対照へ接続する
-  bugExpandPullsWhileIterNonEmptyTest:
+  bugExpandStaysRunningAfterExpandedCompleteTest:
     ears_ids:
     - EARS-SRB-005
     breaks:
-    - expandNeverOverPulls
+    - expandCompletesWhenExpandedAndUpstreamDone
     mbt_excluded_reason: 壊れたモード。Stage 4A では quint test と Apalache ミュータントが不変条件破綻を検証し、Stage
       4B〜4F（#1889）で Rust 負の対照へ接続する
 source_cases:

@@ -28,7 +28,7 @@ requirements:
 - id: EARS-SCL-004
   parent: SRS-SCL-002
   pattern: event_driven
-  text: DoOnFirst が複数の要素を受信するとき、ステージは最初の 1 要素でのみコールバックを実行しなければならない。
+  text: DoOnFirst が複数の要素を受信するとき、ステージは初回成功後または Resume 後には再実行せず Restart による再初期化後のみ再実行しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/DoOnFirst.scala:34-77

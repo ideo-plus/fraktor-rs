@@ -41,7 +41,7 @@ scenarios:
     - alternateTerminalSuppressesDelay
     quint_actions:
     - cancelScheduleDelay
-    - alternateCompleteBeforeDelay
+    - upstreamComplete
     - delayTimerExpire
     mbt_replays:
     - mbt-replays/stream-cancellation-lifecycle.json
@@ -51,13 +51,14 @@ scenarios:
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:768-795
   SCN-SCL-003:
     quint_runs:
-    - doOnFirstAndDoOnCancelTest
+    - doOnFirstRestartAndDoOnCancelTest
     quint_invariants:
     - doOnCancelClassifiesNormalCause
     - doOnCancelAtMostOnce
-    - doOnFirstOnlyOnce
+    - doOnFirstBoundedByRestarts
     quint_actions:
     - doOnFirstElem
+    - doOnFirstRestart
     - doOnCancelTrigger
     mbt_replays:
     - mbt-replays/stream-cancellation-lifecycle.json
@@ -87,18 +88,18 @@ negative_control_runs:
     - doOnCancelClassifiesNormalCause
     mbt_excluded_reason: 壊れたモード。Stage 4A では quint test と Apalache ミュータントが不変条件破綻を検証し、Stage
       4B〜4F（#1889）で Rust 負の対照へ接続する
-  bugDoOnFirstFiresTwiceTest:
-    ears_ids:
-    - EARS-SCL-004
-    breaks:
-    - doOnFirstOnlyOnce
-    mbt_excluded_reason: 壊れたモード。Stage 4A では quint test と Apalache ミュータントが不変条件破綻を検証し、Stage
-      4B〜4F（#1889）で Rust 負の対照へ接続する
   bugOnCompleteFiresTwiceTest:
     ears_ids:
     - EARS-SCL-005
     breaks:
     - onCompleteAtMostOnce
+    mbt_excluded_reason: 壊れたモード。Stage 4A では quint test と Apalache ミュータントが不変条件破綻を検証し、Stage
+      4B〜4F（#1889）で Rust 負の対照へ接続する
+  bugDoOnFirstFiresTwiceWithoutRestartTest:
+    ears_ids:
+    - EARS-SCL-004
+    breaks:
+    - doOnFirstBoundedByRestarts
     mbt_excluded_reason: 壊れたモード。Stage 4A では quint test と Apalache ミュータントが不変条件破綻を検証し、Stage
       4B〜4F（#1889）で Rust 負の対照へ接続する
 source_cases:

@@ -12,7 +12,7 @@
 //   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/IteratorSource.scala:30-95
 //   - stream/src/main/scala/org/apache/pekko/stream/impl/Sinks.scala:131-278
 module basic_sources_sinks {
-  // Mode: 0=SingleSource, 1=MaybeSource, 2=IteratorSource, 3=HeadSink, 4=HeadOptionSink, 5=TakeLastSink, 6=NeverSink
+  // Mode: 0=SingleSource, 1=MaybeSource, 2=IteratorSource, 3=HeadSink, 4=HeadOptionSink, 5=TakeLastSink, 6=NeverSink, 7=FailedSource
   var opMode: int
   // Stage phase: 0=Running, 1=Completed, 2=Failed
   var phase: int
@@ -26,7 +26,7 @@ module basic_sources_sinks {
   var pulledUpstream: bool
 
   action init: bool =
-    nondet mode = oneOf(Set(0, 1, 2, 3, 4, 5, 6))
+    nondet mode = oneOf(Set(0, 1, 2, 3, 4, 5, 6, 7))
     all {
       opMode' = mode,
       phase' = 0,
@@ -132,6 +132,15 @@ module basic_sources_sinks {
     sinkBufLen' = 0, upstreamCancelled' = false, pulledUpstream' = false,
   }
 
+  // FailedSource.scala:27-46 — FailedSource fails immediately on preStart without emitting.
+  action failedSourcePreStart: bool = all {
+    opMode == 7,
+    phase == 0,
+    opMode' = opMode, phase' = 2, promiseState' = promiseState,
+    iterRemaining' = iterRemaining, emittedCount' = 0,
+    sinkBufLen' = 0, upstreamCancelled' = false, pulledUpstream' = false,
+  }
+
   action idle: bool = all {
     phase != 0,
     opMode' = opMode, phase' = phase, promiseState' = promiseState,
@@ -150,6 +159,7 @@ module basic_sources_sinks {
     headUpstreamCompleteEmpty,
     takeLastReceive,
     neverSinkUpstreamComplete,
+    failedSourcePreStart,
     idle,
   }
 
@@ -176,6 +186,9 @@ module basic_sources_sinks {
   val neverSinkNeverPulls: bool =
     (opMode == 6) implies not(pulledUpstream)
 
+  val failedSourceNeverEmits: bool =
+    (opMode == 7) implies (emittedCount == 0 and phase != 1)
+
   val invariant = and {
     singleEmitsAtMostOne,
     maybeTerminalResolvesPromise,
@@ -184,6 +197,7 @@ module basic_sources_sinks {
     headEmptyFailsHeadOptionSucceeds,
     takeLastNeverExceedsCap,
     neverSinkNeverPulls,
+    failedSourceNeverEmits,
   }
 
   // --- Negative-control defect actions (not in step) ---
@@ -300,6 +314,14 @@ module basic_sources_sinks {
     }
       .then(neverSinkUpstreamComplete)
       .expect(phase == 1 and not(pulledUpstream) and invariant)
+
+  run failedSourceEmitsErrorImmediatelyTest =
+    all {
+      opMode' = 7, phase' = 0, promiseState' = 0, iterRemaining' = 0,
+      emittedCount' = 0, sinkBufLen' = 0, upstreamCancelled' = false, pulledUpstream' = false,
+    }
+      .then(failedSourcePreStart)
+      .expect(phase == 2 and emittedCount == 0 and invariant)
 
   // --- Negative-control runs ---
 
