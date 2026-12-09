@@ -430,3 +430,71 @@ fn event_stream_subchannel_rejects_publish_delivers_stale() {
   assert_eq!(diff.model_delivered, BTreeMap::from([(Subscriber::A1, 1), (Subscriber::A3, 1)]));
   assert_eq!(diff.actual_delivered, BTreeMap::from([(Subscriber::A1, 1)]));
 }
+
+#[derive(Clone, Copy, Debug)]
+struct LateParent;
+
+#[derive(Clone, Copy, Debug)]
+struct LateChild;
+
+#[derive(Clone, Copy, Debug)]
+struct DiamondM;
+
+#[derive(Clone, Copy, Debug)]
+struct DiamondD;
+
+#[test]
+fn event_stream_unsubscribe_any_clears_child_after_late_parent_declaration() {
+  let mut system = build_system();
+  let bus = EventStream::new(system.downgrade(), false);
+  let seen = Arc::new(Mutex::new(BTreeMap::new()));
+  let sub = make_receiver(&mut system, Subscriber::A1, &seen);
+
+  assert!(bus.subscribe(Some(sub.clone()), EventClass::any()));
+  bus.publish(LateChild);
+  system.run_until_idle();
+  assert_eq!(std::mem::take(&mut *seen.lock().unwrap()), BTreeMap::from([(Subscriber::A1, 1)]));
+
+  bus.declare_subclass::<LateChild, LateParent>();
+  assert!(bus.unsubscribe(Some(sub), EventClass::any()));
+
+  bus.publish(LateChild);
+  system.run_until_idle();
+  assert!(std::mem::take(&mut *seen.lock().unwrap()).is_empty());
+}
+
+#[test]
+fn event_stream_diamond_confluence_preserves_descendant_via_remaining_branch() {
+  let mut system = build_system();
+  let bus = EventStream::new(system.downgrade(), false);
+  bus.declare_subclass::<DiamondM, At>();
+  bus.declare_subclass::<DiamondM, Bt>();
+  bus.declare_subclass::<DiamondD, DiamondM>();
+
+  let seen = Arc::new(Mutex::new(BTreeMap::new()));
+  let sub_keep = make_receiver(&mut system, Subscriber::A1, &seen);
+  let sub_removed_leaf = make_receiver(&mut system, Subscriber::A2, &seen);
+
+  assert!(bus.subscribe(Some(sub_keep.clone()), EventClass::of::<At>()));
+  assert!(bus.subscribe(Some(sub_keep.clone()), EventClass::of::<Bt>()));
+  assert!(bus.subscribe(Some(sub_removed_leaf.clone()), EventClass::of::<At>()));
+  assert!(bus.subscribe(Some(sub_removed_leaf.clone()), EventClass::of::<Bt>()));
+  assert!(bus.unsubscribe(Some(sub_removed_leaf.clone()), EventClass::of::<DiamondD>()));
+
+  assert!(bus.unsubscribe(Some(sub_keep.clone()), EventClass::of::<At>()));
+  assert!(bus.unsubscribe(Some(sub_removed_leaf.clone()), EventClass::of::<At>()));
+
+  bus.publish(DiamondM);
+  system.run_until_idle();
+  assert_eq!(std::mem::take(&mut *seen.lock().unwrap()), BTreeMap::from([(Subscriber::A1, 1), (Subscriber::A2, 1)]));
+
+  bus.publish(DiamondD);
+  system.run_until_idle();
+  assert_eq!(std::mem::take(&mut *seen.lock().unwrap()), BTreeMap::from([(Subscriber::A1, 1)]));
+
+  assert!(bus.unsubscribe(Some(sub_keep), EventClass::of::<Bt>()));
+  assert!(bus.unsubscribe(Some(sub_removed_leaf), EventClass::of::<Bt>()));
+  bus.publish(DiamondD);
+  system.run_until_idle();
+  assert!(std::mem::take(&mut *seen.lock().unwrap()).is_empty());
+}

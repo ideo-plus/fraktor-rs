@@ -298,7 +298,11 @@ impl BusState {
   fn propagate_subclass_link(&mut self, child: EventClass, new_parent: EventClass) {
     self.ensure(new_parent);
     let before = self.channel(child);
-    self.ensure(child);
+    let child_index = self.ensure(child);
+    let any = EventClass::any();
+    if new_parent != any {
+      self.channels[child_index].2.retain(|(parent, _)| *parent != any);
+    }
     let contributed = self.channel(new_parent);
     for subscriber in contributed {
       self.insert_inherited(child, new_parent, &subscriber);
@@ -375,10 +379,7 @@ impl BusState {
       return Vec::new();
     };
     let (_, own, inherited) = &self.channels[index];
-    let mut result = Vec::new();
-    for subscriber in own {
-      push_unique(&mut result, subscriber.clone());
-    }
+    let mut result = own.clone();
     for (_, subscribers) in inherited {
       for subscriber in subscribers {
         push_unique(&mut result, subscriber.clone());
@@ -512,7 +513,9 @@ impl BusState {
         .filter(|parent| *parent == class || self.is_descendant_of(*parent, class))
         .collect();
       for parent in parents {
-        changed |= self.remove_inherited(descendant, parent, subscriber);
+        if !self.channel(parent).contains(subscriber) {
+          changed |= self.remove_inherited(descendant, parent, subscriber);
+        }
       }
     }
     changed
