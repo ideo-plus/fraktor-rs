@@ -413,7 +413,7 @@ impl<'c> Evaluator<'c> {
       if is_storing {
         return EvalOutcome { fate: ExprFate::Stored, live: false, diverges: false };
       }
-      if method == "ok_or" {
+      if method == "ok_or" && is_none_expr(&call.receiver) {
         return EvalOutcome { fate: ExprFate::Returned(ReturnSlots::ERR), live: false, diverges: false };
       }
       return EvalOutcome { fate: ExprFate::Dropped, live: false, diverges: false };
@@ -795,6 +795,13 @@ fn summary_to_expr_fate(summary: HelperSummary) -> ExprFate {
     | PathFate::Returned => ExprFate::Returned(summary.slots),
     | PathFate::Dropped => ExprFate::Dropped,
   }
+}
+
+fn is_none_expr(expr: &Expr) -> bool {
+  matches!(
+    strip_parens(expr),
+    Expr::Path(path) if path.path.segments.last().is_some_and(|seg| seg.ident == "None")
+  )
 }
 
 fn is_wildcard_place_read(pat: &Pat, expr: &Expr) -> bool {
