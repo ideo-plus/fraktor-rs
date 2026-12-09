@@ -25,9 +25,6 @@ const DISCARDING_METHODS: [&str; 6] = ["is_ok", "is_err", "is_some", "is_none", 
 
 const BORROWING_RECEIVER_METHODS: [&str; 6] = ["as_ref", "as_mut", "as_deref", "as_deref_mut", "borrow", "borrow_mut"];
 
-const LOCK_METHOD_NAMES: [&str; 8] =
-  ["lock", "try_lock", "read", "write", "try_read", "try_write", "upgradeable_read", "with"];
-
 const MAX_HELPER_DEPTH: usize = 32;
 
 pub(super) fn expr_carries_param(expr: &Expr, resolve: &dyn Fn(&str) -> Option<String>) -> Option<String> {
@@ -219,7 +216,7 @@ impl<'c> Evaluator<'c> {
     match expr {
       | Expr::Path(path) => {
         if let Some(ident) = path.path.get_ident()
-          && tracked.contains(&ident.to_string())
+          && tracked.remove(&ident.to_string())
         {
           return EvalOutcome { fate: ExprFate::Returned(ReturnSlots::OTHER), live: false, diverges: false };
         }

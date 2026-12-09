@@ -203,6 +203,10 @@ impl<'a> FnContext<'a> {
     self.facts.fn_bodies.get(name).map_or(&[], Vec::as_slice)
   }
 
+  pub(super) fn resolve_struct(&self, scope: &ResolveScope, path: &Path) -> Option<String> {
+    self.facts.types.resolve_struct(scope, path)
+  }
+
   pub(super) fn has_closure_supertrait(&self, scope: &ResolveScope, path: &Path) -> bool {
     let Some(id) = self.facts.traits.resolve(scope, path) else {
       return false;

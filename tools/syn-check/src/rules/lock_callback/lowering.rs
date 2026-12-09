@@ -74,12 +74,15 @@ pub(super) fn section_drop_judge(
   paths: Vec<PathFate>,
   cx: &FnContext<'_>,
 ) -> Option<String> {
+  if shadowed || !captured_by_value {
+    return None;
+  }
   let mut names = Names::default();
   let mut aliases = AliasParts::default();
   let scope = cx.scope();
   let hidden: BTreeSet<String> = cx.generics().keys().cloned().collect();
-  let mut visiting = BTreeSet::new();
-  let is_reference = is_reference_type(param_ty, scope, &[], &[], &hidden, cx, &mut visiting);
+  let mut ref_cache = RefAliasCache::default();
+  let is_reference = is_reference_type(param_ty, scope, &hidden, cx, &mut ref_cache);
   let ty: Vec<TyNode> = parts(param_ty, scope, &[], &hidden, cx, &mut aliases, &mut names)
     .into_iter()
     .filter_map(|part| match part {
@@ -99,26 +102,31 @@ pub(super) fn section_drop_judge(
   section_drop::judge(&SECTION_DROP, &check).map(|id| names.name(id).to_string())
 }
 
+#[derive(Clone, Copy)]
+enum AliasRefShape {
+  AlwaysRef,
+  NeverRef,
+  FromParam(usize),
+}
+
+#[derive(Default)]
+struct RefAliasCache {
+  shapes:   BTreeMap<String, Option<AliasRefShape>>,
+  defaults: BTreeMap<(String, usize), Option<bool>>,
+}
+
 fn is_reference_type(
   ty: &Type,
   scope: &ResolveScope,
-  params: &[String],
-  param_refs: &[bool],
   hidden: &BTreeSet<String>,
   cx: &FnContext<'_>,
-  visiting: &mut BTreeSet<String>,
+  cache: &mut RefAliasCache,
 ) -> bool {
   match ty {
     | Type::Reference(_) => true,
-    | Type::Paren(paren) => is_reference_type(&paren.elem, scope, params, param_refs, hidden, cx, visiting),
-    | Type::Group(group) => is_reference_type(&group.elem, scope, params, param_refs, hidden, cx, visiting),
+    | Type::Paren(paren) => is_reference_type(&paren.elem, scope, hidden, cx, cache),
+    | Type::Group(group) => is_reference_type(&group.elem, scope, hidden, cx, cache),
     | Type::Path(path) if path.qself.is_none() => {
-      if let Some(ident) = path.path.get_ident() {
-        let name = ident.to_string();
-        if let Some(index) = params.iter().position(|param| param == &name) {
-          return param_refs.get(index).copied().unwrap_or(false);
-        }
-      }
       let is_hidden = path.path.leading_colon.is_none()
         && path.path.segments.first().is_some_and(|segment| hidden.contains(&segment.ident.to_string()));
       if is_hidden {
@@ -127,34 +135,108 @@ fn is_reference_type(
       let Some((id, alias)) = cx.resolve_alias(scope, &path.path) else {
         return false;
       };
-      if !visiting.insert(id.clone()) {
-        return false;
+      match alias_ref_shape(&id, alias, cx, cache) {
+        | AliasRefShape::AlwaysRef => true,
+        | AliasRefShape::NeverRef => false,
+        | AliasRefShape::FromParam(index) => {
+          let Some(last) = path.path.segments.last() else {
+            return false;
+          };
+          let given = positional_args(&last.arguments);
+          match (given.get(index), alias.params.get(index).and_then(|param| param.default.as_ref())) {
+            | (Some(Some(arg)), _) => is_reference_type(arg, scope, hidden, cx, cache),
+            | (None, Some(default)) => default_is_reference(&id, index, alias, default, cx, cache),
+            | _ => false,
+          }
+        },
       }
-      let Some(last) = path.path.segments.last() else {
-        visiting.remove(&id);
-        return false;
-      };
-      let given = positional_args(&last.arguments);
-      let alias_params = param_names(alias);
-      let alias_hidden = param_set(alias);
-      let mut resolved_args = Vec::with_capacity(alias.params.len());
-      for (index, param) in alias.params.iter().enumerate() {
-        let is_ref = match (given.get(index), &param.default) {
-          | (Some(Some(arg)), _) => is_reference_type(arg, scope, params, param_refs, hidden, cx, visiting),
-          | (None, Some(default)) => {
-            is_reference_type(default, &alias.scope, &alias_params, &resolved_args, &alias_hidden, cx, visiting)
-          },
-          | _ => false,
-        };
-        resolved_args.push(is_ref);
-      }
-      let result =
-        is_reference_type(&alias.ty, &alias.scope, &alias_params, &resolved_args, &alias_hidden, cx, visiting);
-      visiting.remove(&id);
-      result
     },
     | _ => false,
   }
+}
+
+fn alias_ref_shape(id: &str, alias: &Alias, cx: &FnContext<'_>, cache: &mut RefAliasCache) -> AliasRefShape {
+  if let Some(cached) = cache.shapes.get(id) {
+    return cached.unwrap_or(AliasRefShape::NeverRef);
+  }
+  cache.shapes.insert(id.to_string(), None);
+  let params = param_names(alias);
+  let hidden = param_set(alias);
+  let shape = type_ref_shape(&alias.ty, &alias.scope, &params, &hidden, cx, cache);
+  cache.shapes.insert(id.to_string(), Some(shape));
+  shape
+}
+
+fn type_ref_shape(
+  ty: &Type,
+  scope: &ResolveScope,
+  params: &[String],
+  hidden: &BTreeSet<String>,
+  cx: &FnContext<'_>,
+  cache: &mut RefAliasCache,
+) -> AliasRefShape {
+  match ty {
+    | Type::Reference(_) => AliasRefShape::AlwaysRef,
+    | Type::Paren(paren) => type_ref_shape(&paren.elem, scope, params, hidden, cx, cache),
+    | Type::Group(group) => type_ref_shape(&group.elem, scope, params, hidden, cx, cache),
+    | Type::Path(path) if path.qself.is_none() => {
+      if let Some(ident) = path.path.get_ident() {
+        let name = ident.to_string();
+        if let Some(index) = params.iter().position(|param| param == &name) {
+          return AliasRefShape::FromParam(index);
+        }
+      }
+      let is_hidden = path.path.leading_colon.is_none()
+        && path.path.segments.first().is_some_and(|segment| hidden.contains(&segment.ident.to_string()));
+      if is_hidden {
+        return AliasRefShape::NeverRef;
+      }
+      let Some((id, alias)) = cx.resolve_alias(scope, &path.path) else {
+        return AliasRefShape::NeverRef;
+      };
+      match alias_ref_shape(&id, alias, cx, cache) {
+        | AliasRefShape::AlwaysRef => AliasRefShape::AlwaysRef,
+        | AliasRefShape::NeverRef => AliasRefShape::NeverRef,
+        | AliasRefShape::FromParam(index) => {
+          let Some(last) = path.path.segments.last() else {
+            return AliasRefShape::NeverRef;
+          };
+          let given = positional_args(&last.arguments);
+          match (given.get(index), alias.params.get(index).and_then(|param| param.default.as_ref())) {
+            | (Some(Some(arg)), _) => type_ref_shape(arg, scope, params, hidden, cx, cache),
+            | (None, Some(default)) => {
+              if default_is_reference(&id, index, alias, default, cx, cache) {
+                AliasRefShape::AlwaysRef
+              } else {
+                AliasRefShape::NeverRef
+              }
+            },
+            | _ => AliasRefShape::NeverRef,
+          }
+        },
+      }
+    },
+    | _ => AliasRefShape::NeverRef,
+  }
+}
+
+fn default_is_reference(
+  id: &str,
+  index: usize,
+  alias: &Alias,
+  default: &Type,
+  cx: &FnContext<'_>,
+  cache: &mut RefAliasCache,
+) -> bool {
+  let key = (id.to_string(), index);
+  if let Some(cached) = cache.defaults.get(&key) {
+    return cached.unwrap_or(false);
+  }
+  cache.defaults.insert(key.clone(), None);
+  let hidden = param_set(alias);
+  let result = is_reference_type(default, &alias.scope, &hidden, cx, cache);
+  cache.defaults.insert(key, Some(result));
+  result
 }
 
 fn generics(by_param: &BTreeMap<String, BTreeSet<String>>, names: &mut Names) -> Vec<Generic> {

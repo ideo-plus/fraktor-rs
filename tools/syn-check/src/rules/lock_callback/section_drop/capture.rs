@@ -2,9 +2,7 @@ use std::collections::BTreeSet;
 
 use syn::{Block, Expr, ExprCall, ExprClosure, ExprMethodCall, Pat, Stmt, Type};
 
-use super::{
-  BORROWING_RECEIVER_METHODS, LOCK_METHOD_NAMES, PRESERVING_METHODS, ReturnSlots, is_wildcard_place_read,
-};
+use super::{BORROWING_RECEIVER_METHODS, PRESERVING_METHODS, ReturnSlots, is_wildcard_place_read};
 use crate::rules::lock_callback::{
   FnBody,
   fn_context::FnContext,
@@ -12,91 +10,105 @@ use crate::rules::lock_callback::{
 };
 
 /// Returns true when `receiver.with(...)` resolves to a same-file `with`
-/// method whose body plainly takes no lock (for example `Runner::with` that
-/// just invokes its closure without acquiring a lock).
+/// method whose body only invokes its own closure parameter directly without
+/// calling any lock or helper function (for example `Runner::with`).
 pub(super) fn is_known_non_locking_with(receiver: &Expr, receiver_fields: &[FieldUse], cx: &FnContext<'_>) -> bool {
-  let Some(owner) = receiver_struct_name(receiver, receiver_fields, cx) else {
+  let Some(receiver_id) = receiver_struct_id(receiver, receiver_fields, cx) else {
     return false;
   };
   let bodies: Vec<&FnBody> = cx
     .fn_bodies("with")
     .iter()
-    .filter(|body| body.owner.as_deref() == Some(owner.as_str()))
+    .filter(|body| {
+      body
+        .owner_path
+        .as_ref()
+        .and_then(|path| cx.resolve_struct(&body.scope, path))
+        .is_some_and(|id| id == receiver_id)
+    })
     .collect();
   if bodies.is_empty() {
     return false;
   }
-  bodies.iter().all(|body| !block_may_lock(&body.body, cx))
+  bodies.iter().all(|body| is_direct_closure_only_body(&body.body, &body.params))
 }
 
-fn receiver_struct_name(receiver: &Expr, receiver_fields: &[FieldUse], cx: &FnContext<'_>) -> Option<String> {
+fn receiver_struct_id(receiver: &Expr, receiver_fields: &[FieldUse], cx: &FnContext<'_>) -> Option<String> {
   if let Some(field) = receiver_fields.first() {
+    let mut found: Option<String> = None;
     for decl in cx.owned_fields() {
-      if decl.name == field.name && (!field.on_self || cx.self_struct() == Some(decl.owner.as_str())) {
-        return outer_type_ident(&decl.ty);
+      if decl.name != field.name || (field.on_self && cx.self_struct() != Some(decl.owner.as_str())) {
+        continue;
+      }
+      let path = outer_type_path(&decl.ty)?;
+      let id = cx.resolve_struct(cx.struct_scope(&decl.owner), path)?;
+      match &found {
+        | None => found = Some(id),
+        | Some(existing) if existing == &id => {},
+        | Some(_) => return None,
       }
     }
+    return found;
   }
   if let Expr::Path(path) = strip_parens(receiver)
     && let Some(ident) = path.path.get_ident()
   {
     let name = ident.to_string();
     if name == "self" {
-      return cx.self_struct().map(|s| s.rsplit("::").next().unwrap_or(s).to_string());
+      return cx.self_struct().map(ToString::to_string);
     }
     for (param, ty) in cx.fn_params() {
       if param == &name {
-        return outer_type_ident(ty);
+        let ty_path = outer_type_path(ty)?;
+        return cx.resolve_struct(cx.scope(), ty_path);
       }
     }
   }
   None
 }
 
-fn outer_type_ident(ty: &Type) -> Option<String> {
+fn outer_type_path(ty: &Type) -> Option<&syn::Path> {
   match ty {
-    | Type::Reference(reference) => outer_type_ident(&reference.elem),
-    | Type::Paren(paren) => outer_type_ident(&paren.elem),
-    | Type::Group(group) => outer_type_ident(&group.elem),
-    | Type::Path(path) if path.qself.is_none() => path.path.segments.last().map(|seg| seg.ident.to_string()),
+    | Type::Reference(reference) => outer_type_path(&reference.elem),
+    | Type::Paren(paren) => outer_type_path(&paren.elem),
+    | Type::Group(group) => outer_type_path(&group.elem),
+    | Type::Path(path) if path.qself.is_none() => Some(&path.path),
     | _ => None,
   }
 }
 
-fn block_may_lock(block: &Block, cx: &FnContext<'_>) -> bool {
-  struct LockFinder<'c> {
-    cx:    &'c FnContext<'c>,
-    found: bool,
+/// Returns true only when every call inside `block` is a direct invocation of
+/// one of `params` (e.g. `f(&mut ())`), with no method calls, helper calls, or
+/// placeholder macros.
+fn is_direct_closure_only_body(block: &Block, params: &[Option<String>]) -> bool {
+  let allowed: BTreeSet<&str> = params.iter().filter_map(Option::as_deref).collect();
+  struct DirectOnly<'a> {
+    allowed:    &'a BTreeSet<&'a str>,
+    other_call: bool,
   }
-  impl<'ast> syn::visit::Visit<'ast> for LockFinder<'_> {
-    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-      let name = call.method.to_string();
-      if LOCK_METHOD_NAMES.contains(&name.as_str()) || self.cx.is_guard_fn(&name) {
-        self.found = true;
-      }
-      syn::visit::visit_expr_method_call(self, call);
+  impl<'ast> syn::visit::Visit<'ast> for DirectOnly<'_> {
+    fn visit_expr_method_call(&mut self, _call: &'ast ExprMethodCall) {
+      self.other_call = true;
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-      if let Some(name) = call_last_ident(call)
-        && (matches!(name.as_str(), "lock" | "try_lock") || self.cx.is_guard_fn(&name))
-      {
-        self.found = true;
+      let is_param_call = matches!(
+        strip_parens(&call.func),
+        Expr::Path(path) if path.path.get_ident().is_some_and(|ident| self.allowed.contains(ident.to_string().as_str()))
+      );
+      if !is_param_call {
+        self.other_call = true;
       }
       syn::visit::visit_expr_call(self, call);
     }
 
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-      if let Some(last) = mac.path.segments.last()
-        && matches!(last.ident.to_string().as_str(), "todo" | "unimplemented")
-      {
-        self.found = true;
-      }
+    fn visit_macro(&mut self, _mac: &'ast syn::Macro) {
+      self.other_call = true;
     }
   }
-  let mut finder = LockFinder { cx, found: false };
+  let mut finder = DirectOnly { allowed: &allowed, other_call: false };
   syn::visit::Visit::visit_block(&mut finder, block);
-  finder.found
+  !finder.other_call
 }
 
 /// Returns the originating parameter if `expr` transfers ownership of a
@@ -307,7 +319,10 @@ impl<'ast> syn::visit::Visit<'ast> for ScopeFinder {
   }
 
   fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-    if !self.include_refs && BORROWING_RECEIVER_METHODS.contains(&call.method.to_string().as_str()) {
+    if !self.include_refs
+      && BORROWING_RECEIVER_METHODS.contains(&call.method.to_string().as_str())
+      && matches!(strip_parens(&call.receiver), Expr::Path(path) if path.path.get_ident().is_some())
+    {
       for arg in &call.args {
         syn::visit::Visit::visit_expr(self, arg);
       }

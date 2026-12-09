@@ -83,9 +83,9 @@ struct FileFacts {
   /// whether a helper called inside `LockCell::with` stores, returns, or drops
   /// a closure parameter (#1424).
   fn_bodies:       BTreeMap<String, Vec<FnBody>>,
-  /// Last path segment of the enclosing `impl` target while collecting
+  /// Last path segment and path of the enclosing `impl` target while collecting
   /// `fn_bodies`.
-  impl_owner:      Option<String>,
+  impl_owner:      Option<(String, Path)>,
   /// The module the visit is in, as the path of `mod` names from the file.
   module:          Vec<String>,
   /// Names bound by `use`, `mod`, `type`, or `struct` in each enclosing block
@@ -103,7 +103,7 @@ impl FileFacts {
     Some((id, alias))
   }
 
-  fn record_fn(&mut self, sig: &Signature, body: &Block, owner: Option<String>) {
+  fn record_fn(&mut self, sig: &Signature, body: &Block, owner: Option<(String, Path)>) {
     let params = sig
       .inputs
       .iter()
@@ -115,9 +115,16 @@ impl FileFacts {
         },
       })
       .collect();
+    let (owner_name, owner_path) = match owner {
+      | Some((name, path)) => (Some(name), Some(path)),
+      | None => (None, None),
+    };
+    let scope = ResolveScope { module: self.module.clone(), block_locals: collect_block_locals(&self.block_locals) };
     self.fn_bodies.entry(sig.ident.to_string()).or_default().push(FnBody {
       module: self.module.clone(),
-      owner,
+      scope,
+      owner: owner_name,
+      owner_path,
       is_async: sig.asyncness.is_some(),
       params,
       body: body.clone(),
@@ -125,9 +132,12 @@ impl FileFacts {
   }
 }
 
-fn type_last_ident(ty: &Type) -> Option<String> {
+fn type_last_ident(ty: &Type) -> Option<(String, Path)> {
   match ty {
-    | Type::Path(path) if path.qself.is_none() => path.path.segments.last().map(|seg| seg.ident.to_string()),
+    | Type::Path(path) if path.qself.is_none() => {
+      let ident = path.path.segments.last()?.ident.to_string();
+      Some((ident, path.path.clone()))
+    },
     | Type::Reference(reference) => type_last_ident(&reference.elem),
     | Type::Paren(paren) => type_last_ident(&paren.elem),
     | Type::Group(group) => type_last_ident(&group.elem),
@@ -164,11 +174,13 @@ struct OwnedField {
 /// A function or method body in the same file, used to trace closure fate
 /// across helper calls inside `LockCell::with` (#1424).
 pub(super) struct FnBody {
-  pub(super) module:   Vec<String>,
-  pub(super) owner:    Option<String>,
-  pub(super) is_async: bool,
-  pub(super) params:   Vec<Option<String>>,
-  pub(super) body:     Block,
+  pub(super) module:       Vec<String>,
+  pub(super) scope:        ResolveScope,
+  pub(super) owner:        Option<String>,
+  pub(super) owner_path:   Option<Path>,
+  pub(super) is_async:     bool,
+  pub(super) params:       Vec<Option<String>>,
+  pub(super) body:         Block,
 }
 
 /// A type alias: the scope where its body and defaults resolve, its type and
