@@ -30,66 +30,76 @@ use alloc::{
 };
 use core::time::Duration;
 
+use fraktor_actor_kernel_domain::{
+  dispatch::{ActorExecutorPlacement, DefaultDispatcherPolicy},
+  executor::{
+    CallingThreadLockDecision, FatalDeliveryState, PoolDrainDecision, TerminationSettleDecision, TerminationSettleInput,
+  },
+  supervision::{RestartHistory, RetryLimit},
+};
+use fraktor_actor_port::{
+  supervision::{FailureCatcher, RunOutcome},
+  sync::LockFactory,
+  Clock, DeadLetterTrampoline, DispatcherExecutor, DispatcherExecutorFactory, PanicPayload,
+};
 #[cfg(target_has_atomic = "64")]
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::all_for_one_children::AllForOneChildren;
-use super::boundary_gate::BoundaryGate;
-use super::child_names::ChildNames;
-use super::clock_generation::ClockGeneration;
-use super::dispatcher_execution_context::DispatcherExecutionContext;
-use super::dispatcher_mailbox::{DefaultExecutorFallback, DispatcherLookup};
-use super::dispatcher_task_executor::DispatcherTaskExecutor;
-use super::end_stage::{EndStage, SystemDown};
-use super::executor_id::ExecutorId;
-use super::fsm_timers::{FsmScheduledTimer, FsmTimerSlot};
-use super::internal_task_executor::{DeferredCompletionGuard, InternalTaskExecutor};
-use super::receive_timeout::{ReceiveTimeoutIndex, ReceiveTimeoutIndexed};
-use super::reply_address::ScatterGatherTimeout;
 #[cfg(feature = "blocking-api")]
 use super::reply_address::SYSTEM_BOUND_PRUNE_MIN;
-use super::routing::DeferredPool;
-use super::supervision_sends::SupervisionSends;
-use super::system_lifecycle::{Guardian, SystemGuardianPhase, SystemLifecycle, TerminationOrder};
-use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
-use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
+use super::{
+  all_for_one_children::AllForOneChildren,
+  boundary_gate::BoundaryGate,
+  child_names::ChildNames,
+  clock_generation::ClockGeneration,
+  dispatcher_execution_context::DispatcherExecutionContext,
+  dispatcher_mailbox::{DefaultExecutorFallback, DispatcherLookup},
+  dispatcher_task_executor::DispatcherTaskExecutor,
+  end_stage::{EndStage, SystemDown},
+  executor_id::ExecutorId,
+  fsm_timers::{FsmScheduledTimer, FsmTimerSlot},
+  internal_task_executor::{DeferredCompletionGuard, InternalTaskExecutor},
+  receive_timeout::{ReceiveTimeoutIndex, ReceiveTimeoutIndexed},
+  reply_address::ScatterGatherTimeout,
+  routing::DeferredPool,
+  supervision_sends::SupervisionSends,
+  system_lifecycle::{Guardian, SystemGuardianPhase, SystemLifecycle, TerminationOrder},
+  user_guardian_sender_generation::UserGuardianSenderGeneration,
+  user_guardian_watch_delivery::UserGuardianWatchDelivery,
+};
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor::actor_system::WaitDrivers;
-use crate::kernel::actor::actor_system::{
-  FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome,
-};
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorControl;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::SyncSetStateReply;
-use crate::kernel::dispatch::CallingThreadRunner;
-use crate::kernel::dispatch::CauseOrigin;
-use crate::kernel::dispatch::InitializationWrapper;
 #[cfg(feature = "test-support")]
-use crate::kernel::dispatch::{AcquireCell, DispatcherKind};
+use crate::kernel::dispatch::AcquireCell;
 #[cfg(feature = "blocking-api")]
 use crate::kernel::executor::SystemBoundDeadline;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::id_allocator::IdAllocator;
 use crate::kernel::{
-  actor::actor_path::{ActorPath, RootActorPath},
-  actor::actor_ref::{
-    next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
-  },
-  actor::actor_system::RejectedExecutionException,
-  actor::address::{ActorPathExtractor, RelativeActorPath},
-  actor::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
-  actor::supervision::{
-    run_actor_hook, ActorError, CauseLink, Directive, ErrorCause, FailureCause, FailureDescriptions, FailureKind,
-    HookOutcome, SupervisorStrategy,
-  },
   actor::{
+    actor_path::{ActorPath, RootActorPath},
+    actor_ref::{
+      next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
+    },
+    actor_system::{
+      FatalErrorSettings, RejectedExecutionException, TerminationFailure, TerminationFuture, TerminationOutcome,
+    },
+    address::{ActorPathExtractor, RelativeActorPath},
     deploy::Deployer,
     dispatch_settings::{CapacityLimit, DispatchSettings, MailboxKind},
     logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, LogEvent, Warning},
+    scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
+    supervision::{
+      run_actor_hook, ActorError, CauseLink, Directive, ErrorCause, FailureCause, FailureDescriptions, FailureKind,
+      HookOutcome, SupervisorStrategy,
+    },
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, DeadLetter, DeadLetterSettings, DeadLettersShared, DeathPactException, DebugSettings,
     FunctionRef, Identify, IllegalStateException, InvalidActorNameException, Kill, PoisonPill, Props,
@@ -97,9 +107,10 @@ use crate::kernel::{
     TerminationHookDone, TimerSchedulerImpl, UnhandledMessage, UnsupportedOperationException, WatchNotice,
   },
   dispatch::{
-    ActorInitializationException, Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor,
-    ManualTask, Next, ReadyTask, ReservationTracker, RestartCause, RunOutcome as MailboxOutcome, SystemMessage,
-    Throughput, UserTurn, DEFAULT_DISPATCHER_ID,
+    ActorInitializationException, CallingThreadRunner, CauseOrigin, DispatcherKind, Dispatchers, Failure,
+    InitializationWrapper, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, Next, ReadyTask,
+    ReservationTracker, RestartCause, RunOutcome as MailboxOutcome, SystemMessage, Throughput, UserTurn,
+    DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -109,13 +120,6 @@ use crate::kernel::{
   message::{Envelope, Message},
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
-use fraktor_actor_kernel_domain::executor::{
-  CallingThreadLockDecision, FatalDeliveryState, PoolDrainDecision, TerminationSettleDecision, TerminationSettleInput,
-};
-use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
-use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
-use fraktor_actor_port::sync::LockFactory;
-use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutorFactory, PanicPayload};
 
 #[cfg(test)]
 #[path = "executor_value_test.rs"]
@@ -2326,10 +2330,18 @@ impl SharedTables {
     let parent = self.system_guardian.clone();
     self.assert_running();
     let capacities = (CapacityLimit::Unlimited, CapacityLimit::Unlimited);
+    let place = self.default_place();
     let (capacities, mailbox) =
-      match self.build_mailbox_for(capacities, MailboxKind::Unbounded, false, false, self.default_place(), false) {
+      match self.build_mailbox_for(capacities, MailboxKind::Unbounded, false, false, place, false) {
         | Ok(built) => built,
-        | Err(payload) => execution_host::resume_panic(payload),
+        | Err(payload) => {
+          if let Some((slot, _, true)) = place {
+            if let Some(pool) = self.manual.pool() {
+              pool.remove(slot);
+            }
+          }
+          execution_host::resume_panic(payload)
+        },
       };
     let self_ref =
       ActorRef::for_mailbox(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&mailbox));
@@ -3547,17 +3559,49 @@ impl SharedTables {
     )
   }
 
-  /// Returns where a mailbox of the default dispatcher runs: its executor's
-  /// slot and throughput, or `None` when a caller drives it by hand.
-  /// The default dispatcher is resolved as for an actor that names none, so
-  /// an alias of it leads to the executor of its target.
+  /// Returns where a mailbox of the default dispatcher runs: its shared pool
+  /// slot, a newly created dedicated pinned slot when the resolved default
+  /// dispatcher is `Pinned` (#1566), or `None` when a caller drives it by hand.
   fn default_place(&self) -> Option<(usize, Throughput, bool)> {
-    self.inner.with(|s| match Self::lookup_dispatcher_in(s, None) {
+    let (pool_slot, pinned) = self.inner.with(|s| match Self::lookup_dispatcher_in(s, None) {
       | DispatcherLookup::Configured(terminal) => {
-        s.pool_slots.get(terminal).map(|(slot, throughput)| (*slot, *throughput, false))
+        let pool_slot = s.pool_slots.get(terminal).map(|(slot, throughput)| (*slot, *throughput, false));
+        let kind = s.dispatchers.kind_of(terminal);
+        let pinned = pool_slot
+          .is_none()
+          .then(|| {
+            s.pinned_factories
+              .get(terminal)
+              .cloned()
+              .or_else(|| {
+                (kind == Some(DispatcherKind::Pinned))
+                  .then(|| {
+                    s.default_executor_factory
+                      .as_ref()
+                      .and_then(|(_, _, pinned_factory)| pinned_factory.as_ref().map(Arc::clone))
+                  })
+                  .flatten()
+              })
+              .map(|factory| (terminal.to_string(), factory))
+          })
+          .flatten();
+        (pool_slot, pinned)
       },
-      | _ => None,
-    })
+      | _ => (None, None),
+    });
+    match DefaultDispatcherPolicy::actor_placement(pool_slot.is_some(), pinned.is_some()) {
+      | ActorExecutorPlacement::SharedPoolSlot => pool_slot,
+      | ActorExecutorPlacement::DedicatedPinnedExecutor => {
+        let (Some((id, factory)), Some(pool)) = (pinned, self.manual.pool()) else {
+          return None;
+        };
+        let system = self.root.root().address().system().to_string();
+        let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&format!("{system}-{id}")));
+        let slot = pool.add(executor);
+        Some((slot, Throughput::new(u32::MAX), true))
+      },
+      | ActorExecutorPlacement::Manual => None,
+    }
   }
 
   /// Makes the recipe of an attached router head fail once its guardian

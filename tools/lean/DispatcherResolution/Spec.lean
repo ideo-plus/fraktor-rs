@@ -85,4 +85,55 @@ def mutantIgnoresParentInheritance (hasDeploy : Bool) (deploy _props : DRef) : S
   else
     .fromProps
 
+/-- Domain dispatcher kind tag (`Dispatchers.scala:270`, Issue #1566). -/
+inductive KindTag | defaultKind | forkJoin | pinned | balancing | manual | callingThread
+  deriving DecidableEq, Repr
+
+/-- Actor executor placement mode for a resolved dispatcher (Issue #1566). -/
+inductive Placement | sharedPoolSlot | dedicatedPinnedExecutor | manual
+  deriving DecidableEq, Repr
+
+/-- Direct translation of `DefaultDispatcherPolicy::kind_after_registration` (`Dispatchers.scala:270`). -/
+def kindAfterRegistration (isDefaultId : Bool) (existing : Option KindTag) (pinned : Bool) : KindTag :=
+  if pinned then
+    .pinned
+  else
+    match existing with
+    | none | some .pinned => if isDefaultId then .defaultKind else .forkJoin
+    | some other => other
+
+/-- Direct translation of `DefaultDispatcherPolicy::resolve_kind`. -/
+def resolveKind (isDefaultId isBuiltinNonDefault : Bool) (configured : Option KindTag) : Option KindTag :=
+  match configured with
+  | some k => some k
+  | none =>
+    if isDefaultId then some .defaultKind
+    else if isBuiltinNonDefault then some .forkJoin
+    else none
+
+/-- Direct translation of `DefaultDispatcherPolicy::allows_bootstrap_override`. -/
+def allowsBootstrapOverride (isDefaultId hasShared hasPinned : Bool) : Bool :=
+  if hasPinned then false
+  else if isDefaultId then true
+  else !hasShared
+
+/-- Direct translation of `DefaultDispatcherPolicy::actor_placement`. -/
+def actorPlacement (hasShared hasPinned : Bool) : Placement :=
+  if hasShared then .sharedPoolSlot
+  else if hasPinned then .dedicatedPinnedExecutor
+  else .manual
+
+/-- Negative-control mutant 4 (pre-#1566): `kind_of(default_id)` always returns `Default`. -/
+def mutantDefaultKindAlwaysDefault (isDefaultId isBuiltinNonDefault : Bool)
+    (configured : Option KindTag) : Option KindTag :=
+  if isDefaultId then some .defaultKind
+  else
+    match configured with
+    | some k => some k
+    | none => if isBuiltinNonDefault then some .forkJoin else none
+
+/-- Negative-control mutant 5 (pre-#1566): `default_place()` only checks shared pool slots. -/
+def mutantDefaultPlaceSharedOnly (hasShared _hasPinned : Bool) : Placement :=
+  if hasShared then .sharedPoolSlot else .manual
+
 end DispatcherResolution.Spec

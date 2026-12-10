@@ -17,30 +17,41 @@
 //! A system whose dispatchers run their mailboxes on pools of threads (#256,
 //! stage 5a of #234).
 
-use std::collections::VecDeque;
-use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::{
+  collections::VecDeque,
+  num::NonZeroUsize,
+  sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    mpsc, Arc, Mutex,
+  },
+  thread::ThreadId,
+  time::Duration,
+};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
-use fraktor_actor_kernel::kernel::actor::actor_system::coordinated_shutdown::{
-  ActorSystemTerminateReason, CoordinatedShutdownConfig, CoordinatedShutdownId, CoordinatedShutdownSettings,
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    actor_system::{
+      coordinated_shutdown::{
+        ActorSystemTerminateReason, CoordinatedShutdownConfig, CoordinatedShutdownId, CoordinatedShutdownSettings,
+      },
+      ActorSystem,
+    },
+    deploy::{Deployer, DeploymentSection, NumberOfInstances, RouterSelection},
+    dispatch_settings::{DispatchSettings, MailboxDefinition},
+    logging::{Debug, EventSink, LogEvent},
+    scheduler::{InlineTaskExecutor, TaskExecutor},
+    setup::{ActorSystemSetup, BootstrapSetup},
+    supervision::FailureCause,
+    Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props,
+  },
+  dispatch::{
+    DispatcherConfig, DispatcherKind, DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID,
+  },
+  event::{EventClass, EventStream},
+  message::Message,
 };
-use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection, NumberOfInstances, RouterSelection};
-use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
-use fraktor_actor_kernel::kernel::actor::logging::{Debug, EventSink, LogEvent};
-use fraktor_actor_kernel::kernel::actor::scheduler::{InlineTaskExecutor, TaskExecutor};
-use fraktor_actor_kernel::kernel::actor::setup::{ActorSystemSetup, BootstrapSetup};
-use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind};
-use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
-use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
-use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::{
   DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution, WakeSignal, WakeSignalFactory,
 };
@@ -309,11 +320,92 @@ fn the_kind_of_a_dispatcher_follows_its_last_registration() {
   assert_eq!(pooled.kind_of("x"), Some(DispatcherKind::ForkJoin));
 }
 
-/// The default dispatcher cannot be registered as pinned.
+/// Records the thread id and thread name on which each log event is published.
+struct RecordingThreadSink {
+  events: Arc<Mutex<mpsc::Sender<(ThreadId, String)>>>,
+}
+
+impl EventSink for RecordingThreadSink {
+  fn publish(&self, _event: &dyn LogEvent) {
+    let current = thread::current();
+    let name = current.name().unwrap_or("").to_string();
+    drop(self.events.lock().unwrap().send((current.id(), name)));
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
+    self
+  }
+}
+
+/// Reports the thread id and thread name of each message it receives.
+struct ThreadIdEcho {
+  seen: Arc<Mutex<mpsc::Sender<(ThreadId, String)>>>,
+}
+
+impl Actor for ThreadIdEcho {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    let current = thread::current();
+    let name = current.name().unwrap_or("").to_string();
+    self.seen.lock().unwrap().send((current.id(), name)).unwrap();
+    Ok(())
+  }
+}
+
+fn thread_id_echo(seen: &mpsc::Sender<(ThreadId, String)>) -> Props {
+  let seen = Arc::new(Mutex::new(seen.clone()));
+  Props::new(move || ThreadIdEcho { seen: Arc::clone(&seen) })
+}
+
+/// The default dispatcher can be registered as pinned (`Dispatchers.scala:270`),
+/// reports `DispatcherKind::Pinned` from `kind_of`, restores `Default` when
+/// re-registered as a shared pool, and runs user actors and internal actors
+/// (dead letter listener and system actors) on distinct dedicated threads (#1566).
 #[test]
-#[should_panic(expected = "cannot be pinned")]
-fn the_default_dispatcher_cannot_be_pinned() {
-  drop(Dispatchers::with_defaults().with_pinned(DEFAULT_DISPATCHER_ID, two_threads()));
+fn the_default_dispatcher_can_be_pinned() {
+  let pinned = Dispatchers::with_defaults().with_pinned(DEFAULT_DISPATCHER_ID, two_threads());
+  assert_eq!(pinned.kind_of(DEFAULT_DISPATCHER_ID), Some(DispatcherKind::Pinned));
+  let restored = pinned.clone().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
+  assert_eq!(restored.kind_of(DEFAULT_DISPATCHER_ID), Some(DispatcherKind::Default));
+
+  let mut system = pooled_system("DefaultPinned", pinned);
+  assert_eq!(system.dispatcher().throughput(), Throughput::new(u32::MAX));
+
+  let (sink_tx, sink_rx) = mpsc::channel();
+  system.set_event_sink(Arc::new(RecordingThreadSink { events: Arc::new(Mutex::new(sink_tx)) }));
+  let _listener = system.start_dead_letter_listener(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None));
+
+  let (tx1, rx1) = mpsc::channel();
+  let (tx2, rx2) = mpsc::channel();
+  let (sys_tx, sys_rx) = mpsc::channel();
+  let first = system.actor_of(thread_id_echo(&tx1));
+  let second = system.actor_of(thread_id_echo(&tx2));
+  let internal = system.system_actor_of(thread_id_echo(&sys_tx), "internal-pinned-probe").unwrap();
+
+  let dead = system.dead_letters();
+  first.tell("one", dead.clone());
+  second.tell("two", dead.clone());
+  internal.tell("three", dead.clone());
+  dead.tell("undelivered", dead.clone());
+
+  let (tid1, name1) = rx1.recv_timeout(WAIT).expect("first actor ran on its pinned thread");
+  let (tid2, name2) = rx2.recv_timeout(WAIT).expect("second actor ran on its pinned thread");
+  let (sys_tid, sys_name) = sys_rx.recv_timeout(WAIT).expect("internal actor ran on its pinned thread");
+  let (dl_tid, dl_name) = sink_rx.recv_timeout(WAIT).expect("dead letter listener ran on its pinned thread");
+
+  let prefix = format!("DefaultPinned-{DEFAULT_DISPATCHER_ID}-");
+  for (label, name) in
+    [("first", &name1), ("second", &name2), ("internal", &sys_name), ("deadLetterListener", &dl_name)]
+  {
+    assert!(name.starts_with(&prefix), "{label} ran on {name:?}");
+  }
+  let ids = [tid1, tid2, sys_tid, dl_tid];
+  for i in 0..ids.len() {
+    for j in (i + 1)..ids.len() {
+      assert_ne!(ids[i], ids[j], "pinned default actors must each run on a dedicated thread");
+    }
+  }
+  system.terminate_and_run();
+  assert!(system.is_terminated());
 }
 
 /// An execution context that panics when it is next handed a task, and runs
@@ -500,16 +592,35 @@ fn the_guardian_runs_on_the_dispatcher_the_default_one_leads_to() {
   assert!(name.starts_with("PoolAliasedWorker-worker-"), "ran on {name:?}");
 }
 
-/// The default dispatcher cannot lead to a pinned dispatcher, as it cannot
-/// be pinned itself (#1566).
+/// The default dispatcher can alias a pinned dispatcher, running user actors
+/// and the dead letter listener on distinct dedicated pinned threads (#1566).
 #[test]
-#[should_panic(expected = "leads to the pinned dispatcher")]
-fn the_default_dispatcher_cannot_lead_to_a_pinned_one() {
+fn the_default_dispatcher_can_lead_to_a_pinned_one() {
   let setup = ActorSystemSetup::empty()
     .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
     .with_setup(default_aliased_to("pinned"))
-    .with_setup(Dispatchers::with_defaults().with_pinned("pinned", two_threads()));
-  drop(ActorSystem::with_setup("PoolAliasedPinned", Arc::new(ChannelBoundary::new()), setup));
+    .with_setup(Dispatchers::with_defaults().with_pinned("pinned", two_threads()))
+    .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
+  let mut system = ActorSystem::with_setup("PoolAliasedPinned", Arc::new(ChannelBoundary::new()), setup);
+  assert_eq!(system.dispatcher().throughput(), Throughput::new(u32::MAX));
+
+  let (sink_tx, sink_rx) = mpsc::channel();
+  system.set_event_sink(Arc::new(RecordingThreadSink { events: Arc::new(Mutex::new(sink_tx)) }));
+  let _listener = system.start_dead_letter_listener(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None));
+
+  let (tx, rx) = mpsc::channel();
+  let actor = system.actor_of(thread_id_echo(&tx));
+  let dead = system.dead_letters();
+  actor.tell("ping", dead.clone());
+  dead.tell("undelivered", dead.clone());
+
+  let (actor_tid, actor_name) = rx.recv_timeout(WAIT).expect("actor ran on aliased pinned executor");
+  let (dl_tid, dl_name) = sink_rx.recv_timeout(WAIT).expect("dead letter listener ran on aliased pinned executor");
+  assert!(actor_name.starts_with("PoolAliasedPinned-pinned-"), "actor ran on {actor_name:?}");
+  assert!(dl_name.starts_with("PoolAliasedPinned-pinned-"), "dead letter listener ran on {dl_name:?}");
+  assert_ne!(actor_tid, dl_tid, "actor and dead letter listener must use distinct pinned threads");
+  system.terminate_and_run();
+  assert!(system.is_terminated());
 }
 
 /// The default dispatcher cannot lead to the empty name, which names no
