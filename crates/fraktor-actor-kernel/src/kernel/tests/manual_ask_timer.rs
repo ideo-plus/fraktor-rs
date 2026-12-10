@@ -27,7 +27,7 @@ use core::time::Duration;
 use std::boxed::Box;
 use std::vec::Vec;
 
-use fraktor_actor_port::DeadlineDecision;
+use fraktor_actor_port::{execution_host, DeadlineDecision};
 
 use crate::kernel::pattern::{AskDeadline, AskTimer};
 use crate::kernel::routing::AskTimeoutException;
@@ -99,4 +99,28 @@ pub(crate) fn run_due_decisions() {
 /// The decisions on this thread that are armed: not stopped and not run.
 pub(crate) fn armed_decisions() -> usize {
   HELD.with(|held| held.borrow().iter().filter(|held| !held.stopped && held.decide.is_some()).count())
+}
+
+/// Stops every decision this thread's timer holds, so that a test that
+/// replays several runs on one thread starts each run with none armed.
+pub(crate) fn retire_manual_decisions() {
+  let retired: Vec<DeadlineDecision> = HELD.with(|held| {
+    held
+      .borrow_mut()
+      .iter_mut()
+      .filter_map(|held| {
+        held.stopped = true;
+        held.decide.take()
+      })
+      .collect()
+  });
+  drop(retired);
+}
+
+/// Sets the manual clock to the execution host's wait clock, for a test of
+/// an ask whose deadline is taken on the host's clock, so that the manual
+/// timer's due times and the deadline are on one clock.
+pub(crate) fn sync_manual_clock_to_host() {
+  let host = execution_host().wait_time().expect("the test host has a wait clock");
+  NOW.with(|now| now.set(host));
 }

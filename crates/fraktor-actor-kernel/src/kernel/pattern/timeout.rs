@@ -24,6 +24,10 @@ use core::time::Duration;
 
 use crate::kernel::routing::TimeoutException;
 
+#[cfg(test)]
+#[path = "timeout_test.rs"]
+mod tests;
+
 /// Returns the output of `value`, or a [`TimeoutException`] if it has not
 /// completed within `duration`.
 ///
