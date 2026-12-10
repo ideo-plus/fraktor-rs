@@ -52,9 +52,11 @@ requirements:
 - id: EARS-RQU-006
   parent: SRS-RQU-002
   pattern: unwanted
-  text: もし受信検査の時点で送信元 UID が検疫済みの場合、受信側は制御・通常・大メッセージのどのレーンでも、検疫の確定前に到着していた封筒を含めて破棄しなければならない。
+  text: もし受信検査の時点で封筒が保持する association の送信元 UID が検疫済みの場合、受信側は制御・通常・大メッセージのどのレーンでも、その封筒を破棄しなければならない。
   status: reverse-draft
   sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:427-428
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:511-522
   - remote/src/main/scala/org/apache/pekko/remote/artery/InboundQuarantineCheck.scala:43-76
   - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:961-991
   - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/ArteryTcpTransport.scala:472-480

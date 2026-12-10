@@ -34,6 +34,9 @@
     "remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala": {
       "lines": 1265
     },
+    "remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala": {
+      "lines": 857
+    },
     "remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala": {
       "lines": 344
     },

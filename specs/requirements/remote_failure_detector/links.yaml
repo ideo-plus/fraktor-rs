@@ -121,6 +121,7 @@ scenarios:
     - unwatch
     - watch
     - stopWatcher
+    - stoppedIdle
     - receiveHeartbeat
     mbt_replays: []
     rust_tests: []
@@ -383,7 +384,7 @@ gaps:
 - id: GAP-RFD-001
   issue: '#179'
   reason: '段 3 の #179 で原典 Spec を移植し、時計とタイマを差し替えた RemoteWatcher の実経路 MBT と負の対照を作る。 複数アドレスの監視に加え、最後の解除の直後に同じアドレスを監視し直して、解除前の
-    ExpectedFirstHeartbeat が到着する経路を扱う。再監視の原典ケースはタグ指定が複数行のため自動抽出されず、シナリオに原典行を記録した。'
+    ExpectedFirstHeartbeat が新しい監視を開始しうる経路を扱う。再監視の原典ケースはタグ指定が複数行のため自動抽出されず、シナリオに原典行を記録した。'
   ears_ids:
   - EARS-RFD-001
   - EARS-RFD-002

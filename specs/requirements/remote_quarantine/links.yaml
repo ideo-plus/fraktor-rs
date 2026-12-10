@@ -3,7 +3,7 @@ domain: remote_quarantine
 domain_code: RQU
 quint:
   spec: crates/fraktor-remote-kernel/specs/remote_quarantine.qnt
-  invariant_root: invariant
+  invariant_root: safetyProperties
   step_action: step
   model_internal:
   - init
@@ -143,6 +143,29 @@ scenarios:
     - remote/src/main/scala/org/apache/pekko/remote/artery/InboundQuarantineCheck.scala:43-83
     - remote/src/test/scala/org/apache/pekko/remote/artery/HarmlessQuarantineSpec.scala:69-127
     - remote/src/test/scala/org/apache/pekko/remote/artery/OutboundIdleShutdownSpec.scala:157-208
+  SCN-RQU-007:
+    quint_runs:
+    - parkedFrameUsesRemovedAssociationTest
+    quint_invariants:
+    - deliveryRespectsOrigin
+    - replyRespectsKind
+    quint_actions:
+    - handshake
+    - deferInbound
+    - requestQuarantine
+    - tickUnused
+    - removeUnused
+    - recreate
+    - checkInbound
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RQU-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:427-428
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:511-522
+    - remote/src/main/scala/org/apache/pekko/remote/artery/InboundQuarantineCheck.scala:43-76
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:624-651
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:1210-1263
 negative_control_runs:
   bugPublishBeforeInstallingMarkerTest:
     ears_ids:
@@ -206,6 +229,16 @@ negative_control_runs:
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:471-477
     - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:1215-1263
+  bugCheckParkedFrameAgainstReplacementTest:
+    ears_ids:
+    - EARS-RQU-006
+    breaks:
+    - deliveryRespectsOrigin
+    mbt_excluded_reason: GAP-RQU-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:511-522
+    - remote/src/main/scala/org/apache/pekko/remote/artery/InboundQuarantineCheck.scala:43-76
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:1210-1263
 source_cases:
 - node: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/PiercingShouldKeepQuarantineSpec.scala
   case: not lose existing quarantine marker

@@ -32,7 +32,7 @@ requirements:
 - id: EARS-RSM-004
   parent: SRS-RSM-002
   pattern: event_driven
-  text: 現在の相手から採番済みの範囲の ACK または NACK が来たとき、送信側はその連番以下の未確認分だけを解放し、NACK の場合は残りを予定済みの再送 tick で再送しなければならない。
+  text: 受理済みの ACK または NACK が適用時点の採番済みの範囲に入るとき、送信側はその連番以下の未確認分だけを解放し、NACK の場合は残りを予定済みの再送 tick で再送しなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:147-156
@@ -41,7 +41,7 @@ requirements:
 - id: EARS-RSM-005
   parent: SRS-RSM-002
   pattern: unwanted
-  text: もし既知の相手と UID が異なる応答、または採番済みの最大連番を超える ACK/NACK を受け取った場合、送信側は未確認分をキューに保持しなければならない。
+  text: もし受信時点で既知の相手と応答の UID が異なるか、応答の適用時点でその連番が採番済みの最大値を超える場合、送信側は未確認分をキューに保持しなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:114-118
@@ -71,11 +71,12 @@ requirements:
 - id: EARS-RSM-008
   parent: SRS-RSM-003
   pattern: unwanted
-  text: もし未確認分を残して配信ステージが停止するか応答待ちの期限を超過した場合、送信側は未確認分を dead letters へ送り、相手の検疫を要求しなければならない。
+  text: もし未確認分を残して配信ステージが停止するか、空きのあるバッファへの追加送信や再送 tick の時点で無応答期限を超過していた場合、送信側は未確認分を dead letters へ送り、相手の検疫を要求しなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:131-138
   - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:147-156
+  - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:243-261
   - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:295-315
   - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:1034-1048
 - id: EARS-RSM-009
@@ -99,3 +100,13 @@ requirements:
   - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:215-235
   - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:243-261
   - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:302-315
+- id: EARS-RSM-011
+  parent: SRS-RSM-003
+  pattern: event_driven
+  text: ClearSystemMessageDelivery を受け取ったとき、送信ステージは通知の世代番号がステージ内の世代番号以下の場合にキューと採番を初期化し、それより新しい番号の場合はキューを保持しなければならない。
+  status: reverse-draft
+  sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:99-107
+  - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:278-283
+  - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:302-308
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:584-606

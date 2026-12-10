@@ -3,7 +3,7 @@ domain: remote_system_message
 domain_code: RSM
 quint:
   spec: crates/fraktor-remote-kernel/specs/remote_system_message.qnt
-  invariant_root: invariant
+  invariant_root: safetyProperties
   step_action: step
   model_internal:
   - init
@@ -78,6 +78,7 @@ scenarios:
     quint_runs:
     - staleAndFutureRepliesCannotReleaseTest
     quint_invariants:
+    - checksUidAtReceipt
     - replyReleasesOnlyPrefix
     - retainsUnacknowledged
     quint_actions:
@@ -137,16 +138,19 @@ scenarios:
     quint_invariants:
     - stoppedStageClean
     - retainsUnacknowledged
+    - expiredEventEndsDelivery
     quint_actions:
     - waitWithoutAck
     - stopStage
-    - giveUp
+    - offer
+    - resendTick
     mbt_replays: []
     rust_tests: []
     mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:131-138
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:147-156
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:243-261
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:295-315
     - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:1034-1048
   SCN-RSM-008:
@@ -164,7 +168,46 @@ scenarios:
     mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:709-735
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:147-156
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:259-267
     - remote/src/test/scala/org/apache/pekko/remote/artery/SystemMessageDeliverySpec.scala:141-169
+  SCN-RSM-009:
+    quint_runs:
+    - admittedReplySurvivesIncarnationTest
+    quint_invariants:
+    - checksUidAtReceipt
+    - replyReleasesOnlyPrefix
+    quint_actions:
+    - acceptReply
+    - newIncarnation
+    - offer
+    - beginReply
+    - completeReply
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:114-118
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:162-199
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:243-261
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:302-309
+  SCN-RSM-010:
+    quint_runs:
+    - overflowQuarantinesAndClearsTest
+    quint_invariants:
+    - withinCapacity
+    - retainsUnacknowledged
+    quint_actions:
+    - offer
+    - clearDelivery
+    - newIncarnation
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:584-606
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:243-283
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:302-309
 negative_control_runs:
   bugForgetSentBeforeAckTest:
     ears_ids:
@@ -204,7 +247,7 @@ negative_control_runs:
     ears_ids:
     - EARS-RSM-005
     breaks:
-    - replyReleasesOnlyPrefix
+    - checksUidAtReceipt
     mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:114-118
@@ -236,6 +279,24 @@ negative_control_runs:
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:131-138
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:302-315
+  bugOfferAfterDeadlineTest:
+    ears_ids:
+    - EARS-RSM-008
+    breaks:
+    - expiredEventEndsDelivery
+    mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:243-261
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:295-300
+  bugRetryAfterDeadlineTest:
+    ears_ids:
+    - EARS-RSM-008
+    breaks:
+    - expiredEventEndsDelivery
+    mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:147-156
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:295-300
 source_cases:
 - node: remote/src/test/scala/org/apache/pekko/remote/artery/SystemMessageAckerSpec.scala
   case: send Ack for expected message
@@ -330,8 +391,10 @@ source_cases:
 gaps:
 - id: GAP-RSM-001
   issue: '#179'
-  reason: '段 2 の #179 で実アクターの死活監視、制御レーンの需要、長い欠落列を含む原典 Spec を移植し、偽トランスポートと偽タイマで実経路 MBT と負の対照を作る。 原典の tryResend は再送キューから封筒を取り出した後に世代交代を見つけても、その封筒のコピーを送出する。検疫と受信側をつないだ経路でそのコピーの扱いを確かめる。連番・累積応答・上限の判定は
-    Lean 4 で証明する。'
+  reason: >-
+    段 2 の #179 で実アクターの死活監視、制御レーンの需要、長い欠落列の原典 Spec を移植し、偽トランスポートと偽タイマで実経路 MBT と負の対照を作る。
+    tryResend が世代交代を検知する前に取り出した封筒のコピーと、受理後に世代をまたいで適用される ACK/NACK は、検疫と受信側をつないだ経路で扱いを確かめる。
+    連番・累積応答・上限の判定は Lean 4 で証明する。
   ears_ids:
   - EARS-RSM-001
   - EARS-RSM-002
@@ -343,6 +406,7 @@ gaps:
   - EARS-RSM-008
   - EARS-RSM-009
   - EARS-RSM-010
+  - EARS-RSM-011
 - id: GAP-RSM-002
   issue: '#179'
   reason: クラスタ外で DeathWatch を許す設定の差は RemoteWatcher の配線を移植するときに検証する。制御レーンに入った封筒の信頼配信から独立している。

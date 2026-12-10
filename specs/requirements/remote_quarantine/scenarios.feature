@@ -37,3 +37,9 @@
     前提 相手の UID は harmless として検疫されている
     もし 通知伝播設定を切り替えて通常封筒を受け、heartbeat と Quarantined も受ける
     ならば どの封筒も破棄し、通常封筒への通知だけを伝播設定に従って送る
+
+  @SCN-RQU-007 @EARS-RQU-006 @EARS-RQU-009 @status:reverse-draft
+  シナリオ: 除去された association に届いていた封筒を破棄する
+    前提 受信封筒が association を保持したまま受信検査を待っている
+    もし その UID を検疫して association を期限後に除去し、新しい association に同じ UID を登録する
+    ならば 保留した封筒は除去された association の検疫に従って破棄し、新しい association に届いた封筒は配信する

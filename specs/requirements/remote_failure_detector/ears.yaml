@@ -82,7 +82,7 @@ requirements:
 - id: EARS-RFD-009
   parent: SRS-RFD-003
   pattern: unwanted
-  text: もし RemoteWatcher が停止するか最後の監視が解除された場合、RemoteWatcher はその時点で保留していた heartbeat の送受信による監視の再開を抑止しなければならない。
+  text: もしアドレスが監視対象外にあるか RemoteWatcher が停止した場合、RemoteWatcher は保留していた heartbeat の処理による監視の開始を抑止しなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/RemoteWatcher.scala:139-161

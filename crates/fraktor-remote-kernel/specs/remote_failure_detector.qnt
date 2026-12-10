@@ -183,6 +183,11 @@ module remote_failure_detector {
 
   action stopWatcher = stopWith(true)
 
+  action stoppedIdle = all {
+    watcher.phase == Stopped,
+    watcher' = watcher,
+  }
+
   action step = {
     nondet delta = Set(1, 2, 4, 8, 10000000000).oneOf()
     nondet uid = Set(1, 2).oneOf()
@@ -190,7 +195,7 @@ module remote_failure_detector {
     any {
       watch, unwatch, sendHeartbeat, advance(delta), expectedFirstHeartbeat, receiveHeartbeat(uid),
       checkAvailability, beginTermination, reentrantWatch(command), finishTermination,
-      handleDeferred, resetRegistry, stopWatcher,
+      handleDeferred, resetRegistry, stopWatcher, stoppedIdle,
     }
   }
 
@@ -279,6 +284,7 @@ module remote_failure_detector {
       .then(receiveHeartbeat(2)).expect(watcher.detector.history == seed and watcher.uid == 2)
       .then(unwatch).expect(watcherCleanup)
       .then(watch).then(sendHeartbeat).then(stopWatcher)
+      .then(step)
       .expect(watcher.phase == Stopped and watcherCleanup and watcher.deferred == NoCommand)
 
   run terminationCallbackDefersWatchChangesTest =
