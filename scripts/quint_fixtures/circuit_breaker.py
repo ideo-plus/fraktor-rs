@@ -1,0 +1,33 @@
+"""The fixture of crates/fraktor-actor/specs/circuit_breaker.qnt (#1775).
+
+Every positive run of the spec. Each mutant is one of the spec's own bug
+modes: its run breaks the invariant it names, and the Rust replay must reject it.
+"""
+
+from __future__ import annotations
+
+from quint_fixtures import Mutant, actor_fixture
+
+FIXTURE = actor_fixture(
+    "circuit_breaker",
+    runs=(
+        "tripsAtMaxFailuresTest",
+        "successResetsCountTest",
+        "definedVerdictTest",
+        "zeroCallTimeoutIgnoresDefinitionTest",
+        "halfOpenSingleProbeTest",
+        "halfOpenProbeFailureReopensTest",
+        "callTimeoutCountsFailureTest",
+        "staleClosedFailureWhileOpenTest",
+        "droppedProbeTimesOutTest",
+        "staleProbeClosesLaterEpochTest",
+        "backoffGrowsBelowMaxTest",
+    ),
+    fields=("cb",),
+    mutants=(
+        Mutant("probe_twice", (), ("bugProbeTwiceTest",)),
+        Mutant("keep_count_on_close", (), ("bugKeepCountOnCloseTest",)),
+        Mutant("double_settle", (), ("bugDoubleSettleTest",)),
+        Mutant("drop_cancels_timer", (), ("bugDropCancelsTimerTest",)),
+    ),
+)

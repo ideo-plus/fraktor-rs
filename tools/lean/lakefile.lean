@@ -76,6 +76,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «StreamStage5» {}
 
+@[default_target] lean_lib «CircuitBreaker» {}
+
 lean_lib «RoundUpModel» {}
 
 lean_exe «round_up_cases» where

@@ -1,0 +1,488 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// The classic circuit breaker (#1775), written from Pekko v2.0.0
+// actor/src/main/scala/org/apache/pekko/pattern/CircuitBreaker.scala alone.
+//
+// - A call runs through the state it was admitted in: its completion calls
+//   `callSucceeds`/`callFails` of that state, not of the current one
+//   (`State.callThrough`, CircuitBreaker.scala:804-857). `succeed()` and
+//   `fail()` use the current state (:445-456).
+// - `transition(from, to)` enters `to` only while the breaker is still in
+//   `from` (:651-655, the compare-and-set of `swapState`).
+// - Closed counts failures and trips when the count reaches `maxFailures`
+//   exactly (`incrementAndGet() == maxFailures`, :935). A success sets the
+//   count to 0 (:927). Entering Closed sets it to 0 (:942-945); tripping
+//   keeps it (`currentFailureCount` reads Closed's counter, :643).
+// - Half-open lets one call through (`compareAndSet(true, false)`, :966-974);
+//   entering it makes the probe available again (:994). Its success closes
+//   the breaker, its failure opens it (:980, :987).
+// - Open rejects every call and ignores `succeed()`/`fail()` (:1007-1045);
+//   entering it schedules the one reset timer that moves it to half-open
+//   (:1052-1057). Each rejected call notifies the breaker-open listeners.
+// - With a call timeout, the call races its timer for one completion
+//   (`Promise.tryFailure`/`trySuccess`, :823-853). The completion is judged
+//   by `defineFailureFn`, which also sees the timeout. A failed body notifies
+//   the failure listeners, a success judged as success notifies the success
+//   listeners, a timeout notifies the timeout listeners. With a zero call
+//   timeout there is no timer and the body's own success or failure decides,
+//   without `defineFailureFn` (:810-822).
+// - Entering Open schedules the reset with the current reset timeout, then
+//   moves the current timeout to `current * exponentialBackoffFactor * rnd`
+//   when that is below `maxResetTimeout` (:1052-1065). `remainingDuration`
+//   reads the moved timeout (:1025-1030). Entering Closed returns to the
+//   configured timeout (:942-945). The model takes `randomFactor` as 0, so
+//   `rnd` is 1; the Rust kernel computes the product and the domain clamps it.
+//
+// Rust adds the following abnormal transitions, which the Rust MBT drives:
+// - In flight: a call is admitted (the probe taken, the timer armed) before
+//   its body completes; the body and the timer race to settle it once.
+// - Drop: the caller may drop a call that has not settled. Its timer stays
+//   armed, so a dropped half-open probe still resolves as a timeout, as a
+//   Pekko future that never completes does. With a zero call timeout there is
+//   no timer and the probe stays taken, as in Pekko.
+// - Re-entry: the transition and call listeners run after the breaker's lock
+//   is released, so a listener may call back into the breaker; every action
+//   here may follow any transition. The MBT's transition listeners run inline
+//   and read the breaker's state back.
+module circuit_breaker {
+  type Phase = Closed | Open | HalfOpen
+
+  // Fixed is the breaker. The other modes are the negative controls.
+  type Mode = Fixed | ProbeTwice | KeepCountOnClose | DoubleSettle | DropCancelsTimer
+
+  type Call = {
+    origin: Phase,
+    // The half-open epoch (`halfOpens`) when the call was admitted.
+    epoch: int,
+    settles: int,
+    alive: bool,
+    timerArmed: bool,
+  }
+
+  type Breaker = {
+    mode: Mode,
+    maxFailures: int,
+    hasCallTimeout: bool,
+    backoffFactor: int,
+    baseResetTimeout: int,
+    maxResetTimeout: int,
+    currentResetTimeout: int,
+    scheduledResetTimeout: int,
+    phase: Phase,
+    failureCount: int,
+    probeAvailable: bool,
+    resetTimerArmed: bool,
+    calls: List[Call],
+    opens: int,
+    halfOpens: int,
+    closes: int,
+    breakerOpenNotes: int,
+    successNotes: int,
+    failureNotes: int,
+    timeoutNotes: int,
+  }
+
+  var cb: Breaker
+
+  pure val MAX_CALLS = 3
+  pure val BASE_RESET_TIMEOUT = 1
+  pure val MAX_RESET_TIMEOUT = 5
+
+  // `if (nextResetTimeout < maxResetTimeout) swapResetTimeout(...)`.
+  pure def advanceResetTimeout(current: int, candidate: int, maxReset: int): int =
+    if (maxReset <= candidate) current else candidate
+
+  // `remainingDuration`: the current reset timeout less the time since opening, at least 0.
+  pure def remainingAfter(current: int, elapsed: int): int =
+    if (current <= elapsed) 0 else current - elapsed
+
+  // `State.enter`: the entered state's `_enter`, then its transition listeners.
+  pure def enter(b: Breaker, target: Phase): Breaker = match target {
+    | Closed => { ...b,
+      phase: Closed,
+      failureCount: if (b.mode == KeepCountOnClose) b.failureCount else 0,
+      currentResetTimeout: b.baseResetTimeout,
+      closes: b.closes + 1,
+    }
+    | Open => { ...b,
+      phase: Open,
+      resetTimerArmed: true,
+      scheduledResetTimeout: b.currentResetTimeout,
+      currentResetTimeout: advanceResetTimeout(b.currentResetTimeout, b.currentResetTimeout * b.backoffFactor, b.maxResetTimeout),
+      opens: b.opens + 1,
+    }
+    | HalfOpen => { ...b, phase: HalfOpen, probeAvailable: true, halfOpens: b.halfOpens + 1 }
+  }
+
+  pure def transition(b: Breaker, from: Phase, target: Phase): Breaker =
+    if (b.phase == from) enter(b, target) else b
+
+  pure def tripsAt(count: int, maxFailures: int): bool = count == maxFailures
+
+  pure def callSucceeds(b: Breaker, origin: Phase): Breaker = match origin {
+    | Closed => { ...b, failureCount: 0 }
+    | HalfOpen => transition(b, HalfOpen, Closed)
+    | Open => b
+  }
+
+  pure def callFails(b: Breaker, origin: Phase): Breaker = match origin {
+    | Closed =>
+      val counted = { ...b, failureCount: b.failureCount + 1 }
+      if (tripsAt(counted.failureCount, b.maxFailures)) transition(counted, Closed, Open) else counted
+    | HalfOpen => transition(b, HalfOpen, Open)
+    | Open => b
+  }
+
+  // Whether a call made in `phase` runs: Closed always, half-open only while
+  // the probe is available, Open never.
+  pure def admits(phase: Phase, probeAvailable: bool): bool = match phase {
+    | Closed => true
+    | HalfOpen => probeAvailable
+    | Open => false
+  }
+
+  pure def admit(b: Breaker): Breaker = {
+    val call = { origin: b.phase, epoch: b.halfOpens, settles: 0, alive: true, timerArmed: b.hasCallTimeout }
+    val taken = if (b.phase == HalfOpen and b.mode != ProbeTwice) { ...b, probeAvailable: false } else b
+    { ...taken, calls: taken.calls.append(call) }
+  }
+
+  pure def reject(b: Breaker): Breaker = { ...b, breakerOpenNotes: b.breakerOpenNotes + 1 }
+
+  pure def settle(b: Breaker, i: int): Breaker = {
+    val call = b.calls[i]
+    { ...b, calls: b.calls.replaceAt(i, { ...call, settles: call.settles + 1, timerArmed: false }) }
+  }
+
+  // The body completes call `i`: `isErr` is its own failure, `defined` the
+  // verdict of `defineFailureFn`.
+  pure def completeBody(b: Breaker, i: int, isErr: bool, defined: bool): Breaker = {
+    val origin = b.calls[i].origin
+    val settled = settle(b, i)
+    if (not(b.hasCallTimeout))
+      if (isErr) callFails({ ...settled, failureNotes: settled.failureNotes + 1 }, origin)
+      else callSucceeds({ ...settled, successNotes: settled.successNotes + 1 }, origin)
+    else {
+      val noted = if (isErr) { ...settled, failureNotes: settled.failureNotes + 1 } else settled
+      if (defined) callFails(noted, origin)
+      else callSucceeds({ ...noted, successNotes: noted.successNotes + 1 }, origin)
+    }
+  }
+
+  // The call timer of call `i` fires first; `defined` is the verdict of
+  // `defineFailureFn` on the timeout.
+  pure def completeTimeout(b: Breaker, i: int, defined: bool): Breaker = {
+    val origin = b.calls[i].origin
+    val settled = settle(b, i)
+    val noted = { ...settled, timeoutNotes: settled.timeoutNotes + 1 }
+    if (defined) callFails(noted, origin)
+    else callSucceeds({ ...noted, successNotes: noted.successNotes + 1 }, origin)
+  }
+
+  action initWith(maxFailures: int, hasCallTimeout: bool, backoffFactor: int, mode: Mode): bool = cb' = {
+    mode: mode,
+    maxFailures: maxFailures,
+    hasCallTimeout: hasCallTimeout,
+    backoffFactor: backoffFactor,
+    baseResetTimeout: BASE_RESET_TIMEOUT,
+    maxResetTimeout: MAX_RESET_TIMEOUT,
+    currentResetTimeout: BASE_RESET_TIMEOUT,
+    scheduledResetTimeout: 0,
+    phase: Closed,
+    failureCount: 0,
+    probeAvailable: true,
+    resetTimerArmed: false,
+    calls: List(),
+    opens: 0,
+    halfOpens: 0,
+    closes: 0,
+    breakerOpenNotes: 0,
+    successNotes: 0,
+    failureNotes: 0,
+    timeoutNotes: 0,
+  }
+
+  action initMode(mode: Mode): bool = {
+    nondet maxFailures = 1.to(2).oneOf()
+    nondet hasCallTimeout = Set(true, false).oneOf()
+    nondet backoffFactor = 1.to(2).oneOf()
+    initWith(maxFailures, hasCallTimeout, backoffFactor, mode)
+  }
+
+  action init = initMode(Fixed)
+  action initProbeTwice = initMode(ProbeTwice)
+  action initKeepCountOnClose = initMode(KeepCountOnClose)
+  action initDoubleSettle = initMode(DoubleSettle)
+  action initDropCancelsTimer = initMode(DropCancelsTimer)
+
+  action invoke = {
+    val runs = admits(cb.phase, cb.probeAvailable or cb.mode == ProbeTwice)
+    all {
+      not(runs) or cb.calls.length() < MAX_CALLS,
+      cb' = if (runs) admit(cb) else reject(cb),
+    }
+  }
+
+  action complete(i: int, isErr: bool, defined: bool): bool = all {
+    0 <= i,
+    i < cb.calls.length(),
+    cb.calls[i].alive,
+    cb.calls[i].settles == 0 or (cb.mode == DoubleSettle and cb.calls[i].settles == 1),
+    cb' = completeBody(cb, i, isErr, defined),
+  }
+
+  action timeout(i: int, defined: bool): bool = all {
+    0 <= i,
+    i < cb.calls.length(),
+    cb.calls[i].timerArmed,
+    cb' = completeTimeout(cb, i, defined),
+  }
+
+  action dropCall(i: int): bool = all {
+    0 <= i,
+    i < cb.calls.length(),
+    cb.calls[i].alive,
+    cb.calls[i].settles == 0,
+    val call = cb.calls[i]
+    cb' = { ...cb, calls: cb.calls.replaceAt(i, {
+      ...call,
+      alive: false,
+      timerArmed: if (cb.mode == DropCancelsTimer) false else call.timerArmed,
+    }) },
+  }
+
+  action resetTimerFires = all {
+    cb.resetTimerArmed,
+    cb' = transition({ ...cb, resetTimerArmed: false }, Open, HalfOpen),
+  }
+
+  action manualSucceed = cb' = callSucceeds(cb, cb.phase)
+
+  action manualFail = cb' = callFails(cb, cb.phase)
+
+  action step = {
+    nondet i = 0.to(MAX_CALLS - 1).oneOf()
+    nondet isErr = Set(true, false).oneOf()
+    nondet defined = Set(true, false).oneOf()
+    any {
+      invoke,
+      complete(i, isErr, defined),
+      timeout(i, defined),
+      dropCall(i),
+      resetTimerFires,
+      manualSucceed,
+      manualFail,
+    }
+  }
+
+  pure def probesIn(b: Breaker): int =
+    b.calls.foldl(0, (n, c) => if (c.origin == HalfOpen and c.epoch == b.halfOpens) n + 1 else n)
+
+  pure def resolvableProbeIn(b: Breaker): bool =
+    b.calls.foldl(false, (found, c) =>
+      found or (c.origin == HalfOpen and c.epoch == b.halfOpens and c.settles == 0 and (c.alive or c.timerArmed)))
+
+  // Closed has not reached the limit: reaching it trips the breaker, and
+  // entering Closed starts the count again.
+  val closedBelowMax = cb.phase == Closed implies cb.failureCount < cb.maxFailures
+
+  // Exactly one reset timer is pending while the breaker is open, none otherwise.
+  val resetTimerIffOpen = cb.resetTimerArmed == (cb.phase == Open)
+
+  // Half-open lets one call of its epoch through, and only once the probe is taken.
+  val singleProbe = cb.phase == HalfOpen implies probesIn(cb) == (if (cb.probeAvailable) 0 else 1)
+
+  // The body and the timer settle a call once between them.
+  val settledOnce = cb.calls.foldl(true, (ok, c) => ok and c.settles <= 1)
+
+  // A taken probe always has something left that settles it.
+  val probeResolvable =
+    (cb.hasCallTimeout and cb.phase == HalfOpen and not(cb.probeAvailable)) implies resolvableProbeIn(cb)
+
+  // The reset timeout only grows below its maximum, and an opening waits at
+  // most the timeout it was scheduled with.
+  val resetTimeoutBounded = all {
+    cb.currentResetTimeout == cb.baseResetTimeout or cb.currentResetTimeout < cb.maxResetTimeout,
+    cb.phase == Open implies cb.scheduledResetTimeout <= cb.currentResetTimeout,
+  }
+
+  // The transition listeners are notified once per entered state, in the
+  // cycle Closed -> Open -> HalfOpen -> (Closed | Open).
+  val transitionAccounting = all {
+    if (cb.phase == Open) cb.opens == cb.halfOpens + 1 else cb.opens == cb.halfOpens,
+    cb.closes <= cb.halfOpens,
+  }
+
+  val invariant = all {
+    closedBelowMax,
+    resetTimerIffOpen,
+    singleProbe,
+    settledOnce,
+    probeResolvable,
+    transitionAccounting,
+    resetTimeoutBounded,
+  }
+
+  run tripsAtMaxFailuresTest =
+    initWith(2, true, 1, Fixed)
+      .then(invoke)
+      .then(complete(0, true, true))
+      .expect(cb.phase == Closed and cb.failureCount == 1 and cb.failureNotes == 1)
+      .then(invoke)
+      .then(complete(1, true, true))
+      .expect(cb.phase == Open and cb.failureCount == 2 and cb.opens == 1 and cb.resetTimerArmed)
+      .then(invoke)
+      .expect(cb.breakerOpenNotes == 1 and cb.calls.length() == 2 and invariant)
+
+  run successResetsCountTest =
+    initWith(2, true, 1, Fixed)
+      .then(invoke)
+      .then(complete(0, true, true))
+      .then(invoke)
+      .then(complete(1, false, false))
+      .expect(cb.phase == Closed and cb.failureCount == 0 and cb.successNotes == 1)
+      .then(manualFail)
+      .then(manualSucceed)
+      .expect(cb.failureCount == 0 and invariant)
+
+  run definedVerdictTest =
+    initWith(2, true, 1, Fixed)
+      .then(invoke)
+      .then(complete(0, false, true))
+      .expect(cb.failureCount == 1 and cb.successNotes == 0 and cb.failureNotes == 0)
+      .then(invoke)
+      .then(complete(1, true, false))
+      .expect(cb.failureCount == 0 and cb.successNotes == 1 and cb.failureNotes == 1 and invariant)
+
+  run zeroCallTimeoutIgnoresDefinitionTest =
+    initWith(2, false, 1, Fixed)
+      .then(invoke)
+      .then(complete(0, false, true))
+      .expect(cb.failureCount == 0 and cb.successNotes == 1)
+      .then(invoke)
+      .then(complete(1, true, false))
+      .expect(cb.failureCount == 1 and cb.failureNotes == 1 and invariant)
+
+  run halfOpenSingleProbeTest =
+    initWith(1, true, 1, Fixed)
+      .then(manualFail)
+      .expect(cb.phase == Open and cb.failureCount == 1)
+      .then(manualSucceed)
+      .then(manualFail)
+      .expect(cb.phase == Open and cb.opens == 1)
+      .then(resetTimerFires)
+      .expect(cb.phase == HalfOpen and cb.probeAvailable and cb.halfOpens == 1)
+      .then(invoke)
+      .then(invoke)
+      .expect(cb.calls.length() == 1 and cb.breakerOpenNotes == 1 and not(cb.probeAvailable))
+      .then(complete(0, false, false))
+      .expect(cb.phase == Closed and cb.closes == 1 and cb.failureCount == 0 and invariant)
+
+  run halfOpenProbeFailureReopensTest =
+    initWith(1, true, 1, Fixed)
+      .then(invoke)
+      .then(complete(0, true, true))
+      .then(resetTimerFires)
+      .then(invoke)
+      .then(complete(1, true, true))
+      .expect(cb.phase == Open and cb.opens == 2 and cb.resetTimerArmed and cb.failureCount == 1 and invariant)
+
+  run callTimeoutCountsFailureTest =
+    initWith(1, true, 1, Fixed)
+      .then(invoke)
+      .then(timeout(0, true))
+      .expect(cb.phase == Open and cb.timeoutNotes == 1 and cb.failureCount == 1 and cb.calls[0].settles == 1)
+      .then(resetTimerFires)
+      .then(invoke)
+      .then(timeout(1, false))
+      .expect(cb.phase == Closed and cb.timeoutNotes == 2 and cb.successNotes == 1 and invariant)
+
+  run staleClosedFailureWhileOpenTest =
+    initWith(1, true, 1, Fixed)
+      .then(invoke)
+      .then(invoke)
+      .then(complete(0, true, true))
+      .expect(cb.phase == Open and cb.failureCount == 1)
+      .then(complete(1, true, true))
+      .expect(cb.phase == Open and cb.failureCount == 2 and cb.opens == 1 and invariant)
+
+  run droppedProbeTimesOutTest =
+    initWith(1, true, 1, Fixed)
+      .then(manualFail)
+      .then(resetTimerFires)
+      .then(invoke)
+      .then(dropCall(0))
+      .expect(cb.phase == HalfOpen and not(cb.calls[0].alive) and cb.calls[0].timerArmed)
+      .then(timeout(0, true))
+      .expect(cb.phase == Open and cb.opens == 2 and cb.timeoutNotes == 1 and invariant)
+
+  run staleProbeClosesLaterEpochTest =
+    initWith(1, true, 1, Fixed)
+      .then(manualFail)
+      .then(resetTimerFires)
+      .then(invoke)
+      .then(manualFail)
+      .then(resetTimerFires)
+      .expect(cb.phase == HalfOpen and cb.probeAvailable and cb.halfOpens == 2)
+      .then(complete(0, false, false))
+      .expect(cb.phase == Closed and cb.closes == 1 and invariant)
+
+  run backoffGrowsBelowMaxTest =
+    initWith(1, true, 2, Fixed)
+      .then(manualFail)
+      .expect(cb.scheduledResetTimeout == 1 and cb.currentResetTimeout == 2 and remainingAfter(cb.currentResetTimeout, 0) == 2)
+      .then(resetTimerFires)
+      .then(manualFail)
+      .expect(cb.scheduledResetTimeout == 2 and cb.currentResetTimeout == 4)
+      .then(resetTimerFires)
+      .then(manualFail)
+      .expect(cb.scheduledResetTimeout == 4 and cb.currentResetTimeout == 4 and remainingAfter(cb.currentResetTimeout, 5) == 0)
+      .then(resetTimerFires)
+      .then(manualSucceed)
+      .expect(cb.phase == Closed and cb.currentResetTimeout == 1 and invariant)
+
+  run bugProbeTwiceTest =
+    initWith(1, true, 1, ProbeTwice)
+      .then(manualFail)
+      .then(resetTimerFires)
+      .then(invoke)
+      .then(invoke)
+      .expect(not(singleProbe))
+
+  run bugKeepCountOnCloseTest =
+    initWith(1, true, 1, KeepCountOnClose)
+      .then(manualFail)
+      .then(resetTimerFires)
+      .then(invoke)
+      .then(complete(0, false, false))
+      .expect(not(closedBelowMax))
+
+  run bugDoubleSettleTest =
+    initWith(2, true, 1, DoubleSettle)
+      .then(invoke)
+      .then(timeout(0, true))
+      .then(complete(0, true, true))
+      .expect(not(settledOnce))
+
+  run bugDropCancelsTimerTest =
+    initWith(1, true, 1, DropCancelsTimer)
+      .then(manualFail)
+      .then(resetTimerFires)
+      .then(invoke)
+      .then(dropCall(0))
+      .expect(not(probeResolvable))
+}

@@ -29,6 +29,7 @@ mod ask_error;
 mod ask_future;
 #[cfg(feature = "blocking-api")]
 mod ask_protocol;
+pub mod circuit_breaker;
 mod error_message;
 #[cfg(feature = "blocking-api")]
 mod explicit_ask;

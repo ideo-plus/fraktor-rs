@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The handle of a circuit breaker.
+
+use alloc::boxed::Box;
+use core::future::Future;
+use core::time::Duration;
+
+use fraktor_actor_kernel_domain::pattern::CircuitBreakerPhase;
+use fraktor_actor_port::Clock;
+
+use super::{
+  run_sync, CallFn, CircuitBreakerCall, CircuitBreakerError, CircuitBreakerSettings, CircuitBreakerSettingsError,
+  CircuitBreakerShared, DefineFailureFn, TransitionFn,
+};
+use crate::kernel::actor::scheduler::{Scheduler, TaskExecutor};
+use crate::kernel::sync::Arc;
+
+#[cfg(test)]
+#[path = "circuit_breaker_value_test.rs"]
+mod tests;
+
+/// A circuit breaker: it lets calls through while they succeed, fails them
+/// fast once they keep failing, and lets one probe through after a while to
+/// find out whether to close again.
+///
+/// Mirrors `org.apache.pekko.pattern.CircuitBreaker`. Clones share one
+/// breaker. Its reset and call timers run on `scheduler`, and its listeners
+/// run on `executor`, never while the breaker holds its lock, so a listener
+/// may call back into the breaker. The breaker keeps its listeners for as long
+/// as it lives, so a listener that holds a clone of the breaker keeps it alive.
+#[derive(Clone)]
+pub struct CircuitBreaker {
+  shared: Arc<CircuitBreakerShared>,
+}
+
+impl CircuitBreaker {
+  /// Creates a closed breaker with `settings`, timing calls on the execution
+  /// host's wait clock.
+  #[must_use]
+  pub fn new(scheduler: Arc<dyn Scheduler>, executor: Arc<dyn TaskExecutor>, settings: CircuitBreakerSettings) -> Self {
+    Self { shared: Arc::new(CircuitBreakerShared::new(settings, scheduler, executor, None)) }
+  }
+
+  /// Creates a closed breaker with `settings` that times calls and the open
+  /// state on `clock`.
+  #[must_use]
+  pub fn with_clock(
+    scheduler: Arc<dyn Scheduler>,
+    executor: Arc<dyn TaskExecutor>,
+    settings: CircuitBreakerSettings,
+    clock: Arc<dyn Clock>,
+  ) -> Self {
+    Self { shared: Arc::new(CircuitBreakerShared::new(settings, scheduler, executor, Some(clock))) }
+  }
+
+  /// Returns the settings of the breaker.
+  #[must_use]
+  pub fn settings(&self) -> CircuitBreakerSettings {
+    *self.shared.settings()
+  }
+
+  /// Returns a new closed breaker like this one, with an exponential backoff
+  /// of factor 2.0 up to `max_reset_timeout` (Pekko's `withExponentialBackoff`).
+  /// The new breaker has no listeners.
+  #[must_use]
+  pub fn with_exponential_backoff(&self, max_reset_timeout: Duration) -> Self {
+    self.with_settings(self.settings().with_exponential_backoff(max_reset_timeout))
+  }
+
+  /// Returns a new closed breaker like this one, with `random_factor` (Pekko's
+  /// `withRandomFactor`). The new breaker has no listeners.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`CircuitBreakerSettingsError::RandomFactorOutOfRange`] when the
+  /// factor is outside 0.0 to 1.0.
+  pub fn with_random_factor(&self, random_factor: f64) -> Result<Self, CircuitBreakerSettingsError> {
+    Ok(self.with_settings(self.settings().with_random_factor(random_factor)?))
+  }
+
+  fn with_settings(&self, settings: CircuitBreakerSettings) -> Self {
+    Self {
+      shared: Arc::new(CircuitBreakerShared::new(
+        settings,
+        self.shared.scheduler(),
+        self.shared.executor(),
+        self.shared.clock(),
+      )),
+    }
+  }
+
+  /// Calls `body` through the breaker. A failed body or a call timeout counts
+  /// as a failure (Pekko's `withCircuitBreaker`).
+  pub fn call_with_circuit_breaker<T, E, F>(&self, body: impl FnOnce() -> F) -> CircuitBreakerCall<T, E>
+  where
+    T: Send + 'static,
+    E: Send + 'static,
+    F: Future<Output = Result<T, E>> + Send + 'static,
+  {
+    self.call_with_circuit_breaker_defining_failure(body, Result::is_err)
+  }
+
+  /// Calls `body` through the breaker, counting the outcomes for which
+  /// `define_failure` answers `true` as failures (Pekko's `withCircuitBreaker`
+  /// with `defineFailureFn`). With a call timeout, `define_failure` also
+  /// judges the timeout; with a zero call timeout, the body's own success or
+  /// failure decides, as in Pekko.
+  pub fn call_with_circuit_breaker_defining_failure<T, E, F>(
+    &self,
+    body: impl FnOnce() -> F,
+    define_failure: impl Fn(&Result<T, CircuitBreakerError<E>>) -> bool + Send + Sync + 'static,
+  ) -> CircuitBreakerCall<T, E>
+  where
+    T: Send + 'static,
+    E: Send + 'static,
+    F: Future<Output = Result<T, E>> + Send + 'static,
+  {
+    match self.shared.admit() {
+      | Ok(origin) => CircuitBreakerCall::through(
+        &self.shared,
+        origin,
+        body,
+        Arc::from(Box::new(define_failure) as Box<DefineFailureFn<T, E>>),
+      ),
+      | Err(open) => CircuitBreakerCall::refused(open),
+    }
+  }
+
+  /// Runs `body` on the calling thread through the breaker (Pekko's
+  /// `withSyncCircuitBreaker`). A body that returns after the call timeout
+  /// ends with [`CircuitBreakerError::Timeout`].
+  ///
+  /// # Errors
+  ///
+  /// Returns the refusal of the breaker, the call timeout, or the body's failure.
+  pub fn call_with_sync_circuit_breaker<T, E>(
+    &self,
+    body: impl FnOnce() -> Result<T, E>,
+  ) -> Result<T, CircuitBreakerError<E>>
+  where
+    T: 'static,
+    E: 'static,
+  {
+    self.call_with_sync_circuit_breaker_defining_failure(body, Result::is_err)
+  }
+
+  /// Runs `body` on the calling thread through the breaker, counting the
+  /// outcomes for which `define_failure` answers `true` as failures.
+  ///
+  /// # Errors
+  ///
+  /// Returns the refusal of the breaker, the call timeout, or the body's failure.
+  pub fn call_with_sync_circuit_breaker_defining_failure<T, E>(
+    &self,
+    body: impl FnOnce() -> Result<T, E>,
+    define_failure: impl Fn(&Result<T, CircuitBreakerError<E>>) -> bool + Send + Sync + 'static,
+  ) -> Result<T, CircuitBreakerError<E>>
+  where
+    T: 'static,
+    E: 'static,
+  {
+    match self.shared.admit() {
+      | Ok(origin) => {
+        run_sync(&self.shared, origin, body, Arc::from(Box::new(define_failure) as Box<DefineFailureFn<T, E>>))
+      },
+      | Err(open) => Err(CircuitBreakerError::Open(open)),
+    }
+  }
+
+  /// Counts a success in the current state, as a successful call would
+  /// (Pekko's `succeed`).
+  pub fn succeed(&self) {
+    self.shared.succeed();
+  }
+
+  /// Counts a failure in the current state, as a failed call would (Pekko's `fail`).
+  pub fn fail(&self) {
+    self.shared.fail();
+  }
+
+  /// Returns whether the breaker is closed.
+  #[must_use]
+  pub fn is_closed(&self) -> bool {
+    self.shared.phase() == CircuitBreakerPhase::Closed
+  }
+
+  /// Returns whether the breaker is open.
+  #[must_use]
+  pub fn is_open(&self) -> bool {
+    self.shared.phase() == CircuitBreakerPhase::Open
+  }
+
+  /// Returns whether the breaker is half-open.
+  #[must_use]
+  pub fn is_half_open(&self) -> bool {
+    self.shared.phase() == CircuitBreakerPhase::HalfOpen
+  }
+
+  /// Returns the failure count of the closed state. Opening keeps it; closing
+  /// sets it to 0 (Pekko's `currentFailureCount`).
+  #[must_use]
+  pub fn current_failure_count(&self) -> u32 {
+    self.shared.failure_count()
+  }
+
+  /// Runs `callback` each time the breaker opens.
+  pub fn on_open(&self, callback: impl Fn() + Send + Sync + 'static) -> &Self {
+    self.shared.add_transition_listener(CircuitBreakerPhase::Open, Arc::from(Box::new(callback) as Box<TransitionFn>));
+    self
+  }
+
+  /// Runs `callback` each time the breaker becomes half-open.
+  pub fn on_half_open(&self, callback: impl Fn() + Send + Sync + 'static) -> &Self {
+    self
+      .shared
+      .add_transition_listener(CircuitBreakerPhase::HalfOpen, Arc::from(Box::new(callback) as Box<TransitionFn>));
+    self
+  }
+
+  /// Runs `callback` each time the breaker closes.
+  pub fn on_close(&self, callback: impl Fn() + Send + Sync + 'static) -> &Self {
+    self
+      .shared
+      .add_transition_listener(CircuitBreakerPhase::Closed, Arc::from(Box::new(callback) as Box<TransitionFn>));
+    self
+  }
+
+  /// Runs `callback` with the elapsed time of each call that counts as a success.
+  pub fn on_call_success(&self, callback: impl Fn(Duration) + Send + Sync + 'static) -> &Self {
+    self.shared.add_call_success_listener(Arc::from(Box::new(callback) as Box<CallFn>));
+    self
+  }
+
+  /// Runs `callback` with the elapsed time of each call whose body fails.
+  pub fn on_call_failure(&self, callback: impl Fn(Duration) + Send + Sync + 'static) -> &Self {
+    self.shared.add_call_failure_listener(Arc::from(Box::new(callback) as Box<CallFn>));
+    self
+  }
+
+  /// Runs `callback` with the elapsed time of each call that times out.
+  pub fn on_call_timeout(&self, callback: impl Fn(Duration) + Send + Sync + 'static) -> &Self {
+    self.shared.add_call_timeout_listener(Arc::from(Box::new(callback) as Box<CallFn>));
+    self
+  }
+
+  /// Runs `callback` each time the breaker refuses a call.
+  pub fn on_call_breaker_open(&self, callback: impl Fn() + Send + Sync + 'static) -> &Self {
+    self.shared.add_breaker_open_listener(Arc::from(Box::new(callback) as Box<TransitionFn>));
+    self
+  }
+}

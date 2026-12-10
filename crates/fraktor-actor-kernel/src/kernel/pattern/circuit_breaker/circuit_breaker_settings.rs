@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The settings of a circuit breaker.
+
+use core::time::Duration;
+
+use super::CircuitBreakerSettingsError;
+
+/// The settings of a circuit breaker.
+///
+/// Mirrors the constructor parameters of
+/// `org.apache.pekko.pattern.CircuitBreaker` (`CircuitBreaker.scala:133-215`).
+/// The defaults of the short constructor are those of the long one: a maximum
+/// reset timeout of 36500 days, an exponential backoff factor of 1.0 and a
+/// random factor of 0.0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CircuitBreakerSettings {
+  max_failures: u32,
+  call_timeout: Duration,
+  reset_timeout: Duration,
+  max_reset_timeout: Duration,
+  exponential_backoff_factor: f64,
+  random_factor: f64,
+}
+
+impl CircuitBreakerSettings {
+  /// The maximum reset timeout of the short Pekko constructor, `36500.days`.
+  pub const DEFAULT_MAX_RESET_TIMEOUT: Duration = Duration::from_secs(36_500 * 24 * 60 * 60);
+
+  /// Creates the settings of a breaker that opens after `max_failures`
+  /// failures, fails a call that takes longer than `call_timeout` (zero for
+  /// no timeout) and waits `reset_timeout` before it lets a probe through.
+  #[must_use]
+  pub const fn new(max_failures: u32, call_timeout: Duration, reset_timeout: Duration) -> Self {
+    Self {
+      max_failures,
+      call_timeout,
+      reset_timeout,
+      max_reset_timeout: Self::DEFAULT_MAX_RESET_TIMEOUT,
+      exponential_backoff_factor: 1.0,
+      random_factor: 0.0,
+    }
+  }
+
+  /// Returns the settings with the upper bound of the reset timeout.
+  #[must_use]
+  pub const fn with_max_reset_timeout(mut self, max_reset_timeout: Duration) -> Self {
+    self.max_reset_timeout = max_reset_timeout;
+    self
+  }
+
+  /// Returns the settings with an exponential backoff of factor 2.0 up to
+  /// `max_reset_timeout`, as Pekko's `withExponentialBackoff`
+  /// (`CircuitBreaker.scala:217-228`).
+  #[must_use]
+  pub const fn with_exponential_backoff(mut self, max_reset_timeout: Duration) -> Self {
+    self.max_reset_timeout = max_reset_timeout;
+    self.exponential_backoff_factor = 2.0;
+    self
+  }
+
+  /// Returns the settings with the factor the reset timeout grows by each
+  /// time the breaker opens again.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`CircuitBreakerSettingsError::BackoffFactorBelowOne`] when the
+  /// factor is below 1.0.
+  pub fn with_exponential_backoff_factor(mut self, factor: f64) -> Result<Self, CircuitBreakerSettingsError> {
+    if factor.is_nan() || factor < 1.0 {
+      return Err(CircuitBreakerSettingsError::BackoffFactorBelowOne);
+    }
+    self.exponential_backoff_factor = factor;
+    Ok(self)
+  }
+
+  /// Returns the settings with the random part of the backoff: each opening
+  /// multiplies the next reset timeout by `1 + r * random_factor`, `r` drawn
+  /// from 0 (inclusive) to 1 (exclusive).
+  ///
+  /// # Errors
+  ///
+  /// Returns [`CircuitBreakerSettingsError::RandomFactorOutOfRange`] when the
+  /// factor is outside 0.0 to 1.0.
+  pub fn with_random_factor(mut self, random_factor: f64) -> Result<Self, CircuitBreakerSettingsError> {
+    if !(0.0..=1.0).contains(&random_factor) {
+      return Err(CircuitBreakerSettingsError::RandomFactorOutOfRange);
+    }
+    self.random_factor = random_factor;
+    Ok(self)
+  }
+
+  /// Returns the number of failures that opens the breaker.
+  #[must_use]
+  pub const fn max_failures(&self) -> u32 {
+    self.max_failures
+  }
+
+  /// Returns the call timeout; zero means no timeout.
+  #[must_use]
+  pub const fn call_timeout(&self) -> Duration {
+    self.call_timeout
+  }
+
+  /// Returns the configured reset timeout.
+  #[must_use]
+  pub const fn reset_timeout(&self) -> Duration {
+    self.reset_timeout
+  }
+
+  /// Returns the upper bound of the reset timeout.
+  #[must_use]
+  pub const fn max_reset_timeout(&self) -> Duration {
+    self.max_reset_timeout
+  }
+
+  /// Returns the exponential backoff factor.
+  #[must_use]
+  pub const fn exponential_backoff_factor(&self) -> f64 {
+    self.exponential_backoff_factor
+  }
+
+  /// Returns the random factor of the backoff.
+  #[must_use]
+  pub const fn random_factor(&self) -> f64 {
+    self.random_factor
+  }
+
+  /// Returns the next reset timeout Pekko computes on entering the open state:
+  /// `current * exponentialBackoffFactor * rnd`, or `current` when the product
+  /// is not a finite duration (`CircuitBreaker.scala:1058-1062`). `draw` is a
+  /// number from 0 (inclusive) to 1 (exclusive).
+  #[must_use]
+  pub fn backoff_candidate(&self, current: Duration, draw: f64) -> Duration {
+    let rnd = 1.0 + draw * self.random_factor;
+    Duration::try_from_secs_f64(current.as_secs_f64() * self.exponential_backoff_factor * rnd).unwrap_or(current)
+  }
+}

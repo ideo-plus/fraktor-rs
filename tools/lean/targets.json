@@ -654,6 +654,25 @@
           {"generated": "Funs.lean", "committed": "tools/lean/StreamStage5/Funs.lean"}
         ]
       }
+    },
+    {
+      "name": "CircuitBreaker",
+      "lake_target": "CircuitBreaker",
+      "depends_on": [
+        "RestartHistory"
+      ],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/pattern.rs",
+        "crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs",
+        "crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs",
+        "crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/CircuitBreaker.lean",
+        "tools/lean/CircuitBreaker/*"
+      ],
+      "axioms_file": "CircuitBreaker/Axioms.lean",
+      "extract": null
     }
   ]
 }

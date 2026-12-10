@@ -28,6 +28,7 @@
 pub mod dispatch;
 pub mod event;
 pub mod executor;
+pub mod pattern;
 pub mod receive_timeout;
 pub mod routing;
 pub mod supervision;
