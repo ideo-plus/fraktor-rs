@@ -1,0 +1,17 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/io_framing.qnt",
+  "source": "crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs",
+  "layer": "runtime",
+  "target_crate": "fraktor-stream-kernel",
+  "role": "positive",
+  "mode": "quint-connect",
+  "package": "fraktor-stream-kernel",
+  "target": "io_framing_mbt_test",
+  "test": "io_framing_runs_replay_on_interpreter",
+  "job": "quint",
+  "step": "quint-connect MBT",
+  "negative_controls": [
+    "stream-io-framing-negative"
+  ],
+  "selection_tracking_issue": 1900
+}
