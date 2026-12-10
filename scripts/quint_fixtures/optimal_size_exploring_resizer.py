@@ -11,6 +11,7 @@ RUNS = (
     "underutilizedThenFullNoLogTest",
     "optimizeClampsToUpperBoundTest",
     "fullThenUnderutilizedAtResizeTest",
+    "initialResizeFailThenRetryTest",
 )
 
 
@@ -38,5 +39,10 @@ FIXTURE = actor_fixture(
         Mutant("downsize_can_grow", (started_in("BugDownsizeCanGrow"),), ("underutilizationDownsizeTest",)),
         Mutant("no_clamp", (started_in("BugNoClamp"),), ("optimizeClampsToUpperBoundTest",)),
         Mutant("wrong_optimize_step", (started_in("BugWrongOptimizeStep"),), ("normalOptimizeCycleTest",)),
+        Mutant(
+            "no_restore_on_initial_resize_failure",
+            (started_in("BugNoRestoreOnInitialResizeFailure"),),
+            ("initialResizeFailThenRetryTest",),
+        ),
     ),
 )

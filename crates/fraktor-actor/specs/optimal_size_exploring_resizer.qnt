@@ -51,6 +51,7 @@ module optimal_size_exploring_resizer {
     | BugDownsizeCanGrow
     | BugNoClamp
     | BugWrongOptimizeStep
+    | BugNoRestoreOnInitialResizeFailure
 
   pure val lowerBound = 2
   pure val upperBound = 6
@@ -90,6 +91,7 @@ module optimal_size_exploring_resizer {
   type State = {
     now: int,
     poolSize: int,
+    initialized: bool,
     headAlive: bool,
     resizeInProgress: bool,
     pendingResize: bool,
@@ -119,7 +121,8 @@ module optimal_size_exploring_resizer {
 
   pure def initialState(mode: Mode): State = {
     now: 1,
-    poolSize: lowerBound,
+    poolSize: 0,
+    initialized: false,
     headAlive: true,
     resizeInProgress: false,
     pendingResize: false,
@@ -154,6 +157,42 @@ module optimal_size_exploring_resizer {
   action initBugDownsizeCanGrow = initWith(BugDownsizeCanGrow)
   action initBugNoClamp = initWith(BugNoClamp)
   action initBugWrongOptimizeStep = initWith(BugWrongOptimizeStep)
+  action initBugNoRestoreOnInitialResizeFailure = initWith(BugNoRestoreOnInitialResizeFailure)
+
+  // Initial routee creation fails (e.g. transient panic in routee factory).
+  // Executor restores the exploring ResizeRecord so a same-timestamp Restart retry
+  // still sees isTimeForResize(0) == true.
+  action initialResizeFail = all {
+    state.headAlive,
+    not(state.initialized),
+    val keepStaleRecord = state.mode == BugNoRestoreOnInitialResizeFailure
+    state' = {
+      ...state,
+      hasCheckTime: if (keepStaleRecord) true else state.hasCheckTime,
+      checkTime: if (keepStaleRecord) state.now else state.checkTime,
+    },
+    lastAction' = "initialResizeFail",
+  }
+
+  // Initial routee creation completes (first attempt or Restart retry).
+  // Mirrors executor/routing.rs:initial_resize: skips if isTimeForResize(0) is false;
+  // otherwise reports empty routee count (setting checkTime = now) and clamps 0 to lowerBound.
+  action initialResizeSucceed = all {
+    state.headAlive,
+    not(state.initialized),
+    val due = isTimeForResize(state.hasCheckTime, state.checkTime, state.now)
+    state' = {
+      ...state,
+      poolSize: if (due) clampSize(0) else 0,
+      initialized: true,
+      hasCheckTime: if (due) true else state.hasCheckTime,
+      checkTime: if (due) state.now else state.checkTime,
+      lastMessageCount: if (due) state.messageCounter else state.lastMessageCount,
+      lastTotalQueue: if (due) 0 else state.lastTotalQueue,
+      inStreak: if (due) false else state.inStreak,
+    },
+    lastAction' = "initialResizeSucceed",
+  }
 
   // Advance monotonic clock by 6 ticks (> actionInterval).
   action tick = all {
@@ -165,6 +204,7 @@ module optimal_size_exploring_resizer {
   // Send a normal message: increments counter, triggers Resize if due and not in-flight.
   // A message to a stopped pool goes to dead letters and changes nothing.
   action sendMessage = all {
+    state.initialized,
     val due = isTimeForResize(state.hasCheckTime, state.checkTime, state.now)
     val triggers = due and not(state.resizeInProgress)
     state' = if (not(state.headAlive)) state else {
@@ -179,6 +219,7 @@ module optimal_size_exploring_resizer {
   // Report stats when routees are NOT fully utilized (utilized < poolSize).
   action reportUnderutilized = all {
     state.headAlive,
+    state.initialized,
     val utilized = if (state.poolSize > 1) state.poolSize - 1 else 0
     val nextStart =
       if (state.inStreak and state.mode != BugResetStreakStart) state.streakStart
@@ -204,8 +245,9 @@ module optimal_size_exploring_resizer {
   // Report stats when all routees are busy and at least 1 message was processed.
   action reportFullyUtilized = all {
     state.headAlive,
+    state.initialized,
     val curQueue = state.poolSize
-    val nextCounter = state.messageCounter + 2
+    val nextCounter = state.messageCounter + 3
     val processed = processedMessages(state.lastMessageCount, nextCounter, state.lastTotalQueue, curQueue)
     val canRecord =
       if (state.mode == BugRecordOnSingleFullCheck) state.hasCheckTime and processed > 0
@@ -232,6 +274,7 @@ module optimal_size_exploring_resizer {
   // computes the resize delta from the post-report utilization and performance state.
   action handleResizeWith(currentFullyUtilized: bool, name: str): bool = all {
     state.headAlive,
+    state.initialized,
     state.pendingResize,
     state.resizeInProgress,
     val reported = state.mode != BugSkipReportBeforeResize
@@ -322,6 +365,8 @@ module optimal_size_exploring_resizer {
   }
 
   action step = any {
+    initialResizeFail,
+    initialResizeSucceed,
     tick,
     sendMessage,
     reportUnderutilized,
@@ -331,7 +376,9 @@ module optimal_size_exploring_resizer {
     stopPool,
   }
 
-  val withinBounds = state.poolSize >= lowerBound and state.poolSize <= upperBound
+  val withinBounds =
+    if (state.initialized) (state.poolSize >= lowerBound and state.poolSize <= upperBound)
+    else state.poolSize == 0
   val reportedBeforeResize = state.lastResizeReported
   val perfLogOnlyAfterConsecutiveFull = state.lastRecordWasConsecutiveFull
   val streakStartPreserved = state.streakStartMonotonicOk
@@ -355,8 +402,8 @@ module optimal_size_exploring_resizer {
   }
 
   run normalOptimizeCycleTest =
-    init.expect(invariant and state.poolSize == lowerBound)
-      .then(reportFullyUtilized).expect(invariant and state.perfLogCount == 0)
+    init.expect(invariant and state.poolSize == 0 and not(state.initialized))
+      .then(initialResizeSucceed).expect(invariant and state.poolSize == lowerBound and state.initialized)
       .then(tick)
       .then(reportFullyUtilized).expect(invariant and state.perfLogCount == 1)
       .then(tick)
@@ -365,6 +412,7 @@ module optimal_size_exploring_resizer {
 
   run underutilizationDownsizeTest =
     init
+      .then(initialResizeSucceed)
       .then(reportUnderutilized).expect(invariant and state.inStreak)
       .then(tick)
       .then(reportUnderutilized).expect(invariant and state.inStreak and state.streakStart == 1)
@@ -374,18 +422,20 @@ module optimal_size_exploring_resizer {
 
   run stopWithPendingResizeTest =
     init
+      .then(initialResizeSucceed)
       .then(stopPool).expect(invariant and not(state.headAlive) and not(state.pendingResize))
-      .then(sendMessage).expect(invariant and not(state.headAlive) and not(state.pendingResize) and not(state.hasCheckTime))
+      .then(sendMessage).expect(invariant and not(state.headAlive) and not(state.pendingResize) and state.checkTime == 1)
 
   run underutilizedThenFullNoLogTest =
     init
+      .then(initialResizeSucceed)
       .then(reportUnderutilized).expect(invariant and state.inStreak)
       .then(tick)
       .then(reportFullyUtilized).expect(invariant and not(state.inStreak) and state.perfLogCount == 0)
 
   run optimizeClampsToUpperBoundTest =
     init
-      .then(reportFullyUtilized)
+      .then(initialResizeSucceed)
       .then(tick)
       .then(reportFullyUtilized)
       .then(tick)
@@ -400,32 +450,42 @@ module optimal_size_exploring_resizer {
 
   run fullThenUnderutilizedAtResizeTest =
     init
-      .then(reportFullyUtilized)
+      .then(initialResizeSucceed)
       .then(tick)
       .then(reportFullyUtilized)
       .then(tick)
       .then(sendMessage)
       .then(handleResizeUnderutilized).expect(invariant and state.inStreak and state.poolSize == lowerBound)
 
+  run initialResizeFailThenRetryTest =
+    init.expect(invariant and state.poolSize == 0 and not(state.initialized))
+      .then(initialResizeFail).expect(invariant and state.poolSize == 0 and not(state.initialized) and not(state.hasCheckTime))
+      .then(initialResizeSucceed).expect(invariant and state.poolSize == lowerBound and state.initialized and state.hasCheckTime)
+
   run bugSkipReportBeforeResizeTest =
     initBugSkipReportBeforeResize
+      .then(initialResizeSucceed)
+      .then(tick)
       .then(sendMessage)
       .then(handleResizeOptimize).expect(not(invariant) and not(reportedBeforeResize))
 
   run bugRecordOnSingleFullCheckTest =
     initBugRecordOnSingleFullCheck
+      .then(initialResizeSucceed)
       .then(reportUnderutilized)
       .then(tick)
       .then(reportFullyUtilized).expect(not(invariant) and not(perfLogOnlyAfterConsecutiveFull))
 
   run bugResetStreakStartTest =
     initBugResetStreakStart
+      .then(initialResizeSucceed)
       .then(reportUnderutilized)
       .then(tick)
       .then(reportUnderutilized).expect(not(invariant) and not(streakStartPreserved))
 
   run bugDownsizeCanGrowTest =
     initBugDownsizeCanGrow
+      .then(initialResizeSucceed)
       .then(reportUnderutilized)
       .then(tick)
       .then(tick)
@@ -434,7 +494,7 @@ module optimal_size_exploring_resizer {
 
   run bugNoClampTest =
     initBugNoClamp
-      .then(reportFullyUtilized)
+      .then(initialResizeSucceed)
       .then(tick)
       .then(reportFullyUtilized)
       .then(tick)
@@ -449,10 +509,15 @@ module optimal_size_exploring_resizer {
 
   run bugWrongOptimizeStepTest =
     initBugWrongOptimizeStep
-      .then(reportFullyUtilized)
+      .then(initialResizeSucceed)
       .then(tick)
       .then(reportFullyUtilized)
       .then(tick)
       .then(sendMessage)
       .then(handleResizeOptimize).expect(not(invariant) and not(optimizeMovesHalfStep))
+
+  run bugNoRestoreOnInitialResizeFailureTest =
+    initBugNoRestoreOnInitialResizeFailure
+      .then(initialResizeFail).expect(state.hasCheckTime and not(state.initialized))
+      .then(initialResizeSucceed).expect(not(invariant) and not(withinBounds) and state.poolSize == 0)
 }

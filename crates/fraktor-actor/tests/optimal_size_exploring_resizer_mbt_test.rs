@@ -30,9 +30,7 @@ use fraktor_actor_kernel::kernel::{
     supervision::ActorError, Actor, ActorContext, PoolKind, Props, RouterConfig,
   },
   message::Message,
-  routing::{
-    DefaultOptimalSizeExploringResizer, GetRoutees, OptimalSizeExploringResizer, ResizeRecord, Routee, Routees,
-  },
+  routing::{DefaultOptimalSizeExploringResizer, GetRoutees, OptimalSizeExploringResizer, Routee, Routees},
 };
 use fraktor_actor_port::Clock;
 use serde::Deserialize;
@@ -41,6 +39,7 @@ use serde::Deserialize;
 #[serde(rename_all = "camelCase")]
 struct ObservedState {
   pool_size: usize,
+  initialized: bool,
   head_alive: bool,
   has_check_time: bool,
   check_time: u64,
@@ -64,6 +63,7 @@ struct Traces {
   underutilized_then_full_no_log_test: Vec<Step>,
   optimize_clamps_to_upper_bound_test: Vec<Step>,
   full_then_underutilized_at_resize_test: Vec<Step>,
+  initial_resize_fail_then_retry_test: Vec<Step>,
 }
 
 #[derive(Debug)]
@@ -105,15 +105,16 @@ struct Harness {
   system: ActorSystem,
   clock: Arc<ManualClock>,
   resizer: DefaultOptimalSizeExploringResizer,
-  router: ActorRef,
+  router: Option<ActorRef>,
   routees: Vec<Routee>,
+  initialized: bool,
   message_counter: u64,
   perf_log_seeded: bool,
 }
 
 impl Harness {
   fn new() -> Self {
-    let mut system = ActorSystem::new("OptimalResizerMbt", Arc::new(ChannelBoundary::new()));
+    let system = ActorSystem::new("OptimalResizerMbt", Arc::new(ChannelBoundary::new()));
     let clock = ManualClock::new(1);
     let section = OptimalSizeExploringResizerSection {
       lower_bound: 2,
@@ -127,86 +128,121 @@ impl Harness {
     let resizer = DefaultOptimalSizeExploringResizer::from_section(&section)
       .unwrap()
       .with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
-    let router = system.actor_of(
-      Props::new(|| Worker).with_router(RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer.clone())),
-    );
-    let routees = fetch_routees(&mut system, &router);
-    // Reset to empty history after initial pool creation so `init` matches the spec's starting
-    // state.
-    resizer.set_record(ResizeRecord::default());
-    Self { system, clock, resizer, router, routees, message_counter: 1, perf_log_seeded: false }
+    Self {
+      system,
+      clock,
+      resizer,
+      router: None,
+      routees: Vec::new(),
+      initialized: false,
+      message_counter: 1,
+      perf_log_seeded: false,
+    }
   }
 
   fn apply(&mut self, action: &str) {
     match action {
       | "init" => {},
+      | "initialResizeFail" => {
+        // Trigger `try_spawn_pool_routee` failure inside `executor/routing.rs:initial_resize` via
+        // an unknown routee dispatcher; the executor must restore the exploring ResizeRecord.
+        let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(self.resizer.clone());
+        let result =
+          self.system.try_actor_of(Props::new(|| Worker).with_dispatcher("missing-dispatcher").with_router(pool), None);
+        assert!(result.is_err(), "invalid routee dispatcher must fail initial_resize");
+        self.router = None;
+        self.routees.clear();
+        self.initialized = false;
+      },
+      | "initialResizeSucceed" => {
+        let router = self.system.actor_of(
+          Props::new(|| Worker)
+            .with_router(RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(self.resizer.clone())),
+        );
+        self.routees = fetch_routees(&mut self.system, &router);
+        self.router = Some(router);
+        self.initialized = true;
+      },
       | "tick" => {
         self.clock.advance_secs(6);
       },
       | "sendMessage" => {
-        if !self.system.is_actor_terminated(&self.router) {
-          self.message_counter += 1;
-          self.router.tell(1_u32, self.system.dead_letters());
+        if let Some(router) = &self.router {
+          if !self.system.is_actor_terminated(router) {
+            self.message_counter += 1;
+            router.tell(1_u32, self.system.dead_letters());
+          }
         }
       },
       | "reportUnderutilized" => {
-        if !self.system.is_actor_terminated(&self.router) {
-          let dl = self.system.dead_letters();
-          let busy_count = self.routees.len().saturating_sub(1);
-          for routee in self.routees.iter().take(busy_count) {
-            send_one(routee, &dl);
+        if let Some(router) = &self.router {
+          if !self.system.is_actor_terminated(router) {
+            let dl = self.system.dead_letters();
+            let busy_count = self.routees.len().saturating_sub(1);
+            for routee in self.routees.iter().take(busy_count) {
+              send_one(routee, &dl);
+            }
+            self.resizer.report_message_count(&self.routees, self.message_counter);
           }
-          self.resizer.report_message_count(&self.routees, self.message_counter);
         }
       },
       | "reportFullyUtilized" => {
-        if !self.system.is_actor_terminated(&self.router) {
-          let dl = self.system.dead_letters();
-          self.system.run_until_idle();
-          for routee in &self.routees {
-            send_one(routee, &dl);
-          }
-          self.message_counter += 2;
-          let had_log = !self.resizer.performance_log().is_empty();
-          self.resizer.report_message_count(&self.routees, self.message_counter);
-          let has_log = !self.resizer.performance_log().is_empty();
-          if !had_log && has_log && !self.perf_log_seeded {
-            // Seed the optimal size entry (upperBound + 2 = 8) faster than current size,
-            // matching the spec's optimalSize = 8 target.
-            let mut log = self.resizer.performance_log();
-            log.insert(8, Duration::from_nanos(1));
-            self.resizer.set_performance_log(log);
-            self.perf_log_seeded = true;
-          }
-          self.system.run_until_idle();
-        }
-      },
-      | "handleResizeOptimize" => {
-        if !self.system.is_actor_terminated(&self.router) {
-          // If not in an underutilization streak, keep all routees busy so
-          // `try_report_message_count` inside `ResizablePoolActor` observes full utilization before
-          // calling `resize`.
-          if self.resizer.record().underutilization_streak().is_none() {
+        if let Some(router) = &self.router {
+          if !self.system.is_actor_terminated(router) {
             let dl = self.system.dead_letters();
+            self.system.run_until_idle();
             for routee in &self.routees {
               send_one(routee, &dl);
             }
+            self.message_counter += 3;
+            let had_log = !self.resizer.performance_log().is_empty();
+            self.resizer.report_message_count(&self.routees, self.message_counter);
+            let has_log = !self.resizer.performance_log().is_empty();
+            if !had_log && has_log && !self.perf_log_seeded {
+              // Seed the optimal size entry (upperBound + 2 = 8) faster than current size,
+              // matching the spec's optimalSize = 8 target.
+              let mut log = self.resizer.performance_log();
+              log.insert(8, Duration::from_nanos(1));
+              self.resizer.set_performance_log(log);
+              self.perf_log_seeded = true;
+            }
+            self.system.run_until_idle();
           }
-          self.system.run_until_idle();
-          self.routees = fetch_routees(&mut self.system, &self.router);
+        }
+      },
+      | "handleResizeOptimize" => {
+        if let Some(router) = self.router.clone() {
+          if !self.system.is_actor_terminated(&router) {
+            // If not in an underutilization streak, keep all routees busy so
+            // `try_report_message_count` inside `ResizablePoolActor` observes full utilization
+            // before calling `resize`.
+            if self.resizer.record().underutilization_streak().is_none() {
+              let dl = self.system.dead_letters();
+              for routee in &self.routees {
+                send_one(routee, &dl);
+              }
+            }
+            self.system.run_until_idle();
+            self.routees = fetch_routees(&mut self.system, &router);
+          }
         }
       },
       | "handleResizeUnderutilized" => {
-        if !self.system.is_actor_terminated(&self.router) {
-          // Leave routees underutilized (only the single routed message from sendMessage is queued)
-          // so `try_report_message_count` starts an underutilization streak and `resize` returns 0.
-          self.system.run_until_idle();
-          self.routees = fetch_routees(&mut self.system, &self.router);
+        if let Some(router) = self.router.clone() {
+          if !self.system.is_actor_terminated(&router) {
+            // Leave routees underutilized (only the single routed message from sendMessage is
+            // queued) so `try_report_message_count` starts an underutilization streak and `resize`
+            // returns 0.
+            self.system.run_until_idle();
+            self.routees = fetch_routees(&mut self.system, &router);
+          }
         }
       },
       | "stopPool" => {
-        self.system.stop(&self.router);
-        self.system.run_until_idle();
+        if let Some(router) = self.router.clone() {
+          self.system.stop(&router);
+          self.system.run_until_idle();
+        }
       },
       | other => panic!("unknown action: {other}"),
     }
@@ -223,9 +259,11 @@ impl Harness {
     } else {
       raw_log_len
     };
+    let head_alive = self.router.as_ref().is_none_or(|r| !self.system.is_actor_terminated(r));
     ObservedState {
       pool_size: self.routees.len(),
-      head_alive: !self.system.is_actor_terminated(&self.router),
+      initialized: self.initialized,
+      head_alive,
       has_check_time: record.check_time().is_some(),
       check_time: record.check_time().map_or(0, |d| d.as_secs()),
       in_streak: streak.is_some(),
@@ -252,9 +290,10 @@ fn traces(json: &str) -> Traces {
   itf::from_str(json).expect("valid trace fixture")
 }
 
-fn replay(steps: &[Step]) -> Result<(), Difference> {
+fn replay_all(steps: &[Step]) -> Vec<Difference> {
   assert!(!steps.is_empty(), "trace fixture has steps");
   let mut harness = Harness::new();
+  let mut diffs = Vec::new();
   for step in steps {
     harness.apply(&step.action);
     let actual = harness.observe();
@@ -265,10 +304,19 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
       ..step.state
     };
     if actual != expected {
-      return Err(Difference { action: step.action.clone(), model: expected, actual });
+      diffs.push(Difference { action: step.action.clone(), model: expected, actual });
     }
   }
-  Ok(())
+  diffs
+}
+
+fn replay(steps: &[Step]) -> Result<(), Difference> {
+  let mut diffs = replay_all(steps);
+  if diffs.is_empty() {
+    Ok(())
+  } else {
+    Err(diffs.remove(0))
+  }
 }
 
 #[test]
@@ -280,6 +328,7 @@ fn optimal_size_exploring_resizer_replays_the_runs() {
   replay(&traces.underutilized_then_full_no_log_test).expect("underutilizedThenFullNoLogTest");
   replay(&traces.optimize_clamps_to_upper_bound_test).expect("optimizeClampsToUpperBoundTest");
   replay(&traces.full_then_underutilized_at_resize_test).expect("fullThenUnderutilizedAtResizeTest");
+  replay(&traces.initial_resize_fail_then_retry_test).expect("initialResizeFailThenRetryTest");
 }
 
 #[test]
@@ -331,4 +380,15 @@ fn optimal_size_exploring_resizer_rejects_wrong_optimize_step() {
   let diff = replay(&traces.normal_optimize_cycle_test).unwrap_err();
   assert_eq!(diff.action, "handleResizeOptimize");
   assert_eq!((diff.model.pool_size, diff.actual.pool_size), (6, 5));
+}
+
+#[test]
+fn optimal_size_exploring_resizer_rejects_no_restore_on_initial_resize_failure() {
+  let traces = traces(include_str!("optimal_size_exploring_resizer_no_restore_on_initial_resize_failure_traces.json"));
+  let diffs = replay_all(&traces.initial_resize_fail_then_retry_test);
+  let fail_diff = diffs.iter().find(|d| d.action == "initialResizeFail").expect("initialResizeFail must diverge");
+  assert_eq!((fail_diff.model.has_check_time, fail_diff.actual.has_check_time), (true, false));
+  let retry_diff =
+    diffs.iter().find(|d| d.action == "initialResizeSucceed").expect("initialResizeSucceed must diverge");
+  assert_eq!((retry_diff.model.pool_size, retry_diff.actual.pool_size), (0, 2));
 }

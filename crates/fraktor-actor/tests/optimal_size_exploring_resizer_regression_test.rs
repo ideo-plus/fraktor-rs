@@ -20,7 +20,7 @@ use core::time::Duration;
 use std::{
   collections::BTreeMap,
   sync::{
-    atomic::{AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicU64, Ordering},
     Arc,
   },
 };
@@ -31,7 +31,7 @@ use fraktor_actor_kernel::kernel::{
     actor_ref::ActorRef,
     actor_system::ActorSystem,
     deploy::{DeployError, OptimalSizeExploringResizerSection},
-    supervision::{ActorError, Directive, SupervisorStrategy},
+    supervision::ActorError,
     Actor, ActorContext, PoolKind, Props, RouterConfig,
   },
   message::Message,
@@ -69,8 +69,8 @@ fn pool_size(system: &mut ActorSystem, router: &ActorRef) -> usize {
 }
 
 #[test]
-fn explore_step_reaches_max_step() {
-  let mut system = ActorSystem::new("ExploreMaxStep", Arc::new(ChannelBoundary::new()));
+fn explore_step_matches_pekko_exclusive_upper_bound() {
+  let mut system = ActorSystem::new("ExplorePekkoBound", Arc::new(ChannelBoundary::new()));
   let section = OptimalSizeExploringResizerSection {
     upper_bound: 30,
     explore_step_size: 0.3,
@@ -83,20 +83,23 @@ fn explore_step_reaches_max_step() {
   resizer.set_performance_log(log);
 
   let current = routees(&mut system, 10);
-  let mut saw_max = false;
+  let mut saw_one = false;
+  let mut saw_two = false;
   for _ in 0..200 {
     let delta = resizer.resize(&current);
-    assert!(delta.abs() >= 1 && delta.abs() <= 3, "delta out of 1..=3: {delta}");
-    if delta.abs() == 3 {
-      saw_max = true;
+    assert!(delta.abs() == 1 || delta.abs() == 2, "Pekko v2.0.0 nextInt(3) clamped to >= 1 must yield 1 or 2: {delta}");
+    if delta.abs() == 1 {
+      saw_one = true;
+    } else if delta.abs() == 2 {
+      saw_two = true;
     }
   }
-  assert!(saw_max, "1..=max_step sampling must be able to reach max_step=3");
+  assert!(saw_one && saw_two, "sampling must cover both 1 and 2");
 }
 
 #[test]
-fn optimize_considers_symmetric_adjacent_sizes_excluding_current() {
-  let mut system = ActorSystem::new("OptimizeSymmetric", Arc::new(ChannelBoundary::new()));
+fn optimize_includes_current_size_in_right_adjacent_range() {
+  let mut system = ActorSystem::new("OptimizePekkoRange", Arc::new(ChannelBoundary::new()));
   let section = OptimalSizeExploringResizerSection {
     upper_bound: 30,
     chance_of_exploration: 0.0,
@@ -114,8 +117,9 @@ fn optimize_considers_symmetric_adjacent_sizes_excluding_current() {
   resizer.set_performance_log(log);
 
   let current = routees(&mut system, 10);
-  // Two left neighbors (9, 8) and two right neighbors (11, 12); 12 is fastest -> +1.
-  assert_eq!(resizer.resize(&current), 1);
+  // Pekko v2.0.0: left takes (9, 8) and right takes (10, 11) including current_size=10;
+  // fastest in 8..=11 is 10 -> 0.
+  assert_eq!(resizer.resize(&current), 0);
 }
 
 #[test]
@@ -160,11 +164,8 @@ fn optimize_movement_handles_i32_max_without_overflow() {
 }
 
 #[test]
-fn deferred_pool_retry_within_action_interval_still_runs_initial_resize() {
+fn initial_resize_failure_restores_record_for_same_timestamp_retry() {
   let mut system = ActorSystem::new("RetryInitialResize", Arc::new(ChannelBoundary::new()));
-  let parent = system.actor_of_named(Props::new(|| DummyActor), "supervisor").unwrap();
-  system.run_until_idle();
-
   let clock = Arc::new(FixedClock(AtomicU64::new(10_000_000_000)));
   let section = OptimalSizeExploringResizerSection {
     lower_bound: 2,
@@ -176,19 +177,14 @@ fn deferred_pool_retry_within_action_interval_still_runs_initial_resize() {
     .unwrap()
     .with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
 
-  let attempts = Arc::new(AtomicUsize::new(0));
-  let routee_props = Props::new({
-    let attempts = Arc::clone(&attempts);
-    move || {
-      let attempt = attempts.fetch_add(1, Ordering::AcqRel);
-      assert!(attempt > 0, "transient failure during first routee spawn");
-      DummyActor
-    }
-  });
-  let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
-  let restart = SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Restart);
-  let router =
-    system.downgrade().try_spawn_child(&parent, routee_props.with_router(pool), Some("pool"), restart).unwrap();
+  let failing_pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer.clone());
+  let failed = system
+    .try_actor_of(Props::new(|| DummyActor).with_dispatcher("missing-dispatcher").with_router(failing_pool), None);
+  assert!(failed.is_err(), "missing routee dispatcher must fail initial_resize");
+  assert!(resizer.record().check_time().is_none(), "initial_resize failure must restore prior ResizeRecord");
+
+  let retry_pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
+  let router = system.actor_of(Props::new(|| DummyActor).with_router(retry_pool));
   system.run_until_idle();
 
   assert!(!system.is_actor_terminated(&router));

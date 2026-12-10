@@ -14,6 +14,7 @@
     "bugResetStreakStartTest": "壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として optimal-size-exploring-resizer-reset-streak-start の再生が退ける（quint test が検査する）",
     "bugDownsizeCanGrowTest": "壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として optimal-size-exploring-resizer-downsize-can-grow の再生が退ける（quint test が検査する）",
     "bugNoClampTest": "壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として optimal-size-exploring-resizer-no-clamp の再生が退ける（quint test が検査する）",
-    "bugWrongOptimizeStepTest": "壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として optimal-size-exploring-resizer-wrong-optimize-step の再生が退ける（quint test が検査する）"
+    "bugWrongOptimizeStepTest": "壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として optimal-size-exploring-resizer-wrong-optimize-step の再生が退ける（quint test が検査する）",
+    "bugNoRestoreOnInitialResizeFailureTest": "壊れた mode で始める負の対照の run。同じ欠陥は変異の fixture として optimal-size-exploring-resizer-no-restore-on-initial-resize-failure の再生が退ける（quint test が検査する）"
   }
 }
