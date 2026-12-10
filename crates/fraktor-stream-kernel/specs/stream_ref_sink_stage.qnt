@@ -141,13 +141,14 @@ module stream_ref_sink_stage {
            { ...y, pendingOutcome: outcome },
   }
 
-  // SinkRefImpl.scala:209-227 — the partner cancelled or failed downstream
+  // SinkRefImpl.scala:209-227 — the partner cancelled or failed downstream.
+  // observeAndValidateSender is not called here; when finishedWithAwaitingPartnerTermination is empty,
+  // cancelStage stops the stage (cancelling timers including subTimer/termTimer) and replies Ack.
   action partnerCancel: bool = all {
     active(k),
-    k.partnerKnown,
     not(k.partnerSignalled),
     k' = if (k.awaiting == NONE)
-           { ...k, partnerSignalled: true, st: CANCELLED, ackSent: true, termTimer: false }
+           { ...k, partnerSignalled: true, st: CANCELLED, ackSent: true, subTimer: false, termTimer: false }
          else
            { ...k, partnerSignalled: true },
   }
@@ -344,6 +345,12 @@ module stream_ref_sink_stage {
       .then(partnerCancel)
       .then(lateMessageDropped)
       .expect(and { invariant, k.st == CANCELLED, k.ackSent, k.consumed == 1 })
+
+  run sinkRemoteCancelBeforeDemandTest =
+    initWith(true)
+      .then(partnerCancel)
+      .then(lateMessageDropped)
+      .expect(and { invariant, k.st == CANCELLED, k.ackSent, not(k.subTimer), k.consumed == 0 })
 
   run sinkPartnerTerminatedDeadlineTest =
     initWith(false)

@@ -222,12 +222,12 @@ module stream_ref_source_stage {
            { ...y, st: FAILED },
   }
 
-  // SourceRefImpl.scala:309-321 — RemoteStreamFailure fails the stage in every non-terminal state it can reach
+  // SourceRefImpl.scala:95,309-321 — RemoteStreamFailure fails the stage in AwaitingSubscription/Running/WaitingForCancelAck/UpstreamTerminated
   action deliverRemoteFailure: bool = all {
     ready(s),
     not(s.partnerFinal),
-    s.st == RUNNING or s.st == WAITING_CANCEL_ACK or s.st == UPSTREAM_TERMINATED,
-    s' = { ...s, st: FAILED, partnerFinal: true },
+    s.st == AWAITING_SUBSCRIPTION or s.st == RUNNING or s.st == WAITING_CANCEL_ACK or s.st == UPSTREAM_TERMINATED,
+    s' = { ...s, st: FAILED, partnerFinal: true, subTimer: false },
   }
 
   // SourceRefImpl.scala:540-547 — verifyPartner
@@ -255,7 +255,9 @@ module stream_ref_source_stage {
     s' = { ...s, st: UPSTREAM_TERMINATED, termTimer: true, partnerDead: true },
   }
 
-  // SourceRefImpl.scala:421-481 — onDownstreamFinish
+  // SourceRefImpl.scala:421-481, GraphInterpreter.scala:663-673,752-762 — onDownstreamFinish
+  // In AwaitingPartner, setKeepGoing(true) is not called, so GraphInterpreter finalizes the stage
+  // (stopping the stage actor and cancelling all timers) as soon as the sole outlet closes.
   action downstreamFinish(failure: bool): bool = all {
     ready(s),
     not(s.downCancelled),
@@ -263,7 +265,7 @@ module stream_ref_source_stage {
     s' = if (s.st == RUNNING or s.st == AWAITING_SUBSCRIPTION)
            { ...y, st: WAITING_CANCEL_ACK, cancelSent: true, watching: false, cancelTimer: true }
          else if (s.st == AWAITING_PARTNER)
-           { ...y, termTimer: true }
+           { ...y, st: CANCELLED, subTimer: false, termTimer: false }
          else if (s.st == UPSTREAM_COMPLETED)
            { ...y, st: if (failure) FAILED else COMPLETED, dropped: y.dropped + y.bufUsed, bufUsed: 0 }
          else if (s.bufUsed == 0)
@@ -291,7 +293,7 @@ module stream_ref_source_stage {
   action termTimerFires: bool = all {
     ready(s),
     s.termTimer,
-    s' = { ...s, termTimer: false, st: if (s.st == AWAITING_PARTNER) CANCELLED else FAILED },
+    s' = { ...s, termTimer: false, st: FAILED },
   }
 
   // SourceRefImpl.scala:404-416 — cancellation deadline (scheduled with subscriptionTimeout, line 479)
@@ -488,8 +490,8 @@ module stream_ref_source_stage {
   run sourceCancelBeforePartnerTest =
     initWith(true)
       .then(downstreamFinish(false))
-      .then(termTimerFires)
-      .expect(and { invariant, s.st == CANCELLED, s.cumDemand == 0 })
+      .then(lateMessageDropped)
+      .expect(and { invariant, s.st == CANCELLED, not(s.subTimer), not(s.termTimer), s.cumDemand == 0 })
 
   run sourceSubscriptionTimeoutTest =
     initWith(true)
@@ -530,6 +532,13 @@ module stream_ref_source_stage {
       .then(deliverRemoteFailure)
       .then(lateMessageDropped)
       .expect(and { invariant, s.st == FAILED })
+
+  run sourceRemoteFailureBeforeHandshakeTest =
+    initWith(false)
+      .then(downstreamPull)
+      .then(deliverRemoteFailure)
+      .then(lateMessageDropped)
+      .expect(and { invariant, s.st == FAILED, not(s.subTimer) })
 
   run sourceImpostorTest =
     initWith(true)

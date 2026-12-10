@@ -98,6 +98,7 @@ scenarios:
   SCN-SRF-004:
     quint_runs:
     - stream_ref_source_stage::sourceRemoteFailureTest
+    - stream_ref_source_stage::sourceRemoteFailureBeforeHandshakeTest
     - stream_ref_source_stage::sourceImpostorTest
     quint_invariants:
     - stream_ref_source_stage::impostorRejected
@@ -156,6 +157,7 @@ scenarios:
   SCN-SRF-007:
     quint_runs:
     - stream_ref_sink_stage::sinkRemoteCancelTest
+    - stream_ref_sink_stage::sinkRemoteCancelBeforeDemandTest
     - stream_ref_sink_stage::sinkPartnerTerminatedDeadlineTest
     - stream_ref_sink_stage::sinkPartnerTerminatedTimeoutTest
     quint_invariants:
