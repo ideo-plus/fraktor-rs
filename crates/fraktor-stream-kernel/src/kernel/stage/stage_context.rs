@@ -301,7 +301,7 @@ impl<'a> StageContext<'a> {
   /// Cancels `inlet` with optional `cause` (`None` means `NoMoreElementsNeeded`).
   ///
   /// Under `CancellationStrategy::AfterDelay` the cancellation is deferred until
-  /// [`fire_deferred_cancellations`](Self::fire_deferred_cancellations) and pushes on `inlet` are
+  /// [`fire_deferred_cancellation`](Self::fire_deferred_cancellation) and pushes on `inlet` are
   /// ignored meanwhile (`GraphStage.scala:775-789`).
   pub fn cancel(&mut self, inlet: InletId, cause: Option<StreamError>) {
     if self.cancellation_strategy.delay().is_some() {
@@ -314,20 +314,19 @@ impl<'a> StageContext<'a> {
     self.cancel_now(inlet, cause);
   }
 
-  /// Runs the `AfterDelay` cancellations whose timer elapsed and returns how many reached
-  /// upstream (`GraphStage.scala:779-784`).
-  pub fn fire_deferred_cancellations(&mut self) -> usize {
-    let mut fired = 0;
-    let mut index = 0;
-    while index < self.deferred_cancels.len() {
-      let inlet = InletId::new(self.deferred_cancels[index].inlet());
-      if let Some(cause) = self.deferred_cancels[index].fire() {
+  /// Runs the `AfterDelay` cancellation of `inlet` once its own timer elapsed and returns whether
+  /// it reached upstream (`GraphStage.scala:779-784`). Each deferred inlet has its own timer.
+  pub fn fire_deferred_cancellation(&mut self, inlet: InletId) -> bool {
+    let Some(index) = self.deferred_cancels.iter().position(|d| d.inlet() == inlet.index()) else {
+      return false;
+    };
+    match self.deferred_cancels[index].fire() {
+      | Some(cause) => {
         self.cancel_now(inlet, cause);
-        fired += 1;
-      }
-      index += 1;
+        true
+      },
+      | None => false,
     }
-    fired
   }
 
   /// Cancels `inlet` immediately, aborting `chasedPull` (`GraphInterpreter.scala:920-935`).

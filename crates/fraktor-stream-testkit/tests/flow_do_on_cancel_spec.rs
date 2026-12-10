@@ -77,8 +77,10 @@ fn normal_calls(calls: &Calls) -> usize {
   calls.lock().unwrap().iter().filter(|(_, normal)| *normal).count()
 }
 
-/// `take(1)`: forwards the first element and completes the stage, cancelling upstream with
-/// `StageWasCompleted` (stage 4D ports `take` itself).
+/// `take(1)`: forwards the first element and completes the stage (stage 4D ports `take` itself).
+///
+/// `complete_stage` cancels upstream with the normal cause `None`; fraktor does not yet tell
+/// `StageWasCompleted` apart from `NoMoreElementsNeeded`, so this case checks the normal path.
 struct TakeOne;
 
 struct TakeOneIn;
@@ -143,6 +145,7 @@ fn not_be_invoked_on_empty_source() {
     LinearStreamProbe::<i32, i32>::scripted_to_sink(Vec::new(), vec![do_on_cancel(&calls)], sink, &Attributes::none());
   assert_eq!(outcome_of(&outcome), Some(Ok(())));
   assert_eq!(normal_calls(&calls), 0);
+  assert!(calls.lock().unwrap().is_empty(), "completion is not a cancellation");
 }
 
 #[test]

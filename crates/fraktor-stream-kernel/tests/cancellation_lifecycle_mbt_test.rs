@@ -41,7 +41,7 @@ use fraktor_stream_kernel::kernel::{
   attributes::Attributes,
   error::StreamError,
   interpreter::{Connection, GraphInterpreter},
-  operators::{DoOnCancelStage, DoOnFirstStage, FlowStage},
+  operators::{DoOnCancelStage, DoOnFirstStage, FlowStage, OnCompleteSink, SinkStage},
   shape::{InletId, OutletId},
   stage::{CancellationStrategy, InHandler, OutHandler, StageContext, StageLogic},
   supervision::SupervisionDecider,
@@ -158,8 +158,8 @@ impl Pipeline {
   }
 
   fn fire_timers(&mut self) {
-    for stage in self.interpreter.stages_with_pending_cancellation_timer() {
-      self.interpreter.fire_cancellation_timer(stage);
+    for (stage, inlet) in self.interpreter.pending_cancellation_timers() {
+      self.interpreter.fire_cancellation_timer(stage, inlet);
     }
     self.interpreter.execute(LIMIT);
   }
@@ -209,13 +209,13 @@ fn cancellation_lifecycle_runs_replay() {
   let mut delayed = Pipeline::new(vec![], after_delay(CancellationStrategyKind::PropagateFailure));
   delayed.cancel(Some(failure()));
   assert!(delayed.cancels().is_empty(), "cancellation waits for the timer");
-  assert!(!delayed.interpreter.stages_with_pending_cancellation_timer().is_empty());
+  assert!(!delayed.interpreter.pending_cancellation_timers().is_empty());
   delayed.complete();
   delayed.fire_timers();
   assert!(delayed.cancels().is_empty(), "a terminated stage never sends the delayed cancel");
   // `EagerTerminateInput` completes the stage on upstream completion (`GraphStage.scala:778`).
   assert!(delayed.collector_finalized());
-  assert!(delayed.interpreter.stages_with_pending_cancellation_timer().is_empty());
+  assert!(delayed.interpreter.pending_cancellation_timers().is_empty());
   let (state, fired) = DelayedCancellation::new().schedule().on_terminal().on_timer();
   assert!(!fired && !state.pending);
 
@@ -290,7 +290,24 @@ fn cancellation_lifecycle_rejects_broken_modes() {
   first.send(2);
   assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-  // Negative control 5 (bugOnCompleteFiresTwiceTest): one terminal signal, even with a late cancel.
+  // Negative control 5 (bugOnCompleteFiresTwiceTest): the real `OnCompleteSink` calls back once,
+  // even when a later failure and the island's abrupt stop follow the completion.
+  let callbacks: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+  let recorder = callbacks.clone();
+  let sink = OnCompleteSink::<i32>::new(move |result| recorder.lock().unwrap().push(result.is_ok()));
+  let mut upstream = StageLogic::new(vec![], vec![0]);
+  upstream.set_out_handler(0, Box::new(ManualUpstream { cancels: Arc::new(Mutex::new(Vec::new())) }));
+  let sink_logic = Box::new(sink).create_logic(0, &Attributes::none());
+  let mut interpreter =
+    GraphInterpreter::new(vec![upstream, sink_logic], vec![Connection::new(Some((0, 0)), Some((1, 0)))]);
+  interpreter.init();
+  interpreter.execute(LIMIT);
+  interpreter.with_stage_context(0, |cx| cx.complete(OutletId::new(0)));
+  interpreter.execute(LIMIT);
+  interpreter.with_stage_context(0, |cx| cx.fail(OutletId::new(0), failure()));
+  interpreter.execute(LIMIT);
+  interpreter.finish();
+  assert_eq!(*callbacks.lock().unwrap(), vec![true]);
   let mut once = Pipeline::new(vec![pass_through(CancellationStrategy::default())], CancellationStrategy::default());
   once.complete();
   once.cancel(None);

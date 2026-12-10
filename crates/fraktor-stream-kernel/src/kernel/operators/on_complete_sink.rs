@@ -19,12 +19,15 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::marker::PhantomData;
 
+use fraktor_stream_kernel_domain::supervision::SupervisionOutcome;
+
 use super::{completion_callback::CompletionCallback, SinkStage};
 use crate::kernel::{
   attributes::Attributes,
   error::StreamError,
   shape::InletId,
   stage::{InHandler, StageContext, StageLogic},
+  supervision::SupervisionDecider,
 };
 
 /// Consumes every element and calls a callback once with the stream's terminal signal.
@@ -46,16 +49,21 @@ impl<T: Send + 'static> OnCompleteSink<T> {
 struct DrainingInHandler<T> {
   callback: CompletionCallback,
   on_element: Option<Box<dyn FnMut(T) + Send>>,
+  decider: SupervisionDecider,
 }
 
 impl<T: Send + 'static> InHandler for DrainingInHandler<T> {
   fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     let elem = cx.grab::<T>(InletId::new(0))?;
     if let Some(f) = self.on_element.as_mut() {
+      // `Sink.foreach` runs `f` through a supervised `map` (`Sink.scala`): `Resume`/`Restart`
+      // drop the element and keep consuming, `Stop` fails the sink.
       if let Err(error) = StreamError::catching(|| f(elem)) {
-        cx.fail_stage(error.clone());
-        self.callback.complete(Err(error));
-        return Ok(());
+        if self.decider.resolve_outcome(&error) == SupervisionOutcome::FailStage {
+          cx.fail_stage(error.clone());
+          self.callback.complete(Err(error));
+          return Ok(());
+        }
       }
     }
     cx.pull(InletId::new(0)).map_err(StreamError::from_protocol)
@@ -74,26 +82,29 @@ impl<T: Send + 'static> InHandler for DrainingInHandler<T> {
   }
 }
 
-/// Builds a sink logic that pulls on start, feeds `on_element`, and reports completion once.
+/// Builds a sink logic that pulls on start, feeds `on_element` under the inherited supervision
+/// strategy and cancellation strategy, and reports completion once.
 pub(crate) fn draining_logic<T: Send + 'static>(
   in_conn: usize,
   label: &str,
+  inherited: &Attributes,
   callback: CompletionCallback,
   on_element: Option<Box<dyn FnMut(T) + Send>>,
 ) -> StageLogic {
+  let decider = inherited.supervision_decider();
   let mut logic = StageLogic::new(vec![in_conn], Vec::new());
   logic.set_label(label);
+  logic.set_supervision_decider(decider.clone());
+  logic.set_cancellation_strategy(inherited.effective_cancellation_strategy());
   logic.set_pre_start(|cx| cx.pull(InletId::new(0)).map_err(StreamError::from_protocol));
   let on_stop = callback.clone();
   logic.set_post_stop(move || on_stop.abort());
-  logic.set_in_handler(0, Box::new(DrainingInHandler { callback, on_element }));
+  logic.set_in_handler(0, Box::new(DrainingInHandler { callback, on_element, decider }));
   logic
 }
 
 impl<T: Send + 'static> SinkStage for OnCompleteSink<T> {
   fn create_logic(self: Box<Self>, in_conn: usize, inherited: &Attributes) -> StageLogic {
-    let mut logic = draining_logic::<T>(in_conn, "onCompleteSink", self.callback, None);
-    logic.set_cancellation_strategy(inherited.effective_cancellation_strategy());
-    logic
+    draining_logic::<T>(in_conn, "onCompleteSink", inherited, self.callback, None)
   }
 }

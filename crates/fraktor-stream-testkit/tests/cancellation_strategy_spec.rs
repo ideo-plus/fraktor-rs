@@ -124,12 +124,12 @@ fn cancel_out1(kit: &mut GraphInterpreterSpecKit, cause: Option<StreamError>) {
 /// Fires every elapsed `AfterDelay` timer until none is left (virtual time passes the delay).
 fn elapse_delays(kit: &mut GraphInterpreterSpecKit) {
   loop {
-    let pending = kit.interpreter().stages_with_pending_cancellation_timer();
+    let pending = kit.interpreter().pending_cancellation_timers();
     if pending.is_empty() {
       break;
     }
-    for stage in pending {
-      kit.interpreter_mut().fire_cancellation_timer(stage);
+    for (stage, inlet) in pending {
+      kit.interpreter_mut().fire_cancellation_timer(stage, inlet);
     }
     kit.step_all();
   }

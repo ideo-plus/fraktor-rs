@@ -18,12 +18,15 @@
 
 use alloc::{boxed::Box, vec};
 
+use fraktor_stream_kernel_domain::supervision::SupervisionOutcome;
+
 use super::{FlowStage, PullUpstreamOutHandler};
 use crate::kernel::{
   attributes::Attributes,
   error::StreamError,
   shape::{InletId, OutletId},
   stage::{InHandler, StageContext, StageLogic},
+  supervision::SupervisionDecider,
 };
 
 type TapFn<T> = Box<dyn FnMut(&T) + Send>;
@@ -51,15 +54,19 @@ impl<T: Send + 'static> WireTapStage<T> {
 
 struct WireTapInHandler<T> {
   f: Option<TapFn<T>>,
+  decider: SupervisionDecider,
 }
 
 impl<T: Send + 'static> InHandler for WireTapInHandler<T> {
   fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     let elem = cx.grab::<T>(InletId::new(0))?;
     if let Some(f) = self.f.as_mut() {
-      if StreamError::catching(|| f(&elem)).is_err() {
-        // A failing tap is detached like a failed `wireTap(Sink)` branch; the main flow goes on.
-        self.f = None;
+      // `wireTap(f)` is `wireTap(Sink.foreach(f))`: `Resume`/`Restart` keep the tap, `Stop`
+      // detaches only the tap branch and the main flow goes on.
+      if let Err(error) = StreamError::catching(|| f(&elem)) {
+        if self.decider.resolve_outcome(&error) == SupervisionOutcome::FailStage {
+          self.f = None;
+        }
       }
     }
     cx.push(OutletId::new(0), elem).map_err(StreamError::from_protocol)
@@ -72,7 +79,7 @@ impl<T: Send + 'static> FlowStage for WireTapStage<T> {
     let mut logic = StageLogic::new(vec![in_conn], vec![out_conn]);
     logic.set_label("wireTap");
     logic.set_cancellation_strategy(effective.effective_cancellation_strategy());
-    logic.set_in_handler(0, Box::new(WireTapInHandler { f: Some(self.f) }));
+    logic.set_in_handler(0, Box::new(WireTapInHandler { f: Some(self.f), decider: effective.supervision_decider() }));
     logic.set_out_handler(0, Box::new(PullUpstreamOutHandler));
     logic
   }

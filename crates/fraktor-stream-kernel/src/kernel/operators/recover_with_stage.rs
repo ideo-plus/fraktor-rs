@@ -69,9 +69,20 @@ struct RecoverWithCore<T> {
   pf: RecoverWithFn<T>,
   budget: RecoverWithBudget,
   switched: Option<SwitchedIter<T>>,
+  peeked: Option<T>,
+}
+
+/// Outcome of pulling the switched alternative source.
+enum Advance {
+  /// Nothing more to do until the next downstream pull.
+  Idle,
+  /// The alternative source failed; recover from this error again.
+  Failed(StreamError),
 }
 
 impl<T: Send + 'static> RecoverWithCore<T> {
+  /// Recovers from `error`, iterating over immediately failing alternatives instead of
+  /// recursing (`Ops.scala:2373-2414`, `@tailrec onFailure`).
   fn on_failure(&mut self, cx: &mut StageContext<'_>, error: StreamError) -> Result<(), StreamError> {
     let mut error = error;
     loop {
@@ -113,7 +124,11 @@ impl<T: Send + 'static> RecoverWithCore<T> {
         | RecoverSourceKind::Switched(elements) => {
           self.record_attempt();
           self.switched = Some(elements);
-          return self.drive(cx);
+          self.peeked = None;
+          match self.advance(cx)? {
+            | Advance::Idle => return Ok(()),
+            | Advance::Failed(next) => error = next,
+          }
         },
       }
     }
@@ -125,25 +140,54 @@ impl<T: Send + 'static> RecoverWithCore<T> {
     }
   }
 
-  fn drive(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
-    if !cx.is_available_out(OutletId::new(0)) {
-      return Ok(());
-    }
-    let Some(elements) = self.switched.as_mut() else {
-      return Ok(());
+  /// Reads the next item of the switched source, ending the switch on termination.
+  fn next_switched(&mut self) -> Option<Result<T, StreamError>> {
+    let elements = self.switched.as_mut()?;
+    let item = match StreamError::catching(|| elements.next()) {
+      | Ok(item) => item,
+      | Err(panic) => Some(Err(panic)),
     };
-    match StreamError::catching(|| elements.next()) {
-      | Ok(Some(Ok(element))) => cx.push(OutletId::new(0), element).map_err(StreamError::from_protocol),
-      | Ok(Some(Err(error))) | Err(error) => {
-        self.switched = None;
-        self.on_failure(cx, error)
-      },
-      | Ok(None) => {
-        self.switched = None;
-        cx.complete_stage();
-        Ok(())
-      },
+    if !matches!(item, Some(Ok(_))) {
+      self.switched = None;
     }
+    item
+  }
+
+  /// Pushes one element of the switched source when downstream has demand, then looks one
+  /// element ahead so that the end of the source completes the stage without further demand.
+  fn advance(&mut self, cx: &mut StageContext<'_>) -> Result<Advance, StreamError> {
+    if !cx.is_available_out(OutletId::new(0)) {
+      return Ok(Advance::Idle);
+    }
+    let element = match self.peeked.take() {
+      | Some(element) => element,
+      | None => match self.next_switched() {
+        | Some(Ok(element)) => element,
+        | Some(Err(error)) => return Ok(Advance::Failed(error)),
+        | None => {
+          cx.complete_stage();
+          return Ok(Advance::Idle);
+        },
+      },
+    };
+    cx.push(OutletId::new(0), element).map_err(StreamError::from_protocol)?;
+    match self.next_switched() {
+      | Some(Ok(next)) => self.peeked = Some(next),
+      | Some(Err(error)) => return Ok(Advance::Failed(error)),
+      | None => cx.complete_stage(),
+    }
+    Ok(Advance::Idle)
+  }
+
+  fn drive(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    match self.advance(cx)? {
+      | Advance::Idle => Ok(()),
+      | Advance::Failed(error) => self.on_failure(cx, error),
+    }
+  }
+
+  fn is_switched(&self) -> bool {
+    self.switched.is_some() || self.peeked.is_some()
   }
 }
 
@@ -183,11 +227,8 @@ struct RecoverWithOutHandler<T> {
 impl<T: Send + 'static> OutHandler for RecoverWithOutHandler<T> {
   fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     let mut core = take_core(&self.shared)?;
-    let outcome = if core.switched.is_some() {
-      core.drive(cx)
-    } else {
-      cx.pull(InletId::new(0)).map_err(StreamError::from_protocol)
-    };
+    let outcome =
+      if core.is_switched() { core.drive(cx) } else { cx.pull(InletId::new(0)).map_err(StreamError::from_protocol) };
     restore_core(&self.shared, core);
     outcome
   }
@@ -196,7 +237,8 @@ impl<T: Send + 'static> OutHandler for RecoverWithOutHandler<T> {
 impl<T: Send + 'static> FlowStage for RecoverWithStage<T> {
   fn create_logic(self: Box<Self>, in_conn: usize, out_conn: usize, inherited: &Attributes) -> StageLogic {
     let effective = inherited.and(&self.attributes);
-    let core = RecoverWithCore { pf: self.pf, budget: RecoverWithBudget::new(self.max_retries), switched: None };
+    let core =
+      RecoverWithCore { pf: self.pf, budget: RecoverWithBudget::new(self.max_retries), switched: None, peeked: None };
     let shared: SharedCore<T> = Arc::new(LockCell::new(Some(core)));
     let mut logic = StageLogic::new(vec![in_conn], vec![out_conn]);
     logic.set_label("recoverWith");

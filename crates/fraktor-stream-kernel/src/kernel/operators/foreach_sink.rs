@@ -25,6 +25,7 @@ use crate::kernel::{attributes::Attributes, error::StreamError, stage::StageLogi
 pub struct ForeachSink<T> {
   f: Box<dyn FnMut(T) + Send>,
   callback: CompletionCallback,
+  attributes: Attributes,
 }
 
 impl<T: Send + 'static> ForeachSink<T> {
@@ -34,14 +35,20 @@ impl<T: Send + 'static> ForeachSink<T> {
     f: impl FnMut(T) + Send + 'static,
     on_done: impl FnOnce(Result<(), StreamError>) + Send + 'static,
   ) -> Self {
-    Self { f: Box::new(f), callback: CompletionCallback::new(on_done) }
+    Self { f: Box::new(f), callback: CompletionCallback::new(on_done), attributes: Attributes::none() }
+  }
+
+  /// Adds `attributes` (for example a supervision strategy) to this sink.
+  #[must_use]
+  pub fn with_attributes(mut self, attributes: Attributes) -> Self {
+    self.attributes = self.attributes.and(&attributes);
+    self
   }
 }
 
 impl<T: Send + 'static> SinkStage for ForeachSink<T> {
   fn create_logic(self: Box<Self>, in_conn: usize, inherited: &Attributes) -> StageLogic {
-    let mut logic = draining_logic::<T>(in_conn, "foreachSink", self.callback, Some(self.f));
-    logic.set_cancellation_strategy(inherited.effective_cancellation_strategy());
-    logic
+    let effective = inherited.and(&self.attributes);
+    draining_logic::<T>(in_conn, "foreachSink", &effective, self.callback, Some(self.f))
   }
 }

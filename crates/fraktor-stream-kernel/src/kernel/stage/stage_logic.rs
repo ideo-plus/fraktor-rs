@@ -23,7 +23,7 @@ use fraktor_actor_port::execution_host;
 use fraktor_stream_kernel_domain::lifecycle::{EmittingLifecycleState, ShutdownCounter};
 
 use super::{deferred_cancel::DeferredCancel, CancellationStrategy, InHandler, OutHandler, StageContext};
-use crate::kernel::{error::StreamError, supervision::SupervisionDecider};
+use crate::kernel::{error::StreamError, shape::InletId, supervision::SupervisionDecider};
 
 type PreStartHook = Box<dyn FnOnce(&mut StageContext<'_>) -> Result<(), StreamError> + Send>;
 type PostStopHook = Box<dyn FnOnce() -> Result<(), StreamError> + Send>;
@@ -134,6 +134,12 @@ impl StageLogic {
   #[must_use]
   pub fn has_pending_cancellation_timer(&self) -> bool {
     self.deferred_cancels.iter().any(DeferredCancel::is_pending)
+  }
+
+  /// Returns the inlets whose `AfterDelay` cancellation waits for its own timer.
+  #[must_use]
+  pub fn pending_cancellation_inlets(&self) -> Vec<InletId> {
+    self.deferred_cancels.iter().filter(|d| d.is_pending()).map(|d| InletId::new(d.inlet())).collect()
   }
 
   pub(crate) fn is_inlet_cancel_deferred(&self, index: usize) -> bool {

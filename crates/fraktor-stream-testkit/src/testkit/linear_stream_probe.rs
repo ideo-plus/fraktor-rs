@@ -46,6 +46,7 @@ fn lock<T>(shared: &Shared<T>) -> MutexGuard<'_, T> {
 struct UpstreamOutHandler<S> {
   script: Option<VecDeque<Result<S, StreamError>>>,
   log: Shared<VecDeque<UpstreamSignal>>,
+  cancelled: Shared<bool>,
 }
 
 impl<S: Send + 'static> OutHandler for UpstreamOutHandler<S> {
@@ -79,6 +80,7 @@ impl<S: Send + 'static> OutHandler for UpstreamOutHandler<S> {
     _cx: &mut StageContext<'_>,
     cause: Option<StreamError>,
   ) -> Result<(), StreamError> {
+    *lock(&self.cancelled) = true;
     lock(&self.log).push_back(UpstreamSignal::Cancel(cause));
     Ok(())
   }
@@ -120,6 +122,7 @@ impl<T: Send + 'static> InHandler for DownstreamInHandler<T> {
 pub struct LinearStreamProbe<S, T> {
   interpreter: GraphInterpreter,
   upstream_log: Shared<VecDeque<UpstreamSignal>>,
+  upstream_cancelled: Shared<bool>,
   signals: Shared<VecDeque<ProbeSignal<T>>>,
   demand: Shared<u64>,
   downstream_stage: Option<usize>,
@@ -173,6 +176,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
     attributes: &Attributes,
   ) -> Self {
     let upstream_log = Arc::new(Mutex::new(VecDeque::new()));
+    let upstream_cancelled = Arc::new(Mutex::new(false));
     let signals = Arc::new(Mutex::new(VecDeque::new()));
     let demand = Arc::new(Mutex::new(0));
     let mut stages = Vec::with_capacity(operators.len() + 2);
@@ -198,7 +202,10 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
       | _ => {},
     }
     source.set_cancellation_strategy(attributes.effective_cancellation_strategy());
-    source.set_out_handler(0, Box::new(UpstreamOutHandler { script, log: upstream_log.clone() }));
+    source.set_out_handler(
+      0,
+      Box::new(UpstreamOutHandler { script, log: upstream_log.clone(), cancelled: upstream_cancelled.clone() }),
+    );
     stages.push(source);
 
     for (index, operator) in operators.into_iter().enumerate() {
@@ -226,7 +233,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
     let mut interpreter = GraphInterpreter::new(stages, connections);
     interpreter.init();
     interpreter.execute(EVENT_LIMIT);
-    Self { interpreter, upstream_log, signals, demand, downstream_stage, _source: PhantomData }
+    Self { interpreter, upstream_log, upstream_cancelled, signals, demand, downstream_stage, _source: PhantomData }
   }
 
   fn downstream(&self) -> usize {
@@ -234,8 +241,14 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
   }
 
   /// `TestSubscriber.request(n)`.
+  ///
+  /// # Panics
+  /// Panics when `n` is zero (Reactive Streams rule 3.9).
   pub fn request(&mut self, n: u64) -> &mut Self {
-    *lock(&self.demand) += n;
+    assert!(n > 0, "request(0) violates Reactive Streams rule 3.9");
+    let mut demand = lock(&self.demand);
+    *demand = demand.saturating_add(n);
+    drop(demand);
     let stage = self.downstream();
     self.interpreter.with_stage_context(stage, |cx| {
       let inlet = InletId::new(0);
@@ -315,6 +328,9 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
         | Some(ProbeSignal::Next(element)) => elements.push(element),
         | Some(ProbeSignal::Complete) => return Ok(elements),
         | Some(ProbeSignal::Error(error)) => return Err(error),
+        | None if self.interpreter.is_suspended() => {
+          self.interpreter.execute(EVENT_LIMIT);
+        },
         | None => panic!("stream neither completed nor failed after {} elements", elements.len()),
       }
     }
@@ -322,21 +338,30 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
 
   /// `TestPublisher.sendNext(element)` for a manual upstream.
   pub fn send_next(&mut self, element: S) -> &mut Self {
-    self.interpreter.with_stage_context(0, |cx| cx.push(OutletId::new(0), element).expect("upstream has demand"));
+    self
+      .interpreter
+      .with_stage_context(0, |cx| cx.push(OutletId::new(0), element).expect("upstream has demand"))
+      .expect("upstream stage is still running");
     self.interpreter.execute(EVENT_LIMIT);
     self
   }
 
   /// `TestPublisher.sendComplete()`.
   pub fn send_complete(&mut self) -> &mut Self {
-    self.interpreter.with_stage_context(0, |cx| cx.complete(OutletId::new(0)));
+    self
+      .interpreter
+      .with_stage_context(0, |cx| cx.complete(OutletId::new(0)))
+      .expect("upstream stage is still running");
     self.interpreter.execute(EVENT_LIMIT);
     self
   }
 
   /// `TestPublisher.sendError(error)`.
   pub fn send_error(&mut self, error: StreamError) -> &mut Self {
-    self.interpreter.with_stage_context(0, |cx| cx.fail(OutletId::new(0), error));
+    self
+      .interpreter
+      .with_stage_context(0, |cx| cx.fail(OutletId::new(0), error))
+      .expect("upstream stage is still running");
     self.interpreter.execute(EVENT_LIMIT);
     self
   }
@@ -361,18 +386,18 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
     panic!("expected upstream cancellation");
   }
 
-  /// Returns `true` when upstream has been cancelled (requests are ignored).
+  /// Returns `true` once upstream has been cancelled, whether or not the notice was read.
   #[must_use]
   pub fn upstream_cancelled(&self) -> bool {
-    lock(&self.upstream_log).iter().any(|signal| matches!(signal, UpstreamSignal::Cancel(_)))
+    *lock(&self.upstream_cancelled)
   }
 
   /// Fires every elapsed `CancellationStrategy::AfterDelay` timer (virtual time) and returns how many
   /// deferred cancellations reached upstream.
   pub fn fire_cancellation_timers(&mut self) -> usize {
     let mut fired = 0;
-    for stage in self.interpreter.stages_with_pending_cancellation_timer() {
-      fired += self.interpreter.fire_cancellation_timer(stage);
+    for (stage, inlet) in self.interpreter.pending_cancellation_timers() {
+      fired += usize::from(self.interpreter.fire_cancellation_timer(stage, inlet));
     }
     self.interpreter.execute(EVENT_LIMIT);
     fired

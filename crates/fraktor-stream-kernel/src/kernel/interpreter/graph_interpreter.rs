@@ -28,7 +28,7 @@ use fraktor_stream_kernel_domain::{
 use super::{Connection, ConnectionSnapshotState, RunningInterpreterSnapshot};
 use crate::kernel::{
   error::StreamError,
-  shape::OutletId,
+  shape::{InletId, OutletId},
   stage::{StageContext, StageLogic},
 };
 
@@ -251,22 +251,24 @@ impl GraphInterpreter {
     self.after_stage_has_run(stage_id);
   }
 
-  /// Fires the elapsed `CancellationStrategy::AfterDelay` timer of `stage_id`, as the island's
-  /// scheduler does once the delay passed (`GraphStage.scala:779-784`), and returns how many
-  /// deferred cancellations reached upstream.
-  pub fn fire_cancellation_timer(&mut self, stage_id: usize) -> usize {
-    let mut fired = 0;
+  /// Fires the elapsed `CancellationStrategy::AfterDelay` timer of `inlet` on `stage_id`, as the
+  /// island's scheduler does once that inlet's delay passed (`GraphStage.scala:779-784`), and
+  /// returns whether the deferred cancellation reached upstream.
+  pub fn fire_cancellation_timer(&mut self, stage_id: usize, inlet: InletId) -> bool {
+    let mut fired = false;
     self.invoke_stage_callback(stage_id, |cx| {
-      fired = cx.fire_deferred_cancellations();
+      fired = cx.fire_deferred_cancellation(inlet);
       Ok(())
     });
     fired
   }
 
-  /// Returns the ids of stages whose `AfterDelay` cancellation waits for its timer.
+  /// Returns `(stage_id, inlet)` for every `AfterDelay` cancellation waiting for its timer.
   #[must_use]
-  pub fn stages_with_pending_cancellation_timer(&self) -> Vec<usize> {
-    (0..self.stages.len()).filter(|&id| self.stages[id].has_pending_cancellation_timer()).collect()
+  pub fn pending_cancellation_timers(&self) -> Vec<(usize, InletId)> {
+    (0..self.stages.len())
+      .flat_map(|id| self.stages[id].pending_cancellation_inlets().into_iter().map(move |inlet| (id, inlet)))
+      .collect()
   }
 
   /// Runs an external operation inside `StageContext` for `stage_id`.
