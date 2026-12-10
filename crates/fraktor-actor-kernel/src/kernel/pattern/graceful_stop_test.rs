@@ -35,6 +35,9 @@ use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::actor::supervision::ActorError;
 use core::mem;
 use std::thread_local;
+
+mod graceful_stop_mbt_test;
+
 thread_local! {
   static DECISIONS: RefCell<Vec<TimerDecision>> = const { RefCell::new(Vec::new()) };
   static CANCELLED: Cell<usize> = const { Cell::new(0) };

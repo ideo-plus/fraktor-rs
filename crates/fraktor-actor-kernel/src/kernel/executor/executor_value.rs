@@ -2648,6 +2648,14 @@ impl SharedTables {
     if let Some(reference) = self.inner.with(|s| s.function_refs.iter().find(|r| r.has_path(path)).cloned()) {
       return reference;
     }
+    // The root guardian answers `temp` with the container of the temporary
+    // actors (`ActorRefProvider.scala:554-556`), whose child is looked up by
+    // its name (`VirtualPathContainer.getChild`, `ActorRef.scala:805`).
+    if path.parent() == self.root.with_child("temp") {
+      if let Some(reference) = self.tree.temp_actor(path.name()) {
+        return reference;
+      }
+    }
     next_actor_ref(path.clone(), self.boundary.clone())
       .with_boundary_gate(self.boundary_gate())
       .with_kind(ActorRefKind::Empty)
