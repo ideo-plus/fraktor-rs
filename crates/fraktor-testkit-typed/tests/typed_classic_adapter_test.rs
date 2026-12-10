@@ -25,6 +25,10 @@
 //!   `rethrowTypedFailure = false` makes it (`ActorAdapter.scala:172-176`),
 //!   and the behavior a failed unstash left behind is the one sent
 //!   `PostStop`.
+//! - An anonymous typed child a classic parent starts through the adapter
+//!   is stopped when its message adapter's function fails, as Pekko hands
+//!   that failure to the child's stopping supervision
+//!   (`ActorAdapter.scala:202-215`).
 //! - A classic child a typed parent watches through its classic context is
 //!   signalled with `ChildFailed` after a failure, as one watched through the
 //!   typed context is (`ActorAdapter.scala:272-277`).
@@ -232,5 +236,52 @@ fn a_classic_child_watched_through_the_classic_context_is_signalled_with_child_f
   let parent_ref = spec.system_mut().spawn_anonymous(parent, &Props::empty());
   parent_ref.tell(());
   probe.expect_msg("child_failed");
+  spec.terminate();
+}
+
+/// A classic parent with the default strategy that starts a typed child
+/// whose message adapter panics.
+struct AdapterParent {
+  adapter: Arc<Mutex<Option<ActorRef<u32>>>>,
+  child: Arc<Mutex<Option<ActorRef<ChildMsg>>>>,
+}
+
+impl Actor for AdapterParent {
+  fn receive(&mut self, context: &mut ClassicActorContext<'_>, message: Message) -> Result<(), ActorError> {
+    if message.downcast_ref::<&'static str>() == Some(&"spawn") {
+      let adapter = Arc::clone(&self.adapter);
+      let child = context.spawn_anonymous(
+        Behaviors::setup(move |context| {
+          let reference =
+            context.message_adapter(|_: u32| -> ChildMsg { panic_any(TestException::new("adapt fails")) });
+          *adapter.lock().unwrap() = Some(reference);
+          failing_child()
+        }),
+        &Props::empty(),
+      );
+      *self.child.lock().unwrap() = Some(child);
+    }
+    Ok(())
+  }
+}
+
+#[test]
+fn an_anonymous_adapted_typed_child_whose_message_adapter_fails_is_stopped() {
+  let mut spec = FraktorSpec::new("AdapterAdaptionFailure");
+  let adapter = Arc::new(Mutex::new(None));
+  let child = Arc::new(Mutex::new(None));
+  let props = {
+    let adapter = Arc::clone(&adapter);
+    let child = Arc::clone(&child);
+    ClassicProps::new(move || AdapterParent { adapter: Arc::clone(&adapter), child: Arc::clone(&child) })
+  };
+  let parent = spec.system_mut().actor_of(props);
+  parent.tell("spawn", parent.no_sender());
+  spec.system_mut().run_until_idle();
+  let adapter = adapter.lock().unwrap().clone().expect("the child registered its adapter");
+  let child = child.lock().unwrap().clone().expect("the parent started its child");
+  adapter.tell(1);
+  spec.system_mut().run_until_idle();
+  assert!(is_terminated(&child), "a failure of the adapted child's message adapter stops the child");
   spec.terminate();
 }

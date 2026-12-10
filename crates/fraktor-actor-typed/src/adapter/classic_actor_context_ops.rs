@@ -41,8 +41,13 @@ pub trait ClassicActorContextOps {
   /// generates.
   ///
   /// Mirrors `ClassicActorContextOps.spawnAnonymous(behavior, props)`. The
-  /// child is placed under the classic default strategy: it does not fail to
-  /// its parent, since it stops itself when its behavior fails.
+  /// child stops itself when its behavior fails, and the kernel, which asks
+  /// an anonymous child's strategy at its start, is given the stopping
+  /// strategy for a failure that escapes the behavior, such as a panic of a
+  /// message adapter's function: Pekko hands that failure to the behavior's
+  /// supervision as `MessageAdaptionFailure` (`ActorAdapter.scala:202-215`),
+  /// which `Behaviors.supervise(..).onFailure(SupervisorStrategy.stop)`
+  /// answers by stopping the child.
   ///
   /// # Panics
   ///
@@ -108,7 +113,7 @@ fn to_classic<U>(other: &ActorRef<U>) -> ClassicActorRef {
 impl ClassicActorContextOps for ClassicActorContext<'_> {
   fn spawn_anonymous<T: Clone + Send + Sync + 'static>(&mut self, behavior: Behavior<T>, props: &Props) -> ActorRef<T> {
     let child =
-      self.actor_of_with_strategy(PropsAdapter::props(behavior, props), ClassicSupervisorStrategy::default_strategy());
+      self.actor_of_with_strategy(PropsAdapter::props(behavior, props), ClassicSupervisorStrategy::stopping_strategy());
     ActorRef::new(Arc::new(ClassicRef::new(child, self.dead_letters())))
   }
 
