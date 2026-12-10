@@ -194,6 +194,7 @@ module function_ref {
   action addRef(parent: int): bool = all {
     keepStopVars,
     stopper == -1,
+    nextRef < 8,
     aliveActors.contains(parent),
     lastAction' = AddRef({ parent: parent }),
     keepSenderVars,

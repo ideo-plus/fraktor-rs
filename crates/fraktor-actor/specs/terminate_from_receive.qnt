@@ -57,7 +57,22 @@ module terminate_from_receive {
     phase' = phase, requested' = requested, postStops' = postStops,
   }
 
-  action step = any { deliver, callTerminate, returnFromReceive, stopActor, complete }
+  action step = any {
+    deliver,
+    callTerminate,
+    returnFromReceive,
+    stopActor,
+    complete,
+    all {
+      phase == "returned",
+      not(requested) or completed,
+      phase' = phase,
+      requested' = requested,
+      postStops' = postStops,
+      completed' = completed,
+      log' = log,
+    },
+  }
 
   def seen(e: str): bool = log.indices().exists(i => log[i] == e)
   def before(a: str, b: str): bool =
