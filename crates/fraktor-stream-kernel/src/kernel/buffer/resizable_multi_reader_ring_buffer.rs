@@ -192,6 +192,22 @@ impl<T> ResizableMultiReaderRingBuffer<T> {
     drop(reclaimed);
   }
 
+  /// Drains and returns all buffered elements so callers can drop them outside locks.
+  pub fn clear_reclaiming(&mut self) -> Vec<T> {
+    let mut reclaimed = Vec::with_capacity(self.len());
+    let mask = self.slots.len() - 1;
+    while self.read_ix < self.write_ix {
+      let idx = (self.read_ix as usize) & mask;
+      if let Some(elem) = self.slots[idx].take() {
+        reclaimed.push(elem);
+      }
+      self.read_ix += 1;
+    }
+    self.cursors.clear();
+    self.pos_counts.clear();
+    reclaimed
+  }
+
   fn decrement_pos_count(&mut self, pos: u64) {
     if let Some(count) = self.pos_counts.get_mut(&pos) {
       if *count <= 1 {

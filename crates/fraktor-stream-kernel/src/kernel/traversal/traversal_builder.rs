@@ -210,8 +210,21 @@ impl TraversalBuilder {
     self.steps = wrapped;
   }
 
-  /// Imports another builder's steps into this builder.
+  /// Imports another builder's steps into this builder, remapping any `EnterIsland` IDs
+  /// so imported async islands never collide with existing island IDs.
   pub fn import_steps(&mut self, mut other: Self) {
+    let offset = self.next_island_id.saturating_sub(1);
+    let mut max_id = self.next_island_id.saturating_sub(1);
+    for step in &mut other.steps {
+      if let TraversalStep::EnterIsland(island_id) = step {
+        let remapped = island_id.saturating_add(offset);
+        *island_id = remapped;
+        if remapped > max_id {
+          max_id = remapped;
+        }
+      }
+    }
+    self.next_island_id = max_id.saturating_add(1);
     self.steps.append(&mut other.steps);
     self.wires.append(&mut other.wires);
     self.unwired_outs += other.unwired_outs;

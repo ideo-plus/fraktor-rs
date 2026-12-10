@@ -54,12 +54,18 @@ fn async_island_boundary_runs_replay() {
   assert_eq!(actor.active_shell_count(), 2);
   assert_eq!(actor.new_shell_count(), 0);
 
-  // Short-circuit SyncProcessingLimit=2: 2 steps hit limit, 3rd triggers resumePending
+  // Short-circuit SyncProcessingLimit=2: 2 steps hit limit, 3rd..5th queue with resumePending.
   actor.enqueue_short_circuit(10);
   actor.enqueue_short_circuit(11);
   assert_eq!(actor.current_limit(), 0);
   actor.enqueue_short_circuit(12);
+  actor.enqueue_short_circuit(13);
+  actor.enqueue_short_circuit(14);
   assert!(actor.is_resume_pending());
+  assert_eq!(actor.short_circuit_len(), 3);
+  actor.handle_resume();
+  assert!(actor.is_resume_pending(), "remaining queued item must re-arm resume_pending");
+  assert_eq!(actor.short_circuit_len(), 1);
   actor.handle_resume();
   assert!(!actor.is_resume_pending());
   assert_eq!(actor.short_circuit_len(), 0);

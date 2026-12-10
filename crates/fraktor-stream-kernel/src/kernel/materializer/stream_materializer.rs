@@ -22,10 +22,14 @@ use core::any::Any;
 use fraktor_stream_kernel_domain::traversal::{MatOpKind, MatStackDelta};
 use portable_atomic::{AtomicBool, Ordering};
 
-use super::{InterpreterSnapshot, LogicSnapshot, RetainedRegistry, StreamSnapshot};
+use super::{
+  retained_registry::{CleanupFn, TimeoutFn},
+  InterpreterSnapshot, LogicSnapshot, RetainedRegistry, StreamSnapshot,
+};
 use crate::kernel::{
-  attributes::{Attributes, StreamAttributes},
-  error::StreamError,
+  attributes::{Attributes, StreamAttributes, SubscriptionTimeoutAttribute},
+  boundary::FanoutPublisherBridge,
+  error::{AbruptTerminationError, StreamError},
   interpreter::ConnectionSnapshotState,
   sync::{Arc, LockCell, Weak},
   traversal::{IslandTracking, MatValue, Traversal, TraversalStep},
@@ -55,6 +59,10 @@ impl StreamMaterializer {
     {
       default_attributes = default_attributes.and(&buf_attr);
     }
+    default_attributes = default_attributes.and(&Attributes::from_attribute(SubscriptionTimeoutAttribute::new(
+      attributes.subscription_timeout_mode(),
+      attributes.subscription_timeout_millis(),
+    )));
     Self {
       attributes,
       default_attributes,
@@ -121,6 +129,45 @@ impl StreamMaterializer {
     drop(cleared);
   }
 
+  /// Advances all active subscription-timeout timers retained by this materializer to
+  /// `elapsed_millis`, firing any expired timeout hooks strictly outside internal locks.
+  pub fn advance_subscription_timeouts(&self, elapsed_millis: u64) {
+    self.registry.advance_timeouts(elapsed_millis);
+  }
+
+  /// Creates and retains a [`FanoutPublisherBridge`] configured from merged attributes
+  /// (`self.default_attributes().and(attrs)`), wiring both materializer `shutdown()` abort
+  /// and `advance_subscription_timeouts` monitoring.
+  pub fn create_fanout_publisher<T: Clone + Send + Sync + 'static>(
+    &self,
+    attrs: &Attributes,
+  ) -> Result<Arc<FanoutPublisherBridge<T>>, StreamError> {
+    let merged = self.default_attributes.and(attrs);
+    let stream_attrs = merged.to_stream_attributes();
+    let bridge = FanoutPublisherBridge::with_timeout(
+      stream_attrs.input_buffer().initial(),
+      stream_attrs.input_buffer().max(),
+      stream_attrs.subscription_timeout_mode(),
+      stream_attrs.subscription_timeout_millis(),
+    )?;
+    let weak_for_shutdown = Arc::downgrade(&bridge);
+    let on_shutdown: CleanupFn = Box::new(move || {
+      if let Some(b) = weak_for_shutdown.upgrade() {
+        b.fail_upstream(StreamError::from_error(AbruptTerminationError::new("StreamMaterializer shut down abruptly")));
+      }
+    });
+    let weak_for_timeout = Arc::downgrade(&bridge);
+    let timeout_fn: Box<dyn Fn(u64) + Send + Sync> = Box::new(move |elapsed_millis| {
+      if let Some(b) = weak_for_timeout.upgrade() {
+        b.check_timeout(elapsed_millis);
+      }
+    });
+    let on_timeout: TimeoutFn = Arc::from(timeout_fn);
+    let name = merged.name_lifted().unwrap_or_else(|| String::from("fanout-publisher"));
+    let _token = self.retain_boundary_with_timeout(name, bridge.clone(), Some(on_shutdown), Some(on_timeout));
+    Ok(bridge)
+  }
+
   /// Returns `true` if this materializer has been shut down
   /// (`PhasedFusingActorMaterializer.scala:450`).
   #[must_use]
@@ -171,11 +218,19 @@ impl StreamMaterializer {
     }
     let mut attr_stack = alloc::vec![self.default_attributes.clone()];
     let mut island_tracking = IslandTracking::new();
+    let mut wired_slot_islands: Vec<u32> = Vec::new();
     let mut mat_stack: Vec<MatValue> = Vec::new();
     let mut depth: u32 = 0;
 
     for step in traversal.steps() {
-      depth = self.execute_traversal_step(step, depth, &mut attr_stack, &mut island_tracking, &mut mat_stack)?;
+      depth = self.execute_traversal_step(
+        step,
+        depth,
+        &mut attr_stack,
+        &mut island_tracking,
+        &mut wired_slot_islands,
+        &mut mat_stack,
+      )?;
     }
 
     if self.is_shutdown() {
@@ -196,24 +251,25 @@ impl StreamMaterializer {
     depth: u32,
     attr_stack: &mut Vec<Attributes>,
     island_tracking: &mut IslandTracking,
+    wired_slot_islands: &mut Vec<u32>,
     mat_stack: &mut Vec<MatValue>,
   ) -> Result<u32, StreamError> {
     match step {
       | TraversalStep::MaterializeAtomic { inlets, input_offset, factory, .. } => {
         let next_depth = MatStackDelta::apply_delta(depth, MatOpKind::MaterializeAtomic)
           .ok_or_else(|| StreamError::from_message("matValueStack overflow"))?;
-        let base_slot = island_tracking.global_offset();
+        let base_slot = wired_slot_islands.len();
+        let current_island = island_tracking.current_island().island_id;
         for _ in 0..*inlets {
           let _local_slot = island_tracking.wire_in()?;
+          wired_slot_islands.push(current_island);
         }
-        if *inlets > 0 && *input_offset != -1 {
-          let target = if *input_offset >= 0 {
-            base_slot.saturating_add(*input_offset as u32)
-          } else {
-            base_slot.saturating_sub(input_offset.unsigned_abs() as u32)
-          };
-          if target < island_tracking.global_offset() {
-            let _locality = island_tracking.wire_out(target)?;
+        if *inlets > 0 {
+          let target_idx = (base_slot as isize) + *input_offset;
+          if target_idx >= 0 {
+            if let Some(&upstream_island) = wired_slot_islands.get(target_idx as usize) {
+              let _locality = island_tracking.wire_out(upstream_island)?;
+            }
           }
         }
         let current_attrs = attr_stack.last().unwrap_or(&self.default_attributes);
@@ -277,13 +333,29 @@ impl StreamMaterializer {
     }
   }
 
+  /// Returns a weak handle to the internal retention registry for `RetainedPublisher`.
+  #[must_use]
+  pub(crate) fn registry_weak(&self) -> Weak<RetainedRegistry> {
+    Arc::downgrade(&self.registry)
+  }
+
   /// Retains `resource` with a shutdown abort hook and live [`StreamSnapshot`] tied to
   /// its lifecycle until released via `(Weak<RetainedRegistry>, token)` or `shutdown()`.
   pub(crate) fn retain_boundary(
     &self,
     stream_name: String,
     resource: Arc<dyn Any + Send + Sync>,
-    on_shutdown: Option<Box<dyn FnOnce() + Send>>,
+    on_shutdown: Option<CleanupFn>,
+  ) -> (Weak<RetainedRegistry>, u64) {
+    self.retain_boundary_with_timeout(stream_name, resource, on_shutdown, None)
+  }
+
+  fn retain_boundary_with_timeout(
+    &self,
+    stream_name: String,
+    resource: Arc<dyn Any + Send + Sync>,
+    on_shutdown: Option<CleanupFn>,
+    on_timeout: Option<TimeoutFn>,
   ) -> (Weak<RetainedRegistry>, u64) {
     let snap = StreamSnapshot::new(
       stream_name.clone(),
@@ -296,19 +368,24 @@ impl StreamMaterializer {
     );
     let snap_id = self.register_stream_snapshot(snap);
     let snapshots_weak = Arc::downgrade(&self.snapshots);
-    let on_release: Box<dyn FnOnce() + Send> = Box::new(move || {
+    let on_release: CleanupFn = Box::new(move || {
       if let Some(snaps) = snapshots_weak.upgrade() {
         let removed = snaps.with(|reg| reg.entries.remove(&snap_id));
         drop(removed);
       }
     });
-    let token = self.registry.retain_with_hooks(resource, on_shutdown, Some(on_release));
-    (Arc::downgrade(&self.registry), token)
-  }
-
-  /// Retains `resource` until released via the returned `(Weak<RetainedRegistry>, token)` or drop.
-  pub(crate) fn retain(&self, resource: Arc<dyn Any + Send + Sync>) -> (Weak<RetainedRegistry>, u64) {
-    self.retain_boundary(String::from("stream-boundary"), resource, None)
+    match self.registry.try_retain_with_hooks(resource, on_shutdown, Some(on_release), on_timeout) {
+      | Ok(token) => (Arc::downgrade(&self.registry), token),
+      | Err((sh, rel)) => {
+        if let Some(hook) = sh {
+          hook();
+        }
+        if let Some(release_hook) = rel {
+          release_hook();
+        }
+        (Arc::downgrade(&self.registry), 0)
+      },
+    }
   }
 }
 

@@ -148,9 +148,7 @@ impl<Out: Send + 'static> Source<Out> {
         if mat.is_shutdown() {
           return shutdown_rejected_publisher();
         }
-        let holder: Box<dyn core::any::Any + Send + Sync> = Box::new(publisher.clone());
-        let (registry, token) = mat.retain(Arc::from(holder));
-        let wrapped: Box<dyn Publisher<Out>> = Box::new(RetainedPublisher::new(publisher, registry, token));
+        let wrapped: Box<dyn Publisher<Out>> = Box::new(RetainedPublisher::new(publisher, mat.registry_weak()));
         Arc::from(wrapped)
       }),
     }

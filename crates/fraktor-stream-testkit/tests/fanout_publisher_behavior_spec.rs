@@ -19,14 +19,15 @@
 extern crate fraktor_actor;
 
 use std::sync::{
-  atomic::{AtomicUsize, Ordering},
-  Arc,
+  atomic::{AtomicBool, AtomicUsize, Ordering},
+  Arc, Mutex,
 };
 
 use fraktor_stream_kernel::kernel::{
-  attributes::SubscriptionTimeoutMode,
-  boundary::{FanoutPublisherBridge, Publisher},
+  attributes::{Attributes, StreamAttributes, SubscriptionTimeoutMode},
+  boundary::{FanoutPublisherBridge, Publisher, Subscriber, Subscription},
   error::{AbruptTerminationError, SpecViolationError, StreamError, SubscriptionTimeoutError},
+  materializer::StreamMaterializer,
 };
 use fraktor_stream_testkit::testkit::{SubscriberEvent, TestSubscriber};
 
@@ -224,11 +225,37 @@ fn shut_down_late_subscribers_normally_after_buffered_active_subscribers_drain_c
 
 #[test]
 fn shut_down_normally_when_last_subscriber_cancels_or_fails_downstream() {
+  struct FailingDownstreamSubscriber {
+    sub: Mutex<Option<Arc<dyn Subscription>>>,
+  }
+
+  impl Subscriber<i32> for FailingDownstreamSubscriber {
+    fn on_subscribe(&self, subscription: Arc<dyn Subscription>) {
+      *self.sub.lock().unwrap() = Some(subscription.clone());
+      subscription.request(1);
+    }
+
+    fn on_next(&self, _element: i32) {
+      if let Some(sub) = self.sub.lock().unwrap().take() {
+        sub.cancel();
+      }
+    }
+
+    fn on_error(&self, _error: StreamError) {}
+    fn on_complete(&self) {}
+  }
+
   let bridge = FanoutPublisherBridge::<i32>::new(4, 16, SubscriptionTimeoutMode::Cancel).unwrap();
-  let s = TestSubscriber::probe();
-  bridge.subscribe(s.clone());
-  s.expect_subscription();
-  s.cancel();
+  let upstream_cancelled = Arc::new(AtomicBool::new(false));
+  let flag = upstream_cancelled.clone();
+  bridge.set_upstream_cancel_hook(move || {
+    flag.store(true, Ordering::SeqCst);
+  });
+
+  let failing_sub: Arc<dyn Subscriber<i32>> = Arc::new(FailingDownstreamSubscriber { sub: Mutex::new(None) });
+  bridge.subscribe(failing_sub);
+  assert!(bridge.push_upstream(1));
+  assert!(upstream_cancelled.load(Ordering::SeqCst), "downstream failure must cancel upstream");
   assert!(bridge.is_stage_completed());
 
   // Terminal immutability: a later fail_upstream must not overwrite completed state.
@@ -245,12 +272,20 @@ fn shut_down_normally_when_last_subscriber_cancels_or_fails_downstream() {
 
 #[test]
 fn fail_with_subscription_timeout_exception_on_subscriber_timeout() {
-  let bridge = FanoutPublisherBridge::<i32>::with_timeout(4, 16, SubscriptionTimeoutMode::Cancel, 100).unwrap();
+  let attrs = StreamAttributes::defaults()
+    .with_subscription_timeout_mode(SubscriptionTimeoutMode::Cancel)
+    .with_subscription_timeout_millis(100);
+  let mat = StreamMaterializer::new(attrs);
+  let bridge = mat.create_fanout_publisher::<i32>(&Attributes::none()).unwrap();
   assert_eq!(bridge.timeout_millis(), 100);
-  bridge.check_timeout(99);
+  assert!(bridge.push_upstream(1));
+  assert_eq!(bridge.buffered_len(), 1);
+
+  mat.advance_subscription_timeouts(99);
   assert!(!bridge.is_stage_failed());
-  bridge.check_timeout(100);
+  mat.advance_subscription_timeouts(100);
   assert!(bridge.is_stage_failed());
+  assert_eq!(bridge.buffered_len(), 0, "failed bridge with no subscribers must reclaim buffered elements");
 
   let late = TestSubscriber::probe();
   bridge.subscribe(late.clone());
@@ -265,7 +300,8 @@ fn fail_with_subscription_timeout_exception_on_subscriber_timeout() {
 fn continue_accepting_subscribers_after_warn_termination_timeout() {
   let bridge = FanoutPublisherBridge::<i32>::with_timeout(4, 16, SubscriptionTimeoutMode::Warn, 50).unwrap();
   bridge.check_timeout(50);
-  assert_eq!(bridge.warn_count(), 1);
+  bridge.check_timeout(51);
+  assert_eq!(bridge.warn_count(), 1, "Warn timeout must fire only once");
   assert!(!bridge.is_stage_failed());
 
   let s = TestSubscriber::probe();
@@ -278,12 +314,13 @@ fn continue_accepting_subscribers_after_warn_termination_timeout() {
 
 #[test]
 fn fail_active_and_late_subscribers_on_abrupt_materializer_shutdown() {
-  let bridge = FanoutPublisherBridge::<i32>::new(4, 16, SubscriptionTimeoutMode::Cancel).unwrap();
+  let mat = StreamMaterializer::defaults();
+  let bridge = mat.create_fanout_publisher::<i32>(&Attributes::none()).unwrap();
   let active = TestSubscriber::probe();
   bridge.subscribe(active.clone());
   active.expect_subscription();
 
-  bridge.fail_upstream(StreamError::from_error(AbruptTerminationError::new("materializer-shutdown")));
+  mat.shutdown();
   match active.expect_event() {
     | SubscriberEvent::OnError(err) => assert!(err.downcast_ref::<AbruptTerminationError>().is_some()),
     | _ => panic!("expected AbruptTerminationError"),
@@ -302,29 +339,35 @@ fn assert_invalid_request_zero_and_reentrant_clone_drop_outside_lock() {
   struct ReentrantPayload {
     bridge: Arc<FanoutPublisherBridge<ReentrantPayload>>,
     clones: Arc<AtomicUsize>,
-    drops: Arc<AtomicUsize>,
+    original_drops: Arc<AtomicUsize>,
+    is_original: bool,
   }
 
   impl Clone for ReentrantPayload {
     fn clone(&self) -> Self {
-      // Re-entering bridge lock inside Clone::clone would deadlock if called under LockCell::with.
       let _ = self.bridge.buffered_len();
       self.clones.fetch_add(1, Ordering::Relaxed);
-      Self { bridge: self.bridge.clone(), clones: self.clones.clone(), drops: self.drops.clone() }
+      Self {
+        bridge: self.bridge.clone(),
+        clones: self.clones.clone(),
+        original_drops: self.original_drops.clone(),
+        is_original: false,
+      }
     }
   }
 
   impl Drop for ReentrantPayload {
     fn drop(&mut self) {
-      // Re-entering bridge lock inside Drop::drop would deadlock if dropped under LockCell::with.
       let _ = self.bridge.buffered_len();
-      self.drops.fetch_add(1, Ordering::Relaxed);
+      if self.is_original {
+        self.original_drops.fetch_add(1, Ordering::Relaxed);
+      }
     }
   }
 
   let bridge = FanoutPublisherBridge::<ReentrantPayload>::new(4, 16, SubscriptionTimeoutMode::Cancel).unwrap();
   let clones = Arc::new(AtomicUsize::new(0));
-  let drops = Arc::new(AtomicUsize::new(0));
+  let original_drops = Arc::new(AtomicUsize::new(0));
   let s1 = TestSubscriber::probe();
   let s2 = TestSubscriber::probe();
   bridge.subscribe(s1.clone());
@@ -335,15 +378,25 @@ fn assert_invalid_request_zero_and_reentrant_clone_drop_outside_lock() {
   assert!(bridge.push_upstream(ReentrantPayload {
     bridge: bridge.clone(),
     clones: clones.clone(),
-    drops: drops.clone(),
+    original_drops: original_drops.clone(),
+    is_original: true,
   }));
   s1.request(1);
   assert!(matches!(s1.expect_event(), SubscriberEvent::OnNext(_)));
+  assert_eq!(original_drops.load(Ordering::Relaxed), 0, "original stays in ring while s2 still holds cursor");
   s2.request(0);
   match s2.expect_event() {
     | SubscriberEvent::OnError(err) => assert!(err.downcast_ref::<SpecViolationError>().is_some()),
     | _ => panic!("expected SpecViolationError"),
   }
   assert!(clones.load(Ordering::Relaxed) >= 1);
-  assert!(drops.load(Ordering::Relaxed) >= 1);
+  assert_eq!(original_drops.load(Ordering::Relaxed), 1, "original value must be reclaimed and dropped outside lock");
+
+  let small = FanoutPublisherBridge::<i32>::new(2, 2, SubscriptionTimeoutMode::Cancel).unwrap();
+  let holder = TestSubscriber::probe();
+  small.subscribe(holder.clone());
+  holder.expect_subscription();
+  assert!(small.try_push_upstream(10).is_ok());
+  assert!(small.try_push_upstream(20).is_ok());
+  assert_eq!(small.try_push_upstream(30), Err(30));
 }

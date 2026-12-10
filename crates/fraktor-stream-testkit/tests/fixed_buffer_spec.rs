@@ -185,19 +185,20 @@ fn produce_bounded_buffers_when_capacity_exceeds_max_fixed_buffer_size() {
 
 #[test]
 fn produce_fixed_size_buffers_when_capacity_below_max_fixed_buffer_size() {
-  let pow2 = BufferFactory::create::<u32>(16, 128).unwrap();
-  assert!(pow2.is_power_of_two_fixed());
-  let modulo = BufferFactory::create::<u32>(15, 128).unwrap();
+  let default_max = MaxFixedBufferSizeAttribute::DEFAULT_SIZE;
+  let modulo = BufferFactory::create::<u32>(1_000, default_max).unwrap();
   assert!(modulo.is_modulo_fixed());
+  let pow2 = BufferFactory::create::<u32>(1_024, default_max).unwrap();
+  assert!(pow2.is_power_of_two_fixed());
 }
 
 #[test]
 fn produce_fixed_size_buffers_when_max_fixed_buffer_size_below_bounded_buffer_size() {
-  // Pekko `FixedBufferSpec.scala:152`: when `size <= max_fixed_buffer_size` even if small,
-  // FixedSizeBuffer is used.
-  assert!(BufferFactory::create::<u32>(0, 8).is_err());
-  let small_pow2 = BufferFactory::create::<u32>(8, 8).unwrap();
-  assert!(small_pow2.is_power_of_two_fixed());
-  let small_mod = BufferFactory::create::<u32>(7, 8).unwrap();
+  // Pekko `FixedBufferSpec.scala:152-156`: capacities `<= FIXED_QUEUE_SIZE` (128) still produce
+  // `FixedSizeBuffer` even when `size > max_fixed_buffer_size` (e.g. capacity 10 with max 9).
+  assert!(BufferFactory::create::<u32>(0, 9).is_err());
+  let small_mod = BufferFactory::create::<u32>(10, 9).unwrap();
   assert!(small_mod.is_modulo_fixed());
+  let small_pow2 = BufferFactory::create::<u32>(16, 9).unwrap();
+  assert!(small_pow2.is_power_of_two_fixed());
 }
