@@ -26,8 +26,10 @@ use std::{
 
 use fraktor_testkit::metrics_kit::{ConsoleReporter, Metric, MetricKey, MetricsKit, MetricsKitSettings};
 
+#[cfg(unix)]
 use std::env;
 use std::error;
+#[cfg(unix)]
 use std::fs;
 use std::thread;
 const NL: &str = if cfg!(windows) { "\r\n" } else { "\n" };

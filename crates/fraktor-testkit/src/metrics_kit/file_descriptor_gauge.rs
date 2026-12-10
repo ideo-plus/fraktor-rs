@@ -24,9 +24,11 @@ use crate::metrics_kit::{console_reporter::FileDescriptorReading, FileDescriptor
 #[path = "file_descriptor_gauge_test.rs"]
 mod tests;
 
-/// Which file descriptor value a gauge reads.
+#[cfg(unix)]
 use std::fs;
 use std::io::Result;
+
+/// Which file descriptor value a gauge reads.
 #[derive(Clone, Copy)]
 enum FileDescriptorKind {
   Open,
