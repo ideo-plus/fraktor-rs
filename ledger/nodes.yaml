@@ -2522,8 +2522,8 @@ nodes:
       approved_at: '2026-12-07'
     - name: testFirstCompletedOf
       reason: v2.0.0 CompletionStagesTests.java:63-79。目的：複数 CompletionStage のうち最初に完了した値を返すことを保証する。Rust
-        での達成：JVM CompletionStage 用汎用コンビネータ（after との競合自体は java_api_exclusion_equivalents_test.rs:112 で検証）
-      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:112（after_waits_for_delay_so_immediate_future_wins_race）
+        での達成：JVM CompletionStage 用汎用コンビネータ（after との競合自体は java_api_exclusion_equivalents_test.rs:110 で検証）
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:110（after_waits_for_delay_so_immediate_future_wins_race）
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
     - name: testFold
@@ -5086,7 +5086,7 @@ nodes:
     - name: testCSAfterDuration
       reason: v2.0.0 PatternsTest.java:548-567。目的：遅延付き after が遅延満了まで未完了を保ち即時完了 future が競合勝ちすること（Java CompletionStage
         版）。Rust での達成：現行 main にあった遅延未満了検証の穴を代替試験で補完済み
-      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:112（after_waits_for_delay_so_immediate_future_wins_race）
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:110（after_waits_for_delay_so_immediate_future_wins_race）
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
     - name: testCSGracefulStop
@@ -5443,7 +5443,7 @@ nodes:
     - name: shouldMatchByClass
       reason: v2.0.0 ReceiveBuilderTest.java:67-77。目的：指定した具象型のみに一致してハンドラを呼ぶことを保証する。Rust での達成：Message::downcast_ref::<Msg1>()
         が具象型一致を型安全に判定する
-      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:139（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
     - name: shouldMatchBySubclass
@@ -5468,37 +5468,37 @@ nodes:
     - name: shouldMatchByPredicate
       reason: v2.0.0 ReceiveBuilderTest.java:147-166。目的：型一致に述語ガードを重ね条件を満たすメッセージのみ処理することを保証する。Rust での達成：downcast_ref::<Msg2>().is_some_and(|m|
         m.value == "foo") や match ガードで表現する
-      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:139（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
     - name: shouldMatchByExternalPredicate
       reason: v2.0.0 ReceiveBuilderTest.java:172-182。目的：外部述語で分岐できることを保証する。Rust での達成：if self.external_enabled
         ガードで直接表現する
-      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:139（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
     - name: shouldMatchEquals
       reason: v2.0.0 ReceiveBuilderTest.java:184-208。目的：値の等値性で分岐できることを保証する。Rust での達成：PartialEq と downcast_ref::<i32>()
         == Some(&17) で直接表現する
-      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:139（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
     - name: shouldMatchAny
       reason: v2.0.0 ReceiveBuilderTest.java:210-227。目的：先行ルールに一致しない全メッセージをフォールバック腕で受けられることを保証する。Rust での達成：match
         / else のフォールバック腕で直接表現する
-      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:178（receive_fallback_arm_handles_any_unmatched_message）
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
     - name: shouldMatchUnchecked
       reason: v2.0.0 ReceiveBuilderTest.java:229-243。目的：Java 型消去された List.class を List<String> として受けることを保証する。Rust
         での達成：ジェネリクスが単相化され TypeId::of::<Vec<String>>() が型引数を保持するため未検査キャスト自体が不要
-      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:139（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
     - name: shouldThrowWhenUncheckedWithWrongTypes
       reason: v2.0.0 ReceiveBuilderTest.java:245-258。目的：誤った型ペアの matchUnchecked を実行時に拒むことを保証する。Rust での達成：未検査キャストを許さず
         downcast_ref::<Vec<String>>() が Vec<i32> に対し None を返して unhandled へ安全に落とす
-      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:139（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
   rust:

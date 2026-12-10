@@ -94,8 +94,6 @@ impl Actor for DispatchingActor {
       Some("match 17")
     } else if message.downcast_ref::<Vec<String>>().is_some() {
       Some("match Vec<String>")
-    } else if message.downcast_ref::<String>().is_some() {
-      Some("match any string")
     } else {
       None
     };
@@ -158,13 +156,44 @@ fn receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch() 
   probe.send(&actor, vec!["foo".to_owned()]);
   probe.expect_msg("match Vec<String>");
 
-  probe.send(&actor, "fallback".to_owned());
-  probe.expect_msg("match any string");
-
   probe.send(&actor, vec![1_i32, 2_i32]);
   let unhandled: UnhandledMessage = unhandled_probe.expect_msg_type();
   assert_eq!(unhandled.message().downcast_ref::<Vec<i32>>(), Some(&vec![1_i32, 2_i32]));
   assert_eq!(unhandled.recipient(), &actor);
+
+  spec.terminate();
+}
+
+struct FallbackActor;
+
+impl Actor for FallbackActor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
+    let reply = if message.downcast_ref::<Msg1>().is_some() { "match Msg1" } else { "match any" };
+    context.sender().tell(reply, context.self_ref());
+    Ok(())
+  }
+}
+
+#[test]
+fn receive_fallback_arm_handles_any_unmatched_message() {
+  let mut spec = FraktorSpec::new("JavaApiExclusionFallback");
+  let actor = spec.system_mut().actor_of(Props::new(|| FallbackActor));
+  let mut probe = TestProbe::new(spec.system_mut());
+
+  probe.send(&actor, Msg1);
+  probe.expect_msg("match Msg1");
+
+  probe.send(&actor, Msg2 { value: "foo" });
+  probe.expect_msg("match any");
+
+  probe.send(&actor, "hello".to_owned());
+  probe.expect_msg("match any");
+
+  probe.send(&actor, 42_i32);
+  probe.expect_msg("match any");
+
+  probe.send(&actor, vec![1_i32, 2_i32]);
+  probe.expect_msg("match any");
 
   spec.terminate();
 }
