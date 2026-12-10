@@ -18,6 +18,10 @@
 
 use core::time::Duration;
 
+#[cfg(test)]
+#[path = "receive_timeout_task_test.rs"]
+mod tests;
+
 /// What the one scheduled firing of a receive timeout is doing.
 ///
 /// Mirrors the `task` of Pekko's `dungeon.ReceiveTimeout.State`: a

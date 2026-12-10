@@ -16,6 +16,10 @@
 
 //! Next candidate action for one tick of a tail-chopping request.
 
+#[cfg(test)]
+#[path = "tail_chopping_step_test.rs"]
+mod tests;
+
 /// The action decided by [`TailChoppingSchedule`](super::TailChoppingSchedule)
 /// when the initial send or an interval tick fires.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

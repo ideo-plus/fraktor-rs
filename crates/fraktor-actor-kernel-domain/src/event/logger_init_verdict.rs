@@ -18,6 +18,10 @@
 
 use super::LoggerInitReply;
 
+#[cfg(test)]
+#[path = "logger_init_verdict_test.rs"]
+mod tests;
+
 /// The verdict `LoggingBus.addLogger` reaches from a logger's reply to
 /// `InitializeLogger` (`event/Logging.scala:224-241`, Issue #1925).
 #[derive(Clone, Copy)]

@@ -20,6 +20,11 @@ mod dispatcher_lookup_verdict;
 mod dispatcher_ref;
 mod dispatcher_selection;
 
+#[cfg(test)]
+mod dispatcher_ref_test;
+#[cfg(test)]
+mod dispatcher_selection_test;
+
 pub use dispatcher_lookup_verdict::DispatcherLookupVerdict;
 pub use dispatcher_ref::DispatcherRef;
 pub use dispatcher_selection::DispatcherSelection;
