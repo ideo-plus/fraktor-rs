@@ -16,7 +16,7 @@
 
 //! The signals a behavior receives.
 
-use crate::behavior::{ChildFailed, Terminated};
+use crate::behavior::{ChildFailed, MessageAdaptionFailure, Terminated};
 
 /// A notification about the life of the actor or of the actors it watches.
 ///
@@ -31,6 +31,9 @@ pub enum Signal {
   Terminated(Terminated),
   /// A child actor stopped because it failed. Mirrors `ChildFailed`.
   ChildFailed(ChildFailed),
+  /// A message adapter failed to adapt a message, or the actor was sent a
+  /// message of another type. Mirrors `MessageAdaptionFailure`.
+  MessageAdaptionFailure(MessageAdaptionFailure),
 }
 
 impl Signal {
@@ -42,7 +45,7 @@ impl Signal {
     match self {
       | Self::Terminated(terminated) => Some(terminated),
       | Self::ChildFailed(child_failed) => Some(child_failed.terminated()),
-      | Self::PreRestart | Self::PostStop => None,
+      | Self::PreRestart | Self::PostStop | Self::MessageAdaptionFailure(_) => None,
     }
   }
 }

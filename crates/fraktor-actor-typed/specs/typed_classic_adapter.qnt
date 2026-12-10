@@ -412,8 +412,10 @@ module typed_classic_adapter {
     }
   }
 
-  // A raw message of another type fails `adapted`; its supervisor, the
-  // user guardian, restarts it. The children keep running and are restarted
+  // A classic sibling of `adapted` fails, and the all-for-one strategy of
+  // their classic parent restarts `adapted` too: started through the
+  // adapter, `adapted` stops on a failure of its own, a raw message of
+  // another type included (#2316). The children keep running and are restarted
   // with it, as a recreated cell restarts its surviving children; the
   // parent still knows which of them are typed, as Pekko tells them by the
   // class of their actor; the failures it recorded belong to the instance

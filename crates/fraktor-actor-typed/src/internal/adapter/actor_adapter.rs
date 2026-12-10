@@ -35,13 +35,13 @@ use fraktor_actor_typed_domain::behavior::NextBehaviorStep;
 
 use crate::{
   actor_ref::ActorRef,
-  behavior::{Behavior, Behaviors, ChildFailed, Signal, Terminated},
+  behavior::{Behavior, Behaviors, ChildFailed, MessageAdaptionFailure, Signal, Terminated},
   internal::{
     adapter::{
       ActorAdapterState, ActorContextAdapter, AdaptMessage, AdaptWithRegisteredMessageAdapter, CarriedMessage,
       ClassicRef, ErasedWatchMessage, KernelActorLogger, SupervisionRegistry,
     },
-    supervision::{SupervisorSignal, TypedActorFailedError},
+    supervision::{FailureMatcher, SupervisorSignal, TypedActorFailedError},
     timer::{ActorTimersHandle, TimerMsg},
   },
   props::{MailboxSelector, Props as TypedProps},
@@ -67,6 +67,10 @@ use crate::{
 /// actor sent as it is, and stops itself when its behavior fails instead of
 /// failing to its parent, as Pekko's `ActorAdapter` does with
 /// `rethrowTypedFailure = false`.
+///
+/// A message adapter's function that fails, and a message of another type,
+/// are handed to the behavior as [`MessageAdaptionFailure`], whose default
+/// handling fails the behavior under its own supervision.
 pub(crate) struct ActorAdapter<T: 'static> {
   behavior: Behavior<T>,
   on_failure: Option<Behavior<T>>,
@@ -177,12 +181,38 @@ impl<T: Send + 'static> ActorAdapter<T> {
       .or_else(|| self.state.message_adapters.iter().find(|(ty, _)| *ty == TypeId::of::<Box<dyn Any + Send>>()))
       .map(|(_, f)| Arc::clone(f));
     if let Some(adapt) = adapter {
-      let adapted = adapt(payload);
-      self.handle_any_message(classic, adapted)?;
+      self.with_safely_adapted(classic, move || adapt(payload), Self::handle_any_message)?;
     } else {
       classic.unhandled(CarriedMessage::new(payload));
     }
     Ok(())
+  }
+
+  /// Runs `adapt`, and hands what it returns to `body`, or its failure to the
+  /// behavior as [`MessageAdaptionFailure`].
+  ///
+  /// Mirrors `ActorAdapter.withSafelyAdapted` (`ActorAdapter.scala:202-222`):
+  /// the failure goes through the signal handlers, so the behavior's
+  /// supervision decides what it does. A failure is caught where the
+  /// execution host can catch a panic, as `Behaviors::supervise` catches one.
+  fn with_safely_adapted<U>(
+    &mut self,
+    classic: &mut ClassicActorContext<'_>,
+    adapt: impl FnOnce() -> U,
+    body: impl FnOnce(&mut Self, &mut ClassicActorContext<'_>, U) -> Result<(), ActorError>,
+  ) -> Result<(), ActorError> {
+    match FailureMatcher::run_intercepted(|| Ok(adapt())) {
+      | Ok(adapted) => body(self, classic, adapted),
+      | Err(exception) => self.adaption_failed(classic, exception),
+    }
+  }
+
+  fn adaption_failed(
+    &mut self,
+    classic: &mut ClassicActorContext<'_>,
+    exception: ActorError,
+  ) -> Result<(), ActorError> {
+    self.handle_signal(classic, &Signal::MessageAdaptionFailure(MessageAdaptionFailure::new(exception)))
   }
 
   fn handle_signal(&mut self, classic: &mut ClassicActorContext<'_>, signal: &Signal) -> Result<(), ActorError> {
@@ -362,16 +392,14 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
         classic.remove_function_ref(&reply);
       }
       if let Some(run) = adapt.take() {
-        let adapted = run();
-        self.handle_message(classic, adapted)?;
+        self.with_safely_adapted(classic, run, Self::handle_message)?;
       }
     } else if let Some(adapt) = message.downcast_ref::<AdaptMessage<Box<dyn Any + Send>>>() {
       if let Some(reply) = adapt.take_completed_reply() {
         classic.remove_function_ref(&reply);
       }
       if let Some(run) = adapt.take() {
-        let adapted = run();
-        self.handle_any_message(classic, adapted)?;
+        self.with_safely_adapted(classic, run, Self::handle_any_message)?;
       }
     } else if let Some(registered) = message.downcast_ref::<AdaptWithRegisteredMessageAdapter>() {
       if let Some(payload) = registered.take() {
@@ -392,7 +420,13 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
           if let Some(message) = self.classic_message.and_then(|read| read(&message)) {
             self.handle_message(classic, message)?;
           } else {
-            panic!("a typed actor cannot handle a message of type {}", message.payload_type_name());
+            // Pekko's cast of a message of another class fails inside the
+            // behavior, under its supervision.
+            let exception = ActorError::message(format!(
+              "a typed actor cannot handle a message of type {}",
+              message.payload_type_name()
+            ));
+            self.adaption_failed(classic, exception)?;
           }
         },
       }
