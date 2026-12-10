@@ -142,6 +142,13 @@ inductive lifecycle.stage_outcome.StageOutcome where
 | Complete : lifecycle.stage_outcome.StageOutcome
 | Fail : lifecycle.stage_outcome.StageOutcome
 
+/-- [fraktor_stream_kernel_domain::lifecycle::delayed_cancellation::DelayedCancellation]
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/delayed_cancellation.rs', lines 20:0-25:1
+    Visibility: public -/
+structure lifecycle.delayed_cancellation.DelayedCancellation where
+  pending : Bool
+  terminated : Bool
+
 /-- [fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::EmittingLifecycleState]
     Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 21:0-30:1
     Visibility: public -/
@@ -150,6 +157,12 @@ structure lifecycle.emitting_lifecycle_state.EmittingLifecycleState where
   deferred_complete : Bool
   out_closed : Bool
   out_failed : Bool
+
+/-- [fraktor_stream_kernel_domain::lifecycle::first_element_gate::FirstElementGate]
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/first_element_gate.rs', lines 20:0-23:1
+    Visibility: public -/
+structure lifecycle.first_element_gate.FirstElementGate where
+  armed : Bool
 
 /-- [fraktor_stream_kernel_domain::lifecycle::shutdown_counter::ShutdownCounter]
     Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/shutdown_counter.rs', lines 21:0-26:1
@@ -223,6 +236,20 @@ inductive port.port_event.PortEvent where
 | Fail : port.port_event.PortEvent
 | PushThenClose : port.port_event.PortEvent
 | NoEvent : port.port_event.PortEvent
+
+/-- [fraktor_stream_kernel_domain::supervision::recover_budget_error::RecoverBudgetError]
+    Source: 'crates/fraktor-stream-kernel-domain/src/supervision/recover_budget_error.rs', lines 22:0-25:1
+    Visibility: public -/
+@[discriminant isize]
+inductive supervision.recover_budget_error.RecoverBudgetError where
+| Exhausted : supervision.recover_budget_error.RecoverBudgetError
+
+/-- [fraktor_stream_kernel_domain::supervision::recover_with_budget::RecoverWithBudget]
+    Source: 'crates/fraktor-stream-kernel-domain/src/supervision/recover_with_budget.rs', lines 24:0-29:1
+    Visibility: public -/
+structure supervision.recover_with_budget.RecoverWithBudget where
+  max_retries : Std.I32
+  attempts : Std.I32
 
 /-- [fraktor_stream_kernel_domain::supervision::supervision_directive::SupervisionDirective]
     Source: 'crates/fraktor-stream-kernel-domain/src/supervision/supervision_directive.rs', lines 21:0-28:1

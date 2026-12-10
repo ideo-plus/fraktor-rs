@@ -18,16 +18,22 @@
 
 mod graph_interpreter_spec_kit;
 mod interpreter_test_event;
+mod linear_stream_probe;
+mod probe_signal;
 mod publisher_event;
 mod subscriber_event;
 mod test_publisher;
 mod test_sink;
 mod test_subscriber;
+mod upstream_signal;
 
 pub use graph_interpreter_spec_kit::GraphInterpreterSpecKit;
 pub use interpreter_test_event::InterpreterTestEvent;
+pub use linear_stream_probe::LinearStreamProbe;
+pub use probe_signal::ProbeSignal;
 pub use publisher_event::PublisherEvent;
 pub use subscriber_event::SubscriberEvent;
 pub use test_publisher::TestPublisher;
 pub use test_sink::TestSink;
 pub use test_subscriber::TestSubscriber;
+pub use upstream_signal::UpstreamSignal;

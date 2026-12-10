@@ -22,7 +22,7 @@ use core::any::Any;
 use fraktor_actor_port::execution_host;
 use fraktor_stream_kernel_domain::lifecycle::{EmittingLifecycleState, ShutdownCounter};
 
-use super::{InHandler, OutHandler, StageContext};
+use super::{deferred_cancel::DeferredCancel, CancellationStrategy, InHandler, OutHandler, StageContext};
 use crate::kernel::{error::StreamError, supervision::SupervisionDecider};
 
 type PreStartHook = Box<dyn FnOnce(&mut StageContext<'_>) -> Result<(), StreamError> + Send>;
@@ -35,6 +35,8 @@ pub(crate) type StagePartsMut<'a> = (
   &'a mut [EmittingLifecycleState],
   &'a mut [Option<Box<dyn Any + Send>>],
   &'a mut [VecDeque<EmitIter>],
+  CancellationStrategy,
+  &'a mut Vec<DeferredCancel>,
 );
 
 /// Holds handlers, connection indices, deferred emit queues, and lifecycle state for one stage.
@@ -49,6 +51,8 @@ pub struct StageLogic {
   emit_iters: Vec<VecDeque<EmitIter>>,
   shutdown: ShutdownCounter,
   supervision_decider: SupervisionDecider,
+  cancellation_strategy: CancellationStrategy,
+  deferred_cancels: Vec<DeferredCancel>,
   started: bool,
   finalized: bool,
   pre_start_count: usize,
@@ -79,6 +83,8 @@ impl StageLogic {
       emit_iters,
       shutdown: ShutdownCounter::new(total_ports),
       supervision_decider: SupervisionDecider::stopping(),
+      cancellation_strategy: CancellationStrategy::PropagateFailure,
+      deferred_cancels: Vec::new(),
       started: false,
       finalized: false,
       pre_start_count: 0,
@@ -109,6 +115,35 @@ impl StageLogic {
   #[must_use]
   pub fn supervision_decider(&self) -> &SupervisionDecider {
     &self.supervision_decider
+  }
+
+  /// Sets the [`CancellationStrategy`] applied when this stage cancels or is cancelled
+  /// (`Attributes.CancellationStrategy`).
+  pub fn set_cancellation_strategy(&mut self, strategy: CancellationStrategy) {
+    self.cancellation_strategy = strategy;
+  }
+
+  /// Returns the stage's [`CancellationStrategy`].
+  #[must_use]
+  pub const fn cancellation_strategy(&self) -> CancellationStrategy {
+    self.cancellation_strategy
+  }
+
+  /// Returns `true` while an `AfterDelay` cancellation waits for its timer
+  /// (`GraphStage.scala:775-789`).
+  #[must_use]
+  pub fn has_pending_cancellation_timer(&self) -> bool {
+    self.deferred_cancels.iter().any(DeferredCancel::is_pending)
+  }
+
+  pub(crate) fn is_inlet_cancel_deferred(&self, index: usize) -> bool {
+    self.deferred_cancels.iter().any(|d| d.inlet() == index && d.is_pending())
+  }
+
+  pub(crate) fn mark_deferred_inlet_terminated(&mut self, index: usize) {
+    for deferred in self.deferred_cancels.iter_mut().filter(|d| d.inlet() == index) {
+      deferred.mark_terminated();
+    }
   }
 
   /// Installs an [`InHandler`] on inlet `index`.
@@ -212,6 +247,8 @@ impl StageLogic {
       &mut self.emitting,
       &mut self.emit_heads,
       &mut self.emit_iters,
+      self.cancellation_strategy,
+      &mut self.deferred_cancels,
     )
   }
 
@@ -300,5 +337,6 @@ impl StageLogic {
     for iters in &mut self.emit_iters {
       iters.clear();
     }
+    self.deferred_cancels.clear();
   }
 }

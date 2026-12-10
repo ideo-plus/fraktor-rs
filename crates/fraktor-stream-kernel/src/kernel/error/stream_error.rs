@@ -16,10 +16,12 @@
 
 //! Unified stream failure value (`StreamError`, #1884).
 
-use alloc::{boxed::Box, string::String};
+use alloc::{boxed::Box, format, string::String};
 use core::{any::Any, fmt};
 
 use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
+use fraktor_actor_port::execution_host;
+use fraktor_stream_kernel_domain::port::PortProtocolError;
 
 use super::MessageStreamError;
 use crate::kernel::sync::Arc;
@@ -35,8 +37,13 @@ pub struct StreamError {
 
 impl StreamError {
   /// Wraps any `core::error::Error + Send + Sync + 'static` into a `StreamError`.
+  ///
+  /// A `StreamError` passed in is returned as is, keeping its identity and its downcast target.
   #[must_use]
   pub fn from_error<E: core::error::Error + Send + Sync + 'static>(error: E) -> Self {
+    if let Some(stream_error) = (&error as &dyn Any).downcast_ref::<Self>() {
+      return stream_error.clone();
+    }
     let boxed: Box<dyn core::error::Error + Send + Sync + 'static> = Box::new(error);
     Self { inner: Arc::from(boxed) }
   }
@@ -57,6 +64,31 @@ impl StreamError {
     } else {
       Self::from_message("stream stage panicked")
     }
+  }
+
+  /// Runs a user function once, converting a caught panic into a `StreamError`
+  /// (`ExecutionHost::catch`, design §2.3).
+  ///
+  /// On hosts that cannot unwind (`no_std`), a panic is not caught and aborts as usual.
+  pub fn catching<R>(body: impl FnOnce() -> R) -> Result<R, Self> {
+    let mut body = Some(body);
+    let mut result = None;
+    let caught = execution_host().catch(&mut || {
+      if let Some(f) = body.take() {
+        result = Some(f());
+      }
+    });
+    match (caught, result) {
+      | (Ok(()), Some(value)) => Ok(value),
+      | (Err(payload), _) => Err(Self::from_panic_payload(payload)),
+      | (Ok(()), None) => Err(Self::from_message("user function did not run")),
+    }
+  }
+
+  /// Converts a port protocol violation raised by a stage operation into a `StreamError`.
+  #[must_use]
+  pub fn from_protocol(error: PortProtocolError) -> Self {
+    Self::from_message(format!("port protocol violation: {error:?}"))
   }
 
   /// Converts an actor [`FailureCause`] into a `StreamError`.
