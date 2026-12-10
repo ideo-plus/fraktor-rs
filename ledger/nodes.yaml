@@ -9643,10 +9643,10 @@ nodes:
     module: actor-typed-tests
     class: StashSpec
     test_cases_approx: 19
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典19件のうち、T1（#1394）の8件（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）と unhandled・dead letters の probe（#1396）の2件の計10件を stash_spec.rs に移した。LoggingTestKit だけを待っていた signal PostStop to the latest unstashed behavior on failure は #1395 で書き、#1796 で ActorTestKit の系が TestException を FailureDescriptions に載せるようにしたので ignore を外して数える（PostStop は #1713 で届き、文面は #1714 の FailureDescriptions）。11件。残る8件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md、#1396 の設計は docs/design/issue-1396-unhandled-and-dead-letter-probes.md）。'
+    reason: '原典19件をすべて stash_spec.rs に移した。T1（#1394）の8件（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）、unhandled・dead letters の probe（#1396）の2件、LoggingTestKit（#1395）と #1796 の PostStop の1件に、#1295 で監督（#1397）と LoggingTestKit の8件（stop の2件・stop の PostStop・restart と backoff の PreRestart 各2件・resume）を足した。監督のログの文面を原典の Supervisor <クラス名> saw failure[ [回数]]: <getMessage> に揃え、panic の payload を系の FailureDescriptions で読むようにした。slow stopping child は、テストキットが系をテストのスレッドで回すため、latch の代わりに PostStop で一定時間止まる子で写した（timer_spec.rs と同じ。ケースごとの内訳は docs/design/issue-1295-stash-specs.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -9655,13 +9655,14 @@ nodes:
     coverage: approx
   cases:
     total: 19
-    ported: 11
-    passing: 11
+    ported: 19
+    passing: 19
     excluded: []
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/stash_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StopSpec.scala
   name: actor-typed-tests:StopSpec
   kind: test

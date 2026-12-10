@@ -83,8 +83,8 @@ use crate::kernel::{
   actor::address::{ActorPathExtractor, RelativeActorPath},
   actor::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   actor::supervision::{
-    run_actor_hook, ActorError, CauseLink, Directive, ErrorCause, FailureCause, FailureKind, HookOutcome,
-    SupervisorStrategy,
+    run_actor_hook, ActorError, CauseLink, Directive, ErrorCause, FailureCause, FailureDescriptions, FailureKind,
+    HookOutcome, SupervisorStrategy,
   },
   actor::{
     deploy::Deployer,
@@ -1133,6 +1133,7 @@ pub(crate) struct SharedTables {
   pub(super) routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
   fatal_error_settings: FatalErrorSettings,
+  failure_descriptions: FailureDescriptions,
   #[cfg(target_has_atomic = "64")]
   next_delivery: AtomicU64,
   #[cfg(not(target_has_atomic = "64"))]
@@ -1403,6 +1404,7 @@ impl Executor {
         routes_closed,
         fatal: AtomicBool::new(false),
         fatal_error_settings,
+        failure_descriptions: setup.get::<FailureDescriptions>().cloned().unwrap_or_default(),
         #[cfg(target_has_atomic = "64")]
         next_delivery: AtomicU64::new(0),
         #[cfg(not(target_has_atomic = "64"))]
@@ -5747,6 +5749,24 @@ impl SharedTables {
     if let Some(later) = later {
       Self::drop_caught(later, catcher);
     }
+  }
+
+  /// Returns `error` with the type name and the text the setup's
+  /// [`FailureDescriptions`] give its panic payload, or `None` when they do
+  /// not describe it. A description that panics under the catcher leaves the
+  /// error undescribed instead of unwinding through the caller.
+  pub(crate) fn describe_failure(&self, error: &ActorError) -> Option<ActorError> {
+    let catcher = self.inner.with(|s| s.catcher.clone());
+    let Some(catcher) = catcher else {
+      return error.described_by(&self.failure_descriptions);
+    };
+    let mut described = None;
+    if let RunOutcome::Failed { payload: Some(thrown), .. } =
+      catcher.run(&mut || described = error.described_by(&self.failure_descriptions))
+    {
+      Self::drop_caught(thrown, catcher.as_ref());
+    }
+    described
   }
 
   /// Drops a caught failure's `payload` under `catcher`. A `Drop` that

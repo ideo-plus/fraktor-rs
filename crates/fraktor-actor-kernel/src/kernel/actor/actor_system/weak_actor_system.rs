@@ -27,7 +27,7 @@ use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor::actor_system::RejectedExecutionException;
 use crate::kernel::actor::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
-use crate::kernel::actor::supervision::SupervisorStrategy;
+use crate::kernel::actor::supervision::{ActorError, SupervisorStrategy};
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
@@ -106,6 +106,18 @@ impl WeakActorSystem {
   /// Panics when the system is gone.
   pub fn uid(&self) -> i64 {
     self.upgrade().system_uid()
+  }
+
+  /// Returns `error` with the type name and the text that the system's
+  /// `FailureDescriptions` give its panic payload, or `None` when they do not
+  /// describe it or the system is gone.
+  ///
+  /// A typed supervisor logs the `getMessage` of the failure it handles
+  /// (`Supervision.scala:103-107`); the payload of a panic it caught has no
+  /// text until the system describes it, as the system does for the
+  /// failures it logs itself.
+  pub fn describe_failure(&self, error: &ActorError) -> Option<ActorError> {
+    self.executor.upgrade()?.describe_failure(error)
   }
 
   fn upgrade(&self) -> Arc<Executor> {
