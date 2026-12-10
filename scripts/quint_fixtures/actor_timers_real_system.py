@@ -36,11 +36,10 @@ FIXTURE = Fixture(
     fields=("active", "delivered", "alive", "mailbox"),
     project=project,
     mutants=(
-        # The actor hands over every TimerMsg without asking for its generation,
-        # as a timer that sends its message straight to the actor would.
+        # The actor hands over every TimerMsg regardless of the generation check.
         Mutant(
             "no_generation_check",
-            (("val current = active.get(entry.key) == entry.generation", "val current = active.get(entry.key) != 0 or true"),),
+            (("action receive: bool = receiveTimer(false)", "action receive: bool = receiveTimer(true)"),),
             runs=(
                 "replaceDiscardsStaleTest",
                 "cancelDiscardsEnqueuedTest",

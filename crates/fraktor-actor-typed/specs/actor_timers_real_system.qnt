@@ -24,6 +24,7 @@ module actor_timers_real_system {
   pure val MaxStarts = 4
 
   type Entry = { key: str, generation: int }
+  type Delivery = HandedOver(Entry) | Discarded
 
   // The active timers: key -> generation (0 = none), and whether they repeat.
   var active: str -> int
@@ -98,16 +99,25 @@ module actor_timers_real_system {
   }
 
   // The actor takes the next TimerMsg: `interceptTimerMsg`.
-  action receive: bool = all {
+  action receiveTimer(unchecked: bool): bool = all {
     alive,
     mailbox.length() > 0,
     val entry = mailbox.head()
     val current = active.get(entry.key) == entry.generation
     val consumedSingle = current and not(repeating.get(entry.key))
+    val emission = if (current or unchecked) HandedOver(entry) else Discarded
+    val nextDelivered = match emission {
+      | HandedOver(sent) => delivered.append(sent)
+      | Discarded => delivered
+    }
+    val emittedRetired = match emission {
+      | HandedOver(sent) => sent.generation <= retiredThrough.get(sent.key)
+      | Discarded => false
+    }
     all {
       mailbox' = mailbox.tail(),
-      delivered' = if (current) delivered.append(entry) else delivered,
-      staleDelivered' = (staleDelivered or (current and active.get(entry.key) != entry.generation)),
+      delivered' = nextDelivered,
+      staleDelivered' = (staleDelivered or emittedRetired),
       active' = if (consumedSingle) active.set(entry.key, 0) else active,
       // The single timer's reservation is already spent when its message arrives.
       reserved' = if (consumedSingle) reserved.set(entry.key, 0) else reserved,
@@ -117,6 +127,8 @@ module actor_timers_real_system {
       alive' = alive,
     },
   }
+
+  action receive: bool = receiveTimer(false)
 
   // A restart retires every old timer. The restarted behavior can rearm the
   // same key before processing the old mailbox entries.
@@ -271,6 +283,14 @@ module actor_timers_real_system {
       .then(fire("A"))
       .then(receive)
       .expect(delivered == [{ key: "A", generation: 2 }] and invariant)
+
+  run uncheckedDeliveryViolatesInvariantTest =
+    init
+      .then(start("A", true))
+      .then(fire("A"))
+      .then(restart(true))
+      .then(receiveTimer(true))
+      .expect(delivered == [{ key: "A", generation: 1 }] and not(noStaleDelivery))
 
   run restartCancelsTimerReservationTest =
     init
