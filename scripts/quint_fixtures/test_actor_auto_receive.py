@@ -1,4 +1,4 @@
-"""The fixture of crates/fraktor-testkit/specs/test_actor_auto_receive.qnt (#1192, #1257, #1213)."""
+"""The fixture of crates/fraktor-testkit/specs/test_actor_auto_receive.qnt."""
 
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ FIXTURE = Fixture(
         "messageInHandGoesToDeadLettersTest",
         "autoPilotChainsUntilNoAutoPilotTest",
         "spawnChildWithStrategyTest",
+        "watchWhenQueueNonEmptyPreservesOrderTest",
+        "lastSenderReplyOrderTest",
     ),
     fields=(
         "running",
@@ -42,6 +44,9 @@ FIXTURE = Fixture(
         "autoPilotHandled",
         "spawnedChildren",
         "supervisedChildren",
+        "nonEmptyWatchOrdered",
+        "repliedToSender",
+        "repliedToFuture",
     ),
     project=project,
     mutants=(
@@ -79,5 +84,9 @@ FIXTURE = Fixture(
         ),
         with_mutation("auto_pilot_continues_after_stop", "ContinueAutoPilot", ("autoPilotChainsUntilNoAutoPilotTest",)),
         with_mutation("spawn_ignores_strategy", "IgnoreStrategy", ("spawnChildWithStrategyTest",)),
+        with_mutation(
+            "watch_non_empty_drops_terminated", "DropLateTerminated", ("watchWhenQueueNonEmptyPreservesOrderTest",)
+        ),
+        with_mutation("reply_uses_stale_sender", "UseStaleReplySender", ("lastSenderReplyOrderTest",)),
     ),
 )

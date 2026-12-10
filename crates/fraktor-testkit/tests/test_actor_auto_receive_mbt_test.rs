@@ -16,10 +16,10 @@
 
 // Replays the named runs of `crates/fraktor-testkit/specs/test_actor_auto_receive.qnt`
 // from `test_actor_auto_receive_traces.json` (written by
-// `python3 scripts/quint_run_fixtures.py test_actor_auto_receive`) on two real
-// probes: an observer and the target it sends to.
+// `python3 scripts/quint_run_fixtures.py test_actor_auto_receive`) on three real
+// probes: the target, its observer, and another sender for reply scenarios.
 //
-// The observer sends every message, may watch the target, and listens to the
+// The observer drives the stop scenarios, may watch the target, and listens to the
 // dead letters. After each step the replay drains the observer's queue and
 // keeps the counts: `deadLetters` counts the dead letters addressed to the
 // target, `terminated` the observer's `Terminated` for the target, and
@@ -27,8 +27,8 @@
 // target and that name no actor. `lettersBeforeTerminated` is the count of
 // those dead letters when the `Terminated` arrives, and `killErrors` counts the
 // `Error` events ("Kill") the observer receives from the target's path. `running` is whether the
-// system still has the target. The target's own queue is never read, so a stop finds every message
-// that entered it.
+// system still has the target. The replay keeps the target's queue intact in
+// the stop scenarios. The reply scenarios consume requests and alternate senders.
 //
 // `sendIdentifyFromAnotherThread` and `sendKillFromAnotherThread` send from a
 // new thread that a relay actor starts and joins inside its own `receive`, so
@@ -43,10 +43,11 @@
 // leaves the target running, and the stopped target keeps its queue from dead
 // letters. Two more replay the first form of #1192 (#1257): the sender on
 // another thread enters the system and fails, and the messages in hand and
-// pending when the target stops stay out of dead letters. The last two replay
+// pending when the target stops stay out of dead letters. Two replay
 // the function reference that stood for the test actor before #1213: it told
 // its watchers before it sent its queue to dead letters, and it stopped on
-// `Kill` without logging an `Error`.
+// `Kill` without logging an `Error`. The watch and reply controls drop the
+// late Terminated or direct a reply to the previous sender.
 
 use core::time::Duration;
 use std::{
@@ -59,11 +60,11 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
-  actor::actor_ref::ActorRef,
-  actor::actor_system::{ActorSystem, WeakActorSystem},
-  actor::supervision::{FailureCause, SupervisorStrategy},
   actor::{
+    actor_ref::ActorRef,
+    actor_system::{ActorSystem, WeakActorSystem},
     logging::{Error, LogEvent},
+    supervision::{ActorError, FailureCause, SupervisorStrategy},
     Actor, ActorContext, ActorIdentity, DeadLetter, Identify, Kill, PoisonPill, Props, Terminated,
   },
   event::EventClass,
@@ -73,7 +74,6 @@ use fraktor_testkit::test_kit::{AutoPilot, AutoPilotControl, ReceiveWhile, TestP
 use fraktor_testkit::test_kit_extension::TestKitSettings;
 use serde::Deserialize;
 
-use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const DRAIN: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -91,6 +91,9 @@ struct Observed {
   auto_pilot_handled: u32,
   spawned_children: u32,
   supervised_children: u32,
+  non_empty_watch_ordered: u32,
+  replied_to_sender: u32,
+  replied_to_future: u32,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +122,7 @@ enum Seen {
 struct Replay {
   system: ActorSystem,
   observer: TestProbe,
+  peer: TestProbe,
   target: TestProbe,
   target_ref: ActorRef,
   relay: ActorRef,
@@ -126,6 +130,7 @@ struct Replay {
   auto_pilot_handled: Arc<AtomicU32>,
   observed: Observed,
   sent: u32,
+  reply_turn: u32,
 }
 
 struct FromAnotherThread {
@@ -209,6 +214,7 @@ impl Replay {
   fn new() -> Self {
     let mut system = ActorSystem::new("TestActorAutoReceiveMbt", Arc::new(ChannelBoundary::new()));
     let observer = TestProbe::with_name(&mut system, "observer");
+    let peer = TestProbe::with_name(&mut system, "peer");
     let target = TestProbe::with_name(&mut system, "target");
     system.event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<DeadLetter>());
     system.event_stream().subscribe(Some(observer.ref_handle()), EventClass::of::<Error>());
@@ -233,8 +239,23 @@ impl Replay {
       auto_pilot_handled: 0,
       spawned_children: 0,
       supervised_children: 0,
+      non_empty_watch_ordered: 0,
+      replied_to_sender: 0,
+      replied_to_future: 0,
     };
-    Self { system, observer, target, target_ref, relay, sender_failed, auto_pilot_handled, observed, sent: 0 }
+    Self {
+      system,
+      observer,
+      peer,
+      target,
+      target_ref,
+      relay,
+      sender_failed,
+      auto_pilot_handled,
+      observed,
+      sent: 0,
+      reply_turn: 0,
+    }
   }
 
   fn spawn_failing_child(&mut self, with_strategy: bool) {
@@ -264,6 +285,42 @@ impl Replay {
     self.observer.send(&self.relay, request);
   }
 
+  fn watch_stopped_with_non_empty_queue(&mut self) {
+    self.observer.ref_handle().tell("queued-before-watch", self.observer.ref_handle());
+    self.observer.watch(&self.target_ref);
+    self.observer.expect_msg_within(DRAIN, "queued-before-watch");
+    let terminated = self.observer.expect_msg_terminated_within(DRAIN);
+    assert_eq!(terminated.target(), &self.target_ref);
+    assert!(!terminated.existence_confirmed());
+    assert!(!terminated.address_terminated());
+    self.observed.watched = true;
+    self.observed.terminated += 1;
+    self.observed.letters_before_terminated = self.observed.dead_letters;
+    self.observed.non_empty_watch_ordered += 1;
+  }
+
+  fn reply_to_sender(&mut self) {
+    let use_peer = self.reply_turn % 2 == 1;
+    self.reply_turn += 1;
+    let (sender, other) =
+      if use_peer { (&mut self.peer, &mut self.observer) } else { (&mut self.observer, &mut self.peer) };
+    sender.send(&self.target_ref, "hello-sender");
+    self.target.expect_msg_within(DRAIN, "hello-sender");
+    self.target.last_message().sender().tell(self.reply_turn, self.target_ref.clone());
+    assert_eq!(sender.expect_msg_type::<u32>(), self.reply_turn);
+    assert_eq!(sender.last_message().sender(), &self.target_ref);
+    other.expect_no_message(Duration::ZERO);
+    self.observed.replied_to_sender += 1;
+  }
+
+  fn reply_to_ask_future(&mut self) {
+    let future = self.target_ref.ask("hello-ask");
+    self.target.expect_msg_within(DRAIN, "hello-ask");
+    self.target.last_message().sender().tell("world-ask", self.target_ref.clone());
+    assert_eq!(future.await_result(Duration::ZERO), "world-ask");
+    self.observed.replied_to_future += 1;
+  }
+
   fn step(&mut self, action: &str) {
     match action {
       | "init" => {},
@@ -282,6 +339,9 @@ impl Replay {
       | "sendAutoPilotStop" => self.observer.send(&self.target_ref, "stop-pilot"),
       | "spawnChild(true)" => self.spawn_failing_child(true),
       | "spawnChild(false)" => self.spawn_failing_child(false),
+      | "watchStoppedWithNonEmptyQueue" => self.watch_stopped_with_non_empty_queue(),
+      | "replyToSender" => self.reply_to_sender(),
+      | "replyToAskFuture" => self.reply_to_ask_future(),
       | "sendKill" => self.observer.send(&self.target_ref, Kill),
       | "sendPoisonPill" => self.observer.send(&self.target_ref, PoisonPill),
       | "stopTarget" => self.system.stop(&self.target_ref),
@@ -353,13 +413,13 @@ fn runs(json: &str) -> Vec<(String, Vec<Row>)> {
     .collect()
 }
 
-fn replay(rows: &[Row]) -> Result<(), Diverged> {
+fn replay(rows: &[Row]) -> Result<(), Box<Diverged>> {
   let mut replay = Replay::new();
   for row in rows {
     replay.step(&row.action);
     let probe = replay.observe();
     if probe != row.state {
-      return Err(Diverged { step: row.action.clone(), model: row.state, probe });
+      return Err(Box::new(Diverged { step: row.action.clone(), model: row.state, probe }));
     }
   }
   Ok(())
@@ -368,7 +428,7 @@ fn replay(rows: &[Row]) -> Result<(), Diverged> {
 fn assert_rejected(json: &str, steps: &[&str], fixed: impl Fn(&Observed, &Observed) -> bool) {
   for (run, rows) in runs(json) {
     match replay(&rows) {
-      | Err(Diverged { step, model, probe }) if steps.contains(&step.as_str()) && fixed(&model, &probe) => {},
+      | Err(diverged) if steps.contains(&diverged.step.as_str()) && fixed(&diverged.model, &diverged.probe) => {},
       | Ok(()) => panic!("{run}: the probe matches the mutant"),
       | Err(diverged) => panic!("{run}: the probe must leave the copy at one of {steps:?}: {diverged:?}"),
     }
@@ -471,5 +531,29 @@ fn test_actor_auto_receive_rejects_spawn_ignoring_strategy() {
     include_str!("test_actor_auto_receive_spawn_ignores_strategy_traces.json"),
     &["spawnChild(true)"],
     |model, probe| probe.supervised_children == model.supervised_children + 1,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_watch_non_empty_dropping_terminated() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_watch_non_empty_drops_terminated_traces.json"),
+    &["watchStoppedWithNonEmptyQueue"],
+    |model, probe| {
+      probe.terminated == model.terminated + 1 && probe.non_empty_watch_ordered == model.non_empty_watch_ordered + 1
+    },
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_reply_using_stale_sender() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_reply_uses_stale_sender_traces.json"),
+    &["replyToSender"],
+    |model, probe| {
+      (model.replied_to_sender, probe.replied_to_sender) == (1, 2)
+        && model.replied_to_future == 1
+        && probe.replied_to_future == 1
+    },
   );
 }
