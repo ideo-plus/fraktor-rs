@@ -43,7 +43,7 @@ use fraktor_actor_typed::{
   context::ActorContext,
   stash::StashBuffer,
 };
-use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
+use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, TestKitSettings};
 use serde::Deserialize;
 
 const STOPS: [&str; 2] = ["crash", "failError"];
@@ -288,7 +288,7 @@ fn replay_spawned(rows: Arc<Vec<Row>>, spawn: Spawn) -> Result<(), Box<Diverged>
   let (post_stop, pre_restart) = match spawn {
     | Spawn::SupervisedResume => {
       done.receive_message();
-      probe.expect_no_message_within(Duration::from_millis(100));
+      probe.expect_no_message_within(TestKitSettings::new().dilated(Duration::from_millis(100)));
       (0, 0)
     },
     | Spawn::Unsupervised | Spawn::SupervisedRestart | Spawn::GuardianRestart => {

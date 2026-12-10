@@ -54,6 +54,7 @@ use fraktor_actor_typed::{
 };
 use fraktor_testkit_typed::{
   actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, test_probe::TestProbe, TestException,
+  TestKitSettings,
 };
 
 #[derive(Clone, Debug)]
@@ -611,7 +612,8 @@ fn unstashing_counted(stash: StashBuffer<String>, probe: ActorRef<String>, n: us
   )
 }
 
-/// How long the slow stopping child takes over its `PostStop`.
+/// How long the slow stopping child takes over its `PostStop`, before the
+/// test kit's time factor dilates it.
 const SLOW_STOP: Duration = Duration::from_millis(200);
 
 /// `UnstashingSpec.slowStoppingChild`. Pekko holds the child on a latch the
@@ -620,7 +622,7 @@ const SLOW_STOP: Duration = Duration::from_millis(200);
 fn slow_stopping_child() -> Behavior<String> {
   Behaviors::receive_signal(|_, signal| {
     if matches!(signal, Signal::PostStop) {
-      thread::sleep(SLOW_STOP);
+      thread::sleep(TestKitSettings::new().dilated(SLOW_STOP));
     }
     Behaviors::same()
   })
