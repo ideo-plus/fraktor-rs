@@ -49,8 +49,13 @@ QUINT_DIR = "quint-verify"
 # file pinned to a commit (docs/design/qnt-gap-check.md). An issue or a PR page
 # shows no result, yet `report_qnt_gaps.py` counts any non-empty URL as recorded
 # (bug-1564 and bug-1754 in review, bug-1565 on main).
+# Each path segment starts with a letter, a digit, `_`, `-` or one `.` before
+# one of those, so `.`, `..`, empty segments and percent-escapes such as
+# `%2e%2e` cannot walk a browser's normalized URL off the pinned commit.
+PINNED_PATH_SEGMENT = r"\.?[A-Za-z0-9_-][A-Za-z0-9_.-]*"
 EVIDENCE_URL = re.compile(
-    r"https://github\.com/ideo-plus/fraktor-rs/(?:actions/runs/\d+/job/\d+|blob/[0-9a-f]{40}/\S+)"
+    r"https://github\.com/ideo-plus/fraktor-rs/(?:actions/runs/\d+/job/\d+"
+    rf"|blob/[0-9a-f]{{40}}/{PINNED_PATH_SEGMENT}(?:/{PINNED_PATH_SEGMENT})*)"
 )
 REGISTRIES = ((TARGETS_FILE, TARGETS_DIR, RETIRED_DIR), (REPLAYS_FILE, REPLAYS_DIR), (QUINT_FILE, QUINT_DIR))
 

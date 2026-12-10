@@ -217,6 +217,7 @@ class EvidenceUrlTests(unittest.TestCase):
         for url in (
             "https://github.com/ideo-plus/fraktor-rs/actions/runs/47917227027/job/146970313924",
             "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe/crates/c/tests/t.json",
+            "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe/.github/workflows/ci.yml",
         ):
             with self.subTest(url=url):
                 self.assertEqual(self.check_with("quint", url), (0, ""))
@@ -226,6 +227,11 @@ class EvidenceUrlTests(unittest.TestCase):
             "https://github.com/ideo-plus/fraktor-rs/actions/runs/47917227027",
             "https://github.com/ideo-plus/fraktor-rs/blob/main/crates/c/tests/t.json",
             "",
+            # A browser normalizes these to blob/main/README.md (PR #2312 review).
+            "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe/../main/README.md",
+            "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe/%2e%2e/main/README.md",
+            "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe//../main/README.md",
+            "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe/crates/./c.json",
         ):
             with self.subTest(url=url):
                 self.assertEqual(self.check_with("rust", url)[0], 1)
