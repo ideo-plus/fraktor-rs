@@ -401,6 +401,53 @@ class CheckPrBuildOutputCleanupTest(unittest.TestCase):
         self.assert_removed()
         self.assertFalse((marker_dir / "live").exists())
 
+    def lock(self, pid: int) -> Path:
+        digest = subprocess.run(
+            ["cksum"], input=str(self.repo.resolve()), capture_output=True, text=True, check=True,
+        ).stdout.split()[0]
+        lock = self.runs_dir() / f"{digest}.lock"
+        lock.mkdir(parents=True)
+        (lock / "pid").write_text(f"{pid}\n", encoding="utf-8")
+        return lock
+
+    def start_core(self, **extra: str) -> subprocess.Popen[bytes]:
+        return subprocess.Popen(
+            ["bash", str(self.repo / "scripts" / "check_pr.sh"), "--core-only"], cwd=self.repo,
+            env=self.env(**extra), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            preexec_fn=lambda: [signal.signal(n, signal.SIG_DFL) for n in (signal.SIGINT, signal.SIGTERM)],
+        )
+
+    def test_a_run_waits_for_the_worktree_lock_before_it_registers(self) -> None:
+        lock = self.lock(os.getpid())
+        process = self.start_core()
+        time.sleep(2)
+        self.assertIsNone(process.poll())
+        self.assertFalse(self.env_dump.exists())
+        shutil.rmtree(lock)
+        self.assertEqual(process.wait(timeout=20), 0)
+        self.assert_removed()
+
+    def test_a_lock_left_by_a_dead_run_is_broken(self) -> None:
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.lock(dead.pid)
+        self.run_core()
+        self.assert_removed()
+
+    def test_a_signal_during_the_removal_does_not_cut_it_short(self) -> None:
+        lock = self.lock(os.getpid())
+        process = self.start_core(FRAKTOR_CHECK_PR_RUN_ID="outer")
+        deadline = time.monotonic() + 20
+        while not self.env_dump.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(1)
+        os.killpg(process.pid, signal.SIGTERM)
+        time.sleep(1)
+        self.assertIsNone(process.poll())
+        shutil.rmtree(lock)
+        self.assertEqual(process.wait(timeout=20), 0)
+        self.assert_removed()
+
     def test_the_host_entry_removes_the_build_outputs_after_the_remote_check(self) -> None:
         log = self.root / "calls.log"
         record = f'#!/bin/sh\nprintf "%s %s\\n" "$(basename "$0")" "$FRAKTOR_CHECK_PR_RUN_ID" >> "{log}"\n'

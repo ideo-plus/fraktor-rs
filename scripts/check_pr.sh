@@ -161,15 +161,35 @@ local_mac_run() {
 }
 # Each run of the worktree leaves a marker naming its pid; the outer entry and
 # the core it starts share FRAKTOR_CHECK_PR_RUN_ID. While another run's process
-# is alive, its build outputs stay.
+# is alive, its build outputs stay. One lock per worktree covers a run's
+# registration and another's check-then-remove, so a run that starts during a
+# removal waits for it to end instead of building into what is being removed.
 runs_dir="${FRAKTOR_CHECK_PR_RUNS_DIR:-$HOME/.cache/fraktor-rs/check-pr-runs}/$(printf '%s' "$repo_root" | cksum | cut -d ' ' -f 1)"
 owns_run_marker=false
 clean_build_outputs=false
+with_runs_lock() {
+  local lock="$runs_dir.lock" holder status
+  mkdir -p "${runs_dir%/*}"
+  until mkdir "$lock" 2>/dev/null; do
+    # A holder that died (SIGKILL) leaves its lock behind; break it.
+    holder="$(cat "$lock/pid" 2>/dev/null || true)"
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      rm -rf "$lock"
+      continue
+    fi
+    sleep 1
+  done
+  echo "$$" > "$lock/pid"
+  "$@"
+  status=$?
+  rm -rf "$lock"
+  return "$status"
+}
+register_run() {
+  mkdir -p "$runs_dir"
+  echo "$$" > "$runs_dir/$$"
+}
 remove_build_outputs() {
-  if [ "${FRAKTOR_CHECK_PR_KEEP_TARGET:-}" = 1 ]; then
-    echo "check_pr: kept target/ and tools/*/target (FRAKTOR_CHECK_PR_KEEP_TARGET=1)"
-    return 0
-  fi
   local marker pid
   for marker in "$runs_dir"/*; do
     [ -f "$marker" ] && [ "${marker##*/}" != "$FRAKTOR_CHECK_PR_RUN_ID" ] || continue
@@ -187,12 +207,18 @@ on_exit() {
   local status=$?
   # Neither a failing report nor bash 3.2's unset empty arrays may skip the cleanup.
   set +eu
-  trap - EXIT INT TERM
+  trap - EXIT
+  # On a Mac a second Ctrl-C or SIGTERM must not cut the removal short.
+  if $clean_build_outputs; then
+    trap '' INT TERM
+  fi
   if declare -F report_stages >/dev/null; then
     report_stages "$status"
   fi
-  if $clean_build_outputs; then
-    remove_build_outputs
+  if $clean_build_outputs && [ "${FRAKTOR_CHECK_PR_KEEP_TARGET:-}" = 1 ]; then
+    echo "check_pr: kept target/ and tools/*/target (FRAKTOR_CHECK_PR_KEEP_TARGET=1)"
+  elif $clean_build_outputs; then
+    with_runs_lock remove_build_outputs
   fi
   if $owns_run_marker; then
     rm -f "$runs_dir/$FRAKTOR_CHECK_PR_RUN_ID"
@@ -213,8 +239,7 @@ start_run() {
   if [ -z "${FRAKTOR_CHECK_PR_RUN_ID:-}" ]; then
     export FRAKTOR_CHECK_PR_RUN_ID="$$"
     owns_run_marker=true
-    mkdir -p "$runs_dir"
-    echo "$$" > "$runs_dir/$$"
+    with_runs_lock register_run
   fi
 }
 
