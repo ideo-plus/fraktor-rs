@@ -24,6 +24,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 /// Mirrors `org.apache.pekko.testkit.TestKit.TestActor.RealMessage`, which
 /// pairs the message with the sender so that `lastSender` and `reply` can
 /// address the actor that just spoke.
+use core::any::Any;
 #[derive(Clone)]
 pub struct ReceivedMessage {
   message: Message,
@@ -41,7 +42,7 @@ impl ReceivedMessage {
   }
 
   /// Returns the message as the given type, or `None` if it has another type.
-  pub fn downcast_ref<T: core::any::Any>(&self) -> Option<&T> {
+  pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
     self.message.downcast_ref::<T>()
   }
 

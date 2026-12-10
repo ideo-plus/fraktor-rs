@@ -455,8 +455,8 @@ syn_checker_at_base() {
 }
 
 if [ "$scope" = syn-check ]; then
-  # Only tools/syn-check changed: its tests, then its checks of every crate.
-  crate_dirs=(crates/*/)
+  # Only tools/syn-check changed: its tests, then its checks of every crate and examples.
+  crate_dirs=(crates/*/ examples)
   for name in "${rust_stages[@]}"; do
     skip "$name" "only tools/syn-check changed"
   done
@@ -473,7 +473,7 @@ cargo fmt --all -- --check
 
 if [ "$scope" = all ]; then
   packages=(--workspace)
-  crate_dirs=(crates/*/)
+  crate_dirs=(crates/*/ examples)
 else
   echo "==> scope: $scope (run with --all to check the whole workspace)"
   packages=()
@@ -525,7 +525,7 @@ python3 scripts/check_execution_host_definers_test.py
 python3 scripts/check_execution_host_definers.py
 python3 scripts/check_kernel_source_tests_manifest_test.py
 python3 scripts/check_kernel_source_tests_manifest.py
-if git grep -n -I -i -E '(//[/!]?|/\*[*!]?)[[:space:]]*syn-check:|^[[:space:]]*(\*[[:space:]]*)?syn-check:' -- 'crates/*.rs' 'crates/**/*.rs'; then
+if git grep -n -I -i -E '(//[/!]?|/\*[*!]?)[[:space:]]*syn-check:|^[[:space:]]*(\*[[:space:]]*)?syn-check:' -- 'crates/*.rs' 'crates/**/*.rs' 'examples/**/*.rs'; then
   echo 'error: syn-check suppression comments are forbidden (#1044). Fix the structure the rule is about.' >&2
   exit 1
 fi

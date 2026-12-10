@@ -7,9 +7,10 @@ extern crate fraktor_actor_next as _;
 
 use fraktor_actor_kernel::ActorSystem;
 
+use fraktor_actor_kernel::ShardBoundary;
 struct Own;
 
-impl fraktor_actor_kernel::ShardBoundary for Own {}
+impl ShardBoundary for Own {}
 
 fn main() {
   let _ = ActorSystem::new(Own).with_permit(|_| {});

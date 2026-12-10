@@ -25,6 +25,8 @@ use fraktor_stream_kernel::kernel::{
 };
 use fraktor_stream_testkit::testkit::{GraphInterpreterSpecKit, InterpreterTestEvent};
 
+use std::sync::Arc;
+use std::sync::Mutex;
 struct MapIn(Box<dyn Fn(i32) -> i32 + Send>);
 impl InHandler for MapIn {
   fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
@@ -197,7 +199,7 @@ fn implement_filter_take_and_drop_correctly() {
 
 #[test]
 fn fuzzing_mode_with_deterministic_seed_delivers_all_elements() {
-  let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+  let events = Arc::new(Mutex::new(Vec::new()));
   let src = GraphInterpreterSpecKit::upstream_probe("upstream", 0, events.clone());
   let m0 = map_op(0, 1, |x| x + 1);
   let m1 = map_op(1, 2, |x| x * 3);

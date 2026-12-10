@@ -26,6 +26,7 @@ use core::fmt;
 /// `StashBuffer.stash`; [`StashBuffer::try_stash`](crate::stash::StashBuffer::try_stash)
 /// returns it, and [`StashBuffer::stash`](crate::stash::StashBuffer::stash)
 /// panics with its message.
+use core::error;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StashOverflowException {
   message: String,
@@ -55,4 +56,4 @@ impl fmt::Display for StashOverflowException {
   }
 }
 
-impl core::error::Error for StashOverflowException {}
+impl error::Error for StashOverflowException {}

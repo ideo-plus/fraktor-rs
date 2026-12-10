@@ -34,6 +34,8 @@ use super::NodeId;
 mod tests;
 
 // Numbers each list, so that the ids of one list never name a node of another.
+use core::iter;
+use core::mem;
 #[cfg(target_has_atomic = "64")]
 static NEXT_LIST: AtomicU64 = AtomicU64::new(0);
 
@@ -167,7 +169,7 @@ impl<A> NodeArena<A> {
     let slot = self.slots.get_mut(index)?;
     match slot {
       | Slot::Occupied(entry) if entry.id == id => {
-        let Slot::Occupied(node) = core::mem::replace(slot, Slot::Vacant) else {
+        let Slot::Occupied(node) = mem::replace(slot, Slot::Vacant) else {
           return None;
         };
         self.free_slots.push(index);
@@ -409,7 +411,7 @@ impl<A> DoubleLinkedList<A> {
 
   /// Iterates the nodes from the first to the last.
   pub fn forward_iter(&self) -> impl Iterator<Item = NodeId> + '_ {
-    core::iter::successors(self.first.and_then(|first| self.arena.locate(first)), |slot| {
+    iter::successors(self.first.and_then(|first| self.arena.locate(first)), |slot| {
       self.arena.slot(*slot).and_then(|entry| entry.next)
     })
     .filter_map(|slot| self.arena.slot_id(slot))
@@ -417,7 +419,7 @@ impl<A> DoubleLinkedList<A> {
 
   /// Iterates the nodes from the last to the first.
   pub fn backward_iter(&self) -> impl Iterator<Item = NodeId> + '_ {
-    core::iter::successors(self.last.and_then(|last| self.arena.locate(last)), |slot| {
+    iter::successors(self.last.and_then(|last| self.arena.locate(last)), |slot| {
       self.arena.slot(*slot).and_then(|entry| entry.previous)
     })
     .filter_map(|slot| self.arena.slot_id(slot))

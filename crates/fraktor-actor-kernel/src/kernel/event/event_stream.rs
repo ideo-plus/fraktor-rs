@@ -65,7 +65,10 @@ use crate::kernel::{
 #[path = "event_stream_test.rs"]
 mod tests;
 
+use crate::kernel::actor::UnhandledMessage;
 /// The source that the stream reports in its own debug events.
+use core::mem;
+use core::time::Duration;
 const LOG_SOURCE: &str = "EventStream";
 
 /// The class the ported debug events report, standing in for the `Class` of the
@@ -523,7 +526,7 @@ impl EventStream {
       let loggers_vec = loggers.to_vec();
       let replaced = self.setup.with(|setup| {
         setup.log_level = Some(level);
-        core::mem::replace(&mut setup.loggers, loggers_vec)
+        mem::replace(&mut setup.loggers, loggers_vec)
       });
       for stale in &replaced {
         if *stale == stdout || loggers.contains(stale) {
@@ -643,16 +646,11 @@ impl EventStream {
   /// Drives the system one step at a time until `done` holds, the system is
   /// idle, or `timeout` elapses on the host's wait clock since `started`.
   /// Returns the time still left before `timeout`.
-  fn drive_until(
-    &self,
-    started: Option<core::time::Duration>,
-    timeout: core::time::Duration,
-    done: impl Fn() -> bool,
-  ) -> core::time::Duration {
+  fn drive_until(&self, started: Option<Duration>, timeout: Duration, done: impl Fn() -> bool) -> Duration {
     while !done() {
       if let (Some(start), Some(now)) = (started, execution_host::wait_time()) {
         if now.saturating_sub(start) >= timeout {
-          return core::time::Duration::ZERO;
+          return Duration::ZERO;
         }
       }
       if !self.system.run_one() {
@@ -673,7 +671,7 @@ impl EventStream {
   /// deadline. Returns `Err(None)` when no answer came in time and
   /// `Err(Some(_))` with the text of the failure the ask completed with.
   #[cfg(feature = "blocking-api")]
-  fn ask_logger(&self, logger: &ActorRef, timeout: core::time::Duration) -> Result<Message, Option<String>> {
+  fn ask_logger(&self, logger: &ActorRef, timeout: Duration) -> Result<Message, Option<String>> {
     let Some(started) = execution_host::wait_time() else {
       return self.ask_logger_without_blocking(logger, timeout);
     };
@@ -694,15 +692,11 @@ impl EventStream {
   /// arrives, the system is idle, or `timeout` elapses, and takes no answer
   /// by then as the timeout.
   #[cfg(not(feature = "blocking-api"))]
-  fn ask_logger(&self, logger: &ActorRef, timeout: core::time::Duration) -> Result<Message, Option<String>> {
+  fn ask_logger(&self, logger: &ActorRef, timeout: Duration) -> Result<Message, Option<String>> {
     self.ask_logger_without_blocking(logger, timeout)
   }
 
-  fn ask_logger_without_blocking(
-    &self,
-    logger: &ActorRef,
-    timeout: core::time::Duration,
-  ) -> Result<Message, Option<String>> {
+  fn ask_logger_without_blocking(&self, logger: &ActorRef, timeout: Duration) -> Result<Message, Option<String>> {
     let started = execution_host::wait_time();
     let answer = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "EventStream::logger_answer", None));
     let slot = Arc::clone(&answer);
@@ -750,7 +744,7 @@ impl EventStream {
 
   /// Sets how long [`EventStream::start_default_loggers`] waits for each
   /// logger to answer (`pekko.logger-startup-timeout`).
-  pub(crate) fn set_logger_startup_timeout(&self, timeout: core::time::Duration) {
+  pub(crate) fn set_logger_startup_timeout(&self, timeout: Duration) {
     self.setup.with(|setup| setup.logger_startup_timeout = timeout);
   }
 
@@ -797,9 +791,8 @@ impl EventStream {
   /// asks a [`DefaultLoggingFilter`].
   pub(crate) fn stop_default_loggers(&self) -> Vec<ActorRef> {
     let stdout = StandardOutLogger::actor_ref();
-    let (loggers, filter, stdout_level) = self
-      .setup
-      .with(|setup| (core::mem::take(&mut setup.loggers), setup.logging_filter.take(), setup.stdout_log_level));
+    let (loggers, filter, stdout_level) =
+      self.setup.with(|setup| (mem::take(&mut setup.loggers), setup.logging_filter.take(), setup.stdout_log_level));
     // A filter the system's setup built may keep this stream, whose setup
     // keeps the filter; letting it go here breaks that cycle. It drops outside
     // the lock, since its `Drop` may reach the stream.
@@ -861,8 +854,7 @@ impl EventStream {
   /// Names the caller's execution context for the logging guard: the one
   /// the execution host names, or else the one the boundary names.
   pub(crate) fn context(&self) -> Option<usize> {
-    crate::kernel::execution_host::context_id()
-      .or_else(|| self.boundary.as_ref().and_then(|boundary| boundary.reentry_context_id()))
+    execution_host::context_id().or_else(|| self.boundary.as_ref().and_then(|boundary| boundary.reentry_context_id()))
   }
 
   /// Returns the current log level of the default loggers, if set.
@@ -881,13 +873,13 @@ impl EventStream {
   /// with the same name is refused: the check and the mark share one lock,
   /// so callers that start it at once still start one forwarder.
   pub fn start_unhandled_message_forwarder(&self) {
-    if self.setup.with(|setup| core::mem::replace(&mut setup.forwarder_started, true)) {
+    if self.setup.with(|setup| mem::replace(&mut setup.forwarder_started, true)) {
       return;
     }
     let bus = self.bus.downgrade();
     let forwarder =
       self.system.function_ref(UNHANDLED_FORWARDER_NAME, move |_sender: Option<&ActorRef>, message: Message| {
-        let Some(unhandled) = message.downcast_ref::<crate::kernel::actor::UnhandledMessage>() else {
+        let Some(unhandled) = message.downcast_ref::<UnhandledMessage>() else {
           return;
         };
         let source = unhandled.recipient().path().to_string();
@@ -902,7 +894,7 @@ impl EventStream {
         let text = format!("unhandled message from {}: {message_text}", unhandled.sender());
         bus.publish(Debug::new(source, unhandled.recipient().unhandled_log_class(), &text));
       });
-    self.bus.subscribe(Some(forwarder), EventClass::of::<crate::kernel::actor::UnhandledMessage>());
+    self.bus.subscribe(Some(forwarder), EventClass::of::<UnhandledMessage>());
   }
 
   /// Posts the registration notice for each of `subscribers` to
@@ -1004,7 +996,7 @@ struct StreamSetup {
   loggers: Vec<ActorRef>,
   log_level: Option<LogLevel>,
   stdout_log_level: LogLevel,
-  logger_startup_timeout: core::time::Duration,
+  logger_startup_timeout: Duration,
   next_logger_id: usize,
   forwarder_started: bool,
   logging_filter: Option<Arc<dyn LoggingFilter>>,
@@ -1045,7 +1037,7 @@ fn level_changes(previous: Option<LogLevel>, level: LogLevel) -> Vec<(LogLevel, 
 
 /// Writes `duration` as Scala's `FiniteDuration.toString` writes the
 /// millisecond durations `Settings` reads (`ActorSystem.scala:438`).
-fn finite_duration(duration: core::time::Duration) -> String {
+fn finite_duration(duration: Duration) -> String {
   match duration.as_millis() {
     | 1 => String::from("1 millisecond"),
     | millis => format!("{millis} milliseconds"),

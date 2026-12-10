@@ -36,11 +36,13 @@ use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 /// panic with any other payload reports no message (`None`) here; the actor
 /// system that installs this catcher fills in the text and the type name of a
 /// boxed error and of the types its `FailureDescriptions` setup lists.
+use core::any;
+use std::panic;
 pub struct UnwindCatcher;
 
 impl FailureCatcher for UnwindCatcher {
   fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
-    match std::panic::catch_unwind(AssertUnwindSafe(body)) {
+    match panic::catch_unwind(AssertUnwindSafe(body)) {
       | Ok(()) => RunOutcome::Completed,
       | Err(payload) => RunOutcome::Failed {
         message: panic_message(payload.as_ref()),
@@ -60,12 +62,12 @@ impl FailureCatcher for UnwindCatcher {
 /// payloads it can describe.
 fn panic_cause_type(payload: &(dyn Any + Send)) -> &'static str {
   if payload.downcast_ref::<&'static str>().is_some() {
-    return core::any::type_name::<&str>();
+    return any::type_name::<&str>();
   }
   if payload.downcast_ref::<String>().is_some() {
-    return core::any::type_name::<String>();
+    return any::type_name::<String>();
   }
-  core::any::type_name::<Box<dyn Any + Send>>()
+  any::type_name::<Box<dyn Any + Send>>()
 }
 
 /// Returns the text a panic payload carries, or `None` when it carries none.

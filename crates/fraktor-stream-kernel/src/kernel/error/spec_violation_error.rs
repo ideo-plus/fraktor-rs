@@ -20,6 +20,7 @@ use alloc::string::String;
 use core::fmt;
 
 /// Error raised when a Reactive Streams rule (e.g. rule 3.9 non-positive request) is violated.
+use core::error;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecViolationError {
   message: String,
@@ -45,4 +46,4 @@ impl fmt::Display for SpecViolationError {
   }
 }
 
-impl core::error::Error for SpecViolationError {}
+impl error::Error for SpecViolationError {}

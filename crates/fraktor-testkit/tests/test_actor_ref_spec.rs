@@ -74,6 +74,10 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::TestActorRef;
 use fraktor_testkit::test_kit::TestProbe;
 
+use core::any;
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 const SPEC_SYSTEM_NAME: &str = "TestActorRefSpec";
 
 /// The name of the dispatcher case 11 registers, the original's `disp1`.
@@ -110,7 +114,7 @@ impl TCell {
   }
 
   fn record_thread(&self) {
-    let current = std::thread::current().id();
+    let current = thread::current().id();
     if current != self.test_thread {
       *self.other_thread.lock().unwrap() = Some(current);
     }
@@ -143,11 +147,7 @@ struct ReplyActor {
 }
 
 impl Actor for ReplyActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.cell.record_thread();
     match string_of(&message) {
       | Some("complexRequest") => {
@@ -192,11 +192,7 @@ struct SenderActor {
 }
 
 impl Actor for SenderActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.cell.record_thread();
     let reply_actor = self.reply_actor.clone();
     match string_of(&message) {
@@ -220,11 +216,7 @@ struct KilledChild {
 }
 
 impl Actor for KilledChild {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.cell.record_thread();
     Ok(())
   }
@@ -232,18 +224,14 @@ impl Actor for KilledChild {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.counter.fetch_sub(1, Ordering::SeqCst);
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.counter.fetch_sub(1, Ordering::SeqCst);
     Ok(())
   }
@@ -259,10 +247,7 @@ struct Boss {
 }
 
 impl Actor for Boss {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let (cell, counter) = (self.cell.child(), Arc::clone(&self.counter));
     let props = Props::new(move || KilledChild { cell: cell.child(), counter: Arc::clone(&counter) });
     let me = context.self_ref();
@@ -270,11 +255,7 @@ impl Actor for Boss {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.cell.record_thread();
     if string_of(&message) == Some("sendKill") {
       if let Some(child) = &self.child {
@@ -318,19 +299,12 @@ impl WorkerActor {
 }
 
 impl Actor for WorkerActor {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     *self.seen.lock().unwrap() = Some(WorkerSnapshot { self_ref: context.self_ref() });
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.cell.record_thread();
     match string_of(&message) {
       | Some("work") => {
@@ -362,19 +336,12 @@ struct ReceiveTimeoutActor {
 }
 
 impl Actor for ReceiveTimeoutActor {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs(1)));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<ReceiveTimeout>() {
       context.tell(&self.target.clone(), "timeout");
       let me = context.self_ref();
@@ -400,19 +367,12 @@ struct WatchAndForward {
 }
 
 impl Actor for WatchAndForward {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.watch(&self.target.clone());
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.cell.record_thread();
     if let Some(terminated) = message.downcast_ref::<Terminated>().cloned() {
       context.tell(&self.test_actor.clone(), WrappedTerminated(terminated));
@@ -432,20 +392,13 @@ struct NestedInContext {
 }
 
 impl Actor for NestedInContext {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let nested = TestActorRef::in_context(context, Props::new(|| Idle), None, None).expect("the nested actor starts");
     self.nested = Some(nested);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let sender = context.sender();
     match self.nested.as_ref() {
       | Some(nested) => context.tell(&sender, nested.actor_ref()),
@@ -483,19 +436,12 @@ impl NestedInConstructor {
 }
 
 impl Actor for NestedInConstructor {
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.log.lock().unwrap().push("pre-start");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let sender = context.sender();
     context.tell(&sender, self.nested.actor_ref());
     Ok(())
@@ -509,20 +455,13 @@ struct NestedInActorOf {
 }
 
 impl Actor for NestedInActorOf {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let nested = context.actor_of(Props::new(|| Idle), "nested").expect("the nested actor starts");
     self.nested = Some(nested);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let sender = context.sender();
     match self.nested.as_ref() {
       | Some(nested) => context.tell(&sender, nested.clone()),
@@ -540,11 +479,7 @@ struct RecordsString {
 }
 
 impl Actor for RecordsString {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.cell.record_thread();
     if let Some(text) = string_of(&message) {
       self.s = text.to_string();
@@ -562,11 +497,7 @@ impl Actor for RecordsString {
 struct FailsOnOne;
 
 impl Actor for FailsOnOne {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<i32>() {
       | Some(&1) => panic!("expected"),
       | _ => {
@@ -583,11 +514,7 @@ impl Actor for FailsOnOne {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -663,7 +590,7 @@ fn supports_nested_actor_creation_with_test_actor_ref_in_the_constructor() {
 #[test]
 fn stops_when_sent_a_poison_pill() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let filter = EventFilter::typed("ActorKilledException");
   let test_actor = spec.test_actor();
@@ -689,7 +616,7 @@ fn stops_when_sent_a_poison_pill() {
 #[test]
 fn supports_reply_via_sender() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let counter = Arc::new(AtomicI32::new(4));
   let (server_cell, worker_cell) = (cell.child(), cell.child());
@@ -728,7 +655,7 @@ fn supports_reply_via_sender() {
 #[test]
 fn restarts_when_killed() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let counter = Arc::new(AtomicI32::new(2));
   let filter = EventFilter::typed("ActorKilledException");
@@ -751,7 +678,7 @@ fn restarts_when_killed() {
 #[test]
 fn supports_futures() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let cell = TCell::new(std::thread::current().id());
+  let cell = TCell::new(thread::current().id());
   let worker_cell = cell.child();
   let a = TestActorRef::from_props(spec.system_mut(), Props::new(move || WorkerActor::new(worker_cell.child())));
   let f = a.actor_ref().ask("work");
@@ -777,7 +704,7 @@ fn supports_receive_timeout() {
 #[test]
 fn allows_access_to_internals() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let records_cell = cell.child();
   let ref_ = TestActorRef::from_props(
@@ -794,7 +721,7 @@ fn allows_access_to_internals() {
 #[test]
 fn sets_receive_timeout_to_none() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let worker_cell = cell.child();
   let a = TestActorRef::from_props(spec.system_mut(), Props::new(move || WorkerActor::new(worker_cell.clone())));
@@ -806,7 +733,7 @@ fn sets_receive_timeout_to_none() {
 #[test]
 fn sets_calling_thread_dispatcher() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let worker_cell = cell.child();
   let a = TestActorRef::from_props(spec.system_mut(), Props::new(move || WorkerActor::new(worker_cell.clone())));
@@ -817,7 +744,7 @@ fn sets_calling_thread_dispatcher() {
 // Original: "A TestActorRef must allow override of dispatcher"
 #[test]
 fn allows_override_of_dispatcher() {
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let mut spec = FraktorSpec::with_dispatchers(
     SPEC_SYSTEM_NAME,
@@ -835,7 +762,7 @@ fn allows_override_of_dispatcher() {
 #[test]
 fn proxies_receive_without_sender() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let worker_cell = cell.child();
   let ref_ = TestActorRef::from_props(spec.system_mut(), Props::new(move || WorkerActor::new(worker_cell.clone())));
@@ -849,7 +776,7 @@ fn proxies_receive_without_sender() {
 #[test]
 fn proxies_receive_with_sender() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let test_actor = spec.test_actor();
   let worker_cell = cell.child();
@@ -867,7 +794,7 @@ fn does_not_throw_when_parent_is_passed_in_the_apply() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let parent = TestProbe::new(spec.system_mut());
   let parent_ref = parent.ref_handle();
-  let filter = EventFilter::typed(core::any::type_name::<&str>()).with_message("expected").with_occurrences(1);
+  let filter = EventFilter::typed(any::type_name::<&str>()).with_message("expected").with_occurrences(1);
   // `intercept` lends the system, so the child is built first and the body
   // sends it the failing message. The child's start and the failure it raises
   // both go through the mailbox, which `intercept` drives to idle after the
@@ -886,7 +813,7 @@ fn does_not_throw_when_parent_is_passed_in_the_apply() {
 fn does_not_throw_when_child_is_created_through_child_actor_of() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let mut parent = TestProbe::new(spec.system_mut());
-  let filter = EventFilter::typed(core::any::type_name::<&str>()).with_message("expected").with_occurrences(1);
+  let filter = EventFilter::typed(any::type_name::<&str>()).with_message("expected").with_occurrences(1);
   let child = parent.child_actor_of_named(Props::new(|| FailsOnOne), "Child");
   let parent_ref = parent.ref_handle();
   filter.intercept(spec.system_mut(), move || {
@@ -900,7 +827,7 @@ fn does_not_throw_when_child_is_created_through_child_actor_of() {
 #[test]
 fn allows_creation_with_a_default_supervisor() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let guardian = guardian(&spec);
   let worker_cell = cell.child();
@@ -916,7 +843,7 @@ fn allows_creation_with_a_default_supervisor() {
 #[test]
 fn allows_creation_with_a_default_supervisor_and_a_name() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let worker_cell = cell.child();
   let ref_ = TestActorRef::with_name(spec.system_mut(), move || WorkerActor::new(worker_cell.clone()), "specificActor")
@@ -931,7 +858,7 @@ fn allows_creation_with_a_default_supervisor_and_a_name() {
 #[test]
 fn allows_creation_with_a_specified_supervisor() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let reply_cell = cell.child();
   let parent = TestActorRef::new(spec.system_mut(), move || ReplyActor {
@@ -954,7 +881,7 @@ fn allows_creation_with_a_specified_supervisor() {
 #[test]
 fn allows_creation_with_a_specified_supervisor_and_a_name() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let reply_cell = cell.child();
   let parent = TestActorRef::new(spec.system_mut(), move || ReplyActor {
@@ -983,7 +910,7 @@ fn allows_creation_with_a_specified_supervisor_and_a_name() {
 #[test]
 fn allows_creation_with_a_default_supervisor_from_props() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let guardian = guardian(&spec);
   let worker_cell = cell.child();
@@ -1000,7 +927,7 @@ fn allows_creation_with_a_default_supervisor_from_props() {
 #[test]
 fn allows_creation_with_a_default_supervisor_and_a_name_from_props() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let worker_cell = cell.child();
   let props = Props::new(move || WorkerActor::new(worker_cell.clone()));
@@ -1016,7 +943,7 @@ fn allows_creation_with_a_default_supervisor_and_a_name_from_props() {
 #[test]
 fn allows_creation_with_a_specified_supervisor_from_props() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let reply_cell = cell.child();
   let parent = TestActorRef::new(spec.system_mut(), move || ReplyActor {
@@ -1039,7 +966,7 @@ fn allows_creation_with_a_specified_supervisor_from_props() {
 #[test]
 fn allows_creation_with_a_specified_supervisor_and_a_name_from_props() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let test_thread = std::thread::current().id();
+  let test_thread = thread::current().id();
   let cell = TCell::new(test_thread);
   let reply_cell = cell.child();
   let parent = TestActorRef::new(spec.system_mut(), move || ReplyActor {

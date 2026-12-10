@@ -43,6 +43,9 @@ use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::PanicPayload;
 
 /// A reply to send to `reply_to` after the actor it was registered on stops.
+use alloc::collections::btree_map::Entry;
+use alloc::vec;
+use core::mem;
 pub(crate) struct DeferredReply {
   pub(crate) reply_to: ActorRef,
   pub(crate) message: Message,
@@ -161,8 +164,8 @@ impl DeathWatch {
   }
 
   /// Takes every registration, leaving this actor watching nothing.
-  pub(crate) fn take_watching(&mut self) -> alloc::vec::Vec<(ActorRef, Option<Message>)> {
-    core::mem::take(&mut self.watching).into_values().collect()
+  pub(crate) fn take_watching(&mut self) -> vec::Vec<(ActorRef, Option<Message>)> {
+    mem::take(&mut self.watching).into_values().collect()
   }
 
   /// Records `watcher` as watching this cell and returns the previous handle.
@@ -176,8 +179,8 @@ impl DeathWatch {
   }
 
   /// Takes every watcher, leaving none.
-  pub(crate) fn take_watchers(&mut self) -> alloc::vec::Vec<ActorRef> {
-    core::mem::take(&mut self.watched_by).into_values().collect()
+  pub(crate) fn take_watchers(&mut self) -> vec::Vec<ActorRef> {
+    mem::take(&mut self.watched_by).into_values().collect()
   }
 
   /// Keeps the first value for `key` when the mailbox refuses its notice.
@@ -189,11 +192,11 @@ impl DeathWatch {
   /// Keeps the first value and leaves any unused message with the caller.
   pub(crate) fn queue_terminated(&mut self, key: WatchKey, message: &mut Option<Message>) -> bool {
     match self.terminated_notices.entry(key) {
-      | alloc::collections::btree_map::Entry::Vacant(slot) => {
+      | Entry::Vacant(slot) => {
         slot.insert(TerminatedNotice::Queued(message.take()));
         true
       },
-      | alloc::collections::btree_map::Entry::Occupied(mut slot) => {
+      | Entry::Occupied(mut slot) => {
         let TerminatedNotice::Rejected(custom) = slot.get_mut() else {
           return false;
         };
@@ -211,7 +214,7 @@ impl DeathWatch {
 
   /// Takes every termination record for accounting and disposal.
   pub(crate) fn take_terminated_notices(&mut self) -> BTreeMap<WatchKey, TerminatedNotice> {
-    core::mem::take(&mut self.terminated_notices)
+    mem::take(&mut self.terminated_notices)
   }
 }
 
@@ -341,7 +344,7 @@ impl ActorCell {
   /// Takes the behaviour stack out of the cell so the executor can lend it to
   /// the context while the actor runs.
   pub(crate) fn take_stack(&mut self) -> BehaviorStack {
-    core::mem::replace(&mut self.stack, BehaviorStack::new())
+    mem::replace(&mut self.stack, BehaviorStack::new())
   }
 
   /// Puts the behaviour stack back after the actor has run.
@@ -353,7 +356,7 @@ impl ActorCell {
   /// can lend it to `ActorContext`.
   pub(crate) fn take_local_state(&mut self) -> CellLocalState {
     let capacities = self.local.capacities;
-    core::mem::replace(&mut self.local, CellLocalState::new(capacities))
+    mem::replace(&mut self.local, CellLocalState::new(capacities))
   }
 
   /// Puts the per-actor context state back after the hook has run.
@@ -378,7 +381,7 @@ impl ActorCell {
 
   /// Takes every stashed envelope out of this cell.
   pub(crate) fn take_stash(&mut self) -> Vec<(u64, Envelope)> {
-    core::mem::take(&mut self.local.stash)
+    mem::take(&mut self.local.stash)
   }
 
   /// Returns whether this cell has deferred stop-and-reply messages queued.
@@ -388,7 +391,7 @@ impl ActorCell {
 
   /// Takes every deferred reply out of this cell.
   pub(crate) fn take_deferred_replies(&mut self) -> Vec<DeferredReply> {
-    core::mem::take(&mut self.local.deferred_replies)
+    mem::take(&mut self.local.deferred_replies)
   }
 
   /// Validates an incoming timer header against this cell's active timer
@@ -585,7 +588,7 @@ impl ActorCell {
   /// Forgets the failed start, as a retry of the start does, and returns
   /// whether there was one.
   pub(crate) fn take_start_failure(&mut self) -> bool {
-    core::mem::take(&mut self.failed_start)
+    mem::take(&mut self.failed_start)
   }
 
   /// Returns the sender stored in the cell's [`FailedMessage`], if any.

@@ -35,6 +35,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::sync::LockFactory;
 
 // The original's `Result`.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Copy, Debug)]
 struct ResultRequest;
 
@@ -89,10 +90,7 @@ struct Accumulator {
 }
 
 impl Actor for Accumulator {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let me = context.self_ref().clone();
     for message in &self.shuffled {
       me.tell(*message, me.clone());
@@ -101,11 +99,7 @@ impl Actor for Accumulator {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(value) = message.downcast_ref::<i32>() {
       self.acc.push(*value);
     } else if message.is::<ResultRequest>() {
@@ -124,10 +118,7 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let shuffled = self.shuffled.clone();
     let reply = Arc::clone(&self.reply);
     let props =
@@ -137,11 +128,7 @@ impl Actor for Parent {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }

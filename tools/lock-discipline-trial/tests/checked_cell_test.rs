@@ -13,6 +13,7 @@ use std::time::Duration;
 use common::{run_bounded, Ending};
 use lock_discipline_trial::{CheckedCell, SpinRawLock};
 
+use std::thread;
 const PANIC_LIMIT: Duration = Duration::from_secs(10);
 
 fn cell() -> CheckedCell<u32> {
@@ -44,7 +45,7 @@ fn sequential_and_concurrent_uses_do_not_panic() {
   let workers: Vec<_> = (0..4)
     .map(|_| {
       let cell = Arc::clone(&cell);
-      std::thread::spawn(move || (0..10_000).for_each(|_| cell.with(|value| *value += 1)))
+      thread::spawn(move || (0..10_000).for_each(|_| cell.with(|value| *value += 1)))
     })
     .collect();
   workers.into_iter().for_each(|worker| worker.join().expect("no worker is taken for a re-entry"));

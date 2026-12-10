@@ -36,6 +36,8 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::routing::Broadcast;
 
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
 }
@@ -43,11 +45,7 @@ fn new_system(name: &str) -> ActorSystem {
 struct IgnoringActor;
 
 impl Actor for IgnoringActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -57,11 +55,7 @@ struct RecordingRoutee {
 }
 
 impl Actor for RecordingRoutee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&value) = message.downcast_ref::<i32>() {
       self.seen.lock().unwrap().push((context.self_ref(), context.sender(), value));
     };
@@ -74,11 +68,7 @@ struct UnhandledCollector {
 }
 
 impl Actor for UnhandledCollector {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(unhandled) = message.downcast_ref::<UnhandledMessage>() {
       self.events.lock().unwrap().push(unhandled.recipient().clone());
     };
@@ -91,11 +81,7 @@ struct DeadLetterCollector {
 }
 
 impl Actor for DeadLetterCollector {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(dead_letter) = message.downcast_ref::<DeadLetter>() {
       if let Some(&text) = dead_letter.message().downcast_ref::<&'static str>() {
         self.payloads.lock().unwrap().push(text.to_owned());
@@ -111,11 +97,7 @@ struct StoppableRoutee {
 }
 
 impl Actor for StoppableRoutee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let self_path = context.self_ref().path().to_string();
     if let Some(&value) = message.downcast_ref::<u32>() {
       self.seen_numbers.lock().unwrap().push((self_path, value));
@@ -143,11 +125,7 @@ struct TimeoutBoundaryRoutee {
 }
 
 impl Actor for TimeoutBoundaryRoutee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let self_path = context.self_ref().path().to_string();
     if let Some(timeout) = message.downcast_ref::<ReceiveTimeout>() {
       self.timeouts.lock().unwrap().push((self_path, timeout.timeout()));
@@ -166,10 +144,7 @@ struct ChildRouterParent {
 }
 
 impl Actor for ChildRouterParent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let seen = Arc::clone(&self.seen);
     let router_props = Props::new(move || RecordingRoutee { seen: Arc::clone(&seen) })
       .with_router(RouterConfig::new(PoolKind::RoundRobin, 2));
@@ -178,11 +153,7 @@ impl Actor for ChildRouterParent {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -445,11 +416,7 @@ struct IdentifyObservingRoutee {
 }
 
 impl Actor for IdentifyObservingRoutee {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Identify>() {
       *self.seen_identify.lock().unwrap() += 1;
     };
@@ -565,11 +532,7 @@ fn identify_is_delivered_to_router_head_and_not_routed_to_routees() {
 #[test]
 fn router_head_on_bounded_dispatcher_dead_letters_overflowing_management_messages() {
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher(
-    "bounded-head",
-    MailboxDefinition::bounded(1, 0)
-      .with_push_timeout(fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout::ZERO),
-  );
+  settings.define_dispatcher("bounded-head", MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::ZERO));
   let setup = ActorSystemSetup::empty().with_setup(settings);
   let mut system = ActorSystem::with_setup("BoundedRouterHead", Arc::new(ChannelBoundary::new()), setup);
 

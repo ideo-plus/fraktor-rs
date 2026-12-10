@@ -25,16 +25,14 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_examples::run_example;
 struct GreeterActor {
   replies: Arc<Mutex<mpsc::Sender<String>>>,
 }
 
 impl Actor for GreeterActor {
-  fn receive(
-    &mut self,
-    _ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(name) = message.downcast_ref::<String>() {
       let greeting = format!("hello, {name}");
       if let Ok(tx) = self.replies.lock() {
@@ -69,5 +67,5 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-  fraktor_examples::run_example(run)
+  run_example(run)
 }

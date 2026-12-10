@@ -37,6 +37,7 @@ use fraktor_actor_port::sync::LockFactory;
 #[path = "event_stream_bus_test.rs"]
 mod tests;
 
+use crate::kernel::actor::logging::Debug;
 /// The subscription table of an event stream.
 ///
 /// Mirrors the `SubchannelClassification` part of
@@ -50,6 +51,7 @@ mod tests;
 /// must be usable from another thread and cannot hold the actor system. It
 /// therefore owns only the channel data, while the stream that creates it adds
 /// the debug reporting and the watch on a subscriber's termination.
+use alloc::vec;
 #[derive(Clone)]
 pub struct EventStreamBus {
   state: Arc<LockCell<BusState>>,
@@ -184,8 +186,8 @@ impl EventStreamBus {
 
   /// Returns the subscribers a debug event published on this bus
   /// would reach, in the order publishing would reach them.
-  pub(crate) fn debug_recipients(&self) -> alloc::vec::Vec<ActorRef> {
-    let class = EventClass::of::<crate::kernel::actor::logging::Debug>();
+  pub(crate) fn debug_recipients(&self) -> vec::Vec<ActorRef> {
+    let class = EventClass::of::<Debug>();
     self.state.with(|state| state.recipients_of(class))
   }
 
@@ -445,7 +447,7 @@ impl BusState {
       subscribers.push(subscriber.clone());
       return true;
     }
-    inherited.push((parent, alloc::vec![subscriber.clone()]));
+    inherited.push((parent, vec![subscriber.clone()]));
     true
   }
 

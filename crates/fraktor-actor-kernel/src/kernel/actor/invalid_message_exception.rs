@@ -27,6 +27,7 @@ use core::fmt;
 /// `null`. A Rust message cannot be null, so the port reaches this error
 /// through the `None` a caller passes where Pekko receives `null`, and
 /// returns it so a caller can react to it without unwinding.
+use core::error;
 #[derive(Clone, PartialEq, Eq)]
 pub struct InvalidMessageException {
   message: String,
@@ -62,4 +63,4 @@ impl fmt::Debug for InvalidMessageException {
   }
 }
 
-impl core::error::Error for InvalidMessageException {}
+impl error::Error for InvalidMessageException {}

@@ -25,6 +25,7 @@ use fraktor_testkit::{
   fraktorspec::FraktorSpec,
 };
 
+use std::env;
 #[test]
 fn testkit_dead_letter_warning_names_the_dead_letters_of_another_system() {
   let mut receiving = FraktorSpec::new("DeadLetterWarningSender");
@@ -76,12 +77,12 @@ fn testkit_dead_letter_warning_reaches_a_standalone_registry_once() {
 #[test]
 fn testkit_dead_letter_warning_prints_only_unfiltered_events() {
   const CHILD: &str = "FRAKTOR_DEAD_LETTER_WARNING_OUTPUT_CHILD";
-  if std::env::var_os(CHILD).is_some() {
+  if env::var_os(CHILD).is_some() {
     exercise_warning_output();
     return;
   }
 
-  let output = Command::new(std::env::current_exe().unwrap())
+  let output = Command::new(env::current_exe().unwrap())
     .args(["--exact", "testkit_dead_letter_warning_prints_only_unfiltered_events", "--nocapture"])
     .env(CHILD, "1")
     .output()

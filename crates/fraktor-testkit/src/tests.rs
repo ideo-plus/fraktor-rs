@@ -24,9 +24,9 @@ mod mbt_support_test;
 pub(crate) use mbt_support_test::{assert_rejected_as_named, run_mbt, Mutant};
 
 /// Reads the nondeterministic pick `name` of `step`.
+use std::io;
 pub(crate) fn pick<T: DeserializeOwned>(step: &Step, name: &str) -> Result<T> {
-  let value =
-    step.nondet_picks.get(name).ok_or_else(|| std::io::Error::other(format!("missing nondet pick `{name}`")))?;
+  let value = step.nondet_picks.get(name).ok_or_else(|| io::Error::other(format!("missing nondet pick `{name}`")))?;
   Ok(T::deserialize(value.clone())?)
 }
 

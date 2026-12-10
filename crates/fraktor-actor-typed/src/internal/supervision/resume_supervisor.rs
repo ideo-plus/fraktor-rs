@@ -34,6 +34,8 @@ use crate::{
 /// behavior captured on unstash failure) when a matching failure occurs.
 ///
 /// Mirrors `org.apache.pekko.actor.typed.internal.ResumeSupervisor`.
+use crate::internal::context::ErasedContextView;
+use crate::internal::context::RewrapBehaviorFn;
 pub(crate) struct ResumeSupervisor<T: 'static> {
   matcher: FailureMatcher,
   logging_enabled: bool,
@@ -101,10 +103,10 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for ResumeSupervisor<T> {
     ctx: &mut dyn ActorContext<T>,
     signal: SupervisorSignal,
     target: &Behavior<T>,
-    rewrap: Option<crate::internal::context::RewrapBehaviorFn<'_, T>>,
+    rewrap: Option<RewrapBehaviorFn<'_, T>>,
   ) -> Result<Behavior<T>, ActorError> {
     let result = if let Some(erased) = ctx.as_erased_context() {
-      let mut view = crate::internal::context::ErasedContextView::<T>::with_nested(erased, target, rewrap, false);
+      let mut view = ErasedContextView::<T>::with_nested(erased, target, rewrap, false);
       FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(&mut view, signal))
     } else {
       FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, signal))

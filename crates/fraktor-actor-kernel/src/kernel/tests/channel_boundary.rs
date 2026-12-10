@@ -40,6 +40,8 @@ use fraktor_actor_port::WakeSignal;
 /// `has_pending`. It is raised inside the lock that guards `open`, so a post
 /// that observes an open boundary and the close that follows cannot interleave
 /// and leave a stale count.
+use std::process;
+use std::sync::MutexGuard;
 pub(crate) struct ChannelBoundary {
   queue: Mutex<VecDeque<Envelope>>,
   arrived: Condvar,
@@ -64,11 +66,11 @@ impl ChannelBoundary {
     }
   }
 
-  fn lock_queue(&self) -> std::sync::MutexGuard<'_, VecDeque<Envelope>> {
+  fn lock_queue(&self) -> MutexGuard<'_, VecDeque<Envelope>> {
     self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 
-  fn lock_open(&self) -> std::sync::MutexGuard<'_, bool> {
+  fn lock_open(&self) -> MutexGuard<'_, bool> {
     self.open.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 
@@ -89,7 +91,7 @@ impl ShardBoundary for ChannelBoundary {
     let mut stderr = io::stderr().lock();
     drop(writeln!(stderr, "fraktor: exiting the process after a fatal actor system failure"));
     drop(stderr.flush());
-    std::process::exit(-1);
+    process::exit(-1);
   }
 
   fn monotonic_time(&self) -> Option<Duration> {

@@ -23,6 +23,7 @@ use core::fmt;
 ///
 /// Mirrors `org.apache.pekko.actor.ActorKilledException`, the exception
 /// `ActorCell` throws for a `Kill` message, carrying the message `Kill`.
+use core::error;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ActorKilledException {
   message: String,
@@ -51,4 +52,4 @@ impl fmt::Display for ActorKilledException {
   }
 }
 
-impl core::error::Error for ActorKilledException {}
+impl error::Error for ActorKilledException {}

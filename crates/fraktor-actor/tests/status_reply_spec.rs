@@ -59,6 +59,7 @@ use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use core::future;
 const ASK_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, PartialEq)]
@@ -192,26 +193,25 @@ impl Error for UnnamedTestException {}
 // flatten a Future[StatusReply]
 #[test]
 fn flatten_status_future_unwraps_value_ack_and_both_error_kinds() {
-  let value = poll_ready(StatusReply::flatten_status_future(core::future::ready(Ok(StatusReply::success("woho")))))
+  let value = poll_ready(StatusReply::flatten_status_future(future::ready(Ok(StatusReply::success("woho")))))
     .expect("flattened success");
   assert_eq!(value.downcast_ref::<&'static str>(), Some(&"woho"));
 
   let ack =
-    poll_ready(StatusReply::flatten_status_future(core::future::ready(Ok(StatusReply::ack())))).expect("flattened ack");
+    poll_ready(StatusReply::flatten_status_future(future::ready(Ok(StatusReply::ack())))).expect("flattened ack");
   assert_eq!(ack.downcast_ref::<StatusReplyAck>(), Some(&StatusReplyAck));
 
-  let text_error =
-    poll_ready(StatusReply::flatten_status_future(core::future::ready(Ok(StatusReply::error_message("boo")))))
-      .expect_err("flattened text error");
+  let text_error = poll_ready(StatusReply::flatten_status_future(future::ready(Ok(StatusReply::error_message("boo")))))
+    .expect_err("flattened text error");
   assert_eq!(text_error.downcast_ref::<ErrorMessage>().expect("text error").to_string(), "boo");
 
   let typed_error =
-    poll_ready(StatusReply::flatten_status_future(core::future::ready(Ok(StatusReply::error(TestException("boo"))))))
+    poll_ready(StatusReply::flatten_status_future(future::ready(Ok(StatusReply::error(TestException("boo"))))))
       .expect_err("flattened typed error");
   assert_eq!(typed_error.downcast_ref::<TestException>().expect("original error").to_string(), "boo");
 
   let delivery_error: Arc<dyn Error + Send + Sync> = Arc::new(TestException("delivery failed"));
-  let error = poll_ready(StatusReply::flatten_status_future(core::future::ready(Err(Arc::clone(&delivery_error)))))
+  let error = poll_ready(StatusReply::flatten_status_future(future::ready(Err(Arc::clone(&delivery_error)))))
     .expect_err("the future failed before returning a reply");
   assert!(Arc::ptr_eq(&error, &delivery_error));
 }

@@ -60,6 +60,8 @@ use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::Clock;
 use serde::Deserialize;
 
+use core::any::Any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const PROBE_MS: i64 = 200;
 const CLOCK_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -143,11 +145,7 @@ struct ReceiveTimeoutCounter {
 }
 
 impl Actor for ReceiveTimeoutCounter {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&setting) = message.downcast_ref::<ReceiveTimeoutSetting>() {
       context.set_receive_timeout(setting);
     } else if message.is::<ReceiveTimeout>() {
@@ -237,7 +235,7 @@ impl World {
     }
   }
 
-  fn direct<M: core::any::Any + Send + Sync>(&self, target: &ActorRef, message: M) {
+  fn direct<M: Any + Send + Sync>(&self, target: &ActorRef, message: M) {
     let _outcome = self.system.downgrade().receive_directly(target, Message::new(message), self.system.dead_letters());
   }
 

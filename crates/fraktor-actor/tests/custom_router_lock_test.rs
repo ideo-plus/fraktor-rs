@@ -36,6 +36,7 @@ use fraktor_actor_kernel::kernel::{
   routing::{CustomRoutee, Routee, Router, RoutingLogic},
 };
 
+use std::thread;
 const REENTERING: &str = "reentering";
 const PLAIN: &str = "plain";
 const PANICKING: &str = "panicking";
@@ -134,7 +135,7 @@ fn a_selection_that_tells_its_own_router_routes_both_messages() {
   let (system, router) = system_with(REENTERING, &routers);
   let system = ManuallyDrop::new(system);
   assert!(router_ref.set(router.downgrade()).is_ok(), "set once");
-  let teller = std::thread::spawn(move || router.tell("outer", router.clone()));
+  let teller = thread::spawn(move || router.tell("outer", router.clone()));
   let mut seen = vec![
     received.recv_timeout(Duration::from_secs(5)).expect("a message is routed"),
     received.recv_timeout(Duration::from_secs(5)).expect("both messages are routed"),

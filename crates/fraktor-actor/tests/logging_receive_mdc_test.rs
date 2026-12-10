@@ -33,6 +33,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 /// What the actor does to its logger's context before it hands the message
@@ -62,19 +63,12 @@ struct RequestActor {
 }
 
 impl Actor for RequestActor {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.receive = Some(LoggingReceive::apply(context, Box::new(Accept)));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match self.change {
       | Change::Keep => {},
       | Change::Replace => self.log.set_mdc(Some(&request("B"))),

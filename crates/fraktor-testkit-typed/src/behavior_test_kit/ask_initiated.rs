@@ -40,6 +40,7 @@ use crate::behavior_test_kit::behavior_test_kit_value::BehaviorTestKit;
 ///
 /// Mirrors `Effect.AskInitiated`. Equality compares `(target, response_timeout,
 /// response_type)` only, matching Pekko's first parameter list.
+use std::any;
 pub struct AskInitiated<T: 'static> {
   target: ActorRef<Infallible>,
   response_timeout: Duration,
@@ -64,8 +65,8 @@ impl<T: 'static> AskInitiated<T> {
       target: target.to_nothing(),
       response_timeout,
       response_type: TypeId::of::<Res>(),
-      response_type_name: std::any::type_name::<Res>(),
-      request_type_name: std::any::type_name::<Req>(),
+      response_type_name: any::type_name::<Res>(),
+      request_type_name: any::type_name::<Req>(),
       ask_message: None,
       map_response: None,
       completed: Arc::new(AtomicBool::new(false)),

@@ -46,6 +46,10 @@ use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
 
+use core::any;
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 const SPEC_SYSTEM_NAME: &str = "ActorLifeCycleSpec";
 
 fn default_timeout() -> Duration {
@@ -120,11 +124,7 @@ impl Report {
 
 impl Actor for LifeCycleTestActor {
   // Original: `def receive = { case "status" => sender() ! message("OK") }`
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message == "status" {
       let reply = Report::new("OK", &self.id, self.generation);
       context.sender().tell(reply, context.self_ref());
@@ -133,16 +133,13 @@ impl Actor for LifeCycleTestActor {
   }
 
   // Original: `override def preStart(): Unit = { report("preStart") }`
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.report("preStart");
     Ok(())
   }
 
   // Original: `override def postStop(): Unit = { report("postStop") }`
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.report("postStop");
     Ok(())
   }
@@ -155,40 +152,29 @@ struct RestartReportingActor {
 }
 
 impl Actor for RestartReportingActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.inner.receive(context, message)
   }
 
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.inner.pre_start(context)
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.inner.post_stop()
   }
 
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.inner.report("preRestart");
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.inner.report("postRestart");
     Ok(())
   }
@@ -208,11 +194,7 @@ impl BehaviorStackActor {
 }
 
 impl Actor for BehaviorStackActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Become>() {
       // The original stacks `beh(context)` above the current behavior with
       // `discardOld = false`, so the stacked behavior answers the next message.
@@ -235,15 +217,11 @@ impl Actor for BehaviorStackActor {
 struct PostStopThrowingActor;
 
 impl Actor for PostStopThrowingActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     panic!("hurrah");
   }
 }
@@ -254,23 +232,16 @@ struct PreStartThrowingActor {
 }
 
 impl Actor for PreStartThrowingActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.inner.receive(context, message)
   }
 
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.inner.report("preStart");
     panic!("test exception");
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.inner.post_stop()
   }
 }
@@ -292,11 +263,7 @@ impl TestSupervisor {
 
 impl Actor for TestSupervisor {
   // Original: `case x: Props => sender() ! context.actorOf(x)`
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
       return Ok(());
     };
@@ -320,25 +287,21 @@ impl StopBeforeFutureFinishes {
 }
 
 impl Actor for StopBeforeFutureFinishes {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message == "ping" {
       let reply_to = context.sender();
       let weak_system = context.system();
       let self_ref = context.self_ref();
       context.stop(&self_ref);
       let latch = Arc::clone(&self.latch);
-      let handle = std::thread::spawn(move || {
+      let handle = thread::spawn(move || {
         let (lock, cvar) = &*latch;
         let mut released = lock.lock().unwrap();
         while !*released {
           released = cvar.wait(released).unwrap();
         }
         drop(released);
-        std::thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(50));
         let dead_letters = weak_system.dead_letters();
         reply_to.tell("pong", dead_letters);
       });
@@ -551,7 +514,7 @@ fn not_invoke_pre_restart_and_post_restart_when_never_restarted_using_one_for_on
 fn log_failures_in_post_stop() {
   let mut case = ActorLifeCycleSpecCase::new();
   let actor = case.system().actor_of(Props::new(|| PostStopThrowingActor));
-  let filter = EventFilter::typed(core::any::type_name::<&str>()).with_message("hurrah").with_occurrences(1);
+  let filter = EventFilter::typed(any::type_name::<&str>()).with_message("hurrah").with_occurrences(1);
 
   let sender = case.self_actor_ref();
   let system = case.fraktor_spec.system_mut();
@@ -581,7 +544,7 @@ fn clear_the_behavior_stack_upon_restart() {
   actor.tell("hello", case.self_actor_ref());
   case.expect_int(43);
 
-  let filter = EventFilter::typed(core::any::type_name::<&str>()).with_message("buh").with_occurrences(1);
+  let filter = EventFilter::typed(any::type_name::<&str>()).with_message("buh").with_occurrences(1);
   let sender = case.self_actor_ref();
   let system = case.fraktor_spec.system_mut();
   EventFilter::intercept(&filter, system, || {

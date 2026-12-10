@@ -28,6 +28,7 @@ mod tests;
 /// parses at construction: `IllegalArgumentException` for an empty or
 /// unsupported segment count and `NumberFormatException` for a segment whose
 /// number does not read.
+use core::error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VersionParseError {
   /// The text had no segments, as in an empty string.
@@ -48,4 +49,4 @@ impl fmt::Display for VersionParseError {
   }
 }
 
-impl core::error::Error for VersionParseError {}
+impl error::Error for VersionParseError {}

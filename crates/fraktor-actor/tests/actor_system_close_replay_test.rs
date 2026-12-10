@@ -44,6 +44,7 @@ use fraktor_actor_kernel::kernel::actor::{
 use fraktor_actor_kernel::kernel::message::Message;
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 type Log = Arc<Mutex<Vec<String>>>;
 
 fn record(log: &Log, entry: &str) {
@@ -75,19 +76,12 @@ struct Hook {
 }
 
 impl Actor for Hook {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.tell(&self.system_guardian, RegisterTerminationHook);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<TerminationHook>() {
       record(&self.log, "hook");
       self.notified.send(()).expect("the test listens for the notice");

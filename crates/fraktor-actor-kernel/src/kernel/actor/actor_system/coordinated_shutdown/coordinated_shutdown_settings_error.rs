@@ -26,6 +26,7 @@ use crate::kernel::actor::ConfigurationException;
 ///
 /// The original rejects the two cases with two exceptions, and so does the
 /// port.
+use core::error;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoordinatedShutdownSettingsError {
   /// The combination of values is not supported.
@@ -57,8 +58,8 @@ impl fmt::Display for CoordinatedShutdownSettingsError {
   }
 }
 
-impl core::error::Error for CoordinatedShutdownSettingsError {
-  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+impl error::Error for CoordinatedShutdownSettingsError {
+  fn source(&self) -> Option<&(dyn error::Error + 'static)> {
     match self {
       | Self::Configuration(error) => Some(error),
       | Self::PhaseCycle { .. } => None,

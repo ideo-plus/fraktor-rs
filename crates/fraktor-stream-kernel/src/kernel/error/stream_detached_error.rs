@@ -19,6 +19,7 @@
 use core::fmt;
 
 /// Signals that the target stream stage or publisher is no longer attached.
+use core::error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamDetachedError;
 
@@ -28,4 +29,4 @@ impl fmt::Display for StreamDetachedError {
   }
 }
 
-impl core::error::Error for StreamDetachedError {}
+impl error::Error for StreamDetachedError {}

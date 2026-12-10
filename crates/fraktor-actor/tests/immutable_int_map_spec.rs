@@ -37,6 +37,7 @@ use std::collections::BTreeMap;
 
 use fraktor_actor_kernel::kernel::collections::immutable_int_map::ImmutableIntMap;
 
+use std::collections::hash_map::DefaultHasher;
 struct SplitMix64 {
   state: u64,
 }
@@ -130,7 +131,7 @@ fn immutable_int_map_has_equality_and_consistent_hash() {
   use std::hash::{Hash, Hasher};
 
   fn hash_of(map: &ImmutableIntMap) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = DefaultHasher::new();
     map.hash(&mut hasher);
     hasher.finish()
   }

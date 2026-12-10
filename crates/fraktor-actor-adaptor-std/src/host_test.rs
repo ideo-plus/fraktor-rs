@@ -7,10 +7,11 @@ use fraktor_actor_port::ExecutionHost;
 
 use super::StdExecutionHost;
 
+use std::thread;
 #[test]
 fn the_wait_clock_runs_forward_in_real_time() {
   let before = StdExecutionHost.wait_time().expect("the std host has a wait clock");
-  std::thread::sleep(Duration::from_millis(5));
+  thread::sleep(Duration::from_millis(5));
   let after = StdExecutionHost.wait_time().expect("the std host has a wait clock");
 
   assert!(after >= before + Duration::from_millis(5), "{before:?} then {after:?}");

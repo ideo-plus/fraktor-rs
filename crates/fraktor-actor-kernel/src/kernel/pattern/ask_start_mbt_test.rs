@@ -45,6 +45,8 @@ use crate::kernel::sync::Arc;
 use crate::kernel::tests::{assert_rejects_run_mutants, ChannelBoundary, RunMutant};
 use crate::kernel::timing::timeout::Timeout;
 
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
 const SPEC: &str = "../../crates/fraktor-actor/specs/ask_start.qnt";
 const SEED: &str = "0x1299";
 const RUNS: [&str; 9] = [
@@ -74,11 +76,7 @@ struct Received {
 struct Recipient(Arc<Mutex<Received>>);
 
 impl Actor for Recipient {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if message.downcast_ref::<&str>() == Some(&QUESTION) {
       let mut received = self.0.lock();
       received.questions += 1;

@@ -45,6 +45,8 @@ mod tests;
 /// are for reading.
 ///
 /// Mirrors `org.apache.pekko.testkit.TestFSMRef`.
+use std::panic;
+use std::thread;
 pub struct TestFsmRef<S, D> {
   actor_ref: ActorRef,
   handle: FsmHandle<S, D>,
@@ -288,7 +290,7 @@ where
         | StartWaitStep::DriveNonBlocking => {
           if StartWaitStep::should_sleep(system.try_run_one()) {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            std::thread::sleep(StartWaitStep::bounded_sleep(remaining, Duration::from_millis(1)));
+            thread::sleep(StartWaitStep::bounded_sleep(remaining, Duration::from_millis(1)));
           }
         },
       }
@@ -365,7 +367,7 @@ where
         self.actor_ref.path()
       );
       if !self.system.run_one() {
-        std::thread::sleep(Duration::from_millis(1));
+        thread::sleep(Duration::from_millis(1));
       }
     }
     self.check_not_terminated();
@@ -373,7 +375,7 @@ where
     if let RunOutcome::Failed { message, payload, .. } = outcome {
       match (message, payload) {
         | (Some(message), _) => panic!("{message}"),
-        | (None, Some(payload)) => std::panic::resume_unwind(payload),
+        | (None, Some(payload)) => panic::resume_unwind(payload),
         | (None, None) => panic!("the actor failed without a message"),
       }
     }
@@ -516,7 +518,7 @@ where
           self.actor_ref.path()
         );
         if !system.run_one() {
-          std::thread::sleep(Duration::from_millis(1));
+          thread::sleep(Duration::from_millis(1));
         }
       }
     });

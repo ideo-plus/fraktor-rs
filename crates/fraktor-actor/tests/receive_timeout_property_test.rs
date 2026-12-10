@@ -63,6 +63,9 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
+use core::any::Any;
+use core::mem;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SPEC_SYSTEM_NAME: &str = "ReceiveTimeoutPropertyTest";
 
 // ---------------------------------------------------------------------------
@@ -180,11 +183,7 @@ struct StopAChild(Vec<ReceiveTimeoutSetting>);
 struct Child;
 
 impl Actor for Child {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -216,10 +215,7 @@ impl Actor for RecordingActor {
   // The initial setting is applied on the first start only; a restart runs
   // `pre_start` again through the default `post_restart` and must find the
   // setting the cell kept.
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if !self.started.swap(true, Ordering::SeqCst) {
       if let Some(setting) = self.initial {
         context.set_receive_timeout(setting);
@@ -228,11 +224,7 @@ impl Actor for RecordingActor {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(timeout) = message.downcast_ref::<ReceiveTimeout>() {
       if context.sender() != context.dead_letters() {
         self.sent_by_someone.fetch_add(1, Ordering::SeqCst);
@@ -264,7 +256,7 @@ impl Actor for RecordingActor {
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     let hook_settings = Arc::clone(&self.hook_settings);
     SupervisorStrategy::default_strategy().with_child_terminated(move |context, _child, _children| {
-      let settings = core::mem::take(&mut *hook_settings.lock().unwrap());
+      let settings = mem::take(&mut *hook_settings.lock().unwrap());
       apply(context, &settings);
     })
   }
@@ -312,7 +304,7 @@ impl Harness {
     Self { spec, clock, actor, deliveries, sent_by_someone }
   }
 
-  fn send<M: core::any::Any + Send + Sync>(&self, message: M) {
+  fn send<M: Any + Send + Sync>(&self, message: M) {
     self.actor.tell(message, self.spec.system().dead_letters());
   }
 

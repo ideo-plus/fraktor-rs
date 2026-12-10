@@ -29,6 +29,7 @@ mod tests;
 /// omitted and every request is allowed, otherwise the value caps the requests.
 /// The judgments on it live in the kernel's domain crate as
 /// [`RetryLimit`], which this type carries.
+use core::fmt;
 #[derive(Clone, Copy)]
 pub struct RestartLimit(RetryLimit);
 
@@ -55,10 +56,10 @@ impl RestartLimit {
   }
 }
 
-impl core::fmt::Debug for RestartLimit {
-  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for RestartLimit {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self.0.maximum() {
-      | Some(maximum) => core::fmt::Debug::fmt(&maximum, formatter),
+      | Some(maximum) => fmt::Debug::fmt(&maximum, formatter),
       | None => formatter.write_str("unlimited"),
     }
   }

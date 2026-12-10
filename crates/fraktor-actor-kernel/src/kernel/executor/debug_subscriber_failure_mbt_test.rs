@@ -74,6 +74,9 @@ use crate::kernel::{
   tests::{assert_all_rejected, pick_bool, rejected_as_named, run_mbt, ChannelBoundary, UnwindCatcher},
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/debug_subscriber_failure.qnt";
 const SEED: &str = "0x1515";
 const SAMPLES: usize = 40;
@@ -93,20 +96,12 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn post_restart(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: &FailureCause,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _: &mut ActorContext<'_>, _: &FailureCause) -> result::Result<(), ActorError> {
     self.restarts.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     match message.downcast_ref::<&str>() {
       | Some(&"restart_me") => panic!("restart_me"),
       | Some(&"resume_me") => panic!("resume_me"),
@@ -123,10 +118,7 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
     let restarts = Arc::clone(&self.restarts);
     let props = Props::new(move || Child { restarts: Arc::clone(&restarts) });
     let child = context.actor_of(props, "child").expect("the child starts");
@@ -144,11 +136,7 @@ impl Actor for Supervisor {
     })
   }
 
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> result::Result<(), ActorError> {
     Ok(())
   }
 }
@@ -231,7 +219,7 @@ struct DebugSubscriberFailureDriver {
 
 impl DebugSubscriberFailureDriver {
   fn world(&mut self) -> Result<&mut World> {
-    self.world.as_mut().ok_or_else(|| std::io::Error::other("no system before init").into())
+    self.world.as_mut().ok_or_else(|| io::Error::other("no system before init").into())
   }
 
   fn identify(&mut self) -> Result {
@@ -262,7 +250,7 @@ impl DebugSubscriberFailureDriver {
 
 impl State<DebugSubscriberFailureDriver> for DebugSubscriberFailureState {
   fn from_driver(driver: &DebugSubscriberFailureDriver) -> Result<Self> {
-    let world = driver.world.as_ref().ok_or_else(|| std::io::Error::other("no system before init"))?;
+    let world = driver.world.as_ref().ok_or_else(|| io::Error::other("no system before init"))?;
     Ok(Self {
       failing: world.failing,
       running: !world.terminated.load(Ordering::SeqCst),
@@ -288,7 +276,7 @@ impl Driver for DebugSubscriberFailureDriver {
       | "failResume" | "bugFailResume" => self.tell("resume_me"),
       | "logDirect" | "bugLogDirectDropped" => self.tell("log"),
       | "idle" => Ok(()),
-      | other => Err(std::io::Error::other(format!("unexpected debug subscriber failure action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected debug subscriber failure action `{other}`")).into()),
     }
   }
 }

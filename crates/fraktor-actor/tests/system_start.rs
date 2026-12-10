@@ -31,6 +31,11 @@ use fraktor_testkit::test_kit::TestProbe;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
+use core::any::Any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
+use std::sync::mpsc;
+use std::thread;
 fn stopped_echo(spec: &mut FraktorSpec) -> ActorRef {
   let actor = spec.system_mut().actor_of(echo_actor_props());
   spec.test_kit_mut().watch(&actor);
@@ -242,19 +247,12 @@ struct SubscribeOnStart {
   starts: Arc<AtomicUsize>,
 }
 impl Actor for SubscribeOnStart {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     assert!(self.stream.subscribe(Some(context.self_ref()), EventClass::of::<i32>()));
     self.starts.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&str>() == Some(&"ping") {
       context.sender().tell("pong", context.self_ref());
     };
@@ -289,7 +287,7 @@ impl EventSink for RecordedLogs {
   fn publish(&self, event: &dyn LogEvent) {
     self.0.lock().unwrap().push(event.message().to_string());
   }
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }
@@ -400,7 +398,7 @@ fn subscription_changes_on_another_thread_can_overlap_dispatch() {
   let subscriber = system.function_ref("subscriber", |_: Option<&ActorRef>, _: Message| {});
   let stream = system.event_stream();
   let ready = Arc::new(Barrier::new(2));
-  std::thread::scope(|scope| {
+  thread::scope(|scope| {
     let other = ready.clone();
     scope.spawn(move || {
       other.wait();
@@ -420,11 +418,7 @@ fn subscription_changes_on_another_thread_can_overlap_dispatch() {
 
 struct SubscribeSender(EventStream);
 impl Actor for SubscribeSender {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&str>() == Some(&"sub-sender") {
       self.0.subscribe(Some(context.sender()), EventClass::of::<i32>());
     };
@@ -448,7 +442,7 @@ fn publication_completes_a_subscribed_ask() {
 fn concurrent_subscribers_can_change_channels_on_the_same_stream() {
   let mut spec = FraktorSpec::new("ConcurrentSubscribers");
   let start = Barrier::new(2);
-  std::thread::scope(|scope| {
+  thread::scope(|scope| {
     for name in ["first", "second"] {
       let subscriber = spec.system_mut().function_ref(name, |_: Option<&ActorRef>, _: Message| {});
       let stream = spec.system().event_stream();
@@ -486,11 +480,7 @@ fn stopped_function_refs_subscribed_after_stop_or_before_drain_leave_the_system_
   struct ChildFunctionRefActor(Arc<Mutex<Option<ActorRef>>>);
 
   impl Actor for ChildFunctionRefActor {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       let fref = context.add_function_ref(|_: Option<&ActorRef>, _: Message| {});
       let handle = fref.as_actor_ref();
       context.remove_function_ref(&fref);
@@ -553,7 +543,7 @@ fn constructing_streams_on_another_thread_can_overlap_dispatch() {
   let ready = Barrier::new(2);
   let done = AtomicBool::new(false);
   let deadline = Instant::now() + Duration::from_secs(30);
-  std::thread::scope(|scope| {
+  thread::scope(|scope| {
     let worker = scope.spawn(|| {
       ready.wait();
       let mut made = 0;
@@ -803,11 +793,7 @@ struct InitStream {
 }
 
 impl Actor for InitStream {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     let stream = EventStream::new(context.system(), false);
     stream.subscribe(Some(self.initial.clone()), EventClass::of::<i32>());
     let initialized = stream.init_unsubscriber(self.observer.clone());
@@ -849,11 +835,7 @@ fn stream_initialized_inside_actor_watches_initial_and_later_subscribers() {
 fn run_one_counts_subscription_notice_and_ordinary_delivery() {
   struct CountDeliveries(Arc<AtomicUsize>);
   impl Actor for CountDeliveries {
-    fn receive(
-      &mut self,
-      _: &mut ActorContext<'_>,
-      _: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
       self.0.fetch_add(1, Ordering::Relaxed);
       Ok(())
     }
@@ -913,7 +895,7 @@ fn pause_debug(
   stream: &EventStream,
   prefix: String,
   logs: Arc<Mutex<Vec<String>>>,
-) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
   use std::sync::mpsc::channel;
   let (entered, arrival) = channel();
   let (resume, release) = channel();
@@ -948,7 +930,7 @@ fn stale_unregister_preserves_the_resubscribed_watch() {
   stream.subscribe(Some(target.clone()), class);
   system.run_until_idle();
   stream.unsubscribe_all(Some(target.clone()));
-  let driver = std::thread::spawn(move || weak.run_until_idle());
+  let driver = thread::spawn(move || weak.run_until_idle());
   arrival.recv_timeout(DEBUG_WAIT).unwrap();
   assert!(stream.subscribe(Some(target.clone()), class));
   system.run_one();
@@ -973,7 +955,7 @@ fn concurrent_unregister_follows_register() {
   let logs = Arc::new(Mutex::new(Vec::new()));
   let (arrival, resume) = pause_debug(&mut system, &stream, format!("watching {} ", target.path()), logs.clone());
   stream.subscribe(Some(target.clone()), EventClass::of::<i32>());
-  let driver = std::thread::spawn(move || weak.run_until_idle());
+  let driver = thread::spawn(move || weak.run_until_idle());
   arrival.recv_timeout(DEBUG_WAIT).unwrap();
   stream.unsubscribe_all(Some(target.clone()));
   system.run_one();
@@ -996,7 +978,7 @@ fn weak_drivers_return_when_the_system_drops_during_watching() {
     let (arrival, resume) =
       pause_debug(&mut system, &stream, format!("watching {} ", target.path()), Arc::new(Mutex::new(Vec::new())));
     stream.subscribe(Some(target), EventClass::of::<i32>());
-    let driver = std::thread::spawn(move || {
+    let driver = thread::spawn(move || {
       if drain {
         weak.run_until_idle();
       } else {
@@ -1016,13 +998,13 @@ fn weak_drivers_return_when_the_system_drops_during_watching() {
 fn within_debug_deadline(scenario: impl FnOnce() + Send + 'static) {
   use std::sync::mpsc::{channel, RecvTimeoutError};
   let (finished, result) = channel();
-  let driver = std::thread::spawn(move || {
+  let driver = thread::spawn(move || {
     scenario();
     let _ = finished.send(());
   });
   assert!(result.recv_timeout(DEBUG_WAIT * 4) != Err(RecvTimeoutError::Timeout), "timed out driving the event stream");
   if let Err(cause) = driver.join() {
-    std::panic::resume_unwind(cause);
+    panic::resume_unwind(cause);
   }
 }
 
@@ -1030,8 +1012,8 @@ struct PausedWatching {
   stream: EventStream,
   target: ActorRef,
   logs: Arc<Mutex<Vec<String>>>,
-  resume: std::sync::mpsc::Sender<()>,
-  driver: std::thread::JoinHandle<()>,
+  resume: mpsc::Sender<()>,
+  driver: thread::JoinHandle<()>,
 }
 
 impl PausedWatching {
@@ -1043,7 +1025,7 @@ impl PausedWatching {
     let logs = Arc::new(Mutex::new(Vec::new()));
     let (arrival, resume) = pause_debug(system, &stream, format!("watching {} ", target.path()), logs.clone());
     stream.subscribe(Some(target.clone()), EventClass::of::<i32>());
-    let driver = std::thread::spawn(move || {
+    let driver = thread::spawn(move || {
       if drain {
         weak.run_until_idle();
       } else {
@@ -1054,7 +1036,7 @@ impl PausedWatching {
     Self { stream, target, logs, resume, driver }
   }
 
-  fn release(self) -> std::thread::Result<EventStream> {
+  fn release(self) -> thread::Result<EventStream> {
     self.resume.send(()).expect("watching subscriber exited before release");
     self.driver.join()?;
     Ok(self.stream)
@@ -1117,8 +1099,8 @@ fn debug_publisher_returns_while_a_second_driver_holds_the_executor() {
       let mut system = ActorSystem::new("ConcurrentDrivers", Arc::new(ChannelBoundary::new()));
       let first = PausedWatching::start(&mut system, drain);
       let target = first.target.clone();
-      let (entered, arrival) = std::sync::mpsc::channel();
-      let (resume, release) = std::sync::mpsc::channel();
+      let (entered, arrival) = mpsc::channel();
+      let (resume, release) = mpsc::channel();
       let release = Mutex::new(release);
       let reply = system.function_ref("blockingReply", move |_: Option<&ActorRef>, _: Message| {
         entered.send(()).unwrap();
@@ -1126,12 +1108,12 @@ fn debug_publisher_returns_while_a_second_driver_holds_the_executor() {
       });
       target.tell(1_i32, reply);
       let weak = system.downgrade();
-      let second = std::thread::spawn(move || weak.run_one());
+      let second = thread::spawn(move || weak.run_one());
       arrival.recv_timeout(DEBUG_WAIT).expect("second driver did not enter the reply handler");
       let publication = first.release();
       resume.send(()).unwrap();
       assert!(second.join().unwrap());
-      let stream = publication.unwrap_or_else(|cause| std::panic::resume_unwind(cause));
+      let stream = publication.unwrap_or_else(|cause| panic::resume_unwind(cause));
       system.run_until_idle();
       system.stop(&target);
       system.run_until_idle();
@@ -1182,7 +1164,7 @@ fn watching_resumes_at_each_unsent_recipient_after_a_subscriber_panics() {
     let deliveries = panic_on_first_watching(&mut system, &stream, &target, ["one", "two", "three"], || {});
     let class = EventClass::of::<i32>();
     stream.subscribe(Some(target.clone()), class);
-    let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_until_idle())).unwrap_err();
+    let cause = panic::catch_unwind(panic::AssertUnwindSafe(|| system.run_until_idle())).unwrap_err();
     assert_eq!(cause.downcast_ref::<&str>(), Some(&"first watching recipient failed"));
     system.run_until_idle();
     assert_eq!(*deliveries.lock().unwrap(), [1, 1, 1], "each recipient must be attempted exactly once");
@@ -1265,7 +1247,7 @@ fn step_after_watching_panic(use_weak: bool, queue_echo: bool) -> (bool, usize) 
   });
   let attempts = panic_on_first_watching(&mut system, &stream, &target, ["one", "two"], || {});
   stream.subscribe(Some(target.clone()), EventClass::of::<i32>());
-  let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_one())).unwrap_err();
+  let cause = panic::catch_unwind(panic::AssertUnwindSafe(|| system.run_one())).unwrap_err();
   assert_eq!(cause.downcast_ref::<&str>(), Some(&"first watching recipient failed"));
   if queue_echo {
     target.tell(1_i32, reply);
@@ -1294,9 +1276,9 @@ fn run_one_resuming_debug_returns_while_a_second_driver_holds_the_executor() {
       let stream = EventStream::new(weak.clone(), true);
       stream.start_unsubscriber();
       let target = system.actor_of(echo_actor_props());
-      let (debug_entered, wait_for_debug) = std::sync::mpsc::channel();
-      let (reply_entered, wait_for_reply) = std::sync::mpsc::channel();
-      let (release_reply, wait_for_return) = std::sync::mpsc::channel();
+      let (debug_entered, wait_for_debug) = mpsc::channel();
+      let (reply_entered, wait_for_reply) = mpsc::channel();
+      let (release_reply, wait_for_return) = mpsc::channel();
       let wait_for_reply = Mutex::new(wait_for_reply);
       let wait_for_return = Mutex::new(wait_for_return);
       let reply = system.function_ref("blockingReply", move |_: Option<&ActorRef>, _: Message| {
@@ -1309,23 +1291,18 @@ fn run_one_resuming_debug_returns_while_a_second_driver_holds_the_executor() {
       });
       let class = EventClass::of::<i32>();
       stream.subscribe(Some(target.clone()), class);
-      let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_one())).unwrap_err();
+      let cause = panic::catch_unwind(panic::AssertUnwindSafe(|| system.run_one())).unwrap_err();
       assert_eq!(cause.downcast_ref::<&str>(), Some(&"first watching recipient failed"));
 
       let echo = target.clone();
       let second_driver = weak.clone();
-      let second = std::thread::spawn(move || {
+      let second = thread::spawn(move || {
         wait_for_debug.recv_timeout(DEBUG_WAIT).expect("Debug publication did not resume");
         echo.tell(1_i32, reply);
         second_driver.run_one()
       });
-      let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if use_weak {
-          weak.run_one()
-        } else {
-          system.run_one()
-        }
-      }));
+      let result =
+        panic::catch_unwind(panic::AssertUnwindSafe(|| if use_weak { weak.run_one() } else { system.run_one() }));
       release_reply.send(()).unwrap();
       assert!(second.join().unwrap());
       system.run_until_idle();
@@ -1508,7 +1485,7 @@ fn concurrent_init_unsubscriber_elects_single_winner_and_reports_losers() {
     let candidates: Vec<_> =
       (0..THREADS).map(|index| named_termination_recorder(&mut system, &format!("unsubscriber-{index}"))).collect();
     let barrier = Barrier::new(THREADS);
-    let outcomes: Vec<bool> = std::thread::scope(|scope| {
+    let outcomes: Vec<bool> = thread::scope(|scope| {
       let handles: Vec<_> = candidates
         .iter()
         .map(|(candidate, _)| {

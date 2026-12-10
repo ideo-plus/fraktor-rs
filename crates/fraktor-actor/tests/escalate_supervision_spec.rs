@@ -40,6 +40,9 @@ use fraktor_actor_kernel::kernel::actor::supervision::{
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 
+use core::any::TypeId;
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SYSTEM_NAME: &str = "EscalateSpec";
 const GUARDIAN_FAILED: &str = "guardian failed, shutting down system";
 
@@ -51,7 +54,7 @@ struct ErrorRecord {
   cause_name: Option<String>,
   message: String,
   cause_message: Option<String>,
-  cause_type_id: Option<core::any::TypeId>,
+  cause_type_id: Option<TypeId>,
 }
 
 #[derive(Default)]
@@ -103,11 +106,7 @@ impl SupervisorNode {
 }
 
 impl Actor for SupervisorNode {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(req) = message.downcast_ref::<SpawnChild>() {
       let child = context.actor_of(req.props.clone(), req.name).expect("spawn child");
       self.children.push(child.clone());
@@ -123,9 +122,9 @@ impl Actor for SupervisorNode {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.record("pre_restart");
     for child in &self.children {
       context.stop(child);
@@ -134,16 +133,12 @@ impl Actor for SupervisorNode {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.record("post_restart");
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.record("post_stop");
     Ok(())
   }
@@ -162,11 +157,7 @@ impl WorkerLeaf {
 }
 
 impl Actor for WorkerLeaf {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&'static str>().copied() {
       | Some("fail") => panic!("{}", self.fail_message),
       | Some("ping") => self.record("ping"),
@@ -178,23 +169,19 @@ impl Actor for WorkerLeaf {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.record("pre_restart");
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.record("post_restart");
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.record("post_stop");
     Ok(())
   }
@@ -205,18 +192,11 @@ struct FailingStartLeaf {
 }
 
 impl Actor for FailingStartLeaf {
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     panic!("init-boom");
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"ping") {
       self.log.lock().expect("log lock").push(String::from("init-leaf:ping"));
     };
@@ -230,26 +210,18 @@ struct PostRestartFailingLeaf {
 }
 
 impl Actor for PostRestartFailingLeaf {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "first-fail");
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.log.lock().expect("log lock").push(format!("leaf:post_restart({})", self.instance));
     assert!(self.instance < 2, "post-restart-boom");
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.log.lock().expect("log lock").push(format!("leaf:post_stop({})", self.instance));
     Ok(())
   }

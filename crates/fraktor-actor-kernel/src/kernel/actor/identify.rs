@@ -23,6 +23,7 @@ use crate::kernel::message::Message;
 /// Mirrors `org.apache.pekko.actor.Identify(messageId)`. It does not
 /// influence the receive timeout. `Identify(None)` in the original is
 /// written `Identify::new(Option::<()>::None)`.
+use core::any::Any;
 #[derive(Clone, Debug)]
 pub struct Identify {
   message_id: Message,
@@ -30,7 +31,7 @@ pub struct Identify {
 
 impl Identify {
   /// Creates the message that carries `message_id`.
-  pub fn new<T: core::any::Any + Send + Sync>(message_id: T) -> Self {
+  pub fn new<T: Any + Send + Sync>(message_id: T) -> Self {
     Self { message_id: Message::new(message_id) }
   }
 

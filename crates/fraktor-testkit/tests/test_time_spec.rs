@@ -39,6 +39,8 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
+use core::any::Any;
+use std::panic;
 const CUSTOM_SPEC_SYSTEM_NAME: &str = "PekkoCustomSpec";
 
 // The original `PekkoSpec(Map("pekko.test.timefactor" -> 2.0))`: the spec is
@@ -81,7 +83,7 @@ impl Drop for TestTimeSpecCase {
 
 // Reads the assertion message from a caught panic payload, mirroring how
 // `intercept[AssertionError]` observes the failure in the original.
-fn failure_message(payload: &(dyn core::any::Any + Send)) -> String {
+fn failure_message(payload: &(dyn Any + Send)) -> String {
   payload
     .downcast_ref::<String>()
     .cloned()
@@ -91,9 +93,9 @@ fn failure_message(payload: &(dyn core::any::Any + Send)) -> String {
 
 // The original's assertion helper: a block that must fail. The caught payload
 // is returned so the caller can check what kind of failure it was.
-fn expect_failure<F>(block: F) -> Box<dyn core::any::Any + Send>
+fn expect_failure<F>(block: F) -> Box<dyn Any + Send>
 where
-  F: FnOnce() + std::panic::UnwindSafe,
+  F: FnOnce() + panic::UnwindSafe,
 {
   match catch_unwind(block) {
     | Ok(()) => panic!("expected the block to fail, but it returned"),

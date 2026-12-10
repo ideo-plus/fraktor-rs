@@ -27,6 +27,7 @@
 use fraktor_actor_kernel::kernel::actor::actor_path::{ActorPath, RootActorPath};
 use fraktor_actor_kernel::kernel::actor::address::{Address, AddressFromUriString};
 
+use std::panic;
 fn address(protocol: &str, system: &str) -> Address {
   Address::new(protocol, system)
 }
@@ -312,7 +313,7 @@ fn fail_fast_if_the_check_is_called_when_invalid_chars_are_in_host_names() {
 /// Returns the text of the panic `body` raises, as `intercept[IllegalArgumentException]`
 /// catches the exception the original throws.
 fn panic_text(body: impl FnOnce()) -> String {
-  let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).expect_err("the check did not panic");
+  let payload = panic::catch_unwind(panic::AssertUnwindSafe(body)).expect_err("the check did not panic");
   payload
     .downcast_ref::<String>()
     .cloned()

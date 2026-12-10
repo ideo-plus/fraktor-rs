@@ -25,6 +25,7 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::{logging::LogLevel, setup::ActorSystemSetup, LoggingSettings};
 use fraktor_actor_typed::actor_system::ActorSystem;
 
+use fraktor_examples::run_example;
 type Transcript = Arc<Mutex<Vec<String>>>;
 
 fn record(transcript: &Transcript, line: String) {
@@ -146,5 +147,5 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-  fraktor_examples::run_example(run)
+  run_example(run)
 }

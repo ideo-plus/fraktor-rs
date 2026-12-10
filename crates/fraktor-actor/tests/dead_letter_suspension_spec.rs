@@ -45,6 +45,8 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 
 /// A clock the test advances by hand, in milliseconds.
+use core::any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 struct ManualClock {
   now_ms: AtomicU64,
 }
@@ -69,11 +71,7 @@ impl Clock for ManualClock {
 struct Dropping;
 
 impl Actor for Dropping {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(number) = message.downcast_ref::<i32>() {
       let dropped = Dropped::new(*number, "Don't like numbers", None, context.self_ref());
       context.publish_event(dropped);
@@ -86,11 +84,7 @@ impl Actor for Dropping {
 struct UnhandledActor;
 
 impl Actor for UnhandledActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(number) = message.downcast_ref::<i32>() {
       context.unhandled(*number);
     };
@@ -118,7 +112,7 @@ fn suspend_dead_letters_logging_at_the_limit_and_re_enable() {
   let dropping_actor = spec.system_mut().actor_of(Props::new(|| Dropping));
   let unhandled_actor = spec.system_mut().actor_of(Props::new(|| UnhandledActor));
 
-  let type_name = core::any::type_name::<i32>();
+  let type_name = any::type_name::<i32>();
   let dead_expected = |count: u32| {
     format!(
       "Message [{type_name}] from {test_actor} to {dead_actor} was not delivered. [{count}] dead letters encountered"

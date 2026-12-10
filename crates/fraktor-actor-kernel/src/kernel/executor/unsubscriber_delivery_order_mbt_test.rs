@@ -27,6 +27,7 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, run_mbt, TraceMutant},
 };
 
+use std::io;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct DeliveryOrder {
   first: String,
@@ -56,7 +57,7 @@ impl DeliveryOrderDriver {
   fn take_next(&mut self) -> Result {
     let (task, _turn) = self.executor.manual.pop().expect("a user turn is ready");
     let ManualTask::Envelope(envelope) = task else {
-      return Err(std::io::Error::other("expected an envelope to /user").into());
+      return Err(io::Error::other("expected an envelope to /user").into());
     };
     let message = envelope.message();
     self.observed.first = if message.is::<UnsubscriberNotice>() {
@@ -64,7 +65,7 @@ impl DeliveryOrderDriver {
     } else if message.is::<Kill>() {
       "kill".into()
     } else {
-      return Err(std::io::Error::other("expected a subscription notice or Kill").into());
+      return Err(io::Error::other("expected a subscription notice or Kill").into());
     };
     Ok(())
   }
@@ -84,7 +85,7 @@ impl Driver for DeliveryOrderDriver {
       | "init" => self.init(),
       | "finishPublication" => self.executor.complete_debug(self.executor.user_guardian()),
       | "takeNext" => self.take_next()?,
-      | action => return Err(std::io::Error::other(format!("unexpected action {action}")).into()),
+      | action => return Err(io::Error::other(format!("unexpected action {action}")).into()),
     }
     Ok(())
   }

@@ -25,8 +25,9 @@ use spin::Mutex;
 use super::WaitDeadline;
 
 /// A signal that is never raised and records how long each wait asked for.
+use alloc::vec::Vec;
 struct RecordingSignal {
-  waits: Mutex<alloc::vec::Vec<Duration>>,
+  waits: Mutex<Vec<Duration>>,
 }
 
 impl WakeSignal for RecordingSignal {
@@ -96,7 +97,7 @@ fn a_drive_that_finds_no_work_ends_when_the_limit_passes() {
 
 #[test]
 fn a_sleep_toward_a_far_limit_lasts_at_most_a_second() {
-  let signal = RecordingSignal { waits: Mutex::new(alloc::vec::Vec::new()) };
+  let signal = RecordingSignal { waits: Mutex::new(Vec::new()) };
 
   WaitDeadline::At(Duration::from_secs(u64::MAX - 10)).pause(Some(&signal), Duration::MAX);
   WaitDeadline::Unbounded.pause(Some(&signal), Duration::MAX);

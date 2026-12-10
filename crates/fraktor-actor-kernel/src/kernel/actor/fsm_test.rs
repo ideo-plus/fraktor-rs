@@ -49,6 +49,9 @@ use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::UnwindCatcher;
 use fraktor_actor_port::Clock;
 
+use crate::kernel::actor::supervision::ActorError;
+use crate::kernel::sync::LockCell;
+use crate::kernel::sync::Weak;
 struct ManualClock(AtomicU64);
 
 impl ManualClock {
@@ -225,7 +228,7 @@ fn sync_probe_late_delivery_cannot_authorize_another_request_or_disturb_the_mach
   assert_eq!(handle.send_sentinel(), sequence + 1);
 }
 
-type ReplyWitness = crate::kernel::sync::Weak<crate::kernel::sync::LockCell<SyncSetStateReply>>;
+type ReplyWitness = Weak<LockCell<SyncSetStateReply>>;
 
 struct SyncReplyActor {
   witness: Arc<spin::Mutex<Option<ReplyWitness>>>,
@@ -233,11 +236,7 @@ struct SyncReplyActor {
 }
 
 impl Actor for SyncReplyActor {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(probe) = message.downcast_ref::<FsmSyncProbe>() {
       probe.acknowledge();
       return Ok(());

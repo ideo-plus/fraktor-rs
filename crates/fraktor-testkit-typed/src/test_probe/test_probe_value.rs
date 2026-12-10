@@ -47,6 +47,7 @@ use crate::{
 mod tests;
 
 /// The name a probe's actor takes when the test gives none.
+use std::fmt;
 const DEFAULT_PROBE_NAME: &str = "testProbe";
 
 /// How long `await_assert` waits between attempts when the test names no
@@ -595,7 +596,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl<M: 'static> Debug for TestProbe<M> {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(formatter, "TestProbe({:?})", self.reference)
   }
 }

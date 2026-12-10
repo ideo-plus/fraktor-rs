@@ -31,6 +31,7 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 
+use std::time::Instant;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum State {
   Idle,
@@ -64,8 +65,8 @@ fn fsm_must_allow_starting_and_cancelling_named_timers_in_constructor_before_ini
   });
 
   let _actor = system.actor_of(props);
-  let deadline = std::time::Instant::now() + Duration::from_secs(2);
-  while std::time::Instant::now() < deadline {
+  let deadline = Instant::now() + Duration::from_secs(2);
+  while Instant::now() < deadline {
     system.run_until_idle();
     if !received.lock().unwrap().is_empty() {
       break;
@@ -101,8 +102,8 @@ fn fsm_must_allow_starting_named_timer_in_constructor_without_calling_initialize
   });
 
   let _actor = system.actor_of(props);
-  let deadline = std::time::Instant::now() + Duration::from_secs(2);
-  while std::time::Instant::now() < deadline {
+  let deadline = Instant::now() + Duration::from_secs(2);
+  while Instant::now() < deadline {
     system.run_until_idle();
     if !received.lock().unwrap().is_empty() {
       break;
@@ -197,8 +198,8 @@ fn fsm_state_timeout_registered_after_initialize_must_not_arm_on_initial_transit
   });
 
   let actor = system.actor_of(props);
-  let wait_until = std::time::Instant::now() + Duration::from_millis(80);
-  while std::time::Instant::now() < wait_until {
+  let wait_until = Instant::now() + Duration::from_millis(80);
+  while Instant::now() < wait_until {
     system.run_until_idle();
     system.await_envelope(Duration::from_millis(10));
   }
@@ -210,8 +211,8 @@ fn fsm_state_timeout_registered_after_initialize_must_not_arm_on_initial_transit
   );
 
   actor.tell("stay", system.dead_letters());
-  let deadline = std::time::Instant::now() + Duration::from_secs(2);
-  while std::time::Instant::now() < deadline {
+  let deadline = Instant::now() + Duration::from_secs(2);
+  while Instant::now() < deadline {
     system.run_until_idle();
     if *timeouts.lock().unwrap() > 0 {
       break;

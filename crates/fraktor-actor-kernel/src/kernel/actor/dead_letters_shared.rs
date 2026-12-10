@@ -58,6 +58,10 @@ use fraktor_actor_port::DeadLetterTrampoline;
 /// lock because a function reference must be `Send + Sync`, the
 /// handler never borrows the executor, and payload types can be
 /// registered at any time.
+use alloc::boxed::Box;
+use core::any::Any;
+#[cfg(feature = "test-support")]
+use core::mem;
 pub(crate) struct DeadLettersShared {
   bus: spin::Once<EventStreamBusWeak>,
   suppression: LockCell<BTreeSet<TypeId>>,
@@ -112,7 +116,7 @@ impl DeadLettersShared {
   #[cfg(feature = "test-support")]
   pub(crate) fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
     let replacement = sink.handles_routed_dead_letters().then_some(sink);
-    let replaced = self.sink.with(|slot| core::mem::replace(slot, replacement));
+    let replaced = self.sink.with(|slot| mem::replace(slot, replacement));
     drop(replaced);
   }
 
@@ -290,13 +294,13 @@ impl DeadLettersShared {
     }
   }
 
-  fn publish<E: core::any::Any + Send + Sync>(&self, event: E) {
+  fn publish<E: Any + Send + Sync>(&self, event: E) {
     let Some(bus) = self.bus.get().cloned() else {
       return;
     };
     let trampoline = self.trampoline.with(|trampoline| trampoline.clone());
     match trampoline {
-      | Some(trampoline) => trampoline.run(alloc::boxed::Box::new(move || bus.publish(event))),
+      | Some(trampoline) => trampoline.run(Box::new(move || bus.publish(event))),
       | None => bus.publish(event),
     }
   }
@@ -334,7 +338,7 @@ impl DeadLettersShared {
     };
     let trampoline = self.trampoline.with(|trampoline| trampoline.clone());
     match trampoline {
-      | Some(trampoline) => trampoline.run(alloc::boxed::Box::new(job)),
+      | Some(trampoline) => trampoline.run(Box::new(job)),
       | None => job(),
     }
   }

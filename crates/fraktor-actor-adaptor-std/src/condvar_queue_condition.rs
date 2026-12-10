@@ -32,6 +32,7 @@ mod tests;
 /// A [`QueueCondition`] whose waiters sleep on a [`Condvar`]. Signals reach
 /// the waiters in the order they enrolled, as those of Java's
 /// `ReentrantLock` condition do.
+use std::mem;
 #[derive(Debug, Default)]
 pub struct CondvarQueueCondition {
   waiters: Mutex<Waiters>,
@@ -124,7 +125,7 @@ impl QueueCondition for CondvarQueueCondition {
     if waiters.enrolled.is_empty() {
       return;
     }
-    let enrolled = std::mem::take(&mut waiters.enrolled);
+    let enrolled = mem::take(&mut waiters.enrolled);
     waiters.signalled.extend(enrolled);
     drop(waiters);
     self.wakeup.notify_all();

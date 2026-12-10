@@ -40,6 +40,7 @@ use crate::{
 };
 
 /// Erased message adapter function (`U -> T`).
+use core::any;
 pub type ErasedMessageAdapter<T> = Arc<dyn Fn(Box<dyn Any + Send>) -> T + Send + Sync>;
 
 /// What a behavior can ask of the actor that runs it.
@@ -384,7 +385,7 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
       };
       f(msg)
     });
-    self.message_adapter_erased(TypeId::of::<U>(), core::any::type_name::<U>(), adapt).typed()
+    self.message_adapter_erased(TypeId::of::<U>(), any::type_name::<U>(), adapt).typed()
   }
 
   /// Sends a request created by `create_request` to `target` and adapts the

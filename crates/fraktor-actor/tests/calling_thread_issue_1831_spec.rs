@@ -46,6 +46,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const WAIT: Duration = Duration::from_secs(5);
 
 struct Recorded {
@@ -64,11 +65,7 @@ struct RecordingActor {
 }
 
 impl Actor for RecordingActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&value) = message.downcast_ref::<i64>() {
       // Exercise a reentrant system API call (`Executor::lend`) while running
       // under per-actor `ctdLock` (even when another thread holds the permit).
@@ -94,11 +91,7 @@ struct RelayActor {
 }
 
 impl Actor for RelayActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let target = self.target.clone();
     let target_log = Arc::clone(&self.target_log);
     let (done_tx, done_rx) = channel();
@@ -164,11 +157,7 @@ struct BlockerActor {
 }
 
 impl Actor for BlockerActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.entered.lock().unwrap().send(()).unwrap();
     self.release.lock().unwrap().recv_timeout(WAIT).expect("test releases blocker");
     Ok(())
@@ -181,10 +170,7 @@ struct FailingParent {
 }
 
 impl Actor for FailingParent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let log = Arc::clone(&self.target_log);
     let target = context
       .actor_of(
@@ -196,11 +182,7 @@ impl Actor for FailingParent {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message != "fail", "parent fails on purpose to suspend child");
     Ok(())
   }
@@ -219,10 +201,7 @@ struct ResumingGrandParent {
 }
 
 impl Actor for ResumingGrandParent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let target_log = Arc::clone(&self.target_log);
     let target_slot = Arc::clone(&self.target_slot);
     let parent = context
@@ -239,11 +218,7 @@ impl Actor for ResumingGrandParent {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -369,11 +344,7 @@ fn resume_after_deferral_and_suspend_drains_queued_messages_on_resuming_thread()
 struct IdleActor;
 
 impl Actor for IdleActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }

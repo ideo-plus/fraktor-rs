@@ -34,6 +34,8 @@ use super::FastFrequencySketch;
 use crate::kernel::collections::frequency_sketch::{bits::Bits, FastFrequencySketchSettings};
 
 // The size after every thousandth of 5000 increments of `((i * 7919) % 613).toString`.
+use alloc::string::String;
+use std::panic;
 fn trace(reset_multiplier: f64) -> Vec<i32> {
   let mut sketch =
     FastFrequencySketch::<str>::new(100, FastFrequencySketchSettings { reset_multiplier, ..Default::default() });
@@ -141,11 +143,11 @@ fn fast_frequency_sketch_detect_width_overflow_that_would_have_been_missed_by_in
 
 /// Returns the text of the panic `body` raises, as `an[IllegalArgumentException]
 /// should be thrownBy` reads the exception the original throws.
-fn panic_text<R>(body: impl FnOnce() -> R) -> alloc::string::String {
-  let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).err().expect("the settings are refused");
+fn panic_text<R>(body: impl FnOnce() -> R) -> String {
+  let payload = panic::catch_unwind(panic::AssertUnwindSafe(body)).err().expect("the settings are refused");
   payload
-    .downcast_ref::<alloc::string::String>()
+    .downcast_ref::<String>()
     .cloned()
-    .or_else(|| payload.downcast_ref::<&str>().map(|text| alloc::string::String::from(*text)))
+    .or_else(|| payload.downcast_ref::<&str>().map(|text| String::from(*text)))
     .expect("the panic carries text")
 }

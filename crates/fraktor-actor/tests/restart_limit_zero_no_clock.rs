@@ -40,6 +40,8 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 
+use fraktor_actor::adaptor;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SPEC_SYSTEM_NAME: &str = "RestartLimitZeroNoClock";
 const EMPLOYEE_NAME: &str = "employee";
 
@@ -97,11 +99,7 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
       return Ok(());
     };
@@ -116,11 +114,7 @@ impl Actor for Supervisor {
 }
 
 impl Actor for CrashingEmployee {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     panic!("Crashing...");
   }
 }
@@ -143,7 +137,7 @@ fn a_zero_limit_finite_window_stops_without_reading_the_clock() {
   });
   let mut system = ActorSystem::with_failure_catcher(SPEC_SYSTEM_NAME, boundary, Arc::new(UnwindCatcher));
   armed.store(true, Ordering::SeqCst);
-  fraktor_actor::adaptor::attach_wait_driver(&system);
+  adaptor::attach_wait_driver(&system);
 
   let strategy =
     SupervisorStrategy::one_for_one_with_window(RestartLimit::new(0), RestartWindow::Within(Duration::from_secs(1)))

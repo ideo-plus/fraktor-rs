@@ -35,6 +35,10 @@ use serde::{Deserialize, Deserializer};
 
 /// Replays `samples` random traces of `spec`, of at most `steps` steps, from
 /// `seed`, against `driver`.
+use std::env;
+use std::fmt;
+use std::fs;
+use std::result;
 pub(crate) fn run_mbt<D: Driver>(
   test_name: &str,
   spec: &str,
@@ -68,13 +72,13 @@ pub(crate) struct Mutant {
 impl Mutant {
   /// Copies `spec` with its only occurrence of `from` replaced by `to`.
   pub(crate) fn new(name: &str, spec: &str, from: &str, to: &str) -> Self {
-    let text = std::fs::read_to_string(spec).expect("read the spec");
+    let text = fs::read_to_string(spec).expect("read the spec");
     assert_eq!(text.matches(from).count(), 1, "the mutation `{name}` names one place in {spec}");
-    let dir = std::env::temp_dir().join(format!("fraktor-testkit-mbt-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create the mutant directory");
+    let dir = env::temp_dir().join(format!("fraktor-testkit-mbt-{}-{name}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create the mutant directory");
     let file = PathBuf::from(spec).file_name().map(PathBuf::from).expect("the spec names a file");
     let spec = dir.join(file);
-    std::fs::write(&spec, text.replace(from, to)).expect("write the mutant");
+    fs::write(&spec, text.replace(from, to)).expect("write the mutant");
     Self { dir, spec }
   }
 
@@ -86,7 +90,7 @@ impl Mutant {
 
 impl Drop for Mutant {
   fn drop(&mut self) {
-    let _ = std::fs::remove_dir_all(&self.dir);
+    let _ = fs::remove_dir_all(&self.dir);
   }
 }
 
@@ -133,13 +137,13 @@ pub(crate) struct ObservedState<D: Driver> {
 }
 
 impl<D: Driver> Debug for ObservedState<D> {
-  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     self.state.fmt(f)
   }
 }
 
 impl<'de, D: Driver> Deserialize<'de> for ObservedState<D> {
-  fn deserialize<De: Deserializer<'de>>(deserializer: De) -> std::result::Result<Self, De::Error> {
+  fn deserialize<De: Deserializer<'de>>(deserializer: De) -> result::Result<Self, De::Error> {
     D::State::deserialize(deserializer).map(|state| Self { state, observation: None })
   }
 }

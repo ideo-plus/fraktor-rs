@@ -25,6 +25,7 @@ use core::fmt;
 /// dispatcher or mailbox configuration. A name that is simply not
 /// defined is not an error: it keeps the port's previous behaviour of
 /// recording the name only, with no capacity bound.
+use core::error;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum DispatchResolutionError {
   /// The alias chain returns to a name it already visited.
@@ -58,4 +59,4 @@ impl fmt::Display for DispatchResolutionError {
   }
 }
 
-impl core::error::Error for DispatchResolutionError {}
+impl error::Error for DispatchResolutionError {}

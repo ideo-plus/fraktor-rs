@@ -35,6 +35,8 @@ mod frequency_sketch_mbt_test;
 use super::FrequencySketch;
 use crate::kernel::collections::frequency_sketch::{bits::Bits, FrequencySketchSettings};
 
+use alloc::string::String;
+use std::panic;
 fn sketch(reset_multiplier: f64, counter_bits: i32) -> FrequencySketch<str> {
   FrequencySketch::new(100, FrequencySketchSettings { reset_multiplier, counter_bits, ..Default::default() })
 }
@@ -262,11 +264,11 @@ fn frequency_sketch_detect_width_overflow_that_would_have_been_missed_by_int_ari
 
 /// Returns the text of the panic `body` raises, as `an[IllegalArgumentException]
 /// should be thrownBy` reads the exception the original throws.
-fn panic_text<R>(body: impl FnOnce() -> R) -> alloc::string::String {
-  let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).err().expect("the settings are refused");
+fn panic_text<R>(body: impl FnOnce() -> R) -> String {
+  let payload = panic::catch_unwind(panic::AssertUnwindSafe(body)).err().expect("the settings are refused");
   payload
-    .downcast_ref::<alloc::string::String>()
+    .downcast_ref::<String>()
     .cloned()
-    .or_else(|| payload.downcast_ref::<&str>().map(|text| alloc::string::String::from(*text)))
+    .or_else(|| payload.downcast_ref::<&str>().map(|text| String::from(*text)))
     .expect("the panic carries text")
 }

@@ -28,6 +28,7 @@ use fraktor_actor_port::{AsyncWakeSignal, Transport, WakeSignal};
 use tokio::runtime::Builder;
 use tokio::sync::{oneshot, Notify};
 
+use tokio::time::timeout;
 pub(super) const DRIVER_TIMEOUT: Duration = Duration::from_secs(10);
 const CALLBACK_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -128,7 +129,7 @@ fn aborting_an_idle_driver_leaves_the_runtime_free_for_termination_callbacks() {
   let driver = runtime.spawn(system.drive_async(Arc::new(DriveControl::new(boundary.clone())), tasks));
 
   runtime.block_on(async {
-    tokio::time::timeout(DRIVER_TIMEOUT, async {
+    timeout(DRIVER_TIMEOUT, async {
       let answer = tokio::spawn(async move {
         started.await.expect("the callback asks for a reply");
         let _answered = reply.send(());
@@ -159,7 +160,7 @@ fn a_callback_can_finish_after_the_idle_runtime_stops() {
   let tasks = TokioSpawner::new(runtime.handle());
   let driver = runtime.spawn(system.drive_async(Arc::new(DriveControl::new(boundary.clone())), tasks));
 
-  runtime.block_on(async { tokio::time::timeout(DRIVER_TIMEOUT, boundary.wait_until_idle()).await.unwrap() });
+  runtime.block_on(async { timeout(DRIVER_TIMEOUT, boundary.wait_until_idle()).await.unwrap() });
   drop(runtime);
   assert!(driver.is_finished());
   reply.send(()).expect("the callback can still take a reply after runtime shutdown");

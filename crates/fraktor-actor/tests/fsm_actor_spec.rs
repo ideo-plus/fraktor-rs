@@ -54,6 +54,8 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 use fraktor_testkit::test_kit::{TestLatch, TestProbe};
 
+use core::fmt;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SPEC_SYSTEM_NAME: &str = "FSMActorSpec";
 
 /// How long a case waits for the machine to process what it was sent.
@@ -279,11 +281,7 @@ struct TransitionTester {
 }
 
 impl Actor for TransitionTester {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<Transition<LockState>>().is_some() {
       self.transition_callback.open();
       return Ok(());
@@ -303,11 +301,7 @@ struct LockTester {
 }
 
 impl Actor for LockTester {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<Hello>().is_some() {
       self.lock.tell("hello", context.self_ref());
     } else if word(&message) == Some("world") {
@@ -509,8 +503,8 @@ fn allows_cancelling_state_timeout_by_issuing_for_max_infinite() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Null;
 
-impl core::fmt::Display for Null {
-  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for Null {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     formatter.write_str("null")
   }
 }

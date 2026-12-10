@@ -51,6 +51,8 @@ use fraktor_actor_kernel::kernel::{
 };
 
 /// The original's `TestLatch`, counted up instead of down.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::sync;
 #[derive(Clone, Default)]
 struct Latch(Arc<AtomicUsize>);
 
@@ -64,11 +66,7 @@ impl Latch {
 struct TestActor;
 
 impl Actor for TestActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(latch) = message.downcast_ref::<Latch>() {
       latch.0.fetch_add(1, Ordering::SeqCst);
     };
@@ -83,11 +81,7 @@ struct Worker {
 }
 
 impl Actor for Worker {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.done.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -401,16 +395,12 @@ fn a_top_level_pool_whose_initial_resize_is_refused_does_not_start() {
 }
 
 struct Parent {
-  outcome: Arc<std::sync::Mutex<Option<String>>>,
+  outcome: Arc<sync::Mutex<Option<String>>>,
   pool: fn() -> RouterConfig,
 }
 
 impl Actor for Parent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let result = context.actor_of(Props::new(|| TestActor).with_router((self.pool)()), "router");
     *self.outcome.lock().unwrap() = Some(match result {
       | Ok(_) => "created".to_string(),
@@ -422,7 +412,7 @@ impl Actor for Parent {
 
 /// The outcome of the parent's `context.actor_of` of `pool` in `system`.
 fn child_pool_outcome(system: &mut ActorSystem, pool: fn() -> RouterConfig) -> String {
-  let outcome = Arc::new(std::sync::Mutex::new(None));
+  let outcome = Arc::new(sync::Mutex::new(None));
   let parent = system
     .actor_of_named(
       Props::new({
@@ -531,11 +521,7 @@ struct SendingParent {
 }
 
 impl Actor for SendingParent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let resizer = SendingResizer { system: context.system(), latch: self.latch.clone() };
     let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
     context.actor_of(Props::new(|| TestActor).with_router(pool), "router").expect("the pool is created");
@@ -594,11 +580,7 @@ struct ThrowingAfterHoldParent {
 }
 
 impl Actor for ThrowingAfterHoldParent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let resizer = ThrowingAfterHoldResizer { system: context.system(), latch: self.latch.clone() };
     let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
     let error = context

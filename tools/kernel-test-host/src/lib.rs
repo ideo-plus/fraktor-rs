@@ -27,9 +27,14 @@ use fraktor_actor_port::{DeadlineDecision, DeadlineJob, DeadlineTimer, Execution
 
 /// The next thread's name. It starts at 1 and only grows, so it never
 /// reaches `usize::MAX`, which names no context.
+use core::mem;
+use fraktor_actor_port::define_execution_host;
+use std::panic;
+use std::thread;
+use std::thread_local;
 static NEXT_THREAD: AtomicUsize = AtomicUsize::new(1);
 
-std::thread_local! {
+thread_local! {
   static THREAD: usize = NEXT_THREAD.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -65,7 +70,7 @@ impl WakeSignal for TestWaitSignal {
         | Err(poisoned) => poisoned.into_inner().0,
       };
     }
-    core::mem::replace(&mut *raised, false)
+    mem::replace(&mut *raised, false)
   }
 }
 
@@ -76,11 +81,11 @@ pub struct KernelTestHost;
 
 impl ExecutionHost for KernelTestHost {
   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), PanicPayload> {
-    std::panic::catch_unwind(AssertUnwindSafe(body))
+    panic::catch_unwind(AssertUnwindSafe(body))
   }
 
   fn resume(&self, payload: PanicPayload) -> ! {
-    std::panic::resume_unwind(payload)
+    panic::resume_unwind(payload)
   }
 
   fn context_id(&self) -> Option<usize> {
@@ -139,10 +144,10 @@ impl Deadline {
     }
     *state = RAN;
     drop(state);
-    if let Ok(Some(delivery)) = std::panic::catch_unwind(AssertUnwindSafe(decide)) {
-      std::thread::Builder::new()
+    if let Ok(Some(delivery)) = panic::catch_unwind(AssertUnwindSafe(decide)) {
+      thread::Builder::new()
         .name(String::from("kernel-test-deadline-delivery"))
-        .spawn(move || drop(std::panic::catch_unwind(AssertUnwindSafe(delivery))))
+        .spawn(move || drop(panic::catch_unwind(AssertUnwindSafe(delivery))))
         .expect("start a deadline delivery");
     }
   }
@@ -164,7 +169,7 @@ impl DeadlineTimer for KernelTestHost {
     // A delay too long for `Instant` never comes.
     if let Some(at) = Instant::now().checked_add(delay) {
       let waiting = Arc::clone(&deadline);
-      std::thread::Builder::new()
+      thread::Builder::new()
         .name(String::from("kernel-test-deadline"))
         .spawn(move || waiting.run_at(at, decide))
         .expect("start a deadline");
@@ -173,4 +178,4 @@ impl DeadlineTimer for KernelTestHost {
   }
 }
 
-fraktor_actor_port::define_execution_host!(KernelTestHost, deadlines);
+define_execution_host!(KernelTestHost, deadlines);

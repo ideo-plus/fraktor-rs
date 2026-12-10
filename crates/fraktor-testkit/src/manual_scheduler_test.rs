@@ -38,6 +38,7 @@ use std::time::Duration;
 use super::ManualScheduler;
 use super::ManualSchedulerTask;
 
+use core::any::Any;
 fn counter() -> (Arc<AtomicUsize>, Arc<dyn Fn() + Send + Sync>) {
   let counter = Arc::new(AtomicUsize::new(0));
   let runnable = {
@@ -53,7 +54,7 @@ fn count(counter: &AtomicUsize) -> usize {
   counter.load(Ordering::SeqCst)
 }
 
-fn failure_text(failure: Box<dyn core::any::Any + Send>) -> String {
+fn failure_text(failure: Box<dyn Any + Send>) -> String {
   match failure.downcast::<String>() {
     | Ok(text) => *text,
     | Err(failure) => failure.downcast::<&'static str>().map(|text| text.to_string()).unwrap_or_default(),

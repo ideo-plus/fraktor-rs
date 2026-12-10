@@ -45,6 +45,9 @@ use crate::{
   tests::{assert_rejected_as_named, pick, run_mbt, Mutant},
 };
 
+use core::any::Any;
+use core::result;
+use std::io;
 const SPEC: &str = "specs/test_actor_ignore.qnt";
 const SEED: &str = "0x1284";
 const SAMPLES: usize = 60;
@@ -94,7 +97,7 @@ impl TestActorIgnoreDriver {
   }
 
   /// Tells `message` to the test actor and drives the system until it is idle.
-  fn deliver(&mut self, message: impl core::any::Any + Send + Sync) {
+  fn deliver(&mut self, message: impl Any + Send + Sync) {
     self.actor.tell(message, self.sender.clone());
     self.system.run_until_idle();
   }
@@ -131,9 +134,9 @@ impl State<TestActorIgnoreDriver> for TestActorIgnoreState {
       .snapshot()
       .iter()
       .map(|received| {
-        received.downcast_ref::<i64>().copied().ok_or_else(|| std::io::Error::other("a queued message is not a number"))
+        received.downcast_ref::<i64>().copied().ok_or_else(|| io::Error::other("a queued message is not a number"))
       })
-      .collect::<core::result::Result<Vec<_>, _>>()?;
+      .collect::<result::Result<Vec<_>, _>>()?;
     Ok(Self { queue })
   }
 }
@@ -149,7 +152,7 @@ impl Driver for TestActorIgnoreDriver {
         let filter = self.filter(pick::<FilterTag>(step, "f")?);
         self.deliver(SetIgnore::new(filter));
       },
-      | other => return Err(std::io::Error::other(format!("unexpected test actor action `{other}`")).into()),
+      | other => return Err(io::Error::other(format!("unexpected test actor action `{other}`")).into()),
     }
     Ok(())
   }

@@ -56,6 +56,9 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use core::time::Duration;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::sync::Mutex;
 const SPEC_SYSTEM_NAME: &str = "ContextStashTest";
 
 fn text_of(message: &Message) -> &'static str {
@@ -79,11 +82,7 @@ impl Stasher {
 }
 
 impl Actor for Stasher {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match text_of(&message) {
       | "crash" => panic!("crash (expected)"),
       | "ping" if !self.forwarding => context.tell(&self.probe, "pong"),
@@ -97,11 +96,7 @@ impl Actor for Stasher {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.forwarding = true;
     Ok(())
   }
@@ -115,11 +110,7 @@ struct Burst {
 }
 
 impl Actor for Burst {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     for text in self.texts {
       context.tell(&self.target, *text);
     }
@@ -220,7 +211,7 @@ fn a_stop_releases_the_stash_and_a_new_actor_does_not_inherit_it() {
   assert_eq!(released.load(Ordering::SeqCst), 0, "the payload is held by the stash");
 
   spec.system_mut().stop(&stasher);
-  probe.expect_msg_terminated_within(core::time::Duration::from_secs(3));
+  probe.expect_msg_terminated_within(Duration::from_secs(3));
   assert_eq!(released.load(Ordering::SeqCst), 1, "the stop released the stash");
 
   // A new actor of the same recipe starts with an empty stash.
@@ -228,7 +219,7 @@ fn a_stop_releases_the_stash_and_a_new_actor_does_not_inherit_it() {
   next.tell("b", sender.clone());
   next.tell("go", sender);
   probe.expect_msg("b");
-  probe.expect_no_message(core::time::Duration::from_millis(200));
+  probe.expect_no_message(Duration::from_millis(200));
   spec.terminate();
 }
 
@@ -271,20 +262,13 @@ impl TerminatedStasher {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
 
 impl Actor for TerminatedStasher {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let watched = context.actor_of(Props::new(|| Idle), "watched").expect("the child name is free");
     context.watch(&watched);
     context.stop(&watched);
@@ -292,11 +276,7 @@ impl Actor for TerminatedStasher {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if !message.is::<Terminated>() {
       return Ok(());
     }
@@ -332,7 +312,7 @@ fn an_unwatch_after_unstash_all_cancels_the_unstashed_terminated() {
   spec.system_mut().actor_of(TerminatedStasher::props(probe.ref_handle(), true));
 
   probe.expect_msg("terminated");
-  probe.expect_no_message(core::time::Duration::from_millis(200));
+  probe.expect_no_message(Duration::from_millis(200));
   spec.terminate();
 }
 
@@ -343,16 +323,12 @@ fn an_unwatch_after_unstash_all_cancels_the_unstashed_terminated() {
 struct RepeatWatcher {
   targets: Vec<ActorRef>,
   notices: Vec<usize>,
-  replayed: Arc<std::sync::Mutex<Vec<ActorRef>>>,
+  replayed: Arc<Mutex<Vec<ActorRef>>>,
   probe: ActorRef,
 }
 
 impl Actor for RepeatWatcher {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(notice) = message.downcast_ref::<Terminated>() else {
       for target in self.targets.clone() {
         context.watch(&target);
@@ -388,7 +364,7 @@ fn replayed_notices(target_count: usize) -> (Vec<ActorRef>, Vec<ActorRef>) {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let mut probe = TestProbe::new(spec.system_mut());
   let targets: Vec<ActorRef> = (0..target_count).map(|_| spec.system_mut().actor_of(Props::new(|| Idle))).collect();
-  let replayed = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let replayed = Arc::new(Mutex::new(Vec::new()));
   let watcher = spec.system_mut().actor_of(Props::new({
     let targets = targets.clone();
     let replayed = replayed.clone();
@@ -409,7 +385,7 @@ fn replayed_notices(target_count: usize) -> (Vec<ActorRef>, Vec<ActorRef>) {
   for _ in 0..target_count {
     probe.expect_msg("replayed");
   }
-  probe.expect_no_message(core::time::Duration::from_millis(200));
+  probe.expect_no_message(Duration::from_millis(200));
   let replayed = replayed.lock().unwrap().clone();
   spec.terminate();
   (targets, replayed)
@@ -440,11 +416,7 @@ struct Restasher {
 }
 
 impl Actor for Restasher {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.deliveries += 1;
     if self.deliveries == 1 {
       context.stash();
@@ -469,7 +441,7 @@ fn a_delivery_may_stash_again_after_unstash_all() {
   restasher.tell("item", spec.system().dead_letters());
 
   expect_texts(&mut probe, &["item", "item", "item"]);
-  probe.expect_no_message(core::time::Duration::from_millis(200));
+  probe.expect_no_message(Duration::from_millis(200));
   spec.terminate();
 }
 
@@ -480,11 +452,7 @@ struct UnstashOnStop {
 }
 
 impl Actor for UnstashOnStop {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message == "ping" {
       context.tell(&self.probe, "pong");
     } else {
@@ -493,10 +461,7 @@ impl Actor for UnstashOnStop {
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.unstash_all();
     Ok(())
   }
