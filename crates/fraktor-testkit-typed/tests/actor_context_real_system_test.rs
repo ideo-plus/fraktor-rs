@@ -17,14 +17,22 @@
 //! Real-system (`ActorTestKit`) tests for `ActorContext` methods that are
 //! otherwise only reached indirectly through stash or timer helpers (#2039).
 
-use std::time::Duration;
+use std::{
+  panic::{self, AssertUnwindSafe},
+  time::Duration,
+};
 
 use fraktor_actor_kernel::kernel::{
   actor::{actor_ref::ActorRef as ClassicActorRef, address::Address, UnhandledMessage},
+  dispatch::DEFAULT_DISPATCHER_ID,
   event::EventClass,
   message::Message,
 };
-use fraktor_actor_typed::{actor_ref::ActorRef, behavior::Behaviors, props::Props};
+use fraktor_actor_typed::{
+  actor_ref::ActorRef,
+  behavior::Behaviors,
+  props::{DispatcherSelector, Props},
+};
 use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,21 +171,22 @@ fn spawn_with_props_and_spawn_anonymous_with_props_start_children_in_real_system
   let probe = kit.create_test_probe::<String>();
 
   let parent = kit.spawn(Behaviors::receive(|ctx, reply_to: ActorRef<String>| {
-    let props = Props::empty().with_dispatcher_from_config("cat");
+    let named_props = Props::empty().with_dispatcher_from_config(DEFAULT_DISPATCHER_ID);
+    let anon_props = Props::empty().with_dispatcher_same_as_parent();
     let named = ctx.spawn_with_props(
       Behaviors::receive_message(|(label, out): (String, ActorRef<String>)| {
         out.tell(label);
         Behaviors::same()
       }),
       "named-with-props",
-      props.clone(),
+      named_props,
     );
     let anon = ctx.spawn_anonymous_with_props(
       Behaviors::receive_message(|(label, out): (String, ActorRef<String>)| {
         out.tell(label);
         Behaviors::same()
       }),
-      props,
+      anon_props,
     );
     named.tell(("named".to_owned(), reply_to.clone()));
     anon.tell(("anon".to_owned(), reply_to));
@@ -188,5 +197,24 @@ fn spawn_with_props_and_spawn_anonymous_with_props_start_children_in_real_system
   let mut got = vec![probe.receive_message(), probe.receive_message()];
   got.sort();
   assert_eq!(got, vec!["anon".to_owned(), "named".to_owned()]);
+  kit.shutdown_test_kit();
+}
+
+#[test]
+fn spawn_with_props_refuses_unknown_dispatcher_in_real_system() {
+  let mut kit = ActorTestKit::new("ActorContextUnknownDispatcherRealSystem");
+  let probe = kit.create_test_probe::<bool>();
+
+  let parent = kit.spawn(Behaviors::receive(|ctx, reply_to: ActorRef<bool>| {
+    let bad_props = Props::from(DispatcherSelector::from_config("nonexistent-dispatcher"));
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+      let _ = ctx.spawn_with_props(Behaviors::empty::<()>(), "bad-child", bad_props);
+    }));
+    reply_to.tell(outcome.is_err());
+    Behaviors::same()
+  }));
+
+  parent.tell(probe.actor_ref().clone());
+  assert!(probe.expect_message(true), "unknown dispatcher config path must be refused at spawn");
   kit.shutdown_test_kit();
 }

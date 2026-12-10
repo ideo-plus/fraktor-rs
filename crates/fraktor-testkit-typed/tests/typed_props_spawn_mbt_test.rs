@@ -156,17 +156,22 @@ impl Model {
   }
 }
 
-fn replay(frames: &[Frame]) -> Result<(), String> {
+#[derive(Debug)]
+struct ReplayMismatch {
+  step: usize,
+  action: String,
+  expected: Snapshot,
+  actual: Snapshot,
+}
+
+fn replay(frames: &[Frame]) -> Result<(), Box<ReplayMismatch>> {
   let mut model = Model::new();
   for (step, frame) in frames.iter().enumerate() {
     model.apply(&frame.action);
     let expected = Snapshot { current_props: frame.current_props.clone(), effects: frame.effects.clone() };
     let actual = model.snapshot();
     if actual != expected {
-      return Err(format!(
-        "step {step} ({}) mismatch:\n  expected: {expected:?}\n  actual:   {actual:?}",
-        frame.action
-      ));
+      return Err(Box::new(ReplayMismatch { step, action: frame.action.clone(), expected, actual }));
     }
   }
   Ok(())
@@ -179,7 +184,10 @@ fn typed_props_spawn_replays_the_runs() {
   assert!(!traces.is_empty());
   for (name, frames) in &traces {
     if let Err(err) = replay(frames) {
-      panic!("run {name} failed: {err}");
+      panic!(
+        "run {name} failed at step {} ({}):\n  expected: {:?}\n  actual:   {:?}",
+        err.step, err.action, err.expected, err.actual
+      );
     }
   }
 }
@@ -190,11 +198,28 @@ fn typed_props_spawn_rejects_ignoring_props() {
     serde_json::from_str(include_str!("typed_props_spawn_ignores_props_traces.json"))
       .expect("valid mutant traces json");
   assert!(!traces.is_empty());
-  let mut rejected = 0usize;
-  for frames in traces.values() {
-    if replay(frames).is_err() {
-      rejected += 1;
-    }
+  for (name, frames) in &traces {
+    let Err(err) = replay(frames) else {
+      panic!("ignores_props mutant run {name} must fail replay");
+    };
+    assert!(err.step > 0, "mutant run {name} must fail at a spawn step, got step 0");
+    assert!(
+      err.action.starts_with("spawnNamed(") || err.action == "spawnAnonymous",
+      "mutant run {name} must fail at spawnNamed/spawnAnonymous, got step {} ({})",
+      err.step,
+      err.action
+    );
+    assert_eq!(
+      err.actual.current_props, err.expected.current_props,
+      "mutant run {name} must agree on current_props before comparing spawn effect props"
+    );
+    assert_eq!(err.actual.effects.len(), err.expected.effects.len(), "mutant run {name} must have same effect count");
+    let expected_last = err.expected.effects.last().expect("expected spawn effect");
+    let actual_last = err.actual.effects.last().expect("actual spawn effect");
+    assert_eq!(actual_last.0, expected_last.0, "spawn kind must match");
+    assert_eq!(actual_last.1, expected_last.1, "spawn child name must match");
+    assert_eq!(actual_last.3, expected_last.3, "resolved dispatcher must match");
+    assert!(expected_last.2.is_empty(), "mutant trace must record empty props [], got {:?}", expected_last.2);
+    assert!(!actual_last.2.is_empty(), "real implementation must preserve non-empty props");
   }
-  assert_eq!(rejected, traces.len(), "every ignores_props mutant trace must be rejected");
 }

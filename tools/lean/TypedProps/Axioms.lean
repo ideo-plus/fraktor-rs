@@ -16,5 +16,12 @@ import TypedProps
 #print axioms TypedProps.Proofs.without_dispatchers_resolves_to_default
 #print axioms TypedProps.Proofs.without_dispatchers_preserves_mailboxes
 #print axioms TypedProps.Proofs.resolve_dispatcher_code_agrees
+#print axioms TypedProps.Proofs.rust_first_index_of_empty
+#print axioms TypedProps.Proofs.rust_first_index_of_head_match
+#print axioms TypedProps.Proofs.rust_count_of_empty
+#print axioms TypedProps.Proofs.rust_resolve_dispatcher_code_empty
+#print axioms TypedProps.Proofs.rust_resolve_dispatcher_code_head_match
+#print axioms TypedProps.Proofs.rust_resolve_dispatcher_code_matches_model
+#print axioms TypedProps.Proofs.rust_resolve_dispatcher_code_skips_mailbox_head
 #print axioms TypedProps.Proofs.second_dispatcher_cannot_override_head
 #print axioms TypedProps.Proofs.mailbox_head_cannot_clear_dispatcher
