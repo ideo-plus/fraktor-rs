@@ -1,133 +1,163 @@
 # fraktor-rs
 
-[Apache Pekko](https://pekko.apache.org/)（と、その元になった Akka）の設計と意味論を Rust に写したプロジェクトです。Pekko v2.0.0 の振る舞いを基準にし、アクターの kernel は標準ライブラリなし（no_std）でも動きます。
+Rust 向けの型付き（Typed ファースト）アクターおよびストリームランタイムです。`no_std` 対応のカーネルと Port & Adaptor 構成を備え、Quint・モデルベーステスト（MBT）・Lean 4 による形式検証を組み合わせて開発しています。
 
 [English](README.md) | 日本語
 
-[![CI](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml)
+[![CI](https://github.com/ideo-plus/fraktor-rs/actions/workflows/main-pr-ci.yml/badge.svg?event=merge_group)](https://github.com/ideo-plus/fraktor-rs/actions/workflows/main-pr-ci.yml?query=event%3Amerge_group)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE-APACHE)
 [![Rust: stable](https://img.shields.io/badge/rust-stable-orange.svg)](rust-toolchain.toml)
 [![no_std](https://img.shields.io/badge/no__std-kernel-lightgrey.svg)](https://doc.rust-lang.org/reference/names/preludes.html#the-no_std-attribute)
 
-> **開発中です。** crate はまだ crates.io に公開していません（すべての crate が `publish = false`）。Pekko との互換を進めている途中で、残っている差は [docs/pekko-differences.md](docs/pekko-differences.md) に一覧にしてあります。kernel は `std` なしで組めます（CI で `thumbv7em-none-eabihf` 向けのビルドを確かめています）。
+> **開発中です。** crate はまだ crates.io に公開していません（すべての crate が `publish = false` です）。アクターおよびストリームのカーネルは `std` なしでビルドでき、CI で `thumbv7em-none-eabihf` 向けのビルドを確認しています。振る舞いは [Apache Pekko](https://pekko.apache.org/) v2.0.0 に準拠しており、残っている差分は [docs/pekko-differences.md](docs/pekko-differences.md) で管理しています。
 
-## Highlights
+## 主な特徴
 
-- **Pekko v2.0.0 の意味論を基準にしている。** 振る舞いは Pekko v2.0.0 の原典と1つずつ突き合わせて決め、まだ原典とずれている点はすべて [docs/pekko-differences.md](docs/pekko-differences.md) に記録している。
-- **アクターの kernel は `no_std`。** kernel は標準ライブラリなしで組むことができ、外とのやり取りはポートだけを通す。同じコードを標準ライブラリのある環境でも、組み込みのターゲットでも動かせる。
-- **Port & Adaptor に分かれている。** kernel は `fraktor-actor-port` の trait を通してだけ外と話す。標準ライブラリと Tokio がそれぞれアダプターを用意し、最終的なバイナリはそのうち1つだけをリンクする。
-- **進み具合を台帳で追っている。** Pekko のテストクラスを1つずつ [ledger/nodes.yaml](ledger/nodes.yaml) のノードにしてあり、移植済みと未移植は1か所で確かめられる。
+- **Typed ファーストのアクターモデル。** `fraktor-actor-typed` は `Behavior<T>`・`Behaviors`・`ActorRef<T>` を提供し、メッセージのプロトコルをコンパイル時に検査します。監督・タイマー・stash も同じ `no_std` の型付き層に収めています。
+- **ストリームランタイム。** `fraktor-stream-kernel` は `no_std` で動くリアクティブストリームの実行カーネルを提供します。純粋なドメインロジックは `fraktor-stream-kernel-domain` に分離し、テスト用のプローブは `fraktor-stream-testkit` に用意しています。
+- **`no_std` カーネルと Port & Adaptor 構成。** アクターとストリームのカーネルは標準ライブラリや非同期ランタイムを直接呼び出しません。外部環境とのやり取りは `fraktor-actor-port` の trait だけを通し、`fraktor-actor-adaptor-std` と `fraktor-actor-adaptor-tokio` が実行環境ごとの実装を提供します。最終的なバイナリは実行ホストを 1 つリンクします。
+- **形式検証。** 状態遷移や並行プロトコルは Quint（`.qnt`）で仕様化し、Rust 実装に対して 1 対 1 のモデルベーステスト（MBT）で再生しています。`fraktor-actor-kernel-domain` と `fraktor-stream-kernel-domain` の純粋な判定ロジックは、Aeneas を通じて Lean 4 で証明しています。
+- **Apache Pekko v2.0.0 互換。** ランタイムの意味論は Apache Pekko v2.0.0（Akka 由来）に合わせています。既知の差分は [docs/pekko-differences.md](docs/pekko-differences.md) に記録し、テストクラス単位の互換状況は [ledger/nodes.yaml](ledger/nodes.yaml) の台帳で追跡しています。
 
-## Quickstart
+## クイックスタート
 
-### 必要なもの
+### 必要な環境
 
-- Rust（stable。版は [rust-toolchain.toml](rust-toolchain.toml) の `stable` に合わせる）
+- Rust の stable ツールチェーン（[rust-toolchain.toml](rust-toolchain.toml) で `stable` を指定）
 - Git
 
 ### 導入
 
-crate は crates.io に公開していないので、`Cargo.toml` に Git の依存として追加する。
+crate は crates.io に公開していないため、`Cargo.toml` に Git 依存として追加します。
 
 ```toml
 [dependencies]
 fraktor-actor = { git = "https://github.com/ideo-plus/fraktor-rs" }
-fraktor-actor-kernel = { git = "https://github.com/ideo-plus/fraktor-rs" }
+fraktor-actor-typed = { git = "https://github.com/ideo-plus/fraktor-rs" }
 ```
 
-### 動かす
+### 実行
+
+`cargo new` でバイナリ crate を作り、上の依存を `Cargo.toml` に追加して、`src/main.rs` を下の「使い方」のコードに置き換えて実行します。
 
 ```sh
 cargo run
 ```
 
-下の「使い方」のプログラムを `cargo new` で作ったバイナリ crate に置き、上の依存を `Cargo.toml` に足すと、`Hello, pekko!` と表示される。
+実行すると次の出力が表示されます。
+
+```text
+Hello, fraktor!
+Greeting confirmed for fraktor.
+```
 
 ## 使い方
 
-アクターはメッセージを `Message` で受け取り、`ActorContext` を通して送り手に返事をする。下のコードは、受け取ったメッセージをそのまま送り手に返すアクターを作り、1つ送って届いた返事を表示する。このコードは CI で [crates/fraktor-actor/tests/readme_hello_echo.rs](crates/fraktor-actor/tests/readme_hello_echo.rs) として確かめており、返事が `Hello, pekko!` であることを assert で見ている。
-
-```rust
-struct Echo;
-
-impl Actor for Echo {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    let sender = context.sender();
-    context.tell(&sender, message);
-  }
-}
-
-fn main() {
-  let mut system = ActorSystem::new("hello", Arc::new(ChannelBoundary::new()));
-  attach_wait_driver(&system);
-
-  let echo = system.actor_of_named(Props::new(|| Echo), "echo").expect("echo を起こす");
-  let reply = system.actor_selection(&echo.path()).ask("Hello, pekko!").await_result(Duration::from_secs(1));
-  println!("{}", reply.downcast_ref::<&str>().expect("返ってきた文字列"));
-
-  system.close().expect("系を閉じる");
-}
-```
-
-ファイル全体で使う import は次のとおり。
+型付きアクターは受け取るメッセージ型を `Behavior<T>` で宣言し、`ActorRef<T>` を通してメッセージを受け取ります。次の例では、型付きの返送先 `ActorRef<Greeted>` に応答する `greeter` アクターを定義します。`Behaviors::setup` の中で `greeter` と `bot` を起動し、`ActorSystem::tell` でメッセージを送ってからシステムを終了します。
 
 ```rust
 use std::sync::Arc;
-use std::time::Duration;
 
-use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_typed::{
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  behavior::{Behavior, Behaviors},
+};
+
+struct Greet {
+  whom: String,
+  reply_to: ActorRef<Greeted>,
+}
+
+struct Greeted {
+  whom: String,
+}
+
+fn greeter() -> Behavior<Greet> {
+  Behaviors::receive_message(|msg: Greet| {
+    println!("Hello, {}!", msg.whom);
+    msg.reply_to.tell(Greeted { whom: msg.whom });
+    Behaviors::same()
+  })
+}
+
+fn main() {
+  let guardian = Behaviors::setup(|ctx| {
+    let greeter = ctx.spawn(greeter(), "greeter");
+    let bot = ctx.spawn(
+      Behaviors::receive_message(|msg: Greeted| {
+        println!("Greeting confirmed for {}.", msg.whom);
+        Behaviors::stopped()
+      }),
+      "bot",
+    );
+
+    Behaviors::receive_message(move |whom: String| {
+      greeter.tell(Greet { whom, reply_to: bot.clone() });
+      Behaviors::same()
+    })
+  });
+
+  let mut system = ActorSystem::new(guardian, "hello", Arc::new(ChannelBoundary::new()));
+  system.tell(String::from("fraktor"));
+  system.run_until_idle();
+  let _ = system.terminate();
+  system.run_until_idle();
+}
 ```
 
-系は呼び出したスレッドが動かす。`ActorSystem::new` で系を作り、`actor_of_named` でアクターを起こす。`actor_selection(..).ask(..)` はメッセージを送り、返事を待つ。`attach_wait_driver` を付けると、`await_result` の内側でスレッドを待たせられる。
+`ActorSystem::new` は `ChannelBoundary` 上で guardian の振る舞いを持つアクターシステムを起動します。`system.tell` で guardian にメッセージを送り、`system.run_until_idle` で呼び出しスレッド上の未処理メッセージを処理しきってから、`system.terminate` で終了します。
 
 ## crate の構成
 
 | crate | 役割 | `std` |
 |:---|:---|:---|
-| `fraktor-actor-port` | kernel が外の環境に触れるための trait 群（実行の host、時計、タスクの起動など）。 | `no_std` |
-| `fraktor-actor-kernel-domain` | kernel から切り出した純粋なドメインモデルと判定ロジック（Lean 4 / Aeneas の証明対象）。 | `no_std` |
-| `fraktor-actor-kernel` | アクターの kernel 本体。port の trait だけを見て書いてある。 | `no_std` |
-| `fraktor-actor-adaptor-std` | 標準ライブラリの上で port を実装する。 | `std` |
-| `fraktor-actor-adaptor-tokio` | Tokio の上で port を実装する。 | Tokio |
-| `fraktor-actor` | `std` の上で系を組み立てるバンドル。`adaptor` のモジュールを持ち、`std` と `tokio` の feature を出す。 | 任意 |
-| `fraktor-actor-typed` | `fraktor-actor-kernel` と `fraktor-actor-port` の上に載る型付きアクター層（`Behavior`・`ActorContext`・監督・タイマー・stash）。 | `no_std` |
-| `fraktor-testkit` | classic の kernel の上に作ったコードを試験するための、テスト用のアクターとプローブ。 | `std` |
-| `fraktor-testkit-typed` | 型付きアクターを試験するための `BehaviorTestKit`・`ActorTestKit`・`TestProbe`・`LoggingTestKit`。 | `std` |
+| `fraktor-actor-port` | カーネルが外部環境に触れるための trait 群（実行ホスト、時計、タスク起動など）。 | `no_std` |
+| `fraktor-actor-kernel-domain` | アクターカーネルから切り出した純粋なドメインモデルと判定ロジック（Lean 4 / Aeneas の証明対象）。 | `no_std` |
+| `fraktor-actor-kernel` | `fraktor-actor-port` の trait だけを参照して実装したアクターカーネル本体。 | `no_std` |
+| `fraktor-actor-typed` | `fraktor-actor-kernel` と `fraktor-actor-port` の上に載る型付きアクター層（`Behavior`・`Behaviors`・`ActorContext`・`ActorSystem`・監督・タイマー・stash）。 | `no_std` |
+| `fraktor-actor-adaptor-std` | 標準ライブラリ上で port を実装するアダプター。 | `std` |
+| `fraktor-actor-adaptor-tokio` | Tokio 上で port を実装するアダプター。 | Tokio |
+| `fraktor-actor` | `std` 環境でシステムを組み立てるバンドル。`adaptor` モジュールを持ち、`std` と `tokio` の feature を提供する。 | 任意 |
+| `fraktor-stream-kernel-domain` | ストリームカーネルから切り出した純粋な値オブジェクトと判定ロジック（Lean 4 / Aeneas の証明対象）。 | `no_std` |
+| `fraktor-stream-kernel` | `no_std` + `alloc` で動くリアクティブストリームの実行カーネル。 | `no_std` |
+| `fraktor-stream-testkit` | ストリームのテスト用プローブ（`TestSubscriber`・`TestPublisher`・`TestSink`・`TestSource`）。 | `std` |
+| `fraktor-testkit-typed` | 型付きアクターを試験する `BehaviorTestKit`・`ActorTestKit`・`TestProbe`・`LoggingTestKit`。 | `std` |
+| `fraktor-testkit` | classic カーネル上に書いたコードを試験するテスト用アクターとプローブ。 | `std` |
 
-**Port & Adaptor の考え方。** kernel は標準ライブラリや実行環境を直接は呼ばない。外とのやり取りは `fraktor-actor-port` の trait だけを通し、その実装を `fraktor-actor-adaptor-std` か `fraktor-actor-adaptor-tokio` が環境ごとに渡す。最終的なバイナリがリンクする実行の host は1つだけである。kernel は port にしか依存しないので、同じ kernel のコードが標準ライブラリのある環境でも、`thumbv7em-none-eabihf` のような組み込みのターゲットでも組める。実行の host は各アクター系が UID を生成するための乱数源（`ExecutionHost::random_u64`）も担うため、`std` なしの環境ではプラットフォームの乱数源を提供するアダプターが必要になる。そのアダプターは未整備であり、現状 `std` なしで組んだバンドルは系を生成した時点で panic する仮の host をリンクする。
+**Port & Adaptor の仕組み。** カーネルは標準ライブラリや非同期ランタイムを直接呼び出しません。外部環境とのやり取りは `fraktor-actor-port` の trait だけを通し、`fraktor-actor-adaptor-std` か `fraktor-actor-adaptor-tokio` が環境ごとの実装を渡します。最終的なバイナリがリンクする実行ホストは 1 つです。カーネルは port にしか依存しないため、同じコードを標準ライブラリのある環境でも `thumbv7em-none-eabihf` のような組み込みターゲットでもビルドできます。実行ホストはアクターシステムの UID 生成に使う乱数源（`ExecutionHost::random_u64`）も担うため、`std` なしの環境ではプラットフォームの乱数源を読むアダプターが必要です。このアダプターは未整備のため、現状 `std` なしで組んだバンドルはシステム生成時に panic する仮のホストをリンクします。
 
-バンドルの `fraktor-actor` は既定で `std` の feature を有効にし、`tokio` も選べる。利用者向けの便利な入口はこれから定義し、最初のリリースの前に決める。それまでは上の例のように、元の crate のパスで使う。
+バンドルの `fraktor-actor` は既定で `std` の feature を有効にしており、`tokio` も選べます。利用者向けの再エクスポートは最初のリリース前に整備する予定のため、現時点では上の例のように定義元の crate パスから import します。
 
 ## ドキュメント
 
 - 開発ガイド（移植・試験・Quint/MBT・Lean 4/Aeneas・GitHub 運用）: [docs/guides/README.md](docs/guides/README.md)
+- 実行可能なサンプル集: [examples/README.md](examples/README.md)
 - 設計判断: [docs/decisions/](docs/decisions/)
-- Pekko v2.0.0 との差: [docs/pekko-differences.md](docs/pekko-differences.md)
-- actor-typed の移植の計画: [docs/design/actor-typed-plan.md](docs/design/actor-typed-plan.md)
-- stream の移植の計画: [docs/design/stream-port-plan.md](docs/design/stream-port-plan.md)
-- 進み具合の台帳: [ledger/README.md](ledger/README.md)
-- このリポジトリの作り方と検査の流れ: [AGENTS.md](AGENTS.md)
+- Pekko v2.0.0 との差分一覧: [docs/pekko-differences.md](docs/pekko-differences.md)
+- actor-typed の計画: [docs/design/actor-typed-plan.md](docs/design/actor-typed-plan.md)
+- stream の計画: [docs/design/stream-port-plan.md](docs/design/stream-port-plan.md)
+- 進捗台帳: [ledger/README.md](ledger/README.md)
+- ビルドと検査の規約: [AGENTS.md](AGENTS.md)
 
 ## 困ったときは
 
 - Issue: https://github.com/ideo-plus/fraktor-rs/issues
-- Pekko と違う振る舞いを見つけたら、まず [docs/pekko-differences.md](docs/pekko-differences.md) を見る。すでに一覧にあれば、原典どおりに戻す段と issue がそこに書いてある。
+- Pekko と異なる振る舞いを見つけたときは、先に [docs/pekko-differences.md](docs/pekko-differences.md) を確認してください。すでに一覧に載っていれば、追跡している issue がそこに書かれています。
 
 ## 参加する
 
-[AGENTS.md](AGENTS.md) に、変更が従う規則をまとめてある。規則ごとに、それを確かめるローカルのコマンドを同じ表で対応させている。Pekko v2.0.0 の意味論を先に置き、各ケースは移植より前にテストを書く。
+[AGENTS.md](AGENTS.md) に変更が従う規約をまとめています。規約ごとに、それを確かめるローカルのコマンドを表で対応づけています。Pekko v2.0.0 の意味論を基準とし、各ケースは実装の前にテストを書きます。
 
 ## 謝辞
 
-このプロジェクトは、[Apache Pekko](https://pekko.apache.org/) と、その元になった Akka がなければ成り立ちませんでした。Apache Pekko のコミュニティと貢献者の皆さん、そして移植の手本としている設計とコードの書き手の皆さんに、感謝します。
+このプロジェクトは、[Apache Pekko](https://pekko.apache.org/) と、その元になった Akka の設計と意味論の上に成り立っています。Apache Pekko のコミュニティと貢献者の皆さんに感謝します。
 
-Pekko は [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0) のもとで使い、ライセンスが求める表示をそのまま残しています。Pekko 自身がその上に築いているプロジェクトの表示も含めた全文は、[NOTICE](NOTICE) にあります。
+Pekko は [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0) のもとで利用し、ライセンスが求める表示をそのまま残しています。Pekko 自身が依存するプロジェクトの表示も含めた全文は [NOTICE](NOTICE) にあります。
 
 fraktor-rs は独立したプロジェクトです。Apache Software Foundation のプロジェクトではなく、Apache Pekko のコミュニティから承認を受けたものでもありません。Apache Pekko の名前とロゴはその所有者のものであり、このプロジェクトの名前としては使いません。
 
 ## ライセンス
 
-Apache-2.0。[LICENSE-APACHE](LICENSE-APACHE) を参照。各ファイルのライセンスは、ファイル先頭の `SPDX-License-Identifier` ヘッダーで確認できます。Apache Pekko（および Akka）に由来するファイルに必要な表示は [NOTICE](NOTICE) にあります。
+Apache-2.0 です。詳細は [LICENSE-APACHE](LICENSE-APACHE) を参照してください。各ソースファイルのライセンスはファイル先頭の `SPDX-License-Identifier` ヘッダーで確認できます。Apache Pekko（および Akka）に由来するファイルに必要な表示は [NOTICE](NOTICE) にあります。
