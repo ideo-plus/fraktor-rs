@@ -806,16 +806,16 @@ nodes:
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/AbstractActorPreRestartFinalTest.java
   name: actor-tests:AbstractActorPreRestartFinalTest
-  # v2.0.0 追加（#556）。
   kind: test
   pekko:
     module: actor-tests
     class: AbstractActorPreRestartFinalTest
     test_cases_approx: 6
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: classic Java API 53件監査（元帥項目 2339・項目 2830）。Java リフレクションによる final 修飾子と StashSupport 継承階層の確認
+      6件を、単一 Actor トレイトと ActorContext::stash/unstash_all および既存 Rust 試験で目的達成済みとして除外
   needs:
     testkit: []
     premise_flags: []
@@ -823,14 +823,54 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 6
+    ported: 0
+    passing: 0
+    excluded:
+    - name: preRestartWithScalaOptionShouldBeFinal
+      reason: v2.0.0 AbstractActorPreRestartFinalTest.java:28-35。目的：Java サブクラスが Scala Option 版 preRestart
+        を誤オーバーライドして Optional 版と食い違う事故を防ぐ。Rust での達成：Actor::pre_restart（crates/fraktor-actor-kernel/src/kernel/actor/actor_trait.rs:137）は単一トレイトメソッドであり二重オーバーロード自体が型上存在しない
+      alternative: crates/fraktor-actor-kernel/src/kernel/actor/actor_trait.rs:137（単一 Actor::pre_restart
+        定義）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: preRestartWithJavaOptionalShouldNotBeFinal
+      reason: v2.0.0 AbstractActorPreRestartFinalTest.java:37-44。目的：利用者が preRestart をオーバーライドできることを保証する。Rust
+        での達成：Actor::pre_restart（crates/fraktor-actor-kernel/src/kernel/actor/actor_trait.rs:137）がデフォルト実装付きメソッドとして公開され、既存試験でオーバーライド動作を検証済み
+      alternative: crates/fraktor-actor/tests/pre_restart_message_spec.rs:213（pre_restart_receives_typed_message_and_forwards_clone）、crates/fraktor-actor/tests/pre_restart_exception_spec.rs:419
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: untypedAbstractActorShouldInheritFinalPreRestart
+      reason: v2.0.0 AbstractActorPreRestartFinalTest.java:46-53。目的：UntypedAbstractActor でも Scala Option
+        版 preRestart が final であることを保証する。Rust での達成：単一の Actor トレイトのみで別基底クラス・二重オーバーロードが存在しない
+      alternative: crates/fraktor-actor-kernel/src/kernel/actor/actor_trait.rs:137（単一 Actor::pre_restart
+        定義）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: abstractActorWithStashShouldExtendStashSupport
+      reason: v2.0.0 AbstractActorPreRestartFinalTest.java:55-60。目的：AbstractActorWithStash が Stash と preRestart
+        自動 unstash を備えることを保証する。Rust での達成：ActorContext::stash / unstash_all（crates/fraktor-actor-kernel/src/kernel/actor/actor_context.rs:360,383）が全アクターへ一様提供され、再起動時の自動
+        unstash を既存試験で検証済み
+      alternative: crates/fraktor-actor/tests/context_stash_test.rs:183（a_restart_returns_the_stash_to_the_new_instance_before_later_messages）、crates/fraktor-actor/tests/actor_with_bounded_stash_spec.rs:186-223
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: abstractActorWithUnboundedStashShouldExtendStashSupport
+      reason: v2.0.0 AbstractActorPreRestartFinalTest.java:62-67。目的：AbstractActorWithUnboundedStash が
+        StashSupport を実装することを保証する。Rust での達成：ActorContext::stash / unstash_all（actor_context.rs:360,383）で全アクターへ一様提供
+      alternative: crates/fraktor-actor/tests/context_stash_test.rs:183（a_restart_returns_the_stash_to_the_new_instance_before_later_messages）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: abstractActorWithUnrestrictedStashShouldExtendStashSupport
+      reason: v2.0.0 AbstractActorPreRestartFinalTest.java:69-74。目的：AbstractActorWithUnrestrictedStash
+        が StashSupport を実装することを保証する。Rust での達成：ActorContext::stash / unstash_all（actor_context.rs:360,383）で全アクターへ一様提供
+      alternative: crates/fraktor-actor/tests/context_stash_test.rs:183（a_restart_returns_the_stash_to_the_new_instance_before_later_messages）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
   rust:
     crate: null
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMActorTest.java
   name: actor-tests:AbstractFSMActorTest
   kind: test
@@ -2450,25 +2490,71 @@ nodes:
     module: actor-tests
     class: CompletionStagesTests
     test_cases_approx: 7
-  status: unported
+  status: not_built
   triage:
-    kind: pending
-    reason: null
+    kind: not_built
+    reason: classic Java API 53件監査（元帥項目 2339・項目 2830）。Java 8 CompletionStage と Scala Future 変換および CompletionStage
+      向け汎用コンビネータ 7件であり、Pekko アクター固有機能ではなく Rust は core::future::Future で表現するため CompletionStages 公開面を作らない
   needs:
     testkit: []
-    premise_flags: ['thread-sleep']
+    premise_flags:
+    - thread-sleep
   depends_on_impl:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 7
+    ported: 0
+    passing: 0
     excluded: []
+    not_built:
+    - name: testAsScala
+      reason: v2.0.0 CompletionStagesTests.java:37-49。目的：Java CompletionStage を Scala Future へ変換し成功・失敗を伝播することを保証する。Rust
+        での達成：core::future::Future に統一されており Java↔Scala 変換層を作らない
+      alternative: core::future::Future（変換層不要）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testFind
+      reason: v2.0.0 CompletionStagesTests.java:51-61。目的：CompletionStage 群から述語を満たす最初の値を Optional で返すことを保証する。Rust
+        での達成：JVM CompletionStage 用汎用コンビネータであり Rust では Future と Option で直接表現する
+      alternative: Future 群を順次または並行に await し述語一致を Option<T> で返す
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testFirstCompletedOf
+      reason: v2.0.0 CompletionStagesTests.java:63-79。目的：複数 CompletionStage のうち最初に完了した値を返すことを保証する。Rust
+        での達成：JVM CompletionStage 用汎用コンビネータ（after との競合自体は java_api_exclusion_equivalents_test.rs:112 で検証）
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:112（after_waits_for_delay_so_immediate_future_wins_race）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testFold
+      reason: v2.0.0 CompletionStagesTests.java:81-89。目的：複数 CompletionStage の結果を初期値付きで畳み込むことを保証する。Rust
+        での達成：JVM CompletionStage 用汎用コンビネータであり Rust の async イテレーションで直接表現する
+      alternative: for f in futures { acc = op(acc, f.await); }
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testReduce
+      reason: v2.0.0 CompletionStagesTests.java:91-108。目的：複数 CompletionStage を畳み込み空列では失敗することを保証する。Rust
+        での達成：JVM CompletionStage 用汎用コンビネータであり Rust の Option/Result 畳み込みで直接表現する
+      alternative: イテレータ先頭を初期値として fold し空列は None/Err を返す
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testSequence
+      reason: v2.0.0 CompletionStagesTests.java:110-128。目的：List<CompletionStage<T>> を CompletionStage<List<T>>
+        へ集約することを保証する。Rust での達成：JVM CompletionStage 用汎用コンビネータであり Rust の Vec 収集で直接表現する
+      alternative: Vec に各 future.await の結果を集約する
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testTraverse
+      reason: v2.0.0 CompletionStagesTests.java:130-147。目的：値列へ非同期関数を適用し CompletionStage<List<R>> へ集約することを保証する。Rust
+        での達成：JVM CompletionStage 用汎用コンビネータであり Rust の async マップ＋収集で直接表現する
+      alternative: 値列へ非同期関数を適用し Vec に集約する
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
   rust:
     crate: null
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/config/ConfigSpec.scala
   name: actor-tests:ConfigSpec
   kind: test
@@ -2624,10 +2710,11 @@ nodes:
     module: actor-tests
     class: ConstantFunJavaTest
     test_cases_approx: 2
-  status: unported
+  status: not_built
   triage:
-    kind: pending
-    reason: null
+    kind: not_built
+    reason: classic Java API 53件監査（元帥項目 2339・項目 2830）。Java 向け恒等関数ラッパー ConstantFun.javaIdentityFunction
+      の試験であり、Rust 標準の core::convert::identity（ZST）で目的を満たせるため対応する公開面を作らない
   needs:
     testkit: []
     premise_flags: []
@@ -2636,14 +2723,28 @@ nodes:
     - actor
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 0
+    passing: 0
     excluded: []
+    not_built:
+    - name: alwaysReturnSameValue
+      reason: v2.0.0 ConstantFunJavaTest.java:27-36。目的：恒等関数 ConstantFun.javaIdentityFunction が渡された値をそのまま返すことを保証する。Rust
+        での達成：標準ライブラリの core::convert::identity が同一の恒等写像を提供するため ConstantFun ラッパーを作らない
+      alternative: core::convert::identity(value)
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: alwaysReturnFunctionInstance
+      reason: v2.0.0 ConstantFunJavaTest.java:38-47。目的：Java の Function ラッパーを毎回ヒープ確保せずシングルトン再利用することを保証する。Rust
+        での達成：core::convert::identity は ZST 関数アイテムでありヒープ確保自体が発生しない
+      alternative: core::convert::identity（ZST、ヒープ確保なし）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
   rust:
     crate: null
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/ControlAwareDispatcherSpec.scala
   name: actor-tests:ControlAwareDispatcherSpec
   kind: test
@@ -3648,16 +3749,16 @@ nodes:
   verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/japi/FunctionLawTest.java
   name: actor-tests:FunctionLawTest
-  # v2.0.0 追加（#556）。
   kind: test
   pekko:
     module: actor-tests
     class: FunctionLawTest
     test_cases_approx: 5
-  status: unported
+  status: not_built
   triage:
-    kind: pending
-    reason: null
+    kind: not_built
+    reason: classic Java API 53件監査（元帥項目 2339・項目 2830）。Java 検査例外向け関数型インタフェース japi.function.* の合成・否定試験であり、Rust
+      の Fn/FnMut/FnOnce クロージャで直接表現できるため対応する公開面を作らない
   needs:
     testkit: []
     premise_flags: []
@@ -3665,14 +3766,46 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 0
+    passing: 0
     excluded: []
+    not_built:
+    - name: testFunctionCompose
+      reason: v2.0.0 FunctionLawTest.java:32-39。目的：japi.function.Function.compose が f(g(x)) の順で合成されることを保証する。Rust
+        での達成：組み込みクロージャで直接合成でき japi.function.Function を作らない
+      alternative: move |x| f(g(x))
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testFunctionAndThen
+      reason: v2.0.0 FunctionLawTest.java:41-48。目的：japi.function.Function.andThen が g(f(x)) の順で合成されることを保証する。Rust
+        での達成：組み込みクロージャで直接合成でき japi.function.Function を作らない
+      alternative: move |x| g(f(x))
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testFunction2AndThen
+      reason: v2.0.0 FunctionLawTest.java:50-56。目的：japi.function.Function2.andThen が g(f(x, y)) で合成されることを保証する。Rust
+        での達成：組み込みクロージャで直接合成でき japi.function.Function2 を作らない
+      alternative: move |x, y| g(f(x, y))
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testPredicateNegate
+      reason: v2.0.0 FunctionLawTest.java:58-65。目的：japi.function.Predicate.negate が論理否定および二重否定を満たすことを保証する。Rust
+        での達成：!pred(x) で直接表現でき japi.function.Predicate を作らない
+      alternative: move |x| !pred(x)
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testPredicate2Negate
+      reason: v2.0.0 FunctionLawTest.java:67-74。目的：japi.function.Predicate2.negate が論理否定および二重否定を満たすことを保証する。Rust
+        での達成：!pred(x, y) で直接表現でき japi.function.Predicate2 を作らない
+      alternative: move |x, y| !pred(x, y)
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
   rust:
     crate: null
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/FunctionRefSpec.scala
   name: actor-tests:FunctionRefSpec
   kind: test
@@ -4006,7 +4139,6 @@ nodes:
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/JavaAPI.java
   name: actor-tests:JavaAPI
-  # v1.7.1 由来（非 Spec/Test 命名）（#556）。
   kind: test
   pekko:
     module: actor-tests
@@ -4015,9 +4147,12 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: classic Java API 53件監査（元帥項目 2339・項目 2830）。9件中 Java 固有の 3件を承認除外記録済み、残り 6件は未移植
   needs:
-    testkit: ['pekko-spec', 'expect-msg', 'test-probe']
+    testkit:
+    - pekko-spec
+    - expect-msg
+    - test-probe
     premise_flags: []
   depends_on_impl:
     modules: []
@@ -4026,14 +4161,31 @@ nodes:
     total: null
     ported: null
     passing: null
-    excluded: []
+    excluded:
+    - name: mustBeAbleToCreateActorRefFromErasedFactory
+      reason: v2.0.0 JavaAPI.java:86-90。目的：Java の型消去された raw Creator から Props.create でアクターを生成できることを保証する。Rust
+        での達成：Props::new<F, A>（crates/fraktor-actor-kernel/src/kernel/actor/props.rs:233）は静的型付きクロージャを要求し型消去自体が存在しない。工場からの生成は既存試験で検証済み
+      alternative: crates/fraktor-actor/tests/props_creation_spec.rs:207（props_work_with_creator）、crates/fraktor-actor/tests/actor_creation_test.rs:103,121
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: mustBeAbleToCreateActorWIthBoxedAndUnBoxedConstructorParams
+      reason: v2.0.0 JavaAPI.java:102-110。目的：Java リフレクションのコンストラクタ解決で int と Integer が混在しても正しく生成できることを保証する。Rust
+        での達成：リフレクション・ボクシング区別が存在せず Props::new クロージャが静的型で捕捉する（props.rs:233）。引数捕捉は既存試験で検証済み
+      alternative: crates/fraktor-actor/tests/props_creation_spec.rs:291（creator_captured_arguments_agree_with_the_actors_records）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: mustCompileTupleCreation
+      reason: v2.0.0 JavaAPI.java:139-145。目的：タプル構文を持たない Java から japi.Pair・Tuple4・Tuple22 を生成できることを保証する。Rust
+        での達成：ネイティブのタプル型 (A, B) 等が言語組み込みであり japi.Pair/Tuple* を作らない
+      alternative: Rust ネイティブタプル (1, "2"), (1, "2", 3, 4_i64)
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
   rust:
     crate: null
     test_file: null
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/japi/JavaAPITestBase.java
   name: actor-tests:JavaAPITestBase
-  # v1.7.1 由来（非 Spec/Test 命名）（#556）。
   kind: test
   pekko:
     module: actor-tests
@@ -4042,10 +4194,12 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: classic Java API 53件監査（元帥項目 2339・項目 2830）。2件中 JavaSerializer.currentSystem 1件を承認除外記録済み。残り
+      1件 mustBeAbleToGetNoLogging は NoLogging 未実装のため保留（#1777）
   needs:
     testkit: []
-    premise_flags: ['java-serialization']
+    premise_flags:
+    - java-serialization
   depends_on_impl:
     modules: []
     coverage: approx
@@ -4053,7 +4207,14 @@ nodes:
     total: null
     ported: null
     passing: null
-    excluded: []
+    excluded:
+    - name: mustBeAbleToUseCurrentSystem
+      reason: 'v2.0.0 JavaAPITestBase.java:33-44。目的：JavaSerializer.currentSystem().withValue(null, ...)
+        が null を返すことを保証する。Rust での達成：JavaSerializer は JVM 固有の java.io.Serializable 向けシリアライザ（premise_flags:
+        [java-serialization]）であり fraktor-rs の移植対象外'
+      alternative: JVM 固有の JavaSerializer であり Rust 側に相当面なし
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
   rust:
     crate: null
     test_file: null
@@ -4087,16 +4248,16 @@ nodes:
   verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/util/JavaDuration.java
   name: actor-tests:JavaDuration
-  # v1.7.1 由来（非 Spec/Test 命名）（#556）。
   kind: test
   pekko:
     module: actor-tests
     class: JavaDuration
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: classic Java API 53件監査（元帥項目 2339・項目 2830）。Duration 生成・減算・比較は DurationSpec 移植済み（duration_spec.rs）で達成、Inf/負値は
+      docs/design/issue-185-util-specs.md §7 で除外済み
   needs:
     testkit: []
     premise_flags: []
@@ -4104,14 +4265,22 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 1
+    ported: 0
+    passing: 0
+    excluded:
+    - name: testCreation
+      reason: v2.0.0 JavaDuration.java:23-31。目的：Java から scala.concurrent.duration.Duration を生成・減算・比較できることを保証する。Rust
+        での達成：有限 core::time::Duration の加減算・比較は crates/fraktor-actor/tests/duration_spec.rs:89 で検証済み、Inf/負値は
+        docs/design/issue-185-util-specs.md §7・duration_spec.rs:30-33 で設計上除外済み
+      alternative: crates/fraktor-actor/tests/duration_spec.rs:89（duration_forms_a_one_dimensional_vector_field）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
   rust:
     crate: null
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/actor/JavaExtension.java
   name: actor-tests:JavaExtension
   # v1.7.1 由来（非 Spec/Test 命名）（#556）。
@@ -4146,25 +4315,48 @@ nodes:
     module: actor-tests
     class: JavaFutureTests
     test_cases_approx: 17
-  status: unported
+  status: not_built
   triage:
-    kind: pending
-    reason: null
+    kind: not_built
+    reason: classic Java API 53件監査（元帥項目 2339・項目 2830）。Scala Future/Promise/Await/ClassTag と Java CompletionStage
+      の相互運用試験 3件であり、Rust は core::future::Future に統一しているため相互変換面を作らない
   needs:
-    testkit: ['pekko-spec']
+    testkit:
+    - pekko-spec
     premise_flags: []
   depends_on_impl:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 0
+    passing: 0
     excluded: []
+    not_built:
+    - name: mustBeAbleToCreateAJavaCompletionStage
+      reason: v2.0.0 JavaFutureTests.java:43-48。目的：FutureConverters.asJava で Scala Future を Java CompletionStage
+        へ変換できることを保証する。Rust での達成：core::future::Future に統一されており Scala↔Java 変換層を作らない
+      alternative: core::future::ready(42)
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: blockMustBeCallable
+      reason: v2.0.0 JavaFutureTests.java:50-57。目的：Java から Scala Promise と Await.ready/Await.result を呼べることを保証する。Rust
+        での達成：Scala 標準ライブラリの相互運用確認であり、Rust のアクターパターン future 待機は ask_spec.rs 等で直接検証済み
+      alternative: crates/fraktor-actor/tests/ask_spec.rs:77（send_request_to_actor_and_wrap_the_answer_in_future）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: mapToMustBeCallable
+      reason: v2.0.0 JavaFutureTests.java:59-67。目的：Java から japi.Util.classTag を使って Scala Future.mapTo
+        を呼べることを保証する。Rust での達成：静的型 Future<Output = T> と Message::downcast_ref::<T>（message_value.rs:209）で処理し
+        ClassTag ヘルパを作らない
+      alternative: crates/fraktor-actor-kernel/src/kernel/message/message_value.rs:209（Message::downcast_ref）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
   rust:
     crate: null
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/event/jul/JavaLoggerSpec.scala
   name: actor-tests:JavaLoggerSpec
   kind: test
@@ -4817,9 +5009,15 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: 'classic Java API 53件監査（元帥項目 2339・項目 2830）。35件中 Java CompletionStage 重複オーバーロード 11件を承認除外記録済み（うち
+      testCSAfterDuration の遅延競合検証の穴は java_api_exclusion_equivalents_test.rs で補完）。残り 24件（未移植 18件＋askWithReplyTo
+      未実装 6件 #1776）は継続追跡'
   needs:
-    testkit: ['pekko-spec', 'test-actor', 'expect-msg', 'test-probe']
+    testkit:
+    - pekko-spec
+    - test-actor
+    - expect-msg
+    - test-probe
     premise_flags: []
   depends_on_impl:
     modules:
@@ -4829,7 +5027,74 @@ nodes:
     total: null
     ported: null
     passing: null
-    excluded: []
+    excluded:
+    - name: testCSAsk
+      reason: v2.0.0 PatternsTest.java:104-112。目的：ActorRef への ask が返信値を返すこと（Java CompletionStage オーバーロード）。Rust
+        での達成：core::future::Future / AskFuture の単一 API で検証済み
+      alternative: crates/fraktor-actor/tests/ask_spec.rs:77（send_request_to_actor_and_wrap_the_answer_in_future）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testCSAskWithActorSelection
+      reason: v2.0.0 PatternsTest.java:114-126。目的：ActorSelection への Identify ask が ActorIdentity を返すこと（Java
+        CompletionStage 版）。Rust での達成：単一 ask API で検証済み
+      alternative: crates/fraktor-actor/tests/ask_spec.rs:176（work_for_actor_selection）、crates/fraktor-actor/tests/actor_selection_ask_spec.rs:146
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testCSPipeToActorRef
+      reason: v2.0.0 PatternsTest.java:234-241。目的：完了した future の値を ActorRef へ pipe 転送すること（Java CompletionStage
+        版）。Rust での達成：単一 pipe API で検証済み
+      alternative: crates/fraktor-actor/tests/pipe_to_spec.rs:90,126（pipe_to_actor_sends_value, java_form_pipes_to_actor）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testCSPipeToActorSelection
+      reason: v2.0.0 PatternsTest.java:243-251。目的：完了した future の値を ActorSelection へ pipe 転送すること（Java CompletionStage
+        版）。Rust での達成：単一 pipe API で検証済み
+      alternative: crates/fraktor-actor/tests/pipe_to_spec.rs:145,184（pipe_to_selection_sends_value, java_form_pipes_to_selection）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testCSRetry
+      reason: v2.0.0 PatternsTest.java:328-339。目的：固定遅延付き retry が成功結果を返すこと（Java CompletionStage 版）。Rust
+        での達成：単一 retry_with API で検証済み
+      alternative: crates/fraktor-actor/tests/retry_spec.rs:79,146（successful_future_runs_immediately,
+        delay_function_receives_each_retry_number）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testCSAfterFailedCallable
+      reason: v2.0.0 PatternsTest.java:478-494。目的：失敗する Callable を渡した after が遅延後に失敗を伝播すること（Java CompletionStage
+        版）。Rust での達成：after は FnOnce() -> F に統一され既存試験で検証済み
+      alternative: crates/fraktor-actor/tests/pattern_spec.rs:226（after_is_completed_abnormally_eventually）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testCSAfterFailedFuture
+      reason: v2.0.0 PatternsTest.java:496-512。目的：失敗する future を渡した after が遅延後に失敗を伝播すること（Java CompletionStage
+        版）。Rust での達成：after は FnOnce() -> F に統一され既存試験で検証済み
+      alternative: crates/fraktor-actor/tests/pattern_spec.rs:226（after_is_completed_abnormally_eventually）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testCSAfterSuccessfulCallable
+      reason: v2.0.0 PatternsTest.java:514-529。目的：成功する Callable を渡した after が遅延後に値を返すこと（Java CompletionStage
+        版）。Rust での達成：after は FnOnce() -> F に統一され既存試験で検証済み
+      alternative: crates/fraktor-actor/tests/pattern_spec.rs:217（after_is_completed_successfully_eventually）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testCSAfterSuccessfulFuture
+      reason: v2.0.0 PatternsTest.java:531-546。目的：成功する future を渡した after が遅延後に値を返すこと（Java CompletionStage
+        版）。Rust での達成：after は FnOnce() -> F に統一され既存試験で検証済み
+      alternative: crates/fraktor-actor/tests/pattern_spec.rs:217（after_is_completed_successfully_eventually）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testCSAfterDuration
+      reason: v2.0.0 PatternsTest.java:548-567。目的：遅延付き after が遅延満了まで未完了を保ち即時完了 future が競合勝ちすること（Java CompletionStage
+        版）。Rust での達成：現行 main にあった遅延未満了検証の穴を代替試験で補完済み
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:112（after_waits_for_delay_so_immediate_future_wins_race）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testCSGracefulStop
+      reason: v2.0.0 PatternsTest.java:627-634。目的：gracefulStop が対象アクターを停止し true で完了すること（Java CompletionStage
+        版）。Rust での達成：単一 graceful_stop API で検証済み
+      alternative: crates/fraktor-actor/tests/pattern_spec.rs:98（graceful_stop_provides_a_future_for_stopping_an_actor）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
   rust:
     crate: null
     test_file: null
@@ -5151,10 +5416,12 @@ nodes:
     module: actor-tests
     class: ReceiveBuilderTest
     test_cases_approx: 11
-  status: unported
+  status: not_built
   triage:
-    kind: pending
-    reason: null
+    kind: not_built
+    reason: classic Java API 53件監査（元帥項目 2339・項目 2830）。MatchBuilderTest・PFBuilderTest（docs/goals/issue-145-partial-function-builders.md）と同系の
+      Java 向け ReceiveBuilder 試験であり、Rust では Actor::receive 内の Message::downcast_ref と match/ガードで全機能を満たせるため公開面を作らない（代替試験を
+      java_api_exclusion_equivalents_test.rs へ追加）
   needs:
     testkit: []
     premise_flags: []
@@ -5162,14 +5429,83 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 11
+    ported: 0
+    passing: 0
     excluded: []
+    not_built:
+    - name: shouldNotMatchWhenEmpty
+      reason: v2.0.0 ReceiveBuilderTest.java:60-65。目的：空の Receive がどのメッセージにも一致しないことを保証する。Rust での達成：Props::empty
+        / ActorContext::unhandled により全未一致メッセージが UnhandledMessage として報告される
+      alternative: crates/fraktor-actor/tests/unhandled_notification_spec.rs:199,212（props_empty_reports_every_message_once_for_every_bounded_input）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: shouldMatchByClass
+      reason: v2.0.0 ReceiveBuilderTest.java:67-77。目的：指定した具象型のみに一致してハンドラを呼ぶことを保証する。Rust での達成：Message::downcast_ref::<Msg1>()
+        が具象型一致を型安全に判定する
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: shouldMatchBySubclass
+      reason: v2.0.0 ReceiveBuilderTest.java:79-92。目的：共通親型で複数サブクラスをまとめて受けられることを保証する。Rust での達成：クラス継承の代わりに
+        enum Msg と downcast_ref::<Msg>() + match で表現する
+      alternative: message.downcast_ref::<Msg>().map(|m| match m { Msg::Msg1 => ..., Msg::Msg2(_) => ...
+        })
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: shouldMatchDelegatingToSpecificMethod
+      reason: v2.0.0 ReceiveBuilderTest.java:106-121。目的：Java メソッド参照のオーバーロード解決で具象型メソッドへ委譲されることを保証する。Rust
+        での達成：match の腕ごとに明示的な関数を呼ぶ
+      alternative: match の各腕で明示的にハンドラ関数を呼び出す
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: shouldMatchDelegatingToGeneralMethod
+      reason: v2.0.0 ReceiveBuilderTest.java:131-145。目的：具象オーバーロードが無いサブクラスが親型オーバーロードへフォールバックすることを保証する。Rust
+        での達成：match の腕で共通ハンドラを呼ぶ
+      alternative: match の各腕で共通ハンドラ関数を呼び出す
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: shouldMatchByPredicate
+      reason: v2.0.0 ReceiveBuilderTest.java:147-166。目的：型一致に述語ガードを重ね条件を満たすメッセージのみ処理することを保証する。Rust での達成：downcast_ref::<Msg2>().is_some_and(|m|
+        m.value == "foo") や match ガードで表現する
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: shouldMatchByExternalPredicate
+      reason: v2.0.0 ReceiveBuilderTest.java:172-182。目的：外部述語で分岐できることを保証する。Rust での達成：if self.external_enabled
+        ガードで直接表現する
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: shouldMatchEquals
+      reason: v2.0.0 ReceiveBuilderTest.java:184-208。目的：値の等値性で分岐できることを保証する。Rust での達成：PartialEq と downcast_ref::<i32>()
+        == Some(&17) で直接表現する
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: shouldMatchAny
+      reason: v2.0.0 ReceiveBuilderTest.java:210-227。目的：先行ルールに一致しない全メッセージをフォールバック腕で受けられることを保証する。Rust での達成：match
+        / else のフォールバック腕で直接表現する
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: shouldMatchUnchecked
+      reason: v2.0.0 ReceiveBuilderTest.java:229-243。目的：Java 型消去された List.class を List<String> として受けることを保証する。Rust
+        での達成：ジェネリクスが単相化され TypeId::of::<Vec<String>>() が型引数を保持するため未検査キャスト自体が不要
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: shouldThrowWhenUncheckedWithWrongTypes
+      reason: v2.0.0 ReceiveBuilderTest.java:245-258。目的：誤った型ペアの matchUnchecked を実行時に拒むことを保証する。Rust での達成：未検査キャストを許さず
+        downcast_ref::<Vec<String>>() が Vec<i32> に対し None を返して unhandled へ安全に落とす
+      alternative: crates/fraktor-actor/tests/java_api_exclusion_equivalents_test.rs:141（receive_downcast_distinguishes_monomorphized_generics_and_rejects_mismatch）
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
   rust:
     crate: null
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
   name: actor-tests:ReceiveTimeoutSpec
   kind: test
@@ -6333,10 +6669,11 @@ nodes:
     module: actor-tests
     class: ThrowablesTest
     test_cases_approx: 2
-  status: unported
+  status: not_built
   triage:
-    kind: pending
-    reason: null
+    kind: not_built
+    reason: classic Java API 53件監査（元帥項目 2339・項目 2830）。JVM Throwable 階層と Java 検査例外バイパス（sneakyThrow）の試験
+      3件であり、Rust に同じ例外階層・検査例外が存在しないため japi.Throwables を作らない
   needs:
     testkit: []
     premise_flags: []
@@ -6344,14 +6681,34 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 0
+    passing: 0
     excluded: []
+    not_built:
+    - name: testIsNonFatal
+      reason: v2.0.0 ThrowablesTest.java:22-25。目的：Java から NonFatal ラッパー経由で IllegalArgumentException が非致命と判定されることを保証する。Rust
+        での達成：パニック捕捉と監督戦略が非致命障害の扱いを定義し supervisor_spec.rs で検証済み
+      alternative: crates/fraktor-actor/tests/supervisor_spec.rs:384,548,835
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testIsFatal
+      reason: v2.0.0 ThrowablesTest.java:27-33。目的：JVM 致命例外（StackOverflowError・ThreadDeath・InterruptedException・LinkageError）が致命と判定されることを保証する。Rust
+        での達成：JVM 例外階層は存在せず、致命シャットダウン判定は system_lifecycle.rs:276 および executor_value_test.rs:10987 で検証済み
+      alternative: crates/fraktor-actor-kernel/src/kernel/executor/executor_value_test.rs:10987
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
+    - name: testSneakyThrow
+      reason: v2.0.0 ThrowablesTest.java:39-42。目的：Java 検査例外を throws 宣言なしで投げる型消去トリック sneakyThrow が例外を投げることを保証する。Rust
+        での達成：Rust に検査例外機構が存在しない
+      alternative: Rust は Result<T, E> による明示的エラー返却であり検査例外を持たない
+      approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
+      approved_at: '2026-12-07'
   rust:
     crate: null
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/Ticket669Spec.scala
   name: actor-tests:Ticket669Spec
   kind: test
