@@ -29,6 +29,7 @@ use crate::kernel::{
   attributes::SubscriptionTimeoutMode,
   buffer::{ResizableMultiReaderRingBuffer, RingCursor},
   error::{SpecViolationError, StreamError, SubscriptionTimeoutError},
+  materializer::RetainedRegistry,
   sync::{Arc, LockCell, Weak},
 };
 
@@ -66,6 +67,7 @@ struct FanoutBridgeState<T> {
   timeout_fired: bool,
   warn_count: u32,
   draining: bool,
+  upstream_cancel_requested: bool,
   on_upstream_cancel: Option<UpstreamCancelHook>,
 }
 
@@ -91,6 +93,7 @@ impl<T> FanoutBridgeState<T> {
     {
       self.stage_completed = true;
       self.upstream_state = FanoutUpstreamState::Completed;
+      self.upstream_cancel_requested = true;
       return self.on_upstream_cancel.take();
     }
     None
@@ -129,6 +132,7 @@ impl<T: Clone + Send + Sync + 'static> Subscription for FanoutSubscription<T> {
 /// per step through a single non-reentrant `drain` loop.
 pub struct FanoutPublisherBridge<T: Clone + Send + Sync + 'static> {
   self_ref: LockCell<Option<Weak<Self>>>,
+  retention: LockCell<Option<(Weak<RetainedRegistry>, u64)>>,
   state: LockCell<FanoutBridgeState<T>>,
 }
 
@@ -153,6 +157,7 @@ impl<T: Clone + Send + Sync + 'static> FanoutPublisherBridge<T> {
     let ring = ResizableMultiReaderRingBuffer::new(initial_size, max_size)?;
     let bridge = Arc::new(Self {
       self_ref: LockCell::new(None),
+      retention: LockCell::new(None),
       state: LockCell::new(FanoutBridgeState {
         ring,
         next_sub_id: 1,
@@ -169,6 +174,7 @@ impl<T: Clone + Send + Sync + 'static> FanoutPublisherBridge<T> {
         timeout_fired: false,
         warn_count: 0,
         draining: false,
+        upstream_cancel_requested: false,
         on_upstream_cancel: None,
       }),
     });
@@ -178,23 +184,43 @@ impl<T: Clone + Send + Sync + 'static> FanoutPublisherBridge<T> {
     Ok(bridge)
   }
 
+  /// Attaches the materializer retention token released automatically when this bridge terminates.
+  pub(crate) fn set_retention(&self, registry: Weak<RetainedRegistry>, token: u64) {
+    let prev = self.retention.with(|slot| slot.replace((registry, token)));
+    drop(prev);
+    let already_terminal =
+      self.state.with(|st| st.stage_completed || (st.stage_failed.is_some() && st.subscribers.is_empty()));
+    if already_terminal {
+      self.release_retention();
+    }
+  }
+
+  fn release_retention(&self) {
+    let entry = self.retention.with(Option::take);
+    if let Some((registry, token)) = entry {
+      if let Some(reg) = registry.upgrade() {
+        reg.release(token);
+      }
+    }
+  }
+
   /// Registers a callback invoked outside locks when the last subscriber cancels or fails
-  /// downstream, propagating cancellation upstream.
+  /// downstream, or when a Cancel-mode timeout or materializer abort cancels upstream.
   pub fn set_upstream_cancel_hook(&self, hook: impl FnOnce() + Send + 'static) {
     self.store_upstream_cancel_hook(Box::new(hook));
   }
 
   fn store_upstream_cancel_hook(&self, hook: UpstreamCancelHook) {
     let mut slot = Some(hook);
-    let already_completed = self.state.with(|st| {
-      if st.stage_completed {
+    let already_cancelled = self.state.with(|st| {
+      if st.upstream_cancel_requested {
         true
       } else {
         core::mem::swap(&mut st.on_upstream_cancel, &mut slot);
         false
       }
     });
-    if already_completed {
+    if already_cancelled {
       if let Some(h) = slot.take() {
         h();
       }
@@ -293,6 +319,32 @@ impl<T: Clone + Send + Sync + 'static> FanoutPublisherBridge<T> {
     self.drain();
   }
 
+  /// Abruptly terminates this bridge on materializer shutdown, invoking any registered upstream
+  /// cancel hook strictly outside locks and failing all active and late subscribers.
+  pub fn abort(&self, error: StreamError) {
+    let mut err_opt = Some(error);
+    let (reclaimed, cancel_hook) = self.state.with(|st| {
+      if !st.stage_completed && st.stage_failed.is_none() {
+        if let Some(err) = err_opt.take() {
+          st.upstream_state = FanoutUpstreamState::Failed;
+          st.stage_failed = Some(err);
+          st.upstream_cancel_requested = true;
+          st.enqueue_all_ready();
+          let reclaimed = st.ring.clear_reclaiming();
+          let hook = st.on_upstream_cancel.take();
+          return (reclaimed, hook);
+        }
+      }
+      (Vec::new(), None)
+    });
+    drop(err_opt);
+    drop(reclaimed);
+    if let Some(h) = cancel_hook {
+      h();
+    }
+    self.drain();
+  }
+
   /// Fires the subscription timeout timer at most once (`FanoutPublisherBridgeStage.scala:97-113`).
   pub fn on_subscription_timeout(&self) {
     let (reclaimed, cancel_hook) = self.state.with(|st| {
@@ -307,6 +359,7 @@ impl<T: Clone + Send + Sync + 'static> FanoutPublisherBridge<T> {
           ));
           st.upstream_state = FanoutUpstreamState::Failed;
           st.stage_failed = Some(err);
+          st.upstream_cancel_requested = true;
           let reclaimed = st.ring.clear_reclaiming();
           let hook = st.on_upstream_cancel.take();
           (reclaimed, hook)
@@ -394,6 +447,10 @@ impl<T: Clone + Send + Sync + 'static> FanoutPublisherBridge<T> {
     if let Some(h) = cancel_hook {
       h();
     }
+    let terminal = self.state.with(|st| st.stage_completed || (st.stage_failed.is_some() && st.subscribers.is_empty()));
+    if terminal {
+      self.release_retention();
+    }
   }
 
   fn drain(&self) {
@@ -426,6 +483,10 @@ impl<T: Clone + Send + Sync + 'static> FanoutPublisherBridge<T> {
         | FanoutDelivery::Complete(sub) => sub.on_complete(),
         | FanoutDelivery::Error(sub, err) => sub.on_error(err),
       }
+    }
+    let terminal = self.state.with(|st| st.stage_completed || (st.stage_failed.is_some() && st.subscribers.is_empty()));
+    if terminal {
+      self.release_retention();
     }
   }
 

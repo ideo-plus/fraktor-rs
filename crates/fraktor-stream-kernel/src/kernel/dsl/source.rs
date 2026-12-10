@@ -48,8 +48,9 @@ fn retain_output_boundary<Out: Send + 'static>(
       b.abort(StreamError::from_error(AbruptTerminationError::new("StreamMaterializer shut down abruptly")));
     }
   });
-  let (registry, token) = mat.retain_boundary(name, boundary.clone(), Some(on_shutdown));
-  boundary.set_retention(registry, token);
+  if let Ok((registry, token)) = mat.retain_boundary(name, boundary.clone(), Some(on_shutdown)) {
+    boundary.set_retention(registry, token);
+  }
 }
 
 /// A stream producer blueprint emitting elements of type `Out`.
@@ -148,7 +149,8 @@ impl<Out: Send + 'static> Source<Out> {
         if mat.is_shutdown() {
           return shutdown_rejected_publisher();
         }
-        let wrapped: Box<dyn Publisher<Out>> = Box::new(RetainedPublisher::new(publisher, mat.registry_weak()));
+        let wrapped: Box<dyn Publisher<Out>> =
+          Box::new(RetainedPublisher::new(publisher, mat.registry_weak(), mat.shutdown_flag_arc()));
         Arc::from(wrapped)
       }),
     }

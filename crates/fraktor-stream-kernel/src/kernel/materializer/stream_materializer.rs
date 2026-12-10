@@ -20,7 +20,7 @@ use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use core::any::Any;
 
 use fraktor_stream_kernel_domain::traversal::{MatOpKind, MatStackDelta};
-use portable_atomic::{AtomicBool, Ordering};
+use portable_atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::{
   retained_registry::{CleanupFn, TimeoutFn},
@@ -47,6 +47,7 @@ pub struct StreamMaterializer {
   default_attributes: Attributes,
   registry: Arc<RetainedRegistry>,
   shutdown_flag: Arc<AtomicBool>,
+  clock_millis: Arc<AtomicU64>,
   snapshots: Arc<LockCell<SnapshotRegistry>>,
 }
 
@@ -68,6 +69,7 @@ impl StreamMaterializer {
       default_attributes,
       registry: Arc::new(RetainedRegistry::new()),
       shutdown_flag: Arc::new(AtomicBool::new(false)),
+      clock_millis: Arc::new(AtomicU64::new(0)),
       snapshots: Arc::new(LockCell::new(SnapshotRegistry { next_id: 1, entries: BTreeMap::new() })),
     }
   }
@@ -83,6 +85,7 @@ impl StreamMaterializer {
       default_attributes: merged,
       registry: Arc::new(RetainedRegistry::new()),
       shutdown_flag: Arc::new(AtomicBool::new(false)),
+      clock_millis: Arc::new(AtomicU64::new(0)),
       snapshots: Arc::new(LockCell::new(SnapshotRegistry { next_id: 1, entries: BTreeMap::new() })),
     }
   }
@@ -104,6 +107,7 @@ impl StreamMaterializer {
       default_attributes: merged,
       registry: self.registry.clone(),
       shutdown_flag: self.shutdown_flag.clone(),
+      clock_millis: self.clock_millis.clone(),
       snapshots: self.snapshots.clone(),
     }
   }
@@ -132,6 +136,7 @@ impl StreamMaterializer {
   /// Advances all active subscription-timeout timers retained by this materializer to
   /// `elapsed_millis`, firing any expired timeout hooks strictly outside internal locks.
   pub fn advance_subscription_timeouts(&self, elapsed_millis: u64) {
+    self.clock_millis.fetch_max(elapsed_millis, Ordering::AcqRel);
     self.registry.advance_timeouts(elapsed_millis);
   }
 
@@ -150,21 +155,23 @@ impl StreamMaterializer {
       stream_attrs.subscription_timeout_mode(),
       stream_attrs.subscription_timeout_millis(),
     )?;
+    let created_at = self.clock_millis.load(Ordering::Acquire);
     let weak_for_shutdown = Arc::downgrade(&bridge);
     let on_shutdown: CleanupFn = Box::new(move || {
       if let Some(b) = weak_for_shutdown.upgrade() {
-        b.fail_upstream(StreamError::from_error(AbruptTerminationError::new("StreamMaterializer shut down abruptly")));
+        b.abort(StreamError::from_error(AbruptTerminationError::new("StreamMaterializer shut down abruptly")));
       }
     });
     let weak_for_timeout = Arc::downgrade(&bridge);
-    let timeout_fn: Box<dyn Fn(u64) + Send + Sync> = Box::new(move |elapsed_millis| {
+    let timeout_fn: Box<dyn Fn(u64) + Send + Sync> = Box::new(move |now_millis| {
       if let Some(b) = weak_for_timeout.upgrade() {
-        b.check_timeout(elapsed_millis);
+        b.check_timeout(now_millis.saturating_sub(created_at));
       }
     });
     let on_timeout: TimeoutFn = Arc::from(timeout_fn);
     let name = merged.name_lifted().unwrap_or_else(|| String::from("fanout-publisher"));
-    let _token = self.retain_boundary_with_timeout(name, bridge.clone(), Some(on_shutdown), Some(on_timeout));
+    let (reg, token) = self.retain_boundary_with_timeout(name, bridge.clone(), Some(on_shutdown), Some(on_timeout))?;
+    bridge.set_retention(reg, token);
     Ok(bridge)
   }
 
@@ -218,7 +225,6 @@ impl StreamMaterializer {
     }
     let mut attr_stack = alloc::vec![self.default_attributes.clone()];
     let mut island_tracking = IslandTracking::new();
-    let mut wired_slot_islands: Vec<u32> = Vec::new();
     let mut mat_stack: Vec<MatValue> = Vec::new();
     let mut depth: u32 = 0;
 
@@ -226,9 +232,9 @@ impl StreamMaterializer {
       depth = self.execute_traversal_step(
         step,
         depth,
+        traversal.wires(),
         &mut attr_stack,
         &mut island_tracking,
-        &mut wired_slot_islands,
         &mut mat_stack,
       )?;
     }
@@ -249,27 +255,37 @@ impl StreamMaterializer {
     &self,
     step: &TraversalStep,
     depth: u32,
+    explicit_wires: &[(usize, usize)],
     attr_stack: &mut Vec<Attributes>,
     island_tracking: &mut IslandTracking,
-    wired_slot_islands: &mut Vec<u32>,
     mat_stack: &mut Vec<MatValue>,
   ) -> Result<u32, StreamError> {
     match step {
       | TraversalStep::MaterializeAtomic { inlets, input_offset, factory, .. } => {
         let next_depth = MatStackDelta::apply_delta(depth, MatOpKind::MaterializeAtomic)
           .ok_or_else(|| StreamError::from_message("matValueStack overflow"))?;
-        let base_slot = wired_slot_islands.len();
-        let current_island = island_tracking.current_island().island_id;
+        let base_slot = island_tracking.global_offset();
         for _ in 0..*inlets {
           let _local_slot = island_tracking.wire_in()?;
-          wired_slot_islands.push(current_island);
         }
-        if *inlets > 0 {
-          let target_idx = (base_slot as isize) + *input_offset;
-          if target_idx >= 0 {
-            if let Some(&upstream_island) = wired_slot_islands.get(target_idx as usize) {
-              let _locality = island_tracking.wire_out(upstream_island)?;
-            }
+        let after_slot = island_tracking.global_offset();
+        let mut applied_explicit = false;
+        for &(_out_slot, in_slot) in explicit_wires {
+          let in_u32 =
+            u32::try_from(in_slot).map_err(|_| StreamError::from_message("explicit wire target slot exceeds u32"))?;
+          if in_u32 >= base_slot && in_u32 < after_slot {
+            let _locality = island_tracking.wire_out(in_u32)?;
+            applied_explicit = true;
+          }
+        }
+        if !applied_explicit && *inlets > 0 && !(*input_offset == -1 && base_slot == 0) {
+          let delta =
+            i32::try_from(*input_offset).map_err(|_| StreamError::from_message("wiring input_offset out of range"))?;
+          let target_slot = base_slot
+            .checked_add_signed(delta)
+            .ok_or_else(|| StreamError::from_message("wiring input_offset overflow"))?;
+          if target_slot < after_slot {
+            let _locality = island_tracking.wire_out(target_slot)?;
           }
         }
         let current_attrs = attr_stack.last().unwrap_or(&self.default_attributes);
@@ -339,6 +355,12 @@ impl StreamMaterializer {
     Arc::downgrade(&self.registry)
   }
 
+  /// Returns the shared explicit shutdown flag for `RetainedPublisher`.
+  #[must_use]
+  pub(crate) fn shutdown_flag_arc(&self) -> Arc<AtomicBool> {
+    self.shutdown_flag.clone()
+  }
+
   /// Retains `resource` with a shutdown abort hook and live [`StreamSnapshot`] tied to
   /// its lifecycle until released via `(Weak<RetainedRegistry>, token)` or `shutdown()`.
   pub(crate) fn retain_boundary(
@@ -346,7 +368,7 @@ impl StreamMaterializer {
     stream_name: String,
     resource: Arc<dyn Any + Send + Sync>,
     on_shutdown: Option<CleanupFn>,
-  ) -> (Weak<RetainedRegistry>, u64) {
+  ) -> Result<(Weak<RetainedRegistry>, u64), StreamError> {
     self.retain_boundary_with_timeout(stream_name, resource, on_shutdown, None)
   }
 
@@ -356,7 +378,7 @@ impl StreamMaterializer {
     resource: Arc<dyn Any + Send + Sync>,
     on_shutdown: Option<CleanupFn>,
     on_timeout: Option<TimeoutFn>,
-  ) -> (Weak<RetainedRegistry>, u64) {
+  ) -> Result<(Weak<RetainedRegistry>, u64), StreamError> {
     let snap = StreamSnapshot::new(
       stream_name.clone(),
       alloc::vec![InterpreterSnapshot::Running {
@@ -375,7 +397,7 @@ impl StreamMaterializer {
       }
     });
     match self.registry.try_retain_with_hooks(resource, on_shutdown, Some(on_release), on_timeout) {
-      | Ok(token) => (Arc::downgrade(&self.registry), token),
+      | Ok(token) => Ok((Arc::downgrade(&self.registry), token)),
       | Err((sh, rel)) => {
         if let Some(hook) = sh {
           hook();
@@ -383,7 +405,7 @@ impl StreamMaterializer {
         if let Some(release_hook) = rel {
           release_hook();
         }
-        (Arc::downgrade(&self.registry), 0)
+        Err(StreamError::from_message("IllegalStateException: Materializer has been shut down"))
       },
     }
   }

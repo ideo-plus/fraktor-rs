@@ -42,7 +42,8 @@ pub struct ActorGraphInterpreter {
 }
 
 impl ActorGraphInterpreter {
-  /// Starts an island actor on `dispatcher` with `sync_processing_limit` and an initial shell.
+  /// Starts an island actor on `dispatcher` with `sync_processing_limit` (clamped to `>= 1` so
+  /// the actor can always make progress on `Resume`) and an initial shell.
   #[must_use]
   pub fn new(
     dispatcher: impl Into<String>,
@@ -50,10 +51,11 @@ impl ActorGraphInterpreter {
     mut initial_shell: GraphInterpreterShell,
   ) -> Self {
     initial_shell.init();
+    let effective_limit = sync_processing_limit.max(1);
     Self {
       dispatcher: dispatcher.into(),
-      sync_processing_limit,
-      current_limit: sync_processing_limit,
+      sync_processing_limit: effective_limit,
+      current_limit: effective_limit,
       active_shells: alloc::vec![initial_shell],
       new_shells: Vec::new(),
       short_circuit_queue: VecDeque::new(),
