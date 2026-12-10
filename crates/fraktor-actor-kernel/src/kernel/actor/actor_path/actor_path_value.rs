@@ -23,29 +23,102 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt;
+use core::hash::Hash;
+use core::hash::Hasher;
+use core::iter;
 
 use crate::kernel::actor::actor_path::root_actor_path::RootActorPath;
 use crate::kernel::actor::address::Address;
 use crate::kernel::actor::address::UriParts;
+use crate::kernel::sync::Arc;
+
+#[cfg(test)]
+#[path = "actor_path_value_test.rs"]
+mod tests;
 
 /// The special symbols that may appear inside an actor path element.
 const VALID_SYMBOLS: &str = "-_.*$+:@&=,!~';";
 
 /// A concrete actor path made of a root address and its child element names.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+///
+/// A child path holds its parent path and its own name, as Pekko's
+/// `ChildActorPath(parent, name)` does (`ActorPath.scala:356-357`), and
+/// shares both with every clone: cloning a path or taking its parent copies
+/// no name.
+#[derive(Clone)]
 pub struct ActorPath {
-  root: RootActorPath,
-  elements: Vec<String>,
+  node: Arc<PathNode>,
+}
+
+enum PathNode {
+  Root(RootActorPath),
+  Child { parent: ActorPath, name: String, depth: usize },
 }
 
 impl ActorPath {
   pub(crate) fn new(root: RootActorPath, elements: Vec<String>) -> Self {
-    Self { root, elements }
+    elements.into_iter().fold(Self::from_root(root), |parent, name| parent.child(name))
   }
 
   /// Returns the root path of an actor system, with no child elements.
   pub(crate) fn from_root(root: RootActorPath) -> Self {
-    Self::new(root, Vec::new())
+    Self { node: Arc::new(PathNode::Root(root)) }
+  }
+
+  fn child(&self, name: String) -> Self {
+    let depth = self.depth() + 1;
+    Self { node: Arc::new(PathNode::Child { parent: self.clone(), name, depth }) }
+  }
+
+  fn depth(&self) -> usize {
+    match &*self.node {
+      | PathNode::Root(_) => 0,
+      | PathNode::Child { depth, .. } => *depth,
+    }
+  }
+
+  /// Returns the parent path and the last element name, or `None` for a root
+  /// path, borrowing both from this path.
+  pub(crate) fn parent_and_name(&self) -> Option<(&ActorPath, &str)> {
+    match &*self.node {
+      | PathNode::Root(_) => None,
+      | PathNode::Child { parent, name, .. } => Some((parent, name.as_str())),
+    }
+  }
+
+  /// Returns the element names from the last one towards the root.
+  fn names_from_leaf(&self) -> impl Iterator<Item = &str> {
+    let mut current = self;
+    iter::from_fn(move || {
+      let (parent, name) = current.parent_and_name()?;
+      current = parent;
+      Some(name)
+    })
+  }
+
+  /// Returns the element names from the root to this path.
+  fn element_names(&self) -> Vec<String> {
+    let mut names: Vec<String> = self.names_from_leaf().map(ToString::to_string).collect();
+    names.reverse();
+    names
+  }
+
+  fn write_elements(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    if let Some((parent, name)) = self.parent_and_name() {
+      if parent.parent_and_name().is_some() {
+        parent.write_elements(formatter)?;
+        formatter.write_str("/")?;
+      }
+      formatter.write_str(name)?;
+    }
+    Ok(())
+  }
+
+  fn hash_elements<H: Hasher>(&self, state: &mut H) {
+    if let Some((parent, name)) = self.parent_and_name() {
+      parent.hash_elements(state);
+      name.hash(state);
+    }
   }
 
   /// Parses an actor path, returning `None` when the string is malformed.
@@ -62,7 +135,6 @@ impl ActorPath {
       .collect();
     Some(Self::new(root, elements))
   }
-
   /// Returns whether `element` is a legal path element.
   ///
   /// Mirrors `ActorPath.isValidPathElement`, the non-failing form of
@@ -115,27 +187,28 @@ impl ActorPath {
   pub fn with_child(&self, child: &str) -> Self {
     assert!(!child.contains('/'), "/ is a path separator and is not legal in ActorPath names: [{}]", child);
     assert!(!child.contains('#'), "# is a fragment separator and is not legal in ActorPath names: [{}]", child);
-    let mut elements = self.elements.clone();
-    elements.push(child.to_string());
-    Self::new(self.root.clone(), elements)
+    self.child(child.to_string())
   }
 
   /// Returns the root of this path.
   pub fn root(&self) -> &RootActorPath {
-    &self.root
+    match &*self.node {
+      | PathNode::Root(root) => root,
+      | PathNode::Child { parent, .. } => parent.root(),
+    }
   }
 
   /// Returns whether this is the root path of a system, with no element.
   pub(crate) fn is_root(&self) -> bool {
-    self.elements.is_empty()
+    self.parent_and_name().is_none()
   }
 
   /// Returns the names from the root to this path.
   pub fn elements(&self) -> Vec<String> {
-    if self.elements.is_empty() {
+    if self.is_root() {
       vec![String::new()]
     } else {
-      self.elements.clone()
+      self.element_names()
     }
   }
 
@@ -145,9 +218,9 @@ impl ActorPath {
   /// Mirrors `org.apache.pekko.actor.ActorPath.name`, which a test compares
   /// with the name an actor was created under.
   pub fn name(&self) -> &str {
-    match self.elements.last() {
-      | Some(name) => name.as_str(),
-      | None => self.root.name(),
+    match self.parent_and_name() {
+      | Some((_, name)) => name,
+      | None => self.root().name(),
     }
   }
 
@@ -156,9 +229,10 @@ impl ActorPath {
   ///
   /// Mirrors `org.apache.pekko.actor.ActorPath.parent`.
   pub fn parent(&self) -> Self {
-    let mut elements = self.elements.clone();
-    elements.pop();
-    Self::new(self.root.clone(), elements)
+    match self.parent_and_name() {
+      | Some((parent, _)) => parent.clone(),
+      | None => self.clone(),
+    }
   }
 
   /// Compares this path with `other` as Pekko's `ActorPath.compareTo` does.
@@ -172,8 +246,8 @@ impl ActorPath {
   /// The order is not an [`Ord`]: two paths whose roots render the same
   /// text compare equal without being equal.
   pub fn compare_to(&self, other: &ActorPath) -> Ordering {
-    let mut left = self.elements.iter().rev();
-    let mut right = other.elements.iter().rev();
+    let mut left = self.names_from_leaf();
+    let mut right = other.names_from_leaf();
     loop {
       match (left.next(), right.next()) {
         | (Some(left), Some(right)) => match left.encode_utf16().cmp(right.encode_utf16()) {
@@ -183,8 +257,8 @@ impl ActorPath {
         | (None, Some(_)) => return Ordering::Greater,
         | (Some(_), None) => return Ordering::Less,
         | (None, None) => {
-          let left = format!("{}{}", self.root.address(), self.root.name());
-          let right = format!("{}{}", other.root.address(), other.root.name());
+          let left = format!("{}{}", self.root().address(), self.root().name());
+          let right = format!("{}{}", other.root().address(), other.root().name());
           return left.encode_utf16().cmp(right.encode_utf16());
         },
       }
@@ -193,23 +267,50 @@ impl ActorPath {
 
   /// Returns the path elements joined as `/a/b`, or `/` for the root.
   pub fn to_string_without_address(&self) -> String {
-    format!("/{}", self.elements.join("/"))
+    format!("/{}", self.element_names().join("/"))
   }
 
   /// Returns this path, replacing the address with `address` unless the
   /// path already carries a host.
   pub fn to_string_with_address(&self, address: &Address) -> String {
-    if self.root.address().host().is_some() {
+    if self.root().address().host().is_some() {
       self.to_string()
     } else {
-      format!("{}{}{}", address, self.root.name(), self.elements.join("/"))
+      format!("{}{}{}", address, self.root().name(), self.element_names().join("/"))
     }
   }
 }
 
 impl fmt::Display for ActorPath {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(formatter, "{}{}{}", self.root.address(), self.root.name(), self.elements.join("/"))
+    let root = self.root();
+    write!(formatter, "{}{}", root.address(), root.name())?;
+    self.write_elements(formatter)
+  }
+}
+
+impl fmt::Debug for ActorPath {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.debug_struct("ActorPath").field("root", self.root()).field("elements", &self.element_names()).finish()
+  }
+}
+
+impl PartialEq for ActorPath {
+  fn eq(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.node, &other.node)
+      || (self.depth() == other.depth()
+        && self.names_from_leaf().eq(other.names_from_leaf())
+        && self.root() == other.root())
+  }
+}
+
+impl Eq for ActorPath {}
+
+impl Hash for ActorPath {
+  fn hash<H: Hasher>(&self, state: &mut H) {
+    self.root().hash(state);
+    self.depth().hash(state);
+    self.hash_elements(state);
   }
 }
 

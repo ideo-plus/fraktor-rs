@@ -19,6 +19,8 @@
 
 #![cfg(feature = "blocking-api")]
 
+mod child_name_reservation_mbt_test;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
