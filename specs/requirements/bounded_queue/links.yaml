@@ -87,6 +87,7 @@ scenarios:
     quint_invariants:
     - queueBounded
     - queuePendingOnlyWhenFull
+    - queueOffersAccounted
     quint_actions:
     - queueOffer
     - queueProcessOffer
@@ -157,6 +158,25 @@ scenarios:
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/QueueSource.scala:191-195
     - stream/src/main/scala/org/apache/pekko/stream/impl/QueueSource.scala:219-228
+  SCN-SBQ-008:
+    quint_runs:
+    - queueOfferWhileTerminatingDroppedTest
+    quint_invariants:
+    - queueOffersAccounted
+    - queueCompletesAfterDrain
+    quint_actions:
+    - queueOffer
+    - queueProcessOffer
+    - queueEndProcess
+    - queueComplete
+    - queueDownstreamPull
+    mbt_replays:
+    - mbt-replays/stream-bounded-queue.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/QueueSource.scala:128-129
+    - stream/src/main/scala/org/apache/pekko/stream/impl/QueueSource.scala:177-182
+    - stream/src/main/scala/org/apache/pekko/stream/impl/QueueSource.scala:197-216
 negative_control_runs:
   bugOfferBeyondCapacityTest:
     ears_ids:
@@ -226,6 +246,13 @@ negative_control_runs:
     - EARS-SBQ-010
     breaks:
     - queueNoNestedProcessing
+    mbt_excluded_reason: 壊れたモード。段 8A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 8B
+      以降（#1896）で Rust 負の対照へ接続する
+  bugTerminatingOfferVanishesTest:
+    ears_ids:
+    - EARS-SBQ-011
+    breaks:
+    - queueOffersAccounted
     mbt_excluded_reason: 壊れたモード。段 8A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 8B
       以降（#1896）で Rust 負の対照へ接続する
 source_cases:
@@ -328,7 +355,7 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/QueueSourceSpec.scala
   case: reject elements when completed
   scenarios:
-  - SCN-SBQ-007
+  - SCN-SBQ-008
   gaps:
   - GAP-SBQ-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/QueueSourceSpec.scala

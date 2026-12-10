@@ -44,15 +44,16 @@
 | 仕様 | ① in-flight・deferred | ② 未実行のまま `Drop` | ③ コールバック内の再入 |
 |---|---|---|---|
 | `kill_switch` | `pend0`・`pend1`（ロックの中で取り出し、ロックの外で届ける前の知らせ）。不変条件 `signaledRunningFlowIsNotified`、負の対照 `bugSnapshotMissesListener`・`bugLateMaterializeRuns` | `finishNormally*` が残った知らせを捨てる。`terminalTransitionAtMostOnce`、負の対照 `bugDeliverToStoppedFlow` | `inCallback` の中の `ignoredSignal`。`noCallbackUnderLock`・`signalFirstWins`、負の対照 `bugDeliverUnderLock` |
-| `hub` | MergeHub の `Register` が処理待ち（`mp*==1`）、BroadcastHub の登録待ち（`bc*==1`） | `mergeConsumerCancel` が登録待ちを含めて取り消す（`mergeStopCancelsProducers`）、ハブが閉じると登録待ちへ知らせる（`broadcastClosedNotifiesConsumers`）、PartitionHub の終わりが登録中の消費者へ届きキューを捨てる（`partitionClosedNotifiesConsumers`）。負の対照 `bugStopLeavesQueuedRegister`・`bugCloseSkipsPendingRegistration`・`bugPartitionCloseSkipsConsumer` | `Initialize` をロックの外で呼ぶ（`broadcastNoCallbackUnderLock`）。負の対照 `bugInitializeUnderLock` |
+| `hub` | MergeHub の `Register` が処理待ち（`mp*==1`）、BroadcastHub の登録待ち（`bc*==1`） | `mergeConsumerCancel` が登録待ちを含めて取り消す（`mergeStopCancelsProducers`）、ハブが閉じると登録待ちへ知らせる（`broadcastClosedNotifiesConsumers`）、PartitionHub の失敗は登録中の消費者へ届いてキューを捨て（`partitionClosedNotifiesConsumers`）、正常完了ではキューを残して消費者が読み切ってから完了する（`partitionElementsAccounted`）。負の対照 `bugStopLeavesQueuedRegister`・`bugCloseSkipsPendingRegistration`・`bugPartitionCloseSkipsConsumer`・`bugPartitionFinishDropsBuffered` | `Initialize` をロックの外で呼ぶ（`broadcastNoCallbackUnderLock`）。負の対照 `bugInitializeUnderLock` |
 | `bounded_queue` | `NeedsActivation` を解いて予約した callback（`bActivation`）、QueueSource の未処理の offer（`qInbox`）。`boundedNoLostWakeup`、負の対照 `bugOfferKeepsNeedsActivation` | 失敗・取り消しで捨てる要素（`boundedStopClearsQueue`・`boundedDiscardOnlyOnFailure`）、止まったときの未処理の offer の解決（`queueStopResolvesInbox`）。負の対照 `bugStopKeepsQueue`・`bugStopLeavesInbox` | 結果の callback の中の offer（`queueReentrantOffer`）。`queueNoNestedProcessing`、負の対照 `bugReentrantOfferProcessedInline` |
 | `sink_queue` | 未処理の pull（`inbox`）と待っている pull（`reqs`）。`waitingPullOnlyWhenEmpty`、負の対照 `bugPushIgnoresWaitingPull`・`bugFinishLeavesWaitingPull` | 取り消し・異常な終わりで pull を全部失敗にする（`stopResolvesPulls`）。負の対照 `bugStopLeavesPulls` | 結果の callback の中の pull（`reentrantPull`）。`noNestedProcessing`、負の対照 `bugReentrantPullInline` |
 | `monitor_watch_termination` | 終わりの信号で結果が決まってから `postStop` が走る。`watchCompletedOnce`、負の対照 `bugPostStopRecompletesWatch`・`bugPostStopOverwritesMonitor` | 信号の無いまま止まる `abruptTermination`。`watchMatchesPhase`、負の対照 `bugAbruptLeavesWatchPending` | future の callback（`invokeWatchCallback`）は結果の後に走る。`callbackSeesCompletedFuture`、負の対照 `bugNotifyBeforeComplete` |
 | `switch_map` | sub-inlet で待つ要素（`subAvail`）、取り消した部分ストリームの遅れた事象（`staleEvents`） | 遅れた事象を捨てる `staleEventDropped`。`noStaleEmission`、負の対照 `bugEmitStaleElement` | 切り替え中に届く前の部分ストリームの完了。`singleLiveSubstream`、負の対照 `bugStaleFinishRemovesCurrent` |
 
 - 原典にない振る舞いは要求にしていない。ロックの外で callback を呼ぶことは、原典の `AtomicReference` の CAS と非同期の callback（`KillSwitch.scala:71-73,177-181`、`Hub.scala:655-670,905-927`）を、Rust でロックに写すときの同値の条件（`stream-port-plan.md` §2.12・§2.13）として書いた。
-- 状態だけでは破れを表せない性質が 2 つある。`switch_map.qnt` の `noStaleEmission` は、下流へ出た要素がどの世代の部分ストリームから来たかという出どころの性質で、`step` の中では常に成り立ち、負の対照 `bugEmitStaleElement` だけが破る。段 8F の MBT で、出た要素に世代を持たせて観察する。MergeHub の総バッファ満杯での受け入れの拒否（`Hub.scala:303,384-398`）は不変条件にせず、run `mergeAdmissionAndDrainingTest` の期待値（`mp1 == 3`）と `pure def mergeBufferFull` で確かめる。排水中の拒否は、排水を始めた時点の生きている生産者の数（`mLiveAtDrain`）を超えないという実状態の不変条件 `mergeNoAdmissionWhileDraining` にした。
-- QueueSource の `fail()` は、保留中の offer（`pendingOffers`）を解決しない（`QueueSource.scala:184-186`）。原典に無い解決を要求にしないため、`queueStopResolvesInbox` は未処理の inbox だけを対象にし、保留の解決は取り消しの道（`:191-195`）だけで要求した。Rust で保留の promise を `Drop` したときに受け手が見る結果は、段 8B の実装 PR で MBT の観察として決める。
+- 状態だけでは破れを表せない性質が 2 つある。`switch_map.qnt` の `noStaleEmission` は、下流へ出た要素がどの世代の部分ストリームから来たかという出どころの性質で、`step` の中では常に成り立ち、負の対照 `bugEmitStaleElement` だけが破る。段 8F の MBT で、出た要素に世代を持たせて観察する。MergeHub の総バッファ満杯での受け入れの拒否（`Hub.scala:303,384-398`）は不変条件にせず、run `mergeAdmissionAndDrainingTest` の期待値（`mp1 == 3`）と `pure def mergeBufferFull` で確かめる。排水中の拒否は、生きている生産者がどれも排水を始めた時点で生きていた生産者であるという実状態の不変条件 `mergeNoAdmissionWhileDraining`（生産者ごとの `mAtDrain0`・`mAtDrain1`）にした。数でなく顔ぶれで比べるので、排水中に生産者が入れ替わる退行も負の対照 `bugAdmitAfterProducerSwapWhileDraining` で破れる。
+- PartitionHub の上流が完了した後、消費者が読み切る前に来た新しい消費者は、原典では `Completed` を受け取らない（`Hub.scala:1370-1381` は既存の消費者にだけ積む）。原典に無い終わり方を要求にしないため、`hub.qnt` はこの間の登録を遷移に入れず（`partitionRegister*` の `pClosed != 1`）、止まった後の登録だけを即座に完了させる。
+- QueueSource の `fail()` は、保留中の offer（`pendingOffers`）を解決しない（`QueueSource.scala:184-186`）。原典に無い解決を要求にしないため、`queueStopResolvesInbox` は未処理の inbox だけを対象にし、保留の解決は取り消しの道（`:191-195`）だけで要求した。Rust で保留の promise を `Drop` したときに受け手が見る結果は、QueueSource と `bounded_queue` の MBT 再生を入れる段 8C の実装 PR で、MBT の観察として決める。
 
 ---
 
@@ -63,15 +64,15 @@
 | `.qnt` 仕様 | `quint test` | Apalache `[ok]`（`max_steps=6`） | Apalache ミュータント（`--step=mutantStep`） | 破綻した不変条件と反例の状態 |
 |---|---:|---:|---:|---|
 | `kill_switch.qnt` | 15 passing | `[ok]` 4.22s（壁時計 4.59s） | `[violation]` 3.47s（壁時計 3.85s） | `bugLateMaterializeRuns` → State 2 で `signaledRunningFlowIsNotified` 破綻 |
-| `hub.qnt` | 21 passing | `[ok]` 16.17s（壁時計 16.73s） | `[violation]` 4.33s（壁時計 4.92s） | `bugStopLeavesQueuedRegister` → State 2 で `mergeStopCancelsProducers` 破綻 |
-| `bounded_queue.qnt` | 20 passing | `[ok]` 11.92s（壁時計 12.4s） | `[violation]` 4.44s（壁時計 4.96s） | `bugOfferKeepsNeedsActivation` → State 3 で `boundedNoLostWakeup` 破綻 |
+| `hub.qnt` | 24 passing | `[ok]` 37.22s（壁時計 37.88s） | `[violation]` 11.12s（壁時計 13.03s） | `bugStopLeavesQueuedRegister` → State 2 で `mergeStopCancelsProducers` 破綻 |
+| `bounded_queue.qnt` | 22 passing | `[ok]` 19.48s（壁時計 20.06s） | `[violation]` 5.20s（壁時計 5.79s） | `bugOfferKeepsNeedsActivation` → State 3 で `boundedNoLostWakeup` 破綻 |
 | `sink_queue.qnt` | 12 passing | `[ok]` 4.21s（壁時計 4.62s） | `[violation]` 3.70s（壁時計 4.13s） | `bugPushIgnoresWaitingPull` → State 3 で `waitingPullOnlyWhenEmpty` 破綻 |
-| `monitor_watch_termination.qnt` | 14 passing | `[ok]` 3.46s（壁時計 3.78s） | `[violation]` 3.50s（壁時計 3.84s） | `bugAbruptLeavesWatchPending` → State 1 で `watchMatchesPhase` 破綻 |
+| `monitor_watch_termination.qnt` | 14 passing | `[ok]` 3.74s（壁時計 4.29s） | `[violation]` 3.35s（壁時計 3.73s） | `bugAbruptLeavesWatchPending` → State 1 で `watchMatchesPhase` 破綻 |
 | `switch_map.qnt` | 13 passing | `[ok]` 3.73s（壁時計 4.09s） | `[violation]` 3.54s（壁時計 3.93s） | `bugSwitchKeepsPrevious` → State 2 で `singleLiveSubstream` 破綻 |
 
 - 6 仕様とも `quint run --invariant=invariant --max-steps=20 --max-samples=10000` は `[ok]` で、全 run の名前が `Test` で終わる（`scripts/quint-check-specs.sh` の条件）。
-- 最長は `hub.qnt` の壁時計 16.73 秒で、48 秒の上限の 4 割以内に収まる。
-- `quint-verify/*.json` の `full_max_steps: 8`・`full_timeout_sec: 90` は段 6A と同じ値である。重い 3 仕様を `--max-steps=8` で測り、`hub.qnt` 57.32 秒、`bounded_queue.qnt` 32.22 秒、`kill_switch.qnt` 7.16 秒で、どれも `[ok]` だった（90 秒の上限の 7 割以内）。
+- 最長は `hub.qnt` の壁時計 37.88 秒で、48 秒の上限に収まる。PartitionHub の正常完了と要素の勘定（`partitionElementsAccounted`）を足したので、段 8A の初版（16.73 秒）より重い。
+- `quint-verify/*.json` の `full_max_steps` と `full_timeout_sec: 90` は、`hub.json` だけ `full_max_steps: 6`、ほかの 5 本は段 6A と同じ 8 である。`hub.qnt` は `--max-steps=8` で 300 秒の打ち切りに当たったので、PR の full 枠（`scripts/quint_full_frame.py`）で 90 秒を超えないよう、ほかの 25 仕様と同じ 6 段にした。重い仕様を `--max-steps=8` で測ると、`bounded_queue.qnt` 59.47 秒、`kill_switch.qnt` 7.16 秒で、どれも `[ok]` だった。
 
 ---
 
@@ -83,7 +84,7 @@
 |---|---|---|---:|---|
 | `queue_config` | `bounded_queue.qnt`（`validBoundedBufferSize`・`validMaxConcurrentOffers`）、`sink_queue.qnt`（`validMaxConcurrentPulls`・`validInputBufferMax`） | 段 8B | 4 | 各設定値は 1 以上のときだけ受け入れる |
 | `termination_signal` | `kill_switch.qnt`（`applySignal`・`signalFirstWins`） | 段 8B | 3 | 最初の `try_complete` だけが効く、2 回目以降は値を変えない、後から作った聞き手は既存の結果を受け取る |
-| `queue_offer_decision` | `bounded_queue.qnt`（`processOffer`・`queuePendingOnlyWhenFull`） | 段 8C | 3 | 保留は buffer が満杯のときだけ、`Fail` 戦略は保留にしない、`terminating` 中の offer は `Dropped` |
+| `queue_offer_decision` | `bounded_queue.qnt`（`processOffer`・`queuePendingOnlyWhenFull`・`queueOffersAccounted`・`qDroppedRes`） | 段 8C | 3 | 保留は buffer が満杯のときだけ、`Fail` 戦略は保留にしない、`terminating` 中の offer は `Dropped` で解決する（`QueueSource.scala:128-129`。`processOffer` が `qDroppedRes` に記録し、`queueOffersAccounted` と run `queueOfferWhileTerminatingDroppedTest` で検証する） |
 | `hub_policy` | `hub.qnt`（`mergeBufferFull`・`partitionDemandThreshold`・`partitionDrops`・`minActive`） | 段 8D | 4 | 上限 0 は無制限、閾値は `ceil(n/2)` で `n >= 1` なら 1 以上、負の添字は捨てる、先頭はどの稼働中の消費者の位置も越えない |
 | `stream_termination` | `monitor_watch_termination.qnt`（`terminate`・`monitorMatchesPhase`・`watchMatchesPhase`） | 段 8E | 3 | 終わり方から monitor の状態を決める写像、終わり方から future の結果を決める写像、決まった結果は上書きしない |
 | `switch_generation` | `switch_map.qnt`（`singleLiveSubstream`・`noStaleEmission`） | 段 8F | 2 | 現在の世代でない事象は捨てる、切り替えで現在の世代はちょうど 1 つ |

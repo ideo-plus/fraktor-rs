@@ -10,10 +10,10 @@
     ならば 要素が無い間は Initialized、受け取ると Received、完了で Finished になり、future は Done で callback はその後に走る
 
   @SCN-SMW-002 @EARS-SMW-002 @EARS-SMW-006 @EARS-SMW-008 @status:reverse-draft
-  シナリオ: 下流の取り消しは Finished になり、原因の有無で future の結果が分かれる
+  シナリオ: 下流の取り消しは Finished になり、原因の型で future の結果が分かれる
     前提 monitor と watchTermination を挟んだ流れが稼働している
-    もし 下流が原因を持たずに取り消すか、原因を持って取り消す
-    ならば monitor はどちらも Finished で、future は原因が無ければ Done、あれば失敗する
+    もし 下流が NonFailureCancellation の原因で取り消すか、それ以外の原因で取り消す
+    ならば monitor はどちらも Finished で、future は NonFailureCancellation なら Done、それ以外なら失敗する
 
   @SCN-SMW-003 @EARS-SMW-004 @EARS-SMW-007 @EARS-SMW-008 @status:reverse-draft
   シナリオ: 上流の失敗で Failed になり future は1度だけ失敗する

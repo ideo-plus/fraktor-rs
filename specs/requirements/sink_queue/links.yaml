@@ -52,6 +52,23 @@ scenarios:
   SCN-SSQ-003:
     quint_runs:
     - upstreamFinishAnswersNoneTest
+    quint_invariants:
+    - waitingPullOnlyWhenEmpty
+    - stopResolvesPulls
+    quint_actions:
+    - pullCall
+    - processPullAction
+    - endProcess
+    - upstreamFinish
+    - pullAfterStop
+    mbt_replays:
+    - mbt-replays/stream-sink-queue.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/Sinks.scala:345-350
+    - stream/src/main/scala/org/apache/pekko/stream/impl/Sinks.scala:365-375
+  SCN-SSQ-006:
+    quint_runs:
     - upstreamFailAfterBufferedTest
     quint_invariants:
     - waitingPullOnlyWhenEmpty
@@ -61,15 +78,13 @@ scenarios:
     - processPullAction
     - endProcess
     - upstreamPush
-    - upstreamFinish
     - upstreamFail
-    - pullAfterStop
     mbt_replays:
     - mbt-replays/stream-sink-queue.json
     rust_tests: []
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/Sinks.scala:329-337
-    - stream/src/main/scala/org/apache/pekko/stream/impl/Sinks.scala:345-357
+    - stream/src/main/scala/org/apache/pekko/stream/impl/Sinks.scala:352-357
   SCN-SSQ-004:
     quint_runs:
     - cancelFailsWaitingPullsTest
@@ -184,7 +199,7 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/QueueSinkSpec.scala
   case: fail all futures on upstream fail
   scenarios:
-  - SCN-SSQ-003
+  - SCN-SSQ-006
   gaps:
   - GAP-SSQ-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/QueueSinkSpec.scala

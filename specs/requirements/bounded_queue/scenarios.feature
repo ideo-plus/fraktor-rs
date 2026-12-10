@@ -28,10 +28,10 @@
     ならば 1つ目は保留になって後で Enqueued になり、2つ目は IllegalStateException で失敗する
 
   @SCN-SBQ-005 @EARS-SBQ-007 @EARS-SBQ-010 @status:reverse-draft
-  シナリオ: complete は buffer と保留を渡し終えてから完了し、callback の中の offer は後に回る
-    前提 Source.queue に buffer の要素と保留の offer がある
-    もし offer の結果の callback の中で offer し、complete を呼んでから下流が2回 pull する
-    ならば callback の中の offer は後の入力として処理され、2つの要素が届いてから完了する
+  シナリオ: callback の中の offer は後に回って保留になり、complete は buffer と保留を渡し終えてから完了する
+    前提 Source.queue（maxBuffer 1、Backpressure、maxConcurrentOffers 1）が空で、下流の需要が無い
+    もし 1つ目の offer を処理している間にその結果の callback の中で offer し、続けてそれを処理し、complete を呼んでから下流が2回 pull する
+    ならば 1つ目は buffer に入り、callback の中の offer は後の入力として処理されて保留になり、2つの要素が届いてから完了する
 
   @SCN-SBQ-006 @EARS-SBQ-009 @status:reverse-draft
   シナリオ: 失敗・Fail の溢れ・materializer の停止で watchCompletion が失敗する
@@ -44,3 +44,9 @@
     前提 Source.queue に保留の offer と未処理の offer がある
     もし 下流が取り消す
     ならば 保留は QueueClosed、未処理は StreamDetachedException で解決され、watchCompletion は Done になる
+
+  @SCN-SBQ-008 @EARS-SBQ-011 @status:reverse-draft
+  シナリオ: complete の後に届いた offer は Dropped で解決される
+    前提 Source.queue の buffer に要素が1つあり、下流の需要が無い
+    もし complete を呼んでから offer し、その後に下流が pull する
+    ならば 後の offer は Dropped で解決され、buffer の要素が届いてから完了する

@@ -148,6 +148,7 @@ scenarios:
     quint_invariants:
     - partitionBufferBounded
     - partitionRoutesOnlyToActive
+    - partitionElementsAccounted
     quint_actions:
     - partitionPublishPending
     - partitionRegister0
@@ -183,23 +184,48 @@ scenarios:
   SCN-SHB-009:
     quint_runs:
     - partitionCloseNotifiesConsumersTest
-    - partitionUpstreamFinishTest
     quint_invariants:
     - partitionClosedNotifiesConsumers
+    - partitionElementsAccounted
     quint_actions:
     - partitionRegister0
     - partitionRegister1
     - partitionPublishTo0
     - partitionUpstreamFail
+    mbt_replays:
+    - mbt-replays/stream-hub.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Hub.scala:1433-1475
+  SCN-SHB-010:
+    quint_runs:
+    - partitionUpstreamFinishTest
+    - partitionUpstreamFinishWithoutConsumersTest
+    quint_invariants:
+    - partitionElementsAccounted
+    - partitionClosedNotifiesConsumers
+    quint_actions:
+    - partitionRegister0
+    - partitionRegister1
+    - partitionPublishTo0
     - partitionUpstreamFinish
+    - partitionConsume
+    - partitionConsumerCompletes
     mbt_replays:
     - mbt-replays/stream-hub.json
     rust_tests: []
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Hub.scala:1370-1381
-    - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Hub.scala:1433-1475
+    - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Hub.scala:1537-1550
 negative_control_runs:
   bugAdmitWhileDrainingTest:
+    ears_ids:
+    - EARS-SHB-001
+    breaks:
+    - mergeNoAdmissionWhileDraining
+    mbt_excluded_reason: 壊れたモード。段 8A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 8B
+      以降（#1896）で Rust 負の対照へ接続する
+  bugAdmitAfterProducerSwapWhileDrainingTest:
     ears_ids:
     - EARS-SHB-001
     breaks:
@@ -267,6 +293,13 @@ negative_control_runs:
     - EARS-SHB-010
     breaks:
     - partitionClosedNotifiesConsumers
+    mbt_excluded_reason: 壊れたモード。段 8A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 8B
+      以降（#1896）で Rust 負の対照へ接続する
+  bugPartitionFinishDropsBufferedTest:
+    ears_ids:
+    - EARS-SHB-011
+    breaks:
+    - partitionElementsAccounted
     mbt_excluded_reason: 壊れたモード。段 8A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 8B
       以降（#1896）で Rust 負の対照へ接続する
 source_cases:
@@ -469,14 +502,14 @@ source_cases:
   case: properly signal completion to consumers arriving after producer finished
   scenarios:
   - SCN-SHB-005
-  - SCN-SHB-009
+  - SCN-SHB-010
   gaps:
   - GAP-SHB-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/HubSpec.scala
   case: remember completion for materialisations after completion
   scenarios:
   - SCN-SHB-005
-  - SCN-SHB-009
+  - SCN-SHB-010
   gaps:
   - GAP-SHB-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/HubSpec.scala

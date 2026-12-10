@@ -18,8 +18,9 @@
 //   (3) re-entry: a callback attached to the termination future runs only after
 //       the future holds its result, so reading it from the callback is safe.
 module monitor_watch_termination {
-  // phase:   0 = running, 1 = upstream finished, 2 = downstream cancelled (non-failure),
-  //          3 = downstream cancelled with a failure cause, 4 = upstream failed,
+  // phase:   0 = running, 1 = upstream finished,
+  //          2 = downstream cancelled with a NonFailureCancellation cause,
+  //          3 = downstream cancelled with any other cause, 4 = upstream failed,
   //          5 = stopped abruptly
   // monitor: 0 = Initialized, 1 = Received, 2 = Finished, 3 = Failed
   // watch:   0 = pending, 1 = Success(Done), 2 = Failure
@@ -53,7 +54,7 @@ module monitor_watch_termination {
   // GraphStages.scala:158-166, :217-220 — NonFailureCancellation succeeds.
   action downstreamCancel: bool = all { st.phase == 0, terminate(2, 2, 1) }
 
-  // GraphStages.scala:158-166, :217-220 — a failure cause fails the future
+  // GraphStages.scala:158-166, :217-220 — a cause other than NonFailureCancellation fails the future
   // while the monitor still reports Finished.
   action downstreamCancelWithCause: bool = all { st.phase == 0, terminate(3, 2, 2) }
 
@@ -140,7 +141,7 @@ module monitor_watch_termination {
   // Upstream finish fails the termination future.
   action bugFinishFailsWatch: bool = all { st.phase == 0, terminate(1, 2, 2) }
 
-  // A cancellation with a failure cause completes the future successfully.
+  // A cancellation whose cause is not NonFailureCancellation completes the future successfully.
   action bugCancelCauseCompletesSuccess: bool = all { st.phase == 0, terminate(3, 2, 1) }
 
   // An abrupt stop leaves the future pending forever.

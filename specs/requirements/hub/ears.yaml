@@ -82,8 +82,16 @@ requirements:
 - id: EARS-SHB-010
   parent: SRS-SHB-003
   pattern: event_driven
-  text: PartitionHub の上流が完了か失敗したとき、PartitionHub は登録中のすべての消費者と後から materialize された消費者へ同じ終わりを知らせなければならない。
+  text: PartitionHub の上流が失敗したとき、PartitionHub は登録中のすべての消費者を読み残しの要素を飛ばしてその例外で失敗させ、止まった後に
+    materialize された消費者も同じ終わり方で終わらせなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Hub.scala:1433-1475
+- id: EARS-SHB-011
+  parent: SRS-SHB-003
+  pattern: event_driven
+  text: PartitionHub の上流が完了したとき、PartitionHub の各消費者は自分のキューに残った要素を読み切ってから完了しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Hub.scala:1370-1381
-  - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Hub.scala:1433-1475
+  - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Hub.scala:1537-1550

@@ -34,7 +34,7 @@ module bounded_queue {
     bDoneSets: int, bErrors: int,
     qMode: int, qBuf: int, qPend: int, qInbox: int, qDemand: bool,
     qTerminating: bool, qDone: int, qWatch: int, qDelivered: int,
-    qDepth: int, qRejected: int,
+    qDepth: int, qRejected: int, qOffered: int, qResolved: int, qDroppedRes: int,
   }
 
   var st: State
@@ -44,6 +44,7 @@ module bounded_queue {
     bEnqueued: 0, bDelivered: 0, bDiscarded: 0, bDropped: 0, bDoneSets: 0, bErrors: 0,
     qMode: 0, qBuf: 0, qPend: 0, qInbox: 0, qDemand: false,
     qTerminating: false, qDone: 0, qWatch: 0, qDelivered: 0, qDepth: 0, qRejected: 0,
+    qOffered: 0, qResolved: 0, qDroppedRes: 0,
   }
 
   // BoundedSourceQueue.scala:43, QueueSource.scala:49 — construction checks.
@@ -146,18 +147,23 @@ module bounded_queue {
 
   // QueueSource.scala:219-228 — offer goes through invokeWithFeedback.
   action queueOffer: bool = all {
-    st.qDone == 0, st.qInbox < 2,
-    st' = { ...st, qInbox: st.qInbox + 1 },
+    st.qDone == 0, st.qInbox < 2, st.qOffered < BOUND + 1,
+    st' = { ...st, qInbox: st.qInbox + 1, qOffered: st.qOffered + 1 },
   }
 
-  // QueueSource.scala:76-125, :127-134 — the stage processes one offer.
+  // QueueSource.scala:76-125, :127-134 — the stage processes one offer. A
+  // terminating stage answers Dropped (:128-129); a buffered offer answers
+  // Enqueued; a waiting one stays pending; a rejected or overflowing one answers
+  // its failure, and the Fail overflow detaches the offers still in the inbox.
   pure def processOffer(s: State): State =
-    if (s.qTerminating) s
+    if (s.qTerminating) { ...s, qResolved: s.qResolved + 1, qDroppedRes: s.qDroppedRes + 1 }
     else if (s.qBuf == 0)
-      (if (s.qDemand) { ...s, qDelivered: s.qDelivered + 1, qDemand: false } else { ...s, qBuf: 1 })
+      (if (s.qDemand) { ...s, qDelivered: s.qDelivered + 1, qDemand: false, qResolved: s.qResolved + 1 }
+       else { ...s, qBuf: 1, qResolved: s.qResolved + 1 })
     else if (s.qMode == 0)
-      (if (s.qPend == 0) { ...s, qPend: 1 } else { ...s, qRejected: s.qRejected + 1 })
-    else { ...s, qDone: 2, qWatch: 2, qInbox: 0 }
+      (if (s.qPend == 0) { ...s, qPend: 1 }
+       else { ...s, qRejected: s.qRejected + 1, qResolved: s.qResolved + 1 })
+    else { ...s, qDone: 2, qWatch: 2, qInbox: 0, qResolved: s.qResolved + 1 + s.qInbox }
 
   action queueProcessOffer: bool = all {
     st.qDone == 0, st.qInbox > 0, st.qDepth == 0,
@@ -172,8 +178,8 @@ module bounded_queue {
   // QueueSource.scala:223-227 — an offer made from inside a result callback is
   // a new async invocation, queued after the current one.
   action queueReentrantOffer: bool = all {
-    st.qDepth == 1, st.qDone == 0, st.qInbox < 2,
-    st' = { ...st, qInbox: st.qInbox + 1 },
+    st.qDepth == 1, st.qDone == 0, st.qInbox < 2, st.qOffered < BOUND + 1,
+    st' = { ...st, qInbox: st.qInbox + 1, qOffered: st.qOffered + 1 },
   }
 
   // QueueSource.scala:197-216 — onPull pushes the buffered element, admits a
@@ -181,8 +187,10 @@ module bounded_queue {
   action queueDownstreamPull: bool = all {
     st.qDone == 0, st.qDepth == 0, not(st.qDemand), st.qDelivered < BOUND,
     st' = if (st.qBuf == 0) { ...st, qDemand: true }
-          else if (st.qPend > 0) { ...st, qDelivered: st.qDelivered + 1, qPend: 0 }
-          else if (st.qTerminating) { ...st, qDelivered: st.qDelivered + 1, qBuf: 0, qDone: 1, qWatch: 1, qInbox: 0 }
+          else if (st.qPend > 0) { ...st, qDelivered: st.qDelivered + 1, qPend: 0, qResolved: st.qResolved + 1 }
+          else if (st.qTerminating)
+            { ...st, qDelivered: st.qDelivered + 1, qBuf: 0, qDone: 1, qWatch: 1,
+              qInbox: 0, qResolved: st.qResolved + st.qInbox }
           else { ...st, qDelivered: st.qDelivered + 1, qBuf: 0 },
   }
 
@@ -195,24 +203,26 @@ module bounded_queue {
   }
 
   // QueueSource.scala:184-186, :71-74 — fail fails the stage; offers still in the
-  // inbox fail with StreamDetachedException.
+  // inbox fail with StreamDetachedException. A pending offer is left as it is
+  // (the original does not answer pendingOffers on fail).
   action queueFail: bool = all {
     st.qDone == 0, st.qDepth == 0,
-    st' = { ...st, qDone: 2, qWatch: 2, qInbox: 0 },
+    st' = { ...st, qDone: 2, qWatch: 2, qInbox: 0, qResolved: st.qResolved + st.qInbox },
   }
 
   // QueueSource.scala:191-195 — downstream cancel answers pending offers with
   // QueueClosed and completes watchCompletion.
   action queueDownstreamCancel: bool = all {
     st.qDone == 0, st.qDepth == 0,
-    st' = { ...st, qDone: 1, qWatch: 1, qPend: 0, qBuf: 0, qInbox: 0 },
+    st' = { ...st, qDone: 1, qWatch: 1, qPend: 0, qBuf: 0, qInbox: 0,
+            qResolved: st.qResolved + st.qPend + st.qInbox },
   }
 
   // QueueSource.scala:71-74 — an abrupt stop (materializer shutdown) fails
   // watchCompletion in postStop.
   action queueAbruptStop: bool = all {
     st.qDone == 0, st.qDepth == 0,
-    st' = { ...st, qDone: 2, qWatch: 2, qInbox: 0 },
+    st' = { ...st, qDone: 2, qWatch: 2, qInbox: 0, qResolved: st.qResolved + st.qInbox },
   }
 
   action idle: bool = st' = st
@@ -260,6 +270,7 @@ module bounded_queue {
   }
   val queueCompletesAfterDrain = st.qWatch == 1 implies (st.qBuf == 0 and st.qPend == 0)
   val queueNoNestedProcessing = st.qDepth <= 1
+  val queueOffersAccounted = st.qOffered == st.qResolved + st.qPend + st.qInbox
 
   val invariant = and {
     boundedCapacity,
@@ -274,6 +285,7 @@ module bounded_queue {
     queueCompletionMatchesWatch,
     queueCompletesAfterDrain,
     queueNoNestedProcessing,
+    queueOffersAccounted,
   }
 
   // --- Negative-control bug actions ---
@@ -331,6 +343,12 @@ module bounded_queue {
   }
 
   // An offer made inside a result callback is processed inline (nested).
+  // An offer reaching a terminating stage is taken from the inbox without an answer.
+  action bugTerminatingOfferVanishes: bool = all {
+    st.qDone == 0, st.qInbox > 0, st.qDepth == 0, st.qTerminating,
+    st' = { ...st, qInbox: st.qInbox - 1, qDepth: 1 },
+  }
+
   action bugReentrantOfferProcessedInline: bool = all {
     st.qDepth == 1, st.qDone == 0,
     st' = { ...st, qDepth: 2 },
@@ -388,6 +406,18 @@ module bounded_queue {
       .then(queueDownstreamPull)
       .expect(and { invariant, st.qDelivered == 2, st.qRejected == 1, st.qPend == 0, st.qBuf == 0,
                     validMaxConcurrentOffers(1), not(validMaxConcurrentOffers(0)) })
+
+  run queueOfferWhileTerminatingDroppedTest =
+    init
+      .then(queueOffer)
+      .then(queueProcessOffer)
+      .then(queueEndProcess)
+      .then(queueComplete)
+      .then(queueOffer)
+      .then(queueProcessOffer)
+      .then(queueEndProcess)
+      .then(queueDownstreamPull)
+      .expect(and { invariant, st.qDroppedRes == 1, st.qDone == 1, st.qOffered == 2, st.qResolved == 2 })
 
   run queueCompleteAfterDrainTest =
     init
@@ -510,6 +540,16 @@ module bounded_queue {
     init
       .then(bugAbruptStopLeavesWatchPending)
       .expect(not(queueCompletionMatchesWatch) and not(invariant))
+
+  run bugTerminatingOfferVanishesTest =
+    init
+      .then(queueOffer)
+      .then(queueProcessOffer)
+      .then(queueEndProcess)
+      .then(queueComplete)
+      .then(queueOffer)
+      .then(bugTerminatingOfferVanishes)
+      .expect(not(queueOffersAccounted) and not(invariant))
 
   run bugReentrantOfferProcessedInlineTest =
     init
