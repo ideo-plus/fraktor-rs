@@ -7271,7 +7271,7 @@ nodes:
     module: actor-typed-tests
     class: AdapterSpec
     test_cases_approx: 18
-  status: unported
+  status: red
   triage:
     kind: pending
     reason: null
@@ -7279,16 +7279,17 @@ nodes:
     testkit: ['test-kit', 'expect-msg', 'test-probe', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: ['thread-sleep']
   depends_on_impl:
-    modules: []
+    modules:
+    - actor-typed
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 18
+    ported: 16
+    passing: 16
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/adapter_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/AdapterTest.java
   name: actor-typed-tests:AdapterTest
