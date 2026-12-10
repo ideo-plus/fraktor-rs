@@ -70,6 +70,8 @@ fn sink_from_materializer_with_attrs_exposes_attributes_and_handles_failure() {
   let out = Source::single(1).to_mat(sink).add_attributes(Attributes::dispatcher("sink-disp")).run(&mat).unwrap();
   assert_eq!(out, "sink-disp");
 
+  let mat2 = StreamMaterializer::defaults();
   let failing = Sink::<i32, ()>::from_materializer_with_attrs(|_m, _a| Err(StreamError::from_message("sink-boom")));
-  assert!(Source::single(1).run_with(failing, &mat).is_err());
+  assert!(Source::single(1).run_with(failing, &mat2).is_err());
+  assert_eq!(mat2.retained_count(), 0);
 }

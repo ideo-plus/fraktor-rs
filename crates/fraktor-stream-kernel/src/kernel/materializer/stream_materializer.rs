@@ -16,16 +16,17 @@
 
 //! Phased-fusing stream materializer (`PhasedFusingActorMaterializer.scala:431-661`).
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use core::any::Any;
 
 use fraktor_stream_kernel_domain::traversal::{MatOpKind, MatStackDelta};
 use portable_atomic::{AtomicBool, Ordering};
 
-use super::{RetainedRegistry, StreamSnapshot};
+use super::{InterpreterSnapshot, LogicSnapshot, RetainedRegistry, StreamSnapshot};
 use crate::kernel::{
   attributes::{Attributes, StreamAttributes},
   error::StreamError,
+  interpreter::ConnectionSnapshotState,
   sync::{Arc, LockCell, Weak},
   traversal::{IslandTracking, MatValue, Traversal, TraversalStep},
 };
@@ -111,14 +112,17 @@ impl StreamMaterializer {
     &self.default_attributes
   }
 
-  /// Shuts down this materializer (`PhasedFusingActorMaterializer.scala:447`).
+  /// Shuts down this materializer, aborting all active retained boundaries and clearing
+  /// registered snapshots (`PhasedFusingActorMaterializer.scala:447`).
   pub fn shutdown(&self) {
     self.shutdown_flag.store(true, Ordering::Release);
+    self.registry.shutdown_all();
     let cleared = self.snapshots.with(|reg| core::mem::take(&mut reg.entries));
     drop(cleared);
   }
 
-  /// Returns `true` if this materializer has been shut down (`PhasedFusingActorMaterializer.scala:450`).
+  /// Returns `true` if this materializer has been shut down
+  /// (`PhasedFusingActorMaterializer.scala:450`).
   #[must_use]
   pub fn is_shutdown(&self) -> bool {
     self.shutdown_flag.load(Ordering::Acquire)
@@ -130,7 +134,8 @@ impl StreamMaterializer {
     self.registry.len()
   }
 
-  /// Registers a live [`StreamSnapshot`] for inspection via [`MaterializerState`](super::MaterializerState).
+  /// Registers a live [`StreamSnapshot`] for inspection via
+  /// [`MaterializerState`](super::MaterializerState).
   #[must_use]
   pub fn register_stream_snapshot(&self, snapshot: StreamSnapshot) -> u64 {
     let mut pending = Some(snapshot);
@@ -194,9 +199,23 @@ impl StreamMaterializer {
     mat_stack: &mut Vec<MatValue>,
   ) -> Result<u32, StreamError> {
     match step {
-      | TraversalStep::MaterializeAtomic { factory, .. } => {
+      | TraversalStep::MaterializeAtomic { inlets, input_offset, factory, .. } => {
         let next_depth = MatStackDelta::apply_delta(depth, MatOpKind::MaterializeAtomic)
           .ok_or_else(|| StreamError::from_message("matValueStack overflow"))?;
+        let base_slot = island_tracking.global_offset();
+        for _ in 0..*inlets {
+          let _local_slot = island_tracking.wire_in()?;
+        }
+        if *inlets > 0 && *input_offset != -1 {
+          let target = if *input_offset >= 0 {
+            base_slot.saturating_add(*input_offset as u32)
+          } else {
+            base_slot.saturating_sub(input_offset.unsigned_abs() as u32)
+          };
+          if target < island_tracking.global_offset() {
+            let _locality = island_tracking.wire_out(target)?;
+          }
+        }
         let current_attrs = attr_stack.last().unwrap_or(&self.default_attributes);
         let value = factory(current_attrs)?;
         mat_stack.push(value);
@@ -258,10 +277,38 @@ impl StreamMaterializer {
     }
   }
 
+  /// Retains `resource` with a shutdown abort hook and live [`StreamSnapshot`] tied to
+  /// its lifecycle until released via `(Weak<RetainedRegistry>, token)` or `shutdown()`.
+  pub(crate) fn retain_boundary(
+    &self,
+    stream_name: String,
+    resource: Arc<dyn Any + Send + Sync>,
+    on_shutdown: Option<Box<dyn FnOnce() + Send>>,
+  ) -> (Weak<RetainedRegistry>, u64) {
+    let snap = StreamSnapshot::new(
+      stream_name.clone(),
+      alloc::vec![InterpreterSnapshot::Running {
+        logics: alloc::vec![LogicSnapshot::new(0, stream_name, false)],
+        connections: alloc::vec![ConnectionSnapshotState::ShouldPull],
+        stopped_logics: Vec::new(),
+      }],
+      Vec::new(),
+    );
+    let snap_id = self.register_stream_snapshot(snap);
+    let snapshots_weak = Arc::downgrade(&self.snapshots);
+    let on_release: Box<dyn FnOnce() + Send> = Box::new(move || {
+      if let Some(snaps) = snapshots_weak.upgrade() {
+        let removed = snaps.with(|reg| reg.entries.remove(&snap_id));
+        drop(removed);
+      }
+    });
+    let token = self.registry.retain_with_hooks(resource, on_shutdown, Some(on_release));
+    (Arc::downgrade(&self.registry), token)
+  }
+
   /// Retains `resource` until released via the returned `(Weak<RetainedRegistry>, token)` or drop.
   pub(crate) fn retain(&self, resource: Arc<dyn Any + Send + Sync>) -> (Weak<RetainedRegistry>, u64) {
-    let token = self.registry.retain(resource);
-    (Arc::downgrade(&self.registry), token)
+    self.retain_boundary(String::from("stream-boundary"), resource, None)
   }
 }
 

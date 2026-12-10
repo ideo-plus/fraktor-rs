@@ -205,7 +205,8 @@ impl Attributes {
       }
     }
     if let Some(timeout) = self.get::<SubscriptionTimeoutAttribute>() {
-      out = out.with_subscription_timeout_mode(timeout.mode());
+      out =
+        out.with_subscription_timeout_mode(timeout.mode()).with_subscription_timeout_millis(timeout.timeout_millis());
     }
     out
   }

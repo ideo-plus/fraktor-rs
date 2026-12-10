@@ -16,19 +16,28 @@
 
 //! Active-boundary retention registry owned by `StreamMaterializer`.
 
-use alloc::collections::BTreeMap;
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::any::Any;
 
 use crate::kernel::sync::{Arc, LockCell};
 
-struct RegistryState {
-  next_id: u64,
-  entries: BTreeMap<u64, Arc<dyn Any + Send + Sync>>,
+type CleanupFn = Box<dyn FnOnce() + Send>;
+
+struct RetainedEntry {
+  resource: Arc<dyn Any + Send + Sync>,
+  on_shutdown: Option<CleanupFn>,
+  on_release: Option<CleanupFn>,
 }
 
-/// Owns strong references to active materialized stream boundaries until termination or cancel.
+struct RegistryState {
+  next_id: u64,
+  entries: BTreeMap<u64, RetainedEntry>,
+}
+
+/// Owns strong references to active materialized stream boundaries until termination, cancel,
+/// or materializer shutdown.
 ///
-/// Released entries are always dropped strictly outside the [`LockCell`] critical section.
+/// Released entries and shutdown hooks always execute strictly outside the [`LockCell`].
 pub(crate) struct RetainedRegistry {
   state: LockCell<RegistryState>,
 }
@@ -40,9 +49,19 @@ impl RetainedRegistry {
     Self { state: LockCell::new(RegistryState { next_id: 1, entries: BTreeMap::new() }) }
   }
 
-  /// Retains `resource` and returns its unique release token.
+  /// Retains `resource` without custom shutdown or release hooks.
   pub(crate) fn retain(&self, resource: Arc<dyn Any + Send + Sync>) -> u64 {
-    let mut pending = Some(resource);
+    self.retain_with_hooks(resource, None, None)
+  }
+
+  /// Retains `resource` with optional `on_shutdown` abort hook and `on_release` cleanup hook.
+  pub(crate) fn retain_with_hooks(
+    &self,
+    resource: Arc<dyn Any + Send + Sync>,
+    on_shutdown: Option<CleanupFn>,
+    on_release: Option<CleanupFn>,
+  ) -> u64 {
+    let mut pending = Some(RetainedEntry { resource, on_shutdown, on_release });
     let (id, prev) = self.state.with(|st| {
       let id = st.next_id;
       st.next_id = st.next_id.wrapping_add(1);
@@ -54,10 +73,39 @@ impl RetainedRegistry {
     id
   }
 
-  /// Removes `id` from the registry and drops the retained resource outside the lock.
+  /// Removes `id` from the registry, invokes `on_release`, and drops the resource outside the lock.
   pub(crate) fn release(&self, id: u64) {
     let removed = self.state.with(|st| st.entries.remove(&id));
-    drop(removed);
+    if let Some(mut entry) = removed {
+      if let Some(on_release) = entry.on_release.take() {
+        on_release();
+      }
+      drop(entry);
+    }
+  }
+
+  /// Aborts and clears all retained boundaries on materializer shutdown strictly outside the lock.
+  pub(crate) fn shutdown_all(&self) {
+    let entries = self.state.with(|st| core::mem::take(&mut st.entries));
+    let mut hooks: Vec<CleanupFn> = Vec::new();
+    let mut releases: Vec<CleanupFn> = Vec::new();
+    let mut resources: Vec<Arc<dyn Any + Send + Sync>> = Vec::new();
+    for (_id, mut entry) in entries {
+      if let Some(h) = entry.on_shutdown.take() {
+        hooks.push(h);
+      }
+      if let Some(r) = entry.on_release.take() {
+        releases.push(r);
+      }
+      resources.push(entry.resource);
+    }
+    for hook in hooks {
+      hook();
+    }
+    for rel in releases {
+      rel();
+    }
+    drop(resources);
   }
 
   /// Returns the number of currently retained active boundaries.

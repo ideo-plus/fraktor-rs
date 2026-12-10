@@ -64,7 +64,13 @@ impl TraversalBuilder {
   ) -> Self {
     let mut builder = Self::new(outlets);
     let boxed: Box<AtomicFactoryFn> = Box::new(factory);
-    builder.steps.push(TraversalStep::MaterializeAtomic { module_id, inlets, outlets, factory: Arc::from(boxed) });
+    builder.steps.push(TraversalStep::MaterializeAtomic {
+      module_id,
+      inlets,
+      outlets,
+      input_offset: -1,
+      factory: Arc::from(boxed),
+    });
     builder
   }
 
@@ -83,7 +89,13 @@ impl TraversalBuilder {
     factory: impl Fn(&Attributes) -> Result<MatValue, StreamError> + Send + Sync + 'static,
   ) {
     let boxed: Box<AtomicFactoryFn> = Box::new(factory);
-    self.steps.push(TraversalStep::MaterializeAtomic { module_id, inlets, outlets, factory: Arc::from(boxed) });
+    self.steps.push(TraversalStep::MaterializeAtomic {
+      module_id,
+      inlets,
+      outlets,
+      input_offset: -1,
+      factory: Arc::from(boxed),
+    });
   }
 
   /// Wires one open output port (`out_slot -> in_slot`), decrementing `unwired_outs`.
@@ -107,6 +119,12 @@ impl TraversalBuilder {
     }
     self.linear_default_offset = offset;
     self.rewired_first_to = true;
+    for step in &mut self.steps {
+      if let TraversalStep::MaterializeAtomic { input_offset, .. } = step {
+        *input_offset = offset;
+        break;
+      }
+    }
     Ok(())
   }
 

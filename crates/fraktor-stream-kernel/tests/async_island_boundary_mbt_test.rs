@@ -62,8 +62,8 @@ fn async_island_boundary_runs_replay() {
   assert!(actor.is_resume_pending());
   actor.handle_resume();
   assert!(!actor.is_resume_pending());
-  assert_eq!(actor.current_limit(), 2);
-  assert!(actor.drain_short_circuit_step());
+  assert_eq!(actor.short_circuit_len(), 0);
+  assert_eq!(actor.current_limit(), 1);
 
   // Boundary batching: deliver within demand, fail stops further emission
   actor.receive_batch(vec![100, 101], 1);

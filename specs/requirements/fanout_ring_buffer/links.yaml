@@ -40,7 +40,7 @@ scenarios:
     - mbt-replays/stream-fanout-ring-buffer.json
     rust_tests:
     - crates/fraktor-stream-kernel/tests/fanout_ring_buffer_mbt_test.rs::fanout_ring_buffer_runs_replay
-    - crates/fraktor-stream-testkit/tests/fixed_buffer_spec.rs::buffer_factory_selects_fixed_or_bounded_and_rejects_zero
+    - crates/fraktor-stream-testkit/tests/fixed_buffer_spec.rs::produce_bounded_buffers_when_capacity_exceeds_max_fixed_buffer_size
     - crates/fraktor-stream-testkit/tests/resizable_multi_reader_ring_buffer_spec.rs::multi_reader_oldest_cursor_tracking_growth_and_removal
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/Buffers.scala:42-70
@@ -63,7 +63,7 @@ scenarios:
     - mbt-replays/stream-fanout-ring-buffer.json
     rust_tests:
     - crates/fraktor-stream-kernel/tests/fanout_ring_buffer_mbt_test.rs::fanout_ring_buffer_runs_replay
-    - crates/fraktor-stream-testkit/tests/fanout_publisher_behavior_spec.rs::delivers_elements_to_multiple_subscribers_and_continues_on_partial_cancel
+    - crates/fraktor-stream-testkit/tests/fanout_publisher_behavior_spec.rs::keep_remaining_subscribers_running_when_one_cancels_before_upstream_completes
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:59-81
     - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:123-127
@@ -84,7 +84,7 @@ scenarios:
     - mbt-replays/stream-fanout-ring-buffer.json
     rust_tests:
     - crates/fraktor-stream-kernel/tests/fanout_ring_buffer_mbt_test.rs::fanout_ring_buffer_runs_replay
-    - crates/fraktor-stream-testkit/tests/fanout_publisher_behavior_spec.rs::subscription_timeout_cancel_fails_stage_while_warn_keeps_accepting_subscribers
+    - crates/fraktor-stream-testkit/tests/fanout_publisher_behavior_spec.rs::fail_with_subscription_timeout_exception_on_subscriber_timeout
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:92-113
     - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:123-127

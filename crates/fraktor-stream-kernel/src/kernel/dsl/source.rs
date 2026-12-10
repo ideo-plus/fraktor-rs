@@ -23,12 +23,34 @@ use super::{RunnableGraph, Sink};
 use crate::kernel::{
   attributes::Attributes,
   boundary::{ActorOutputBoundary, Publisher, RetainedPublisher},
-  error::StreamError,
+  error::{AbruptTerminationError, StreamError},
   materializer::StreamMaterializer,
   sync::Arc,
 };
 
 type BuildPublisherFn<Out> = Box<dyn FnOnce(&StreamMaterializer, &Attributes) -> Arc<dyn Publisher<Out>>>;
+
+fn shutdown_rejected_publisher<Out: Send + 'static>() -> Arc<dyn Publisher<Out>> {
+  let boundary = ActorOutputBoundary::new();
+  boundary.fail_upstream(StreamError::from_message("IllegalStateException: Materializer has been shut down"));
+  boundary
+}
+
+fn retain_output_boundary<Out: Send + 'static>(
+  boundary: &Arc<ActorOutputBoundary<Out>>,
+  mat: &StreamMaterializer,
+  attrs: &Attributes,
+) {
+  let name = attrs.name_lifted().unwrap_or_else(|| String::from("source"));
+  let weak_boundary = Arc::downgrade(boundary);
+  let on_shutdown: Box<dyn FnOnce() + Send> = Box::new(move || {
+    if let Some(b) = weak_boundary.upgrade() {
+      b.abort(StreamError::from_error(AbruptTerminationError::new("StreamMaterializer shut down abruptly")));
+    }
+  });
+  let (registry, token) = mat.retain_boundary(name, boundary.clone(), Some(on_shutdown));
+  boundary.set_retention(registry, token);
+}
 
 /// A stream producer blueprint emitting elements of type `Out`.
 pub struct Source<Out> {
@@ -43,12 +65,14 @@ impl<Out: Send + 'static> Source<Out> {
   pub fn single(element: Out) -> Self {
     Self {
       attributes: Attributes::none(),
-      build: Box::new(|mat, _attrs| {
+      build: Box::new(|mat, attrs| {
+        if mat.is_shutdown() {
+          return shutdown_rejected_publisher();
+        }
         let boundary = ActorOutputBoundary::new();
         boundary.offer_upstream(element);
         boundary.complete_upstream();
-        let (registry, token) = mat.retain(boundary.clone());
-        boundary.set_retention(registry, token);
+        retain_output_boundary(&boundary, mat, attrs);
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),
@@ -60,14 +84,16 @@ impl<Out: Send + 'static> Source<Out> {
   pub fn from_vec(elements: Vec<Out>) -> Self {
     Self {
       attributes: Attributes::none(),
-      build: Box::new(|mat, _attrs| {
+      build: Box::new(|mat, attrs| {
+        if mat.is_shutdown() {
+          return shutdown_rejected_publisher();
+        }
         let boundary = ActorOutputBoundary::new();
         for element in elements {
           boundary.offer_upstream(element);
         }
         boundary.complete_upstream();
-        let (registry, token) = mat.retain(boundary.clone());
-        boundary.set_retention(registry, token);
+        retain_output_boundary(&boundary, mat, attrs);
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),
@@ -79,14 +105,16 @@ impl<Out: Send + 'static> Source<Out> {
   pub fn from_vec_then_fail(elements: Vec<Out>, error: StreamError) -> Self {
     Self {
       attributes: Attributes::none(),
-      build: Box::new(|mat, _attrs| {
+      build: Box::new(|mat, attrs| {
+        if mat.is_shutdown() {
+          return shutdown_rejected_publisher();
+        }
         let boundary = ActorOutputBoundary::new();
         for element in elements {
           boundary.offer_upstream(element);
         }
         boundary.fail_after_pending_elements(error);
-        let (registry, token) = mat.retain(boundary.clone());
-        boundary.set_retention(registry, token);
+        retain_output_boundary(&boundary, mat, attrs);
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),
@@ -98,11 +126,13 @@ impl<Out: Send + 'static> Source<Out> {
   pub fn failed(error: StreamError) -> Self {
     Self {
       attributes: Attributes::none(),
-      build: Box::new(|mat, _attrs| {
+      build: Box::new(|mat, attrs| {
+        if mat.is_shutdown() {
+          return shutdown_rejected_publisher();
+        }
         let boundary = ActorOutputBoundary::new();
         boundary.fail_upstream(error);
-        let (registry, token) = mat.retain(boundary.clone());
-        boundary.set_retention(registry, token);
+        retain_output_boundary(&boundary, mat, attrs);
         let publisher: Arc<dyn Publisher<Out>> = boundary;
         publisher
       }),
@@ -115,6 +145,9 @@ impl<Out: Send + 'static> Source<Out> {
     Self {
       attributes: Attributes::none(),
       build: Box::new(move |mat, _attrs| {
+        if mat.is_shutdown() {
+          return shutdown_rejected_publisher();
+        }
         let holder: Box<dyn core::any::Any + Send + Sync> = Box::new(publisher.clone());
         let (registry, token) = mat.retain(Arc::from(holder));
         let wrapped: Box<dyn Publisher<Out>> = Box::new(RetainedPublisher::new(publisher, registry, token));
@@ -131,19 +164,23 @@ impl<Out: Send + 'static> Source<Out> {
   ) -> Self {
     Self {
       attributes: Attributes::none(),
-      build: Box::new(move |mat, outer_attrs| match factory(mat, outer_attrs) {
-        | Ok(inner) => {
-          let merged = outer_attrs.and(&inner.attributes);
-          (inner.build)(mat, &merged)
-        },
-        | Err(err) => {
-          let boundary = ActorOutputBoundary::new();
-          boundary.fail_upstream(err);
-          let (registry, token) = mat.retain(boundary.clone());
-          boundary.set_retention(registry, token);
-          let publisher: Arc<dyn Publisher<Out>> = boundary;
-          publisher
-        },
+      build: Box::new(move |mat, outer_attrs| {
+        if mat.is_shutdown() {
+          return shutdown_rejected_publisher();
+        }
+        match factory(mat, outer_attrs) {
+          | Ok(inner) => {
+            let merged = outer_attrs.and(&inner.attributes);
+            (inner.build)(mat, &merged)
+          },
+          | Err(err) => {
+            let boundary = ActorOutputBoundary::new();
+            boundary.fail_upstream(err);
+            retain_output_boundary(&boundary, mat, outer_attrs);
+            let publisher: Arc<dyn Publisher<Out>> = boundary;
+            publisher
+          },
+        }
       }),
     }
   }
@@ -174,7 +211,8 @@ impl<Out: Send + 'static> Source<Out> {
     self.add_attributes(Attributes::name(name))
   }
 
-  /// Marks this source with an [`AsyncBoundaryAttribute`](crate::kernel::attributes::AsyncBoundaryAttribute)
+  /// Marks this source with an
+  /// [`AsyncBoundaryAttribute`](crate::kernel::attributes::AsyncBoundaryAttribute)
   /// (`Source.async`).
   #[must_use]
   pub fn async_boundary(self) -> Self {

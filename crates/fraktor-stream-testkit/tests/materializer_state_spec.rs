@@ -19,9 +19,11 @@
 extern crate fraktor_actor;
 
 use fraktor_stream_kernel::kernel::{
+  dsl::Source,
   interpreter::ConnectionSnapshotState,
   materializer::{InterpreterSnapshot, LogicSnapshot, MaterializerState, StreamMaterializer, StreamSnapshot},
 };
+use fraktor_stream_testkit::testkit::TestSink;
 
 #[test]
 fn stream_snapshots_capture_running_uninitialized_and_stopped_logics() {
@@ -43,5 +45,20 @@ fn stream_snapshots_capture_running_uninitialized_and_stopped_logics() {
   assert_eq!(snaps[0].new_interpreters().len(), 1);
 
   mat.unregister_stream_snapshot(id);
+  assert!(MaterializerState::stream_snapshots(&mat).is_empty());
+}
+
+#[test]
+fn stream_snapshots_track_live_materialized_source_until_completion() {
+  let mat = StreamMaterializer::defaults();
+  assert!(MaterializerState::stream_snapshots(&mat).is_empty());
+
+  let probe = Source::single(7).run_with(TestSink::probe(), &mat);
+  probe.expect_subscription();
+  assert_eq!(MaterializerState::stream_snapshots(&mat).len(), 1);
+
+  probe.request(1);
+  probe.expect_next(7);
+  probe.expect_complete();
   assert!(MaterializerState::stream_snapshots(&mat).is_empty());
 }

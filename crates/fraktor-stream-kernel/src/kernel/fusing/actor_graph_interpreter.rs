@@ -192,17 +192,20 @@ impl ActorGraphInterpreter {
     true
   }
 
-  /// Handles `Resume`, restoring `current_limit` to `sync_processing_limit` and clearing
-  /// `resume_pending` (`ActorGraphInterpreter.scala:1052-1054`).
+  /// Handles `Resume`, restoring `current_limit` to `sync_processing_limit`, clearing
+  /// `resume_pending`, and immediately draining one pending short-circuit event if present
+  /// (`ActorGraphInterpreter.scala:1052-1054`, `async_island_boundary.qnt:507-529`).
   pub fn handle_resume(&mut self) {
     if self.actor_stopped {
       return;
     }
     self.resume_pending = false;
     self.current_limit = self.sync_processing_limit;
+    let _drained = self.drain_short_circuit_step();
   }
 
-  /// Receives a boundary `OnNextBatch` with downstream demand (`ActorGraphInterpreter.scala:125-137,251-284`).
+  /// Receives a boundary `OnNextBatch` with downstream demand
+  /// (`ActorGraphInterpreter.scala:125-137,251-284`).
   pub fn receive_batch(&mut self, elements: Vec<u64>, demand: usize) {
     if self.actor_stopped || self.batch_failed {
       return;

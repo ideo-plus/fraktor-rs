@@ -27514,7 +27514,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "Stage 3B (#1888) で代表ケース 3 件を actor_materializer_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
+    reason: "Stage 3B (#1888) で代表ケース 4 件を actor_materializer_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-stream-spec', 'test-kit', 'implicit-sender', 'expect-msg', 'expect-no-message', 'test-probe', 'stream-testkit']
     premise_flags: ['thread-sleep']
@@ -27523,8 +27523,8 @@ nodes:
     coverage: approx
   cases:
     total: 8
-    ported: 3
-    passing: 3
+    ported: 4
+    passing: 4
     excluded: []
   rust:
     crate: fraktor-stream-testkit
@@ -28280,10 +28280,10 @@ nodes:
     module: stream-tests
     class: FixedBufferSpec
     test_cases_approx: 15
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "Stage 3B (#1888) で代表ケース 3 件を fixed_buffer_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
+    reason: null
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
@@ -28292,13 +28292,14 @@ nodes:
     coverage: approx
   cases:
     total: 15
-    ported: 3
-    passing: 3
+    ported: 15
+    passing: 15
     excluded: []
   rust:
     crate: fraktor-stream-testkit
     test_file: crates/fraktor-stream-testkit/tests/fixed_buffer_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowAlsoToAllSpec.scala
   name: stream-tests:FlowAlsoToAllSpec
   kind: test
@@ -32782,7 +32783,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "Stage 3B (#1888) で代表ケース 1 件を materializer_state_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
+    reason: "Stage 3B (#1888) で代表ケース 2 件を materializer_state_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'await-assert', 'stream-testkit']
     premise_flags: ['thread-sleep']
@@ -32791,8 +32792,8 @@ nodes:
     coverage: approx
   cases:
     total: 5
-    ported: 1
-    passing: 1
+    ported: 2
+    passing: 2
     excluded: []
   rust:
     crate: fraktor-stream-testkit
@@ -34680,10 +34681,10 @@ nodes:
     module: stream-tests
     class: FanoutPublisherBehaviorSpec
     test_cases_approx: 14
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "Stage 3B (#1888) で代表ケース 3 件を fanout_publisher_behavior_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
+    reason: null
   needs:
     testkit: null
     premise_flags: null
@@ -34692,13 +34693,14 @@ nodes:
     coverage: approx
   cases:
     total: 14
-    ported: 3
-    passing: 3
+    ported: 14
+    passing: 14
     excluded: []
   rust:
     crate: fraktor-stream-testkit
     test_file: crates/fraktor-stream-testkit/tests/fanout_publisher_behavior_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/InstrumentationPointsSpec.scala
   name: stream-tests:InstrumentationPointsSpec
   kind: test

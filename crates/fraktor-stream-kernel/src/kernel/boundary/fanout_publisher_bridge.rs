@@ -33,6 +33,7 @@ struct FanoutSubEntry<T> {
   cursor: RingCursor,
   demand: BoundaryDemand,
   subscribing: bool,
+  pending_error: Option<StreamError>,
 }
 
 enum FanoutUpstreamState {
@@ -42,7 +43,7 @@ enum FanoutUpstreamState {
 }
 
 struct FanoutBridgeState<T> {
-  ring: ResizableMultiReaderRingBuffer<T>,
+  ring: ResizableMultiReaderRingBuffer<Arc<T>>,
   next_sub_id: u64,
   subscribers: BTreeMap<u64, FanoutSubEntry<T>>,
   ever_subscribed: bool,
@@ -50,22 +51,23 @@ struct FanoutBridgeState<T> {
   stage_completed: bool,
   stage_failed: Option<StreamError>,
   timeout_mode: SubscriptionTimeoutMode,
+  timeout_millis: u64,
   warn_count: u32,
   draining: bool,
 }
 
 enum FanoutDelivery<T> {
-  Next(Arc<dyn Subscriber<T>>, T),
+  Next(Arc<dyn Subscriber<T>>, Arc<T>),
   Complete(Arc<dyn Subscriber<T>>),
   Error(Arc<dyn Subscriber<T>>, StreamError),
 }
 
-struct FanoutSubscription<T: Clone + Send + 'static> {
+struct FanoutSubscription<T: Clone + Send + Sync + 'static> {
   bridge: Weak<FanoutPublisherBridge<T>>,
   sub_id: u64,
 }
 
-impl<T: Clone + Send + 'static> Subscription for FanoutSubscription<T> {
+impl<T: Clone + Send + Sync + 'static> Subscription for FanoutSubscription<T> {
   fn request(&self, n: i64) {
     if let Some(bridge) = self.bridge.upgrade() {
       bridge.request_from(self.sub_id, n);
@@ -80,17 +82,32 @@ impl<T: Clone + Send + 'static> Subscription for FanoutSubscription<T> {
 }
 
 /// Multi-subscriber fanout publisher backed by [`ResizableMultiReaderRingBuffer`].
-pub struct FanoutPublisherBridge<T: Clone + Send + 'static> {
+///
+/// Elements are stored as `Arc<T>` so user `T::clone()` and `T::drop()` run strictly outside
+/// the internal [`LockCell`], and all subscriber notifications (including invalid-request
+/// errors) are serialized through a single non-reentrant `drain` loop.
+pub struct FanoutPublisherBridge<T: Clone + Send + Sync + 'static> {
   self_ref: LockCell<Option<Weak<Self>>>,
   state: LockCell<FanoutBridgeState<T>>,
 }
 
-impl<T: Clone + Send + 'static> FanoutPublisherBridge<T> {
-  /// Creates a fanout publisher bridge with validated power-of-two ring buffer bounds.
+impl<T: Clone + Send + Sync + 'static> FanoutPublisherBridge<T> {
+  /// Creates a fanout publisher bridge with validated power-of-two ring buffer bounds
+  /// and default 5000ms subscription timeout.
   pub fn new(
     initial_size: u32,
     max_size: u32,
     timeout_mode: SubscriptionTimeoutMode,
+  ) -> Result<Arc<Self>, StreamError> {
+    Self::with_timeout(initial_size, max_size, timeout_mode, 5_000)
+  }
+
+  /// Creates a fanout publisher bridge with explicit `timeout_millis`.
+  pub fn with_timeout(
+    initial_size: u32,
+    max_size: u32,
+    timeout_mode: SubscriptionTimeoutMode,
+    timeout_millis: u64,
   ) -> Result<Arc<Self>, StreamError> {
     let ring = ResizableMultiReaderRingBuffer::new(initial_size, max_size)?;
     let bridge = Arc::new(Self {
@@ -104,6 +121,7 @@ impl<T: Clone + Send + 'static> FanoutPublisherBridge<T> {
         stage_completed: false,
         stage_failed: None,
         timeout_mode,
+        timeout_millis,
         warn_count: 0,
         draining: false,
       }),
@@ -114,31 +132,48 @@ impl<T: Clone + Send + 'static> FanoutPublisherBridge<T> {
     Ok(bridge)
   }
 
+  /// Returns the configured subscription timeout duration in milliseconds.
+  #[must_use]
+  pub fn timeout_millis(&self) -> u64 {
+    self.state.with(|st| st.timeout_millis)
+  }
+
+  /// Evaluates elapsed time against `timeout_millis` and triggers timeout handling once elapsed.
+  pub fn check_timeout(&self, elapsed_millis: u64) {
+    let should_fire = self.state.with(|st| elapsed_millis >= st.timeout_millis);
+    if should_fire {
+      self.on_subscription_timeout();
+    }
+  }
+
   /// Pushes an upstream element into the shared ring buffer. Returns `false` if full at `max_size`.
   pub fn push_upstream(&self, elem: T) -> bool {
-    let mut pending = Some(elem);
-    let accepted = self.state.with(|st| {
+    let mut pending = Some(Arc::new(elem));
+    let (accepted, rejected) = self.state.with(|st| {
       if st.stage_completed || st.stage_failed.is_some() || !matches!(st.upstream_state, FanoutUpstreamState::Active) {
-        return false;
+        return (false, pending.take());
       }
       if let Some(val) = pending.take() {
-        if st.ring.write(val) {
-          return true;
-        }
+        return match st.ring.try_write(val) {
+          | Ok(()) => (true, None),
+          | Err(returned) => (false, Some(returned)),
+        };
       }
-      false
+      (false, None)
     });
     drop(pending);
+    drop(rejected);
     if accepted {
       self.drain();
     }
     accepted
   }
 
-  /// Signals upstream completion; active subscribers drain remaining buffered items before completing.
+  /// Signals upstream completion; active subscribers drain remaining buffered items before
+  /// completing.
   pub fn complete_upstream(&self) {
     self.state.with(|st| {
-      if matches!(st.upstream_state, FanoutUpstreamState::Active) {
+      if !st.stage_completed && matches!(st.upstream_state, FanoutUpstreamState::Active) {
         st.upstream_state = FanoutUpstreamState::Completed;
         if st.subscribers.is_empty() && st.ring.is_empty() {
           st.stage_completed = true;
@@ -148,11 +183,11 @@ impl<T: Clone + Send + 'static> FanoutPublisherBridge<T> {
     self.drain();
   }
 
-  /// Signals upstream failure; active and future subscribers receive `error`.
+  /// Signals upstream failure; ignored once the stage has already completed normally.
   pub fn fail_upstream(&self, error: StreamError) {
     let mut err_opt = Some(error);
     self.state.with(|st| {
-      if matches!(st.upstream_state, FanoutUpstreamState::Active) {
+      if !st.stage_completed && st.stage_failed.is_none() && matches!(st.upstream_state, FanoutUpstreamState::Active) {
         if let Some(err) = err_opt.take() {
           st.upstream_state = FanoutUpstreamState::Failed;
           st.stage_failed = Some(err);
@@ -217,46 +252,41 @@ impl<T: Clone + Send + 'static> FanoutPublisherBridge<T> {
   }
 
   fn request_from(&self, sub_id: u64, n: i64) {
-    let invalid_sub = self.state.with(|st| {
-      let entry = st.subscribers.get_mut(&sub_id)?;
+    self.state.with(|st| {
+      let Some(entry) = st.subscribers.get_mut(&sub_id) else {
+        return;
+      };
+      if entry.pending_error.is_some() {
+        return;
+      }
       match entry.demand.add_saturating(n) {
         | Ok(next) => {
           entry.demand = next;
-          None
         },
         | Err(_) => {
-          let removed = st.subscribers.remove(&sub_id);
-          if let Some(rem) = removed {
-            st.ring.on_cursor_removed(rem.cursor);
-            if st.subscribers.is_empty() && st.ever_subscribed {
-              st.stage_completed = true;
-            }
-            return Some(rem.subscriber);
-          }
-          None
+          entry.pending_error = Some(StreamError::from_error(SpecViolationError::non_positive_request()));
         },
       }
     });
-    if let Some(sub) = invalid_sub {
-      sub.on_error(StreamError::from_error(SpecViolationError::non_positive_request()));
-    }
     self.drain();
   }
 
   fn cancel_sub(&self, sub_id: u64) {
-    let dropped_sub = self.state.with(|st| {
+    let (dropped_sub, reclaimed) = self.state.with(|st| {
       let removed = st.subscribers.remove(&sub_id);
       if let Some(entry) = removed {
-        st.ring.on_cursor_removed(entry.cursor);
+        let reclaimed = st.ring.remove_cursor_reclaiming(entry.cursor);
         if st.subscribers.is_empty() && st.ever_subscribed {
           st.stage_completed = true;
+          st.upstream_state = FanoutUpstreamState::Completed;
         }
-        Some(entry.subscriber)
+        (Some(entry.subscriber), reclaimed)
       } else {
-        None
+        (None, Vec::new())
       }
     });
     drop(dropped_sub);
+    drop(reclaimed);
   }
 
   fn drain(&self) {
@@ -272,44 +302,59 @@ impl<T: Clone + Send + 'static> FanoutPublisherBridge<T> {
     }
 
     loop {
-      let deliveries = self.collect_next_deliveries();
-      if deliveries.is_empty() {
+      let (delivery, reclaimed) = self.next_delivery_step();
+      drop(reclaimed);
+      let Some(item) = delivery else {
         break;
-      }
-      for item in deliveries {
-        match item {
-          | FanoutDelivery::Next(sub, elem) => sub.on_next(elem),
-          | FanoutDelivery::Complete(sub) => sub.on_complete(),
-          | FanoutDelivery::Error(sub, err) => sub.on_error(err),
-        }
+      };
+      match item {
+        | FanoutDelivery::Next(sub, elem_arc) => {
+          let cloned = (*elem_arc).clone();
+          drop(elem_arc);
+          sub.on_next(cloned);
+        },
+        | FanoutDelivery::Complete(sub) => sub.on_complete(),
+        | FanoutDelivery::Error(sub, err) => sub.on_error(err),
       }
     }
   }
 
-  fn collect_next_deliveries(&self) -> Vec<FanoutDelivery<T>> {
+  fn next_delivery_step(&self) -> (Option<FanoutDelivery<T>>, Vec<Arc<T>>) {
     self.state.with(|st| {
-      let mut out = Vec::new();
       if let Some(err) = st.stage_failed.clone() {
-        let ids: Vec<u64> = st.subscribers.keys().copied().collect();
-        for id in ids {
-          if let Some(entry) = st.subscribers.get(&id) {
-            if entry.subscribing {
-              continue;
-            }
-          }
+        let target_id = st.subscribers.iter().find_map(|(&id, entry)| if entry.subscribing { None } else { Some(id) });
+        if let Some(id) = target_id {
           if let Some(entry) = st.subscribers.remove(&id) {
-            st.ring.on_cursor_removed(entry.cursor);
-            out.push(FanoutDelivery::Error(entry.subscriber, err.clone()));
+            let reclaimed = st.ring.remove_cursor_reclaiming(entry.cursor);
+            return (Some(FanoutDelivery::Error(entry.subscriber, err)), reclaimed);
           }
         }
-        if out.is_empty() {
-          st.draining = false;
+        st.draining = false;
+        return (None, Vec::new());
+      }
+
+      let pending_err_id = st.subscribers.iter().find_map(|(&id, entry)| {
+        if !entry.subscribing && entry.pending_error.is_some() {
+          Some(id)
+        } else {
+          None
         }
-        return out;
+      });
+      if let Some(id) = pending_err_id {
+        if let Some(mut entry) = st.subscribers.remove(&id) {
+          let reclaimed = st.ring.remove_cursor_reclaiming(entry.cursor);
+          if st.subscribers.is_empty() && st.ever_subscribed {
+            st.stage_completed = true;
+            st.upstream_state = FanoutUpstreamState::Completed;
+          }
+          if let Some(err) = entry.pending_error.take() {
+            return (Some(FanoutDelivery::Error(entry.subscriber, err)), reclaimed);
+          }
+          return (None, reclaimed);
+        }
       }
 
       let ids: Vec<u64> = st.subscribers.keys().copied().collect();
-      let mut to_complete = Vec::new();
       for id in ids {
         let Some(entry) = st.subscribers.get_mut(&id) else {
           continue;
@@ -319,57 +364,61 @@ impl<T: Clone + Send + 'static> FanoutPublisherBridge<T> {
         }
         if st.ring.remaining_for(entry.cursor) > 0 {
           if let Some(next_demand) = entry.demand.consume_one() {
-            if let Ok(elem) = st.ring.read(entry.cursor) {
+            if let Ok((elem_arc, reclaimed)) = st.ring.read_reclaiming(entry.cursor) {
               entry.demand = next_demand;
-              out.push(FanoutDelivery::Next(entry.subscriber.clone(), elem));
-              continue;
+              return (Some(FanoutDelivery::Next(entry.subscriber.clone(), elem_arc)), reclaimed);
             }
           }
         }
         if matches!(st.upstream_state, FanoutUpstreamState::Completed) && st.ring.remaining_for(entry.cursor) == 0 {
-          to_complete.push(id);
-        }
-      }
-      for id in to_complete {
-        if let Some(entry) = st.subscribers.remove(&id) {
-          st.ring.on_cursor_removed(entry.cursor);
-          out.push(FanoutDelivery::Complete(entry.subscriber));
+          if let Some(entry) = st.subscribers.remove(&id) {
+            let reclaimed = st.ring.remove_cursor_reclaiming(entry.cursor);
+            if st.subscribers.is_empty() && st.ring.is_empty() {
+              st.stage_completed = true;
+            }
+            return (Some(FanoutDelivery::Complete(entry.subscriber)), reclaimed);
+          }
         }
       }
       if matches!(st.upstream_state, FanoutUpstreamState::Completed) && st.subscribers.is_empty() && st.ring.is_empty()
       {
         st.stage_completed = true;
       }
-      if out.is_empty() {
-        st.draining = false;
-      }
-      out
+      st.draining = false;
+      (None, Vec::new())
     })
   }
 }
 
-impl<T: Clone + Send + 'static> Publisher<T> for FanoutPublisherBridge<T> {
+impl<T: Clone + Send + Sync + 'static> Publisher<T> for FanoutPublisherBridge<T> {
   fn subscribe(&self, subscriber: Arc<dyn Subscriber<T>>) {
     let mut sub_opt = Some(subscriber.clone());
-    let outcome = self.state.with(|st| {
+    let (outcome, prev_entry) = self.state.with(|st| {
       if let Some(err) = st.stage_failed.clone() {
-        return Err(Some(err));
+        return (Err(Some(err)), None);
       }
       if st.stage_completed || (matches!(st.upstream_state, FanoutUpstreamState::Completed) && st.ring.is_empty()) {
-        return Err(None);
+        return (Err(None), None);
       }
       let id = st.next_sub_id;
       st.next_sub_id += 1;
       let cursor = st.ring.init_cursor();
       st.ever_subscribed = true;
-      if let Some(sub) = sub_opt.take() {
-        let prev = st
-          .subscribers
-          .insert(id, FanoutSubEntry { subscriber: sub, cursor, demand: BoundaryDemand::zero(), subscribing: true });
-        drop(prev);
-      }
-      Ok(id)
+      let prev = sub_opt.take().and_then(|sub| {
+        st.subscribers.insert(
+          id,
+          FanoutSubEntry {
+            subscriber: sub,
+            cursor,
+            demand: BoundaryDemand::zero(),
+            subscribing: true,
+            pending_error: None,
+          },
+        )
+      });
+      (Ok(id), prev)
     });
+    drop(prev_entry);
     drop(sub_opt);
 
     match outcome {

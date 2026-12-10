@@ -20,7 +20,7 @@ use alloc::{boxed::Box, string::String};
 
 use crate::kernel::{
   attributes::Attributes,
-  boundary::{Publisher, Subscriber, VirtualPublisher},
+  boundary::{CancellingSubscriber, Publisher, Subscriber, VirtualPublisher},
   error::StreamError,
   materializer::StreamMaterializer,
   sync::Arc,
@@ -77,16 +77,28 @@ impl<In: 'static, Mat: 'static> Sink<In, Mat> {
 
   /// Defers sink construction until materialization, exposing the materializer and inherited
   /// [`Attributes`] (`Sink.fromMaterializer`, `Sink.scala:167`).
+  ///
+  /// When `factory` fails, the upstream [`Publisher`] is immediately subscribed and cancelled
+  /// so any retained boundary releases its resources without leaking.
   #[must_use]
   pub fn from_materializer_with_attrs(
     factory: impl FnOnce(&StreamMaterializer, &Attributes) -> Result<Self, StreamError> + 'static,
-  ) -> Sink<In, Result<Mat, StreamError>> {
+  ) -> Sink<In, Result<Mat, StreamError>>
+  where
+    In: Send + 'static,
+  {
     Sink {
       attributes: Attributes::none(),
-      attach: Box::new(move |upstream, mat, outer_attrs| {
-        let inner = factory(mat, outer_attrs)?;
-        let merged = outer_attrs.and(&inner.attributes);
-        Ok((inner.attach)(upstream, mat, &merged))
+      attach: Box::new(move |upstream, mat, outer_attrs| match factory(mat, outer_attrs) {
+        | Ok(inner) => {
+          let merged = outer_attrs.and(&inner.attributes);
+          Ok((inner.attach)(upstream, mat, &merged))
+        },
+        | Err(err) => {
+          let cancel: alloc::boxed::Box<dyn Subscriber<In>> = alloc::boxed::Box::new(CancellingSubscriber::new());
+          upstream.subscribe(Arc::from(cancel));
+          Err(err)
+        },
       }),
     }
   }
@@ -117,8 +129,8 @@ impl<In: 'static, Mat: 'static> Sink<In, Mat> {
     self.add_attributes(Attributes::name(name))
   }
 
-  /// Marks this sink with an [`AsyncBoundaryAttribute`](crate::kernel::attributes::AsyncBoundaryAttribute)
-  /// (`Sink.async`).
+  /// Marks this sink with an
+  /// [`AsyncBoundaryAttribute`](crate::kernel::attributes::AsyncBoundaryAttribute) (`Sink.async`).
   #[must_use]
   pub fn async_boundary(self) -> Self {
     self.add_attributes(Attributes::async_boundary())

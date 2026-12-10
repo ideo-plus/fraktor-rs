@@ -36,6 +36,8 @@ pub enum TraversalStep {
     inlets: usize,
     /// Number of outlets exposed by this atomic module.
     outlets: usize,
+    /// Relative input wiring offset (`-1` for default linear wiring, or rewired offset).
+    input_offset: isize,
     /// Factory creating the stage's materialized value given effective attributes.
     factory: AtomicFactory,
   },
@@ -65,11 +67,12 @@ pub enum TraversalStep {
 impl fmt::Debug for TraversalStep {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
-      | Self::MaterializeAtomic { module_id, inlets, outlets, .. } => f
+      | Self::MaterializeAtomic { module_id, inlets, outlets, input_offset, .. } => f
         .debug_struct("MaterializeAtomic")
         .field("module_id", module_id)
         .field("inlets", inlets)
         .field("outlets", outlets)
+        .field("input_offset", input_offset)
         .finish(),
       | Self::Pop => f.write_str("Pop"),
       | Self::PushNotUsed => f.write_str("PushNotUsed"),

@@ -67,9 +67,8 @@ fn sync_processing_limit_one_yields_with_resume_and_continues() {
   assert!(actor.is_resume_pending());
   actor.handle_resume();
   assert!(!actor.is_resume_pending());
-  assert_eq!(actor.current_limit(), 1);
-  assert!(actor.drain_short_circuit_step());
   assert_eq!(actor.short_circuit_len(), 0);
+  assert_eq!(actor.current_limit(), 0);
 }
 
 #[test]
