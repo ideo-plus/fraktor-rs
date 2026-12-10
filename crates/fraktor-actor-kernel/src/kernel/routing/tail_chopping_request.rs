@@ -50,13 +50,20 @@ impl TailChoppingRequest {
     &self.dead_letters
   }
 
-  /// Advances the candidate schedule by one step and reports whether another
-  /// interval timer should be armed after this send.
-  pub(crate) fn next_step(&self) -> (TailChoppingStep, bool) {
+  /// Advances the candidate schedule by one step and returns the next step,
+  /// whether another interval timer should be armed, and the generation token
+  /// for that interval timer.
+  pub(crate) fn next_step(&self) -> (TailChoppingStep, bool, u64) {
     self.state.with(|state| {
       let step = state.schedule.next_candidate();
       let arm_next = state.schedule.should_arm_next_interval();
-      (step, arm_next)
+      let generation = if arm_next {
+        state.interval_gen = state.interval_gen.wrapping_add(1);
+        state.interval_gen
+      } else {
+        state.interval_gen
+      };
+      (step, arm_next, generation)
     })
   }
 
@@ -76,14 +83,18 @@ impl TailChoppingRequest {
     }
   }
 
-  /// Records the active `interval` timer key. If the request already completed,
-  /// cancels the timer immediately outside the lock.
-  pub(crate) fn set_interval_key(&self, key: ScatterGatherTimeoutKey) {
+  /// Records the active `interval` timer key for `generation`. If the request
+  /// already completed or a newer generation was already recorded, cancels the
+  /// stale `key` immediately outside the lock without disturbing the newer key.
+  pub(crate) fn set_interval_key(&self, generation: u64, key: ScatterGatherTimeoutKey) {
     let (cancel_now, previous) = self.state.with(|state| {
-      if state.schedule.is_completed() {
+      let stale = state.schedule.is_completed()
+        || generation < state.interval_gen
+        || state.interval_key.is_some_and(|(stored_gen, _)| stored_gen >= generation);
+      if stale {
         (Some(key), None)
       } else {
-        (None, state.interval_key.replace(key))
+        (None, state.interval_key.replace((generation, key)).map(|(_, prev)| prev))
       }
     });
     if let Some(key) = cancel_now {
@@ -104,7 +115,7 @@ impl TailChoppingRequest {
   pub(crate) fn complete_with(&self, message: Message, on_completion: impl FnOnce()) {
     let (winner, within_key, interval_key) = self.state.with(|state| {
       if state.schedule.complete() {
-        (state.sender.take(), state.within_key.take(), state.interval_key.take())
+        (state.sender.take(), state.within_key.take(), state.interval_key.take().map(|(_, key)| key))
       } else {
         (None, None, None)
       }

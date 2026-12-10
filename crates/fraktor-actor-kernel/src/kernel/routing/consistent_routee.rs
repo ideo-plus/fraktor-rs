@@ -43,7 +43,7 @@ impl fmt::Display for ConsistentRoutee {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     match &self.routee {
       | Routee::ActorRef(actor_ref) => write!(formatter, "{}", actor_ref.path()),
-      | Routee::ActorSelection(selection) => write!(formatter, "{}", selection.path()),
+      | Routee::ActorSelection(selection) => write!(formatter, "{}", selection.to_serialization_format()),
       | other => write!(formatter, "{other:?}"),
     }
   }

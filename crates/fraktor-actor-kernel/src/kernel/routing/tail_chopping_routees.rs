@@ -117,7 +117,7 @@ impl TailChoppingRoutees {
     message: &Message,
     interval: Duration,
   ) {
-    let (step, arm_next) = request.next_step();
+    let (step, arm_next, generation) = request.next_step();
     let TailChoppingStep::SendTo(index) = step else {
       return;
     };
@@ -137,7 +137,7 @@ impl TailChoppingRoutees {
       }
     });
     if let Some(interval_key) = system.arm_scatter_gather_timeout(interval, tick) {
-      request.set_interval_key(interval_key);
+      request.set_interval_key(generation, interval_key);
     }
   }
 

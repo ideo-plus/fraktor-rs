@@ -26,7 +26,8 @@ pub(crate) struct TailChoppingState {
   pub(crate) schedule: TailChoppingSchedule,
   pub(crate) sender: Option<ActorRef>,
   pub(crate) within_key: Option<ScatterGatherTimeoutKey>,
-  pub(crate) interval_key: Option<ScatterGatherTimeoutKey>,
+  pub(crate) interval_key: Option<(u64, ScatterGatherTimeoutKey)>,
+  pub(crate) interval_gen: u64,
 }
 
 impl TailChoppingState {
@@ -36,6 +37,7 @@ impl TailChoppingState {
       sender: Some(sender),
       within_key: None,
       interval_key: None,
+      interval_gen: 0,
     }
   }
 }

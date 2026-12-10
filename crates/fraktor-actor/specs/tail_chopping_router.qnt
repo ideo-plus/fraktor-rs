@@ -33,6 +33,7 @@ module tail_chopping_router {
     routeeCount: int,
     nextIndex: int,
     askedCount: int,
+    askedAtComplete: int,
     completed: bool,
     deliveries: int,
     outcome: str,
@@ -49,6 +50,7 @@ module tail_chopping_router {
       routeeCount: routeeCount,
       nextIndex: 0,
       askedCount: 0,
+      askedAtComplete: -1,
       completed: false,
       deliveries: 0,
       outcome: "pending",
@@ -103,6 +105,7 @@ module tail_chopping_router {
     if (not(req.completed)) {
       req' = {
         ...req,
+        askedAtComplete: req.askedCount,
         completed: true,
         deliveries: req.deliveries + 1,
         outcome: "reply",
@@ -122,6 +125,7 @@ module tail_chopping_router {
     if (not(req.completed)) {
       req' = {
         ...req,
+        askedAtComplete: req.askedCount,
         completed: true,
         deliveries: req.deliveries + 1,
         outcome: "timeout",
@@ -152,12 +156,15 @@ module tail_chopping_router {
 
   val deliveryMatchesCompleted = (req.deliveries == 1) == req.completed
 
+  val noSendsAfterComplete = req.completed implies req.askedCount == req.askedAtComplete
+
   val invariant = all {
     atMostOneDelivery,
     nextIndexBounded,
     completedDisarmsTimers,
     askedMatchesNextIndex,
     deliveryMatchesCompleted,
+    noSendsAfterComplete,
   }
 
   run fastFirstReplyCancelsTimersTest =
@@ -200,5 +207,5 @@ module tail_chopping_router {
       .then(startRequest)
       .then(routeeReplies)
       .then(intervalTick)
-      .expect(req.askedCount == 2)
+      .expect(req.askedCount == 2 and not(noSendsAfterComplete))
 }
