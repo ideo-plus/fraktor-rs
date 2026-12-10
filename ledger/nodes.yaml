@@ -33032,10 +33032,10 @@ nodes:
     module: stream-tests
     class: RetryFlowSpec
     test_cases_approx: 27
-  status: green
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 6B-1（#1893）で原典 27 件をすべて retry_flow_spec.rs に移植し通過。原典の `in new ConstructBench {` 形式の 15 件を requirements-trace の静的な数え（pekko-snapshot.json、12 件）が拾えないため、cases.total は #1846 の数え直しまで null で追う。"
   needs:
     testkit: ['extends-stream-spec', 'expect-no-message', 'stream-testkit']
     premise_flags: ['nano-time']
@@ -33043,7 +33043,7 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: 27
+    total: null
     ported: 27
     passing: 27
     excluded: []
@@ -33051,7 +33051,6 @@ nodes:
     crate: fraktor-stream-testkit
     test_file: crates/fraktor-stream-testkit/tests/retry_flow_spec.rs
   goal: null
-  verified_against: v2.0.0
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/RetryFlowTest.java
   name: stream-tests:RetryFlowTest
   kind: test
@@ -34373,7 +34372,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "段 6B-1（#1893）で InitialTimeout 3・CompletionTimeout 3・IdleTimeout 5・BackpressureTimeout 8・TimeoutChecksSpec 3 の計 22 件を timeouts_spec.rs に移植し通過。IdleTimeoutBidi 5 件は BidiFlow.join と GraphDSL（#1891）、Subscription timeouts 3 件は Source.asSubscriber（未実装、うち 1 件は原典 pendingUntilFixed の GAP-STT-002）を待ち、Refs #1893 で次段へ引き継ぐ。"
+    reason: "段 6B-1（#1893）で InitialTimeout 3・CompletionTimeout 3・IdleTimeout 5・BackpressureTimeout 8・TimeoutChecksSpec 3 の計 22 件を timeouts_spec.rs に移植し通過。IdleTimeoutBidi 5 件は BidiFlow.join と GraphDSL（#1891）、Subscription timeouts 3 件は Source.asSubscriber（未実装、うち 1 件は原典 pendingUntilFixed の GAP-STT-002）を待ち、Refs #1893 で次段へ引き継ぐ。原典 30 件のうち `in pendingUntilFixed {` の 1 件を requirements-trace の静的な数え（29 件）が拾えないため、cases.total は #1846 の数え直しまで null で追う。"
   needs:
     testkit: ['extends-stream-spec', 'expect-no-message', 'stream-testkit']
     premise_flags: ['thread-sleep']
@@ -34381,7 +34380,7 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: 30
+    total: null
     ported: 22
     passing: 22
     excluded: []
