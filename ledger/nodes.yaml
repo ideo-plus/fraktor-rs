@@ -7284,8 +7284,8 @@ nodes:
     coverage: approx
   cases:
     total: 18
-    ported: 16
-    passing: 16
+    ported: 17
+    passing: 17
     excluded: []
   rust:
     crate: fraktor-testkit-typed
@@ -29281,7 +29281,7 @@ nodes:
     module: stream-tests
     class: FlowIdleInjectSpec
     test_cases_approx: 11
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -29292,14 +29292,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 11
+    ported: 11
+    passing: 11
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_idle_inject_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowInitialDelaySpec.scala
   name: stream-tests:FlowInitialDelaySpec
   kind: test
@@ -29307,7 +29308,7 @@ nodes:
     module: stream-tests
     class: FlowInitialDelaySpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -29318,14 +29319,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_initial_delay_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowInterleaveAllSpec.scala
   name: stream-tests:FlowInterleaveAllSpec
   kind: test
@@ -30538,10 +30540,10 @@ nodes:
     module: stream-tests
     class: FlowThrottleSpec
     test_cases_approx: 28
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 6B-1（#1893）で原典 28 件のうち 27 件を仮想時計の AsyncTimeProbe で flow_throttle_spec.rs に移植し通過。work for real scenario with automatic burst size の 1 件は原典の上限が JVM の Thread.sleep の超過に頼るため、バースト分の許容を足した補助試験として tests_not_counted に置く。"
   needs:
     testkit: ['extends-stream-spec', 'expect-no-message', 'stream-testkit']
     premise_flags: ['thread-sleep', 'random', 'nano-time']
@@ -30549,13 +30551,17 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 28
+    ported: 27
+    passing: 27
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_throttle_spec.rs
+    tests_not_counted:
+    - test: throttle_for_various_cost_elements_must_work_for_real_scenario_with_automatic_burst_size
+      kind: auxiliary
+      reason: "原典 FlowThrottleSpec.scala:405-470 の TimingTest。上限 350/s は JVM の Thread.sleep(5) の超過で守られる値で、仮想時計では自動バースト 30 トークンが 500 ms 窓に入り 360/s になる。上限に +62/s を足した補助試験として置き、移植済みに数えない（#1893）。"
   goal: null
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/FlowThrottleTest.java
   name: stream-tests:FlowThrottleTest
@@ -30747,10 +30753,10 @@ nodes:
     module: stream-tests
     class: FlowWithContextSpec
     test_cases_approx: 11
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 6B-1（#1893）で asFlowWithContext・mapError・追加の絞り込み演算子・unsafeDataVia・unsafeOptionalDataVia の 5 件を flow_with_context_spec.rs に移植し通過。alsoTo・alsoToContext・wireTap・wireTapContext の 4 件は側の Sink グラフ（Broadcast、#1891）、truncating の 1 件は takeWithin と dropWithin、mapMaterializedValue の 1 件は文脈フローの materialized value を待ち、Refs #1893 で次段へ引き継ぐ。"
   needs:
     testkit: ['extends-stream-spec', 'within', 'stream-testkit']
     premise_flags: []
@@ -30758,13 +30764,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 11
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_with_context_spec.rs
   goal: null
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/FlowWithContextTest.java
   name: stream-tests:FlowWithContextTest
@@ -30815,7 +30821,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "段 6B-1（#1893）で ThrottleStage と FlowWithContext は実装したが、FlowWithContext.throttle（文脈フローの演算子としての throttle）が未提供のため未移植のまま、Refs #1893 で次段へ引き継ぐ。"
   needs:
     testkit: ['extends-stream-spec', 'expect-no-message', 'stream-testkit']
     premise_flags: []
@@ -31695,7 +31701,7 @@ nodes:
     module: stream-tests
     class: GraphStageTimersSpec
     test_cases_approx: 6
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -31706,14 +31712,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 6
+    ported: 6
+    passing: 6
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_stage_timers_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphUnzipSpec.scala
   name: stream-tests:GraphUnzipSpec
   kind: test
@@ -33010,7 +33017,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "段 6B-1（#1893）で RestartWithBackoffLogic の再起動窓（RestartWindow）とバックオフ（BackoffDelay）を fraktor-stream-kernel-domain に実装し Lean で証明した。RestartSource・RestartFlow・RestartSink は内側のグラフを SubSinkInlet・SubSourceOutlet で作り直す substream 基盤（#1895）を要するため未移植のまま、Refs #1893 で次段へ引き継ぐ。"
   needs:
     testkit: ['extends-stream-spec', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'event-filter', 'stream-testkit']
     premise_flags: ['thread-sleep']
@@ -33033,10 +33040,10 @@ nodes:
     module: stream-tests
     class: RetryFlowSpec
     test_cases_approx: 27
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 6B-1（#1893）で原典 27 件をすべて retry_flow_spec.rs に移植し通過。原典の `in new ConstructBench {` 形式の 15 件を requirements-trace の静的な数え（pekko-snapshot.json、12 件）が拾えないため、cases.total は #1846 の数え直しまで null で追う。"
   needs:
     testkit: ['extends-stream-spec', 'expect-no-message', 'stream-testkit']
     premise_flags: ['nano-time']
@@ -33045,12 +33052,12 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 27
+    passing: 27
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/retry_flow_spec.rs
   goal: null
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/RetryFlowTest.java
   name: stream-tests:RetryFlowTest
@@ -33746,10 +33753,10 @@ nodes:
     module: stream-tests
     class: SourceWithContextSpec
     test_cases_approx: 18
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 6B-1（#1893）で 11 件を source_with_context_spec.rs に移植し通過。Java DSL のモジュール数の 1 件は Java DSL が無いため、truncating の 1 件は takeWithin と dropWithin、alsoTo 系 4 件は側の Sink グラフ（Broadcast、#1891）、mapMaterializedValue の 1 件は materialized value を待ち、Refs #1893 で次段へ引き継ぐ。"
   needs:
     testkit: ['extends-stream-spec', 'within', 'stream-testkit']
     premise_flags: []
@@ -33757,13 +33764,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 18
+    ported: 11
+    passing: 11
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/source_with_context_spec.rs
   goal: null
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/SourceWithContextThrottleTest.java
   name: stream-tests:SourceWithContextThrottleTest
@@ -34370,10 +34377,10 @@ nodes:
     module: stream-tests
     class: TimeoutsSpec
     test_cases_approx: 26
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 6B-1（#1893）で InitialTimeout 3・CompletionTimeout 3・IdleTimeout 5・BackpressureTimeout 8・TimeoutChecksSpec 3 の計 22 件を timeouts_spec.rs に移植し通過。IdleTimeoutBidi 5 件は BidiFlow.join と GraphDSL（#1891）、Subscription timeouts 3 件は Source.asSubscriber（未実装、うち 1 件は原典 pendingUntilFixed の GAP-STT-002）を待ち、Refs #1893 で次段へ引き継ぐ。原典 30 件のうち `in pendingUntilFixed {` の 1 件を requirements-trace の静的な数え（29 件）が拾えないため、cases.total は #1846 の数え直しまで null で追う。"
   needs:
     testkit: ['extends-stream-spec', 'expect-no-message', 'stream-testkit']
     premise_flags: ['thread-sleep']
@@ -34382,12 +34389,12 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 22
+    passing: 22
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/timeouts_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/TlsSpec.scala
   name: stream-tests:TlsSpec
@@ -34500,7 +34507,7 @@ nodes:
     module: stream-tests
     class: WithContextUsageSpec
     test_cases_approx: 5
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -34511,14 +34518,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/with_context_usage_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/SourceWithContextTest.java
   name: stream-tests:SourceWithContextTest
   kind: test

@@ -44,7 +44,8 @@ use fraktor_actor_kernel::kernel::{
     scheduler::{InlineTaskExecutor, TaskExecutor},
     setup::{ActorSystemSetup, BootstrapSetup},
     supervision::FailureCause,
-    Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props,
+    Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props, RegisterTerminationHook, TerminationHook,
+    TerminationHookDone,
   },
   dispatch::{
     DispatcherConfig, DispatcherKind, DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID,
@@ -794,11 +795,23 @@ fn alias_to_deployment_pool_dispatcher_creates_and_runs_actor() {
   assert!(name.starts_with(&format!("AliasPoolDisp-{pool_id}-")), "ran on {name:?}");
 }
 
-/// An executor that refuses every ticket once `refuse` is set.
+/// An executor that refuses every ticket once `refuse` is set, and counts in
+/// `running` the tickets it took that have not ended yet.
 struct Refusing {
   inner: Box<dyn DispatcherExecutor>,
   refuse: Arc<AtomicBool>,
   refused: Arc<AtomicUsize>,
+  running: Arc<AtomicUsize>,
+}
+
+/// One ticket a [`Refusing`] took; it ends when the ticket returns, unwinds,
+/// or is dropped without running.
+struct RunningTicket(Arc<AtomicUsize>);
+
+impl Drop for RunningTicket {
+  fn drop(&mut self) {
+    self.0.fetch_sub(1, Ordering::SeqCst);
+  }
 }
 
 impl DispatcherExecutor for Refusing {
@@ -807,7 +820,12 @@ impl DispatcherExecutor for Refusing {
       self.refused.fetch_add(1, Ordering::SeqCst);
       return Err(RejectedExecution::new(task));
     }
-    self.inner.execute(task)
+    self.running.fetch_add(1, Ordering::SeqCst);
+    let ticket = RunningTicket(Arc::clone(&self.running));
+    self.inner.execute(Box::new(move || {
+      let _ticket = ticket;
+      task();
+    }))
   }
 
   fn shutdown(&self) {
@@ -818,12 +836,18 @@ impl DispatcherExecutor for Refusing {
 struct RefusingFactory {
   refuse: Arc<AtomicBool>,
   refused: Arc<AtomicUsize>,
+  running: Arc<AtomicUsize>,
 }
 
 impl DispatcherExecutorFactory for RefusingFactory {
   fn create(&self, name: &str) -> Box<dyn DispatcherExecutor> {
     let inner = ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).unwrap()).create(name);
-    Box::new(Refusing { inner, refuse: Arc::clone(&self.refuse), refused: Arc::clone(&self.refused) })
+    Box::new(Refusing {
+      inner,
+      refuse: Arc::clone(&self.refuse),
+      refused: Arc::clone(&self.refused),
+      running: Arc::clone(&self.running),
+    })
   }
 
   fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
@@ -856,6 +880,15 @@ impl EventSink for HoldingSink {
   }
 }
 
+/// Waits until `done` holds, failing with `what` once `within` has passed.
+fn await_condition(within: Duration, what: &str, done: impl Fn() -> bool) {
+  let deadline = Instant::now() + within;
+  while !done() {
+    assert!(Instant::now() < deadline, "{what}");
+    thread::yield_now();
+  }
+}
+
 /// A refusal met on another thread while one is being reported is reported
 /// too, after it: only a refusal met while the report itself is delivered,
 /// on the same thread, is not reported again (#1564).
@@ -863,7 +896,9 @@ impl EventSink for HoldingSink {
 fn a_refusal_on_another_thread_during_a_report_is_reported_too() {
   let refuse = Arc::new(AtomicBool::new(false));
   let refused = Arc::new(AtomicUsize::new(0));
-  let factory = RefusingFactory { refuse: Arc::clone(&refuse), refused: Arc::clone(&refused) };
+  let running = Arc::new(AtomicUsize::new(0));
+  let factory =
+    RefusingFactory { refuse: Arc::clone(&refuse), refused: Arc::clone(&refused), running: Arc::clone(&running) };
   let dispatchers = Dispatchers::with_defaults()
     .with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5))
     .with_executor("refusing", Arc::new(factory), Throughput::new(5));
@@ -885,6 +920,13 @@ fn a_refusal_on_another_thread_during_a_report_is_reported_too() {
     actor.tell("started?", system.dead_letters());
     named.recv_timeout(wait).expect("the actor runs before the executor refuses");
   }
+  // The name comes from inside `receive`, while the run still holds the
+  // mailbox's scheduled bit: a message sent then is taken by that run and
+  // never handed to the executor (`Dispatcher.registerForExecution` finds
+  // the mailbox scheduled, `Mailbox.processMailbox` takes it within the
+  // throughput). Each ticket ends only after its run has set the mailbox
+  // idle, so both mailboxes are idle once no ticket runs.
+  await_condition(wait, "the runs of the first messages end", || running.load(Ordering::SeqCst) == 0);
   refuse.store(true, Ordering::SeqCst);
   let sender = system.dead_letters();
   let reporting = thread::spawn({
@@ -893,15 +935,12 @@ fn a_refusal_on_another_thread_during_a_report_is_reported_too() {
   });
   first.recv_timeout(wait).expect("the first refusal is being reported");
   let other = thread::spawn(move || two.tell("refused too", sender));
-  // The other thread's ticket is refused twice (the first thread's two are
-  // counted already) before the first report is let go, so its report comes
-  // while the first one is under way.
-  let deadline = Instant::now() + wait;
-  while refused.load(Ordering::SeqCst) < 4 {
-    assert!(std::time::Instant::now() < deadline, "the other thread's ticket is refused");
-    thread::yield_now();
-  }
-  thread::sleep(dilated(&system, Duration::from_millis(100)));
+  // The other thread's ticket is refused twice and reported while the first
+  // report is still held.
+  await_condition(wait, "the other thread's refusal is reported during the first report", || {
+    sink.refusals.load(Ordering::SeqCst) == 2
+  });
+  assert_eq!(refused.load(Ordering::SeqCst), 4, "each thread's ticket is refused twice");
   release.send(()).unwrap();
   reporting.join().unwrap();
   other.join().unwrap();
@@ -1389,4 +1428,60 @@ fn the_pool_drives_the_end_terminate_requests() {
   tasks.run_all();
 
   assert!(ended.load(Ordering::SeqCst), "the pool drove the end terminate requested and ran the callbacks");
+}
+
+/// A termination hook that answers `/system` at once.
+struct AnsweringHook {
+  system_guardian: ActorRef,
+  hooked: Arc<AtomicBool>,
+}
+
+impl Actor for AnsweringHook {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
+    context.tell(&self.system_guardian, RegisterTerminationHook);
+    Ok(())
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
+    if message.is::<TerminationHook>() {
+      self.hooked.store(true, Ordering::SeqCst);
+      context.tell(&self.system_guardian, TerminationHookDone);
+    }
+    Ok(())
+  }
+}
+
+/// Regression for #2337: a termination hook answers `/system` through the
+/// boundary, and the pool's threads deliver the answer and complete the end
+/// that `terminate` requested, as Pekko's dispatcher threads do
+/// (`ActorSystem.scala:1120-1148`). Before the fix no pool thread polled the
+/// boundary, and the end waited at the hooks for a caller to drive the system.
+#[test]
+fn the_pool_delivers_the_answer_of_a_termination_hook() {
+  let tasks = Arc::new(QueuedTasks::default());
+  let shutdown_config = CoordinatedShutdownConfig { run_by_actor_system_terminate: false, ..Default::default() };
+  let setup = ActorSystemSetup::empty()
+    .with_setup(CoordinatedShutdownSettings::try_from(shutdown_config).expect("valid shutdown settings"));
+  let (mut system, ended) = queued_system("PoolQueuedHookAnswer", &tasks, setup);
+  let hooked = Arc::new(AtomicBool::new(false));
+  let props = Props::new({
+    let system_guardian = system.system_guardian();
+    let hooked = Arc::clone(&hooked);
+    move || AnsweringHook { system_guardian: system_guardian.clone(), hooked: Arc::clone(&hooked) }
+  });
+  system.system_actor_of(props, "hook").expect("hook started");
+  // The caller drives the registration, which reaches `/system` through the
+  // boundary, before the end is requested.
+  for _ in 0..3 {
+    tasks.run_all();
+    system.run_until_idle();
+  }
+  tasks.run_all();
+
+  let end = system.terminate();
+  tasks.run_all();
+
+  assert!(hooked.load(Ordering::SeqCst), "the hook was asked to run");
+  assert!(ended.load(Ordering::SeqCst), "the pool delivered the hook's answer and ran the callbacks");
+  assert!(end.is_completed(), "the end completed without the caller driving the system");
 }

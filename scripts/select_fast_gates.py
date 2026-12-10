@@ -163,6 +163,7 @@ PYTHON_TESTS = (
     PythonTest("scripts/review_ci_sync_test.py", yaml=False),
     PythonTest("scripts/workflow_triggers_test.py", yaml=True),
     PythonTest("scripts/quint_evaluator_action_test.py", yaml=True),
+    PythonTest("scripts/quint_check_specs_test.py", yaml=False),
     PythonTest("scripts/check_workflows_test.py", yaml=True),
     PythonTest("scripts/check_workflows.py", yaml=True),
     PythonTest("scripts/check_lean_targets.py", yaml=True),

@@ -4,6 +4,7 @@
 
 The kernel's domain crate declares no dependency at all, of any kind and on
 any crate (#1760): the whole crate is translated to Lean with Charon and Aeneas.
+The stream kernel's and the typed actors' domain crates do the same.
 
 The port, the kernel and the kernel's test packages also declare no logging
 facade (#1219): the kernel only publishes log events, and the logger that
@@ -33,6 +34,7 @@ KERNEL = "fraktor-actor-kernel"
 KERNEL_DOMAIN = "fraktor-actor-kernel-domain"
 BUNDLE = "fraktor-actor"
 TYPED = "fraktor-actor-typed"
+TYPED_DOMAIN = "fraktor-actor-typed-domain"
 STREAM_KERNEL_DOMAIN = "fraktor-stream-kernel-domain"
 STREAM_KERNEL = "fraktor-stream-kernel"
 STREAM_TESTKIT = "fraktor-stream-testkit"
@@ -47,7 +49,8 @@ ALLOWED = {
     KERNEL_DOMAIN: set(),
     KERNEL: {PORT, KERNEL_DOMAIN},
     BUNDLE: {PORT, KERNEL, ADAPTOR_STD, ADAPTOR_TOKIO},
-    TYPED: {PORT, KERNEL},
+    TYPED: {PORT, KERNEL, TYPED_DOMAIN},
+    TYPED_DOMAIN: set(),
     STREAM_KERNEL_DOMAIN: set(),
     STREAM_KERNEL: {PORT, KERNEL, STREAM_KERNEL_DOMAIN},
     STREAM_TESTKIT: {STREAM_KERNEL, BUNDLE},
@@ -58,7 +61,7 @@ KERNEL_TEST_ALLOWED = {KERNEL_TESTS: {PORT, KERNEL_DOMAIN}, KERNEL_TEST_HOST: {P
 DEV_ONLY = {BUNDLE: {"fraktor-testkit"}, STREAM_KERNEL: {BUNDLE}, KERNEL_TESTS: {KERNEL_TEST_HOST}}
 LOGGING_FACADES = {"log", "tracing", "tracing-core", "tracing-log", "tracing-subscriber"}
 FACADE_FREE = {PORT, KERNEL, STREAM_KERNEL, KERNEL_TESTS, KERNEL_TEST_HOST}
-DEPENDENCY_FREE = {KERNEL_DOMAIN, STREAM_KERNEL_DOMAIN}
+DEPENDENCY_FREE = {KERNEL_DOMAIN, STREAM_KERNEL_DOMAIN, TYPED_DOMAIN}
 # Only the kernel's side may use the kernel's domain crate (#1760), also among the packages the
 # tables above do not list (the classic test kit, the tools).
 DOMAIN_USERS = {KERNEL, KERNEL_TESTS}

@@ -21,6 +21,8 @@ use core::any::Any;
 
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::extension::{Extension, ExtensionError};
+use crate::kernel::actor::ClassicActorSystemProvider;
+use crate::kernel::sync::Arc;
 
 /// The id of an extension: the key the registry counts it under, and the
 /// factory that creates it.
@@ -51,4 +53,24 @@ pub trait ExtensionId: Any + Send + Sync {
   /// the panic's content. Pekko keeps the thrown exception and rethrows
   /// it, so the content a later caller sees differs there.
   fn create_extension(&self, system: &mut ActorSystem) -> Result<Self::Ext, ExtensionError>;
+
+  /// Returns the extension of this id in the classic system behind
+  /// `system`, creating it on the first request.
+  ///
+  /// Mirrors `ExtensionId.apply(system: ClassicActorSystemProvider)` and
+  /// `ExtensionId.get(system: ClassicActorSystemProvider)`, which both
+  /// register the id with `system.classicSystem`: a classic and a typed
+  /// system reach the same registry through
+  /// [`ActorSystem::register_extension`], with the same results.
+  ///
+  /// # Errors
+  ///
+  /// Returns the failure [`ActorSystem::register_extension`] returns: a
+  /// creation failure, kept for later requests, or an in-progress error.
+  fn get(&self, system: &mut dyn ClassicActorSystemProvider) -> Result<Arc<Self::Ext>, ExtensionError>
+  where
+    Self: Sized,
+  {
+    system.classic_system_mut().register_extension(self)
+  }
 }

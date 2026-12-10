@@ -79,16 +79,18 @@ module child_terminated_siblings {
     parentRun,
   }
 
-  // The children whose notice the parent handled in the first `n` calls.
-  pure def handledIn(calls: List[Call], n: int): Set[str] =
-    range(0, n).foldl(Set(), (acc, i) => acc.union(Set(calls[i].child)))
-
-  val invariant = all {
-    // A hook gets every child it has not yet handled, running or stopped.
-    state.calls.indices().forall(i => state.calls[i].siblings == Children.exclude(handledIn(state.calls, i + 1))),
-    state.container == Children.exclude(handledIn(state.calls, state.calls.length())),
-    state.notices.indices().forall(i => state.stopped.contains(state.notices[i])),
-    state.running.intersect(state.stopped) == Set(),
+  val invariant = {
+    // Apalache requires constant range bounds, so check each prefix in call order.
+    val history = state.calls.foldl({ remaining: Children, siblingsMatch: true }, (acc, call) => {
+      val remaining = acc.remaining.exclude(Set(call.child))
+      { remaining: remaining, siblingsMatch: acc.siblingsMatch and call.siblings == remaining }
+    })
+    all {
+      history.siblingsMatch,
+      state.container == history.remaining,
+      state.notices.indices().forall(i => state.stopped.contains(state.notices[i])),
+      state.running.intersect(state.stopped) == Set(),
+    }
   }
 
   action parentRunBugRunningSiblingLeftOut: bool = all {

@@ -170,5 +170,9 @@ source_cases:
 gaps:
   - id: GAP-SBD-001
     kind: missing-in-quint
-    issue: "#1884"
-    note: TestSink.Probe の失敗アサーション・タイムアウト失敗・Java List ヘルパは Stage 1B の fraktor-stream-testkit 実装で Spec 移植として検証する
+    issue: "#179"
+    note: >-
+      stream_test_kit_spec.rs の probe_to_strict_with_failing_source_panics、
+      probe_expect_next_or_error_with_right_element_and_error、probe_expect_error_returns_same_error_instance
+      で 3 ケースを試験済み。boundary_demand.qnt の対象は境界の要求数で、Probe のアサーションはモデル化されていない。
+      誤った要素・終端信号の拒否、指定時間での失敗、Java List ヘルパの扱いも未解決。

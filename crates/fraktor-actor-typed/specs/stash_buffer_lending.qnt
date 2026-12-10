@@ -17,11 +17,14 @@
 // whose entry is gone when it comes back is dropped, as the clear meant.
 module stash_buffer_lending {
   pure val Capacity = 3
+  pure val EmptyEntries = [0, 0, 0]
   pure val MaxId = 5
 
-  type Entry = { id: int, lent: bool }
-
-  var entries: List[Entry]
+  // The FIFO has three slots. Allocated ids start at 1, leaving 0 for empty
+  // slots at the tail. The capacity stays visible to the model checker.
+  // Marks refer to buffered ids. A read can still hold an id after `clear`.
+  var entries: List[int]
+  var markedLent: Set[int]
   // The ids lent out, the innermost read last.
   var loans: List[int]
   var delivered: List[int]
@@ -29,17 +32,20 @@ module stash_buffer_lending {
   var nextId: int
   var failures: int
 
-  pure def ids(list: List[Entry]): List[int] = list.foldl([], (acc, entry) => acc.append(entry.id))
   pure def setOf(list: List[int]): Set[int] = list.foldl(Set(), (acc, id) => acc.union(Set(id)))
-  pure def anyLentUpTo(list: List[Entry], position: int): bool =
-    0.to(Capacity - 1).exists(i => i <= position and i < list.length() and list[i].lent)
-  pure def withLent(list: List[Entry], id: int, lent: bool): List[Entry] =
-    list.foldl([], (acc, entry) => acc.append(if (entry.id == id) { ...entry, lent: lent } else entry))
+  val bufferedIds = setOf(entries).exclude(Set(0))
+  val buffered = entries.select(id => id != 0)
+  val entryCount = entries.foldl(0, (count, id) => if (id == 0) count else count + 1)
+  val withoutHead = entries.tail().append(0)
+  def hasEntry(position: int): bool = 0 <= position and position < Capacity and entries[position] != 0
+  def anyLentUpTo(position: int): bool =
+    0.to(Capacity - 1).exists(i => i <= position and markedLent.contains(entries[i]))
 
   action keepRest = all { delivered' = delivered, cleared' = cleared, nextId' = nextId }
 
   action init = all {
-    entries' = [],
+    entries' = EmptyEntries,
+    markedLent' = Set(),
     loans' = [],
     delivered' = [],
     cleared' = Set(),
@@ -49,8 +55,9 @@ module stash_buffer_lending {
 
   action stash = all {
     nextId <= MaxId,
-    entries.length() < Capacity,
-    entries' = entries.append({ id: nextId, lent: false }),
+    entryCount < Capacity,
+    entries' = entries.replaceAt(entryCount, nextId),
+    markedLent' = markedLent,
     nextId' = nextId + 1,
     loans' = loans,
     delivered' = delivered,
@@ -60,51 +67,48 @@ module stash_buffer_lending {
 
   // Reads the message at `position` and keeps it lent out until `giveBack`.
   action lend(position: int): bool = all {
-    position < entries.length(),
-    if (anyLentUpTo(entries, position)) all {
-      entries' = entries,
-      loans' = loans,
-      failures' = failures + 1,
-    } else all {
-      entries' = withLent(entries, entries[position].id, true),
-      loans' = loans.append(entries[position].id),
-      failures' = failures,
+    hasEntry(position),
+    val blocked = anyLentUpTo(position)
+    val id = entries[position]
+    all {
+      markedLent' = if (blocked) markedLent else markedLent.union(Set(id)),
+      loans' = if (blocked) loans else loans.append(id),
+      failures' = if (blocked) failures + 1 else failures,
     },
+    entries' = entries,
     keepRest,
   }
 
   // The innermost read returns its message.
   action giveBack = all {
     loans.length() > 0,
-    val id = loans[loans.length() - 1]
-    all {
-      entries' = withLent(entries, id, false),
-      loans' = loans.slice(0, loans.length() - 1),
-    },
+    markedLent' = markedLent.exclude(Set(loans[loans.length() - 1])),
+    loans' = loans.slice(0, loans.length() - 1),
+    entries' = entries,
     failures' = failures,
     keepRest,
   }
 
   // Takes the head as `unstash` does.
   action takeHead = all {
-    entries.length() > 0,
-    if (entries[0].lent) all {
-      entries' = entries,
-      delivered' = delivered,
-      failures' = failures + 1,
-    } else all {
-      entries' = entries.slice(1, entries.length()),
-      delivered' = delivered.append(entries[0].id),
-      failures' = failures,
+    hasEntry(0),
+    val id = entries[0]
+    val lent = markedLent.contains(id)
+    all {
+      entries' = if (lent) entries else withoutHead,
+      delivered' = if (lent) delivered else delivered.append(id),
+      failures' = if (lent) failures + 1 else failures,
     },
+    markedLent' = markedLent,
     loans' = loans,
     cleared' = cleared,
     nextId' = nextId,
   }
 
   action clear = all {
-    entries' = [],
-    cleared' = cleared.union(setOf(ids(entries))),
+    entries' = EmptyEntries,
+    markedLent' = Set(),
+    cleared' = cleared.union(bufferedIds),
     loans' = loans,
     delivered' = delivered,
     nextId' = nextId,
@@ -113,9 +117,10 @@ module stash_buffer_lending {
 
   // Negative-control bug actions (#1885).
   action takeHeadBugRemovesLentHead = all {
-    entries.length() > 0,
-    entries[0].lent,
-    entries' = entries.slice(1, entries.length()),
+    hasEntry(0),
+    markedLent.contains(entries[0]),
+    entries' = withoutHead,
+    markedLent' = markedLent.exclude(Set(entries[0])),
     delivered' = delivered,
     failures' = failures + 1,
     loans' = loans,
@@ -124,19 +129,21 @@ module stash_buffer_lending {
   }
 
   action lendBugWithoutMarking(position: int): bool = all {
-    position < entries.length(),
-    not(anyLentUpTo(entries, position)),
+    hasEntry(position),
+    not(anyLentUpTo(position)),
     entries' = entries,
-    loans' = loans.append(entries[position].id),
+    markedLent' = markedLent,
+    loans' = loans.append(entries[position]),
     failures' = failures,
     keepRest,
   }
 
   action takeHeadBugDeliversLentHead = all {
-    entries.length() > 0,
-    entries[0].lent,
-    entries' = entries.slice(1, entries.length()),
-    delivered' = delivered.append(entries[0].id),
+    hasEntry(0),
+    markedLent.contains(entries[0]),
+    entries' = withoutHead,
+    markedLent' = markedLent.exclude(Set(entries[0])),
+    delivered' = delivered.append(entries[0]),
     failures' = failures,
     loans' = loans,
     cleared' = cleared,
@@ -149,15 +156,20 @@ module stash_buffer_lending {
     lend(position),
     giveBack,
     takeHead,
-    clear,
+    // Clearing an empty FIFO adds no reachable state. Keep the self-loop
+    // when every id has been allocated and there is no loan to return.
+    all { hasEntry(0) or (nextId > MaxId and loans.length() == 0), clear },
   }
 
   // Every message stashed is in the buffer, was taken, or was cleared.
   val noMessageLost = 1.to(MaxId).forall(id =>
-    id >= nextId or setOf(ids(entries)).contains(id) or setOf(delivered).contains(id) or cleared.contains(id))
+    id >= nextId or bufferedIds.contains(id) or cleared.contains(id)
+      or delivered.indices().exists(i => delivered[i] == id))
   // A message is marked lent exactly while a read holds it.
-  val lentWhileLoaned = entries.foldl(true, (ok, entry) => ok and (entry.lent == setOf(loans).contains(entry.id)))
-  val takenNeverLent = delivered.foldl(true, (ok, id) => ok and not(setOf(loans).contains(id)))
+  def isLoaned(id: int): bool = loans.indices().exists(i => loans[i] == id)
+  val lentWhileLoaned = 1.to(MaxId).forall(id =>
+    markedLent.contains(id) == (bufferedIds.contains(id) and isLoaned(id)))
+  val takenNeverLent = delivered.indices().forall(i => not(isLoaned(delivered[i])))
   val invariant = noMessageLost and lentWhileLoaned and takenNeverLent
 
   // Taking the head while it is read fails and keeps it; it is taken after
@@ -169,7 +181,7 @@ module stash_buffer_lending {
       .then(takeHead)
       .then(giveBack)
       .then(takeHead)
-      .expect(ids(entries) == [2] and delivered == [1] and failures == 1)
+      .expect(buffered == [2] and delivered == [1] and failures == 1)
 
   // Reading the same message again while it is read fails.
   run lendAgainTest =
@@ -178,7 +190,7 @@ module stash_buffer_lending {
       .then(lend(0))
       .then(lend(0))
       .then(giveBack)
-      .expect(ids(entries) == [1] and loans == [] and failures == 1)
+      .expect(buffered == [1] and loans == [] and failures == 1)
 
   // A read of a later message walks past the lent head and fails; a read of
   // an earlier message while a later one is lent succeeds, and the earlier
@@ -195,7 +207,7 @@ module stash_buffer_lending {
       .then(lend(0))
       .then(giveBack)
       .then(giveBack)
-      .expect(ids(entries) == [1, 2] and loans == [] and failures == 1)
+      .expect(buffered == [1, 2] and loans == [] and failures == 1)
 
   // A clear during a read removes the lent message, and it is dropped when it
   // comes back.
@@ -205,7 +217,7 @@ module stash_buffer_lending {
       .then(lend(0))
       .then(clear)
       .then(giveBack)
-      .expect(entries == [] and cleared == Set(1, 2) and failures == 0)
+      .expect(buffered == [] and cleared == Set(1, 2) and failures == 0)
 
   // The head is taken while a later message is read, and the later message
   // comes back in place.
@@ -216,7 +228,7 @@ module stash_buffer_lending {
       .then(takeHead)
       .then(stash)
       .then(giveBack)
-      .expect(ids(entries) == [2, 3] and delivered == [1] and failures == 0)
+      .expect(buffered == [2, 3] and delivered == [1] and failures == 0)
 
   // Negative control: removing a lent head before refusing loses the message.
   run bugTakeHeadRemovesLentHeadTest =

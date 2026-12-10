@@ -77,3 +77,15 @@ requirements:
     sources:
       - testkit/src/main/scala/org/apache/pekko/testkit/TestEventListener.scala:564-580
       - testkit/src/test/scala/org/apache/pekko/testkit/TestEventListenerSpec.scala:24-84
+  - id: SRS-ES-008
+    parent: SRS-ES-000
+    title: EventBus の分類子ごとの購読と配信
+    description: 購読と解除の戻り値で購読の変更を知らせ、イベントに一致する購読の組に配信すること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:117-126
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:244-263
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:309-330
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:366-383
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:395-400
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:61-159

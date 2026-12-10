@@ -62,6 +62,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «StreamDomain» {}
 
+@[default_target] lean_lib «StreamStage6» {}
+
 @[default_target] lean_lib «TypedSupervise» {}
 
 @[default_target] lean_lib «TypedLogLevel» {}
@@ -69,6 +71,8 @@ lean_lib «CoreTime» {}
 @[default_target] lean_lib «BoundedPushWait» {}
 
 @[default_target] lean_lib «TypedInterceptor» {}
+
+@[default_target] lean_lib «TypedBehaviorStep» {}
 
 lean_lib «RoundUpModel» {}
 

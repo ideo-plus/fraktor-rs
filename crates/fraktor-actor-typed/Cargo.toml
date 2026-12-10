@@ -10,12 +10,15 @@ publish = false
 workspace = true
 
 # The typed layer sits on the kernel, as Pekko's actor-typed sits on classic.
-# Among the fraktor crates it may depend on the kernel and the port alone, in
-# every kind of dependency (scripts/check_crate_dependencies.py). Its tests
+# Among the fraktor crates it may depend on the kernel, the port and its own
+# domain crate alone, in every kind of dependency
+# (scripts/check_crate_dependencies.py). Its tests
 # that need a test kit live in fraktor-testkit-typed, so no dev-dependency
 # reaches back to a test kit, the bundle or an adaptor.
 [dependencies]
 fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }
 fraktor-actor-port = { path = "../fraktor-actor-port" }
-# The lock of the stash buffer, the version the kernel uses.
-spin = { version = "0.9", default-features = false, features = ["spin_mutex"] }
+fraktor-actor-typed-domain = { path = "../fraktor-actor-typed-domain" }
+# The lock of the stash buffer and the lazily read path of an erased
+# reference, the version and the features the kernel uses.
+spin = { version = "0.9", default-features = false, features = ["spin_mutex", "once"] }
