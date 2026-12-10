@@ -45,6 +45,7 @@ use fraktor_actor_kernel::kernel::{
 };
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -260,7 +261,7 @@ fn refusing_pool(delivered: &Arc<AtomicUsize>) -> (ActorSystem, ActorRef) {
 // pool's mailbox is bounded to one message and refuses at once.
 fn bounded_pool(delivered: &Arc<AtomicUsize>) -> (ActorSystem, ActorRef) {
   let mut settings = DispatchSettings::new();
-  settings.define_mailbox("bounded-head", MailboxDefinition::bounded(1, 0));
+  settings.define_mailbox("bounded-head", MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::ZERO));
   let mut system = ActorSystem::with_setup(
     "ResizablePool",
     Arc::new(ChannelBoundary::new()),

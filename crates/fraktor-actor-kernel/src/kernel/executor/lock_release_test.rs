@@ -41,6 +41,7 @@ use crate::kernel::{
   tests::finishes_within,
 };
 
+use crate::kernel::actor::dispatch_settings::PushTimeout;
 use crate::kernel::actor::supervision::FailureKind;
 /// Runs `scenario` and fails when it does not finish within 20 seconds:
 /// `released` re-entered the lock it was released under.
@@ -115,7 +116,7 @@ fn executor() -> Executor {
 
 fn bounded_watcher(executor: &Executor) -> ActorRef {
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("bounded-one", MailboxDefinition::bounded(1, 0));
+  settings.define_dispatcher("bounded-one", MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::ZERO));
   executor.set_dispatch_settings(settings);
   executor.try_spawn_user(Props::new(|| Guardian).with_dispatcher("bounded-one"), None).unwrap()
 }

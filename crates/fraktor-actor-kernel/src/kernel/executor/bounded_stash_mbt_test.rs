@@ -41,6 +41,7 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, assert_rejects_run_mutants, run_mbt, RunMutant, TraceMutant},
 };
 
+use crate::kernel::actor::dispatch_settings::PushTimeout;
 use crate::kernel::actor::supervision::ActorError;
 use core::result;
 use std::io;
@@ -142,7 +143,10 @@ impl BoundedStashDriver {
     let executor = death_watch_executor();
     let mut settings = DispatchSettings::new();
     settings
-      .define_dispatcher("bounded3", MailboxDefinition::bounded(MAILBOX_CAP, STASH_CAP))
+      .define_dispatcher(
+        "bounded3",
+        MailboxDefinition::bounded(MAILBOX_CAP, STASH_CAP).with_push_timeout(PushTimeout::ZERO),
+      )
       .set_dispatcher_mailbox_kind("bounded3", kind);
     executor.set_dispatch_settings(settings);
 

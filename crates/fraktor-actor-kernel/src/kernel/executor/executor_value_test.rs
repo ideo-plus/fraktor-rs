@@ -56,6 +56,7 @@ use crate::kernel::actor;
 use crate::kernel::actor::actor_path;
 use crate::kernel::actor::actor_system;
 use crate::kernel::actor::address;
+use crate::kernel::actor::dispatch_settings::PushTimeout;
 use crate::kernel::actor::logging;
 use crate::kernel::actor::logging::LoggersSetup;
 use crate::kernel::actor::setup;
@@ -887,7 +888,7 @@ fn a_refused_termination_notice_is_counted_only_after_acceptance() {
 
   let executor = death_watch_executor();
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("bounded-one", MailboxDefinition::bounded(1, 0));
+  settings.define_dispatcher("bounded-one", MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::ZERO));
   executor.set_dispatch_settings(settings);
   let watcher = executor.try_spawn_user(Props::new(|| Guardian).with_dispatcher("bounded-one"), None).unwrap();
   let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
@@ -1128,7 +1129,7 @@ fn unstash_all_accounts_for_partially_enqueued_terminated_when_reentrant_dead_le
   let bus = EventStreamBus::new();
   executor.set_dead_letter_bus(bus.downgrade());
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("bounded2", MailboxDefinition::bounded(2, 5));
+  settings.define_dispatcher("bounded2", MailboxDefinition::bounded(2, 5).with_push_timeout(PushTimeout::ZERO));
   executor.set_dispatch_settings(settings);
 
   let owner = executor.try_spawn_user(Props::new(|| Guardian).with_dispatcher("bounded2"), None).unwrap();
@@ -6944,6 +6945,7 @@ mod closed_mailbox_system_messages {
   use crate::kernel::actor;
   use crate::kernel::actor::actor_path;
   use crate::kernel::actor::address;
+  use crate::kernel::actor::dispatch_settings::PushTimeout;
   use crate::kernel::actor::supervision::ActorError;
   use alloc::boxed::Box;
   use alloc::format;
@@ -7204,7 +7206,7 @@ mod closed_mailbox_system_messages {
   fn issue323_stop_routes_the_acquired_system_tail_after_normal_cleanup() {
     let (executor, _bus, reports) = executor_with_reports();
     let mut settings = DispatchSettings::new();
-    settings.define_dispatcher("bounded3", MailboxDefinition::bounded(3, 20));
+    settings.define_dispatcher("bounded3", MailboxDefinition::bounded(3, 20).with_push_timeout(PushTimeout::ZERO));
     executor.set_dispatch_settings(settings);
     let owner = executor.try_spawn_user(Props::new(|| StashEverything).with_dispatcher("bounded3"), None).unwrap();
     let sender = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
@@ -7282,7 +7284,7 @@ mod closed_mailbox_system_messages {
     let failures = Arc::new(Mutex::new(RecoveryObservations::default()));
     executor.set_event_sink(Arc::new(RecoveryEventSink(failures.clone())));
     let mut settings = DispatchSettings::new();
-    settings.define_dispatcher("bounded3", MailboxDefinition::bounded(3, 20));
+    settings.define_dispatcher("bounded3", MailboxDefinition::bounded(3, 20).with_push_timeout(PushTimeout::ZERO));
     executor.set_dispatch_settings(settings);
     let held = HeldMailbox::default();
     let stop_calls = Arc::new(AtomicUsize::new(0));

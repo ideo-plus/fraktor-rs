@@ -244,7 +244,12 @@ fn unsupported_builtin_names_are_configuration_errors() {
   for id in ["pekko.actor.internal-dispatcher", "pekko.actor.default-blocking-io-dispatcher", ".."] {
     assert_configuration(system.actor_of_named(Props::empty().with_dispatcher(id), "candidate"), id);
   }
-  assert_configuration(system.actor_of_named(Props::empty().with_mailbox("bounded"), "candidate"), "bounded");
+}
+
+#[test]
+fn builtin_bounded_mailbox_name_is_accepted_without_explicit_configuration() {
+  let mut system = system();
+  assert!(system.actor_of_named(Props::empty().with_mailbox("bounded"), "candidate").is_ok());
 }
 
 // `Mailboxes.lookupConfigurator` (`Mailboxes.scala:220-226`) turns a

@@ -36,6 +36,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::routing::Broadcast;
 
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
@@ -531,7 +532,7 @@ fn identify_is_delivered_to_router_head_and_not_routed_to_routees() {
 #[test]
 fn router_head_on_bounded_dispatcher_dead_letters_overflowing_management_messages() {
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("bounded-head", MailboxDefinition::bounded(1, 0));
+  settings.define_dispatcher("bounded-head", MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::ZERO));
   let setup = ActorSystemSetup::empty().with_setup(settings);
   let mut system = ActorSystem::with_setup("BoundedRouterHead", Arc::new(ChannelBoundary::new()), setup);
 

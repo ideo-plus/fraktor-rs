@@ -43,6 +43,7 @@ use crate::kernel::{
   sync::Arc,
 };
 
+use crate::kernel::actor::dispatch_settings::PushTimeout;
 use crate::kernel::actor::supervision::ActorError;
 use core::iter;
 use core::mem;
@@ -128,7 +129,7 @@ impl Input {
       .set_mailbox_kind("bounded-control", MailboxKind::BoundedControlAware)
       .define_mailbox("control-fallback", MailboxDefinition::new(shared_capacity.mailbox_capacity, None))
       .set_mailbox_kind("control-fallback", MailboxKind::BoundedControlAware)
-      .define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(2, 29))
+      .define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(2, 29).with_push_timeout(PushTimeout::ZERO))
       .set_mailbox_kind(DEFAULT_MAILBOX_ID, MailboxKind::BoundedControlAware)
       .set_mailbox_kind(THROWING, MailboxKind::Custom(Arc::new(ThrowingQueues), MailboxSemantics::Unbounded));
     if self.head_needs_control {

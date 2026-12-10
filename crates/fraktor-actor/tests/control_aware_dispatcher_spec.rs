@@ -31,6 +31,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
 use core::any::Any;
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout;
 use fraktor_actor_kernel::kernel::actor::logging::LoggersSetup;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,8 +159,14 @@ fn default_mailbox_kind_follows_actor_configuration() {
 fn builtin_bounded_and_control_aware_mailboxes_enforce_capacity_and_priority() {
   let mut settings = DispatchSettings::new();
   settings
-    .define_mailbox("pekko.actor.mailbox.bounded-deque-based", MailboxDefinition::bounded(2, 2))
-    .define_mailbox("pekko.actor.mailbox.bounded-control-aware-queue-based", MailboxDefinition::bounded(2, 0));
+    .define_mailbox(
+      "pekko.actor.mailbox.bounded-deque-based",
+      MailboxDefinition::bounded(2, 2).with_push_timeout(PushTimeout::ZERO),
+    )
+    .define_mailbox(
+      "pekko.actor.mailbox.bounded-control-aware-queue-based",
+      MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO),
+    );
   let setup = ActorSystemSetup::empty().with_setup(settings);
   let mut system = ActorSystem::with_setup("BuiltinMailboxSemantics", Arc::new(ChannelBoundary::new()), setup);
   system.register_control_message::<ImportantMessage>();
@@ -220,7 +227,10 @@ fn builtin_bounded_and_control_aware_mailboxes_enforce_capacity_and_priority() {
 fn builtin_mailbox_inherits_default_bound() {
   let mut settings = DispatchSettings::new();
   settings
-    .define_mailbox("pekko.actor.default-mailbox", MailboxDefinition::bounded(2, 0))
+    .define_mailbox(
+      "pekko.actor.default-mailbox",
+      MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO),
+    )
     .define_dispatcher("smaller-dispatcher", MailboxDefinition::bounded(1, 0));
   let setup = ActorSystemSetup::empty().with_setup(settings);
   let mut system = ActorSystem::with_setup("BuiltinMailboxCapacity", Arc::new(ChannelBoundary::new()), setup);
@@ -388,7 +398,10 @@ fn default_mailbox_with_bounded_definition_enforces_capacity_without_explicit_ki
   }
 
   let mut settings = DispatchSettings::new();
-  settings.define_mailbox("pekko.actor.default-mailbox", MailboxDefinition::bounded(2, 2));
+  settings.define_mailbox(
+    "pekko.actor.default-mailbox",
+    MailboxDefinition::bounded(2, 2).with_push_timeout(PushTimeout::ZERO),
+  );
   let setup = ActorSystemSetup::empty().with_setup(settings);
   let mut system = ActorSystem::with_setup("DefaultMailboxBounded", Arc::new(ChannelBoundary::new()), setup);
 

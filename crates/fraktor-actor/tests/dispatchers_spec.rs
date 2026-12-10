@@ -47,6 +47,7 @@ use fraktor_actor_kernel::kernel::dispatch::{
 };
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use std::mem;
 use std::thread;
@@ -90,7 +91,7 @@ fn settings() -> DispatchSettings {
   let mut settings = DispatchSettings::new();
   settings
     .set_dispatcher_mailbox_kind(MY_DISPATCHER, MailboxKind::UnboundedControlAware)
-    .define_dispatcher(PINNED_DISPATCHER, MailboxDefinition::bounded(1, 0))
+    .define_dispatcher(PINNED_DISPATCHER, MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::ZERO))
     .set_dispatcher_mailbox_kind(PINNED_DISPATCHER, MailboxKind::Bounded)
     .alias_dispatcher(ALIASED_DISPATCHER, MY_DISPATCHER)
     .alias_dispatcher(MISSING_ALIASED_DISPATCHER, MISSING_DISPATCHER);

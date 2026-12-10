@@ -28,15 +28,18 @@
 // dispatcher-1. The original's `try { stash() } catch {
 // StashOverflowException }` is the port's `ActorContext::try_stash`.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory, UnwindCatcher};
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition, PushTimeout};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, PoisonPill, Props};
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_kit::TestKit;
@@ -51,13 +54,13 @@ fn text_of(message: &Message) -> &str {
   message.downcast_ref::<&'static str>().copied().unwrap_or("")
 }
 
-fn settings() -> DispatchSettings {
+fn settings(push_timeout: PushTimeout) -> DispatchSettings {
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("my-dispatcher-1", MailboxDefinition::bounded(10, 20));
-  settings.define_dispatcher("my-dispatcher-2", MailboxDefinition::bounded(100, 20));
-  settings.define_mailbox("my-mailbox-1", MailboxDefinition::bounded(10, 20));
-  settings.define_mailbox("my-mailbox-2", MailboxDefinition::bounded(100, 20));
-  settings.define_dispatcher("my-dispatcher-3", MailboxDefinition::bounded(3, 20));
+  settings.define_dispatcher("my-dispatcher-1", MailboxDefinition::bounded(10, 20).with_push_timeout(push_timeout));
+  settings.define_dispatcher("my-dispatcher-2", MailboxDefinition::bounded(100, 20).with_push_timeout(push_timeout));
+  settings.define_mailbox("my-mailbox-1", MailboxDefinition::bounded(10, 20).with_push_timeout(push_timeout));
+  settings.define_mailbox("my-mailbox-2", MailboxDefinition::bounded(100, 20).with_push_timeout(push_timeout));
+  settings.define_dispatcher("my-dispatcher-3", MailboxDefinition::bounded(3, 20).with_push_timeout(push_timeout));
   settings.alias_dispatcher("my-aliased-dispatcher-1", "my-dispatcher-1");
   settings.alias_dispatcher("my-aliased-dispatcher-2", "my-aliased-dispatcher-1");
   settings
@@ -68,7 +71,23 @@ fn kit_second() -> TestKit {
 }
 
 fn kit() -> TestKit {
-  let setup = ActorSystemSetup::empty().with_setup(settings());
+  let pool = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(4).expect("non-zero threads")));
+  let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, pool, Throughput::new(5));
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(dispatchers)
+    .with_setup(settings(PushTimeout::from_duration(Duration::from_millis(500))));
+  let system = ActorSystem::with_setup_and_failure_catcher(
+    "ActorWithBoundedStashSpec",
+    Arc::new(ChannelBoundary::new()),
+    setup,
+    Arc::new(UnwindCatcher),
+  );
+  TestKit::new(system)
+}
+
+fn manual_kit() -> TestKit {
+  let setup = ActorSystemSetup::empty().with_setup(settings(PushTimeout::ZERO));
   let system = ActorSystem::with_setup_and_failure_catcher(
     "ActorWithBoundedStashSpec",
     Arc::new(ChannelBoundary::new()),
@@ -151,8 +170,6 @@ fn test_dead_letters(kit: &mut TestKit, stasher: ActorRef) {
   }
   stasher.tell("world", test_actor.clone());
   expect_dead_letter(kit, "hello1", &test_actor, &stasher);
-  // Single-threaded ManualExecutor with pushTimeOut=0 (#256): drain unstashed messages before PoisonPill.
-  while kit.system_mut().run_one() {}
   stasher.tell(PoisonPill, test_actor.clone());
   for text in &HELLOS[1..11] {
     expect_dead_letter(kit, text, &test_actor, &stasher);
@@ -283,7 +300,7 @@ impl Actor for BacklogSender {
 
 #[test]
 fn bounded_stash_stop_counts_the_queued_backlog_against_the_mailbox_capacity() {
-  let mut kit = kit();
+  let mut kit = manual_kit();
   let stasher = kit.system_mut().actor_of(Props::new(|| StashingActorThatStops).with_dispatcher("my-dispatcher-3"));
   let test_actor = kit.test_actor();
   kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
