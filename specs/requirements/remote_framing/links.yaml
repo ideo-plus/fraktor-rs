@@ -1,0 +1,282 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: remote_framing
+domain_code: RFR
+quint:
+  spec: crates/fraktor-remote-kernel/specs/remote_framing.qnt
+  invariant_root: invariant
+  step_action: step
+  model_internal:
+  - init
+  - step
+  - reopen
+pekko:
+  ref: v2.0.0
+  commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
+ledger:
+  nodes:
+  - remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+scenarios:
+  SCN-RFR-001:
+    quint_runs:
+    - legacyAndCustomMagicTest
+    quint_invariants:
+    - acceptedConnectionMagic
+    quint_actions:
+    - readMagic
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala:164-188
+    - remote/src/main/scala/org/apache/pekko/remote/artery/ArterySettings.scala:122-142
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/ArteryTcpTransport.scala:184-192
+  SCN-RFR-002:
+    quint_runs:
+    - connectionHeaderTest
+    - chunkedFramesTest
+    quint_invariants:
+    - recognizedStream
+    - completeFramesOnly
+    quint_actions:
+    - readStreamId
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:104-140
+    - remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala:69-95
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/ArteryTcpTransport.scala:337-348
+  SCN-RFR-003:
+    quint_runs:
+    - rejectsWrongHeaderTest
+    quint_invariants:
+    - acceptedConnectionMagic
+    - recognizedStream
+    quint_actions:
+    - readMagic
+    - readStreamId
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala:83-87
+    - remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala:176-181
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/ArteryTcpTransport.scala:337-348
+  SCN-RFR-004:
+    quint_runs:
+    - frameLimitsTest
+    - connectionHeaderTest
+    quint_invariants:
+    - boundedFrame
+    quint_actions:
+    - readLength
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:104-131
+    - remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala:113-152
+  SCN-RFR-005:
+    quint_runs:
+    - chunkedFramesTest
+    quint_invariants:
+    - completeFramesOnly
+    quint_actions:
+    - readLength
+    - readBody
+    - beginEmit
+    - finishEmit
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:118-140
+    - remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala:89-110
+  SCN-RFR-006:
+    quint_runs:
+    - endOfInputTest
+    quint_invariants:
+    - closedInputReleased
+    quint_actions:
+    - endInput
+    - cancelConnection
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:114-131
+    - remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala:154-162
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:82-105
+  SCN-RFR-007:
+    quint_runs:
+    - chunkedFramesTest
+    quint_invariants:
+    - emissionIsExclusive
+    quint_actions:
+    - readDuringEmit
+    - finishEmit
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:65-80
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:120-138
+negative_control_runs:
+  bugAcceptUnconfiguredMagicTest:
+    ears_ids:
+    - EARS-RFR-002
+    breaks:
+    - acceptedConnectionMagic
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:92-101
+  bugRouteUnknownStreamTest:
+    ears_ids:
+    - EARS-RFR-003
+    breaks:
+    - recognizedStream
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/ArteryTcpTransport.scala:337-348
+  bugUseLargeLimitForOrdinaryTest:
+    ears_ids:
+    - EARS-RFR-004
+    breaks:
+    - boundedFrame
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:104-131
+  bugEmitPartialFrameTest:
+    ears_ids:
+    - EARS-RFR-005
+    breaks:
+    - completeFramesOnly
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:118-131
+  bugKeepInputAfterTruncationTest:
+    ears_ids:
+    - EARS-RFR-006
+    breaks:
+    - closedInputReleased
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:82-105
+  bugReadDuringEmissionTest:
+    ears_ids:
+    - EARS-RFR-007
+    breaks:
+    - emissionIsExclusive
+    mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:65-80
+source_cases:
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: grab streamId from connection header
+  scenarios:
+  - SCN-RFR-002
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: grab streamId from connection header in single chunk
+  scenarios:
+  - SCN-RFR-002
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: reject invalid magic
+  scenarios:
+  - SCN-RFR-003
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: include streamId in each frame
+  scenarios:
+  - SCN-RFR-002
+  - SCN-RFR-005
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: parse frames from random chunks
+  scenarios:
+  - SCN-RFR-005
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: reject a frame that exceeds the maximum frame size
+  scenarios:
+  - SCN-RFR-004
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: reject a frame with a negative declared length
+  scenarios:
+  - SCN-RFR-004
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: accept a frame at exactly the maximum frame size
+  scenarios:
+  - SCN-RFR-004
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: accept, on the large-message stream, a frame over the ordinary maximum but within the large maximum
+  scenarios:
+  - SCN-RFR-004
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: reject, on the ordinary stream, a frame over the ordinary maximum even though it is within the large maximum
+  scenarios:
+  - SCN-RFR-004
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: report truncated frames
+  scenarios:
+  - SCN-RFR-006
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: work with empty stream
+  scenarios:
+  - SCN-RFR-006
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: use default PEKK magic
+  scenarios:
+  - SCN-RFR-001
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: accept custom magic
+  scenarios:
+  - SCN-RFR-001
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: reject wrong magic
+  scenarios:
+  - SCN-RFR-003
+  gaps:
+  - GAP-RFR-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala
+  case: accept legacy AKKA magic
+  scenarios:
+  - SCN-RFR-001
+  gaps:
+  - GAP-RFR-001
+gaps:
+- id: GAP-RFR-001
+  issue: '#179'
+  reason: 段 1B で TcpFramingSpec（#179 の項目353）を移植する。偽トランスポートに生バイト列を分割投入し、実経路 MBT と負の対照を登録する。framing の純粋判定を Lean 4 で証明する。
+  ears_ids:
+  - EARS-RFR-001
+  - EARS-RFR-002
+  - EARS-RFR-003
+  - EARS-RFR-004
+  - EARS-RFR-005
+  - EARS-RFR-006
+  - EARS-RFR-007

@@ -1,0 +1,232 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: remote_compression
+domain_code: RCP
+quint:
+  spec: crates/fraktor-remote-kernel/specs/remote_compression.qnt
+  invariant_root: invariant
+  step_action: step
+  model_internal:
+  - init
+  - step
+pekko:
+  ref: v2.0.0
+  commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
+ledger:
+  nodes:
+  - remote/src/test/scala/org/apache/pekko/remote/artery/compress/CompressionTableSpec.scala
+  - remote/src/test/scala/org/apache/pekko/remote/artery/compress/OutboundCompressionSpec.scala
+  - remote/src/test/scala/org/apache/pekko/remote/artery/compress/HandshakeShouldDropCompressionTableSpec.scala
+scenarios:
+  SCN-RCP-001:
+    quint_runs:
+    - dictionaryRoundTripTest
+    quint_invariants: []
+    quint_actions: []
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/CompressionTable.scala:40-80
+    - remote/src/test/scala/org/apache/pekko/remote/artery/compress/CompressionTableSpec.scala:22-44
+  SCN-RCP-002:
+    quint_runs:
+    - advertiseAndReadNewTableTest
+    quint_invariants:
+    - lookupMatchesTable
+    quint_actions:
+    - advertise
+    - acknowledge
+    - readFrame
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:429-451
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:469-487
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:523-536
+  SCN-RCP-003:
+    quint_runs:
+    - retainedTablesAndWrapTest
+    quint_invariants:
+    - tableWindow
+    - cyclicVersions
+    - lookupMatchesTable
+    quint_actions:
+    - acknowledge
+    - readFrame
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:333-374
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:434-465
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/DecompressionTable.scala:21-34
+    - remote/src/test/scala/org/apache/pekko/remote/artery/compress/CompressionIntegrationSpec.scala:391-414
+  SCN-RCP-004:
+    quint_runs:
+    - advertisementRetryTest
+    quint_invariants:
+    - cyclicVersions
+    quint_actions:
+    - retryAdvertisement
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:392-397
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:550-573
+  SCN-RCP-005:
+    quint_runs:
+    - installSnapshotTest
+    - dictionaryRoundTripTest
+    quint_invariants:
+    - outboundSnapshot
+    - ackAfterInstall
+    quint_actions:
+    - beginInstall
+    - finishInstall
+    - writeFrame
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:528-578
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:105-116
+    - remote/src/test/scala/org/apache/pekko/remote/artery/compress/OutboundCompressionSpec.scala:23-42
+  SCN-RCP-006:
+    quint_runs:
+    - newPeerClearsTablesTest
+    quint_invariants:
+    - currentUidOnly
+    - tablesBelongToPeer
+    quint_actions:
+    - changePeer
+    - readFrame
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:289-321
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:217-220
+    - remote/src/test/scala/org/apache/pekko/remote/artery/compress/HandshakeShouldDropCompressionTableSpec.scala:63-121
+  SCN-RCP-007:
+    quint_runs:
+    - bucketBoundsTest
+    quint_invariants: []
+    quint_actions: []
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/java/org/apache/pekko/remote/artery/compress/CountMinSketch.java:233-243
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:399-403
+negative_control_runs:
+  bugKeepFourthOldTableTest:
+    ears_ids:
+    - EARS-RCP-004
+    breaks:
+    - tableWindow
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:363-374
+  bugSkipVersionWrapTest:
+    ears_ids:
+    - EARS-RCP-004
+    breaks:
+    - cyclicVersions
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:363-374
+  bugDecodeWithoutPromotingTest:
+    ears_ids:
+    - EARS-RCP-003
+    breaks:
+    - lookupMatchesTable
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:438-451
+  bugDecodeUnknownIndexTest:
+    ears_ids:
+    - EARS-RCP-002
+    breaks:
+    - lookupMatchesTable
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/DecompressionTable.scala:21-34
+  bugDecodeOldUidTest:
+    ears_ids:
+    - EARS-RCP-007
+    breaks:
+    - currentUidOnly
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/InboundQuarantineCheck.scala:43-76
+  bugMixVersionAndDictionaryTest:
+    ears_ids:
+    - EARS-RCP-006
+    breaks:
+    - outboundSnapshot
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:528-538
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:105-116
+  bugKeepTablesWhenPeerChangesTest:
+    ears_ids:
+    - EARS-RCP-007
+    breaks:
+    - tablesBelongToPeer
+    mbt_excluded_reason: GAP-RCP-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:289-321
+    - remote/src/main/scala/org/apache/pekko/remote/artery/compress/InboundCompressions.scala:217-220
+source_cases:
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/compress/CompressionTableSpec.scala
+  case: should invert
+  scenarios:
+  - SCN-RCP-001
+  gaps:
+  - GAP-RCP-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/compress/CompressionTableSpec.scala
+  case: enforce to start allocating from 0th index
+  scenarios:
+  - SCN-RCP-001
+  gaps:
+  - GAP-RCP-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/compress/CompressionTableSpec.scala
+  case: should not allow having gaps in compression ids (inversion would fail)
+  scenarios:
+  - SCN-RCP-001
+  gaps:
+  - GAP-RCP-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/compress/OutboundCompressionSpec.scala
+  case: not compress unknown actor ref
+  scenarios:
+  - SCN-RCP-005
+  gaps:
+  - GAP-RCP-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/compress/OutboundCompressionSpec.scala
+  case: compress previously registered actor ref
+  scenarios:
+  - SCN-RCP-005
+  gaps:
+  - GAP-RCP-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/compress/HandshakeShouldDropCompressionTableSpec.scala
+  case: be dropped on system restart
+  scenarios:
+  - SCN-RCP-006
+  gaps:
+  - GAP-RCP-001
+gaps:
+- id: GAP-RCP-001
+  issue: '#179'
+  reason: '圧縮テーブル実装時に #179 の項目350 の3 Spec を移植し、上限設定、広告再送、版の循環、旧 UID の拒否を実経路 MBT と負の対照に接続する。compression_table の辞書、版、添字の純粋判定を
+    Lean 4 で証明する。'
+  ears_ids:
+  - EARS-RCP-001
+  - EARS-RCP-002
+  - EARS-RCP-003
+  - EARS-RCP-004
+  - EARS-RCP-005
+  - EARS-RCP-006
+  - EARS-RCP-007
+  - EARS-RCP-008

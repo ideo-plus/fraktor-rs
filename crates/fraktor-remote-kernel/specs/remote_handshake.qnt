@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: Apache-2.0
+module remote_handshake {
+  // Handshake.scala:81-219,242-335 and Association.scala:289-328.
+  // One association and one outbound lane. The peer and timer supply events.
+  // Known retired UIDs are inputs from the quarantine boundary in the port plan §4.2.
+  type Phase = Start | Waiting | Completed | TimedOut | Stopped
+  type Peer = { address: str, uid: int }
+  type Request = { from: Peer, to: str }
+  type Handshake = RequestFrom(Request) | ResponseFrom(Peer)
+  type Deferred = NoCompletion | Completing(Handshake)
+  type Output = NothingSent | RequestSent(Request) | UserSent
+  type Incoming = NoIncoming | Dropped | Delivered(int)
+  type Association = {
+    phase: Phase, peerUid: int, retired: Set[int],
+    timeoutArmed: bool, retryArmed: bool, demand: bool, offer: bool,
+    pending: bool, injectionDue: bool, idleLongEnough: bool,
+    requests: int, users: int, output: Output,
+    deferred: Deferred, inCallback: bool, requestsAtCallback: int,
+    replies: int, reply: Peer, incoming: Incoming,
+  }
+
+  var association: Association
+
+  pure val local = { address: "local", uid: 11 }
+  pure val remote = { address: "remote", uid: 21 }
+  pure val replacement = { address: remote.address, uid: 22 }
+  pure val request = { from: local, to: remote.address }
+  pure val inboundRequest = { from: remote, to: local.address }
+  pure val noPeer = { address: "", uid: 0 }
+
+  pure def fresh(uid: int, retired: Set[int]): Association = {
+    phase: Start, peerUid: uid, retired: retired, timeoutArmed: true, retryArmed: false,
+    demand: false, offer: false, pending: false, injectionDue: false, idleLongEnough: false,
+    requests: 0, users: 0, output: NothingSent, deferred: NoCompletion, inCallback: false,
+    requestsAtCallback: 0, replies: 0, reply: noPeer, incoming: NoIncoming,
+  }
+
+  pure def running(a: Association): bool = a.phase != TimedOut and a.phase != Stopped
+  pure def available(a: Association): bool = running(a) and not(a.inCallback)
+  pure def sendRequest(a: Association): Association = {
+    ...a, demand: false, requests: a.requests + 1, output: RequestSent(request),
+    injectionDue: false, idleLongEnough: false,
+  }
+
+  action init = association' = fresh(0, Set())
+  action initKnown = association' = fresh(remote.uid, Set())
+
+  action firstPullWith(alwaysSend: bool): bool = {
+    val a = association
+    val known = a.peerUid != 0
+    val pulled = { ...a, phase: if (known) Completed else Waiting, retryArmed: not(known), timeoutArmed: not(known) }
+    all {
+      available(a) and a.phase == Start,
+      association' = if (alwaysSend or not(known)) sendRequest(pulled) else pulled,
+    }
+  }
+
+  action firstPull = firstPullWith(true)
+
+  action nextPull = all {
+    available(association) and association.phase != Start and not(association.demand),
+    association' = { ...association, demand: true },
+  }
+
+  action retryTick = all {
+    available(association) and association.retryArmed and association.demand,
+    association' = sendRequest(association),
+  }
+
+  action offerUser = all {
+    available(association) and not(association.offer),
+    association' = { ...association, offer: true },
+  }
+
+  action sendUserWith(waitForCompletion: bool): bool = {
+    val a = association
+    all {
+      available(a) and a.demand and (a.pending or a.offer),
+      a.phase == Completed or not(waitForCompletion),
+      association' =
+        if (a.pending)
+          { ...a, pending: false, demand: false, users: a.users + 1, output: UserSent }
+        else if (a.injectionDue) { ...sendRequest(a), pending: true, offer: false }
+        else { ...a, offer: false, demand: false, users: a.users + 1, output: UserSent },
+    }
+  }
+
+  action sendUser = sendUserWith(true)
+
+  action injectTick = all {
+    available(association) and association.phase == Completed and not(association.injectionDue),
+    association' = { ...association, injectionDue: true },
+  }
+
+  action idleElapsed = all {
+    available(association) and association.phase == Completed and not(association.idleLongEnough),
+    association' = { ...association, idleLongEnough: true },
+  }
+
+  action livenessTick = {
+    val a = association
+    all {
+      available(a) and a.phase == Completed and a.demand and a.idleLongEnough and not(a.pending),
+      association' = { ...a, demand: false, requests: a.requests + 1,
+        idleLongEnough: false, output: RequestSent(request) },
+    }
+  }
+
+  pure def fromPeer(message: Handshake): Peer =
+    match message {
+      | RequestFrom(req) => req.from
+      | ResponseFrom(peer) => peer
+    }
+
+  pure def targetsLocal(message: Handshake): bool =
+    match message {
+      | RequestFrom(req) => req.to == local.address
+      | ResponseFrom(_) => true
+    }
+
+  pure def isRequest(message: Handshake): bool =
+    match message {
+      | RequestFrom(_) => true
+      | ResponseFrom(_) => false
+    }
+
+  action receiveWith(message: Handshake, controlLane: bool, checkDestination: bool): bool = {
+    val a = association
+    val from = fromPeer(message)
+    all {
+      available(a) and a.deferred == NoCompletion,
+      association' =
+        if ((isRequest(message) or controlLane) and (not(checkDestination) or targetsLocal(message)) and
+            from.address == remote.address and from.uid != local.uid)
+          { ...a, deferred: Completing(message) }
+        else a,
+    }
+  }
+
+  action receiveHandshake(message: Handshake, controlLane: bool): bool = receiveWith(message, controlLane, true)
+
+  pure def publishCompletion(a: Association, message: Handshake, rejectRetired: bool): Association = {
+    val peer = fromPeer(message)
+    val callback = { ...a, deferred: NoCompletion, inCallback: true, requestsAtCallback: a.requests }
+    if (rejectRetired and a.retired.contains(peer.uid)) callback
+    else {
+      ...callback, phase: if (a.phase == Waiting) Completed else a.phase, peerUid: peer.uid,
+      timeoutArmed: a.phase == Start, retryArmed: false, idleLongEnough: false,
+      replies: if (isRequest(message)) a.replies + 1 else a.replies,
+      reply: if (isRequest(message)) local else a.reply,
+    }
+  }
+
+  action completeWith(rejectRetired: bool): bool = {
+    val a = association
+    all {
+      available(a) and a.deferred != NoCompletion,
+      association' = match a.deferred {
+        | Completing(message) => publishCompletion(a, message, rejectRetired)
+        | NoCompletion => a
+      },
+    }
+  }
+
+  action completeHandshake = completeWith(true)
+
+  action reenterWith(deferPull: bool): bool = all {
+    association.inCallback,
+    association' = if (deferPull) association else sendRequest(association),
+  }
+
+  action reentrantPull = reenterWith(true)
+
+  action finishCallback = all {
+    association.inCallback,
+    association' = { ...association, inCallback: false },
+  }
+
+  action receiveUser(uid: int): bool = all {
+    available(association) and association.deferred == NoCompletion,
+    association' = { ...association, incoming:
+      if (uid == association.peerUid and not(association.retired.contains(uid))) Delivered(uid) else Dropped },
+  }
+
+  pure def shutDown(a: Association, phase: Phase): Association = {
+    ...a, phase: phase, timeoutArmed: false, retryArmed: false,
+    demand: false, offer: false, pending: false, deferred: NoCompletion, inCallback: false,
+  }
+
+  action timeoutWith(cleanup: bool): bool = all {
+    available(association) and association.timeoutArmed,
+    association' = if (cleanup) shutDown(association, TimedOut) else { ...association, phase: TimedOut },
+  }
+
+  action timeout = timeoutWith(true)
+
+  action cancelLane = all {
+    running(association),
+    association' = shutDown(association, Stopped),
+  }
+
+  action restartLane = all {
+    not(running(association)),
+    association' = fresh(association.peerUid, association.retired),
+  }
+
+  action retirePeer = all {
+    available(association) and association.peerUid != 0,
+    association' = fresh(0, association.retired.union(Set(association.peerUid))),
+  }
+
+  action step = {
+    nondet message = Set(
+      RequestFrom(inboundRequest), RequestFrom({ ...inboundRequest, to: "wrong" }),
+      RequestFrom({ from: local, to: local.address }),
+      ResponseFrom(remote), ResponseFrom(replacement), ResponseFrom({ ...remote, address: "other" })
+    ).oneOf()
+    nondet controlLane = Bool.oneOf()
+    nondet uid = Set(remote.uid, replacement.uid, 99).oneOf()
+    any {
+      firstPull, nextPull, retryTick, offerUser, sendUser, injectTick, idleElapsed, livenessTick,
+      receiveHandshake(message, controlLane), completeHandshake, finishCallback, reentrantPull,
+      receiveUser(uid), timeout, cancelLane, restartLane, retirePeer,
+    }
+  }
+
+  val beginsWithRequest =
+    Set(Waiting, Completed).contains(association.phase) implies association.requests >= 1
+
+  val userAfterCompletion =
+    association.users > 0 implies association.peerUid != 0 and association.requests > 0
+
+  val canonicalDestination =
+    match association.deferred {
+      | Completing(message) => targetsLocal(message) and fromPeer(message).address == remote.address
+      | NoCompletion => true
+    }
+
+  val retiredUidNotCompleted =
+    not(association.retired.contains(association.peerUid)) and
+      match association.incoming {
+        | Delivered(uid) => not(association.retired.contains(uid))
+        | _ => true
+      }
+
+  val terminalLaneClean =
+    not(running(association)) implies
+      not(association.timeoutArmed or association.retryArmed or association.pending or association.offer) and
+        association.deferred == NoCompletion and not(association.inCallback)
+
+  val callbackDoesNotSend =
+    association.inCallback implies association.requests == association.requestsAtCallback
+
+  val invariant = and {
+    beginsWithRequest, userAfterCompletion, canonicalDestination,
+    retiredUidNotCompleted, terminalLaneClean, callbackDoesNotSend,
+  }
+
+  action mutantFirstPullStep = any { step, firstPullWith(false) }
+  action mutantEarlyMessageStep = any { step, sendUserWith(false) }
+  action mutantDestinationStep = any {
+    step, receiveWith(RequestFrom({ ...inboundRequest, to: "wrong" }), true, false),
+  }
+  action mutantStaleResponseStep = any { step, completeWith(false) }
+  action mutantTimeoutStep = any { step, timeoutWith(false) }
+  action mutantCallbackStep = any { step, reenterWith(false) }
+
+  run firstPullSendsRequestTest =
+    init.then(firstPull).expect(association.output == RequestSent(request) and association.retryArmed)
+      .then(initKnown).then(firstPull).expect(and {
+        association.phase == Completed, association.output == RequestSent(request),
+        not(association.timeoutArmed or association.retryArmed),
+      })
+
+  run waitAndRetryTest =
+    init.then(firstPull).then(offerUser).then(nextPull)
+      .then(retryTick).expect(association.requests == 2 and association.users == 0)
+      .then(receiveHandshake(ResponseFrom(remote), true))
+      .expect(association.phase == Waiting and association.offer and association.peerUid == 0)
+      .then(completeHandshake).then(reentrantPull).then(finishCallback)
+      .then(nextPull).then(sendUser)
+      .expect(association.output == UserSent and association.users == 1 and not(association.retryArmed))
+
+  run requestCompletesAndRespondsTest =
+    init.then(receiveUser(99)).expect(association.incoming == Dropped)
+      .then(receiveHandshake(RequestFrom({ ...inboundRequest, to: "wrong" }), true))
+      .expect(association.deferred == NoCompletion and association.replies == 0)
+      .then(receiveHandshake(RequestFrom({ from: local, to: local.address }), true))
+      .expect(association.deferred == NoCompletion)
+      .then(receiveHandshake(RequestFrom(inboundRequest), false)).then(completeHandshake)
+      .expect(association.reply == local and association.replies == 1 and association.peerUid == remote.uid)
+      .then(finishCallback).then(receiveUser(remote.uid)).expect(association.incoming == Delivered(remote.uid))
+
+  run lateResponseCannotRestoreOldUidTest =
+    initKnown.then(retirePeer).then(firstPull)
+      .then(receiveHandshake(ResponseFrom(replacement), true)).then(completeHandshake).then(finishCallback)
+      .then(receiveHandshake(ResponseFrom(remote), true)).then(completeHandshake).then(finishCallback)
+      .expect(association.peerUid == replacement.uid)
+      .then(receiveUser(remote.uid)).expect(association.incoming == Dropped)
+
+  run timeoutAndCancellationTest =
+    init.then(firstPull).then(offerUser).then(receiveHandshake(ResponseFrom(remote), true))
+      .then(timeout).expect(association.phase == TimedOut and terminalLaneClean)
+      .then(restartLane).then(firstPull).expect(association.requests == 1 and association.users == 0)
+      .then(initKnown).then(firstPull).then(injectTick).then(nextPull).then(offerUser).then(sendUser)
+      .expect(association.pending).then(cancelLane).expect(association.phase == Stopped and terminalLaneClean)
+
+  run injectThenDrainPendingTest =
+    initKnown.then(firstPull).then(injectTick).then(offerUser).then(nextPull).then(sendUser)
+      .expect(association.output == RequestSent(request) and association.pending and association.users == 0)
+      .then(nextPull).then(sendUser)
+      .expect(association.output == UserSent and association.users == 1 and not(association.pending))
+
+  run idleLivenessProbeTest =
+    initKnown.then(firstPull).then(idleElapsed).then(nextPull).then(livenessTick)
+      .expect(association.output == RequestSent(request) and association.requests == 2 and association.users == 0)
+
+  run bugSkipFirstRequestForKnownPeerTest =
+    initKnown.then(firstPullWith(false)).expect(not(beginsWithRequest))
+
+  run bugSendUserBeforeResponseTest =
+    init.then(firstPull).then(nextPull).then(offerUser).then(sendUserWith(false)).expect(not(userAfterCompletion))
+
+  run bugAcceptWrongDestinationTest =
+    init.then(receiveWith(RequestFrom({ ...inboundRequest, to: "wrong" }), true, false))
+      .expect(not(canonicalDestination))
+
+  run bugRestoreRetiredUidTest =
+    initKnown.then(retirePeer).then(receiveHandshake(ResponseFrom(remote), true))
+      .then(completeWith(false)).expect(not(retiredUidNotCompleted))
+
+  run bugKeepDeferredAtTimeoutTest =
+    init.then(firstPull).then(receiveHandshake(ResponseFrom(remote), true))
+      .then(timeoutWith(false)).expect(not(terminalLaneClean))
+
+  run bugSendRequestFromCompletionCallbackTest =
+    init.then(firstPull).then(receiveHandshake(ResponseFrom(remote), true)).then(completeHandshake)
+      .then(reenterWith(false)).expect(not(callbackDoesNotSend))
+}

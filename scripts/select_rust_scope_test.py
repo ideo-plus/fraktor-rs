@@ -156,7 +156,10 @@ class SelectRustScopeTest(unittest.TestCase):
                 *(
                     path.relative_to(REPO_ROOT).as_posix()
                     for path in (REPO_ROOT / "crates").iterdir()
-                    if path.is_dir()
+                    if path.is_dir() and any(
+                        entry.name != "specs" or not entry.is_dir()
+                        for entry in path.iterdir()
+                    )
                 ),
                 "examples",
             ]

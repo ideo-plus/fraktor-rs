@@ -1,0 +1,278 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: remote_handshake
+domain_code: RHS
+quint:
+  spec: crates/fraktor-remote-kernel/specs/remote_handshake.qnt
+  invariant_root: invariant
+  step_action: step
+  model_internal:
+  - init
+  - step
+pekko:
+  ref: v2.0.0
+  commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
+ledger:
+  nodes:
+  - remote/src/test/scala/org/apache/pekko/remote/artery/InboundHandshakeSpec.scala
+  - remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala
+scenarios:
+  SCN-RHS-001:
+    quint_runs:
+    - firstPullSendsRequestTest
+    quint_invariants:
+    - beginsWithRequest
+    quint_actions:
+    - firstPull
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala:65-87
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:133-164
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:191-198
+  SCN-RHS-002:
+    quint_runs:
+    - waitAndRetryTest
+    quint_invariants:
+    - userAfterCompletion
+    - callbackDoesNotSend
+    quint_actions:
+    - offerUser
+    - nextPull
+    - retryTick
+    - receiveHandshake
+    - completeHandshake
+    - reentrantPull
+    - finishCallback
+    - sendUser
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala:99-125
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:85-90
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:200-219
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:247-266
+  SCN-RHS-003:
+    quint_runs:
+    - requestCompletesAndRespondsTest
+    quint_invariants:
+    - canonicalDestination
+    quint_actions:
+    - receiveHandshake
+    - completeHandshake
+    - finishCallback
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/test/scala/org/apache/pekko/remote/artery/InboundHandshakeSpec.scala:68-92
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:282-315
+  SCN-RHS-004:
+    quint_runs:
+    - requestCompletesAndRespondsTest
+    quint_invariants:
+    - retiredUidNotCompleted
+    quint_actions:
+    - receiveUser
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/test/scala/org/apache/pekko/remote/artery/InboundHandshakeSpec.scala:95-113
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:318-335
+  SCN-RHS-005:
+    quint_runs:
+    - timeoutAndCancellationTest
+    quint_invariants:
+    - terminalLaneClean
+    quint_actions:
+    - timeout
+    - cancelLane
+    - restartLane
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala:89-97
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:98-109
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:200-219
+  SCN-RHS-006:
+    quint_runs:
+    - lateResponseCannotRestoreOldUidTest
+    quint_invariants:
+    - retiredUidNotCompleted
+    quint_actions:
+    - retirePeer
+    - receiveHandshake
+    - completeHandshake
+    - receiveUser
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:165-219
+    - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:961-989
+    - remote/src/main/scala/org/apache/pekko/remote/artery/InboundQuarantineCheck.scala:43-76
+  SCN-RHS-007:
+    quint_runs:
+    - injectThenDrainPendingTest
+    quint_invariants:
+    - userAfterCompletion
+    quint_actions:
+    - injectTick
+    - offerUser
+    - nextPull
+    - sendUser
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:111-144
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:206-210
+    - remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala:128-150
+  SCN-RHS-008:
+    quint_runs:
+    - idleLivenessProbeTest
+    quint_invariants:
+    - beginsWithRequest
+    quint_actions:
+    - idleElapsed
+    - nextPull
+    - livenessTick
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:175-188
+    - remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala:152-165
+negative_control_runs:
+  bugSkipFirstRequestForKnownPeerTest:
+    ears_ids:
+    - EARS-RHS-001
+    breaks:
+    - beginsWithRequest
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:146-161
+  bugSendUserBeforeResponseTest:
+    ears_ids:
+    - EARS-RHS-002
+    breaks:
+    - userAfterCompletion
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:112-115
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:146-164
+  bugAcceptWrongDestinationTest:
+    ears_ids:
+    - EARS-RHS-004
+    breaks:
+    - canonicalDestination
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:282-302
+  bugRestoreRetiredUidTest:
+    ears_ids:
+    - EARS-RHS-007
+    breaks:
+    - retiredUidNotCompleted
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:165-219
+    - remote/src/main/scala/org/apache/pekko/remote/artery/InboundQuarantineCheck.scala:43-76
+  bugKeepDeferredAtTimeoutTest:
+    ears_ids:
+    - EARS-RHS-005
+    breaks:
+    - terminalLaneClean
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:98-109
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:213-219
+  bugSendRequestFromCompletionCallbackTest:
+    ears_ids:
+    - EARS-RHS-006
+    breaks:
+    - callbackDoesNotSend
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:85-95
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:200-204
+source_cases:
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/InboundHandshakeSpec.scala
+  case: send HandshakeRsp as reply to HandshakeReq
+  scenarios:
+  - SCN-RHS-003
+  gaps:
+  - GAP-RHS-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/InboundHandshakeSpec.scala
+  case: complete remoteUniqueAddress when receiving HandshakeReq
+  scenarios:
+  - SCN-RHS-003
+  gaps:
+  - GAP-RHS-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/InboundHandshakeSpec.scala
+  case: drop message from unknown (receiving system restarted)
+  scenarios:
+  - SCN-RHS-004
+  gaps:
+  - GAP-RHS-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala
+  case: send HandshakeReq when first pulled
+  scenarios:
+  - SCN-RHS-001
+  gaps:
+  - GAP-RHS-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala
+  case: send HandshakeReq also when uniqueRemoteAddress future completed at startup
+  scenarios:
+  - SCN-RHS-001
+  gaps:
+  - GAP-RHS-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala
+  case: timeout if handshake not completed
+  scenarios:
+  - SCN-RHS-005
+  gaps:
+  - GAP-RHS-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala
+  case: retry HandshakeReq
+  scenarios:
+  - SCN-RHS-002
+  gaps:
+  - GAP-RHS-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala
+  case: not deliver messages from upstream until handshake completed
+  scenarios:
+  - SCN-RHS-002
+  gaps:
+  - GAP-RHS-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala
+  case: inject HandshakeReq
+  scenarios:
+  - SCN-RHS-007
+  gaps:
+  - GAP-RHS-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala
+  case: send HandshakeReq for liveness probing
+  scenarios:
+  - SCN-RHS-008
+  gaps:
+  - GAP-RHS-001
+gaps:
+- id: GAP-RHS-001
+  issue: '#179'
+  reason: '段 1B で #179 の項目347・348 の基本ハンドシェイク Spec を移植し、偽タイマと偽トランスポートで実経路 MBT と負の対照を作る。handshake の宛先・UID・期限判定を Lean 4 で証明する。旧
+    UID を応答に使わない条件は移植計画 §4.2 の境界であり、隔離台帳と多ノード経路は段 2 で接続する。'
+  ears_ids:
+  - EARS-RHS-001
+  - EARS-RHS-002
+  - EARS-RHS-003
+  - EARS-RHS-004
+  - EARS-RHS-005
+  - EARS-RHS-006
+  - EARS-RHS-007
+  - EARS-RHS-008
+  - EARS-RHS-009
+  - EARS-RHS-010
