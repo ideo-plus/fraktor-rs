@@ -151,6 +151,7 @@ impl ExecutorState {
             timer.deadline = new_deadline;
             timer.expected_run_nanos = timer.expected_run_nanos.saturating_add(delta_nanos);
           }
+          self.timer_floor.lower(new_deadline);
           self.fsm_timer_index.insert((new_deadline, seq), (key, slot));
         },
         | None => {
@@ -253,6 +254,7 @@ impl SharedTables {
         (key, slot.clone()),
         FsmScheduledTimer { deadline, delay, expected_run_nanos, seq, mode, message, instance_id, generation, target },
       );
+      s.timer_floor.lower(deadline);
       s.fsm_timer_index.insert((deadline, seq), (key, slot.clone()));
       #[cfg(feature = "test-support")]
       if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
@@ -394,6 +396,7 @@ impl SharedTables {
         if let Some((next, next_expected_run_nanos)) = next_schedule {
           s.timer_seq += 1;
           let new_seq = s.timer_seq;
+          s.timer_floor.lower(next);
           s.fsm_timer_index.insert((next, new_seq), (key, slot.clone()));
           s.fsm_timers.insert(
             (key, slot.clone()),

@@ -39,6 +39,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «TimerIntercept» {}
 
+@[default_target] lean_lib «TimerFloor» {}
+
 @[default_target] lean_lib «ReceiveTimeout» {}
 
 @[default_target] lean_lib «ResizerBounds» {}

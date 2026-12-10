@@ -216,8 +216,10 @@ impl Clock for MbtClock {
 }
 
 struct SetTimeoutCmd(Setting);
+struct NotInfluencingSetTimeoutCmd(Setting);
 struct InfluencingMsg;
 struct NotInfluencingMsg;
+struct LateQuietMsg;
 struct FailMsg;
 
 struct SpawnTargetCmd {
@@ -251,6 +253,8 @@ struct TargetActor {
 impl Actor for TargetActor {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if let Some(cmd) = message.downcast_ref::<SetTimeoutCmd>() {
+      context.set_receive_timeout(cmd.0.into_rust());
+    } else if let Some(cmd) = message.downcast_ref::<NotInfluencingSetTimeoutCmd>() {
       context.set_receive_timeout(cmd.0.into_rust());
     } else if message.is::<InfluencingMsg>() || message.is::<NotInfluencingMsg>() {
       // Handled without changing the receive timeout setting.
@@ -380,6 +384,7 @@ struct ReceiveTimeoutModelState {
   restarts: i64,
   startup_deliveries: Vec<StartupDelivery>,
   poison_pill_sends: PoisonPillSends,
+  armed: bool,
 }
 
 struct ReceiveTimeoutDriver {
@@ -409,6 +414,7 @@ impl Default for ReceiveTimeoutDriver {
     executor.set_clock(clock.clone());
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
     executor.register_not_influence_receive_timeout(TypeId::of::<NotInfluencingMsg>());
+    executor.register_not_influence_receive_timeout(TypeId::of::<NotInfluencingSetTimeoutCmd>());
 
     let dropped = Arc::new(Mutex::new(Vec::new()));
     let observed_drops = dropped.clone();
@@ -525,6 +531,15 @@ impl ReceiveTimeoutDriver {
     }
   }
 
+  /// Reads the cell's record that the actor set a receive timeout, as the
+  /// executor's entry of the actor shares it.
+  fn receive_timeout_recorded(&self) -> bool {
+    self
+      .executor
+      .inner
+      .with(|s| s.actors.get(&self.actor.key()).is_some_and(|entry| entry.activity.receive_timeout_set()))
+  }
+
   fn current_deadline(&self) -> Option<Duration> {
     self
       .executor
@@ -603,6 +618,7 @@ impl State<ReceiveTimeoutDriver> for ReceiveTimeoutModelState {
       restarts: driver.restarts.load(Ordering::SeqCst),
       startup_deliveries: driver.startup_deliveries.clone(),
       poison_pill_sends: enqueues.poison_pill_sends(),
+      armed: driver.receive_timeout_recorded(),
     })
   }
 }
@@ -623,6 +639,12 @@ impl Driver for ReceiveTimeoutDriver {
         let s: Setting = pick_enum(step, "s")?;
         self.clock.advance(Duration::from_secs(1));
         self.push_front_and_run_one(Message::new(SetTimeoutCmd(s)))?;
+        self.sync_epoch_from_deadline();
+      },
+      | "SetTimeoutNotInfluencing" => {
+        let s: Setting = pick_enum(step, "s")?;
+        self.clock.advance(Duration::from_secs(1));
+        self.push_front_and_run_one(Message::new(NotInfluencingSetTimeoutCmd(s)))?;
         self.sync_epoch_from_deadline();
       },
       | "ProcessInfluencing" => {
@@ -786,10 +808,37 @@ fn receive_timeout_schedule_mbt() {
   replay_scenario("influencingReschedulesTest");
 }
 
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn receive_timeout_record_mbt() {
+  replay_scenario("notInfluencingSetReschedulesTest");
+  replay_scenario("firstSetInNotInfluencingTest");
+  replay_scenario("restartKeepsTheRecordTest");
+}
+
 const CHILD_TERMINATED: &str = "action childTerminated(change: bool, s: Setting): bool = {";
 const CHILD_TERMINATED_MUTANT: &str =
   "action childTerminated(change: bool, s: Setting): bool = childTerminatedBugChecks(change, s)\n  \
    action childTerminatedFixed(change: bool, s: Setting): bool = {";
+
+/// A type registered as `NotInfluenceReceiveTimeout` after the actor has
+/// looked the registered types up once still keeps the deadline: the cell's
+/// copy of the types follows the registration (#2322).
+#[test]
+fn a_late_registration_reaches_a_cell_that_already_looked() {
+  let mut driver = ReceiveTimeoutDriver::default();
+  driver.clock.advance(Duration::from_secs(1));
+  driver.push_front_and_run_one(Message::new(SetTimeoutCmd(Setting::Finite))).expect("set the timeout");
+  driver.clock.advance(Duration::from_secs(1));
+  driver.push_front_and_run_one(Message::new(InfluencingMsg)).expect("handle a message that influences it");
+  let deadline = driver.current_deadline().expect("a deadline after the influencing message");
+  driver.executor.register_not_influence_receive_timeout(TypeId::of::<LateQuietMsg>());
+  driver.clock.advance(Duration::from_secs(1));
+  driver.push_front_and_run_one(Message::new(LateQuietMsg)).expect("handle the late registered type");
+  assert_eq!(driver.current_deadline(), Some(deadline), "a NotInfluenceReceiveTimeout message keeps the deadline");
+}
+
+const SET_TIMEOUT: &str = "action setTimeout(s: Setting): bool = setTimeoutIn(s, true, SetTimeout({ s: s }))";
 
 const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
   RunMutant {
@@ -833,12 +882,43 @@ const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
   },
   RunMutant {
     name: "set-timeout-skips-scheduling",
-    from: "action setTimeout(s: Setting): bool = {",
-    to: "action setTimeout(s: Setting): bool = setTimeoutBugSkips(s)\n  \
-         action setTimeoutFixed(s: Setting): bool = {",
+    from: SET_TIMEOUT,
+    to: "action setTimeout(s: Setting): bool = setTimeoutBugSkips(s)",
     run: "setTimeoutMatchesTheSettingTest",
     at: "SetTimeout",
     differs: |model, rust| (model.task, rust.task) == (Task::Empty, Task::Scheduled) && model.epoch + 1 == rust.epoch,
+  },
+  RunMutant {
+    name: "gate-read-only-before",
+    from: SET_TIMEOUT,
+    to: "action setTimeout(s: Setting): bool = setTimeoutBugGateBefore(s)",
+    run: "setTimeoutMatchesTheSettingTest",
+    at: "SetTimeout",
+    differs: |model, rust| {
+      (model.task, rust.task) == (Task::Empty, Task::Scheduled)
+        && model.armed
+        && rust.armed
+        && model.epoch + 1 == rust.epoch
+    },
+  },
+  RunMutant {
+    name: "not-influencing-set-ignores-the-version",
+    from: "action setTimeoutNotInfluencing(s: Setting): bool =\n    \
+           setTimeoutIn(s, false, SetTimeoutNotInfluencing({ s: s }))",
+    to: "action setTimeoutNotInfluencing(s: Setting): bool = setTimeoutNotInfluencingBugIgnoresVersion(s)",
+    run: "notInfluencingSetReschedulesTest",
+    at: "SetTimeoutNotInfluencing",
+    differs: |model, rust| {
+      (model.task, rust.task) == (Task::Scheduled, Task::Scheduled) && model.epoch + 1 == rust.epoch
+    },
+  },
+  RunMutant {
+    name: "restart-forgets-the-record",
+    from: "action restart: bool = restartKeeping(armed)",
+    to: "action restart: bool = restartKeeping(false)",
+    run: "restartKeepsTheRecordTest",
+    at: "Restart",
+    differs: |model, rust| !model.armed && rust.armed,
   },
   RunMutant {
     name: "hook-checks-rearm",

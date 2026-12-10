@@ -51,6 +51,8 @@ use super::reply_address::SYSTEM_BOUND_PRUNE_MIN;
 use super::{
   all_for_one_children::AllForOneChildren,
   boundary_gate::BoundaryGate,
+  cell_activity::CellActivity,
+  cell_frame::CellFrame,
   child_names::ChildNames,
   clock_generation::ClockGeneration,
   dispatcher_execution_context::DispatcherExecutionContext,
@@ -60,11 +62,13 @@ use super::{
   executor_id::ExecutorId,
   fsm_timers::{FsmScheduledTimer, FsmTimerSlot},
   internal_task_executor::{DeferredCompletionGuard, InternalTaskExecutor},
+  not_influence_registry::NotInfluenceRegistry,
   receive_timeout::{ReceiveTimeoutIndex, ReceiveTimeoutIndexed},
   reply_address::ScatterGatherTimeout,
   routing::DeferredPool,
   supervision_sends::SupervisionSends,
   system_lifecycle::{Guardian, SystemGuardianPhase, SystemLifecycle, TerminationOrder},
+  timer_floor::TimerFloor,
   user_guardian_sender_generation::UserGuardianSenderGeneration,
   user_guardian_watch_delivery::UserGuardianWatchDelivery,
 };
@@ -265,6 +269,7 @@ pub(super) struct ActorEntry {
   pub(super) deferred_pool: Option<DeferredPool>,
   child_names: ChildNames,
   pub(super) dispatcher_id: Option<String>,
+  pub(super) activity: Arc<CellActivity>,
 }
 
 /// What a parent waits for its dying children for (Pekko's
@@ -921,8 +926,10 @@ pub(super) struct ExecutorState {
   /// The watchers of a watched actor without a cell: its `watched_by` table.
   non_cell_watched_by: Vec<(ActorRef, ActorRef)>,
   function_refs: Vec<ActorRef>,
-  pub(super) catcher: Option<Arc<dyn FailureCatcher>>,
   pub(super) event_stream: Option<EventStream>,
+  /// The frames of hooks and of the deliveries the executor runs outside a
+  /// cell's `receive`; a message a cell receives is counted in its
+  /// `CellActivity` instead.
   running: Vec<ActorKey>,
   termination_callbacks: Vec<TerminationCallback>,
   termination_callback_queue: VecDeque<(ActorRef, Vec<TerminationCallback>)>,
@@ -1002,6 +1009,9 @@ pub(super) struct ExecutorState {
   pub(super) fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   pub(super) scatter_gather_timeouts: BTreeMap<(Duration, ScatterGatherTimeoutKey), ScatterGatherTimeout>,
   pub(super) scatter_gather_timeout_deadlines: BTreeMap<ScatterGatherTimeoutKey, Duration>,
+  /// Lowered by every timer put in `receive_timeout_index`,
+  /// `fsm_timer_index`, or `scatter_gather_timeouts`.
+  pub(super) timer_floor: Arc<TimerFloor>,
   /// The keys of the scatter-gather deadlines the system's termination
   /// discarded before they were due, which never run. Cancelling one still
   /// succeeds, so that a reply or a stop can end its reply address, as Pekko's
@@ -1098,6 +1108,20 @@ impl ExecutorState {
     .map(|((deadline, _), timer)| (deadline, timer))
   }
 
+  /// Returns whether the actor of `key` runs a frame: a hook or a message
+  /// delivery has its cell out of the mailbox.
+  fn runs_frame(&self, key: ActorKey) -> bool {
+    self.running.contains(&key) || self.actors.get(&key).is_some_and(|entry| entry.activity.runs_frame())
+  }
+
+  /// Returns the next timer, setting the floor of the deadlines to its
+  /// deadline in the same section.
+  fn next_timer_to_floor(&mut self) -> Option<(Duration, ExecutorTimer)> {
+    let next = self.next_timer();
+    self.timer_floor.set(next.as_ref().map(|&(deadline, _)| deadline));
+    next
+  }
+
   fn replace_user_guardian_failure_sender(&mut self, sender: &ActorRef) -> Option<ActorRef> {
     self.user_guardian_sender_generation.advance();
     self.user_guardian_last_sender.replace(sender.clone())
@@ -1156,7 +1180,11 @@ pub(crate) struct SharedTables {
   dispatcher_task_executor: Arc<DispatcherTaskExecutor>,
   pub(super) dispatcher_execution_context: Arc<DispatcherExecutionContext>,
   internal_task_executor: Arc<InternalTaskExecutor>,
-  pub(super) not_influence_receive_timeout: Arc<LockCell<BTreeSet<TypeId>>>,
+  pub(super) not_influence_receive_timeout: Arc<NotInfluenceRegistry>,
+  timer_floor: Arc<TimerFloor>,
+  /// The system's failure catcher, under a lock of its own so that a
+  /// message delivery reads it without the executor's lock.
+  catcher: LockCell<Option<Arc<dyn FailureCatcher>>>,
   pub(super) routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
   fatal_error_settings: FatalErrorSettings,
@@ -1298,6 +1326,7 @@ impl Executor {
       Arc::downgrade(&manual),
       Arc::downgrade(&dispatcher_task_executor),
     );
+    let timer_floor = Arc::new(TimerFloor::new());
     let state = ExecutorState {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
@@ -1306,7 +1335,6 @@ impl Executor {
       non_cell_watching: Vec::new(),
       non_cell_watched_by: Vec::new(),
       function_refs,
-      catcher: failure_catcher,
       event_stream: None,
       running: Vec::new(),
       termination_callbacks: Vec::new(),
@@ -1361,6 +1389,7 @@ impl Executor {
       fsm_state_extra_slots: BTreeMap::new(),
       scatter_gather_timeouts: BTreeMap::new(),
       scatter_gather_timeout_deadlines: BTreeMap::new(),
+      timer_floor: Arc::clone(&timer_floor),
       discarded_scatter_gather_timeouts: BTreeSet::new(),
       #[cfg(feature = "blocking-api")]
       system_bound_deadlines: Vec::new(),
@@ -1432,11 +1461,9 @@ impl Executor {
         dispatcher_task_executor,
         dispatcher_execution_context,
         internal_task_executor,
-        not_influence_receive_timeout: Arc::new(LockCell::new(
-          SpinLockFactory.new_lock(),
-          "SharedTables::not_influence_receive_timeout",
-          BTreeSet::new(),
-        )),
+        not_influence_receive_timeout: Arc::new(NotInfluenceRegistry::new()),
+        timer_floor,
+        catcher: LockCell::new(SpinLockFactory.new_lock(), "SharedTables::catcher", failure_catcher),
         routes_closed,
         fatal: AtomicBool::new(false),
         fatal_error_settings,
@@ -2384,7 +2411,12 @@ impl SharedTables {
   }
 
   pub(crate) fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
-    self.inner.with(|state| state.catcher.clone())
+    self.catcher.with(|catcher| catcher.clone())
+  }
+
+  /// Returns whether a failure catcher is set.
+  pub(super) fn has_failure_catcher(&self) -> bool {
+    self.catcher.with(|catcher| catcher.is_some())
   }
 
   /// Returns the identifier of an actor about to be created at `path`: the
@@ -2409,7 +2441,7 @@ impl SharedTables {
   #[cfg(feature = "test-support")]
   pub(crate) fn clear_failure_catcher(&self) {
     self.scheduler.clear_failure_catcher();
-    let previous = self.inner.with(|s| s.catcher.take());
+    let previous = self.catcher.with(Option::take);
     drop(previous);
   }
 
@@ -2477,11 +2509,20 @@ impl SharedTables {
   }
 
   /// Fires the actor and scatter-gather timers that are due.
+  ///
+  /// The floor of the deadlines is read first, so that a look that finds
+  /// nothing due takes no lock.
   pub(super) fn fire_due_timers(&self) {
-    let Some(mut next) = self.inner.with(|state| state.next_timer()) else {
+    if self.timer_floor.is_empty() {
+      return;
+    }
+    let Some(now) = self.now_opt() else {
       return;
     };
-    let Some(now) = self.now_opt() else {
+    if !self.timer_floor.may_be_due(now) {
+      return;
+    }
+    let Some(mut next) = self.inner.with(ExecutorState::next_timer_to_floor) else {
       return;
     };
     loop {
@@ -2503,7 +2544,7 @@ impl SharedTables {
           }
         },
       }
-      let Some(timer) = self.inner.with(|state| state.next_timer()) else {
+      let Some(timer) = self.inner.with(ExecutorState::next_timer_to_floor) else {
         return;
       };
       next = timer;
@@ -2591,7 +2632,8 @@ impl SharedTables {
   /// straight to `system.eventStream` goes through
   /// [`Self::publish_failure_event`] instead, which drops nothing.
   fn publish_as_cell<E: LogEvent + Clone + Send + Sync + 'static>(&self, event: E) {
-    let (stream, catcher) = self.inner.with(|s| (s.event_stream.clone(), s.catcher.clone()));
+    let stream = self.inner.with(|s| s.event_stream.clone());
+    let catcher = self.failure_catcher();
     if let Some(stream) = stream {
       match catcher {
         | Some(catcher) => {
@@ -3113,7 +3155,7 @@ impl SharedTables {
     if let Some(identify) = message.downcast_ref::<Identify>() {
       let mut identity =
         Some(Message::new(ActorIdentity::from_message(identify.message_id().clone(), Some(guardian.clone()))));
-      let catcher = self.inner.with(|s| s.catcher.clone());
+      let catcher = self.failure_catcher();
       let outcome = match catcher.as_deref() {
         | Some(catcher) => catcher.run(&mut || {
           if let Some(identity) = identity.take() {
@@ -3661,7 +3703,8 @@ impl SharedTables {
     let deferred = origin.is_deferred();
     let log_class = props.actor_log_class();
     let dispatcher_id = props.dispatcher().map(str::to_string);
-    let cell = ActorCell::pending(self_ref.clone(), Some(parent.clone()), props, capacities);
+    let activity = Arc::new(CellActivity::new());
+    let cell = ActorCell::pending(self_ref.clone(), Some(parent.clone()), props, capacities, Arc::clone(&activity));
     #[cfg(feature = "test-support")]
     let cell = cell.with_strategy(strategy.clone());
     mailbox.put_back_cell(Box::new(cell));
@@ -3674,6 +3717,7 @@ impl SharedTables {
       deferred_pool: None,
       child_names: ChildNames::default(),
       dispatcher_id,
+      activity,
     };
     self.tree.insert_cell(&parent_path, label.clone(), self_ref.clone());
     let parent_mailbox =
@@ -3820,7 +3864,8 @@ impl SharedTables {
     }
     let log_class = props.actor_log_class();
     let dispatcher_id = props.dispatcher().map(str::to_string);
-    let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, capacities);
+    let activity = Arc::new(CellActivity::new());
+    let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, capacities, Arc::clone(&activity));
     #[cfg(feature = "test-support")]
     let cell = cell.with_strategy(strategy.clone());
     mailbox.put_back_cell(Box::new(cell));
@@ -3833,6 +3878,7 @@ impl SharedTables {
       deferred_pool: None,
       child_names: ChildNames::default(),
       dispatcher_id,
+      activity,
     };
     // Hold only THIS new CallingThread test actor's `ctdLock` across name
     // publication until `ActorHandle` attachment and `Create` enqueue finish,
@@ -4314,7 +4360,7 @@ impl SharedTables {
         };
       }
     }
-    let catcher = self.inner.with(|s| s.catcher.clone());
+    let catcher = self.failure_catcher();
     let frame = self.enter_frame(target);
     let (outcome, _sender, death_pact) = cell.receive(self, message, sender, catcher.as_deref());
     let outcome = match (outcome, death_pact) {
@@ -4516,7 +4562,7 @@ impl SharedTables {
   #[cfg(feature = "test-support")]
   fn is_running(&self, target: &ActorRef) -> bool {
     let key = target.key();
-    self.inner.with(|s| s.running.contains(&key))
+    self.inner.with(|s| s.runs_frame(key))
   }
 
   /// Handles a system message in the run of `cell` (Pekko's
@@ -4837,7 +4883,7 @@ impl SharedTables {
   /// Builds the instance of `cell` and runs its `pre_start` under the catcher.
   fn create_now(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
     let self_ref = cell.self_ref();
-    let catcher = self.inner.with(|s| s.catcher.clone());
+    let catcher = self.failure_catcher();
     let mut stack = cell.take_stack();
     let mut local = cell.take_local_state();
     local.reset_incarnation();
@@ -4865,7 +4911,7 @@ impl SharedTables {
           }
         },
         | Err(message) => {
-          let has_catcher = self.inner.with(|s| s.catcher.is_some());
+          let has_catcher = self.has_failure_catcher();
           if has_catcher {
             cell.local.reset_incarnation();
             self.clear_receive_timeout(self_ref.key());
@@ -5320,8 +5366,8 @@ impl SharedTables {
     let parent_key = parent.key();
     // An outer hook on the same parent (a calling-thread actor stopped from its
     // hook ends here, #259) keeps what it recorded: its record is put back.
-    let (outer_refused, catcher) =
-      self.inner.with(|s| (s.hook_child_creation_refused.remove(&parent_key), s.catcher.clone()));
+    let outer_refused = self.inner.with(|s| s.hook_child_creation_refused.remove(&parent_key));
+    let catcher = self.failure_catcher();
     let frame = self.enter_frame(&parent);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let outcome = {
@@ -5373,16 +5419,17 @@ impl SharedTables {
     let user_key = user.key();
     // An outer hook on the user guardian keeps what it recorded, as in
     // `run_child_terminated_hook`.
-    let (outer_refused, recorded_sender, strategy, catcher) = self.inner.with(|s| {
+    let (outer_refused, recorded_sender, strategy) = self.inner.with(|s| {
       if !s.guardian_strategy.has_child_terminated() {
-        return (false, None, None, None);
+        return (false, None, None);
       }
       let outer_refused = s.hook_child_creation_refused.remove(&user_key);
-      (outer_refused, s.user_guardian_last_sender.clone(), Some(s.guardian_strategy.clone()), s.catcher.clone())
+      (outer_refused, s.user_guardian_last_sender.clone(), Some(s.guardian_strategy.clone()))
     });
     let Some(strategy) = strategy else {
       return;
     };
+    let catcher = self.failure_catcher();
     let siblings = self.top_level_actors();
     let mut stack = BehaviorStack::new();
     let mut local = super::actor_cell::CellLocalState::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited));
@@ -5433,7 +5480,7 @@ impl SharedTables {
     let mut local = cell.take_local_state();
     local.cancel_all_timers();
     let frame = self.enter_frame(&self_ref);
-    let catcher = self.inner.with(|s| s.catcher.clone());
+    let catcher = self.failure_catcher();
     let ran = {
       let mut context = ActorContext::new(&self_ref, hook_sender, self, &mut stack, &mut local);
       run_actor_hook(catcher.as_deref(), false, || cell.post_stop_with_context(&mut context))
@@ -5771,7 +5818,7 @@ impl SharedTables {
     let mut owed = false;
     let outcome = execution_host::catch_unwind(|| {
       let mut driver = TerminationCallbackDriver { shared: self, owed: &mut owed, armed: true };
-      let catcher = self.inner.with(|s| s.catcher.clone());
+      let catcher = self.failure_catcher();
       let mut first_failure = ForgetFailureOnUnwind(None);
       while let Some((target, callbacks)) = self.inner.with(|s| {
         let next = s.termination_callback_queue.pop_front();
@@ -5868,7 +5915,7 @@ impl SharedTables {
   /// not describe it. A description that panics under the catcher leaves the
   /// error undescribed instead of unwinding through the caller.
   pub(crate) fn describe_failure(&self, error: &ActorError) -> Option<ActorError> {
-    let catcher = self.inner.with(|s| s.catcher.clone());
+    let catcher = self.failure_catcher();
     let Some(catcher) = catcher else {
       return error.described_by(&self.failure_descriptions);
     };
@@ -6785,25 +6832,18 @@ impl SharedTables {
     if message.is::<PoisonPill>() {
       return self.invoke_poison_pill(cell, mailbox);
     }
-    let key = cell.key();
-    let influences = !self.is_not_influence_receive_timeout(&message);
-    let timeout_before = self.receive_timeout_before(key, influences);
-    let catcher = self.inner.with(|s| {
-      s.running.push(key);
-      s.catcher.clone()
-    });
-    let frame = FrameGuard { shared: self, key };
+    let payload_type = message.payload_type_id();
+    let timeout_begun = self.receive_timeout_begin(cell, Some(payload_type));
+    let catcher = self.failure_catcher();
     let failed_type = message.payload_type_name();
     let failed_payload = cell.retains_message_during_receive().then(|| message.clone());
     let (outcome, sender, death_pact) = if let Some(identify) = message.downcast_ref::<Identify>() {
+      let _frame = CellFrame::enter(cell.activity());
       Self::invoke_identify(cell, identify, sender, catcher.as_deref())
     } else {
       cell.receive(self, message, sender, catcher.as_deref())
     };
-    drop(frame);
-    if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
-      self.report_receive_timeout_rejection(cell, message);
-    }
+    self.receive_timeout_end(cell, Some(payload_type), timeout_begun);
     self.fire_due_timers();
     match outcome {
       | HookOutcome::Completed => Next::Continue,
@@ -6860,12 +6900,9 @@ impl SharedTables {
       return Some((message, sender));
     };
     let Some(unwrapped) = cell.intercept_timer_msg(&header) else {
-      let key = cell.key();
-      let influences = !self.is_not_influence_receive_timeout(&message);
-      let timeout_before = self.receive_timeout_before(key, influences);
-      if let Err(err_message) = self.receive_timeout_after(key, influences, timeout_before) {
-        self.report_receive_timeout_rejection(cell, err_message);
-      }
+      let payload_type = message.payload_type_id();
+      let timeout_begun = self.receive_timeout_begin(cell, Some(payload_type));
+      self.receive_timeout_end(cell, Some(payload_type), timeout_begun);
       self.fire_due_timers();
       return None;
     };
@@ -6880,7 +6917,7 @@ impl SharedTables {
   /// none.
   #[cfg(feature = "test-support")]
   fn caught_probe_snapshot(&self, cell: &ActorCell) -> Option<Box<dyn Any + Send + Sync>> {
-    match self.inner.with(|s| s.catcher.clone()) {
+    match self.failure_catcher() {
       | Some(catcher) => {
         let mut taken = None;
         match catcher.run(&mut || taken = cell.probe_snapshot()) {
@@ -6895,19 +6932,15 @@ impl SharedTables {
   #[cfg(feature = "test-support")]
   fn invoke_actor_control(&self, cell: &mut ActorCell, message: &Message, control: &ActorControl) -> Next {
     let key = cell.key();
-    let timeout_check = control.check_receive_timeout.then(|| {
-      let influences = !self.is_not_influence_receive_timeout(message);
-      (influences, self.receive_timeout_before(key, influences))
-    });
+    let payload_type = message.payload_type_id();
+    let timeout_check = control.check_receive_timeout.then(|| self.receive_timeout_begin(cell, Some(payload_type)));
     if let Some(handle) = cell.handle().cloned() {
       let snapshot = self.caught_probe_snapshot(cell);
       let setting = self.receive_timeout_setting(key);
       handle.note_probe(control.sequence, snapshot, setting);
     }
-    if let Err(message) =
-      timeout_check.map_or(Ok(()), |(influences, before)| self.receive_timeout_after(key, influences, before))
-    {
-      self.report_receive_timeout_rejection(cell, message);
+    if let Some(begun) = timeout_check {
+      self.receive_timeout_end(cell, Some(payload_type), begun);
     }
     self.fire_due_timers();
     Next::Continue
@@ -6920,8 +6953,7 @@ impl SharedTables {
     message: Message,
     sender: ActorRef,
   ) -> Next {
-    let key = cell.key();
-    let timeout_before = self.receive_timeout_before(key, true);
+    let timeout_begun = self.receive_timeout_begin(cell, None);
     let message_type = message.payload_type_name();
     cell.set_failed_message(Some(FailedMessage {
       sender,
@@ -6942,9 +6974,7 @@ impl SharedTables {
       escalation: false,
     };
     self.handle_invoke_failure(cell, mailbox, failure, &[]);
-    if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
-      self.report_receive_timeout_rejection(cell, message);
-    }
+    self.receive_timeout_end(cell, None, timeout_begun);
     self.fire_due_timers();
     Next::Continue
   }
@@ -7009,12 +7039,9 @@ impl SharedTables {
   }
 
   fn invoke_poison_pill(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) -> Next {
-    let key = cell.key();
-    let timeout_before = self.receive_timeout_before(key, true);
+    let timeout_begun = self.receive_timeout_begin(cell, None);
     mailbox.system_enqueue(SystemMessage::Terminate).ok();
-    if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
-      self.report_receive_timeout_rejection(cell, message);
-    }
+    self.receive_timeout_end(cell, None, timeout_begun);
     self.fire_due_timers();
     Next::Continue
   }
@@ -7046,13 +7073,11 @@ impl SharedTables {
     let Some(notice) = message.downcast_ref::<Terminated>() else {
       return Some(message);
     };
-    let key = cell.key();
-    let timeout_before = self.receive_timeout_before(key, true);
-    match cell.death_watch_mut().take_terminated(&notice.target().watch_key()) {
+    let watch_key = notice.target().watch_key();
+    let timeout_begun = self.receive_timeout_begin(cell, None);
+    match cell.death_watch_mut().take_terminated(&watch_key) {
       | None => {
-        if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
-          self.report_receive_timeout_rejection(cell, message);
-        }
+        self.receive_timeout_end(cell, None, timeout_begun);
         self.fire_due_timers();
         None
       },
@@ -7700,7 +7725,8 @@ impl SharedTables {
   /// the caller; the mark set before the call keeps a later recovery from
   /// trying again and keeps the unwind from counting as fatal.
   fn close_boundary_once(&self) {
-    let (first, catcher) = self.inner.with(|s| (s.lifecycle.claim_boundary_close(), s.catcher.clone()));
+    let first = self.inner.with(|s| s.lifecycle.claim_boundary_close());
+    let catcher = self.failure_catcher();
     if !first {
       return;
     }
@@ -7906,7 +7932,7 @@ impl SharedTables {
     self.inner.with(|s| {
       s.function_refs.contains(target)
         || s.waiting_function_refs.contains(target)
-        || s.running.contains(&key)
+        || s.runs_frame(key)
         || s.ref_parents.iter().any(|entry| &entry.parent == target && entry.is_terminating())
     })
   }
@@ -7918,7 +7944,7 @@ impl SharedTables {
       s.actors
         .values()
         .filter(|entry| entry.self_ref.has_path(path))
-        .map(|entry| (entry.self_ref.clone(), Arc::clone(&entry.mailbox), s.running.contains(&entry.self_ref.key())))
+        .map(|entry| (entry.self_ref.clone(), Arc::clone(&entry.mailbox), s.runs_frame(entry.self_ref.key())))
         .collect()
     });
     candidates.into_iter().find(|(_, mailbox, running)| *running || mailbox.has_cell()).map(|(self_ref, _, _)| self_ref)
@@ -8640,7 +8666,7 @@ impl SharedTables {
     child: &ActorRef,
     cause: &FailureCause,
   ) -> Result<Directive, DeciderFailure> {
-    let catcher = self.inner.with(|s| s.catcher.clone());
+    let catcher = self.failure_catcher();
     let Some(catcher) = catcher else {
       return Ok(strategy.decide_for_child(child, cause));
     };
@@ -8747,7 +8773,7 @@ impl SharedTables {
     }
     self.unstash_cell(cell);
     let reason = Self::restart_reason(&target, &cause);
-    let catcher = self.inner.with(|s| s.catcher.clone());
+    let catcher = self.failure_catcher();
     let mut old_stack = cell.take_stack();
     let mut local = cell.take_local_state();
     local.cancel_all_timers();
@@ -8819,7 +8845,7 @@ impl SharedTables {
   fn fail_unsuspended_restart(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
     let message =
       format!("assertion failed: mailbox must be suspended during restart, status={}", mailbox.current_status());
-    assert!(!self.inner.with(|s| s.catcher.is_none()), "{message}");
+    assert!(self.has_failure_catcher(), "{message}");
     let failure = Failure {
       child: cell.self_ref(),
       kind: FailureKind::NonException,
@@ -8848,7 +8874,7 @@ impl SharedTables {
     let old_stack = cell.take_stack();
     let mut local = cell.take_local_state();
     local.reset_incarnation();
-    let catcher = self.inner.with(|s| s.catcher.clone());
+    let catcher = self.failure_catcher();
     let mut stack = BehaviorStack::new();
     let frame = self.enter_frame(&target);
     let dead_letters = self.dead_letters();
@@ -8871,7 +8897,7 @@ impl SharedTables {
           }
         },
         | Err(message) => {
-          let has_catcher = self.inner.with(|s| s.catcher.is_some());
+          let has_catcher = self.has_failure_catcher();
           if has_catcher {
             cell.mark_failed_fatally();
             cell.set_failed_message(None);
@@ -8998,7 +9024,7 @@ impl SharedTables {
       return Ok(true);
     }
     let cause = Self::failure_cause(failure);
-    let catcher = self.inner.with(|s| s.catcher.clone());
+    let catcher = self.failure_catcher();
     let Some(catcher) = catcher else {
       return Ok(strategy.should_log_failure(&cause));
     };
@@ -9436,7 +9462,7 @@ impl Executor {
     };
     executor.finish_fatal_termination();
     executor.finish_if_ready();
-    let (callbacks, catcher, pending_completion, callback_failure) = executor.inner.with(|s| {
+    let (callbacks, pending_completion, callback_failure) = executor.inner.with(|s| {
       let outermost = match s.lend_depth.get_mut(&context) {
         | Some(depth) if *depth > 1 => {
           *depth -= 1;
@@ -9449,11 +9475,11 @@ impl Executor {
       };
       let callback_failure = if outermost { s.termination_callback_failures.remove(&context) } else { None };
       let callbacks = mem::take(&mut s.drained_system_callbacks);
-      let catcher = s.catcher.clone();
       let pending_completion = s.lifecycle.take_deferred_completion();
-      (callbacks, catcher, pending_completion, callback_failure)
+      (callbacks, pending_completion, callback_failure)
     });
     failure_on_unwind.disarm();
+    let catcher = if callbacks.is_empty() { None } else { executor.failure_catcher() };
     let pending_completion = if pending_completion {
       Some((Arc::clone(&executor.reservations), executor.termination.clone(), executor.termination_outcome()))
     } else {

@@ -52,6 +52,7 @@ impl ExecutorState {
       if let Some((deadline, _)) = state.scheduled() {
         self.timer_seq += 1;
         let seq = self.timer_seq;
+        self.timer_floor.lower(deadline);
         self.receive_timeout_index.insert((deadline, seq), (key, state.version()));
         self.receive_timeout_indexed.insert(key, (deadline, seq));
       }
@@ -91,14 +92,26 @@ impl SharedTables {
   /// Registers a payload type whose messages do not influence the receive
   /// timeout, as `register_dead_letter_suppression` does for its table.
   pub(crate) fn register_not_influence_receive_timeout(&self, id: TypeId) {
-    self.not_influence_receive_timeout.with(|table| table.insert(id));
+    self.not_influence_receive_timeout.register(id);
   }
 
   /// Returns whether `message` does not influence the receive timeout.
+  #[cfg(feature = "test-support")]
   pub(crate) fn is_not_influence_receive_timeout(&self, message: &Message) -> bool {
-    message.is::<Identify>()
-      || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
-      || self.not_influence_receive_timeout.with(|table| table.contains(&message.payload_type_id()))
+    Self::is_not_influence_kind(message) || self.not_influence_receive_timeout.contains(message.payload_type_id())
+  }
+
+  /// Returns whether a message whose payload is of `payload_type` influences
+  /// the receive timeout of `cell`'s actor, looking the registered types up
+  /// in the cell's own snapshot.
+  fn influences_receive_timeout(&self, cell: &mut ActorCell, payload_type: TypeId) -> bool {
+    !(payload_type == TypeId::of::<Identify>()
+      || payload_type == TypeId::of::<NotInfluenceReceiveTimeoutTimerMsg>()
+      || self.not_influence_receive_timeout.contains_in(cell.not_influence_snapshot(), payload_type))
+  }
+
+  fn is_not_influence_kind(message: &Message) -> bool {
+    message.is::<Identify>() || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
   }
 
   /// Returns a shared predicate checking whether a user message does not
@@ -106,15 +119,57 @@ impl SharedTables {
   pub(crate) fn not_influence_check(&self) -> Arc<dyn Fn(&Message) -> bool + Send + Sync> {
     let registry = Arc::clone(&self.not_influence_receive_timeout);
     Arc::new(move |message: &Message| {
-      message.is::<Identify>()
-        || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
-        || registry.with(|table| table.contains(&message.payload_type_id()))
+      Self::is_not_influence_kind(message) || registry.contains(message.payload_type_id())
     })
+  }
+
+  /// Runs `cancelReceiveTimeoutIfNeeded` before `cell` handles a message
+  /// whose payload is of `payload_type`, or one that always influences the
+  /// timeout when it is `None`, and returns what
+  /// [`receive_timeout_end`](Self::receive_timeout_end) compares against. An
+  /// actor that never set a receive timeout has nothing to cancel, so no
+  /// table is read for it.
+  pub(super) fn receive_timeout_begin(
+    &self,
+    cell: &mut ActorCell,
+    payload_type: Option<TypeId>,
+  ) -> Option<(bool, u32)> {
+    if !cell.activity().receive_timeout_set() {
+      return None;
+    }
+    let influences = payload_type.is_none_or(|payload_type| self.influences_receive_timeout(cell, payload_type));
+    Some((influences, self.receive_timeout_before(cell.key(), influences)))
+  }
+
+  /// Runs `checkReceiveTimeoutIfNeeded` after `cell` handled the message
+  /// [`receive_timeout_begin`](Self::receive_timeout_begin) began, given what
+  /// it returned. A handler that set the timeout for the first time is
+  /// checked as one that changed the version from 0, as an actor without
+  /// state reads.
+  pub(super) fn receive_timeout_end(
+    &self,
+    cell: &mut ActorCell,
+    payload_type: Option<TypeId>,
+    begun: Option<(bool, u32)>,
+  ) {
+    let (influences, before) = match begun {
+      | Some(begun) => begun,
+      | None if cell.activity().receive_timeout_set() => {
+        (payload_type.is_none_or(|payload_type| self.influences_receive_timeout(cell, payload_type)), 0)
+      },
+      | None => return,
+    };
+    if let Err(rejection) = self.receive_timeout_after(cell.key(), influences, before) {
+      self.report_receive_timeout_rejection(cell, rejection);
+    }
   }
 
   /// Records the receive timeout `key`'s actor set last.
   pub(crate) fn set_receive_timeout(&self, key: ActorKey, timeout: ReceiveTimeoutSetting) {
     self.inner.with(|s| {
+      if let Some(entry) = s.actors.get(&key) {
+        entry.activity.note_receive_timeout_set();
+      }
       match s.receive_timeouts.get_mut(&key) {
         | Some(state) => state.set_receive_timeout(timeout),
         | None => {
@@ -133,7 +188,7 @@ impl SharedTables {
 
   /// Runs `cancelReceiveTimeoutIfNeeded` for the handling of one message
   /// of `key`'s actor and returns the version from before the handling.
-  pub(super) fn receive_timeout_before(&self, key: ActorKey, influences: bool) -> u32 {
+  fn receive_timeout_before(&self, key: ActorKey, influences: bool) -> u32 {
     self.inner.with(|s| {
       let version = match s.receive_timeouts.get_mut(&key) {
         | Some(state) => {
@@ -150,7 +205,7 @@ impl SharedTables {
   }
 
   /// Runs `checkReceiveTimeoutIfNeeded` after one handling of `key`'s actor.
-  pub(super) fn receive_timeout_after(&self, key: ActorKey, influences: bool, before: u32) -> Result<(), String> {
+  fn receive_timeout_after(&self, key: ActorKey, influences: bool, before: u32) -> Result<(), String> {
     let (present, changed) = self.inner.with(|s| {
       let changed = s.receive_timeouts.get(&key).map_or(0, |state| state.version()) != before;
       (s.receive_timeouts.contains_key(&key), changed)
@@ -235,8 +290,7 @@ impl SharedTables {
   /// Reports a receive timeout the scheduler rejected after `cell` handled
   /// a message.
   pub(super) fn report_receive_timeout_rejection(&self, cell: &ActorCell, message: String) {
-    let has_catcher = self.inner.with(|s| s.catcher.is_some());
-    if has_catcher {
+    if self.has_failure_catcher() {
       self.publish_child_failure(&cell.self_ref(), ILLEGAL_ARGUMENT_CAUSE, Some(&message), None);
     } else {
       panic!("{message}");

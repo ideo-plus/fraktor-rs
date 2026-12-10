@@ -92,6 +92,7 @@ struct Traces {
   drifting_occurrence: Vec<Trace>,
   unrounded_receive_timeout: Vec<Trace>,
   stale_clock_reading: Vec<Trace>,
+  stale_floor: Vec<Trace>,
   unbounded_receive_timeout: Vec<Trace>,
   default_tick_limit: Vec<Trace>,
 }
@@ -451,6 +452,7 @@ fn executor_timer_deadline_rejects_each_mutant() {
     ("drifting_occurrence", traces.drifting_occurrence, None),
     ("unrounded_receive_timeout", traces.unrounded_receive_timeout, Some("probe: receive")),
     ("stale_clock_reading", traces.stale_clock_reading, Some("clock switch tick:")),
+    ("stale_floor", traces.stale_floor, None),
     ("unbounded_receive_timeout", traces.unbounded_receive_timeout, Some("reservation of ")),
     ("default_tick_limit", traces.default_tick_limit, Some("reservation of ")),
   ] {

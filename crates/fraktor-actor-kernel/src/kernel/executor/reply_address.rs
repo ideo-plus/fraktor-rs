@@ -56,6 +56,7 @@ impl ExecutorState {
       let remaining = deadline.saturating_sub(previous_now);
       let deadline = installed_now.saturating_add(remaining);
       self.scatter_gather_timeout_deadlines.insert(key, deadline);
+      self.timer_floor.lower(deadline);
       self.scatter_gather_timeouts.insert((deadline, key), expire);
     }
   }
@@ -87,6 +88,7 @@ impl SharedTables {
         state.timer_seq += 1;
         let key = ScatterGatherTimeoutKey::new(state.timer_seq);
         state.scatter_gather_timeout_deadlines.insert(key, deadline);
+        state.timer_floor.lower(deadline);
         let dropped = state.scatter_gather_timeouts.insert((deadline, key), expire);
         Ok((key, dropped))
       });
@@ -219,7 +221,8 @@ impl SharedTables {
   pub(super) fn end_reply_deadlines_at_termination(&self) {
     let pending = self.inner.with(|state| !state.scatter_gather_timeouts.is_empty());
     let now = if pending { self.now_opt() } else { None };
-    let (due, discarded, catcher) = self.inner.with(|state| {
+    let catcher = self.failure_catcher();
+    let (due, discarded) = self.inner.with(|state| {
       state.scatter_gather_timeout_deadlines.clear();
       let mut due = Vec::new();
       let mut discarded = Vec::new();
@@ -231,7 +234,7 @@ impl SharedTables {
           discarded.push(expire);
         }
       }
-      (due, discarded, state.catcher.clone())
+      (due, discarded)
     });
     drop(discarded);
     #[cfg(feature = "blocking-api")]

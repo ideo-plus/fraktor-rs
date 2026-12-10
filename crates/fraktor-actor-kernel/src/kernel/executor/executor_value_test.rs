@@ -100,7 +100,7 @@ impl Executor {
 impl SharedTables {
   pub(crate) fn set_failure_catcher(&self, catcher: Arc<dyn FailureCatcher>) {
     self.scheduler.set_failure_catcher(Some(Arc::clone(&catcher)));
-    let previous = self.inner.with(|s| s.catcher.replace(catcher));
+    let previous = self.catcher.with(|slot| slot.replace(catcher));
     drop(previous);
   }
 }
@@ -549,6 +549,30 @@ fn an_expired_gather_reply_address_releases_the_request() {
   *clock.0.lock().unwrap() = Duration::from_secs(15);
   executor.fire_due_timers();
   assert!(executor.earliest_timer_deadline().is_none(), "the deadline ran");
+  assert!(pending.upgrade().is_none(), "the expired reply address no longer holds the request");
+  drop(replier);
+}
+
+// A clock switch moves a gather deadline earlier; the look for due timers
+// still finds it at its rebased deadline (#2322).
+#[test]
+fn a_gather_deadline_moved_earlier_by_a_clock_switch_still_expires() {
+  use crate::kernel::routing::{ScatterGatherReply, ScatterGatherRequest};
+
+  let executor = death_watch_executor();
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_secs(100)))));
+  let request = Arc::new(ScatterGatherRequest::new(executor.dead_letters()));
+  let pending = Arc::downgrade(&request);
+  let replier =
+    ScatterGatherReply::start(&executor.shared_arc(), &request, Duration::from_secs(5), String::from("worker"), "work")
+      .unwrap();
+  drop(request);
+
+  let switched = Arc::new(ControlledClock(Mutex::new(Duration::ZERO)));
+  executor.set_clock(switched.clone());
+  *switched.0.lock().unwrap() = Duration::from_secs(6);
+  executor.fire_due_timers();
+  assert!(executor.earliest_timer_deadline().is_none(), "the rebased deadline ran");
   assert!(pending.upgrade().is_none(), "the expired reply address no longer holds the request");
   drop(replier);
 }
@@ -9901,8 +9925,8 @@ mod stage4c2_tests {
       panic!("actor B did not enter receive before timeout: {error}");
     }
 
-    // The running set holds the key of each actor whose frame is open.
-    let is_running = |actor: &ActorRef| shared.inner.with(|s| s.running.contains(&actor.key()));
+    // An actor runs a frame while its delivery is open.
+    let is_running = |actor: &ActorRef| shared.inner.with(|s| s.runs_frame(actor.key()));
 
     // Actor A exits first while Actor B is still running.
     a_release_tx.send(()).expect("actor A must be waiting for release");
