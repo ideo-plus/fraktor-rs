@@ -59,6 +59,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «TypedSupervise» {}
 
+@[default_target] lean_lib «TypedLogLevel» {}
+
 @[default_target] lean_lib «TypedInterceptor» {}
 
 lean_lib «RoundUpModel» {}

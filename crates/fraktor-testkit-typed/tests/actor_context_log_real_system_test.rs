@@ -26,12 +26,15 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
-  actor::actor_ref::ActorRef as ClassicActorRef,
-  actor::logging::{
-    ActorLogClass, Debug, Error, Info, LogEvent, LogLevel as KernelLogLevel, LoggingFilter, LoggingFilterSetup, Warning,
+  actor::{
+    actor_ref::ActorRef as ClassicActorRef,
+    logging::{
+      ActorLogClass, Debug, Error, Info, LogEvent, LogLevel as KernelLogLevel, LoggingFilter, LoggingFilterSetup,
+      Warning,
+    },
+    setup::ActorSystemSetup,
+    supervision::{ActorError, FailureCause},
   },
-  actor::setup::ActorSystemSetup,
-  actor::supervision::{ActorError, FailureCause},
   event::EventClass,
   message::Message,
 };
@@ -39,7 +42,7 @@ use fraktor_actor_typed::{
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   behavior::{Behaviors, Signal},
-  logging::LogLevel as TypedLogLevel,
+  logging::{LogLevel as TypedLogLevel, TraceLogEvent},
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, TestException};
 
@@ -121,6 +124,15 @@ fn typed_context_log_supports_all_levels_markers_causes_and_mdc() {
         },
         | "warn-marker" => ctx.log().log_with_marker(TypedLogLevel::Warn, "M_WARN", "warn-marked"),
         | "debug-marker" => ctx.log().log_with_marker(TypedLogLevel::Debug, "M_DBG", "dbg-marked"),
+        | "trace-marker" => ctx.log().log_with_marker(TypedLogLevel::Trace, "M_TRC", "trc-marked"),
+        | "trace-cause" => {
+          ctx.log().log(
+            TypedLogLevel::Trace,
+            "trc-cause-msg",
+            Some(FailureCause::from(ActorError::from(TestException::new("t")))),
+            None,
+          );
+        },
         | _ => ctx.log().info(&kind),
       }
       Behaviors::same()
@@ -155,6 +167,14 @@ fn typed_context_log_supports_all_levels_markers_causes_and_mdc() {
 
   LoggingTestKit::debug("dbg-marked").with_custom(|event| event.marker() == Some("M_DBG")).expect(kit.system(), || {
     actor.tell("debug-marker".to_owned());
+  });
+
+  LoggingTestKit::trace("trc-marked").with_custom(|event| event.marker() == Some("M_TRC")).expect(kit.system(), || {
+    actor.tell("trace-marker".to_owned());
+  });
+
+  LoggingTestKit::trace("trc-cause-msg").with_cause::<TestException>().expect(kit.system(), || {
+    actor.tell("trace-cause".to_owned());
   });
 
   kit.shutdown_test_kit();
@@ -207,24 +227,30 @@ fn typed_context_set_logger_name_persists_across_messages_and_post_stop() {
 #[test]
 fn typed_context_log_respects_event_stream_log_level_and_is_enabled() {
   let mut kit = ActorTestKit::new("TypedContextLogFilter");
-  let received: Arc<Mutex<Vec<(KernelLogLevel, String)>>> = Arc::new(Mutex::new(Vec::new()));
+  let received: Arc<Mutex<Vec<(TypedLogLevel, String)>>> = Arc::new(Mutex::new(Vec::new()));
   let captured = Arc::clone(&received);
   let weak = kit.system().classic().downgrade();
   let subscriber = weak.function_ref("filter-sub", move |_: Option<&ClassicActorRef>, message: Message| {
     if let Some(e) = message.downcast_ref::<Error>() {
-      captured.lock().unwrap().push((e.level(), e.message().to_owned()));
+      captured.lock().unwrap().push((TypedLogLevel::Error, e.message().to_owned()));
     } else if let Some(e) = message.downcast_ref::<Warning>() {
-      captured.lock().unwrap().push((e.level(), e.message().to_owned()));
+      captured.lock().unwrap().push((TypedLogLevel::Warn, e.message().to_owned()));
     } else if let Some(e) = message.downcast_ref::<Info>() {
-      captured.lock().unwrap().push((e.level(), e.message().to_owned()));
+      captured.lock().unwrap().push((TypedLogLevel::Info, e.message().to_owned()));
     } else if let Some(e) = message.downcast_ref::<Debug>() {
-      captured.lock().unwrap().push((e.level(), e.message().to_owned()));
+      captured.lock().unwrap().push((TypedLogLevel::Debug, e.message().to_owned()));
+    } else if let Some(e) = message.downcast_ref::<TraceLogEvent>() {
+      captured.lock().unwrap().push((TypedLogLevel::Trace, e.message().to_owned()));
     }
   });
   let event_stream = kit.system().classic().event_stream();
-  for class in
-    [EventClass::of::<Error>(), EventClass::of::<Warning>(), EventClass::of::<Info>(), EventClass::of::<Debug>()]
-  {
+  for class in [
+    EventClass::of::<Error>(),
+    EventClass::of::<Warning>(),
+    EventClass::of::<Info>(),
+    EventClass::of::<Debug>(),
+    EventClass::of::<TraceLogEvent>(),
+  ] {
     event_stream.subscribe(Some(subscriber.clone()), class);
   }
 
@@ -254,7 +280,7 @@ fn typed_context_log_respects_event_stream_log_level_and_is_enabled() {
 
   event_stream.set_log_level(KernelLogLevel::Debug);
   actor.tell(probe.actor_ref().clone());
-  assert_eq!(probe.expect_message((true, true, false)), (true, true, false));
+  assert_eq!(probe.expect_message((true, true, true)), (true, true, true));
 
   let events = received.lock().unwrap().clone();
   event_stream.unsubscribe_all(Some(subscriber));
@@ -271,9 +297,9 @@ fn typed_context_log_respects_event_stream_log_level_and_is_enabled() {
     "debug should be published only under Debug: {events:?}"
   );
   assert_eq!(
-    events.iter().filter(|(_, msg)| msg == "trace-event").count(),
-    0,
-    "trace must not be published on the 4-level kernel stream: {events:?}"
+    events.iter().filter(|(lvl, msg)| *lvl == TypedLogLevel::Trace && msg == "trace-event").count(),
+    1,
+    "trace should be published only under Debug via TraceLogEvent: {events:?}"
   );
 }
 

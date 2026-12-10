@@ -23,9 +23,11 @@ use std::{
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::actor_ref::ActorRef as ClassicActorRef,
-  actor::logging::{Debug, Error, Info, LogEvent, LogLevel as KernelLogLevel, Warning},
-  actor::supervision::{ActorError, FailureCause},
+  actor::{
+    actor_ref::ActorRef as ClassicActorRef,
+    logging::{Debug, Error, Info, LogEvent, LogLevel as KernelLogLevel, Warning},
+    supervision::{ActorError, FailureCause},
+  },
   event::EventClass,
   message::Message,
 };
@@ -33,7 +35,7 @@ use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal},
   context::ActorContext,
-  logging::LogLevel as TypedLogLevel,
+  logging::{LogLevel as TypedLogLevel, TraceLogEvent},
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, TestException};
 use serde::Deserialize;
@@ -142,6 +144,19 @@ fn record_event(event: &dyn LogEvent, actor_path: &str, out: &Arc<Mutex<Vec<Publ
   out.lock().unwrap().push((kernel_level_code(event.level()), logger, marker, has_cause));
 }
 
+fn record_trace_event(event: &TraceLogEvent, actor_path: &str, out: &Arc<Mutex<Vec<PublishedEntry>>>) {
+  if event.log_source() != actor_path {
+    return;
+  }
+  let logger = match event.logger_name() {
+    | Some(name) => name.to_owned(),
+    | None => "default".to_owned(),
+  };
+  let marker = event.marker_name().unwrap_or("").to_owned();
+  let has_cause = event.cause_name().is_some();
+  out.lock().unwrap().push((5, logger, marker, has_cause));
+}
+
 struct Harness {
   kit: ActorTestKit,
   actor: ActorRef<Command>,
@@ -168,13 +183,19 @@ impl Harness {
         record_event(event, &actor_path, &captured);
       } else if let Some(event) = message.downcast_ref::<Debug>() {
         record_event(event, &actor_path, &captured);
+      } else if let Some(event) = message.downcast_ref::<TraceLogEvent>() {
+        record_trace_event(event, &actor_path, &captured);
       }
     });
 
     let event_stream = kit.system().classic().event_stream();
-    for class in
-      [EventClass::of::<Error>(), EventClass::of::<Warning>(), EventClass::of::<Info>(), EventClass::of::<Debug>()]
-    {
+    for class in [
+      EventClass::of::<Error>(),
+      EventClass::of::<Warning>(),
+      EventClass::of::<Info>(),
+      EventClass::of::<Debug>(),
+      EventClass::of::<TraceLogEvent>(),
+    ] {
       event_stream.subscribe(Some(subscriber.clone()), class);
     }
 
@@ -273,4 +294,11 @@ fn actor_context_log_real_system_rejects_ignoring_stream_level() {
   let json = include_str!("actor_context_log_real_system_ignores_stream_level_traces.json");
   let divergence = replay(json).expect_err("ignores_stream_level mutant must diverge from real implementation");
   assert_eq!(divergence.2, "logEvent(Info, \"\", false)");
+}
+
+#[test]
+fn actor_context_log_real_system_rejects_dropping_trace() {
+  let json = include_str!("actor_context_log_real_system_drops_trace_traces.json");
+  let divergence = replay(json).expect_err("drops_trace mutant must diverge from real implementation");
+  assert_eq!(divergence.2, "logEvent(Trace, \"M\", true)");
 }

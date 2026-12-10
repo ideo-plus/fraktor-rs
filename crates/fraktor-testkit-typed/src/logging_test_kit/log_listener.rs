@@ -23,12 +23,15 @@ use std::sync::{
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::actor_ref::ActorRef,
-  actor::actor_system::{ActorSystem, WeakActorSystem},
-  actor::logging::{Debug, Error, Info, Warning},
+  actor::{
+    actor_ref::ActorRef,
+    actor_system::{ActorSystem, WeakActorSystem},
+    logging::{Debug, Error, Info, Warning},
+  },
   event::{EventClass, EventStream},
   message::Message,
 };
+use fraktor_actor_typed::logging::TraceLogEvent;
 
 use crate::logging_test_kit::{armed_filter::ArmedFilter, listener_state::ListenerState};
 
@@ -103,9 +106,13 @@ impl LogListener {
     let name = format!("LoggingTestKit-{}", NEXT_LISTENER.fetch_add(1, Ordering::Relaxed));
     let listener = weak.function_ref(&name, move |_: Option<&ActorRef>, message: Message| receiving.receive(&message));
     let event_stream = system.event_stream();
-    for class in
-      [EventClass::of::<Error>(), EventClass::of::<Warning>(), EventClass::of::<Info>(), EventClass::of::<Debug>()]
-    {
+    for class in [
+      EventClass::of::<Error>(),
+      EventClass::of::<Warning>(),
+      EventClass::of::<Info>(),
+      EventClass::of::<Debug>(),
+      EventClass::of::<TraceLogEvent>(),
+    ] {
       event_stream.subscribe(Some(listener.clone()), class);
     }
     Self { system_key, system: weak, event_stream, listener, state }
