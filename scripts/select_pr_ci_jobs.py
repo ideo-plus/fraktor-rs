@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Select which of the 6 heavy PR CI jobs must run for a pull_request (#2281).
+
+Fail-closed by design: any non-pull_request event, non-main target branch,
+missing/zero base SHA, git diff error, empty file list, or path outside the
+explicitly proven dependency table enables all 6 heavy jobs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable, Iterable
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ZERO_SHA = "0" * 40
+
+HEAVY_JOBS: tuple[str, ...] = (
+    "no-std-reentry",
+    "kernel-no-std",
+    "embedded-link-check",
+    "execution-host-link-check",
+    "fsm-timer-scan-coverage",
+    "condition-one-coverage",
+)
+ALL_JOBS: frozenset[str] = frozenset(HEAVY_JOBS)
+KERNEL_SOURCE_JOBS: frozenset[str] = frozenset({
+    "kernel-no-std",
+    "fsm-timer-scan-coverage",
+    "condition-one-coverage",
+})
+MBT_HEAVY_JOBS: frozenset[str] = frozenset({"kernel-no-std", "no-std-reentry"})
+
+# Ordered path rules evaluated top-to-bottom; first match decides the affected
+# heavy jobs. Any path matching no rule falls through to fail-closed (ALL_JOBS).
+#
+# Dependencies are verified directly from workspace and tools/*/Cargo.toml,
+# tools/kernel-source-tests/src/kernel_src symlink, and include_str! reads:
+# - tools/no-std-reentry-verify -> fraktor-actor-adaptor-std, fraktor-actor-kernel,
+#   fraktor-actor-kernel-domain, fraktor-actor-port, fraktor-actor-typed
+# - tools/kernel-source-tests -> fraktor-actor-kernel (symlink),
+#   fraktor-actor-kernel-domain, fraktor-actor-port, tools/kernel-test-host,
+#   crates/fraktor-actor/tests/*.json (include_str!)
+# - tools/embedded-link-check -> fraktor-actor, fraktor-actor-kernel,
+#   fraktor-actor-kernel-domain, fraktor-actor-port (+ adaptor-* fail-closed)
+# - tools/execution-host-link-check -> fraktor-actor-kernel,
+#   fraktor-actor-kernel-domain, fraktor-actor-port
+PATH_RULES: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
+    # Global fail-closed inputs: root Cargo, toolchain, CI, scripts.
+    (
+        (
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            ".cargo/*",
+            ".github/*",
+            "scripts/*",
+        ),
+        ALL_JOBS,
+    ),
+    # Core crates affecting all 6 heavy jobs directly or transitively.
+    (
+        (
+            "crates/fraktor-actor-port/*",
+            "crates/fraktor-actor-kernel/*",
+            "crates/fraktor-actor-kernel-domain/*",
+        ),
+        ALL_JOBS,
+    ),
+    # Adaptor and bundle crates.
+    (
+        ("crates/fraktor-actor-adaptor-std/*",),
+        frozenset({"no-std-reentry", "embedded-link-check"}),
+    ),
+    (
+        ("crates/fraktor-actor-adaptor-tokio/*",),
+        frozenset({"embedded-link-check"}),
+    ),
+    # fraktor-actor/tests/*.json fixtures are include_str!-ed by kernel tests.
+    (
+        ("crates/fraktor-actor/tests/*",),
+        KERNEL_SOURCE_JOBS | frozenset({"embedded-link-check"}),
+    ),
+    (
+        ("crates/fraktor-actor/*",),
+        frozenset({"embedded-link-check"}),
+    ),
+    # fraktor-actor-typed is a direct dependency of tools/no-std-reentry-verify.
+    (
+        ("crates/fraktor-actor-typed/*",),
+        frozenset({"no-std-reentry"}),
+    ),
+    # Standalone verification tools mapped to their owning heavy jobs.
+    (
+        ("tools/no-std-reentry-verify/*",),
+        frozenset({"no-std-reentry"}),
+    ),
+    (
+        ("tools/kernel-source-tests/*", "tools/kernel-test-host/*"),
+        KERNEL_SOURCE_JOBS,
+    ),
+    (
+        ("tools/embedded-link-check/*",),
+        frozenset({"embedded-link-check"}),
+    ),
+    (
+        ("tools/execution-host-link-check/*",),
+        frozenset({"execution-host-link-check"}),
+    ),
+    # Lean 4 proof project is verified by lean-verify.yml and never read by the 6 jobs.
+    (
+        ("tools/lean/*",),
+        frozenset(),
+    ),
+    # Proven independent crates, examples, docs, and metadata.
+    (
+        (
+            "crates/fraktor-stream-kernel/*",
+            "crates/fraktor-stream-kernel-domain/*",
+            "crates/fraktor-stream-testkit/*",
+            "crates/fraktor-testkit/*",
+            "crates/fraktor-testkit-typed/*",
+            "examples/*",
+            "docs/*",
+            "specs/requirements/*",
+            "ledger/*",
+            "quint-verify/*",
+            "quint-verify.json",
+            ".takt/*",
+            "README.md",
+            "README.ja.md",
+            "AGENTS.md",
+            "CLAUDE.md",
+            "CHANGELOG.md",
+            "SECURITY.md",
+            "NOTICE",
+            "LICENSE-APACHE",
+        ),
+        frozenset(),
+    ),
+)
+
+
+def _normalize_path(raw: str) -> str:
+    normalized = raw.strip().replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized
+
+
+def _mbt_replay_jobs(path: str, read_file: Callable[[str], str | None]) -> frozenset[str]:
+    """Resolve an mbt-replays/*.json entry to the heavy job it names, fail-closed."""
+    content = read_file(path)
+    if content is None:
+        return MBT_HEAVY_JOBS
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return MBT_HEAVY_JOBS
+    if not isinstance(data, dict):
+        return MBT_HEAVY_JOBS
+    job = data.get("job")
+    if not isinstance(job, str):
+        return MBT_HEAVY_JOBS
+    return frozenset({job}) if job in ALL_JOBS else frozenset()
+
+
+def affected_jobs_for_path(
+    path: str,
+    read_file: Callable[[str], str | None] | None = None,
+) -> frozenset[str]:
+    """Return the subset of HEAVY_JOBS affected by a single repository-relative path."""
+    normalized = _normalize_path(path)
+    if not normalized or normalized.startswith("/") or ".." in normalized.split("/"):
+        return ALL_JOBS
+    if normalized == "mbt-replays.json":
+        return MBT_HEAVY_JOBS
+    if fnmatchcase(normalized, "mbt-replays/*.json"):
+        if read_file is None:
+            return MBT_HEAVY_JOBS
+        return _mbt_replay_jobs(normalized, read_file)
+    for patterns, jobs in PATH_RULES:
+        if any(fnmatchcase(normalized, pattern) for pattern in patterns):
+            return jobs
+    return ALL_JOBS
+
+
+def _all_true() -> dict[str, bool]:
+    return {job: True for job in HEAVY_JOBS}
+
+
+def select_pr_ci_jobs(
+    event: str,
+    paths: Iterable[str] | None,
+    *,
+    base_ref: str = "main",
+    read_file: Callable[[str], str | None] | None = None,
+) -> dict[str, bool]:
+    """Decide which of the 6 heavy jobs must run; fail-closed on any ambiguity."""
+    if event != "pull_request" or base_ref != "main" or paths is None:
+        return _all_true()
+    path_list = list(paths)
+    if not path_list:
+        return _all_true()
+    required: set[str] = set()
+    for path in path_list:
+        required |= affected_jobs_for_path(path, read_file=read_file)
+        if required == ALL_JOBS:
+            break
+    return {job: job in required for job in HEAVY_JOBS}
+
+
+def read_repo_file(repo_root: Path) -> Callable[[str], str | None]:
+    """Return a safe file reader rooted at repo_root."""
+
+    def _reader(rel_path: str) -> str | None:
+        try:
+            return (repo_root / rel_path).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return None
+
+    return _reader
+
+
+def git_changed_files(base: str, head: str, repo_root: Path = ROOT) -> list[str] | None:
+    """Return paths changed in `base..head`, or None on missing base or git error."""
+    base_clean = base.strip()
+    head_clean = head.strip()
+    if not base_clean or base_clean == ZERO_SHA or not head_clean:
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "diff", "-z", "--name-only", "--no-renames", f"{base_clean}..{head_clean}"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, UnicodeError, subprocess.CalledProcessError) as error:
+        print(f"warning: git diff failed ({error}); enabling all heavy jobs", file=sys.stderr)
+        return None
+    return [entry for entry in proc.stdout.split("\0") if entry]
+
+
+def format_github_output(selection: dict[str, bool]) -> str:
+    """Format selection as GitHub Actions GITHUB_OUTPUT key=value lines."""
+    return "".join(f"{job}={'true' if selection[job] else 'false'}\n" for job in HEAVY_JOBS)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python3 scripts/select_pr_ci_jobs.py",
+        description=__doc__.splitlines()[0],
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--event",
+        default=os.environ.get("GITHUB_EVENT_NAME", ""),
+        help="GitHub event name (only pull_request may skip unaffected jobs)",
+    )
+    parser.add_argument(
+        "--base-ref",
+        default=os.environ.get("GITHUB_BASE_REF", "main"),
+        help="PR target branch name (default: main)",
+    )
+    parser.add_argument("--base", default="", help="Base commit SHA or ref for git diff")
+    parser.add_argument("--head", default="HEAD", help="Head commit SHA or ref for git diff")
+    parser.add_argument(
+        "--files",
+        nargs="*",
+        default=None,
+        help="Explicit changed file paths instead of running git diff",
+    )
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=ROOT,
+        help="Repository root used for git diff and mbt-replays/*.json lookup",
+    )
+    parser.add_argument(
+        "--github-output",
+        default=os.environ.get("GITHUB_OUTPUT", ""),
+        help="Path to append GITHUB_OUTPUT key=value lines",
+    )
+    args = parser.parse_args(argv)
+
+    paths: list[str] | None
+    if args.files is not None:
+        paths = args.files
+    elif args.event != "pull_request" or args.base_ref != "main":
+        paths = None
+    else:
+        paths = git_changed_files(args.base, args.head, repo_root=args.repo_root)
+
+    selection = select_pr_ci_jobs(
+        args.event,
+        paths,
+        base_ref=args.base_ref,
+        read_file=read_repo_file(args.repo_root),
+    )
+    print(json.dumps(selection, separators=(",", ":")))
+    if args.github_output:
+        with open(args.github_output, "a", encoding="utf-8") as handle:
+            handle.write(format_github_output(selection))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
