@@ -1,0 +1,21 @@
+{
+  "spec": "crates/fraktor-actor/specs/extension_registry.qnt",
+  "source": "crates/fraktor-actor/tests/extension_registry_mbt_test.rs",
+  "layer": "runtime",
+  "target_crate": "fraktor-actor-kernel",
+  "role": "positive",
+  "mode": "fixture",
+  "negative_controls": ["extension-registry-mutants"],
+  "package": "fraktor-actor",
+  "target": "extension_registry_mbt_test",
+  "test": "extension_registry_replays_positive_runs",
+  "job": "check",
+  "step": "cargo test",
+  "fixture": "crates/fraktor-actor/tests/extension_registry_traces.json",
+  "generator": "scripts/quint_run_fixtures.py",
+  "target_files": [
+    "crates/fraktor-actor-kernel/src/kernel/actor/actor_system/actor_system_extensions.rs",
+    "crates/fraktor-actor-kernel/src/kernel/actor/extension/extension_startup.rs",
+    "crates/fraktor-actor-kernel/src/kernel/actor/extension/library_extension.rs"
+  ]
+}
