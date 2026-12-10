@@ -73,6 +73,15 @@ inductive event.logger_init_verdict.LoggerInitVerdict where
 | FailUnexpected : event.logger_init_verdict.LoggerInitVerdict
 | FailAsk : event.logger_init_verdict.LoggerInitVerdict
 
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 34:0-39:1
+    Visibility: public -/
+structure event.utc_time_of_day.UtcTimeOfDay where
+  hours : Std.I64
+  minutes : Std.I64
+  seconds : Std.I64
+  millis : Std.I64
+
 /-- [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision]
     Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 26:0-37:1
     Visibility: public -/

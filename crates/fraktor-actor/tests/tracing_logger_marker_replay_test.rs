@@ -28,14 +28,13 @@ mod support {
   pub(super) use tracing_capture::TracingCapture;
 }
 
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::{sync::OnceLock, thread, time::Duration};
 
 use fraktor_actor::adaptor::TracingLogger;
-use fraktor_actor_kernel::kernel::actor::logging::{
-  LogClass, LogLevel, LogMarker, LogMarkerAdapter, LogPublisher, Mdc, MdcValue,
+use fraktor_actor_kernel::kernel::actor::{
+  logging::{LogClass, LogLevel, LogMarker, LogMarkerAdapter, LogPublisher, Mdc, MdcValue},
+  Props,
 };
-use fraktor_actor_kernel::kernel::actor::Props;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use serde::Deserialize;
 use support::{CapturedEvent, TracingCapture};
@@ -72,9 +71,35 @@ fn properties(entries: &[(&str, MdcValue)]) -> Mdc {
   entries.iter().map(|(name, value)| (String::from(*name), value.clone())).collect()
 }
 
+fn is_utc_timestamp(value: &str) -> bool {
+  let bytes = value.as_bytes();
+  bytes.len() == 15
+    && bytes[0].is_ascii_digit()
+    && bytes[1].is_ascii_digit()
+    && bytes[2] == b':'
+    && bytes[3].is_ascii_digit()
+    && bytes[4].is_ascii_digit()
+    && bytes[5] == b':'
+    && bytes[6].is_ascii_digit()
+    && bytes[7].is_ascii_digit()
+    && bytes[8] == b'.'
+    && bytes[9].is_ascii_digit()
+    && bytes[10].is_ascii_digit()
+    && bytes[11].is_ascii_digit()
+    && &bytes[12..] == b"UTC"
+}
+
+fn current_thread_name() -> String {
+  let thread = thread::current();
+  match thread.name() {
+    | Some(name) => String::from(name),
+    | None => format!("{:?}", thread.id()),
+  }
+}
+
 /// What the backend saw for `event`: the marker's name ("" for none) and the
 /// other fields but the message, in the order the logger wrote them.
-fn emitted(event: &CapturedEvent, uid: &str) -> Emitted {
+fn emitted(event: &CapturedEvent, uid: &str, thread_name: &str) -> Emitted {
   assert_eq!((event.level, event.target.as_str()), (Level::INFO, SOURCE), "{event:?}");
   let names = event.names();
   let mdc = names
@@ -82,8 +107,16 @@ fn emitted(event: &CapturedEvent, uid: &str) -> Emitted {
     .zip(&event.fields)
     .filter(|(name, _)| **name != "message" && **name != "marker")
     .map(|(name, (_, value))| {
-      // The spec writes the system's uid, which the system draws at random, as `uid`.
-      let value = if *name == "pekkoUid" && value == uid { "uid" } else { value.as_str() };
+      // The spec normalizes dynamic runtime values (uid, thread name, UTC timestamp).
+      let value = if *name == "pekkoUid" && value == uid {
+        "uid"
+      } else if *name == "sourceThread" && value == thread_name {
+        "thread"
+      } else if *name == "pekkoTimestamp" && is_utc_timestamp(value) {
+        "timestamp"
+      } else {
+        value.as_str()
+      };
       vec![(*name).to_owned(), value.to_owned()]
     })
     .collect();
@@ -108,7 +141,12 @@ fn observe() -> &'static [Emitted] {
     // logSecurity
     marked.info(LogMarker::security(), "logSecurity");
     // logOverlappingProperty
-    let overlapping = properties(&[("pekkoSource", MdcValue::from("fromMarker")), ("p3", MdcValue::from("C"))]);
+    let overlapping = properties(&[
+      ("pekkoSource", MdcValue::from("fromMarker")),
+      ("sourceThread", MdcValue::from("fromMarker")),
+      ("pekkoTimestamp", MdcValue::from("fromMarker")),
+      ("p3", MdcValue::from("C")),
+    ]);
     marked.info(LogMarker::with_properties("overlap", overlapping), "logOverlappingProperty");
     // logPlainWithContext
     let mut plain = LogPublisher::new(&stream, SOURCE, LogClass::new(0));
@@ -118,7 +156,8 @@ fn observe() -> &'static [Emitted] {
     let ours = |event: &CapturedEvent| event.field("sourceActorSystem") == Some(SYSTEM);
     spec.await_cond(|| capture.events(ours).len() >= 4, Duration::from_secs(5));
     let uid = spec.system().uid().to_string();
-    let seen = capture.events(ours).iter().map(|event| emitted(event, &uid)).collect();
+    let thread_name = current_thread_name();
+    let seen = capture.events(ours).iter().map(|event| emitted(event, &uid, &thread_name)).collect();
     spec.terminate();
     seen
   })
@@ -147,6 +186,8 @@ fn tracing_logger_marker_replay_rejects_each_mutant_at_the_event_it_changes() {
   let mutants = [
     (include_str!("tracing_logger_marker_drops_properties_traces.json"), "logWithProperties"),
     (include_str!("tracing_logger_marker_properties_last_traces.json"), "logOverlappingProperty"),
+    (include_str!("tracing_logger_marker_drops_source_thread_traces.json"), "logWithProperties"),
+    (include_str!("tracing_logger_marker_drops_pekko_timestamp_traces.json"), "logWithProperties"),
   ];
   for (fixture, action) in mutants {
     let difference = difference(observe(), &states(fixture));
