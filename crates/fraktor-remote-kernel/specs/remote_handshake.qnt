@@ -37,6 +37,11 @@ module remote_handshake {
 
   pure def running(a: Association): bool = a.phase != TimedOut and a.phase != Stopped
   pure def available(a: Association): bool = running(a) and not(a.inCallback)
+
+  pure def completeLane(a: Association, cancelDeadline: bool): Association = {
+    ...a, phase: Completed, retryArmed: false, timeoutArmed: a.timeoutArmed and not(cancelDeadline),
+  }
+
   pure def sendRequest(a: Association): Association = {
     ...a, demand: false, requests: a.requests + 1, output: RequestSent(request),
     injectionDue: false, idleLongEnough: false,
@@ -48,7 +53,7 @@ module remote_handshake {
   action firstPullWith(alwaysSend: bool): bool = {
     val a = association
     val known = a.peerUid != 0
-    val pulled = { ...a, phase: if (known) Completed else Waiting, retryArmed: not(known), timeoutArmed: not(known) }
+    val pulled = if (known) completeLane(a, true) else { ...a, phase: Waiting, retryArmed: true }
     all {
       available(a) and a.phase == Start,
       association' = if (alwaysSend or not(known)) sendRequest(pulled) else pulled,
@@ -139,30 +144,35 @@ module remote_handshake {
 
   action receiveHandshake(message: Handshake, controlLane: bool): bool = receiveWith(message, controlLane, true)
 
-  pure def publishCompletion(a: Association, message: Handshake, rejectRetired: bool): Association = {
+  pure def publishCompletion(
+    a: Association, message: Handshake, rejectRetired: bool, cancelDeadline: bool
+  ): Association = {
     val peer = fromPeer(message)
     val callback = { ...a, deferred: NoCompletion, inCallback: true, requestsAtCallback: a.requests }
     if (rejectRetired and a.retired.contains(peer.uid)) callback
     else {
-      ...callback, phase: if (a.phase == Waiting) Completed else a.phase, peerUid: peer.uid,
-      timeoutArmed: a.phase == Start, retryArmed: false, idleLongEnough: false,
-      replies: if (isRequest(message)) a.replies + 1 else a.replies,
-      reply: if (isRequest(message)) local else a.reply,
+      val registered = {
+        ...callback, peerUid: peer.uid, idleLongEnough: false,
+        replies: if (isRequest(message)) a.replies + 1 else a.replies,
+        reply: if (isRequest(message)) local else a.reply,
+      }
+      // Handshake.scala:146-157 registers the lane listener on the first pull.
+      if (a.phase == Waiting) completeLane(registered, cancelDeadline) else registered
     }
   }
 
-  action completeWith(rejectRetired: bool): bool = {
+  action completeWith(rejectRetired: bool, cancelDeadline: bool): bool = {
     val a = association
     all {
       available(a) and a.deferred != NoCompletion,
       association' = match a.deferred {
-        | Completing(message) => publishCompletion(a, message, rejectRetired)
+        | Completing(message) => publishCompletion(a, message, rejectRetired, cancelDeadline)
         | NoCompletion => a
       },
     }
   }
 
-  action completeHandshake = completeWith(true)
+  action completeHandshake = completeWith(true, true)
 
   action reenterWith(deferPull: bool): bool = all {
     association.inCallback,
@@ -248,12 +258,16 @@ module remote_handshake {
       not(association.timeoutArmed or association.retryArmed or association.pending or association.offer) and
         association.deferred == NoCompletion and not(association.inCallback)
 
+  val timersMatchLanePhase =
+    association.timeoutArmed == Set(Start, Waiting).contains(association.phase) and
+      association.retryArmed == (association.phase == Waiting)
+
   val callbackDoesNotSend =
     association.inCallback implies association.requests == association.requestsAtCallback
 
   val invariant = and {
     beginsWithRequest, userAfterCompletion, canonicalDestination,
-    retiredUidNotCompleted, terminalLaneClean, callbackDoesNotSend,
+    retiredUidNotCompleted, terminalLaneClean, callbackDoesNotSend, timersMatchLanePhase,
   }
 
   action mutantFirstPullStep = any { step, firstPullWith(false) }
@@ -261,9 +275,10 @@ module remote_handshake {
   action mutantDestinationStep = any {
     step, receiveWith(RequestFrom({ ...inboundRequest, to: "wrong" }), true, false),
   }
-  action mutantStaleResponseStep = any { step, completeWith(false) }
+  action mutantStaleResponseStep = any { step, completeWith(false, true) }
   action mutantTimeoutStep = any { step, timeoutWith(false) }
   action mutantCallbackStep = any { step, reenterWith(false) }
+  action mutantCompletedDeadlineStep = any { step, completeWith(true, false) }
 
   run firstPullSendsRequestTest =
     init.then(firstPull).expect(association.output == RequestSent(request) and association.retryArmed)
@@ -277,7 +292,8 @@ module remote_handshake {
       .then(retryTick).expect(association.requests == 2 and association.users == 0)
       .then(receiveHandshake(ResponseFrom(remote), true))
       .expect(association.phase == Waiting and association.offer and association.peerUid == 0)
-      .then(completeHandshake).then(reentrantPull).then(finishCallback)
+      .then(completeHandshake).expect(association.phase == Completed and timersMatchLanePhase)
+      .then(reentrantPull).then(finishCallback)
       .then(nextPull).then(sendUser)
       .expect(association.output == UserSent and association.users == 1 and not(association.retryArmed))
 
@@ -305,6 +321,17 @@ module remote_handshake {
       .then(initKnown).then(firstPull).then(injectTick).then(nextPull).then(offerUser).then(sendUser)
       .expect(association.pending).then(cancelLane).expect(association.phase == Stopped and terminalLaneClean)
 
+  action peerKnownBeforePull =
+    init.then(receiveHandshake(RequestFrom(inboundRequest), false)).then(completeHandshake).then(finishCallback)
+
+  run deadlineBeforeFirstPullTest =
+    peerKnownBeforePull.expect(association.phase == Start and association.peerUid == remote.uid and association.timeoutArmed)
+      .then(timeout).expect(association.phase == TimedOut and terminalLaneClean)
+      .then(peerKnownBeforePull).then(firstPull).expect(and {
+        association.phase == Completed, association.output == RequestSent(request),
+        not(association.timeoutArmed or association.retryArmed),
+      })
+
   run injectThenDrainPendingTest =
     initKnown.then(firstPull).then(injectTick).then(offerUser).then(nextPull).then(sendUser)
       .expect(association.output == RequestSent(request) and association.pending and association.users == 0)
@@ -327,7 +354,7 @@ module remote_handshake {
 
   run bugRestoreRetiredUidTest =
     initKnown.then(retirePeer).then(receiveHandshake(ResponseFrom(remote), true))
-      .then(completeWith(false)).expect(not(retiredUidNotCompleted))
+      .then(completeWith(false, true)).expect(not(retiredUidNotCompleted))
 
   run bugKeepDeferredAtTimeoutTest =
     init.then(firstPull).then(receiveHandshake(ResponseFrom(remote), true))
@@ -336,4 +363,9 @@ module remote_handshake {
   run bugSendRequestFromCompletionCallbackTest =
     init.then(firstPull).then(receiveHandshake(ResponseFrom(remote), true)).then(completeHandshake)
       .then(reenterWith(false)).expect(not(callbackDoesNotSend))
+
+  run bugKeepDeadlineAfterLaneCompletesTest =
+    init.then(firstPull).then(receiveHandshake(ResponseFrom(remote), true)).then(completeWith(true, false))
+      .expect(association.phase == Completed and not(timersMatchLanePhase))
+      .then(finishCallback).then(timeout).expect(association.phase == TimedOut)
 }

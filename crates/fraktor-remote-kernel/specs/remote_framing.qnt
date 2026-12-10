@@ -249,6 +249,9 @@ module remote_framing {
 
   run endOfInputTest =
     init.then(endInput).expect(connection.phase == Closed)
+      .then(init).then(readMagic(2, "PEKK")).then(endInput).expect(connection.phase == Failed)
+      .then(init).then(readMagic(2, "PEKK")).then(readMagic(2, "PEKK")).expect(connection.phase == StreamId)
+      .then(endInput).expect(connection.phase == Closed and connection.count == 0 and closedInputReleased)
       .then(ordinaryConnection).then(readLength(List(1, 0))).then(endInput).expect(connection.phase == Failed)
       .then(ordinaryConnection).then(readLength(List(5, 0, 0, 0))).then(readBody(2)).then(endInput)
       .expect(connection.phase == Failed and closedInputReleased and connection.count == 0)

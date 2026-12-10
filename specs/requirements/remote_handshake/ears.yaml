@@ -14,7 +14,7 @@ requirements:
 - id: EARS-RHS-002
   parent: SRS-RHS-001
   pattern: state_driven
-  text: 相手の UID が未確定の間、送信レーンは通常メッセージを流さず、再送タイマの tick 時に下流の需要があれば HandshakeReq を再送しなければならない。
+  text: 最初の HandshakeReq を送ってから完了通知を受けるまでの間、送信レーンは通常メッセージを流さず、再送タイマの tick 時に下流の需要があれば HandshakeReq を再送しなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:85-90
@@ -43,7 +43,7 @@ requirements:
 - id: EARS-RHS-005
   parent: SRS-RHS-001
   pattern: unwanted
-  text: もし UID が未確定のまま期限に達した場合、送信レーンはハンドシェイクを失敗させ、再送と完了通知の待機を終えなければならない。
+  text: もし送信レーンがハンドシェイクを完了する前に期限に達した場合、送信レーンはハンドシェイクを失敗させ、再送と完了通知の待機を終えなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:98-109
@@ -96,3 +96,12 @@ requirements:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:175-188
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:211-212
   - remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala:152-165
+- id: EARS-RHS-011
+  parent: SRS-RHS-001
+  pattern: event_driven
+  text: 初回の pull で既知の相手を確認するか、待機中に完了通知を処理したとき、送信レーンはハンドシェイクを完了し、期限と再送のタイマを解除しなければならない。
+  status: reverse-draft
+  sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:85-95
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:146-164
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:200-204

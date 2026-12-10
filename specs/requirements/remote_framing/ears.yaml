@@ -50,13 +50,15 @@ requirements:
   - remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala:89-110
 - id: EARS-RFR-006
   parent: SRS-RFR-003
-  pattern: unwanted
-  text: もしヘッダの一部または宣言長に満たない本体を残して入力が終わった場合、フレーミングは未完成のフレームを破棄して切断を報告しなければならない。
+  pattern: event_driven
+  text: 入力が終わったとき、フレーミングは magic、長さ欄、本体の途中で残った入力を破棄して失敗を報告し、空の接続や magic だけを読み切った接続ではフレームを出さずに正常終了しなければならない。
   status: reverse-draft
   sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:92-111
   - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:114-131
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:82-105
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:140-149
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:165-172
 - id: EARS-RFR-007
   parent: SRS-RFR-003
   pattern: state_driven

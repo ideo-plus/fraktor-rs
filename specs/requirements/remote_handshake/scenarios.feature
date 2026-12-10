@@ -8,7 +8,7 @@
     もし それぞれの送信レーンを初めて pull する
     ならば どちらも自分の UniqueAddress と相手の Address を含む HandshakeReq を先に送る
 
-  @SCN-RHS-002 @EARS-RHS-002 @EARS-RHS-006 @status:reverse-draft
+  @SCN-RHS-002 @EARS-RHS-002 @EARS-RHS-006 @EARS-RHS-011 @status:reverse-draft
   シナリオ: 応答を待つ間は再送し通常メッセージを止める
     前提 送信レーンが初回の HandshakeReq を送信し、送信元に通常メッセージがある
     もし 需要がある状態で再送 tick が来て、その後に制御レーンから HandshakeRsp が届く
@@ -49,3 +49,9 @@
     前提 完了済みレーンに保留メッセージがなく、下流に需要がある
     もし 生存確認の間隔が経過する
     ならば 通常メッセージがなくても HandshakeReq を送る
+
+  @SCN-RHS-009 @EARS-RHS-005 @EARS-RHS-011 @status:reverse-draft
+  シナリオ: 既知の UID と送信レーンの完了を区別する
+    前提 最初の pull より前に受信側で相手の UID が登録された
+    もし 送信レーンが最初の pull を処理する前か、処理した後に開始時の期限に達する
+    ならば pull 前のレーンはタイムアウトし、pull で完了したレーンは期限と再送のタイマを解除している

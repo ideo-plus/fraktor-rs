@@ -15,7 +15,7 @@ requirements:
 - id: SRS-RHS-001
   parent: SRS-RHS-000
   title: 送信レーンの開始と待機
-  description: 最初の pull でリクエストを送り、既知の相手でなければ完了を待つ。待機中の再送とタイムアウトを扱う。
+  description: 最初の pull でリクエストを送り、既知の相手でなければ完了を待つ。送信レーンの開始時に期限タイマを設定し、レーンの完了時に期限と再送のタイマを解除する。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:98-109

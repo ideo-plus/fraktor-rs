@@ -36,6 +36,7 @@ scenarios:
     quint_invariants:
     - userAfterCompletion
     - callbackDoesNotSend
+    - timersMatchLanePhase
     quint_actions:
     - offerUser
     - nextPull
@@ -146,7 +147,36 @@ scenarios:
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:175-188
     - remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala:152-165
+  SCN-RHS-009:
+    quint_runs:
+    - deadlineBeforeFirstPullTest
+    quint_invariants:
+    - timersMatchLanePhase
+    - terminalLaneClean
+    quint_actions:
+    - receiveHandshake
+    - completeHandshake
+    - finishCallback
+    - firstPull
+    - timeout
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:98-109
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:146-164
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:200-219
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:282-288
+    - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:174-193
 negative_control_runs:
+  bugKeepDeadlineAfterLaneCompletesTest:
+    ears_ids:
+    - EARS-RHS-011
+    breaks:
+    - timersMatchLanePhase
+    mbt_excluded_reason: GAP-RHS-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:200-219
   bugSkipFirstRequestForKnownPeerTest:
     ears_ids:
     - EARS-RHS-001
@@ -276,3 +306,4 @@ gaps:
   - EARS-RHS-008
   - EARS-RHS-009
   - EARS-RHS-010
+  - EARS-RHS-011

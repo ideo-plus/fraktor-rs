@@ -98,15 +98,19 @@ scenarios:
     quint_invariants:
     - closedInputReleased
     quint_actions:
+    - readMagic
     - endInput
     - cancelConnection
     mbt_replays: []
     rust_tests: []
     mbt_excluded_reason: GAP-RFR-001 で製品の実経路 MBT を追跡する（#179）。
     pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:92-111
     - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:114-131
     - remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala:154-162
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:82-105
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:140-149
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:165-172
   SCN-RFR-007:
     quint_runs:
     - chunkedFramesTest
