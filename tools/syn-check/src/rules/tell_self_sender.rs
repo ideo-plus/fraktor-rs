@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use quote::ToTokens;
 use syn::{
-  Block, Expr, ExprMethodCall, Local, Pat,
+  Block, Expr, ExprMethodCall, Local, Pat, PatIdent,
   visit::{self, Visit},
 };
 
@@ -19,7 +19,10 @@ use crate::{ast, check_context::CheckContext, paths, rule::Rule, sink::Sink, sou
 ///
 /// The sender counts as the recipient when it is the same expression, with or
 /// without `.clone()` or `&`, or a local bound earlier in the function to that
-/// expression (`let sender = reply_to.clone();`). A recipient that is dead
+/// expression (`let sender = reply_to.clone();`). Only a place (a name or a
+/// field, with or without `&` and `.clone()`) makes an alias: two locals bound
+/// to two calls such as `spawn(props)` are two actors. A name bound again by a
+/// pattern (`for`, a closure parameter, `match`) is no longer an alias. A recipient that is dead
 /// letters (a `dead_letters` field or a `dead_letters()` call) is exempt: in
 /// fraktor noSender is the system's dead letters (`ActorRef::no_sender`), so
 /// dead letters sending to itself is noSender, as Pekko's
@@ -48,7 +51,7 @@ impl Rule for TellSelfSender {
 }
 
 struct Visitor<'a> {
-  sink:   &'a mut Sink,
+  sink: &'a mut Sink,
   /// For each open block, the locals bound to another expression, by name.
   scopes: Vec<HashMap<String, String>>,
 }
@@ -90,10 +93,21 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
     let (Pat::Ident(name), Some(init)) = (&local.pat, &local.init) else {
       return;
     };
+    if !is_alias_source(&init.expr) {
+      return;
+    }
     let bound = self.resolve(&init.expr);
     if let Some(scope) = self.scopes.last_mut() {
       scope.insert(name.ident.to_string(), bound);
     }
+  }
+
+  fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
+    let name = pat.ident.to_string();
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.insert(name.clone(), name);
+    }
+    visit::visit_pat_ident(self, pat);
   }
 
   fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
@@ -110,6 +124,19 @@ fn render(expr: &Expr) -> String {
     | Expr::Paren(paren) => render(&paren.expr),
     | Expr::MethodCall(call) if call.method == "clone" && call.args.is_empty() => render(&call.receiver),
     | _ => expr.to_token_stream().to_string(),
+  }
+}
+
+/// Whether a `let` of `expr` names the same reference: a place, or the
+/// system's dead letters, which stays noSender through the binding.
+fn is_alias_source(expr: &Expr) -> bool {
+  match expr {
+    | Expr::Path(_) | Expr::Field(_) => true,
+    | Expr::Reference(reference) => is_alias_source(&reference.expr),
+    | Expr::Paren(paren) => is_alias_source(&paren.expr),
+    | Expr::MethodCall(call) if call.method == "clone" && call.args.is_empty() => is_alias_source(&call.receiver),
+    | Expr::MethodCall(call) => call.method == "dead_letters" && call.args.is_empty(),
+    | _ => false,
   }
 }
 

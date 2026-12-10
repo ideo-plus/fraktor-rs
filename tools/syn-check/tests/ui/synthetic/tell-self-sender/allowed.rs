@@ -41,3 +41,20 @@ fn other_calls(target: ActorRef) {
   target.compare(target.clone());
   target.tell_all("x", target.clone());
 }
+
+// Two locals bound to two calls are two actors.
+fn two_spawns(system: &ActorSystem, props: &Props) {
+  let first = system.spawn(props);
+  let second = system.spawn(props);
+  first.tell("hello", second);
+}
+
+// A name bound again by a `for` pattern or a closure parameter is not the alias.
+fn rebound(target: ActorRef, others: Vec<ActorRef>) {
+  let sender = target.clone();
+  for sender in others {
+    target.tell("from each", sender);
+  }
+  let send = |sender: ActorRef| target.tell("from the parameter", sender);
+  send(target.clone());
+}
