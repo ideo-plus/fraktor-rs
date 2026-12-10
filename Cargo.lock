@@ -212,6 +212,7 @@ dependencies = [
  "fraktor-actor-adaptor-std",
  "fraktor-actor-adaptor-tokio",
  "fraktor-actor-kernel",
+ "fraktor-actor-kernel-domain",
  "fraktor-actor-port",
  "fraktor-testkit",
  "itf",
