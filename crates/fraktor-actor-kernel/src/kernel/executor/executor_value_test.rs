@@ -46,6 +46,7 @@ mod receive_timeout_mbt_test;
 mod router_mailbox_selection_mbt_test;
 #[cfg(feature = "blocking-api")]
 mod temporary_reply_mbt_test;
+mod termination_drive_handoff_mbt_test;
 mod tick_duration_warning_test;
 mod unnamed_child_names_test;
 mod unsubscriber_delivery_order_mbt_test;
@@ -9743,7 +9744,7 @@ mod stage4c2_tests {
     assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
     // A fatal delivery interrupted the end that had started.
     shared.inner.with(|s| {
-      s.lifecycle.begin_terminating();
+      s.lifecycle.begin_terminating(shared.effective_context_key());
       s.lifecycle.mark_delivery_escaped();
       s.lifecycle.claim_escaped_delivery();
       s.lifecycle.request_fatal_shutdown();
@@ -10467,6 +10468,28 @@ mod active_runs_termination_c7_tests {
   fn new_executor(name: &str) -> Executor {
     let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", name)));
     Executor::new(root, Arc::new(ChannelBoundary::new()))
+  }
+
+  /// #2317: a settle this context gives up because another context drives
+  /// the end is owed to that drive, which settles once more before it lets
+  /// go; the drive's own settle owes nothing.
+  #[test]
+  fn a_settle_turned_away_by_another_drive_is_owed_to_it() {
+    let executor = new_executor("TurnedAwaySettleOwed");
+    let own = executor.effective_context_key();
+    let other = own.wrapping_add(1);
+    executor.inner.with(|s| {
+      s.lifecycle.request_end();
+      s.lifecycle.begin_terminating(other);
+    });
+
+    executor.settle_after_run();
+    assert!(executor.inner.with(|s| s.lifecycle.is_terminating()), "the other context still drives the end");
+    assert!(executor.inner.with(|s| s.lifecycle.finish_drive()), "the turned-away settle is owed to the drive");
+
+    executor.inner.with(|s| s.lifecycle.begin_terminating(own));
+    executor.settle_after_run();
+    assert!(!executor.inner.with(|s| s.lifecycle.finish_drive()), "the drive's own settle owes nothing");
   }
 
   /// C7 (#1224, #2209): `finish_if_ready` uses `TerminationSettleDecision` and

@@ -86,6 +86,10 @@ pub(super) struct SystemLifecycle {
   termination_reserved: bool,
   end_requested: bool,
   terminating_system: bool,
+  // The context that drives the end while `terminating_system` is set.
+  drive_context: usize,
+  // Whether another context gave up a settle while the end was driven.
+  drive_owed: bool,
   fatal_delivery: FatalDeliveryState,
   pending_termination_completion: bool,
   end: Option<EndProgress>,
@@ -112,6 +116,8 @@ impl SystemLifecycle {
       termination_reserved: false,
       end_requested: false,
       terminating_system: false,
+      drive_context: 0,
+      drive_owed: false,
       fatal_delivery: FatalDeliveryState::Idle,
       pending_termination_completion: false,
       end: None,
@@ -240,14 +246,35 @@ impl SystemLifecycle {
     self.terminating_system
   }
 
-  /// Records that the ordinary end is being driven.
-  pub(super) const fn begin_terminating(&mut self) {
+  /// Records that `context` drives the ordinary end.
+  pub(super) const fn begin_terminating(&mut self, context: usize) {
     self.terminating_system = true;
+    self.drive_context = context;
+    self.drive_owed = false;
   }
 
   /// Records that the ordinary end is no longer being driven.
   pub(super) const fn end_terminating(&mut self) {
     self.terminating_system = false;
+    self.drive_owed = false;
+  }
+
+  /// Records that `context` gave up a settle because the end is being
+  /// driven. A settle of the driving context itself, made from a run nested
+  /// in its drive, is left to that drive.
+  pub(super) const fn owe_drive(&mut self, context: usize) {
+    if self.terminating_system && context != self.drive_context {
+      self.drive_owed = true;
+    }
+  }
+
+  /// Lets go of the drive of the ordinary end, and returns whether another
+  /// context gave up a settle while it was driven, so that the driver
+  /// settles once more (#2317).
+  pub(super) const fn finish_drive(&mut self) -> bool {
+    let owed = self.drive_owed;
+    self.end_terminating();
+    owed
   }
 
   /// Records a delivery panic that has not reached an executor caller yet.
