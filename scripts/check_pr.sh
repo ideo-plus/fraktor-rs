@@ -150,6 +150,73 @@ PY
   fi
 }
 
+# A run on a Mac outside CI removes the worktree's build outputs on the way
+# out, passed, failed or interrupted (#2270): cargo keeps each test binary of
+# fraktor-actor under target/debug/build/fraktor-actor/<hash>, three worktrees
+# reached 35-43 GiB each, and kache's limit leaves its APFS clones in target/
+# out. Spark's container is Linux; its target/ is a link to the volume it
+# keeps. FRAKTOR_CHECK_PR_KEEP_TARGET=1 keeps them.
+local_mac_run() {
+  [ "$(uname -s)" = Darwin ] && [ -z "${CI:-}" ] && [ -z "${GITHUB_ACTIONS:-}" ] && [ -z "${HQRC_IN_CONTAINER:-}" ]
+}
+# Each run of the worktree leaves a marker naming its pid; the outer entry and
+# the core it starts share FRAKTOR_CHECK_PR_RUN_ID. While another run's process
+# is alive, its build outputs stay.
+runs_dir="${FRAKTOR_CHECK_PR_RUNS_DIR:-$HOME/.cache/fraktor-rs/check-pr-runs}/$(printf '%s' "$repo_root" | cksum | cut -d ' ' -f 1)"
+owns_run_marker=false
+clean_build_outputs=false
+remove_build_outputs() {
+  if [ "${FRAKTOR_CHECK_PR_KEEP_TARGET:-}" = 1 ]; then
+    echo "check_pr: kept target/ and tools/*/target (FRAKTOR_CHECK_PR_KEEP_TARGET=1)"
+    return 0
+  fi
+  local marker pid
+  for marker in "$runs_dir"/*; do
+    [ -f "$marker" ] && [ "${marker##*/}" != "$FRAKTOR_CHECK_PR_RUN_ID" ] || continue
+    pid="$(cat "$marker" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      echo "check_pr: kept target/ and tools/*/target; another run (pid $pid) uses this worktree"
+      return 0
+    fi
+    rm -f "$marker"
+  done
+  rm -rf "$repo_root/target" "$repo_root"/tools/*/target "$repo_root"/tools/*/*/target
+  echo "check_pr: removed target/ and tools/*/target (FRAKTOR_CHECK_PR_KEEP_TARGET=1 keeps them)"
+}
+on_exit() {
+  local status=$?
+  set +e
+  trap - EXIT INT TERM
+  if declare -F report_stages >/dev/null; then
+    report_stages "$status"
+  fi
+  if $clean_build_outputs; then
+    remove_build_outputs
+  fi
+  if $owns_run_marker; then
+    rm -f "$runs_dir/$FRAKTOR_CHECK_PR_RUN_ID"
+  fi
+  exit "$status"
+}
+start_run() {
+  trap on_exit EXIT
+  local_mac_run || return 0
+  clean_build_outputs=true
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  # macOS keeps every .o beside a binary for its unpacked debug info. Without
+  # debug info three fraktor-actor tests built into 478 MiB instead of 1.1 GiB
+  # (line-tables-only 664 MiB, split-debuginfo=off 1.07 GiB) and 42% faster.
+  # kache keys it apart from builds with debug info; Spark and CI keep theirs.
+  export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
+  if [ -z "${FRAKTOR_CHECK_PR_RUN_ID:-}" ]; then
+    export FRAKTOR_CHECK_PR_RUN_ID="$$"
+    owns_run_marker=true
+    mkdir -p "$runs_dir"
+    echo "$$" > "$runs_dir/$$"
+  fi
+}
+
 if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
   python3 scripts/local_rust_pause_guard.py
 
@@ -157,6 +224,7 @@ if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
   # or in the Mac queue, passing --core-only so Phase 2/3 run on the host outside
   # the plain ticket (#1626, #2062).
   if [ -z "${FRAKTOR_CHECK_PR_LOCAL:-}" ] && command -v heavy-queue-remote-check >/dev/null 2>&1; then
+    start_run
     heavy-queue-remote-check --repo "$repo_root" --core-only "${pass_args[@]+"${pass_args[@]}"}"
   else
     if ! command -v cargo >/dev/null 2>&1; then
@@ -174,6 +242,7 @@ if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
       exit 2
     fi
 
+    start_run
     heavy-queue run -- env FRAKTOR_CHECK_PR_QUEUED=1 bash "$repo_root/scripts/check_pr.sh" --core-only "${pass_args[@]+"${pass_args[@]}"}"
   fi
 
@@ -182,6 +251,7 @@ if [ -z "${FRAKTOR_CHECK_PR_QUEUED:-}" ]; then
 fi
 
 python3 scripts/local_rust_pause_guard.py
+start_run
 jobs="${FRAKTOR_JOBS:-2}"
 
 # Auto-enable the isolated local kache v2.5.1 wrapper on Mac workers when installed,
@@ -230,7 +300,14 @@ configure_local_kache
 log_dir="${FRAKTOR_CHECK_PR_LOG_DIR:-$HOME/.cache/fraktor-rs/check-pr-logs}"
 mkdir -p "$log_dir"
 log_file="$log_dir/$(date +%Y%m%d-%H%M%S)-$(basename "$repo_root")-$$.log"
-exec > >(tee -a "$log_file") 2>&1
+# On a Mac the tee ignores Ctrl-C and SIGTERM to the group and ends when this
+# shell does, so the cleanup on the way out still writes to the log instead of
+# dying of SIGPIPE (#2270).
+if $clean_build_outputs; then
+  exec > >(trap '' INT TERM; exec tee -a "$log_file") 2>&1
+else
+  exec > >(tee -a "$log_file") 2>&1
+fi
 echo "check_pr: log $log_file (head $(git rev-parse --short HEAD), FRAKTOR_JOBS=$jobs, RUSTC_WRAPPER=${RUSTC_WRAPPER:-unset})"
 
 stage_name=""
@@ -262,7 +339,7 @@ skip() {
   echo "--- skipped $1: $2"
 }
 report_stages() {
-  local status=$?
+  local status=$1
   end_stage
   echo "check_pr: stage times (exit $status, total ${SECONDS}s, log $log_file)"
   local line
@@ -281,7 +358,6 @@ report_stages() {
     done
   fi
 }
-trap report_stages EXIT
 
 if $run_all; then
   scope=all
