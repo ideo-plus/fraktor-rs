@@ -104,7 +104,7 @@ impl Actor for Worker {
         | "ping" => {
           self.pings.fetch_add(1, Ordering::SeqCst);
         },
-        | _ => {},
+        | other => panic!("unexpected worker command {other}"),
       }
     };
     Ok(())

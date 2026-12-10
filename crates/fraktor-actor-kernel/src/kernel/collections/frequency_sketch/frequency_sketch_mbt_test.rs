@@ -264,12 +264,7 @@ fn frequency_sketch_model_matches_rust() {
   .expect("the counter matrix follows the model");
 }
 
-// Negative controls: the model's own broken variants whose counters or sizes
-// leave the fixed model within these traces. `maxFrequency` changes only the
-// frequency the model reads, which the compared state does not hold.
-#[test]
-#[ignore = "requires quint CLI on PATH; run via quint job"]
-fn rust_rejects_the_broken_counter_models() {
+fn assert_rejects_broken_counter_models(label: &str) {
   // Each broken model is rejected on what its defect decides (#979).
   let bugs: [(&str, NarrowDiffers); 4] = [
     ("noOddAdjust", |model, rust| model.row_sizes != rust.row_sizes),
@@ -280,7 +275,22 @@ fn rust_rejects_the_broken_counter_models() {
   assert_all_rejected(bugs.map(|(bug, differs)| {
     let entry = ModelEntry::new("frequency_sketch", "narrow", &narrow_params(bug), None);
     rejected_as_named(bug, NarrowDriver::default(), None, differs, |observed| {
-      replay_mbt("frequency_sketch_broken_model", entry.spec(), Some("narrow"), "0x2a01", 40, 25, observed)
+      replay_mbt(label, entry.spec(), Some("narrow"), "0x2a01", 40, 25, observed)
     })
   }));
+}
+
+// Negative controls: the model's own broken variants whose counters or sizes
+// leave the fixed model within these traces. `maxFrequency` changes only the
+// frequency the model reads, which the compared state does not hold.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_the_broken_counter_models() {
+  assert_rejects_broken_counter_models("frequency_sketch_broken_model");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_frequency_sketch_model_mutants() {
+  assert_rejects_broken_counter_models("frequency_sketch_model_broken_model");
 }

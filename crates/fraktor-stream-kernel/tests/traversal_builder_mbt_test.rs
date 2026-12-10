@@ -42,16 +42,16 @@ fn traversal_builder_runs_replay() {
   // acquireTraversalWhenIncomplete
   assert!(b1.build_traversal().is_err());
   assert!(!b1.is_complete());
-  // wireOutSlot
-  b1.wire_out(0, 1).expect("wire 1");
-  assert_eq!(b1.unwired_outs(), 1);
-  // rewireCompositeInput
-  b1.rewire_first_to(1).expect("rewire");
-  assert_eq!(b1.linear_default_offset(), 1);
-  assert!(b1.is_rewired_first_to());
-  // wireOutSlot
-  b1.wire_out(1, 2).expect("wire 2");
-  assert_eq!(b1.unwired_outs(), 0);
+  // wireOutSlot + rewireCompositeInput
+  for (out_slot, in_slot, expected_unwired, rewire_after) in [(0, 1, 1, true), (1, 2, 0, false)] {
+    b1.wire_out(out_slot, in_slot).expect("wire");
+    assert_eq!(b1.unwired_outs(), expected_unwired);
+    if rewire_after {
+      b1.rewire_first_to(1).expect("rewire");
+      assert_eq!(b1.linear_default_offset(), 1);
+      assert!(b1.is_rewired_first_to());
+    }
+  }
   // emitMaterializeAtomic x2 + applyKeepLeft
   b1.push_atomic(1, 0, 1, |_| Ok(MatValue::new(1u32)));
   b1.push_atomic(2, 1, 0, |_| Ok(MatValue::new(2u32)));

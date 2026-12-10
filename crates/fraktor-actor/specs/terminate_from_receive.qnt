@@ -61,7 +61,7 @@ module terminate_from_receive {
 
   def seen(e: str): bool = log.indices().exists(i => log[i] == e)
   def before(a: str, b: str): bool =
-    log.indices().forall(j => log[j] == b implies (0.to(j - 1)).exists(i => log[i] == a))
+    log.indices().forall(j => log[j] == b implies log.indices().exists(i => i < j and log[i] == a))
 
   val invariant = all {
     postStops <= 1,
@@ -69,7 +69,7 @@ module terminate_from_receive {
     not(seen("terminate:completed")),
     before("receiveReturns", "postStop"),
     before("postStop", "terminated"),
-    log.indices().forall(i => (0.to(i - 1)).forall(j => log[j] != log[i])),
+    log.indices().forall(i => log.indices().forall(j => j < i implies log[j] != log[i])),
   }
 
   run terminateFromReceiveTest = init.then(deliver).then(callTerminate).then(returnFromReceive)

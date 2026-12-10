@@ -395,7 +395,7 @@ module function_ref {
 
   action watchByRefStep = {
     nondet w = registered.oneOf()
-    nondet r = 0.to(nextRef - 1).oneOf()
+    nondet r = 0.to(7).filter(x => x < nextRef).oneOf()
     watchByRef(w, r)
   }
 
@@ -469,7 +469,7 @@ module function_ref {
   action sendToBugNoSenderAsAStandIn(r: int, fromNoSender: bool): bool = sendToWith(r, fromNoSender, false, false)
 
   action sendToStep = {
-    nondet r = 0.to(nextRef - 1).oneOf()
+    nondet r = 0.to(7).filter(x => x < nextRef).oneOf()
     nondet fromNoSender = Set(true, false).oneOf()
     sendTo(r, fromNoSender)
   }
@@ -557,8 +557,8 @@ module function_ref {
     aliveActors.contains(a),
     aliveActors.forall(x => parentOfRef(actorParent, x) != a),
     lastAction' = BeginStop({ a: a }),
-    pending' = range(0, nextRef).foldl([], (acc, r) =>
-      if (registered.contains(r) and parentOfRef(parentOf, r) == a) acc.append(r) else acc),
+    pending' = range(0, 8).foldl([], (acc, r) =>
+      if (r < nextRef and registered.contains(r) and parentOfRef(parentOf, r) == a) acc.append(r) else acc),
     stopper' = a,
     // A failure that has left belonged to an earlier outermost call; one
     // that has not left yet is still kept by the current one (#819).
