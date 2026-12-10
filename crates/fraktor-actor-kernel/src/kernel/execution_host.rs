@@ -20,7 +20,7 @@
 //! The kernel decides when to catch and what to do with a payload; the host
 //! the final binary links decides how (`fraktor_actor_port::ExecutionHost`).
 
-use fraktor_actor_port::{execution_host, PanicPayload};
+use fraktor_actor_port::{execution_context_id, execution_host, PanicPayload};
 
 /// Runs `body`, and returns its payload instead when it unwinds.
 use core::mem;
@@ -73,7 +73,7 @@ pub(crate) fn resume_panic(payload: PanicPayload) -> ! {
 /// Names the caller's execution context when the host can tell contexts
 /// apart (on `std`, the thread).
 pub(crate) fn context_id() -> Option<usize> {
-  execution_host().context_id()
+  execution_context_id()
 }
 
 /// Draws a random number from the host's source of randomness.

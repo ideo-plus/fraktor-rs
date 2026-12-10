@@ -310,6 +310,20 @@ module lock_owner {
     unchangedMonitor,
   }
 
+  // A take of the free cell that leaves the record alone (#2324): a cheaper
+  // way of naming the holder that skips writing it.
+  action enterCellBugSkipsTheRecord(t: Tid): bool = all {
+    runs(t),
+    roomFor(t),
+    cellHolder == NoOne,
+    reentryPanics' = reentryPanics,
+    unchangedMonitor,
+    cellHolder' = t,
+    cellRecord' = cellRecord,
+    stacks' = stacks.setBy(t, s => s.append(Cell)),
+    waits' = waits,
+  }
+
   action enterCellBugWaitWhileHolding(t: Tid): bool = all {
     runs(t),
     roomFor(t),
@@ -360,6 +374,13 @@ module lock_owner {
       .then(enterCell(TA))
       .then(reenterCellBugOpensTwice(TA))
       .expect(not(cellOpensOnce) and not(invariant))
+
+  // The take of the free cell does not record its holder (#2324), so the
+  // holder's next take finds no holder in the record and waits for itself.
+  run bugTakeSkipsTheRecordTest =
+    init
+      .then(enterCellBugSkipsTheRecord(TA))
+      .expect(not(cellRecordNamesTheHolder) and not(invariant))
 
   // A context waits for the cell while still holding the monitor.
   run bugWaitWhileHoldingMonitorTest =
