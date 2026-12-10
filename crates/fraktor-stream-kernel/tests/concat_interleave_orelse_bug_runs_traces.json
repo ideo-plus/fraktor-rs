@@ -1,0 +1,4 @@
+{
+"bugConcatPullsSecondEarlyTest":[{"action":"initOp(0, false, 1)","activeIdx":0,"segCount":0,"in0Closed":false,"in1Closed":false,"stageState":0},{"action":"bugConcatPullsSecondEarly","activeIdx":1,"segCount":0,"in0Closed":false,"in1Closed":false,"stageState":0}],
+"bugInterleaveForgetsCounterResetTest":[{"action":"initOp(1, false, 2)","activeIdx":0,"segCount":0,"in0Closed":false,"in1Closed":false,"stageState":0},{"action":"bugInterleaveForgetsCounterReset","activeIdx":0,"segCount":2,"in0Closed":false,"in1Closed":false,"stageState":0}]
+}

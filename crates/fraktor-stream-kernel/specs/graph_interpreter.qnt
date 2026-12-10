@@ -1917,3 +1917,186 @@ module graph_interpreter {
       .then(bugCompletedWhileSuspended)
       .expect(not(completedRequiresIdleAndNoRunning) and not(invariant))
 }
+
+
+// The replay takes snapshots only when a public call returns. The module
+// above still checks the queue, chase slots, and lifecycle microsteps.
+module graph_interpreter_replay {
+  type Snapshot = {
+    lifecycle: List[str],
+    sourcePulls: int,
+    received: List[int],
+    completedSignals: int,
+    failedSignals: int,
+    cancellations: int,
+    lastExecuted: int,
+    suspended: bool,
+    completed: bool,
+    finished: bool,
+    sourceReleased: bool,
+    sinkReleased: bool,
+    pendingPayload: bool,
+    payloadDrops: int,
+    postStopErrorSeen: bool,
+  }
+
+  var state: Snapshot
+
+  action createGraph = state' = {
+    lifecycle: [],
+    sourcePulls: 0,
+    received: [],
+    completedSignals: 0,
+    failedSignals: 0,
+    cancellations: 0,
+    lastExecuted: 0,
+    suspended: false,
+    completed: false,
+    finished: false,
+    sourceReleased: false,
+    sinkReleased: false,
+    pendingPayload: false,
+    payloadDrops: 0,
+    postStopErrorSeen: false,
+  }
+
+  action createChasedTerminalGraph = createGraph
+  action createFailingHandlerGraph = createGraph
+  action createFailingPreStartGraph = createGraph
+  action createFailingPostStopGraph = createGraph
+
+  action startGraph = state' = { ...state, lifecycle: ["startSource", "startSink"] }
+
+  action startWithPreStartFailure = state' = {
+    ...state, lifecycle: ["startSource", "stopSource", "startSink"], sourceReleased: true, suspended: true,
+  }
+
+  action queuePull = state' = { ...state, suspended: true }
+
+  action executePull = state' = {
+    ...state, sourcePulls: state.sourcePulls + 1, lastExecuted: 1, pendingPayload: true, suspended: true,
+  }
+
+  action executeElement = state' = {
+    ...state, received: state.received.append(7), payloadDrops: state.payloadDrops + 1, lastExecuted: 1, pendingPayload: false, suspended: false,
+  }
+
+  action executePullAndChasedElement = state' = {
+    ...state,
+    lifecycle: state.lifecycle.append("stopSource"),
+    sourcePulls: state.sourcePulls + 1,
+    received: state.received.append(7), payloadDrops: state.payloadDrops + 1,
+    lastExecuted: 2,
+    sourceReleased: true,
+    suspended: true,
+  }
+
+  action executeCompletion = state' = {
+    ...state,
+    lifecycle: state.lifecycle.append("stopSink"),
+    completedSignals: state.completedSignals + 1,
+    lastExecuted: 1,
+    suspended: false,
+    completed: true,
+    sinkReleased: true,
+  }
+
+  action executeFailingPush = state' = {
+    ...state,
+    lifecycle: state.lifecycle.append("stopSink"),
+    received: state.received.append(7), payloadDrops: state.payloadDrops + 1,
+    lastExecuted: 1,
+    sinkReleased: true,
+    pendingPayload: false,
+    suspended: true,
+  }
+
+  action executeCancellation = state' = {
+    ...state,
+    lifecycle: state.lifecycle.append("stopSource"),
+    cancellations: state.cancellations + 1,
+    lastExecuted: 1,
+    suspended: false,
+    completed: true,
+    sourceReleased: true,
+  }
+
+  action executeFailure = state' = {
+    ...state,
+    lifecycle: state.lifecycle.append("stopSink"),
+    failedSignals: state.failedSignals + 1,
+    lastExecuted: 1,
+    suspended: false,
+    completed: true,
+    sinkReleased: true,
+  }
+
+  action executePullWithPostStopError = state' = {
+    ...state,
+    lifecycle: state.lifecycle.append("stopSource"),
+    sourcePulls: state.sourcePulls + 1,
+    lastExecuted: 1,
+    sourceReleased: true,
+    pendingPayload: true,
+    postStopErrorSeen: true,
+  }
+
+  action finishGraph = state' = {
+    ...state,
+    lifecycle: state.lifecycle.append("stopSink"),
+    sinkReleased: true,
+    finished: true,
+    pendingPayload: false,
+    payloadDrops: state.payloadDrops + 1,
+  }
+
+  val replaySafety = and {
+    state.completed implies not(state.suspended),
+    state.finished implies state.sourceReleased and state.sinkReleased and not(state.pendingPayload),
+    state.completedSignals <= 1,
+  }
+
+  run budgetSuspendsAndResumesReplayTest =
+    createGraph
+      .then(startGraph)
+      .then(queuePull)
+      .then(executePull)
+      .expect(replaySafety and state.suspended and state.received == [])
+      .then(executeElement)
+      .expect(replaySafety and not(state.suspended) and state.received == [7])
+
+  run chasedTerminalReenqueuesReplayTest =
+    createChasedTerminalGraph
+      .then(startGraph)
+      .then(queuePull)
+      .then(executePullAndChasedElement)
+      .expect(replaySafety and state.suspended and state.received == [7] and state.completedSignals == 0)
+      .then(executeCompletion)
+      .expect(replaySafety and state.completed and state.completedSignals == 1)
+
+  run handlerFailureCancelsReplayTest =
+    createFailingHandlerGraph
+      .then(startGraph)
+      .then(queuePull)
+      .then(executePull)
+      .then(executeFailingPush)
+      .expect(replaySafety and state.suspended and state.sinkReleased and state.cancellations == 0)
+      .then(executeCancellation)
+      .expect(replaySafety and state.completed and state.cancellations == 1)
+
+  run preStartFailureContinuesReplayTest =
+    createFailingPreStartGraph
+      .then(startWithPreStartFailure)
+      .expect(replaySafety and state.lifecycle == ["startSource", "stopSource", "startSink"])
+      .then(executeFailure)
+      .expect(replaySafety and state.completed and state.failedSignals == 1)
+
+  run postStopFailureAndFinishReplayTest =
+    createFailingPostStopGraph
+      .then(startGraph)
+      .then(queuePull)
+      .then(executePullWithPostStopError)
+      .expect(replaySafety and state.postStopErrorSeen and state.pendingPayload)
+      .then(finishGraph)
+      .expect(replaySafety and state.finished and not(state.completed) and state.payloadDrops == 1 and state.received == [])
+}

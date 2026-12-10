@@ -86,6 +86,7 @@ impl RoutedEndpoint {
   /// Creates a new `RoutedEndpoint` backed by `head_mailbox`, `router`, and
   /// `dead_letters`.
   pub(crate) fn new(head_mailbox: Arc<Mailbox<ActorCell>>, router: Router, dead_letters: ActorRef) -> Self {
+    head_mailbox.mark_routing_head();
     let buffer_until_idle = AtomicBool::new(!head_mailbox.is_started());
     let router = LockCell::new(SpinLockFactory.new_lock(), "RoutedEndpoint::router", Arc::new(router));
     let starting = LockCell::new(SpinLockFactory.new_lock(), "RoutedEndpoint::starting", None);

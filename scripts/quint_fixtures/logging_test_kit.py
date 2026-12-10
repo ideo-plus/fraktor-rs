@@ -38,7 +38,14 @@ FIXTURE = Fixture(
         # did not stop at its first match.
         Mutant(
             "counts_every_filter",
-            (("if (acc.taken.contains(armedFilter.logger) or not(", "if (not("),),
+            (
+                (
+                    "counted' = offer(filters, counted, source, hit),",
+                    "counted' = filters.foldl(counted, (counts, armedFilter) =>\n"
+                    '      if (hit and (armedFilter.logger == "" or armedFilter.logger == source))\n'
+                    "        countOne(counts, armedFilter.id) else counts),",
+                ),
+            ),
             runs=("nestedSameLoggerTest",),
         ),
         # An excess event does not fail the expect.

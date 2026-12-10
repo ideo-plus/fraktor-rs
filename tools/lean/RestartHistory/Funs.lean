@@ -50,6 +50,321 @@ impl_def core.time.Duration.Insts.CoreCmpPartialOrdDuration :
     core.time.Duration.Insts.CoreCmpPartialOrdDuration
 }
 
+/-- [fraktor_actor_kernel_domain::dispatch::actor_executor_placement::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/actor_executor_placement.rs', lines 21:9-21:14
+    Visibility: public -/
+def
+  dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreCloneClone.clone
+  (self : dispatch.actor_executor_placement.ActorExecutorPlacement) :
+  Result dispatch.actor_executor_placement.ActorExecutorPlacement
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::actor_executor_placement::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/actor_executor_placement.rs', lines 21:9-21:14 -/
+@[reducible]
+def
+  dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreCloneClone
+  : core.clone.Clone dispatch.actor_executor_placement.ActorExecutorPlacement
+  := {
+  clone :=
+    dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::actor_executor_placement::{impl core::marker::Copy for fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/actor_executor_placement.rs', lines 21:16-21:20 -/
+@[reducible]
+def
+  dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreMarkerCopy
+  : core.marker.Copy dispatch.actor_executor_placement.ActorExecutorPlacement
+  := {
+  cloneInst :=
+    dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::actor_executor_placement::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement> for fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/actor_executor_placement.rs', lines 21:22-21:31
+    Visibility: public -/
+def
+  dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreCmpPartialEqActorExecutorPlacement.eq
+  (self : dispatch.actor_executor_placement.ActorExecutorPlacement)
+  (other : dispatch.actor_executor_placement.ActorExecutorPlacement) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::actor_executor_placement::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement> for fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/actor_executor_placement.rs', lines 21:22-21:31 -/
+@[reducible]
+impl_def
+  dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreCmpPartialEqActorExecutorPlacement
+  : core.cmp.PartialEq dispatch.actor_executor_placement.ActorExecutorPlacement
+  dispatch.actor_executor_placement.ActorExecutorPlacement := {
+  eq :=
+    dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreCmpPartialEqActorExecutorPlacement.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreCmpPartialEqActorExecutorPlacement
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::actor_executor_placement::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/actor_executor_placement.rs', lines 21:22-21:31 -/
+@[reducible]
+def
+  dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  dispatch.actor_executor_placement.ActorExecutorPlacement := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::actor_executor_placement::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/actor_executor_placement.rs', lines 21:33-21:35 -/
+@[reducible]
+impl_def
+  dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreCmpEq :
+  core.cmp.Eq dispatch.actor_executor_placement.ActorExecutorPlacement := {
+  partialEqInst :=
+    dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreCmpPartialEqActorExecutorPlacement
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 28:9-28:14
+    Visibility: public -/
+def
+  dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreCloneClone.clone
+  (self : dispatch.default_dispatcher_policy.DefaultDispatcherPolicy) :
+  Result dispatch.default_dispatcher_policy.DefaultDispatcherPolicy
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 28:9-28:14 -/
+@[reducible]
+def
+  dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreCloneClone
+  : core.clone.Clone dispatch.default_dispatcher_policy.DefaultDispatcherPolicy
+  := {
+  clone :=
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::{impl core::marker::Copy for fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 28:16-28:20 -/
+@[reducible]
+def
+  dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreMarkerCopy
+  : core.marker.Copy dispatch.default_dispatcher_policy.DefaultDispatcherPolicy
+  := {
+  cloneInst :=
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy> for fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 28:22-28:31
+    Visibility: public -/
+def
+  dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreCmpPartialEqDefaultDispatcherPolicy.eq
+  (self : dispatch.default_dispatcher_policy.DefaultDispatcherPolicy)
+  (other : dispatch.default_dispatcher_policy.DefaultDispatcherPolicy) :
+  Result Bool
+  := do
+  ok true
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy> for fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 28:22-28:31 -/
+@[reducible]
+impl_def
+  dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreCmpPartialEqDefaultDispatcherPolicy
+  : core.cmp.PartialEq
+  dispatch.default_dispatcher_policy.DefaultDispatcherPolicy
+  dispatch.default_dispatcher_policy.DefaultDispatcherPolicy := {
+  eq :=
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreCmpPartialEqDefaultDispatcherPolicy.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreCmpPartialEqDefaultDispatcherPolicy
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 28:22-28:31 -/
+@[reducible]
+def
+  dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  dispatch.default_dispatcher_policy.DefaultDispatcherPolicy := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 28:33-28:35 -/
+@[reducible]
+impl_def
+  dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreCmpEq :
+  core.cmp.Eq dispatch.default_dispatcher_policy.DefaultDispatcherPolicy := {
+  partialEqInst :=
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreCmpPartialEqDefaultDispatcherPolicy
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::{fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy}::kind_after_registration]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 40:2-58:3
+    Visibility: public -/
+def
+  dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.kind_after_registration
+  (is_default_id : Bool)
+  (existing : Option dispatch.dispatcher_kind_tag.DispatcherKindTag)
+  (pinned : Bool) :
+  Result dispatch.dispatcher_kind_tag.DispatcherKindTag
+  := do
+  if pinned
+  then ok dispatch.dispatcher_kind_tag.DispatcherKindTag.Pinned
+  else
+    match existing with
+    | none =>
+      if is_default_id
+      then ok dispatch.dispatcher_kind_tag.DispatcherKindTag.Default
+      else ok dispatch.dispatcher_kind_tag.DispatcherKindTag.ForkJoin
+    | some dkt =>
+      match dkt with
+      | dispatch.dispatcher_kind_tag.DispatcherKindTag.Default =>
+        ok dispatch.dispatcher_kind_tag.DispatcherKindTag.Default
+      | dispatch.dispatcher_kind_tag.DispatcherKindTag.ForkJoin =>
+        ok dispatch.dispatcher_kind_tag.DispatcherKindTag.ForkJoin
+      | dispatch.dispatcher_kind_tag.DispatcherKindTag.Pinned =>
+        if is_default_id
+        then ok dispatch.dispatcher_kind_tag.DispatcherKindTag.Default
+        else ok dispatch.dispatcher_kind_tag.DispatcherKindTag.ForkJoin
+      | dispatch.dispatcher_kind_tag.DispatcherKindTag.Balancing =>
+        ok dispatch.dispatcher_kind_tag.DispatcherKindTag.Balancing
+      | dispatch.dispatcher_kind_tag.DispatcherKindTag.Manual =>
+        ok dispatch.dispatcher_kind_tag.DispatcherKindTag.Manual
+      | dispatch.dispatcher_kind_tag.DispatcherKindTag.CallingThread =>
+        ok dispatch.dispatcher_kind_tag.DispatcherKindTag.CallingThread
+
+/-- [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::{fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy}::resolve_kind]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 65:2-82:3
+    Visibility: public -/
+def dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.resolve_kind
+  (is_default_id : Bool) (is_builtin_non_default : Bool)
+  (configured : Option dispatch.dispatcher_kind_tag.DispatcherKindTag) :
+  Result (Option dispatch.dispatcher_kind_tag.DispatcherKindTag)
+  := do
+  match configured with
+  | none =>
+    if is_default_id
+    then ok (some dispatch.dispatcher_kind_tag.DispatcherKindTag.Default)
+    else
+      if is_builtin_non_default
+      then ok (some dispatch.dispatcher_kind_tag.DispatcherKindTag.ForkJoin)
+      else ok none
+  | some _ => ok configured
+
+/-- [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::{fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy}::allows_bootstrap_override]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 91:2-103:3
+    Visibility: public -/
+def
+  dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.allows_bootstrap_override
+  (is_default_id : Bool) (has_shared_executor : Bool)
+  (has_pinned_executor : Bool) :
+  Result Bool
+  := do
+  if has_pinned_executor
+  then ok false
+  else if is_default_id
+       then ok true
+       else ok (¬ has_shared_executor)
+
+/-- [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::{fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy}::actor_placement]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 108:2-116:3
+    Visibility: public -/
+def dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.actor_placement
+  (has_shared_executor : Bool) (has_pinned_executor : Bool) :
+  Result dispatch.actor_executor_placement.ActorExecutorPlacement
+  := do
+  if has_shared_executor
+  then
+    ok dispatch.actor_executor_placement.ActorExecutorPlacement.SharedPoolSlot
+  else
+    if has_pinned_executor
+    then
+      ok
+        dispatch.actor_executor_placement.ActorExecutorPlacement.DedicatedPinnedExecutor
+    else ok dispatch.actor_executor_placement.ActorExecutorPlacement.Manual
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::DispatcherKindTag}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_kind_tag.rs', lines 22:9-22:14
+    Visibility: public -/
+def dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCloneClone.clone
+  (self : dispatch.dispatcher_kind_tag.DispatcherKindTag) :
+  Result dispatch.dispatcher_kind_tag.DispatcherKindTag
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::DispatcherKindTag}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_kind_tag.rs', lines 22:9-22:14 -/
+@[reducible]
+def dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCloneClone :
+  core.clone.Clone dispatch.dispatcher_kind_tag.DispatcherKindTag := {
+  clone :=
+    dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::{impl core::marker::Copy for fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::DispatcherKindTag}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_kind_tag.rs', lines 22:16-22:20 -/
+@[reducible]
+def dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreMarkerCopy :
+  core.marker.Copy dispatch.dispatcher_kind_tag.DispatcherKindTag := {
+  cloneInst :=
+    dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::DispatcherKindTag> for fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::DispatcherKindTag}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_kind_tag.rs', lines 22:22-22:31
+    Visibility: public -/
+def
+  dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCmpPartialEqDispatcherKindTag.eq
+  (self : dispatch.dispatcher_kind_tag.DispatcherKindTag)
+  (other : dispatch.dispatcher_kind_tag.DispatcherKindTag) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::DispatcherKindTag> for fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::DispatcherKindTag}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_kind_tag.rs', lines 22:22-22:31 -/
+@[reducible]
+impl_def
+  dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCmpPartialEqDispatcherKindTag
+  : core.cmp.PartialEq dispatch.dispatcher_kind_tag.DispatcherKindTag
+  dispatch.dispatcher_kind_tag.DispatcherKindTag := {
+  eq :=
+    dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCmpPartialEqDispatcherKindTag.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCmpPartialEqDispatcherKindTag
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::DispatcherKindTag}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_kind_tag.rs', lines 22:22-22:31 -/
+@[reducible]
+def
+  dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  dispatch.dispatcher_kind_tag.DispatcherKindTag := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::dispatcher_kind_tag::DispatcherKindTag}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_kind_tag.rs', lines 22:33-22:35 -/
+@[reducible]
+impl_def dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCmpEq :
+  core.cmp.Eq dispatch.dispatcher_kind_tag.DispatcherKindTag := {
+  partialEqInst :=
+    dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCmpPartialEqDispatcherKindTag
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCmpEq
+}
+
 /-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DEFAULT_AND_INTERNAL_THROUGHPUT]
     Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 28:0-28:51
     Visibility: public -/
@@ -458,7 +773,7 @@ def dispatch.dispatcher_selection.DispatcherSelection.resolve_for_user_guardian
   else ok dispatch.dispatcher_selection.DispatcherSelection.FromProps
 
 /-- [fraktor_actor_kernel_domain::event::logger_init_reply::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply}::clone]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 21:9-21:14
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 25:9-25:14
     Visibility: public -/
 def event.logger_init_reply.LoggerInitReply.Insts.CoreCloneClone.clone
   (self : event.logger_init_reply.LoggerInitReply) :
@@ -467,7 +782,7 @@ def event.logger_init_reply.LoggerInitReply.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::event::logger_init_reply::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 21:9-21:14 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 25:9-25:14 -/
 @[reducible]
 def event.logger_init_reply.LoggerInitReply.Insts.CoreCloneClone :
   core.clone.Clone event.logger_init_reply.LoggerInitReply := {
@@ -475,7 +790,7 @@ def event.logger_init_reply.LoggerInitReply.Insts.CoreCloneClone :
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::event::logger_init_reply::{impl core::marker::Copy for fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 21:16-21:20 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 25:16-25:20 -/
 @[reducible]
 def event.logger_init_reply.LoggerInitReply.Insts.CoreMarkerCopy :
   core.marker.Copy event.logger_init_reply.LoggerInitReply := {
@@ -483,7 +798,7 @@ def event.logger_init_reply.LoggerInitReply.Insts.CoreMarkerCopy :
 }
 
 /-- [fraktor_actor_kernel_domain::event::logger_init_verdict::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict}::clone]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 23:9-23:14
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 27:9-27:14
     Visibility: public -/
 def event.logger_init_verdict.LoggerInitVerdict.Insts.CoreCloneClone.clone
   (self : event.logger_init_verdict.LoggerInitVerdict) :
@@ -492,7 +807,7 @@ def event.logger_init_verdict.LoggerInitVerdict.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::event::logger_init_verdict::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 23:9-23:14 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 27:9-27:14 -/
 @[reducible]
 def event.logger_init_verdict.LoggerInitVerdict.Insts.CoreCloneClone :
   core.clone.Clone event.logger_init_verdict.LoggerInitVerdict := {
@@ -501,7 +816,7 @@ def event.logger_init_verdict.LoggerInitVerdict.Insts.CoreCloneClone :
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::event::logger_init_verdict::{impl core::marker::Copy for fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 23:16-23:20 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 27:16-27:20 -/
 @[reducible]
 def event.logger_init_verdict.LoggerInitVerdict.Insts.CoreMarkerCopy :
   core.marker.Copy event.logger_init_verdict.LoggerInitVerdict := {
@@ -509,7 +824,7 @@ def event.logger_init_verdict.LoggerInitVerdict.Insts.CoreMarkerCopy :
 }
 
 /-- [fraktor_actor_kernel_domain::event::logger_init_verdict::{fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict}::decide]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 38:2-45:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 42:2-49:3
     Visibility: public -/
 def event.logger_init_verdict.LoggerInitVerdict.decide
   (reply : event.logger_init_reply.LoggerInitReply) :
@@ -526,7 +841,7 @@ def event.logger_init_verdict.LoggerInitVerdict.decide
     ok event.logger_init_verdict.LoggerInitVerdict.FailAsk
 
 /-- [fraktor_actor_kernel_domain::event::logger_init_verdict::{fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict}::should_start]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 48:2-50:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 52:2-54:3
     Visibility: public -/
 def event.logger_init_verdict.LoggerInitVerdict.should_start
   (self : event.logger_init_verdict.LoggerInitVerdict) : Result Bool := do
@@ -537,7 +852,7 @@ def event.logger_init_verdict.LoggerInitVerdict.should_start
   | event.logger_init_verdict.LoggerInitVerdict.FailAsk => ok false
 
 /-- [fraktor_actor_kernel_domain::event::logger_init_verdict::{fraktor_actor_kernel_domain::event::logger_init_verdict::LoggerInitVerdict}::should_warn]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 53:2-55:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs', lines 57:2-59:3
     Visibility: public -/
 def event.logger_init_verdict.LoggerInitVerdict.should_warn
   (self : event.logger_init_verdict.LoggerInitVerdict) : Result Bool := do
@@ -546,6 +861,150 @@ def event.logger_init_verdict.LoggerInitVerdict.should_warn
   | event.logger_init_verdict.LoggerInitVerdict.FailWithWarning => ok true
   | event.logger_init_verdict.LoggerInitVerdict.FailUnexpected => ok false
   | event.logger_init_verdict.LoggerInitVerdict.FailAsk => ok false
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:9-33:14
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCloneClone.clone
+  (self : event.utc_time_of_day.UtcTimeOfDay) :
+  Result event.utc_time_of_day.UtcTimeOfDay
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:9-33:14 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCloneClone : core.clone.Clone
+  event.utc_time_of_day.UtcTimeOfDay := {
+  clone := event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::marker::Copy for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:16-33:20 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreMarkerCopy : core.marker.Copy
+  event.utc_time_of_day.UtcTimeOfDay := {
+  cloneInst := event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::fmt::Debug for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:22-33:27
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreFmtDebug.fmt
+  (self : event.utc_time_of_day.UtcTimeOfDay) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugI64 self.hours
+  let dyn1 := Dyn.mk _ core.fmt.DebugI64 self.minutes
+  let dyn2 := Dyn.mk _ core.fmt.DebugI64 self.seconds
+  let dyn3 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugI64) self.millis
+  core.fmt.Formatter.debug_struct_field4_finish f (toStr
+    "UtcTimeOfDay hours minutes seconds millis") dyn dyn1 dyn2 dyn3
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::fmt::Debug for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:22-33:27 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreFmtDebug : core.fmt.Debug
+  event.utc_time_of_day.UtcTimeOfDay := {
+  fmt := event.utc_time_of_day.UtcTimeOfDay.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay> for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:29-33:38
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay.eq
+  (self : event.utc_time_of_day.UtcTimeOfDay)
+  (other : event.utc_time_of_day.UtcTimeOfDay) :
+  Result Bool
+  := do
+  if self.hours = other.hours
+  then
+    if self.minutes = other.minutes
+    then
+      if self.seconds = other.seconds
+      then ok (self.millis = other.millis)
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay> for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:29-33:38 -/
+@[reducible]
+impl_def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay
+  : core.cmp.PartialEq event.utc_time_of_day.UtcTimeOfDay
+  event.utc_time_of_day.UtcTimeOfDay := {
+  eq :=
+    event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:29-33:38 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq event.utc_time_of_day.UtcTimeOfDay := {
+}
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::cmp::Eq for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:40-33:42
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::cmp::Eq for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:40-33:42 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpEq : core.cmp.Eq
+  event.utc_time_of_day.UtcTimeOfDay := {
+  partialEqInst :=
+    event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay
+  assert_fields_are_eq :=
+    event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::from_epoch_millis]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 44:2-51:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.from_epoch_millis
+  (timestamp : Std.I64) : Result event.utc_time_of_day.UtcTimeOfDay := do
+  let time_of_day ← timestamp % 86400000#i64
+  let hours ← time_of_day / 3600000#i64
+  let i ← time_of_day / 60000#i64
+  let minutes ← i % 60#i64
+  let i1 ← time_of_day / 1000#i64
+  let seconds ← i1 % 60#i64
+  let millis ← time_of_day % 1000#i64
+  ok { hours, minutes, seconds, millis }
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::hours]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 54:2-56:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.impl.hours
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Std.I64 := do
+  ok self.hours
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::minutes]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 59:2-61:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.impl.minutes
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Std.I64 := do
+  ok self.minutes
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::seconds]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 64:2-66:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.impl.seconds
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Std.I64 := do
+  ok self.seconds
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::millis]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 69:2-71:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.impl.millis
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Std.I64 := do
+  ok self.millis
 
 /-- [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 25:9-25:14
@@ -1286,7 +1745,7 @@ def executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpEq :
 }
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}::clone]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:9-26:14
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:9-30:14
     Visibility: public -/
 def
   receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCloneClone.clone
@@ -1296,7 +1755,7 @@ def
   ok self
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:9-26:14 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:9-30:14 -/
 @[reducible]
 def
   receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCloneClone
@@ -1307,7 +1766,7 @@ def
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::marker::Copy for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:16-26:20 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:16-30:20 -/
 @[reducible]
 def
   receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreMarkerCopy
@@ -1318,7 +1777,7 @@ def
 }
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting> for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}::eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:26-26:35
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:26-30:35
     Visibility: public -/
 def
   receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCmpPartialEqReceiveTimeoutSetting.eq
@@ -1351,7 +1810,7 @@ def
   else ok false
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting> for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:26-26:35 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:26-30:35 -/
 @[reducible]
 impl_def
   receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCmpPartialEqReceiveTimeoutSetting
@@ -1365,7 +1824,7 @@ impl_def
 }
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::cmp::Eq for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}::assert_fields_are_eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:22-26:24
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:22-30:24
     Visibility: public -/
 def
   receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCmpEq.assert_fields_are_eq
@@ -1375,7 +1834,7 @@ def
   ok ()
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::cmp::Eq for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:22-26:24 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:22-30:24 -/
 @[reducible]
 def
   receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreCmpEq
@@ -1388,7 +1847,7 @@ def
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 26:26-26:35 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:26-30:35 -/
 @[reducible]
 def
   receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting.Insts.CoreMarkerStructuralPartialEq
@@ -1397,7 +1856,7 @@ def
 }
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::clone]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 31:9-31:14
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 35:9-35:14
     Visibility: public -/
 def
   receive_timeout.receive_timeout_state.ReceiveTimeoutState.Insts.CoreCloneClone.clone
@@ -1407,7 +1866,7 @@ def
   ok self
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 31:9-31:14 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 35:9-35:14 -/
 @[reducible]
 def
   receive_timeout.receive_timeout_state.ReceiveTimeoutState.Insts.CoreCloneClone
@@ -1418,7 +1877,7 @@ def
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{impl core::marker::Copy for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 31:16-31:20 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 35:16-35:20 -/
 @[reducible]
 def
   receive_timeout.receive_timeout_state.ReceiveTimeoutState.Insts.CoreMarkerCopy
@@ -1429,7 +1888,7 @@ def
 }
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::new]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 41:2-43:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 45:2-47:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.new
   (timeout : receive_timeout.receive_timeout_setting.ReceiveTimeoutSetting) :
@@ -1443,7 +1902,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.new
     }
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::setting]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 46:2-48:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 50:2-52:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.setting
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
@@ -1452,7 +1911,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.setting
   ok self.timeout
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::version]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 51:2-53:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 55:2-57:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.impl.version
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
@@ -1461,7 +1920,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.impl.version
   ok self.version
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::task]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 56:2-58:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 60:2-62:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.impl.task
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
@@ -1470,7 +1929,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.impl.task
   ok self.task
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::scheduled]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 61:2-66:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 65:2-70:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.scheduled
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
@@ -1484,7 +1943,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.scheduled
   | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired => ok none
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::set_receive_timeout]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 70:2-73:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 74:2-77:3
     Visibility: public -/
 def
   receive_timeout.receive_timeout_state.ReceiveTimeoutState.set_receive_timeout
@@ -1496,7 +1955,7 @@ def
   ok { self with timeout, version := i }
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask> for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}::eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:26-26:35
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 30:26-30:35
     Visibility: public -/
 def
   receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask.eq
@@ -1531,7 +1990,7 @@ def
   else ok false
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask> for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:26-26:35 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 30:26-30:35 -/
 @[reducible]
 impl_def
   receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpPartialEqReceiveTimeoutTask
@@ -1544,7 +2003,7 @@ impl_def
 }
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::cancel_task]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 76:2-81:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 80:2-85:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.cancel_task
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
@@ -1567,7 +2026,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.cancel_task
   else ok self
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::clear_scheduled]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 86:2-90:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 90:2-94:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.clear_scheduled
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
@@ -1585,7 +2044,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.clear_scheduled
   | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired => ok self
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::needs_schedule]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 95:2-97:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 99:2-101:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.needs_schedule
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState)
@@ -1611,7 +2070,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.needs_schedule
   else ok false
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::check]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 103:2-116:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 107:2-120:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.check
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState)
@@ -1656,7 +2115,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.check
       else ok self
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::check_zero_timeout]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 125:2-133:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 129:2-137:3
     Visibility: public -/
 def
   receive_timeout.receive_timeout_state.ReceiveTimeoutState.check_zero_timeout
@@ -1692,7 +2151,7 @@ def
     else ok (false, self)
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::move_deadline]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 138:2-142:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 142:2-146:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.move_deadline
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState)
@@ -1714,7 +2173,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.move_deadline
   | receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Fired => ok self
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::{fraktor_actor_kernel_domain::receive_timeout::receive_timeout_state::ReceiveTimeoutState}::mark_fired]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 146:2-148:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs', lines 150:2-152:3
     Visibility: public -/
 def receive_timeout.receive_timeout_state.ReceiveTimeoutState.mark_fired
   (self : receive_timeout.receive_timeout_state.ReceiveTimeoutState) :
@@ -1728,7 +2187,7 @@ def receive_timeout.receive_timeout_state.ReceiveTimeoutState.mark_fired
     }
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}::clone]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:9-26:14
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 30:9-30:14
     Visibility: public -/
 def
   receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCloneClone.clone
@@ -1738,7 +2197,7 @@ def
   ok self
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:9-26:14 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 30:9-30:14 -/
 @[reducible]
 def
   receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCloneClone
@@ -1749,7 +2208,7 @@ def
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::marker::Copy for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:16-26:20 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 30:16-30:20 -/
 @[reducible]
 def
   receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreMarkerCopy
@@ -1760,7 +2219,7 @@ def
 }
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::cmp::Eq for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}::assert_fields_are_eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:22-26:24
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 30:22-30:24
     Visibility: public -/
 def
   receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpEq.assert_fields_are_eq
@@ -1770,7 +2229,7 @@ def
   ok ()
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::cmp::Eq for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:22-26:24 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 30:22-30:24 -/
 @[reducible]
 def receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpEq :
   core.cmp.Eq receive_timeout.receive_timeout_task.ReceiveTimeoutTask := {
@@ -1781,7 +2240,7 @@ def receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreCmpEq :
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_task::ReceiveTimeoutTask}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 26:26-26:35 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs', lines 30:26-30:35 -/
 @[reducible]
 def
   receive_timeout.receive_timeout_task.ReceiveTimeoutTask.Insts.CoreMarkerStructuralPartialEq
@@ -1790,7 +2249,7 @@ def
 }
 
 /-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::clone]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:9-29:14
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 33:9-33:14
     Visibility: public -/
 def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCloneClone.clone
   (self : routing.consistent_hash_ring.ConsistentHashRing) :
@@ -1799,7 +2258,7 @@ def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:9-29:14 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 33:9-33:14 -/
 @[reducible]
 def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCloneClone :
   core.clone.Clone routing.consistent_hash_ring.ConsistentHashRing := {
@@ -1808,7 +2267,7 @@ def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCloneClone :
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::marker::Copy for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:16-29:20 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 33:16-33:20 -/
 @[reducible]
 def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreMarkerCopy :
   core.marker.Copy routing.consistent_hash_ring.ConsistentHashRing := {
@@ -1817,7 +2276,7 @@ def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreMarkerCopy :
 }
 
 /-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing> for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:22-29:31
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 33:22-33:31
     Visibility: public -/
 def
   routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpPartialEqConsistentHashRing.eq
@@ -1828,7 +2287,7 @@ def
   ok (self.default_virtual_nodes_factor = other.default_virtual_nodes_factor)
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing> for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:22-29:31 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 33:22-33:31 -/
 @[reducible]
 impl_def
   routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpPartialEqConsistentHashRing
@@ -1841,7 +2300,7 @@ impl_def
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:22-29:31 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 33:22-33:31 -/
 @[reducible]
 def
   routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreMarkerStructuralPartialEq
@@ -1850,7 +2309,7 @@ def
 }
 
 /-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::assert_fields_are_eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:33-29:35
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 33:33-33:35
     Visibility: public -/
 def
   routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpEq.assert_fields_are_eq
@@ -1858,7 +2317,7 @@ def
   ok ()
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:33-29:35 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 33:33-33:35 -/
 @[reducible]
 def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpEq :
   core.cmp.Eq routing.consistent_hash_ring.ConsistentHashRing := {
@@ -1869,7 +2328,7 @@ def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpEq :
 }
 
 /-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::fmt]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:37-29:42
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 33:37-33:42
     Visibility: public -/
 def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreFmtDebug.fmt
   (self : routing.consistent_hash_ring.ConsistentHashRing)
@@ -1883,7 +2342,7 @@ def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreFmtDebug.fmt
     "ConsistentHashRing default_virtual_nodes_factor") dyn
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:37-29:42 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 33:37-33:42 -/
 @[reducible]
 def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreFmtDebug :
   core.fmt.Debug routing.consistent_hash_ring.ConsistentHashRing := {
@@ -1891,7 +2350,7 @@ def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreFmtDebug :
 }
 
 /-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::DEFAULT_VIRTUAL_NODES_FACTOR]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 36:2-36:51
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 40:2-40:51
     Visibility: public -/
 @[global_simps, irreducible]
 def
@@ -1900,7 +2359,7 @@ def
   10#u32
 
 /-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::new]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 40:2-42:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 44:2-46:3
     Visibility: public -/
 def routing.consistent_hash_ring.ConsistentHashRing.new
   (default_virtual_nodes_factor : Std.U32) :
@@ -1909,7 +2368,7 @@ def routing.consistent_hash_ring.ConsistentHashRing.new
   ok { default_virtual_nodes_factor }
 
 /-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::default_virtual_nodes_factor]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 46:2-48:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 50:2-52:3
     Visibility: public -/
 def
   routing.consistent_hash_ring.ConsistentHashRing.impl.default_virtual_nodes_factor
@@ -1919,7 +2378,7 @@ def
   ok self.default_virtual_nodes_factor
 
 /-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::effective_virtual_nodes_factor]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 53:2-59:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 57:2-63:3
     Visibility: public -/
 def
   routing.consistent_hash_ring.ConsistentHashRing.effective_virtual_nodes_factor
@@ -1932,7 +2391,7 @@ def
   else ok configured
 
 /-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::is_valid_virtual_nodes_factor]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 64:2-66:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 68:2-70:3
     Visibility: public -/
 def
   routing.consistent_hash_ring.ConsistentHashRing.is_valid_virtual_nodes_factor
@@ -1940,7 +2399,7 @@ def
   ok (virtual_nodes_factor >= 1#u32)
 
 /-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::clockwise_index]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 74:2-82:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 78:2-86:3
     Visibility: public -/
 def routing.consistent_hash_ring.ConsistentHashRing.clockwise_index
   (ring_len : Std.Usize) (search_pos : Std.Usize) :
@@ -2415,7 +2874,7 @@ def routing.optimal_resizer_policy.OptimalResizerPolicy.explore_delta
   else ok change
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::bound_as_int]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 110:0-116:1 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 114:0-120:1 -/
 def routing.resizer_bounds.bound_as_int
   (bound : Std.U32) : Result Std.I32 := do
   let i ← lift (IScalar.hcast .U32 core.num.I32.MAX)
@@ -2424,7 +2883,7 @@ def routing.resizer_bounds.bound_as_int
   else ok (UScalar.hcast .I32 bound)
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clamp_size]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 75:2-85:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 79:2-89:3
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.clamp_size
   (self : routing.resizer_bounds.ResizerBounds) (proposed_size : Std.I32) :
@@ -2439,7 +2898,7 @@ def routing.resizer_bounds.ResizerBounds.clamp_size
        else ok proposed_size
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::new]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 34:2-36:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 38:2-40:3
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.new
   (lower_bound : Std.U32) (upper_bound : Std.U32)
@@ -2462,7 +2921,7 @@ def routing.optimal_resizer_policy.OptimalResizerPolicy.clamp_size
   routing.resizer_bounds.ResizerBounds.clamp_size rb proposed_size
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clamp_delta]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 95:2-106:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 99:2-110:3
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.clamp_delta
   (self : routing.resizer_bounds.ResizerBounds) (current_size : Std.I32)
@@ -2498,7 +2957,7 @@ def routing.optimal_resizer_policy.OptimalResizerPolicy.clamp_delta
     proposed_delta
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clone]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:9-24:14
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 28:9-28:14
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.Insts.CoreCloneClone.clone
   (self : routing.resizer_bounds.ResizerBounds) :
@@ -2507,7 +2966,7 @@ def routing.resizer_bounds.ResizerBounds.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:9-24:14 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 28:9-28:14 -/
 @[reducible]
 def routing.resizer_bounds.ResizerBounds.Insts.CoreCloneClone :
   core.clone.Clone routing.resizer_bounds.ResizerBounds := {
@@ -2515,7 +2974,7 @@ def routing.resizer_bounds.ResizerBounds.Insts.CoreCloneClone :
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::marker::Copy for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:16-24:20 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 28:16-28:20 -/
 @[reducible]
 def routing.resizer_bounds.ResizerBounds.Insts.CoreMarkerCopy :
   core.marker.Copy routing.resizer_bounds.ResizerBounds := {
@@ -2523,7 +2982,7 @@ def routing.resizer_bounds.ResizerBounds.Insts.CoreMarkerCopy :
 }
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds> for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:22-24:31
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 28:22-28:31
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.Insts.CoreCmpPartialEqResizerBounds.eq
   (self : routing.resizer_bounds.ResizerBounds)
@@ -2538,7 +2997,7 @@ def routing.resizer_bounds.ResizerBounds.Insts.CoreCmpPartialEqResizerBounds.eq
   else ok false
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds> for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:22-24:31 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 28:22-28:31 -/
 @[reducible]
 impl_def
   routing.resizer_bounds.ResizerBounds.Insts.CoreCmpPartialEqResizerBounds :
@@ -2551,21 +3010,21 @@ impl_def
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:22-24:31 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 28:22-28:31 -/
 @[reducible]
 def routing.resizer_bounds.ResizerBounds.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq routing.resizer_bounds.ResizerBounds := {
 }
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::assert_fields_are_eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:33-24:35
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 28:33-28:35
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.Insts.CoreCmpEq.assert_fields_are_eq
   (self : routing.resizer_bounds.ResizerBounds) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:33-24:35 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 28:33-28:35 -/
 @[reducible]
 def routing.resizer_bounds.ResizerBounds.Insts.CoreCmpEq : core.cmp.Eq
   routing.resizer_bounds.ResizerBounds := {
@@ -2576,7 +3035,7 @@ def routing.resizer_bounds.ResizerBounds.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::fmt]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:37-24:42
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 28:37-28:42
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.Insts.CoreFmtDebug.fmt
   (self : routing.resizer_bounds.ResizerBounds) (f : core.fmt.Formatter) :
@@ -2590,7 +3049,7 @@ def routing.resizer_bounds.ResizerBounds.Insts.CoreFmtDebug.fmt
     "ResizerBounds lower_bound upper_bound messages_per_resize") dyn dyn1 dyn2
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:37-24:42 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 28:37-28:42 -/
 @[reducible]
 def routing.resizer_bounds.ResizerBounds.Insts.CoreFmtDebug : core.fmt.Debug
   routing.resizer_bounds.ResizerBounds := {
@@ -2598,28 +3057,28 @@ def routing.resizer_bounds.ResizerBounds.Insts.CoreFmtDebug : core.fmt.Debug
 }
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::lower_bound]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 40:2-42:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 44:2-46:3
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.impl.lower_bound
   (self : routing.resizer_bounds.ResizerBounds) : Result Std.U32 := do
   ok self.lower_bound
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::upper_bound]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 46:2-48:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 50:2-52:3
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.impl.upper_bound
   (self : routing.resizer_bounds.ResizerBounds) : Result Std.U32 := do
   ok self.upper_bound
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::messages_per_resize]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 52:2-54:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 56:2-58:3
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.impl.messages_per_resize
   (self : routing.resizer_bounds.ResizerBounds) : Result Std.U32 := do
   ok self.messages_per_resize
 
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::is_time_for_resize]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 61:2-69:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 65:2-73:3
     Visibility: public -/
 def routing.resizer_bounds.ResizerBounds.is_time_for_resize
   (self : routing.resizer_bounds.ResizerBounds) (message_counter : Std.U64) :
@@ -2632,7 +3091,7 @@ def routing.resizer_bounds.ResizerBounds.is_time_for_resize
        ok (rem = 0#u64)
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::clone]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:9-23:14
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 27:9-27:14
     Visibility: public -/
 def
   routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCloneClone.clone
@@ -2642,7 +3101,7 @@ def
   ok self
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:9-23:14 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 27:9-27:14 -/
 @[reducible]
 def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCloneClone :
   core.clone.Clone routing.tail_chopping_schedule.TailChoppingSchedule := {
@@ -2651,7 +3110,7 @@ def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCloneClone :
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::marker::Copy for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:16-23:20 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 27:16-27:20 -/
 @[reducible]
 def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreMarkerCopy :
   core.marker.Copy routing.tail_chopping_schedule.TailChoppingSchedule := {
@@ -2660,7 +3119,7 @@ def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreMarkerCopy :
 }
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule> for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:22-23:31
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 27:22-27:31
     Visibility: public -/
 def
   routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpPartialEqTailChoppingSchedule.eq
@@ -2676,7 +3135,7 @@ def
   else ok false
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule> for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:22-23:31 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 27:22-27:31 -/
 @[reducible]
 impl_def
   routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpPartialEqTailChoppingSchedule
@@ -2689,7 +3148,7 @@ impl_def
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:22-23:31 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 27:22-27:31 -/
 @[reducible]
 def
   routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreMarkerStructuralPartialEq
@@ -2698,7 +3157,7 @@ def
 }
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::assert_fields_are_eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:33-23:35
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 27:33-27:35
     Visibility: public -/
 def
   routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpEq.assert_fields_are_eq
@@ -2708,7 +3167,7 @@ def
   ok ()
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:33-23:35 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 27:33-27:35 -/
 @[reducible]
 def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpEq :
   core.cmp.Eq routing.tail_chopping_schedule.TailChoppingSchedule := {
@@ -2719,7 +3178,7 @@ def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpEq :
 }
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::fmt]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:37-23:42
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 27:37-27:42
     Visibility: public -/
 def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreFmtDebug.fmt
   (self : routing.tail_chopping_schedule.TailChoppingSchedule)
@@ -2733,7 +3192,7 @@ def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreFmtDebug.fmt
     "TailChoppingSchedule routee_count next_index completed") dyn dyn1 dyn2
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:37-23:42 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 27:37-27:42 -/
 @[reducible]
 def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreFmtDebug :
   core.fmt.Debug routing.tail_chopping_schedule.TailChoppingSchedule := {
@@ -2742,7 +3201,7 @@ def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreFmtDebug :
 }
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::new]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 33:2-35:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 37:2-39:3
     Visibility: public -/
 def routing.tail_chopping_schedule.TailChoppingSchedule.new
   (routee_count : Std.Usize) :
@@ -2751,7 +3210,7 @@ def routing.tail_chopping_schedule.TailChoppingSchedule.new
   ok { routee_count, next_index := 0#usize, completed := false }
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::routee_count]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 39:2-41:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 43:2-45:3
     Visibility: public -/
 def routing.tail_chopping_schedule.TailChoppingSchedule.impl.routee_count
   (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
@@ -2760,7 +3219,7 @@ def routing.tail_chopping_schedule.TailChoppingSchedule.impl.routee_count
   ok self.routee_count
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::next_index]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 45:2-47:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 49:2-51:3
     Visibility: public -/
 def routing.tail_chopping_schedule.TailChoppingSchedule.impl.next_index
   (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
@@ -2769,7 +3228,7 @@ def routing.tail_chopping_schedule.TailChoppingSchedule.impl.next_index
   ok self.next_index
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::is_completed]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 51:2-53:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 55:2-57:3
     Visibility: public -/
 def routing.tail_chopping_schedule.TailChoppingSchedule.is_completed
   (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
@@ -2778,7 +3237,7 @@ def routing.tail_chopping_schedule.TailChoppingSchedule.is_completed
   ok self.completed
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::next_candidate]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 57:2-67:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 61:2-71:3
     Visibility: public -/
 def routing.tail_chopping_schedule.TailChoppingSchedule.next_candidate
   (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
@@ -2796,7 +3255,7 @@ def routing.tail_chopping_schedule.TailChoppingSchedule.next_candidate
     else ok (routing.tail_chopping_step.TailChoppingStep.Exhausted, self)
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::should_arm_next_interval]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 71:2-73:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 75:2-77:3
     Visibility: public -/
 def
   routing.tail_chopping_schedule.TailChoppingSchedule.should_arm_next_interval
@@ -2808,7 +3267,7 @@ def
   else ok (self.next_index < self.routee_count)
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::complete]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 78:2-85:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 82:2-89:3
     Visibility: public -/
 def routing.tail_chopping_schedule.TailChoppingSchedule.complete
   (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
@@ -2819,14 +3278,14 @@ def routing.tail_chopping_schedule.TailChoppingSchedule.complete
   else ok (true, { self with completed := true })
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::is_positive_duration]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 89:2-91:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 93:2-95:3
     Visibility: public -/
 def routing.tail_chopping_schedule.TailChoppingSchedule.is_positive_duration
   (nanos : Std.U64) : Result Bool := do
   ok (nanos > 0#u64)
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}::clone]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:9-21:14
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 25:9-25:14
     Visibility: public -/
 def routing.tail_chopping_step.TailChoppingStep.Insts.CoreCloneClone.clone
   (self : routing.tail_chopping_step.TailChoppingStep) :
@@ -2835,7 +3294,7 @@ def routing.tail_chopping_step.TailChoppingStep.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:9-21:14 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 25:9-25:14 -/
 @[reducible]
 def routing.tail_chopping_step.TailChoppingStep.Insts.CoreCloneClone :
   core.clone.Clone routing.tail_chopping_step.TailChoppingStep := {
@@ -2844,7 +3303,7 @@ def routing.tail_chopping_step.TailChoppingStep.Insts.CoreCloneClone :
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::marker::Copy for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:16-21:20 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 25:16-25:20 -/
 @[reducible]
 def routing.tail_chopping_step.TailChoppingStep.Insts.CoreMarkerCopy :
   core.marker.Copy routing.tail_chopping_step.TailChoppingStep := {
@@ -2852,7 +3311,7 @@ def routing.tail_chopping_step.TailChoppingStep.Insts.CoreMarkerCopy :
 }
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep> for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}::eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:22-21:31
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 25:22-25:31
     Visibility: public -/
 def
   routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpPartialEqTailChoppingStep.eq
@@ -2876,7 +3335,7 @@ def
   else ok false
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep> for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:22-21:31 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 25:22-25:31 -/
 @[reducible]
 impl_def
   routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpPartialEqTailChoppingStep
@@ -2889,7 +3348,7 @@ impl_def
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:22-21:31 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 25:22-25:31 -/
 @[reducible]
 def
   routing.tail_chopping_step.TailChoppingStep.Insts.CoreMarkerStructuralPartialEq
@@ -2898,7 +3357,7 @@ def
 }
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}::assert_fields_are_eq]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:33-21:35
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 25:33-25:35
     Visibility: public -/
 def
   routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpEq.assert_fields_are_eq
@@ -2906,7 +3365,7 @@ def
   ok ()
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:33-21:35 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 25:33-25:35 -/
 @[reducible]
 def routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpEq : core.cmp.Eq
   routing.tail_chopping_step.TailChoppingStep := {
@@ -2917,7 +3376,7 @@ def routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}::fmt]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:37-21:42
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 25:37-25:42
     Visibility: public -/
 def routing.tail_chopping_step.TailChoppingStep.Insts.CoreFmtDebug.fmt
   (self : routing.tail_chopping_step.TailChoppingStep) (f : core.fmt.Formatter)
@@ -2935,7 +3394,7 @@ def routing.tail_chopping_step.TailChoppingStep.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "AlreadyCompleted")
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:37-21:42 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 25:37-25:42 -/
 @[reducible]
 def routing.tail_chopping_step.TailChoppingStep.Insts.CoreFmtDebug :
   core.fmt.Debug routing.tail_chopping_step.TailChoppingStep := {
@@ -3268,14 +3727,14 @@ def supervision.restart_history.RestartHistory.impl.window_start
   ok self.window_start
 
 /-- [fraktor_actor_kernel_domain::supervision::retry_limit::{fraktor_actor_kernel_domain::supervision::retry_limit::RetryLimit}::new]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 30:2-32:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 34:2-36:3
     Visibility: public -/
 def supervision.retry_limit.RetryLimit.new
   (maximum : Std.U32) : Result supervision.retry_limit.RetryLimit := do
   ok (some maximum)
 
 /-- [fraktor_actor_kernel_domain::supervision::retry_limit::{fraktor_actor_kernel_domain::supervision::retry_limit::RetryLimit}::for_window]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 66:2-71:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 70:2-75:3
     Visibility: public -/
 def supervision.retry_limit.RetryLimit.for_window
   (self : supervision.retry_limit.RetryLimit) :
@@ -3286,7 +3745,7 @@ def supervision.retry_limit.RetryLimit.for_window
   | some maximum => supervision.retry_limit.RetryLimit.new maximum
 
 /-- [fraktor_actor_kernel_domain::supervision::retry_limit::{fraktor_actor_kernel_domain::supervision::retry_limit::RetryLimit}::permits]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 56:2-61:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 60:2-65:3
     Visibility: public -/
 def supervision.retry_limit.RetryLimit.permits
   (self : supervision.retry_limit.RetryLimit) (requests : Std.U32) :
@@ -3297,7 +3756,7 @@ def supervision.retry_limit.RetryLimit.permits
   | some maximum => ok (requests <= maximum)
 
 /-- [fraktor_actor_kernel_domain::supervision::retry_limit::{fraktor_actor_kernel_domain::supervision::retry_limit::RetryLimit}::forbids_restart]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 50:2-52:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 54:2-56:3
     Visibility: public -/
 def supervision.retry_limit.RetryLimit.forbids_restart
   (self : supervision.retry_limit.RetryLimit) : Result Bool := do
@@ -3305,7 +3764,7 @@ def supervision.retry_limit.RetryLimit.forbids_restart
     (some 0#u32)
 
 /-- [fraktor_actor_kernel_domain::supervision::retry_limit::{fraktor_actor_kernel_domain::supervision::retry_limit::RetryLimit}::is_unlimited]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 45:2-47:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 49:2-51:3
     Visibility: public -/
 def supervision.retry_limit.RetryLimit.is_unlimited
   (self : supervision.retry_limit.RetryLimit) : Result Bool := do
@@ -3379,7 +3838,7 @@ def supervision.restart_history.RestartHistory.Insts.CoreDefaultDefault :
 }
 
 /-- [fraktor_actor_kernel_domain::supervision::retry_limit::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::retry_limit::RetryLimit}::clone]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 24:9-24:14
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 28:9-28:14
     Visibility: public -/
 def supervision.retry_limit.RetryLimit.Insts.CoreCloneClone.clone
   (self : supervision.retry_limit.RetryLimit) :
@@ -3388,7 +3847,7 @@ def supervision.retry_limit.RetryLimit.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::supervision::retry_limit::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::retry_limit::RetryLimit}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 24:9-24:14 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 28:9-28:14 -/
 @[reducible]
 def supervision.retry_limit.RetryLimit.Insts.CoreCloneClone : core.clone.Clone
   supervision.retry_limit.RetryLimit := {
@@ -3396,7 +3855,7 @@ def supervision.retry_limit.RetryLimit.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [fraktor_actor_kernel_domain::supervision::retry_limit::{impl core::marker::Copy for fraktor_actor_kernel_domain::supervision::retry_limit::RetryLimit}]
-    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 24:16-24:20 -/
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 28:16-28:20 -/
 @[reducible]
 def supervision.retry_limit.RetryLimit.Insts.CoreMarkerCopy : core.marker.Copy
   supervision.retry_limit.RetryLimit := {
@@ -3404,14 +3863,14 @@ def supervision.retry_limit.RetryLimit.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [fraktor_actor_kernel_domain::supervision::retry_limit::{fraktor_actor_kernel_domain::supervision::retry_limit::RetryLimit}::unlimited]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 35:2-37:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 39:2-41:3
     Visibility: public -/
 def supervision.retry_limit.RetryLimit.unlimited
   : Result supervision.retry_limit.RetryLimit := do
   ok none
 
 /-- [fraktor_actor_kernel_domain::supervision::retry_limit::{fraktor_actor_kernel_domain::supervision::retry_limit::RetryLimit}::maximum]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 40:2-42:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs', lines 44:2-46:3
     Visibility: public -/
 def supervision.retry_limit.RetryLimit.maximum
   (self : supervision.retry_limit.RetryLimit) : Result (Option Std.U32) := do

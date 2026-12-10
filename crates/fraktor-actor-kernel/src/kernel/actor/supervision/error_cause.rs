@@ -130,6 +130,23 @@ impl ErrorCause {
     }
   }
 
+  /// Lends the value to `f`, whatever its concrete type, the way
+  /// [`with_ref`](Self::with_ref) lends a value of a known type.
+  pub(crate) fn with_any<R>(&self, f: impl FnOnce(&(dyn Any + Send)) -> R) -> Result<R, CauseReadBusy> {
+    match self {
+      | Self::Shared(cause) => Ok(f(cause.as_ref())),
+      | Self::Captured { slot, .. } => {
+        let Some(payload) = slot.with(Option::take) else {
+          return Err(CauseReadBusy);
+        };
+        let loan = CauseLoan { slot, payload: Some(payload) };
+        let result = loan.payload.as_deref().map(f);
+        drop(loan);
+        result.ok_or(CauseReadBusy)
+      },
+    }
+  }
+
   /// Returns whether both hold the same value, not merely equal ones.
   pub(crate) fn same_value(&self, other: &Self) -> bool {
     match (self, other) {

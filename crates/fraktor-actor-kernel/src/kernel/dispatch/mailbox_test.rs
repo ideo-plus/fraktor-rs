@@ -47,6 +47,10 @@ use crate::kernel::sync::SpinLockFactory;
 // specs/bounded_push_wait.qnt (#1223).
 mod bounded_push_wait_mbt_test;
 
+// A normal send without the gate and the close that waits for it, and the
+// replay of specs/mailbox_send_admission.qnt (#2325).
+mod mailbox_send_admission_mbt_test;
+
 // A cell that keeps the numbers of the messages it handled.
 use crate::kernel::dispatch;
 use crate::kernel::dispatch::BoundedQueue;
@@ -58,12 +62,17 @@ use core::result;
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::sync::RawLock;
 use std::boxed;
+use std::env;
 use std::io;
 use std::panic as std_panic;
 use std::sync::atomic;
+use std::sync::mpsc;
+use std::sync::Barrier;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::TryLockError;
+use std::thread;
+use std::time::{Duration, Instant};
 use std::vec;
 #[derive(Default)]
 struct Keeper {
@@ -252,6 +261,141 @@ fn mailboxes_with_their_own_queues_turn_away_what_comes_after_closing() {
 #[test]
 fn a_team_keeps_its_shared_queue_when_a_member_closes() {
   sequences(5, |ops| check(ops, true));
+}
+
+// Senders put messages on a mailbox without its gate while another thread
+// closes it (#2325): each message is either turned away by the send, or taken
+// by the close's drain, never both and never neither, and nothing reaches the
+// queue after the drain.
+#[test]
+fn a_close_racing_senders_without_the_gate_loses_no_message() {
+  const SENDERS: u32 = 4;
+  const PER_SENDER: u32 = 2_000;
+  for _ in 0..20 {
+    let mailbox = Arc::new(mailbox(unbounded(), false));
+    let start = Arc::new(Barrier::new(SENDERS as usize + 1));
+    let senders: Vec<_> = (0..SENDERS)
+      .map(|sender| {
+        let mailbox = Arc::clone(&mailbox);
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+          start.wait();
+          let mut refused = Vec::new();
+          for value in 0..PER_SENDER {
+            if let Err(back) = mailbox.enqueue(envelope(sender * PER_SENDER + value)) {
+              refused.push(number(&back));
+            }
+          }
+          refused
+        })
+      })
+      .collect();
+    start.wait();
+    let drain = mailbox.close();
+    let mut seen: Vec<u32> = drain.messages.iter().map(number).collect();
+    for sender in senders {
+      seen.extend(sender.join().expect("a sender"));
+    }
+    assert_eq!(mailbox.number_of_messages(), 0, "a message reached the queue after the drain");
+    seen.sort_unstable();
+    assert_eq!(seen, (0..SENDERS * PER_SENDER).collect::<Vec<_>>(), "every message is drained or refused once");
+  }
+}
+
+fn dilated(duration: Duration) -> Duration {
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|text| text.trim().parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  duration.mul_f64(factor)
+}
+
+// A queue whose `enqueue_classified` holds its sender until the test lets
+// it go, so the sender stays between its admission and its retirement.
+struct HeldQueue {
+  inner: UnboundedQueue,
+  entered: Mutex<mpsc::Sender<()>>,
+  release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl MessageQueue for HeldQueue {
+  fn enqueue_classified(&self, envelope: dispatch::ClassifiedEnvelope) -> result::Result<(), Envelope> {
+    self.entered.lock().unwrap().send(()).expect("the test waits for the sender");
+    self.release.lock().unwrap().recv().expect("the test lets the sender go");
+    self.inner.enqueue_classified(envelope)
+  }
+
+  fn dequeue(&self) -> Option<Envelope> {
+    self.inner.dequeue()
+  }
+
+  fn has_messages(&self) -> bool {
+    self.inner.has_messages()
+  }
+
+  fn number_of_messages(&self) -> usize {
+    self.inner.number_of_messages()
+  }
+
+  fn drain(&self) -> Vec<Envelope> {
+    self.inner.drain()
+  }
+}
+
+// `Mailbox::close` waits for a sender that was admitted before it and has not
+// retired, and its drain then holds that sender's envelope. Senders that come
+// after the close are turned away at once, uncounted, and do not hold the
+// close back (#2325, review of PR #2366).
+#[test]
+fn close_waits_for_an_admitted_sender_and_drains_its_envelope() {
+  let (entered_tx, entered) = mpsc::channel();
+  let (release, release_rx) = mpsc::channel();
+  let queue = Arc::new(HeldQueue {
+    inner: UnboundedQueue::new(&SpinLockFactory),
+    entered: Mutex::new(entered_tx),
+    release: Mutex::new(release_rx),
+  });
+  let mailbox = Arc::new(mailbox(queue, false));
+  let held = {
+    let mailbox = Arc::clone(&mailbox);
+    thread::spawn(move || mailbox.enqueue(envelope(1)).is_ok())
+  };
+  entered.recv_timeout(dilated(Duration::from_secs(5))).expect("the sender reaches the queue");
+  assert_eq!(mailbox.admissions.announced(), 1, "the held sender is admitted");
+
+  let (closed_tx, closed) = mpsc::channel();
+  let closer = {
+    let mailbox = Arc::clone(&mailbox);
+    thread::spawn(move || closed_tx.send(mailbox.close().messages.iter().map(number).collect::<Vec<_>>()).ok())
+  };
+  let sealed_by = Instant::now() + dilated(Duration::from_secs(5));
+  while !mailbox.admissions.is_sealed() {
+    assert!(Instant::now() < sealed_by, "the close seals the admissions");
+    thread::yield_now();
+  }
+  let late: Vec<_> = (0..4_u32)
+    .map(|sender| {
+      let mailbox = Arc::clone(&mailbox);
+      thread::spawn(move || (0..1_000).all(|value| mailbox.enqueue(envelope(100 + sender * 1_000 + value)).is_err()))
+    })
+    .collect();
+  for sender in late {
+    assert!(sender.join().expect("a late sender"), "a sender after the close is turned away");
+  }
+  assert_eq!(mailbox.admissions.announced(), 1, "no sender after the close is counted");
+  assert!(
+    closed.recv_timeout(dilated(Duration::from_millis(100))).is_err(),
+    "the close returned while an admitted sender had not retired"
+  );
+
+  release.send(()).expect("the held sender waits");
+  assert!(held.join().expect("the held sender"), "the admitted sender's envelope is taken");
+  let drained =
+    closed.recv_timeout(dilated(Duration::from_secs(5))).expect("the close returns once the sender retired");
+  closer.join().expect("the closer");
+  assert_eq!(drained, [1], "the drain holds the admitted sender's envelope");
+  assert_eq!(mailbox.number_of_messages(), 0);
 }
 
 #[test]
@@ -547,6 +691,7 @@ mod routed_startup_mbt_test {
         Mailbox::<Keeper>::recording_refused_route(),
       )
       .with_deferred_start(true);
+      head.mark_routing_head();
       head.put_back_cell(Box::new(Keeper::default()));
       Self {
         dispatcher,

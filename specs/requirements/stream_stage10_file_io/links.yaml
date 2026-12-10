@@ -1,0 +1,305 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: stream_stage10_file_io
+domain_code: SFI
+quint:
+  spec: crates/fraktor-stream-kernel/specs/io_file.qnt
+  invariant_root: invariant
+  step_action: step
+  model_internal:
+  - init
+  - step
+  - idle
+pekko:
+  ref: v2.0.0
+  commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
+ledger:
+  nodes:
+  - stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSinkSpec.scala
+  - stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+scenarios:
+  SCN-SFI-001:
+    quint_runs:
+    - sinkWritesAndSucceedsTest
+    quint_invariants:
+    - sinkReportsWrittenBytes
+    - ioResultCompletedOnce
+    quint_actions:
+    - sinkOpen
+    - sinkPush
+    - sinkWrite
+    - sinkUpstreamFinish
+    mbt_replays:
+    - mbt-replays/stream-io-file.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/FileOutputStage.scala:56-90
+  SCN-SFI-002:
+    quint_runs:
+    - sinkUpstreamFailureReportsBytesTest
+    - sinkOpenFailureTest
+    - sinkAbruptStopWithPendingWriteTest
+    quint_invariants:
+    - sinkReportsWrittenBytes
+    - stoppedSinkClosedOnce
+    - sinkSuccessOnlyWithoutPendingWrite
+    quint_actions:
+    - sinkOpen
+    - sinkOpenFails
+    - sinkPush
+    - sinkWrite
+    - sinkWriteFails
+    - sinkUpstreamFails
+    - sinkAbruptStop
+    mbt_replays:
+    - mbt-replays/stream-io-file.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/FileOutputStage.scala:56-110
+  SCN-SFI-003:
+    quint_runs:
+    - sourceReadsWholeFileTest
+    - sourcePullAtEofTest
+    quint_invariants:
+    - sourceCompletesAfterAllChunks
+    - readAheadBounded
+    - ioResultCompletedOnce
+    quint_actions:
+    - srcOpen
+    - srcReadAhead
+    - srcReadEof
+    - srcBeginEmit
+    - srcReentrantPull
+    - srcFinishEmit
+    - srcPullAtEof
+    mbt_replays:
+    - mbt-replays/stream-io-file.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/IOSources.scala:92-133
+  SCN-SFI-004:
+    quint_runs:
+    - sourceCancelSucceedsAtPositionTest
+    - sourceFailuresTest
+    - sourceReadAndCancelFailuresTest
+    - sourceCancelWithFailureTest
+    quint_invariants:
+    - stoppedSourceClosedOnce
+    - ioResultCompletedOnce
+    quint_actions:
+    - srcOpen
+    - srcOpenFails
+    - srcReadAhead
+    - srcBeginEmit
+    - srcCancel
+    - srcCancelWithFailure
+    - srcReadFails
+    mbt_replays:
+    - mbt-replays/stream-io-file.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/IOSources.scala:75-149
+negative_control_runs:
+  bugCompleteIoResultTwiceTest:
+    ears_ids:
+    - EARS-SFI-005
+    breaks:
+    - ioResultCompletedOnce
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugReportStaleBytesTest:
+    ears_ids:
+    - EARS-SFI-001
+    - EARS-SFI-002
+    breaks:
+    - sinkReportsWrittenBytes
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugSucceedWithUnwrittenElementTest:
+    ears_ids:
+    - EARS-SFI-003
+    breaks:
+    - sinkSuccessOnlyWithoutPendingWrite
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugAbruptStopLeaksChannelTest:
+    ears_ids:
+    - EARS-SFI-003
+    breaks:
+    - stoppedSinkClosedOnce
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugSourceCancelLeaksChannelTest:
+    ears_ids:
+    - EARS-SFI-006
+    breaks:
+    - stoppedSourceClosedOnce
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugCompleteBeforeChunksDeliveredTest:
+    ears_ids:
+    - EARS-SFI-005
+    breaks:
+    - sourceCompletesAfterAllChunks
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugReadAheadOnReentrantPullTest:
+    ears_ids:
+    - EARS-SFI-004
+    breaks:
+    - readAheadBounded
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+source_cases:
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSinkSpec.scala
+  case: write lines to a file
+  scenarios:
+  - SCN-SFI-001
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSinkSpec.scala
+  case: create new file if not exists
+  scenarios:
+  - SCN-SFI-001
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSinkSpec.scala
+  case: write into existing file without wiping existing data
+  scenarios:
+  - SCN-SFI-001
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSinkSpec.scala
+  case: by default replace the existing file
+  scenarios:
+  - SCN-SFI-001
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSinkSpec.scala
+  case: allow appending to file
+  scenarios:
+  - SCN-SFI-001
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSinkSpec.scala
+  case: allow writing from specific position to the file
+  scenarios:
+  - SCN-SFI-001
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSinkSpec.scala
+  case: use dedicated blocking-io-dispatcher by default
+  scenarios:
+  - SCN-SFI-001
+  gaps:
+  - GAP-SFI-001
+  - GAP-SFI-002
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSinkSpec.scala
+  case: allow overriding the dispatcher using Attributes
+  scenarios:
+  - SCN-SFI-001
+  gaps:
+  - GAP-SFI-001
+  - GAP-SFI-002
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSinkSpec.scala
+  case: complete materialized future with an exception when upstream fails
+  scenarios:
+  - SCN-SFI-002
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSinkSpec.scala
+  case: complete with failure when file cannot be open
+  scenarios:
+  - SCN-SFI-002
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+  case: read contents from a file
+  scenarios:
+  - SCN-SFI-003
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+  case: complete future even when abrupt termination happened
+  scenarios:
+  - SCN-SFI-004
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+  case: read partial contents from a file
+  scenarios:
+  - SCN-SFI-003
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+  case: be able to read not whole file
+  scenarios:
+  - SCN-SFI-003
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+  case: complete only when all contents of a file have been signalled
+  scenarios:
+  - SCN-SFI-003
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+  case: onError with failure and return a failed IOResult when trying to read from file which does not exist
+  scenarios:
+  - SCN-SFI-004
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+  case: onError with failure and return a failed IOResult when trying to read from a directory instead of a file
+  scenarios:
+  - SCN-SFI-004
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+  case: count lines in real file (chunkSize = $chunkSize, readAhead = $readAhead)
+  scenarios:
+  - SCN-SFI-003
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+  case: complete materialized future with a failure if upstream fails
+  scenarios:
+  - SCN-SFI-004
+  gaps:
+  - GAP-SFI-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+  case: use dedicated blocking-io-dispatcher by default
+  scenarios:
+  - SCN-SFI-003
+  gaps:
+  - GAP-SFI-001
+  - GAP-SFI-002
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+  case: allow overriding the dispatcher using Attributes
+  scenarios:
+  - SCN-SFI-003
+  gaps:
+  - GAP-SFI-001
+  - GAP-SFI-002
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
+  case: not signal onComplete more than once
+  scenarios:
+  - SCN-SFI-003
+  gaps:
+  - GAP-SFI-001
+gaps:
+- id: GAP-SFI-001
+  kind: unported-stage10
+  issue: '#1900'
+  note: 段 10A は順方向仕様鎖と Quint のみ。Rust 実装と Spec 移植は段 10B 以降（#1900）で実施
+- id: GAP-SFI-002
+  kind: cross-issue-dependency
+  issue: '#256'
+  ears_ids:
+  - EARS-SFI-008
+  note: 'blocking-io dispatcher の既定と属性での上書きは actor 側の #256 に依存する。Quint では selectDispatcher の値だけを確かめる'
+- id: GAP-SFI-003
+  kind: rust-negative-control-pending
+  issue: '#1900'
+  ears_ids:
+  - EARS-SFI-007
+  note: 開けないファイルの失敗は副作用の無い分岐で、Quint は srcOpenFails の到達だけを示す。負の対照は段 10B の Rust 試験（FileSourceSpec の 228・241 行）で置く

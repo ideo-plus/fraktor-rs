@@ -22,6 +22,7 @@ scenarios:
   SCN-SWC-001:
     quint_runs:
     - withContextTransformAndSideOpsTest
+    - withContextCoreOpsTest
     quint_invariants:
     - ctxPreservedAcrossMapAndFilter
     - mapConcatDuplicatesOriginCtx

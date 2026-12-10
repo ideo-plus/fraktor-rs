@@ -18,12 +18,20 @@
 
 mod cancel_cause_kind;
 mod cancellation_strategy_kind;
+mod delayed_cancellation;
 mod emitting_lifecycle_state;
+mod first_element_gate;
 mod shutdown_counter;
 mod stage_outcome;
 
+#[cfg(test)]
+#[path = "lifecycle_test.rs"]
+mod tests;
+
 pub use cancel_cause_kind::CancelCauseKind;
 pub use cancellation_strategy_kind::CancellationStrategyKind;
+pub use delayed_cancellation::DelayedCancellation;
 pub use emitting_lifecycle_state::EmittingLifecycleState;
+pub use first_element_gate::FirstElementGate;
 pub use shutdown_counter::ShutdownCounter;
 pub use stage_outcome::StageOutcome;

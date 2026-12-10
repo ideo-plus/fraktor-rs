@@ -133,9 +133,10 @@ impl<'a> Replay<'a> {
       expectation = expectation.with_logger_name(arguments[0].clone());
     }
     let kit = self.kit;
+    let settings = TestKitSettings::with_time_factor(0.01 * TestKitSettings::default().time_factor());
     let mut inside: Option<Result<usize, Box<Diverged>>> = None;
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-      expectation.expect_with_settings(kit.system(), TestKitSettings::with_time_factor(0.01), || {
+      expectation.expect_with_settings(kit.system(), settings, || {
         inside = Some(self.check(row).and_then(|()| self.replay(rows, next)));
       });
     }));

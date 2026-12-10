@@ -710,7 +710,7 @@ impl ActorRef {
   /// and a handle whose system is gone get a reference that drops whatever it
   /// is sent, which a function reference hands to its function as `None`, as
   /// Pekko's `FunctionRef.!` hands the `null` sender on as it is.
-  pub(crate) fn no_sender(&self) -> ActorRef {
+  pub fn no_sender(&self) -> ActorRef {
     let dead_letters = match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.executor().and_then(|executor| executor.dead_letters()),
       | Endpoint::Routed(routed) => routed.head_mailbox().executor().and_then(|executor| executor.dead_letters()),

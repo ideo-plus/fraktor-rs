@@ -200,12 +200,12 @@ fn shutting_down_drops_the_behaviors_of_the_actors() {
 
 #[test]
 fn a_default_expectation_dilates_its_timeout_once() {
-  let kit = ActorTestKit::with_settings("ActorTestKitTest", TestKitSettings::with_time_factor(0.5));
+  let kit = ActorTestKit::with_settings("ActorTestKitTest", TestKitSettings::with_time_factor(0.03125));
   let probe = kit.create_test_probe::<String>();
   let message = panic_message(|| {
     probe.expect_message(String::from("b"));
   });
-  assert_eq!(message, "timeout (1.5s) during expectMessage while waiting for \"b\"");
+  assert_eq!(message, "timeout (93.75ms) during expectMessage while waiting for \"b\"");
 }
 
 #[test]

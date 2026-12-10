@@ -215,6 +215,28 @@ fn pipe_to_after_the_reply_sends_the_reply_at_once() {
   assert_eq!(received[0], "answer");
 }
 
+// Pekko's `resolveActorRef` walks from the root guardian, which answers
+// `temp` with the container of the temporary actors
+// (`ActorRefProvider.scala:554-556`, `:636-664`), so the path of an ask's
+// reply address resolves to it until the ask ends.
+#[test]
+fn the_path_of_an_ask_reply_address_resolves_to_it_until_the_ask_ends() {
+  let mut system = system();
+  let ask_sender = AskSender::default();
+  let captured = ask_sender.clone();
+  let responder =
+    system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| captured.set(sender));
+
+  let future = responder.ask("question");
+  let replier = ask_sender.take();
+  let resolved = system.resolve_actor_ref(&replier.path());
+  assert_eq!(resolved, replier, "the reply address resolves by its path under /temp");
+
+  resolved.tell("answer", responder.clone());
+  assert!(future.is_completed(), "a reply through the resolved address completes the ask");
+  assert_ne!(system.resolve_actor_ref(&replier.path()), replier, "an ended ask leaves /temp");
+}
+
 #[test]
 fn a_reply_to_the_piped_sender_is_dropped_and_the_result_is_unchanged() {
   let mut system = system();

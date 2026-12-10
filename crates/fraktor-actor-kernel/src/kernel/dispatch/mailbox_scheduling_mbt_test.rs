@@ -417,9 +417,10 @@ impl SchedulingDriver {
     }
   }
 
-  /// `canBeScheduledForExecution`, asked of the real status.
+  /// `canBeScheduledForExecution`, asked of the real status, after the
+  /// scheduled bit that settles a reservation without the queues (#2325).
   fn may_schedule(&self) -> bool {
-    self.status().can_be_scheduled(|| self.queue > 0, || !self.sys.is_empty())
+    !self.status().is_scheduled() && self.status().can_be_scheduled(|| self.queue > 0, || !self.sys.is_empty())
   }
 
   /// The `fetch_or` of a reservation.
@@ -693,6 +694,16 @@ fn mailbox_scheduling_mbt_rejects_each_mutant() {
           differs: |model, rust| match (&model.open, &rust.open) {
             | (Some(model), Some(rust)) => model.scheduled && !rust.scheduled,
             | _ => false,
+          },
+        },
+        // A reservation that goes on to its fetch_or past a set scheduled
+        // bit, where the real mailbox stops at the bit (#2325).
+        Mutant {
+          name: "reserves-past-a-set-bit",
+          from: "pure def mayReserve(s: State): bool = canBeScheduled(s) and not(s.scheduled)",
+          to: "pure def mayReserve(s: State): bool = canBeScheduled(s)",
+          differs: |model, rust| {
+            (&model.senders, &model.regs, &model.workers) != (&rust.senders, &rust.regs, &rust.workers)
           },
         },
         // A suspended mailbox that is scheduled for normal messages too.

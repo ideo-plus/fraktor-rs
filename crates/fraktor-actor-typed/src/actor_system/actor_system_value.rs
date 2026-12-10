@@ -25,7 +25,7 @@ use fraktor_actor_kernel::kernel::{
   actor::actor_system::{ActorSystem as ClassicActorSystem, TerminationFuture},
   actor::scheduler::TaskExecutor,
   actor::setup::ActorSystemSetup,
-  actor::{ActorCreationError, InvalidMessageException},
+  actor::{ActorCreationError, ClassicActorSystemProvider, InvalidMessageException},
   executor::ShardBoundary,
 };
 use fraktor_actor_port::ThreadFactory;
@@ -33,9 +33,11 @@ use fraktor_actor_port::ThreadFactory;
 use crate::{
   actor_ref::ActorRef,
   actor_system::Settings,
+  adapter::ClassicSchedulerOps,
   behavior::Behavior,
   internal::adapter::{ActorAdapter, ClassicRef},
   props::Props,
+  scheduler::Scheduler,
 };
 
 /// An actor system whose user guardian runs a typed behavior.
@@ -47,6 +49,7 @@ use crate::{
 pub struct ActorSystem<T: 'static> {
   classic: ClassicActorSystem,
   guardian: ActorRef<T>,
+  scheduler: Arc<dyn Scheduler>,
 }
 
 impl<T: Send + 'static> ActorSystem<T> {
@@ -126,7 +129,8 @@ impl<T: Send + 'static> ActorSystem<T> {
     let guardian = ActorAdapter::props_with(guardian_behavior, &guardian_props.into());
     let classic = ClassicActorSystem::with_guardian(name, boundary, setup, guardian);
     let guardian = ActorRef::new(Arc::new(ClassicRef::new(classic.guardian(), classic.dead_letters())));
-    Self { classic, guardian }
+    let scheduler = classic.scheduler().to_typed();
+    Self { classic, guardian, scheduler }
   }
 
   /// Sends `message` to the user guardian.
@@ -197,6 +201,13 @@ impl<T: Send + 'static> ActorSystem<T> {
     self.classic.thread_factory()
   }
 
+  /// Returns the typed view of this system's scheduler.
+  ///
+  /// Mirrors `ActorSystem.scheduler`. Each call returns a handle to the same view.
+  pub fn scheduler(&self) -> Arc<dyn Scheduler> {
+    Arc::clone(&self.scheduler)
+  }
+
   /// Returns the executor of the system's default dispatcher.
   ///
   /// Mirrors `ActorSystem.executionContext` (`ActorSystem.scala:111`),
@@ -262,5 +273,19 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Drives the underlying kernel system until no pending deliveries remain.
   pub fn run_until_idle(&mut self) {
     self.classic.run_until_idle();
+  }
+}
+
+impl<T: 'static> ClassicActorSystemProvider for ActorSystem<T> {
+  /// Returns the kernel system this typed system was created around.
+  ///
+  /// Mirrors `ActorSystemAdapter.classicSystem`, which answers the adapted
+  /// classic system.
+  fn classic_system(&self) -> &ClassicActorSystem {
+    &self.classic
+  }
+
+  fn classic_system_mut(&mut self) -> &mut ClassicActorSystem {
+    &mut self.classic
   }
 }

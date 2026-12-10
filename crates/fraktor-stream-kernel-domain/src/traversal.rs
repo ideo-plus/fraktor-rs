@@ -23,6 +23,10 @@ mod mat_op_kind;
 mod mat_stack_delta;
 mod wire_locality;
 
+#[cfg(test)]
+#[path = "traversal_test.rs"]
+mod tests;
+
 pub use island_cursor::IslandCursor;
 pub use keep_kind::KeepKind;
 pub use keep_plan::KeepPlan;

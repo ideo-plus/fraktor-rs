@@ -70,10 +70,11 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 use fraktor_testkit::test_kit::{AutoPilot, AutoPilotControl, ReceiveWhile, TestProbe};
+use fraktor_testkit::test_kit_extension::TestKitSettings;
 use serde::Deserialize;
 
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
-const DRAIN: Duration = Duration::from_millis(100);
+const DRAIN: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -297,8 +298,10 @@ impl Replay {
   }
 
   fn observe(&mut self) -> Observed {
+    self.system.run_until_idle();
     let target_ref = self.target_ref.clone();
-    let seen = self.observer.receive_while(ReceiveWhile::new().max(DRAIN).idle(DRAIN), |message: &Message| {
+    let idle = TestKitSettings::from_system(&self.system).dilated(DRAIN);
+    let seen = self.observer.receive_while(ReceiveWhile::new().max(DRAIN).idle(idle), |message: &Message| {
       Some(classify(message, &target_ref))
     });
     for kind in seen {
@@ -366,7 +369,7 @@ fn assert_rejected(json: &str, steps: &[&str], fixed: impl Fn(&Observed, &Observ
   for (run, rows) in runs(json) {
     match replay(&rows) {
       | Err(Diverged { step, model, probe }) if steps.contains(&step.as_str()) && fixed(&model, &probe) => {},
-      | Ok(()) => panic!("{run}: the probe follows the copy from before #1192"),
+      | Ok(()) => panic!("{run}: the probe matches the mutant"),
       | Err(diverged) => panic!("{run}: the probe must leave the copy at one of {steps:?}: {diverged:?}"),
     }
   }
@@ -387,6 +390,15 @@ fn test_actor_auto_receive_rejects_the_queued_identify() {
     include_str!("test_actor_auto_receive_identify_is_a_message_traces.json"),
     &["sendIdentify"],
     |model, probe| probe.identified == model.identified + 1,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_the_missing_identify_reply_after_stop() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_stopped_thread_identify_no_reply_traces.json"),
+    &["sendIdentifyFromAnotherThread"],
+    |model, probe| !probe.sender_failed && probe.unidentified == model.unidentified + 1,
   );
 }
 

@@ -46,6 +46,10 @@ fn wait() -> Duration {
   Duration::from_secs(1)
 }
 
+fn no_message_wait(spec: &FraktorSpec) -> Duration {
+  spec.test_kit_settings().dilated(Duration::from_millis(25))
+}
+
 #[test]
 fn g0f_review_c2_late_hierarchy_reaches_an_existing_channel() {
   let mut spec = FraktorSpec::new("G0fReviewC2");
@@ -54,7 +58,8 @@ fn g0f_review_c2_late_hierarchy_reaches_an_existing_channel() {
 
   // Let the child's channel exist first, while no subclass link is known.
   bus.publish(Child);
-  probe.expect_no_message(wait());
+  spec.system_mut().run_until_idle();
+  probe.expect_no_message(no_message_wait(&spec));
 
   // The parent's channel exists with the subscriber on it.
   let subscriber = probe.ref_handle();

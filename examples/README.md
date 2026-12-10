@@ -49,6 +49,9 @@ uv run python3 scripts/check_examples_output.py
 | 17 | `typed_intro_hello_world` | Typed 入門（`HelloWorld`・`HelloWorldBot`・`HelloWorldMain`） | 入門 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/IntroSpec.scala` |
 | 18 | `typed_request_response` | Typed 相互作用（fire-and-forget・`reply_to` Request-Response） | 入門 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/InteractionPatternsSpec.scala` |
 | 19 | `typed_style_guide` | Typed Style Guide（enum プロトコル・可視性による公開/非公開・factory・functional style） | 初級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/StyleGuideDocExamples.scala` |
+| 20 | `stream_quickstart_sample` | `Source`・`Flow`・`Sink`・`RunnableGraph`・需要駆動配送・完了とエラー伝播・`StreamMaterializer::shutdown` | 入門 | stream | `docs/src/test/scala/docs/stream/QuickStartDocSpec.scala` |
+| 21 | `stream_materializer_attributes_sample` | `StreamMaterializer`・`Attributes`（入力バッファ・名前・設定継承）・materialized value 合成・fusing / 非同期境界 | 初級 | stream | `docs/src/test/scala/docs/stream/CompositionDocSpec.scala`, `docs/src/test/scala/docs/stream/StreamBuffersRateSpec.scala` |
+| 22 | `stream_custom_graph_stage_sample` | `StageLogic`（`InHandler` / `OutHandler`）によるカスタム変換ステージ（偶数フィルタ・累積集計）・`GraphInterpreter`・`DetacherLogic` | 中級 | stream | `docs/src/test/scala/docs/stream/customization/CustomLinearProcessingSpec.scala` |
 
 ### テスト例（`examples/tests/`）
 

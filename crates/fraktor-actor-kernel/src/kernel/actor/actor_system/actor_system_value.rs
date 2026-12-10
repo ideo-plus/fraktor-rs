@@ -860,7 +860,13 @@ impl ActorSystem {
   ///
   /// Mirrors `ActorSystem.terminate` (`ActorSystem.scala:680`, `:1120-1135`),
   /// which only starts the shutdown: the end goes on as the system is driven,
-  /// where Pekko's dispatcher threads do that work. When
+  /// where Pekko's dispatcher threads do that work. A system whose default
+  /// dispatcher runs on a pool with threads of its own has the pool's threads
+  /// drive it on (#2317), and where a run of theirs returns they deliver what
+  /// waits at the boundary for the guardians, such as a termination hook's
+  /// answer (#2337); one whose default dispatcher has no such pool, or whose
+  /// default executor runs tasks on the caller's thread, goes on as its
+  /// caller drives it. When
   /// `run-by-actor-system-terminate` is on, the call runs the system's
   /// [`CoordinatedShutdown`](crate::kernel::actor::actor_system::coordinated_shutdown::CoordinatedShutdown)
   /// with [`ActorSystemTerminateReason`], whose last phase terminates the

@@ -18,6 +18,8 @@
 
 mod logger_init_reply;
 mod logger_init_verdict;
+mod utc_time_of_day;
 
 pub use logger_init_reply::LoggerInitReply;
 pub use logger_init_verdict::LoggerInitVerdict;
+pub use utc_time_of_day::UtcTimeOfDay;

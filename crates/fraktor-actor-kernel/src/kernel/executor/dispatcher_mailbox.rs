@@ -31,22 +31,31 @@ use alloc::{
   vec::Vec,
 };
 
-use super::actor_cell::ActorCell;
-use super::executor_value::{
-  fallback_closed_system_message, Executor, ExecutorState, SharedTables, SpawnOrigin, ACTOR_LOG_CLASS,
-  DEFAULT_THROUGHPUT, MANUAL_THROUGHPUT,
+use fraktor_actor_kernel_domain::dispatch::{
+  DefaultDispatcherPolicy, DispatcherLookupVerdict, DispatcherRef, DispatcherSelection,
+};
+use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
+
+use super::{
+  actor_cell::ActorCell,
+  executor_value::{
+    fallback_closed_system_message, Executor, ExecutorState, SharedTables, SpawnOrigin, ACTOR_LOG_CLASS,
+    DEFAULT_THROUGHPUT, MANUAL_THROUGHPUT,
+  },
 };
 use crate::kernel::{
-  actor::actor_path::ActorPath,
-  actor::actor_ref::ActorRef,
-  actor::deploy::classify_dispatcher_ref,
-  actor::dispatch_settings::{
-    CapacityLimit, DispatchResolutionError, MailboxKind, MailboxRequirement, MailboxSemantics, PushTimeout,
-    DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
+  actor::{
+    actor_path::ActorPath,
+    actor_ref::ActorRef,
+    deploy::classify_dispatcher_ref,
+    dispatch_settings::{
+      CapacityLimit, DispatchResolutionError, MailboxKind, MailboxRequirement, MailboxSemantics, PushTimeout,
+      DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
+    },
+    logging::Error,
+    supervision::ErrorCause,
+    ConfigurationException, Props,
   },
-  actor::logging::Error,
-  actor::supervision::ErrorCause,
-  actor::{ConfigurationException, Props},
   dispatch::{
     BlockingBoundedQueue, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind, DispatcherPool,
     Dispatchers, ExecutionContextExecutor, LoggerQueue, Mailbox, MessageDispatcher, MessageQueue, RunLimits,
@@ -54,8 +63,6 @@ use crate::kernel::{
   },
   sync::{Arc, LockCell, SpinLockFactory},
 };
-use fraktor_actor_kernel_domain::dispatch::{DispatcherLookupVerdict, DispatcherRef, DispatcherSelection};
-use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
 
 use crate::kernel::actor::setup::ActorSystemSetup;
 use crate::kernel::actor::setup::BootstrapSetup;
@@ -104,28 +111,31 @@ impl SharedTables {
   ///
   /// # Panics
   ///
-  /// Panics when `setup` names a pinned dispatcher as the default or when
-  /// an alias of the default dispatcher leads to the empty name, which names
-  /// no dispatcher: Pekko's `defaultGlobalDispatcher` throws
+  /// Panics when an alias of the default dispatcher leads to the empty name,
+  /// which names no dispatcher: Pekko's `defaultGlobalDispatcher` throws
   /// `ConfigurationException` when the system starts.
   pub(super) fn apply_dispatch_setup(&self, setup: &ActorSystemSetup, waits: bool) {
     let mut dispatchers = setup.get::<Dispatchers>().cloned().unwrap_or_default();
     let default = self.default_dispatcher_under(&dispatchers);
     assert!(!default.is_empty(), "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the empty dispatcher name");
-    let pinned =
+    let has_pinned =
       dispatchers.executor_registrations().iter().any(|registration| registration.pinned && registration.id == default);
-    assert!(!pinned, "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the pinned dispatcher [{default}]");
+    let has_shared = dispatchers
+      .executor_registrations()
+      .iter()
+      .any(|registration| !registration.pinned && registration.id == default);
     // The dispatcher an alias of the default one leads to keeps an executor
     // of its own, as Pekko gives the default execution context only to a
     // dispatcher whose executor is the `default-executor`
-    // (`DefaultExecutorServiceConfigurator`). The default id itself takes the
-    // context over what `Dispatchers` registers for it, as before.
-    let has_executor = default != DEFAULT_DISPATCHER_ID
-      && dispatchers.executor_registrations().iter().any(|registration| registration.id == default);
+    // (`DefaultExecutorServiceConfigurator`). A pinned default dispatcher
+    // likewise keeps its dedicated pinned factory rather than taking the
+    // bootstrap execution context (#1566).
+    let allow_bootstrap =
+      DefaultDispatcherPolicy::allows_bootstrap_override(default == DEFAULT_DISPATCHER_ID, has_shared, has_pinned);
     let context = setup
       .get::<BootstrapSetup>()
       .and_then(|bootstrap| bootstrap.default_execution_context())
-      .filter(|_| !has_executor);
+      .filter(|_| allow_bootstrap);
     let prior_default_factory = dispatchers
       .executor_registrations()
       .iter()
@@ -329,7 +339,7 @@ impl SharedTables {
     let system = self.root.root().address().system().to_string();
     let mut executors: Vec<Arc<dyn DispatcherExecutor>> = Vec::new();
     let mut slots = BTreeMap::new();
-    let pinned = registrations
+    let pinned: BTreeMap<String, Arc<dyn DispatcherExecutorFactory>> = registrations
       .iter()
       .filter(|registration| registration.pinned)
       .map(|registration| (registration.id.clone(), Arc::clone(&registration.factory)))
@@ -360,7 +370,15 @@ impl SharedTables {
         executors.push(Arc::from(factory.create(&format!("{system}-{default_id}"))));
       }
     }
-    let default_slot = slots.get(default_id.as_str()).map(|(slot, _)| *slot);
+    let default_slot = if let Some((slot, _)) = slots.get(default_id.as_str()) {
+      Some(*slot)
+    } else if let Some(factory) = pinned.get(default_id.as_str()) {
+      let slot = executors.len();
+      executors.push(Arc::from(factory.create_pinned(&format!("{system}-{default_id}"))));
+      Some(slot)
+    } else {
+      None
+    };
     let default_fallback = registrations
       .iter()
       .find(|registration| !registration.pinned && registration.id == default_id)
@@ -501,7 +519,7 @@ impl SharedTables {
       | _ => None,
     };
     match resolved {
-      | Some(DispatcherKind::CallingThread) => resolved,
+      | Some(DispatcherKind::CallingThread | DispatcherKind::Pinned) => resolved,
       | _ => state.dispatchers.kind_of(Self::effective_dispatcher(id)),
     }
   }

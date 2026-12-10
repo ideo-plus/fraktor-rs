@@ -20,6 +20,10 @@ use core::time::Duration;
 
 use crate::receive_timeout::{ReceiveTimeoutSetting, ReceiveTimeoutTask};
 
+#[cfg(test)]
+#[path = "receive_timeout_state_test.rs"]
+mod tests;
+
 /// The receive timeout state of one actor: the setting it asked for last,
 /// the one scheduled firing, and the version that tells a change apart
 /// across one message handling.

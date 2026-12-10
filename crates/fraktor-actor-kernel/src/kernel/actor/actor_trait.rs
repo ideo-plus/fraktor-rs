@@ -94,6 +94,18 @@ pub trait Actor: Send {
   /// panic in `std`, and works identically in `no_std`.
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError>;
 
+  /// Reports whether the kernel should keep extra clones of the current
+  /// [`Message`] while [`receive`](Self::receive) runs (for classic `stash()`
+  /// and `pre_restart`'s `Option<&Message>`).
+  ///
+  /// Classic actors return `true` (the default). Adapters that consume raw
+  /// messages by value via [`Message::try_into_inner`] and do not use classic
+  /// `stash()` or `pre_restart`'s message reference return `false` so a
+  /// uniquely sent message arrives with sole ownership.
+  fn retains_message_during_receive(&self) -> bool {
+    true
+  }
+
   /// Runs after the actor has been started and before its first message.
   ///
   /// Mirrors `org.apache.pekko.actor.Actor.preStart`, which does nothing by

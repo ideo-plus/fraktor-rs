@@ -52,6 +52,10 @@ pub type Decider = dyn Fn(&ActorRef, &FailureCause) -> Directive + Send + Sync;
 /// replacement child, as the Pekko hook does.
 pub type ChildTerminated = dyn Fn(&mut ActorContext<'_>, &ActorRef, &[ActorRef]) + Send + Sync;
 
+/// Predicate deciding whether a supervision failure should be logged by the
+/// parent strategy.
+type LogFilter = dyn Fn(&FailureCause) -> bool + Send + Sync;
+
 /// Restarts the exception kinds represented by this port.
 ///
 /// Mirrors `SupervisorStrategy.makeDecider(List(classOf[Exception]))`:
@@ -114,6 +118,7 @@ pub struct SupervisorStrategy {
   decider_custom: bool,
   child_terminated: Option<Arc<ChildTerminated>>,
   logging_enabled: bool,
+  log_filter: Option<Arc<LogFilter>>,
 }
 
 /// The internal decision rule of a [`SupervisorStrategy`].
@@ -177,6 +182,7 @@ impl SupervisorStrategy {
       decider_custom: false,
       child_terminated: None,
       logging_enabled: true,
+      log_filter: None,
     }
   }
 
@@ -191,6 +197,7 @@ impl SupervisorStrategy {
       decider_custom: false,
       child_terminated: None,
       logging_enabled: true,
+      log_filter: None,
     }
   }
 
@@ -221,6 +228,7 @@ impl SupervisorStrategy {
       decider_custom: false,
       child_terminated: None,
       logging_enabled: true,
+      log_filter: None,
     }
   }
 
@@ -252,6 +260,7 @@ impl SupervisorStrategy {
       decider_custom: false,
       child_terminated: None,
       logging_enabled: true,
+      log_filter: None,
     }
   }
 
@@ -300,6 +309,7 @@ impl SupervisorStrategy {
       decider_custom: false,
       child_terminated: None,
       logging_enabled: true,
+      log_filter: None,
     }
   }
 
@@ -392,6 +402,33 @@ impl SupervisorStrategy {
   /// Returns whether failure logging is enabled for this strategy.
   pub fn is_logging_enabled(&self) -> bool {
     self.logging_enabled
+  }
+
+  /// Installs a predicate that decides whether a given child failure should be
+  /// logged when [`is_logging_enabled`](Self::is_logging_enabled) is `true`.
+  ///
+  /// Typed parents (`ActorAdapter`) use this to suppress duplicate parent
+  /// supervision logs for failures already handled by typed supervision,
+  /// mirroring `ActorAdapter.scala:240-243`.
+  pub fn with_log_filter<F>(mut self, filter: F) -> Self
+  where
+    F: Fn(&FailureCause) -> bool + Send + Sync + 'static,
+  {
+    self.log_filter = Some(Arc::new(filter));
+    self
+  }
+
+  /// Returns whether a per-failure logging filter is installed.
+  pub(crate) fn has_log_filter(&self) -> bool {
+    self.log_filter.is_some()
+  }
+
+  /// Returns whether this strategy should log `cause`.
+  pub fn should_log_failure(&self, cause: &FailureCause) -> bool {
+    if !self.logging_enabled {
+      return false;
+    }
+    self.log_filter.as_ref().is_none_or(|filter| filter(cause))
   }
 
   /// Returns whether `other` equals this strategy as Pekko's strategies

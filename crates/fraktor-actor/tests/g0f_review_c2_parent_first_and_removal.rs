@@ -52,6 +52,10 @@ fn wait() -> Duration {
   Duration::from_secs(1)
 }
 
+fn no_message_wait(spec: &FraktorSpec) -> Duration {
+  spec.test_kit_settings().dilated(Duration::from_millis(25))
+}
+
 #[test]
 fn g0f_review_c2_late_hierarchy_reaches_deep_descendant_in_parent_first_order() {
   let mut spec = FraktorSpec::new("G0fReviewC2ParentFirst");
@@ -65,7 +69,8 @@ fn g0f_review_c2_late_hierarchy_reaches_deep_descendant_in_parent_first_order() 
   bus.publish(Leaf);
   bus.publish(Middle);
   bus.publish(Child);
-  probe.expect_no_message(wait());
+  spec.system_mut().run_until_idle();
+  probe.expect_no_message(no_message_wait(&spec));
 
   let subscriber = probe.ref_handle();
   assert!(bus.subscribe(Some(subscriber.clone()), EventClass::of::<Parent>()));
@@ -98,14 +103,16 @@ fn g0f_review_c2_unrelated_parent_link_does_not_revive_removal() {
   assert_eq!(received, Child);
   assert!(bus.unsubscribe(Some(subscriber.clone()), EventClass::of::<Child>()));
   bus.publish(Child);
-  probe.expect_no_message(wait());
+  spec.system_mut().run_until_idle();
+  probe.expect_no_message(no_message_wait(&spec));
 
   // Adding an unrelated link that contributes no subscribers must not bring
   // the removed subscription back through the older Parent link.
   bus.declare_subclass::<Child, Other>();
 
   bus.publish(Child);
-  probe.expect_no_message(wait());
+  spec.system_mut().run_until_idle();
+  probe.expect_no_message(no_message_wait(&spec));
 
   assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<Parent>()));
   spec.terminate();

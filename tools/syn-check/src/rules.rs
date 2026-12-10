@@ -9,6 +9,7 @@ mod module_examples;
 mod module_wiring;
 mod port_adaptor_boundary;
 mod rustdoc;
+mod tell_self_sender;
 mod tests_location;
 mod type_per_file;
 mod use_placement;
@@ -28,5 +29,6 @@ pub(crate) fn all() -> Vec<Box<dyn Rule>> {
     Box::new(cfg_std_forbid::CfgStdForbid),
     Box::new(lock_callback::LockCallback),
     Box::new(inline_qualified_path::InlineQualifiedPath),
+    Box::new(tell_self_sender::TellSelfSender),
   ]
 }

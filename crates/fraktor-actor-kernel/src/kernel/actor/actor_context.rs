@@ -313,7 +313,9 @@ impl<'a> ActorContext<'a> {
   /// the same stack through this context, and the stack it leaves behind is the
   /// one Pekko holds after the same calls.
   pub(crate) fn run_behavior(&mut self, initial: &mut dyn Actor, message: Message) -> Result<(), ActorError> {
-    self.current_message = Some((message.clone(), self.shared.next_delivery_id()));
+    if initial.retains_message_during_receive() {
+      self.current_message = Some((message.clone(), self.shared.next_delivery_id()));
+    }
     if let Err(error) = initial.enter_delivery(self, &message, DeliveryToken::new()) {
       self.current_message = None;
       self.delivery_mdc = None;
@@ -537,6 +539,16 @@ impl<'a> ActorContext<'a> {
   pub(crate) fn spawn_pool_routee(&mut self, props: Props) -> ActorRef {
     let head = self.self_ref();
     self.shared.spawn_pool_routee(&head, props)
+  }
+
+  /// Starts an anonymous child of this actor using this actor's strategy.
+  ///
+  /// Mirrors `ActorContext.actorOf(props)`: the kernel generates a name such
+  /// as `$a`, and the child is placed under the strategy that this actor
+  /// reports through `Actor::supervisor_strategy`.
+  pub fn actor_of_anonymous(&mut self, props: Props) -> ActorRef {
+    let parent = self.self_ref();
+    self.shared.spawn_anonymous_child(&parent, props)
   }
 
   /// Starts a child of this actor under `name`, using this actor's strategy.

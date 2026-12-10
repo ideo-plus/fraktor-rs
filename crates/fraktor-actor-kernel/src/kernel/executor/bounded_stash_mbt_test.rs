@@ -19,13 +19,17 @@
 //! via `quint-connect`.
 
 use alloc::{format, vec::Vec};
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::{
+  result,
+  sync::atomic::{AtomicU8, Ordering},
+};
+use std::io;
 
 use quint_connect::{
   runner::{run_test, Config, TestConfig},
   Driver, Result, State, Step,
 };
-use serde::Deserialize;
+use serde::{de::Error, Deserialize, Deserializer};
 
 use super::{
   death_watch_executor, AcquireCell, Actor, ActorContext, ActorRef, Envelope, EventStreamBus, Executor, Message, Next,
@@ -33,18 +37,18 @@ use super::{
 };
 use crate::kernel::{
   actor::{
-    dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind},
+    dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind, PushTimeout},
+    supervision::ActorError,
     DeadLetter, SuppressedDeadLetter,
   },
   event::EventClass,
   sync::Arc,
-  tests::{assert_rejects_mutants, assert_rejects_run_mutants, run_mbt, RunMutant, TraceMutant},
+  tests::{
+    assert_all_rejected, assert_rejects_mutants, assert_rejects_run_mutants, rejected_as_named, run_mbt_with_step,
+    RunMutant, TraceMutant,
+  },
 };
 
-use crate::kernel::actor::dispatch_settings::PushTimeout;
-use crate::kernel::actor::supervision::ActorError;
-use core::result;
-use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/bounded_stash.qnt";
 const SEED: &str = "0x12345";
 const TERMINATED_RUN: &str = "overflowedTerminatedIsReceivedOnceTest";
@@ -85,8 +89,9 @@ impl Actor for ControlledStasher {
     }
     match self.mode.load(Ordering::SeqCst) {
       | MODE_STASH => {
-        context.try_stash().expect("quint spec guards stashed.length() < StashCap");
-        if message.is::<Terminated>() {
+        if context.try_stash().is_err() {
+          self.handled.lock().push(message_id(&message));
+        } else if message.is::<Terminated>() {
           self.notice.lock().original = Some(message);
         }
       },
@@ -110,7 +115,9 @@ impl Actor for ControlledStasher {
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct BoundedStashState {
+  #[serde(deserialize_with = "deserialize_stash")]
   stashed: Vec<i64>,
+  #[serde(deserialize_with = "deserialize_dead_letters")]
   dead: Vec<i64>,
   handled: Vec<i64>,
   #[serde(rename = "nextId")]
@@ -118,6 +125,36 @@ struct BoundedStashState {
   stopped: bool,
   #[serde(rename = "resentReceives")]
   resent_receives: i64,
+}
+
+fn deserialize_stash<'de, D: Deserializer<'de>>(deserializer: D) -> result::Result<Vec<i64>, D::Error> {
+  #[derive(Deserialize)]
+  struct Buffer {
+    count: usize,
+    slots: Vec<i64>,
+  }
+
+  let Buffer { count, mut slots } = Buffer::deserialize(deserializer)?;
+  if slots.len() < count {
+    return Err(D::Error::custom("stash count exceeds its slot count"));
+  }
+  slots.truncate(count);
+  Ok(slots)
+}
+
+fn deserialize_dead_letters<'de, D: Deserializer<'de>>(deserializer: D) -> result::Result<Vec<i64>, D::Error> {
+  #[derive(Deserialize)]
+  struct DeadLetters {
+    count: usize,
+    entries: Vec<(usize, i64)>,
+  }
+
+  let DeadLetters { count, mut entries } = DeadLetters::deserialize(deserializer)?;
+  entries.sort_unstable();
+  if entries.len() != count || entries.iter().enumerate().any(|(index, (position, _))| index != *position) {
+    return Err(D::Error::custom("invalid dead-letter publication indices"));
+  }
+  Ok(entries.into_iter().map(|(_, id)| id).collect())
 }
 
 struct BoundedStashDriver {
@@ -337,34 +374,54 @@ fn a_mailbox_without_front_insertion_does_not_reregister_terminated() {
   assert_eq!(driver.notice.lock().receives, 0, "front insertion is unsupported by this mailbox");
 }
 
+fn named_run(run: &str) -> Config<TestConfig> {
+  Config {
+    test_name: run.into(),
+    gen_config: TestConfig { spec: SPEC.into(), main: None, test: run.into(), max_samples: Some(1), seed: SEED.into() },
+  }
+}
+
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn bounded_stash_matches_quint_spec() {
-  let config = Config {
-    test_name: TERMINATED_RUN.into(),
-    gen_config: TestConfig {
-      spec: SPEC.into(),
-      main: None,
-      test: TERMINATED_RUN.into(),
-      max_samples: Some(1),
-      seed: SEED.into(),
-    },
-  };
-  if let Err(error) = run_test(BoundedStashDriver::default(), config) {
-    panic!("{TERMINATED_RUN}: {error}");
+  for run in [TERMINATED_RUN, "overflowDropsTheOldestTest", "stopReturnsTheStashInOrderTest"] {
+    if let Err(error) = run_test(BoundedStashDriver::default(), named_run(run)) {
+      panic!("{run}: {error}");
+    }
   }
-  run_mbt("bounded_stash_matches_quint_spec", SPEC, None, SEED, 500, 40, BoundedStashDriver::default());
+  run_mbt_with_step(
+    "bounded_stash_matches_quint_spec",
+    SPEC,
+    "replayStep",
+    SEED,
+    500,
+    40,
+    BoundedStashDriver::default(),
+  );
 }
 
 type Mutant = TraceMutant<'static, BoundedStashState>;
 
-// Negative controls (#739): each mutant takes one of the mistakes the spec
-// names, and the real stash rejects its traces. The off-by-one of the stash's
-// capacity (`stashNextBugOffByOne`) is not among them: within these bounds no
-// trace stashes a fourth message, so its traces stay those of the spec.
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn bounded_stash_rejects_each_mutant() {
+  assert_all_rejected([
+    rejected_as_named(
+      "stash-capacity-off-by-one",
+      BoundedStashDriver::default(),
+      Some("StashNext"),
+      |model, rust| model.stashed == [0, 1, 2, 3] && rust.stashed == [0, 1, 2] && rust.handled == [3],
+      |driver| run_test(driver, named_run("bugOffByOneCapacityTest")),
+    ),
+    rejected_as_named(
+      "stop-drops-stash",
+      BoundedStashDriver::default(),
+      Some("Stop"),
+      |model, rust| model.stopped && rust.stopped && model.dead.is_empty() && rust.dead == [0, 1],
+      |driver| run_test(driver, named_run("bugStopDropsStashTest")),
+    ),
+  ]);
+
   assert_rejects_run_mutants(
     SPEC,
     SEED,

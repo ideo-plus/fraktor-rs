@@ -35,8 +35,8 @@ use fraktor_actor_kernel::kernel::dispatch::{
 };
 use fraktor_actor_kernel::kernel::message::Message;
 
-use crate::default_timeout::DefaultTimeout;
 use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
+use crate::test_kit_extension::TestKitSettings;
 
 use super::TestFsmRef;
 
@@ -269,7 +269,10 @@ fn system_with_pooled_default_dispatcher(name: &str) -> ActorSystem {
 #[test]
 fn start_times_out_within_default_timeout_when_pooled_factory_blocks() {
   let mut system = system_with_pooled_default_dispatcher("TestFsmRefBlockedFactory");
-  let timeout = DefaultTimeout::timeout(&system).duration();
+  let settings = TestKitSettings::from_system(&system);
+  let timeout = settings.dilated(Duration::from_millis(100));
+  let entered_timeout = settings.dilated(Duration::from_secs(2));
+  let done_timeout = timeout + settings.dilated(Duration::from_secs(1));
   let (entered_tx, entered_rx) = mpsc::channel();
   let (release_tx, release_rx) = mpsc::channel::<()>();
   let release_rx = Arc::new(Mutex::new(release_rx));
@@ -277,14 +280,17 @@ fn start_times_out_within_default_timeout_when_pooled_factory_blocks() {
   let (done_tx, done_rx) = mpsc::channel();
   let handle = thread::spawn(move || {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-      TestFsmRef::with_dispatcher(
+      TestFsmRef::start_with_timeout(
         &mut system,
         move || {
           let _ = entered_tx.send(());
           let _ = release_rx.lock().expect("release lock").recv();
           timer_fsm()
         },
-        DEFAULT_DISPATCHER_ID,
+        None,
+        None,
+        Some(DEFAULT_DISPATCHER_ID),
+        timeout,
       )
     }));
     let message = outcome.err().map(|payload| {
@@ -298,8 +304,8 @@ fn start_times_out_within_default_timeout_when_pooled_factory_blocks() {
     system
   });
 
-  entered_rx.recv_timeout(Duration::from_secs(2)).expect("factory must start on pool worker");
-  let result = done_rx.recv_timeout(timeout + Duration::from_secs(1));
+  entered_rx.recv_timeout(entered_timeout).expect("factory must start on pool worker");
+  let result = done_rx.recv_timeout(done_timeout);
   let _ = release_tx.send(());
   let mut system = handle.join().expect("starter thread must join after factory unblocks");
   system.terminate();

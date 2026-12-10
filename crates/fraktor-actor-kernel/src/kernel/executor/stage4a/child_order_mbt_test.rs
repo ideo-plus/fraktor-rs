@@ -53,7 +53,7 @@ use std::process;
 const MAIN: &str = "child_order";
 const SEED: &str = "0x333";
 // Swaps the name order for the registration order [b, a].
-const REVERSED: (&str, &str) = ("names.foldl", "created.foldl");
+const REVERSED: (&str, &str) = ("if (created[0] < created[1]) created else [created[1], created[0]]", "created");
 // Keeps asking the next child after the first refusal.
 const EAGER: (&str, &str) = ("if (not(d.granted)) d else {", "{");
 
@@ -174,7 +174,7 @@ impl Mutant {
     let source = fs::read_to_string(design_spec()).expect("the design model is readable");
     assert_eq!(source.matches(from).count(), 1, "the {variant} mutation applies exactly once");
     let call = NEXT_MUTANT.fetch_add(1, Ordering::Relaxed);
-    let dir = env::temp_dir().join(format!("fraktor-child-order-{}-{call}-{variant}", std::process::id()));
+    let dir = env::temp_dir().join(format!("fraktor-child-order-{}-{call}-{variant}", process::id()));
     fs::create_dir(&dir).expect("a new directory for this mutant");
     let mutant = Self { dir };
     fs::write(mutant.spec(), source.replacen(from, to, 1)).expect("the mutant is written");
@@ -216,7 +216,7 @@ fn config(spec: &path::Path, failing: Failing) -> Config<RunConfig> {
   }
 }
 
-fn assert_rust_rejects(variant: &str, mutation: (&str, &str)) {
+fn assert_rust_rejects(variant: &str, mutation: (&str, &str), differs: fn(&ChildOrderState, &ChildOrderState) -> bool) {
   let mutant = Mutant::new(variant, mutation);
   for failing in [Failing::A, Failing::B] {
     // The real executor rejects the mutant's trace on which children it asks
@@ -227,7 +227,7 @@ fn assert_rust_rejects(variant: &str, mutation: (&str, &str)) {
       &format!("{variant}, failing {failing:?}"),
       ChildOrderDriver::new(failing, Rc::clone(&replayed)),
       Some("step"),
-      |model, rust| model.decision.counts != rust.decision.counts,
+      differs,
       |observed| run_test(observed, trace),
     )]);
     let replayed = replayed.take();
@@ -275,11 +275,11 @@ fn rust_matches_the_model_trace_for_either_failing_child() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_the_trace_that_asks_in_registration_order() {
-  assert_rust_rejects("reversed", REVERSED);
+  assert_rust_rejects("reversed", REVERSED, |model, _| *model == ChildOrderState::new(2, [1, 2], false));
 }
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_the_trace_that_asks_past_the_first_refusal() {
-  assert_rust_rejects("eager", EAGER);
+  assert_rust_rejects("eager", EAGER, |model, _| *model == ChildOrderState::new(2, [2, 2], false));
 }

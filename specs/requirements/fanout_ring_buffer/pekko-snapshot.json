@@ -152,6 +152,9 @@
     },
     "stream/src/main/scala/org/apache/pekko/stream/impl/ResizableMultiReaderRingBuffer.scala": {
       "lines": 186
+    },
+    "stream/src/main/scala/org/apache/pekko/stream/impl/SubscriberManagement.scala": {
+      "lines": 281
     }
   },
   "ref": "v2.0.0"

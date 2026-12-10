@@ -13,6 +13,4 @@ def U64.Insts.CoreConvertTryFromU128TryFromIntError.try_from (x : Std.U128) :
 
 def core.num.U128.saturating_mul (x y : Std.U128) : Result Std.U128 :=
   ok (UScalar.ofNatCore (min (UScalar.max .U128) (x.val * y.val)) (by
-    have : UScalar.max .U128 < 2 ^ UScalarTy.U128.numBits := by
-      simp [U128.max_eq]
-    omega))
+    exact lt_of_le_of_lt (min_le_left _ _) (by simp [U128.max_eq])))

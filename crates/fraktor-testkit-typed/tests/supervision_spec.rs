@@ -19,6 +19,7 @@
 use std::{
   error::Error,
   fmt,
+  panic::panic_any,
   sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -38,7 +39,9 @@ use fraktor_actor_typed::{
   internal::supervision::SupervisorSignal,
   logging::LogLevel,
 };
-use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, behavior_test_kit::BehaviorTestKit};
+use fraktor_testkit_typed::{
+  actor_test_kit::ActorTestKit, behavior_test_kit::BehaviorTestKit, logging_test_kit::LoggingTestKit, TestException,
+};
 
 use std::thread;
 #[derive(Debug)]
@@ -620,4 +623,70 @@ fn live_outer_resume_on_inner_backoff_start_failure_clears_restarting_state() {
   let unhandled = unhandled_probe.receive_messages(3);
   assert_eq!(unhandled.len(), 3);
   started_probe.expect_no_message_within(Duration::from_millis(50));
+}
+
+#[test]
+fn stop_supervision_under_user_guardian_logs_single_error_without_parent_duplicate() {
+  let kit = ActorTestKit::new("supervision-stop-no-duplicate-error");
+  let probe = kit.create_test_probe::<()>();
+  let behavior = Behaviors::supervise(Behaviors::receive(|_ctx, msg: &'static str| {
+    if msg == "boom" {
+      panic_any(TestException::new("boom"));
+    }
+    Behaviors::same()
+  }))
+  .on_failure::<TestException>(SupervisorStrategy::stop());
+  let actor = kit.spawn(behavior);
+  LoggingTestKit::custom(|event| event.level() == LogLevel::Error).with_occurrences(1).expect(kit.system(), || {
+    actor.tell("boom");
+    probe.expect_terminated(&actor);
+  });
+}
+
+#[test]
+fn stop_supervision_with_logging_disabled_emits_no_parent_error() {
+  let kit = ActorTestKit::new("supervision-stop-logging-disabled");
+  let probe = kit.create_test_probe::<()>();
+  let behavior = Behaviors::supervise(Behaviors::receive(|_ctx, msg: &'static str| {
+    if msg == "boom" {
+      panic_any(TestException::new("boom"));
+    }
+    Behaviors::same()
+  }))
+  .on_failure::<TestException>(SupervisorStrategy::stop().with_logging_enabled(false));
+  let actor = kit.spawn(behavior);
+  LoggingTestKit::custom(|event| event.level() == LogLevel::Error).with_occurrences(0).expect(kit.system(), || {
+    actor.tell("boom");
+    probe.expect_terminated(&actor);
+  });
+}
+
+#[test]
+fn stop_supervision_on_setup_failure_logs_single_error_without_parent_duplicate() {
+  let kit = ActorTestKit::new("supervision-stop-setup-no-duplicate");
+  let probe = kit.create_test_probe::<()>();
+  let behavior = Behaviors::supervise(Behaviors::setup(|_ctx: &mut dyn ActorContext<()>| -> Behavior<()> {
+    panic_any(TestException::new("init-boom"));
+  }))
+  .on_failure::<TestException>(SupervisorStrategy::stop());
+  LoggingTestKit::custom(|event| event.level() == LogLevel::Error).with_occurrences(1).expect(kit.system(), || {
+    let actor = kit.spawn(behavior);
+    probe.expect_terminated(&actor);
+  });
+}
+
+#[test]
+fn unsupervised_typed_actor_failure_still_logs_parent_error() {
+  let kit = ActorTestKit::new("supervision-unsupervised-still-logs");
+  let probe = kit.create_test_probe::<()>();
+  let actor = kit.spawn(Behaviors::receive(|_ctx, msg: &'static str| {
+    if msg == "boom" {
+      panic_any(TestException::new("unsupervised-boom"));
+    }
+    Behaviors::same()
+  }));
+  LoggingTestKit::custom(|event| event.level() == LogLevel::Error).with_occurrences(1).expect(kit.system(), || {
+    actor.tell("boom");
+    probe.expect_terminated(&actor);
+  });
 }

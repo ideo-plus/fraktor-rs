@@ -16,6 +16,10 @@
 
 //! The maximum number of restart requests a child may receive.
 
+#[cfg(test)]
+#[path = "retry_limit_test.rs"]
+mod tests;
+
 /// A restart allowance: a finite maximum, including zero to forbid every
 /// restart, or an omitted maximum that allows every restart.
 ///

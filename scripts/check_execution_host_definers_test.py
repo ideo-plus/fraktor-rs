@@ -207,6 +207,10 @@ class Sources(unittest.TestCase):
         source = "#[no_mangle]\nfn __fraktor_actor_port_execution_host_v0_1_0() -> (u8, u8) { (0, 0) }\n"
         self.assertEqual(definitions(source), [(2, False)])
 
+    def test_the_context_id_symbol_is_a_definition(self):
+        source = '#[export_name = "__fraktor_actor_port_context_id_v0_2_0"]\nfn context_id() -> Option<usize> { None }\n'
+        self.assertEqual(definitions(source), [(1, False)])
+
     def test_a_raw_string_export_name_is_a_definition(self):
         source = '#[export_name = r#"__fraktor_actor_port_execution_host_v0_1_0"#]\nfn host() {}\n'
         self.assertEqual(definitions(source), [(1, False)])

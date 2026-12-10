@@ -16,7 +16,7 @@ English | [日本語](README.ja.md)
 - **Typed-first actor model.** `fraktor-actor-typed` models actors with `Behavior<T>`, `Behaviors`, and `ActorRef<T>` so message protocols are checked at compile time. Supervision, timers, and stash live in the same `no_std` typed layer.
 - **Stream runtime.** `fraktor-stream-kernel` provides a `no_std` reactive stream execution kernel with pure domain logic extracted into `fraktor-stream-kernel-domain` and test probes in `fraktor-stream-testkit`.
 - **Port & Adaptor with a `no_std` kernel.** The actor and stream kernels never call the standard library or an async runtime directly. They talk to the outside world through traits in `fraktor-actor-port`, while `fraktor-actor-adaptor-std` and `fraktor-actor-adaptor-tokio` supply host implementations. The final binary links one execution host.
-- **Formal verification.** State machines and concurrency protocols are specified in Quint (`.qnt`), replayed against the Rust implementation through 1:1 model-based tests (MBT), and pure domain rules in `fraktor-actor-kernel-domain` and `fraktor-stream-kernel-domain` are verified in Lean 4 via Aeneas.
+- **Formal verification.** State machines and concurrency protocols are specified in Quint (`.qnt`), replayed against the Rust implementation through 1:1 model-based tests (MBT), and pure domain rules in `fraktor-actor-kernel-domain`, `fraktor-actor-typed-domain` and `fraktor-stream-kernel-domain` are verified in Lean 4 via Aeneas.
 - **Apache Pekko v2.0.0 compatibility.** Runtime semantics follow Apache Pekko v2.0.0 (derived from Akka). Known differences are tracked in [docs/pekko-differences/](docs/pekko-differences/README.md), and test-suite parity is recorded per test class in [ledger/nodes.yaml](ledger/nodes.yaml).
 
 ## Quickstart
@@ -117,6 +117,7 @@ fn main() {
 | `fraktor-actor-kernel-domain` | Pure domain models and decision logic extracted from the actor kernel for Lean 4 / Aeneas verification. | `no_std` |
 | `fraktor-actor-kernel` | Actor kernel written against `fraktor-actor-port`. | `no_std` |
 | `fraktor-actor-typed` | Typed actor layer (`Behavior`, `Behaviors`, `ActorContext`, `ActorSystem`, supervision, timers, stash) built on `fraktor-actor-kernel` and `fraktor-actor-port`. | `no_std` |
+| `fraktor-actor-typed-domain` | Pure decision logic extracted from the typed actor layer for Lean 4 / Aeneas verification. | `no_std` |
 | `fraktor-actor-adaptor-std` | Port implementations on the standard library. | `std` |
 | `fraktor-actor-adaptor-tokio` | Port implementations on Tokio. | Tokio |
 | `fraktor-actor` | Bundle that assembles a system on `std`. Holds the `adaptor` module and exposes the `std` and `tokio` features. | Optional |

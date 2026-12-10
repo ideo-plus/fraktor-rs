@@ -69,7 +69,7 @@
 
 ### 負の対照は異常を観測した対象 ID に結ぶ
 
-対象行の `evidence` に、次の証跡を個別に置く。各証跡は `target` に対象 ID を持ち、`detail` に異常を観測した手と差、`url` にその結果を確認できる CI の job や記録を持つ。
+対象行の `evidence` に、次の証跡を個別に置く。各証跡は `target` に対象 ID を持ち、`detail` に異常を観測した手と差、`url` にその結果を確認できる CI の job（`https://github.com/ideo-plus/fraktor-rs/actions/runs/<run>/job/<job>`）か、コミットに固定した記録のファイル（`https://github.com/ideo-plus/fraktor-rs/blob/<40 桁の SHA>/<path>`）を持つ。issue や PR のページは結果を示さないので使えず、`scripts/mbt_registry.py check`（fast gates）がほかの形を落とす。
 
 | キー | 記録するもの |
 |---|---|

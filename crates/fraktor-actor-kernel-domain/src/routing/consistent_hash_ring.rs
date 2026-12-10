@@ -16,6 +16,10 @@
 
 //! Pure ring index and virtual-node factor judgments for consistent hashing.
 
+#[cfg(test)]
+#[path = "consistent_hash_ring_test.rs"]
+mod tests;
+
 /// Pure judgments of `org.apache.pekko.routing.ConsistentHash` and
 /// `ConsistentHashingRoutingLogic`:
 ///

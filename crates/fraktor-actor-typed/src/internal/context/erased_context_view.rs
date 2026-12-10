@@ -24,7 +24,10 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::scheduler::Cancellable;
+use fraktor_actor_kernel::kernel::actor::{
+  actor_ref::ActorRef as ClassicActorRef, scheduler::Cancellable, ActorContext as ClassicActorContext,
+  ActorCreationError, Props as ClassicProps,
+};
 
 use crate::{
   actor_ref::ActorRef,
@@ -149,6 +152,18 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
 
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
     self.erased.spawn_child(behavior, name)
+  }
+
+  fn classic_actor_of(
+    &mut self,
+    props: ClassicProps,
+    name: Option<&str>,
+  ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
+    self.erased.classic_actor_of(props, name)
+  }
+
+  fn lend_classic(&mut self, use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
+    self.erased.lend_classic(use_classic)
   }
 
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {
@@ -301,6 +316,18 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
 
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
     self.erased.spawn_child(behavior, name)
+  }
+
+  fn classic_actor_of(
+    &mut self,
+    props: ClassicProps,
+    name: Option<&str>,
+  ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
+    self.erased.classic_actor_of(props, name)
+  }
+
+  fn lend_classic(&mut self, use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
+    self.erased.lend_classic(use_classic)
   }
 
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {

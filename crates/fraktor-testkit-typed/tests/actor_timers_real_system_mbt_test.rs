@@ -26,6 +26,8 @@
 
 use std::{
   collections::BTreeMap,
+  mem,
+  panic::panic_any,
   sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
     Arc, Mutex,
@@ -37,6 +39,7 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::actor_ref::ActorRef as ClassicActorRef,
   actor::setup::ActorSystemSetup,
+  actor::supervision::ActorError,
   actor::{DeadLetter, SchedulerSettings},
   event::EventClass,
   message::Message,
@@ -45,13 +48,13 @@ use fraktor_actor_port::{scheduler::TickOutcome, Clock};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   actor_system::ActorSystem,
-  behavior::{Behavior, Behaviors, Signal},
+  behavior::{Behavior, Behaviors, Signal, SupervisorStrategy},
   context::ActorContext,
   timer::TimerScheduler,
 };
+use fraktor_testkit_typed::TestException;
 use serde::Deserialize;
 
-use std::mem;
 const TICK: Duration = Duration::from_millis(10);
 const DELAY: Duration = Duration::from_millis(200);
 const KEYS: [&str; 2] = ["A", "B"];
@@ -69,6 +72,8 @@ impl Clock for ControlledClock {
 enum Command {
   Start { key: &'static str, repeat: bool, generation: u64 },
   Cancel(&'static str),
+  Restart { rearm: Option<u64> },
+  FailTimerSetup { key: &'static str, generation: u64 },
   Stop,
   Tick { key: &'static str, generation: u64 },
 }
@@ -78,6 +83,7 @@ struct Observed {
   generations: BTreeMap<&'static str, u64>,
   active: BTreeMap<&'static str, u64>,
   delivered: Vec<(String, u64)>,
+  rearm: Option<u64>,
   alive: bool,
 }
 
@@ -91,11 +97,20 @@ impl Observed {
 }
 
 fn timer_actor(observed: Arc<Mutex<Observed>>) -> Behavior<Command> {
-  Behaviors::with_timers(move |timers: TimerScheduler<Command>| {
+  let behavior = Behaviors::with_timers(move |timers: TimerScheduler<Command>| {
+    {
+      let mut state = observed.lock().unwrap();
+      if let Some(generation) = state.rearm.take() {
+        let key = "A";
+        state.generations.insert(key, generation);
+        timers.start_timer_with_fixed_delay(key, Command::Tick { key, generation }, DELAY);
+      }
+      state.record_active(&timers);
+    }
     let on_message = Arc::clone(&observed);
     let on_signal = Arc::clone(&observed);
     let signal_timers = timers.clone();
-    Behaviors::receive_with_signal(
+    Behaviors::try_receive_with_signal(
       move |_context: &mut dyn ActorContext<Command>, command| {
         let mut observed = on_message.lock().unwrap();
         let next = match command {
@@ -113,6 +128,11 @@ fn timer_actor(observed: Arc<Mutex<Observed>>) -> Behavior<Command> {
             timers.cancel(key);
             Behaviors::same()
           },
+          | Command::Restart { rearm } => {
+            observed.rearm = rearm;
+            return Err(ActorError::from(TestException::new("restart timer actor")));
+          },
+          | Command::FailTimerSetup { key, generation } => failing_timer_setup(key, generation),
           | Command::Stop => Behaviors::stopped(),
           | Command::Tick { key, generation } => {
             observed.delivered.push((String::from(key), generation));
@@ -120,7 +140,7 @@ fn timer_actor(observed: Arc<Mutex<Observed>>) -> Behavior<Command> {
           },
         };
         observed.record_active(&timers);
-        next
+        Ok(next)
       },
       move |_context, signal| {
         if matches!(signal, Signal::PostStop) {
@@ -128,9 +148,20 @@ fn timer_actor(observed: Arc<Mutex<Observed>>) -> Behavior<Command> {
           observed.alive = false;
           observed.record_active(&signal_timers);
         }
-        Behaviors::same()
+        Ok(Behaviors::same())
       },
     )
+  });
+  // The replay steps individual deliveries, including ones that discard a TimerMsg.
+  let restart = SupervisorStrategy::restart().with_logging_enabled(false);
+  Behaviors::supervise(behavior).on_failure::<TestException>(restart)
+}
+
+fn failing_timer_setup(key: &'static str, generation: u64) -> Behavior<Command> {
+  Behaviors::with_timers(move |timers: TimerScheduler<Command>| {
+    // The first tick is queued now and the next reservation is still live.
+    timers.start_timer_with_fixed_delay_with_initial(key, Command::Tick { key, generation }, Duration::ZERO, DELAY);
+    panic_any(TestException::new("timer factory failed"));
   })
 }
 
@@ -143,6 +174,7 @@ struct Row {
   active: Vec<KeyGeneration>,
   delivered: Vec<KeyGeneration>,
   alive: bool,
+  mailbox: Vec<KeyGeneration>,
 }
 
 fn runs(fixture: &str) -> BTreeMap<String, Vec<Row>> {
@@ -214,48 +246,70 @@ impl World {
     assert!(self.system.classic().downgrade().run_one(), "the actor handles the command");
   }
 
-  fn apply(&mut self, action: &str, next: Option<&str>, generation: &mut u64) {
-    let key = |action: &str| -> &'static str {
-      if action.contains("\"A\"") {
-        "A"
-      } else {
-        "B"
-      }
+  fn apply(&mut self, row: &Row, next: Option<&str>, generation: &mut u64) -> bool {
+    let action = row.action.as_str();
+    let (name, args) = action.split_once('(').unwrap_or((action, ""));
+    let key = || match args.split('"').nth(1) {
+      | Some("A") => "A",
+      | Some("B") => "B",
+      | _ => panic!("missing timer key in {action}"),
     };
-    if action == "init" {
-      return;
+    match name {
+      | "init" => {},
+      | "start" => {
+        *generation += 1;
+        self.command(Command::Start { key: key(), repeat: args.ends_with("true)"), generation: *generation });
+      },
+      | "fire" => {
+        if next.is_some_and(|next| next != "receive") {
+          self.pending_fire = true;
+        } else {
+          self.elapse();
+        }
+      },
+      | "cancel" => self.command(Command::Cancel(key())),
+      | "restart" => {
+        let rearm = (args == "true)").then(|| {
+          *generation += 1;
+          *generation
+        });
+        self.command(Command::Restart { rearm });
+      },
+      | "failTimerSetup" => {
+        *generation += 1;
+        self.command(Command::FailTimerSetup { key: key(), generation: *generation });
+      },
+      | "receive" => {
+        assert!(self.system.classic().downgrade().run_one(), "`receive` hands a TimerMsg to the actor");
+      },
+      | "elapseWithoutTimer" => {
+        let has_queued_tick = !row.mailbox.is_empty();
+        return self.timer_fired_after_cancellation() == has_queued_tick;
+      },
+      | "stop" => self.stop(),
+      | _ => panic!("unexpected action in trace: {action}"),
     }
-    if action.starts_with("start(") {
-      *generation += 1;
-      let repeat = action.contains("true");
-      self.command(Command::Start { key: key(action), repeat, generation: *generation });
-    } else if action.starts_with("fire(") {
-      if next.is_some_and(|next| next != "receive") {
-        self.pending_fire = true;
-      } else {
-        self.elapse();
-      }
-    } else if action.starts_with("cancel(") {
-      self.command(Command::Cancel(key(action)));
-    } else if action == "receive" {
-      assert!(self.system.classic().downgrade().run_one(), "`receive` hands a TimerMsg to the actor");
-    } else if action == "stop" {
-      self.command(Command::Stop);
-      self.system.classic().downgrade().run_until_idle();
-      // Advance the clock while the parent system is still running: if stop
-      // only cleared the timer list without cancelling scheduler reservations,
-      // the reservation would fire and land in dead letters.
-      let before = self.dead_letters.load(Ordering::SeqCst);
-      self.elapse();
-      self.system.classic().downgrade().run_until_idle();
-      assert_eq!(
-        self.dead_letters.load(Ordering::SeqCst),
-        before,
-        "stopping a child must cancel its scheduler reservations, not leave live ticks firing"
-      );
-    } else {
-      panic!("unexpected action in trace: {action}");
-    }
+    true
+  }
+
+  fn timer_fired_after_cancellation(&self) -> bool {
+    let system = self.system.classic().downgrade();
+    system.run_until_idle();
+    self.elapse();
+    self.elapse();
+    // A leaked reservation can dispatch a TimerMsg even if the adapter drops it.
+    system.run_one()
+  }
+
+  fn stop(&mut self) {
+    self.command(Command::Stop);
+    let system = self.system.classic().downgrade();
+    system.run_until_idle();
+    // A reservation left after stop would fire and go to dead letters.
+    let before = self.dead_letters.load(Ordering::SeqCst);
+    self.elapse();
+    system.run_until_idle();
+    assert_eq!(self.dead_letters.load(Ordering::SeqCst), before, "stopping a child must cancel its reservations");
   }
 
   fn observe(&self) -> (Vec<KeyGeneration>, Vec<KeyGeneration>, bool) {
@@ -265,16 +319,19 @@ impl World {
   }
 }
 
-/// Replays `rows` and returns the first action whose state differs.
-fn replay(rows: &[Row]) -> Result<(), String> {
+/// Replays `rows` and returns the first action and observation that differ.
+fn replay(rows: &[Row]) -> Result<(), (&str, String)> {
   let mut world = World::new();
   let mut generation = 0;
   for (index, row) in rows.iter().enumerate() {
     let next = rows.get(index + 1).map(|row| row.action.as_str());
-    world.apply(&row.action, next, &mut generation);
+    if !world.apply(row, next, &mut generation) {
+      return Err((&row.action, format!("step {index}: expected mailbox {:?}", row.mailbox)));
+    }
     let (active, delivered, alive) = world.observe();
     if active != row.active || delivered != row.delivered || alive != row.alive {
-      return Err(row.action.clone());
+      let expected = (&row.active, &row.delivered, row.alive);
+      return Err((&row.action, format!("step {index}: expected {expected:?}, got {:#?}", (active, delivered, alive))));
     }
   }
   Ok(())
@@ -283,8 +340,8 @@ fn replay(rows: &[Row]) -> Result<(), String> {
 #[test]
 fn actor_timers_real_system_replays_the_runs() {
   for (run, rows) in runs(include_str!("actor_timers_real_system_traces.json")) {
-    if let Err(action) = replay(&rows) {
-      panic!("run {run} diverged at {action}");
+    if let Err((action, observation)) = replay(&rows) {
+      panic!("run {run} diverged at {action}: {observation}");
     }
   }
 }
@@ -296,7 +353,7 @@ fn assert_rejected_at(fixture: &str, mutant: &str, expected: &[(&str, &str)]) {
   let names: Vec<&str> = expected.iter().map(|(run, _)| *run).collect();
   assert_eq!(runs.keys().map(String::as_str).collect::<Vec<_>>(), names);
   for (run, action) in expected {
-    assert_eq!(replay(&runs[*run]), Err(String::from(*action)), "mutant run {run} ({mutant})");
+    assert_eq!(replay(&runs[*run]).map_err(|(action, _)| action), Err(*action), "mutant run {run} ({mutant})");
   }
 }
 
@@ -306,7 +363,24 @@ fn actor_timers_real_system_rejects_handing_over_a_stale_timer() {
   assert_rejected_at(
     include_str!("actor_timers_real_system_no_generation_check_traces.json"),
     "no_generation_check",
-    &[("cancelDiscardsEnqueuedTest", "receive"), ("replaceDiscardsStaleTest", "receive")],
+    &[
+      ("cancelDiscardsEnqueuedTest", "receive"),
+      ("failedTimerSetupCancelsReservationTest", "receive"),
+      ("replaceDiscardsStaleTest", "receive"),
+      ("restartDiscardsQueuedTimerTest", "receive"),
+    ],
+  );
+}
+
+#[test]
+fn actor_timers_real_system_rejects_leaking_reservations_after_failure() {
+  assert_rejected_at(
+    include_str!("actor_timers_real_system_failure_keeps_reservations_traces.json"),
+    "failure_keeps_reservations",
+    &[
+      ("failedTimerSetupCancelsReservationTest", "elapseWithoutTimer(\"A\")"),
+      ("restartCancelsTimerReservationTest", "elapseWithoutTimer(\"A\")"),
+    ],
   );
 }
 

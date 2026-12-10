@@ -58,10 +58,11 @@ use fraktor_testkit::test_kit::TestProbe;
 use core::mem;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use std::thread;
-const EXPIRING_ASK: Duration = Duration::from_millis(200);
+const EXPIRING_ASK: Duration = Duration::from_millis(50);
 // Long enough that the answer always reaches the ask before its deadline.
 const ANSWERED_ASK: Duration = Duration::from_secs(60);
 const WAIT: Duration = Duration::from_secs(5);
+const NO_MESSAGE_WAIT: Duration = Duration::from_millis(25);
 
 /// Never answers, and tells `probe` the reply address it was asked from.
 struct Silent {
@@ -87,9 +88,10 @@ struct AskFixture {
 
 // Asks a silent actor in the asking system, and watches the reply address
 // from a probe in the watching system.
-fn start_ask(name: &str, timeout: Duration) -> AskFixture {
+fn start_ask(name: &str, base_timeout: Duration) -> AskFixture {
   let mut asking = FraktorSpec::new(&format!("{name}Asking"));
   let mut watching = FraktorSpec::new(&format!("{name}Watching"));
+  let timeout = asking.test_kit_settings().dilated(base_timeout);
   let mut captured = TestProbe::new(asking.system_mut());
   let reporter = captured.ref_handle();
   let silent = asking.system_mut().actor_of(Props::new(move || Silent { probe: reporter.clone() }));
@@ -103,12 +105,17 @@ fn start_ask(name: &str, timeout: Duration) -> AskFixture {
 }
 
 impl AskFixture {
+  fn dilated(&self, duration: Duration) -> Duration {
+    self.watching.test_kit_settings().dilated(duration)
+  }
+
   fn assert_watcher_told(&mut self) {
     let terminated = self.watcher.expect_msg_terminated_within(Duration::from_secs(1));
     assert_eq!(terminated.target(), &self.reply_address);
     assert!(terminated.existence_confirmed());
     assert!(!terminated.address_terminated());
-    self.watcher.expect_no_message(Duration::from_millis(100));
+    let no_message_wait = self.dilated(NO_MESSAGE_WAIT);
+    self.watcher.expect_no_message(no_message_wait);
   }
 
   fn finish(mut self) {
@@ -121,7 +128,7 @@ impl AskFixture {
 fn an_ask_in_a_running_system_expires_at_its_deadline_and_tells_the_watcher() {
   let mut fixture = start_ask("AskExpires", EXPIRING_ASK);
 
-  let outcome = fixture.pending.try_await_result(WAIT);
+  let outcome = fixture.pending.try_await_result(fixture.dilated(WAIT));
   assert!(matches!(outcome, Err(AskError::AskTimedOut(_))), "expected AskTimedOut, got {outcome:?}");
   fixture.assert_watcher_told();
   fixture.finish();
@@ -130,11 +137,12 @@ fn an_ask_in_a_running_system_expires_at_its_deadline_and_tells_the_watcher() {
 #[test]
 fn an_answered_ask_in_a_running_system_completes_and_tells_the_watcher() {
   let mut fixture = start_ask("AskAnswered", ANSWERED_ASK);
-  fixture.watcher.expect_no_message(Duration::from_millis(50));
+  let no_message_wait = fixture.dilated(NO_MESSAGE_WAIT);
+  fixture.watcher.expect_no_message(no_message_wait);
   assert!(!fixture.pending.is_completed(), "the ask is pending before the answer");
 
   fixture.reply_address.tell("answer", fixture.asking.system().dead_letters());
-  let answer = fixture.pending.try_await_result(WAIT).expect("the answer completes the ask");
+  let answer = fixture.pending.try_await_result(fixture.dilated(WAIT)).expect("the answer completes the ask");
   assert_eq!(answer.downcast_ref::<&str>(), Some(&"answer"));
   fixture.assert_watcher_told();
   fixture.finish();
@@ -143,15 +151,21 @@ fn an_answered_ask_in_a_running_system_completes_and_tells_the_watcher() {
 // The deadline of the asks a test terminates the system under. A setup that
 // takes half of it is started again, so the ask is still pending when its
 // system terminates.
-const TERMINATED_ASK: Duration = Duration::from_secs(1);
+const TERMINATED_ASK: Duration = Duration::from_millis(150);
+const PAST_DEADLINE_MARGIN: Duration = Duration::from_millis(100);
 const SETUP_ATTEMPTS: usize = 5;
 
 /// Starts setups with `start` until one ends in the first half of the ask's
 /// deadline, measured from `started`.
-fn set_up_in_time<F>(mut start: impl FnMut() -> F, started: impl Fn(&F) -> Instant, finish: impl Fn(F)) -> F {
+fn set_up_in_time<F>(
+  mut start: impl FnMut() -> F,
+  started: impl Fn(&F) -> Instant,
+  deadline: impl Fn(&F) -> Duration,
+  finish: impl Fn(F),
+) -> F {
   for _ in 0..SETUP_ATTEMPTS {
     let fixture = start();
-    if started(&fixture).elapsed() < TERMINATED_ASK / 2 {
+    if started(&fixture).elapsed() < deadline(&fixture) / 2 {
       return fixture;
     }
     finish(fixture);
@@ -161,18 +175,26 @@ fn set_up_in_time<F>(mut start: impl FnMut() -> F, started: impl Fn(&F) -> Insta
 
 #[test]
 fn an_ask_in_a_terminated_system_stays_pending_past_its_deadline_and_tells_no_watcher() {
-  let mut fixture =
-    set_up_in_time(|| start_ask("AskTerminated", TERMINATED_ASK), |fixture| fixture.started, AskFixture::finish);
+  let mut fixture = set_up_in_time(
+    || start_ask("AskTerminated", TERMINATED_ASK),
+    |fixture| fixture.started,
+    |fixture| fixture.dilated(TERMINATED_ASK),
+    AskFixture::finish,
+  );
+  let past_deadline = fixture.dilated(TERMINATED_ASK + PAST_DEADLINE_MARGIN);
+  let short_wait = fixture.dilated(Duration::from_millis(30));
+  let no_message_wait = fixture.dilated(NO_MESSAGE_WAIT);
+  let wait = fixture.dilated(WAIT);
 
   fixture.asking.terminate();
-  thread::sleep(TERMINATED_ASK + Duration::from_millis(500));
-  let outcome = fixture.pending.try_await_result(Duration::from_millis(100));
+  thread::sleep(past_deadline);
+  let outcome = fixture.pending.try_await_result(short_wait);
   assert!(matches!(outcome, Err(AskError::WaitTimedOut)), "expected the ask to stay pending, got {outcome:?}");
   assert!(!fixture.pending.is_completed(), "the ask stays pending past its deadline");
-  fixture.watcher.expect_no_message(Duration::from_millis(100));
+  fixture.watcher.expect_no_message(no_message_wait);
 
   fixture.reply_address.tell("answer", fixture.watching.system().dead_letters());
-  let answer = fixture.pending.try_await_result(WAIT).expect("a later answer completes the ask");
+  let answer = fixture.pending.try_await_result(wait).expect("a later answer completes the ask");
   assert_eq!(answer.downcast_ref::<&str>(), Some(&"answer"));
   fixture.assert_watcher_told();
   fixture.watching.terminate();
@@ -182,23 +204,30 @@ fn an_ask_in_a_terminated_system_stays_pending_past_its_deadline_and_tells_no_wa
 fn an_actor_selection_ask_in_a_terminated_system_stays_pending_past_its_deadline() {
   let start = || {
     let mut asking = FraktorSpec::new("SelectionAskTerminatedAsking");
+    let timeout = asking.test_kit_settings().dilated(TERMINATED_ASK);
     let mut captured = TestProbe::new(asking.system_mut());
     let reporter = captured.ref_handle();
     let silent = asking.system_mut().actor_of(Props::new(move || Silent { probe: reporter.clone() }));
     let selection = asking.system_mut().actor_selection(&silent.path());
     let started = Instant::now();
-    let pending = selection.ask_with_timeout("question", Timeout::new(TERMINATED_ASK));
+    let pending = selection.ask_with_timeout("question", Timeout::new(timeout));
     let reply_address = captured.expect_msg_type::<ActorRef>();
     (started, asking, pending, reply_address)
   };
-  let (_, mut asking, pending, reply_address) =
-    set_up_in_time(start, |(started, ..)| *started, |(_, mut asking, ..)| asking.terminate());
+  let (_, mut asking, pending, reply_address) = set_up_in_time(
+    start,
+    |(started, ..)| *started,
+    |(_, asking, ..)| asking.test_kit_settings().dilated(TERMINATED_ASK),
+    |(_, mut asking, ..)| asking.terminate(),
+  );
+  let past_deadline = asking.test_kit_settings().dilated(TERMINATED_ASK + PAST_DEADLINE_MARGIN);
+  let wait = asking.test_kit_settings().dilated(WAIT);
   asking.terminate();
-  thread::sleep(TERMINATED_ASK + Duration::from_millis(500));
+  thread::sleep(past_deadline);
   assert!(!pending.is_completed(), "the selection's ask stays pending past its deadline");
 
   reply_address.tell("answer", reply_address.clone());
-  let answer = pending.try_await_result(WAIT).expect("a later answer completes the ask");
+  let answer = pending.try_await_result(wait).expect("a later answer completes the ask");
   assert_eq!(answer.downcast_ref::<&str>(), Some(&"answer"));
 }
 

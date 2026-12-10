@@ -30,66 +30,76 @@ use alloc::{
 };
 use core::time::Duration;
 
+use fraktor_actor_kernel_domain::{
+  dispatch::{ActorExecutorPlacement, DefaultDispatcherPolicy},
+  executor::{
+    CallingThreadLockDecision, FatalDeliveryState, PoolDrainDecision, TerminationSettleDecision, TerminationSettleInput,
+  },
+  supervision::{RestartHistory, RetryLimit},
+};
+use fraktor_actor_port::{
+  supervision::{FailureCatcher, RunOutcome},
+  sync::LockFactory,
+  Clock, DeadLetterTrampoline, DispatcherExecutor, DispatcherExecutorFactory, PanicPayload,
+};
 #[cfg(target_has_atomic = "64")]
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::all_for_one_children::AllForOneChildren;
-use super::boundary_gate::BoundaryGate;
-use super::child_names::ChildNames;
-use super::clock_generation::ClockGeneration;
-use super::dispatcher_execution_context::DispatcherExecutionContext;
-use super::dispatcher_mailbox::{DefaultExecutorFallback, DispatcherLookup};
-use super::dispatcher_task_executor::DispatcherTaskExecutor;
-use super::end_stage::{EndStage, SystemDown};
-use super::executor_id::ExecutorId;
-use super::fsm_timers::{FsmScheduledTimer, FsmTimerSlot};
-use super::internal_task_executor::{DeferredCompletionGuard, InternalTaskExecutor};
-use super::receive_timeout::{ReceiveTimeoutIndex, ReceiveTimeoutIndexed};
-use super::reply_address::ScatterGatherTimeout;
 #[cfg(feature = "blocking-api")]
 use super::reply_address::SYSTEM_BOUND_PRUNE_MIN;
-use super::routing::DeferredPool;
-use super::supervision_sends::SupervisionSends;
-use super::system_lifecycle::{Guardian, SystemGuardianPhase, SystemLifecycle, TerminationOrder};
-use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
-use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
+use super::{
+  all_for_one_children::AllForOneChildren,
+  boundary_gate::BoundaryGate,
+  child_names::ChildNames,
+  clock_generation::ClockGeneration,
+  dispatcher_execution_context::DispatcherExecutionContext,
+  dispatcher_mailbox::{DefaultExecutorFallback, DispatcherLookup},
+  dispatcher_task_executor::DispatcherTaskExecutor,
+  end_stage::{EndStage, SystemDown},
+  executor_id::ExecutorId,
+  fsm_timers::{FsmScheduledTimer, FsmTimerSlot},
+  internal_task_executor::{DeferredCompletionGuard, InternalTaskExecutor},
+  receive_timeout::{ReceiveTimeoutIndex, ReceiveTimeoutIndexed},
+  reply_address::ScatterGatherTimeout,
+  routing::DeferredPool,
+  supervision_sends::SupervisionSends,
+  system_lifecycle::{Guardian, SystemGuardianPhase, SystemLifecycle, TerminationOrder},
+  user_guardian_sender_generation::UserGuardianSenderGeneration,
+  user_guardian_watch_delivery::UserGuardianWatchDelivery,
+};
 #[cfg(feature = "blocking-api")]
 use crate::kernel::actor::actor_system::WaitDrivers;
-use crate::kernel::actor::actor_system::{
-  FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome,
-};
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorControl;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::SyncSetStateReply;
-use crate::kernel::dispatch::CallingThreadRunner;
-use crate::kernel::dispatch::CauseOrigin;
-use crate::kernel::dispatch::InitializationWrapper;
 #[cfg(feature = "test-support")]
-use crate::kernel::dispatch::{AcquireCell, DispatcherKind};
+use crate::kernel::dispatch::AcquireCell;
 #[cfg(feature = "blocking-api")]
 use crate::kernel::executor::SystemBoundDeadline;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::id_allocator::IdAllocator;
 use crate::kernel::{
-  actor::actor_path::{ActorPath, RootActorPath},
-  actor::actor_ref::{
-    next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
-  },
-  actor::actor_system::RejectedExecutionException,
-  actor::address::{ActorPathExtractor, RelativeActorPath},
-  actor::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
-  actor::supervision::{
-    run_actor_hook, ActorError, CauseLink, Directive, ErrorCause, FailureCause, FailureKind, HookOutcome,
-    SupervisorStrategy,
-  },
   actor::{
+    actor_path::{ActorPath, RootActorPath},
+    actor_ref::{
+      next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
+    },
+    actor_system::{
+      FatalErrorSettings, RejectedExecutionException, TerminationFailure, TerminationFuture, TerminationOutcome,
+    },
+    address::{ActorPathExtractor, RelativeActorPath},
     deploy::Deployer,
     dispatch_settings::{CapacityLimit, DispatchSettings, MailboxKind},
     logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, LogEvent, Warning},
+    scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
+    supervision::{
+      run_actor_hook, ActorError, CauseLink, Directive, ErrorCause, FailureCause, FailureDescriptions, FailureKind,
+      HookOutcome, SupervisorStrategy,
+    },
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, DeadLetter, DeadLetterSettings, DeadLettersShared, DeathPactException, DebugSettings,
     FunctionRef, Identify, IllegalStateException, InvalidActorNameException, Kill, PoisonPill, Props,
@@ -97,9 +107,10 @@ use crate::kernel::{
     TerminationHookDone, TimerSchedulerImpl, UnhandledMessage, UnsupportedOperationException, WatchNotice,
   },
   dispatch::{
-    ActorInitializationException, Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor,
-    ManualTask, Next, ReadyTask, ReservationTracker, RestartCause, RunOutcome as MailboxOutcome, SystemMessage,
-    Throughput, UserTurn, DEFAULT_DISPATCHER_ID,
+    ActorInitializationException, CallingThreadRunner, CauseOrigin, DispatcherKind, Dispatchers, Failure,
+    InitializationWrapper, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, Next, ReadyTask,
+    ReservationTracker, RestartCause, RunOutcome as MailboxOutcome, SystemMessage, Throughput, UserTurn,
+    DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -109,13 +120,6 @@ use crate::kernel::{
   message::{Envelope, Message},
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
-use fraktor_actor_kernel_domain::executor::{
-  CallingThreadLockDecision, FatalDeliveryState, PoolDrainDecision, TerminationSettleDecision, TerminationSettleInput,
-};
-use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
-use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
-use fraktor_actor_port::sync::LockFactory;
-use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutorFactory, PanicPayload};
 
 #[cfg(test)]
 #[path = "executor_value_test.rs"]
@@ -1055,6 +1059,29 @@ impl ExecutorState {
     })
   }
 
+  /// Decides a settle as [`termination_settle_decision`](Self::termination_settle_decision)
+  /// does, and records one that `context` gives up only because another
+  /// context drives the end, so that the driver looks again before it lets
+  /// go (#2317). A settle given up only because the termination callbacks
+  /// are being driven is owed to their drive, which settles once more when
+  /// it ends (#2336).
+  fn settle_decision_from(
+    &mut self,
+    context: Option<usize>,
+    start_now: bool,
+    manual_empty: bool,
+  ) -> TerminationSettleDecision {
+    let decision = self.termination_settle_decision(start_now, manual_empty);
+    if decision == TerminationSettleDecision::Idle && self.active_runs == 0 {
+      if self.driving_termination_callbacks {
+        self.lifecycle.owe_callbacks(context);
+      } else {
+        self.lifecycle.owe_drive(context);
+      }
+    }
+    decision
+  }
+
   fn next_timer(&self) -> Option<(Duration, ExecutorTimer)> {
     [
       self.receive_timeout_index.keys().next().map(|&key| (key, ExecutorTimer::ReceiveTimeout)),
@@ -1133,6 +1160,7 @@ pub(crate) struct SharedTables {
   pub(super) routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
   fatal_error_settings: FatalErrorSettings,
+  failure_descriptions: FailureDescriptions,
   #[cfg(target_has_atomic = "64")]
   next_delivery: AtomicU64,
   #[cfg(not(target_has_atomic = "64"))]
@@ -1363,6 +1391,15 @@ impl Executor {
     if let Some(prerequisites) = prerequisites {
       internal_task_executor.set_signals(Arc::clone(prerequisites.signals()));
     }
+    let settler = self_handle.clone();
+    internal_task_executor.set_settle(Box::new(move || {
+      if let Some(executor) = settler.upgrade() {
+        Executor::lend(&executor, |executor| {
+          executor.settle_after_run();
+          executor.hand_boundary_to_pool();
+        });
+      }
+    }));
     let shared = Arc::new_cyclic(|weak_shared| {
       owner.call_once(|| weak_shared.clone());
       let log_owner = weak_shared.clone();
@@ -1403,6 +1440,7 @@ impl Executor {
         routes_closed,
         fatal: AtomicBool::new(false),
         fatal_error_settings,
+        failure_descriptions: setup.get::<FailureDescriptions>().cloned().unwrap_or_default(),
         #[cfg(target_has_atomic = "64")]
         next_delivery: AtomicU64::new(0),
         #[cfg(not(target_has_atomic = "64"))]
@@ -2301,10 +2339,18 @@ impl SharedTables {
     let parent = self.system_guardian.clone();
     self.assert_running();
     let capacities = (CapacityLimit::Unlimited, CapacityLimit::Unlimited);
+    let place = self.default_place();
     let (capacities, mailbox) =
-      match self.build_mailbox_for(capacities, MailboxKind::Unbounded, false, false, self.default_place(), false) {
+      match self.build_mailbox_for(capacities, MailboxKind::Unbounded, false, false, place, false) {
         | Ok(built) => built,
-        | Err(payload) => execution_host::resume_panic(payload),
+        | Err(payload) => {
+          if let Some((slot, _, true)) = place {
+            if let Some(pool) = self.manual.pool() {
+              pool.remove(slot);
+            }
+          }
+          execution_host::resume_panic(payload)
+        },
       };
     let self_ref =
       ActorRef::for_mailbox(Self::spawn_actor_id(&self.inner, &path), Arc::new(path.clone()), Arc::clone(&mailbox));
@@ -2613,6 +2659,14 @@ impl SharedTables {
     }
     if let Some(reference) = self.inner.with(|s| s.function_refs.iter().find(|r| r.has_path(path)).cloned()) {
       return reference;
+    }
+    // The root guardian answers `temp` with the container of the temporary
+    // actors (`ActorRefProvider.scala:554-556`), whose child is looked up by
+    // its name (`VirtualPathContainer.getChild`, `ActorRef.scala:805`).
+    if path.parent() == self.root.with_child("temp") {
+      if let Some(reference) = self.tree.temp_actor(path.name()) {
+        return reference;
+      }
     }
     next_actor_ref(path.clone(), self.boundary.clone())
       .with_boundary_gate(self.boundary_gate())
@@ -3318,6 +3372,20 @@ impl SharedTables {
     self.try_spawn_router(props, path, None, SupervisorStrategy::default_strategy(), origin, name.is_some())
   }
 
+  /// Starts an anonymous child of `parent` under the parent's strategy.
+  pub(crate) fn spawn_anonymous_child(&self, parent: &ActorRef, props: Props) -> ActorRef {
+    self.assert_can_spawn_under(parent);
+    let strategy = self
+      .inner
+      .with(|s| s.parent_entry(parent).map(|entry| entry.strategy.clone()))
+      .unwrap_or_else(SupervisorStrategy::default_strategy);
+    match self.try_spawn_child_with_origin(parent, props, None, strategy, SpawnOrigin::Inherited) {
+      | Ok(child) => child,
+      | Err(ActorCreationError::Configuration(error)) => panic!("{error}"),
+      | Err(error) => panic!("spawn cannot conflict on child name: {error:?}"),
+    }
+  }
+
   /// Starts an actor below `parent`, using `name` when one is given.
   pub(crate) fn spawn_child(
     &self,
@@ -3508,17 +3576,49 @@ impl SharedTables {
     )
   }
 
-  /// Returns where a mailbox of the default dispatcher runs: its executor's
-  /// slot and throughput, or `None` when a caller drives it by hand.
-  /// The default dispatcher is resolved as for an actor that names none, so
-  /// an alias of it leads to the executor of its target.
+  /// Returns where a mailbox of the default dispatcher runs: its shared pool
+  /// slot, a newly created dedicated pinned slot when the resolved default
+  /// dispatcher is `Pinned` (#1566), or `None` when a caller drives it by hand.
   fn default_place(&self) -> Option<(usize, Throughput, bool)> {
-    self.inner.with(|s| match Self::lookup_dispatcher_in(s, None) {
+    let (pool_slot, pinned) = self.inner.with(|s| match Self::lookup_dispatcher_in(s, None) {
       | DispatcherLookup::Configured(terminal) => {
-        s.pool_slots.get(terminal).map(|(slot, throughput)| (*slot, *throughput, false))
+        let pool_slot = s.pool_slots.get(terminal).map(|(slot, throughput)| (*slot, *throughput, false));
+        let kind = s.dispatchers.kind_of(terminal);
+        let pinned = pool_slot
+          .is_none()
+          .then(|| {
+            s.pinned_factories
+              .get(terminal)
+              .cloned()
+              .or_else(|| {
+                (kind == Some(DispatcherKind::Pinned))
+                  .then(|| {
+                    s.default_executor_factory
+                      .as_ref()
+                      .and_then(|(_, _, pinned_factory)| pinned_factory.as_ref().map(Arc::clone))
+                  })
+                  .flatten()
+              })
+              .map(|factory| (terminal.to_string(), factory))
+          })
+          .flatten();
+        (pool_slot, pinned)
       },
-      | _ => None,
-    })
+      | _ => (None, None),
+    });
+    match DefaultDispatcherPolicy::actor_placement(pool_slot.is_some(), pinned.is_some()) {
+      | ActorExecutorPlacement::SharedPoolSlot => pool_slot,
+      | ActorExecutorPlacement::DedicatedPinnedExecutor => {
+        let (Some((id, factory)), Some(pool)) = (pinned, self.manual.pool()) else {
+          return None;
+        };
+        let system = self.root.root().address().system().to_string();
+        let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&format!("{system}-{id}")));
+        let slot = pool.add(executor);
+        Some((slot, Throughput::new(u32::MAX), true))
+      },
+      | ActorExecutorPlacement::Manual => None,
+    }
   }
 
   /// Makes the recipe of an attached router head fail once its guardian
@@ -5652,57 +5752,85 @@ impl SharedTables {
         s.termination_callback_queue.push_back((target.clone(), callbacks));
       }
     });
-    if let Some((payload, catcher)) = self.drive_termination_callbacks() {
-      self.keep_termination_callback_failure(payload, catcher.as_ref());
-    }
+    self.drive_termination_callbacks();
   }
 
-  fn drive_termination_callbacks(&self) -> Option<(Box<dyn Any + Send>, Arc<dyn FailureCatcher>)> {
+  fn drive_termination_callbacks(&self) {
+    let context = self.effective_context_id();
     let owns_queue = self.inner.with(|s| {
       if s.driving_termination_callbacks || s.termination_callback_queue.is_empty() {
         return false;
       }
       s.driving_termination_callbacks = true;
+      s.lifecycle.begin_callbacks(context);
       true
     });
     if !owns_queue {
-      return None;
+      return;
     }
-    let mut driver = TerminationCallbackDriver { shared: self, armed: true };
-    let catcher = self.inner.with(|s| s.catcher.clone());
-    let mut first_failure = ForgetFailureOnUnwind(None);
-    while let Some((target, callbacks)) = self.inner.with(|s| {
-      let next = s.termination_callback_queue.pop_front();
-      if next.is_none() {
-        s.driving_termination_callbacks = false;
-      }
-      next
-    }) {
-      for callback in &callbacks {
-        let Some(function) = callback.with(Option::take) else {
-          continue;
-        };
-        let loan = TerminationCallbackLoan { slot: callback, function: Some(function) };
-        let Some(function) = loan.function.as_ref() else {
-          continue;
-        };
-        match catcher.as_deref() {
-          | Some(catcher) => {
-            if let RunOutcome::Failed { message, payload, .. } = catcher.run(&mut || function(&target)) {
-              let failure = payload.unwrap_or_else(|| Box::new(message));
-              if first_failure.0.is_none() {
-                first_failure.0 = Some(failure);
-              } else {
-                Self::drop_caught(failure, catcher);
+    let mut owed = false;
+    let outcome = execution_host::catch_unwind(|| {
+      let mut driver = TerminationCallbackDriver { shared: self, owed: &mut owed, armed: true };
+      let catcher = self.inner.with(|s| s.catcher.clone());
+      let mut first_failure = ForgetFailureOnUnwind(None);
+      while let Some((target, callbacks)) = self.inner.with(|s| {
+        let next = s.termination_callback_queue.pop_front();
+        if next.is_none() {
+          s.driving_termination_callbacks = false;
+          *driver.owed |= s.lifecycle.finish_callbacks();
+        }
+        next
+      }) {
+        for callback in &callbacks {
+          let Some(function) = callback.with(Option::take) else {
+            continue;
+          };
+          let loan = TerminationCallbackLoan { slot: callback, function: Some(function) };
+          let Some(function) = loan.function.as_ref() else {
+            continue;
+          };
+          match catcher.as_deref() {
+            | Some(catcher) => {
+              if let RunOutcome::Failed { message, payload, .. } = catcher.run(&mut || function(&target)) {
+                let failure = payload.unwrap_or_else(|| Box::new(message));
+                if first_failure.0.is_none() {
+                  first_failure.0 = Some(failure);
+                } else {
+                  Self::drop_caught(failure, catcher);
+                }
               }
-            }
-          },
-          | None => function(&target),
+            },
+            | None => function(&target),
+          }
         }
       }
+      driver.armed = false;
+      // Keep the first caught callback failure before resettling, so a nested
+      // callback failure during the re-settle never takes the slot first.
+      if let Some((payload, catcher)) = first_failure.0.take().zip(catcher) {
+        self.keep_termination_callback_failure(payload, catcher.as_ref());
+      }
+    });
+    match outcome {
+      | Ok(()) => {
+        // A settle another context gave up while the callbacks ran may follow
+        // the change that lets the end move on; nobody else settles for it
+        // (#2336).
+        if owed {
+          self.settle_after_run();
+        }
+      },
+      | Err(payload) => {
+        // The first unwind has been caught by the execution host; settle any
+        // owed end outside `Drop` and suppress any panic it throws so the
+        // caller still receives the first panic without a double-panic abort
+        // (#2336).
+        if owed {
+          execution_host::ignore_unwind(|| self.settle_after_run());
+        }
+        execution_host::resume_panic(payload);
+      },
     }
-    driver.armed = false;
-    first_failure.0.take().zip(catcher)
   }
 
   /// Returns the effective execution context ID, preferring the execution host
@@ -5733,6 +5861,24 @@ impl SharedTables {
     if let Some(later) = later {
       Self::drop_caught(later, catcher);
     }
+  }
+
+  /// Returns `error` with the type name and the text the setup's
+  /// [`FailureDescriptions`] give its panic payload, or `None` when they do
+  /// not describe it. A description that panics under the catcher leaves the
+  /// error undescribed instead of unwinding through the caller.
+  pub(crate) fn describe_failure(&self, error: &ActorError) -> Option<ActorError> {
+    let catcher = self.inner.with(|s| s.catcher.clone());
+    let Some(catcher) = catcher else {
+      return error.described_by(&self.failure_descriptions);
+    };
+    let mut described = None;
+    if let RunOutcome::Failed { payload: Some(thrown), .. } =
+      catcher.run(&mut || described = error.described_by(&self.failure_descriptions))
+    {
+      Self::drop_caught(thrown, catcher.as_ref());
+    }
+    described
   }
 
   /// Drops a caught failure's `payload` under `catcher`. A `Drop` that
@@ -6464,6 +6610,49 @@ impl SharedTables {
     }
   }
 
+  /// Hands the envelopes waiting at the boundary to the pool once the end
+  /// of the system has been requested, so a pool thread delivers them.
+  ///
+  /// The stages of the end wait for what reaches the guardians through the
+  /// boundary, as the `TerminationHookDone` a hook answers to `/system`. A
+  /// pool thread polls nothing else; without this the end would wait for a
+  /// caller to drive the system, while Pekko's dispatcher threads complete
+  /// `terminate` (`ActorSystem.scala:1120-1148`, #2337). A pool thread hands
+  /// them over where a run or a drain of the internal tasks returns, so an
+  /// envelope posted while the pool has nothing to run waits for the next
+  /// such return or for a caller's drive. A default executor that runs the
+  /// work on the thread that hands it over leaves the boundary to the
+  /// caller's drive, as it leaves the internal tasks (#1229).
+  fn hand_boundary_to_pool(&self) {
+    let Some(pool) = self.manual.pool() else {
+      return;
+    };
+    if pool.is_default_handing_on_current_context() {
+      return;
+    }
+    let ending = self.inner.with(|s| s.lifecycle.is_end_requested() || s.lifecycle.end().is_some());
+    if !ending {
+      return;
+    }
+    const BOUNDARY_HANDOFF_BATCH: usize = 64;
+    let mut handed = 0usize;
+    let mut empty_polls = 0usize;
+    while handed < BOUNDARY_HANDOFF_BATCH && empty_polls < BOUNDARY_HANDOFF_BATCH && self.boundary.has_pending() {
+      if self.take_one_from_boundary() {
+        handed += 1;
+        empty_polls = 0;
+      } else {
+        empty_polls += 1;
+        hint::spin_loop();
+      }
+    }
+    // Yield the worker after one finite batch so a 1-worker pool can run the
+    // submitted tickets, scheduling a follow-up ticket if more envelopes wait.
+    if self.boundary.has_pending() {
+      self.internal_task_executor.execute(Box::new(|| {}));
+    }
+  }
+
   /// Runs one piece of work and returns whether it handed a normal message to
   /// an actor or delivered an envelope.
   pub(super) fn run_task(&self, (task, user_turn): ReadyTask<ActorCell>, budget: Option<Throughput>) -> bool {
@@ -6513,7 +6702,7 @@ impl SharedTables {
     // The end moves on outside the delivery's guard: a panic in a stage's
     // own work, such as a watcher a guardian tells, is not a delivery that
     // escaped, and the stage's guard marks it as the drive of the end does.
-    self.advance_termination();
+    self.settle_termination();
     if (user_ready || run_ready) && !self.is_terminated() {
       self.manual.notify();
     }
@@ -6524,13 +6713,15 @@ impl SharedTables {
   /// actor is back in its mailbox, and the next stages of the end.
   fn settle_after_run(&self) {
     self.finish_requested_fatal_shutdown();
-    self.advance_termination();
+    self.settle_termination();
   }
 
   /// Drives a requested fatal shutdown once no actor's cell is out.
   fn finish_requested_fatal_shutdown(&self) {
-    let fatal_shutdown =
-      self.inner.with(|s| s.termination_settle_decision(false, false) == TerminationSettleDecision::DriveFatalShutdown);
+    let context = self.effective_context_id();
+    let fatal_shutdown = self
+      .inner
+      .with(|s| s.settle_decision_from(context, false, false) == TerminationSettleDecision::DriveFatalShutdown);
     if fatal_shutdown {
       self.finish_fatal_termination();
     }
@@ -6602,7 +6793,8 @@ impl SharedTables {
       s.catcher.clone()
     });
     let frame = FrameGuard { shared: self, key };
-    let failed_payload = message.clone();
+    let failed_type = message.payload_type_name();
+    let failed_payload = cell.retains_message_during_receive().then(|| message.clone());
     let (outcome, sender, death_pact) = if let Some(identify) = message.downcast_ref::<Identify>() {
       Self::invoke_identify(cell, identify, sender, catcher.as_deref())
     } else {
@@ -6616,7 +6808,12 @@ impl SharedTables {
     match outcome {
       | HookOutcome::Completed => Next::Continue,
       | HookOutcome::Failed { message, cause_type, cause, .. } => {
-        cell.set_failed_message(Some(FailedMessage { sender, message: failed_payload, is_child_failure: false }));
+        cell.set_failed_message(Some(FailedMessage {
+          sender,
+          message: failed_payload,
+          message_type: failed_type,
+          is_child_failure: false,
+        }));
         // A stop after a reply, which the message asked for before it
         // failed, wins: its `Terminate` is queued, and no decision applies.
         if cell.has_deferred_replies() {
@@ -6725,7 +6922,13 @@ impl SharedTables {
   ) -> Next {
     let key = cell.key();
     let timeout_before = self.receive_timeout_before(key, true);
-    cell.set_failed_message(Some(FailedMessage { sender, message, is_child_failure: false }));
+    let message_type = message.payload_type_name();
+    cell.set_failed_message(Some(FailedMessage {
+      sender,
+      message: Some(message),
+      message_type,
+      is_child_failure: false,
+    }));
     let failure = Failure {
       child: cell.self_ref(),
       kind: FailureKind::Killed,
@@ -6964,15 +7167,31 @@ impl SharedTables {
   /// Mirrors Pekko's `terminate()`, which only starts the end and answers
   /// `whenTerminated` (`ActorSystem.scala:1120-1148`): the end is recorded,
   /// and the ordinary drive of the system (`run_one`, `run_until_idle`, the
-  /// waits that drive it) takes it from there, stage by stage. Wherever it
-  /// is called from - outside every run, inside an actor's `receive`, or
-  /// inside a termination callback - the call itself never stops an actor,
-  /// runs a hook or closes the system.
+  /// waits that drive it) takes it from there, stage by stage. With a pool,
+  /// the call also hands the pool an internal task, so a thread of the pool
+  /// drives the end as Pekko's dispatcher threads do, even when no further
+  /// run or call into the system follows (#2317). The task goes to the
+  /// executor of the default dispatcher. Without one (a pool that runs only
+  /// other dispatchers), or with one that runs a task on the thread that
+  /// hands it over and so has no thread of its own, the task is left for the
+  /// caller's drive, as every internal task is there (#1229), and the end
+  /// goes on as the caller drives the system.
+  /// Wherever it is called
+  /// from - outside every run, inside an actor's `receive`, or inside a
+  /// termination callback - the call itself never stops an actor, runs a
+  /// hook or closes the system.
   pub(crate) fn begin_termination(&self) {
     if self.is_terminated() {
       return;
     }
     self.inner.with(|s| s.lifecycle.request_end());
+    // With a pool, a thread of the pool drives the end from here, as Pekko's
+    // dispatcher threads complete `terminate`; without a further run or call
+    // into the system nothing else would (#2317). An executor that runs the
+    // task inline leaves it to the caller's drive (#1229).
+    if self.manual.pool().is_some() {
+      self.internal_task_executor.execute(Box::new(|| {}));
+    }
   }
 
   /// Reserves the end of the system once a guardian has stopped: it starts
@@ -6994,22 +7213,58 @@ impl SharedTables {
   /// Pekko's mailbox clean-up delivers it before the branch teardown stops
   /// those subscribers.
   fn advance_termination(&self) {
-    self.advance_end(false);
+    self.advance_end(false, false);
+  }
+
+  /// Moves the end on as [`advance_termination`](Self::advance_termination)
+  /// does, where a run or a call into the system returns. A settle that the
+  /// drive of another context turns away there is owed to that drive, which
+  /// settles once more before it lets go (#2317). The loops that drive the
+  /// system until it is idle call `advance_termination` instead: they look
+  /// again by themselves, and owing their every turn would keep the drive
+  /// going round for as long as they wait.
+  fn settle_termination(&self) {
+    self.advance_end(false, true);
   }
 
   /// Moves the end on as [`advance_termination`](Self::advance_termination)
   /// does. A requested end starts outside every run and every termination
   /// callback; `start_now` starts it without waiting for the queued work, as
-  /// a call made there does.
-  fn advance_end(&self, start_now: bool) {
+  /// a call made there does. `owe` records a settle that another context's
+  /// drive turns away, as [`settle_termination`](Self::settle_termination)
+  /// does.
+  ///
+  /// Only one context drives the end at a time. A settle another context
+  /// gives up while this one drives may follow the very change that
+  /// completes the stage this drive has just found incomplete, so the driver
+  /// settles again before it lets go instead of leaving the end to a drive
+  /// that may never come (#2317).
+  fn advance_end(&self, start_now: bool, owe: bool) {
+    let mut start_now = start_now;
+    while self.advance_end_once(start_now, owe) {
+      start_now = false;
+      self.finish_requested_fatal_shutdown();
+    }
+  }
+
+  /// Drives the end once, as far as it can go, and returns whether another
+  /// context gave up a settle while this one drove.
+  fn advance_end_once(&self, start_now: bool, owe: bool) -> bool {
     // A run nested in an actor's `receive` or in a termination callback
     // leaves the end to the run that holds them, as no stage may stop what
     // the caller still runs.
     if self.is_terminated() {
-      return;
+      return false;
     }
+    let context = self.effective_context_id();
     let started = self.inner.with(|s| {
-      if s.termination_settle_decision(start_now, self.manual.is_empty()) != TerminationSettleDecision::AdvanceEnd {
+      let manual_empty = self.manual.is_empty();
+      let decision = if owe {
+        s.settle_decision_from(context, start_now, manual_empty)
+      } else {
+        s.termination_settle_decision(start_now, manual_empty)
+      };
+      if decision != TerminationSettleDecision::AdvanceEnd {
         return None;
       }
       if s.lifecycle.end().is_none() {
@@ -7021,14 +7276,14 @@ impl SharedTables {
           | SystemGuardianPhase::Stopped => (EndStage::SystemBranch(SystemDown::AfterHooks), None),
         };
         s.lifecycle.start_end(first, order);
-        s.lifecycle.begin_terminating();
+        s.lifecycle.begin_terminating(context);
         return Some(listener.map(|listener| (listener, s.event_stream.clone())));
       }
-      s.lifecycle.begin_terminating();
+      s.lifecycle.begin_terminating(context);
       Some(None)
     });
     let Some(listener) = started else {
-      return;
+      return false;
     };
     let fatal = FatalOnUnwind::new(self);
     if let Some((listener, stream)) = listener {
@@ -7070,8 +7325,9 @@ impl SharedTables {
         | None => break,
       }
     }
-    self.inner.with(|s| s.lifecycle.end_terminating());
+    let owed = self.inner.with(|s| s.lifecycle.finish_drive());
     fatal.disarm();
+    owed
   }
 
   /// Starts `stage`: a branch is asked to stop, and the last stage marks the
@@ -7546,7 +7802,7 @@ impl SharedTables {
       true
     } else if let Err(payload) = catch_unwind(|| {
       self.begin_termination();
-      self.advance_end(true);
+      self.advance_end(true, false);
       self.run_end_until_idle();
     }) {
       execution_host::ignore_unwind(|| drop(payload));
@@ -7934,8 +8190,18 @@ impl SharedTables {
           | Directive::Restart => LocalDirective::Restart,
           | Directive::Stop => LocalDirective::Stop,
         };
-        if strategy.is_logging_enabled() {
-          self.log_supervision_failure(&failure, local);
+        match self.should_log_supervision_failure_catching(&strategy, &failure) {
+          | Ok(true) => self.log_supervision_failure(&failure, local),
+          | Ok(false) => {},
+          | Err((message, cause_type, payload)) => {
+            self.guardian_failed(
+              self.user_guardian(),
+              cause_type,
+              message.as_deref(),
+              payload.map(ErrorCause::from_payload),
+            );
+            return;
+          },
         }
         if self.can_decide_user_failure(child, table_parent) {
           self.apply_directive(table_parent, &failure, local, &strategy, all_for_one, RestartCause::of(&failure));
@@ -7964,9 +8230,12 @@ impl SharedTables {
   /// run using the retained failure envelope.
   fn handle_failed(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, failure: Failure) {
     let self_ref = cell.self_ref();
+    let failed_msg = Message::new(failure.clone());
+    let message_type = failed_msg.payload_type_name();
     cell.set_failed_message(Some(FailedMessage {
       sender: failure.child.clone(),
-      message: Message::new(failure.clone()),
+      message: Some(failed_msg),
+      message_type,
       is_child_failure: true,
     }));
     if !self.is_child_in_table(&self_ref, &failure.child) {
@@ -7990,8 +8259,25 @@ impl SharedTables {
           | Directive::Restart => LocalDirective::Restart,
           | Directive::Stop => LocalDirective::Stop,
         };
-        if strategy.is_logging_enabled() {
-          self.log_supervision_failure(&failure, local);
+        match self.should_log_supervision_failure_catching(&strategy, &failure) {
+          | Ok(true) => self.log_supervision_failure(&failure, local),
+          | Ok(false) => {},
+          | Err((message, cause_type, payload)) => {
+            let own_failure = Failure {
+              child: self_ref,
+              kind: FailureKind::MessageHandling,
+              cause_name: cause_type,
+              message,
+              cause_type,
+              cause_payload: payload.map(ErrorCause::from_payload),
+              original_actor: None,
+              initialization_path: None,
+              restart_cause: None,
+              escalation: false,
+            };
+            self.handle_invoke_failure(cell, mailbox, own_failure, &[]);
+            return;
+          },
         }
         let cause = RestartCause::of(&failure);
         self.apply_directive(Some(&self_ref), &failure, local, &strategy, all_for_one, cause);
@@ -8047,8 +8333,21 @@ impl SharedTables {
           | Directive::Restart => LocalDirective::Restart,
           | Directive::Stop => LocalDirective::Stop,
         };
-        if strategy.is_logging_enabled() {
-          self.log_supervision_failure(&failure, local);
+        match self.should_log_supervision_failure_catching(&strategy, &failure) {
+          | Ok(true) => self.log_supervision_failure(&failure, local),
+          | Ok(false) => {},
+          | Err((message, cause_type, payload)) => {
+            self.publish_child_failure(
+              &failure.child,
+              cause_type,
+              message.as_deref(),
+              payload.map(ErrorCause::from_payload),
+            );
+            if cell.is_created() {
+              self.send_all(SupervisionSends::resume_failed(&failure.child, RestartCause::of(&failure)));
+            }
+            return;
+          },
         }
         let cause = RestartCause::of(&failure);
         self.apply_directive(Some(&parent), &failure, local, &strategy, all_for_one, cause);
@@ -8685,6 +8984,34 @@ impl SharedTables {
     self.publish_as_cell(event);
   }
 
+  /// Returns whether `strategy` should publish a supervision log for `failure`,
+  /// running any custom log filter under the system's `FailureCatcher`.
+  fn should_log_supervision_failure_catching(
+    &self,
+    strategy: &SupervisorStrategy,
+    failure: &Failure,
+  ) -> Result<bool, DeciderFailure> {
+    if !strategy.is_logging_enabled() {
+      return Ok(false);
+    }
+    if !strategy.has_log_filter() {
+      return Ok(true);
+    }
+    let cause = Self::failure_cause(failure);
+    let catcher = self.inner.with(|s| s.catcher.clone());
+    let Some(catcher) = catcher else {
+      return Ok(strategy.should_log_failure(&cause));
+    };
+    let mut should_log = false;
+    let outcome = catcher.run(&mut || {
+      should_log = strategy.should_log_failure(&cause);
+    });
+    match outcome {
+      | RunOutcome::Completed => Ok(should_log),
+      | RunOutcome::Failed { message, cause_type, payload } => Err((message, cause_type, payload)),
+    }
+  }
+
   /// Publishes the failure a chosen `directive` answers for.
   ///
   /// A resume carries Pekko's warning level, so it is published as a warning;
@@ -9180,6 +9507,7 @@ impl Executor {
     let pending = Self::lend(executor, |executor| {
       executor.run_ticket(slot);
       executor.settle_after_run();
+      executor.hand_boundary_to_pool();
       executor.take_unsubscriber_debug()
     });
     if let Some(publication) = pending {
@@ -9212,13 +9540,17 @@ impl Executor {
 /// later notice drives it again.
 struct TerminationCallbackDriver<'a> {
   shared: &'a SharedTables,
+  owed: &'a mut bool,
   armed: bool,
 }
 
 impl Drop for TerminationCallbackDriver<'_> {
   fn drop(&mut self) {
     if self.armed {
-      self.shared.inner.with(|s| s.driving_termination_callbacks = false);
+      self.shared.inner.with(|s| {
+        s.driving_termination_callbacks = false;
+        *self.owed |= s.lifecycle.finish_callbacks();
+      });
     }
   }
 }

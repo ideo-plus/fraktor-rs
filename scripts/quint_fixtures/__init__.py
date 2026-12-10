@@ -49,6 +49,7 @@ class Fixture:
     mutants: tuple[Mutant, ...] = ()
     # Keeps the parts of a field the replay reads, to keep the fixture small.
     project: Callable[[str, object], object] | None = None
+    main: str | None = None
 
     def outputs(self) -> list[tuple[Path, str, tuple[str, ...], str | None]]:
         """Each fixture file with its spec source, its runs, and, for a mutant, its name."""
@@ -64,6 +65,26 @@ def actor_fixture(name: str, **fixture) -> Fixture:
     """The fixture of `crates/fraktor-actor/specs/<name>.qnt`, written next to the actor's tests."""
     spec, out = f"crates/fraktor-actor/specs/{name}.qnt", f"crates/fraktor-actor/tests/{name}_traces.json"
     return Fixture(spec=spec, out=out, **fixture)
+
+
+def stream_fixture(name: str, **fixture) -> Fixture:
+    """The stream kernel fixture, with ITF integers decoded for Rust."""
+    return Fixture(
+        spec=f"crates/fraktor-stream-kernel/specs/{name}.qnt",
+        out=f"crates/fraktor-stream-kernel/tests/{name}_traces.json",
+        project=project_stream_value,
+        **fixture,
+    )
+
+
+def project_stream_value(_field: str, value: object) -> object:
+    if isinstance(value, dict):
+        if "#bigint" in value:
+            return int(value["#bigint"])
+        return {field: project_stream_value(field, item) for field, item in value.items()}
+    if isinstance(value, list):
+        return [project_stream_value(_field, item) for item in value]
+    return value
 
 
 def run_span(source: str, run: str) -> tuple[int, int]:

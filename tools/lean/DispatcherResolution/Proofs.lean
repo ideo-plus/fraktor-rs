@@ -18,6 +18,14 @@ translated from `crates/fraktor-actor/specs/dispatcher_inheritance.qnt`:
 | `unexpandedSameAsParentRejected`     | `unexpanded_same_as_parent_rejected`           |
 | `inheritedNeverUnexpanded`           | `inherited_from_parent_never_same_as_parent`   |
 | `userGuardianNeverSameAsParent`      | `user_guardian_never_same_as_parent`           |
+| `default_pinned_dispatcher.qnt`      | `kind_after_registration_refines`              |
+| `kindMatchesRegistration`            | `pinned_default_resolves_to_pinned`            |
+| `kindMatchesRegistration`            | `reregister_shared_default_restores_default`   |
+| `pinnedDefaultActorsHaveDedicated...`| `pinned_default_places_actors_dedicated`       |
+| `bootstrapPresent` (pinned guard)    | `pinned_default_never_overridden_by_bootstrap` |
+| `purePolicyConsistency` (Balancing)  | `balancing_preserved_on_shared_reregistration` |
+| `purePolicyConsistency` (unreg)      | `unregistered_custom_resolves_to_none`         |
+| `purePolicyConsistency` (coexist)    | `coexisting_shared_and_pinned_prefers_shared`  |
 -/
 
 namespace DispatcherResolution.Proofs
@@ -27,6 +35,8 @@ open Aeneas Aeneas.Std Result fraktor_actor_kernel_domain DispatcherResolution.S
 abbrev RustRef := dispatch.dispatcher_ref.DispatcherRef
 abbrev RustSel := dispatch.dispatcher_selection.DispatcherSelection
 abbrev RustVerdict := dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict
+abbrev RustKindTag := dispatch.dispatcher_kind_tag.DispatcherKindTag
+abbrev RustPlacement := dispatch.actor_executor_placement.ActorExecutorPlacement
 
 /-- Abstraction from Rust `DispatcherRef` to `Spec.DRef`. -/
 def absRef : RustRef → DRef
@@ -148,6 +158,121 @@ theorem refutes_mutant_wrong_blocking_throughput :
 theorem refutes_mutant_ignores_parent_inheritance :
     resolveForActor false .notGiven .sameAsParent ≠ mutantIgnoresParentInheritance false .notGiven .sameAsParent ∧
     resolveForActor true .sameAsParent .custom ≠ mutantIgnoresParentInheritance true .sameAsParent .custom := by
+  decide
+
+/-- Abstraction from Rust `DispatcherKindTag` to `Spec.KindTag`. -/
+def absKindTag : RustKindTag → KindTag
+  | .Default => .defaultKind
+  | .ForkJoin => .forkJoin
+  | .Pinned => .pinned
+  | .Balancing => .balancing
+  | .Manual => .manual
+  | .CallingThread => .callingThread
+
+/-- Abstraction from Rust `ActorExecutorPlacement` to `Spec.Placement`. -/
+def absPlacement : RustPlacement → Placement
+  | .SharedPoolSlot => .sharedPoolSlot
+  | .DedicatedPinnedExecutor => .dedicatedPinnedExecutor
+  | .Manual => .manual
+
+/- Informal: exhaustive case split shows `DefaultDispatcherPolicy::kind_after_registration`
+matches `Spec.kindAfterRegistration`. -/
+theorem kind_after_registration_refines (isDefault : Bool) (existing : Option RustKindTag) (pinned : Bool) :
+    ∃ out,
+      dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.kind_after_registration isDefault existing pinned = ok out ∧
+      absKindTag out = kindAfterRegistration isDefault (existing.map absKindTag) pinned := by
+  cases isDefault <;> cases pinned <;> cases existing with
+  | none => exact ⟨_, rfl, rfl⟩
+  | some k => cases k <;> exact ⟨_, rfl, rfl⟩
+
+/- Informal: exhaustive case split shows `DefaultDispatcherPolicy::resolve_kind`
+matches `Spec.resolveKind`. -/
+theorem resolve_kind_refines (isDefault isBuiltinNonDefault : Bool) (configured : Option RustKindTag) :
+    ∃ out,
+      dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.resolve_kind isDefault isBuiltinNonDefault configured = ok out ∧
+      out.map absKindTag = resolveKind isDefault isBuiltinNonDefault (configured.map absKindTag) := by
+  cases isDefault <;> cases isBuiltinNonDefault <;> cases configured with
+  | none => exact ⟨_, rfl, rfl⟩
+  | some k => cases k <;> exact ⟨_, rfl, rfl⟩
+
+/- Informal: exhaustive case split shows `DefaultDispatcherPolicy::allows_bootstrap_override`
+matches `Spec.allowsBootstrapOverride`. -/
+theorem allows_bootstrap_override_refines (isDefault hasShared hasPinned : Bool) :
+    ∃ out,
+      dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.allows_bootstrap_override isDefault hasShared hasPinned = ok out ∧
+      out = allowsBootstrapOverride isDefault hasShared hasPinned := by
+  cases isDefault <;> cases hasShared <;> cases hasPinned <;>
+    simp [dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.allows_bootstrap_override, allowsBootstrapOverride]
+
+/- Informal: exhaustive case split shows `DefaultDispatcherPolicy::actor_placement`
+matches `Spec.actorPlacement`. -/
+theorem actor_placement_refines (hasShared hasPinned : Bool) :
+    ∃ out,
+      dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.actor_placement hasShared hasPinned = ok out ∧
+      absPlacement out = actorPlacement hasShared hasPinned := by
+  cases hasShared <;> cases hasPinned <;> exact ⟨_, rfl, rfl⟩
+
+/- Informal: registering `default_id` as pinned and querying `resolve_kind` always returns `some .Pinned`. -/
+theorem pinned_default_resolves_to_pinned (existing : Option RustKindTag) :
+    ∃ k,
+      dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.kind_after_registration true existing true = ok k ∧
+      dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.resolve_kind true false (some k) = ok (some .Pinned) := by
+  cases existing with
+  | none => exact ⟨.Pinned, rfl, rfl⟩
+  | some tag => cases tag <;> exact ⟨.Pinned, rfl, rfl⟩
+
+/- Informal: re-registering a pinned `default_id` as shared restores `Default` (not `ForkJoin`). -/
+theorem reregister_shared_default_restores_default :
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.kind_after_registration true (some .Pinned) false =
+      ok .Default := by
+  rfl
+
+/- Informal: a pinned default dispatcher is never overridden by `BootstrapSetup::default_execution_context`. -/
+theorem pinned_default_never_overridden_by_bootstrap (isDefault hasShared : Bool) :
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.allows_bootstrap_override isDefault hasShared true =
+      ok false := by
+  cases isDefault <;> cases hasShared <;> rfl
+
+/- Informal: when default is pinned (not shared), actors and internal actors are placed on dedicated pinned executors. -/
+theorem pinned_default_places_actors_dedicated :
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.actor_placement false true =
+      ok .DedicatedPinnedExecutor := by
+  rfl
+
+/- Informal: negative-control witnesses refute the pre-#1566 mutants. -/
+theorem refutes_mutant_default_kind_always_default :
+    resolveKind true false (some .pinned) ≠ mutantDefaultKindAlwaysDefault true false (some .pinned) := by
+  decide
+
+theorem refutes_mutant_default_place_shared_only :
+    actorPlacement false true ≠ mutantDefaultPlaceSharedOnly false true := by
+  decide
+
+/- Informal: translated from `default_pinned_dispatcher.qnt::purePolicyConsistency` /
+`reregisterBalancingShared`: re-registering an existing `Balancing` dispatcher as shared preserves `Balancing`. -/
+theorem balancing_preserved_on_shared_reregistration :
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.kind_after_registration false (some .Balancing) false =
+      ok .Balancing := by
+  rfl
+
+/- Informal: translated from `default_pinned_dispatcher.qnt::purePolicyConsistency` /
+`queryUnregisteredCustom`: an unregistered custom dispatcher ID resolves to `none`. -/
+theorem unregistered_custom_resolves_to_none :
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.resolve_kind false false none =
+      ok none := by
+  rfl
+
+/- Informal: translated from `default_pinned_dispatcher.qnt::purePolicyConsistency`:
+when shared and pinned coexist, placement selects `SharedPoolSlot`. -/
+theorem coexisting_shared_and_pinned_prefers_shared :
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.actor_placement true true =
+      ok .SharedPoolSlot := by
+  rfl
+
+/- Informal: negative-control witness refutes `bugBalancingOverwrittenToForkJoin`. -/
+theorem refutes_mutant_balancing_overwritten_to_fork_join :
+    kindAfterRegistration false (some .balancing) false ≠
+      mutantBalancingOverwrittenToForkJoin false (some .balancing) false := by
   decide
 
 end DispatcherResolution.Proofs

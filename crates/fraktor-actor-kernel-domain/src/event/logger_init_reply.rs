@@ -16,6 +16,10 @@
 
 //! The reply classification of asking a logger with `InitializeLogger`.
 
+#[cfg(test)]
+#[path = "logger_init_reply_test.rs"]
+mod tests;
+
 /// The classified outcome of asking a logger with `InitializeLogger`
 /// (`event/Logging.scala:224-238`).
 #[derive(Clone, Copy)]

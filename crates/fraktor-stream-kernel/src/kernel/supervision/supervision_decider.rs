@@ -53,6 +53,23 @@ impl SupervisionDecider {
     Self::new(|_| SupervisionDirective::Restart)
   }
 
+  /// Returns the decider installed by `onErrorContinue` (`Flow.scala:1021-1059`): matching
+  /// errors are passed to `consumer` and resumed, the others stop the stage.
+  #[must_use]
+  pub fn on_error_continue(
+    predicate: impl Fn(&StreamError) -> bool + Send + Sync + 'static,
+    consumer: impl Fn(&StreamError) + Send + Sync + 'static,
+  ) -> Self {
+    Self::new(move |error| {
+      if predicate(error) {
+        consumer(error);
+        SupervisionDirective::Resume
+      } else {
+        SupervisionDirective::Stop
+      }
+    })
+  }
+
   /// Evaluates the decider on `error`.
   #[must_use]
   pub fn decide(&self, error: &StreamError) -> SupervisionDirective {

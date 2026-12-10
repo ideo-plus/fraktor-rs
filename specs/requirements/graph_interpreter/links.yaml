@@ -24,7 +24,7 @@ ledger:
 
 scenarios:
   SCN-SGI-001:
-    quint_runs: [eventLimitSuspendsAndResumesFairlyTest]
+    quint_runs: [eventLimitSuspendsAndResumesFairlyTest, budgetSuspendsAndResumesReplayTest]
     quint_invariants: [boundedEventExecution, boundedChasing, nonBlockingRequest]
     quint_actions: [initStage0, initStage1, enqueueEvent, executeOneQueued, chasePushStep, chasePullStep, deliverChasedPush, deliverChasedPull, deliverChasedPullReenqueuesPush, resetBudget]
     mbt_replays: [mbt-replays/stream-graph-interpreter.json]
@@ -39,7 +39,7 @@ scenarios:
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreterSpec.scala:280-316
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/InterpreterStressSpec.scala:37-134
   SCN-SGI-002:
-    quint_runs: [chasedTerminalReenqueuesSafelyTest]
+    quint_runs: [chasedTerminalReenqueuesSafelyTest, chasedTerminalReenqueuesReplayTest]
     quint_invariants: [chasedTerminalPreserved, asyncBoundaryDispatch, nonBlockingCancel]
     quint_actions: [initStage0, initStage1, enqueueEvent, chasePushStep, chasePullStep, abortChaseOnTerminal, executeOneQueued]
     mbt_replays: [mbt-replays/stream-graph-interpreter.json]
@@ -50,7 +50,11 @@ scenarios:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:884-935
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/ChasingEventsSpec.scala:101-129
   SCN-SGI-003:
-    quint_runs: [handlerFailureAbortsChaseAndPropagatesTest, preStartFailureContinuesInitTest]
+    quint_runs:
+      - handlerFailureAbortsChaseAndPropagatesTest
+      - preStartFailureContinuesInitTest
+      - handlerFailureCancelsReplayTest
+      - preStartFailureContinuesReplayTest
     quint_invariants: [failureAbortsChasing, upstreamErrorPropagatesDownstream, singleIslandSerialized, happensBeforePreserved]
     quint_actions: [initStage0, initStage0Fail, initStage1, enqueueEvent, executeOneQueued, chasePushStep, chasePullStep, reportStageErrorAction, propagateUpstreamFailure, finalizeStage0, finalizeStage1]
     mbt_replays: [mbt-replays/stream-graph-interpreter.json]
@@ -88,7 +92,7 @@ scenarios:
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/LifecycleInterpreterSpec.scala:31-104
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/GraphStageLogicSpec.scala:219-241
   SCN-SGI-006:
-    quint_runs: [postStopFailureIsolatedAndFinishReleasesAllTest]
+    quint_runs: [postStopFailureIsolatedAndFinishReleasesAllTest, postStopFailureAndFinishReplayTest]
     quint_invariants: [postStopFailureIsolated, completedRequiresIdleAndNoRunning]
     quint_actions: [initStage0, initStage1, markStage0PendingFinalize, finalizeStage0WithPostStopError, finishInterpreter]
     mbt_replays: [mbt-replays/stream-graph-interpreter.json]
@@ -211,11 +215,20 @@ source_cases:
 
 gaps:
   - id: GAP-SGI-001
-    issue: "#1886"
-    reason: OpenTelemetry Java Agent 向けの JVM リフレクション検査は Rust 実装ではそのまま再現できないため、Stage 2B で processPush 相当の計装境界フックを検証する代替試験として移植する
+    issue: "#179"
+    reason: >-
+      instrumentation_points_spec.rs の process_push_instrumentation_hook_observes_every_push_delivery は
+      キュー経由と追従経由で push フックを検証する。台帳の条件付き除外に必要な push・pull 境界の
+      tracing span/event の検証が残っている。
   - id: GAP-SGI-002
-    issue: "#1886"
-    reason: GraphStageLogic の readN・emitMultiple 補助イテレータ挙動は Stage 2B の GraphStageLogicSpec 移植時に実装と試験を追加して検証する
+    issue: "#179"
+    reason: >-
+      graph_stage_logic_spec.rs の emit_properly_after_empty_iterable は空イテレータ後の配送と完了を検証する。
+      stage_lifecycle.qnt は保留中の配送と完了の順序を扱う。空イテレータ後の配送はモデル化されていない。
+      readN の必要件数到達・早期完了・早期失敗と分割イテレータのケースの移植も残っている。
   - id: GAP-SGI-003
-    issue: "#1886"
-    reason: コンストラクタ内 pull/push 禁止・未登録ハンドラの診断メッセージ・SubSource 二重 push 診断は Stage 2B の GraphStageLogicSpec 移植時に Rust 型検査および実行時エラー試験で検証する
+    issue: "#179"
+    reason: >-
+      StageLogic の構築には push・pull に必要な StageContext がない。
+      detect_missing_in_and_out_handlers はハンドラ未設定を確認する。原典の実体化時の診断、
+      境界や島をまたぐ診断、SubSource の二重 push の診断は未検証。

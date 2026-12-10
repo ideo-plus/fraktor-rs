@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Checks declared actor dependencies in the product and kernel test workspaces (#930).
+"""Checks declared crate dependencies in the product and kernel test workspaces (#930).
 
 The kernel's domain crate declares no dependency at all, of any kind and on
 any crate (#1760): the whole crate is translated to Lean with Charon and Aeneas.
+The stream, typed actor, and reserved remote domain crates do the same.
 
 The port, the kernel and the kernel's test packages also declare no logging
 facade (#1219): the kernel only publishes log events, and the logger that
 hands them to `tracing` lives in the bundle.
+The reserved remote kernel follows the same rule, and the remote port has no dependencies.
 
 Cargo reports declarations even when their feature or target is inactive and
 when no Rust source uses them. The kernel test workspace resolves dependencies
@@ -33,13 +35,32 @@ KERNEL = "fraktor-actor-kernel"
 KERNEL_DOMAIN = "fraktor-actor-kernel-domain"
 BUNDLE = "fraktor-actor"
 TYPED = "fraktor-actor-typed"
+TYPED_DOMAIN = "fraktor-actor-typed-domain"
 STREAM_KERNEL_DOMAIN = "fraktor-stream-kernel-domain"
 STREAM_KERNEL = "fraktor-stream-kernel"
 STREAM_TESTKIT = "fraktor-stream-testkit"
+REMOTE_PORT = "fraktor-remote-port"
+REMOTE_ADAPTOR_STD = "fraktor-remote-adaptor-std"
+REMOTE_ADAPTOR_TOKIO = "fraktor-remote-adaptor-tokio"
+REMOTE_KERNEL_DOMAIN = "fraktor-remote-kernel-domain"
+REMOTE_KERNEL = "fraktor-remote-kernel"
+REMOTE_BUNDLE = "fraktor-remote"
+REMOTE_TESTKIT = "fraktor-remote-testkit"
 TESTKIT_TYPED = "fraktor-testkit-typed"
 KERNEL_TESTS = "kernel-source-tests"
 KERNEL_TEST_HOST = "kernel-test-host"
 
+# The remote crates enter the workspace in stages (docs/design/remote-port-plan.md:27).
+REMOTE_ALLOWED = {
+    REMOTE_PORT: set(),
+    REMOTE_ADAPTOR_STD: {REMOTE_PORT},
+    REMOTE_ADAPTOR_TOKIO: {REMOTE_PORT},
+    REMOTE_KERNEL_DOMAIN: set(),
+    REMOTE_KERNEL: {REMOTE_PORT, REMOTE_KERNEL_DOMAIN, PORT, KERNEL, STREAM_KERNEL},
+    REMOTE_BUNDLE: {REMOTE_PORT, REMOTE_KERNEL, REMOTE_ADAPTOR_STD, REMOTE_ADAPTOR_TOKIO, BUNDLE, "fraktor-stream"},
+    REMOTE_TESTKIT: {REMOTE_KERNEL, "fraktor-testkit"},
+}
+REMOTE_PREREQUISITES = set().union(*REMOTE_ALLOWED.values()).difference(REMOTE_ALLOWED)
 ALLOWED = {
     PORT: set(),
     ADAPTOR_STD: {PORT},
@@ -47,21 +68,22 @@ ALLOWED = {
     KERNEL_DOMAIN: set(),
     KERNEL: {PORT, KERNEL_DOMAIN},
     BUNDLE: {PORT, KERNEL, ADAPTOR_STD, ADAPTOR_TOKIO},
-    TYPED: {PORT, KERNEL},
+    TYPED: {PORT, KERNEL, TYPED_DOMAIN},
+    TYPED_DOMAIN: set(),
     STREAM_KERNEL_DOMAIN: set(),
     STREAM_KERNEL: {PORT, KERNEL, STREAM_KERNEL_DOMAIN},
     STREAM_TESTKIT: {STREAM_KERNEL, BUNDLE},
     # As actor-testkit-typed depends on testkit in Pekko's build.sbt (owner, 2026-12-07, #1728).
     TESTKIT_TYPED: {PORT, KERNEL, TYPED, BUNDLE, "fraktor-testkit"},
+    **REMOTE_ALLOWED,
 }
 KERNEL_TEST_ALLOWED = {KERNEL_TESTS: {PORT, KERNEL_DOMAIN}, KERNEL_TEST_HOST: {PORT}}
 DEV_ONLY = {BUNDLE: {"fraktor-testkit"}, STREAM_KERNEL: {BUNDLE}, KERNEL_TESTS: {KERNEL_TEST_HOST}}
 LOGGING_FACADES = {"log", "tracing", "tracing-core", "tracing-log", "tracing-subscriber"}
-FACADE_FREE = {PORT, KERNEL, STREAM_KERNEL, KERNEL_TESTS, KERNEL_TEST_HOST}
-DEPENDENCY_FREE = {KERNEL_DOMAIN, STREAM_KERNEL_DOMAIN}
-# Only the kernel's side may use the kernel's domain crate (#1760), also among the packages the
-# tables above do not list (the classic test kit, the tools).
-DOMAIN_USERS = {KERNEL, KERNEL_TESTS}
+FACADE_FREE = {PORT, KERNEL, STREAM_KERNEL, REMOTE_KERNEL, KERNEL_TESTS, KERNEL_TEST_HOST}
+DEPENDENCY_FREE = {KERNEL_DOMAIN, STREAM_KERNEL_DOMAIN, TYPED_DOMAIN, REMOTE_KERNEL_DOMAIN, REMOTE_PORT}
+# Keep the actor and remote kernel domains private even from packages without an allowlist.
+DOMAIN_USERS = {KERNEL_DOMAIN: {KERNEL, KERNEL_TESTS}, REMOTE_KERNEL_DOMAIN: {REMOTE_KERNEL}}
 
 
 def violations(metadata: dict, allowed: dict[str, set[str]] = ALLOWED) -> list[str]:
@@ -70,12 +92,14 @@ def violations(metadata: dict, allowed: dict[str, set[str]] = ALLOWED) -> list[s
     for package in metadata["packages"]:
         name = package["name"]
         if name not in allowed:
-            if name not in DOMAIN_USERS:
-                found.extend(
-                    f"{name} depends on {KERNEL_DOMAIN} ({dependency.get('kind') or 'normal'})"
-                    for dependency in package["dependencies"]
-                    if dependency["name"] == KERNEL_DOMAIN
-                )
+            forbidden = {domain for domain, users in DOMAIN_USERS.items() if name not in users}
+            if name in REMOTE_PREREQUISITES:
+                forbidden.update(REMOTE_ALLOWED)
+            found.extend(
+                f"{name} depends on {dependency['name']} ({dependency.get('kind') or 'normal'})"
+                for dependency in package["dependencies"]
+                if dependency["name"] in forbidden
+            )
             continue
         for dependency in package["dependencies"]:
             target = dependency["name"]
@@ -83,7 +107,7 @@ def violations(metadata: dict, allowed: dict[str, set[str]] = ALLOWED) -> list[s
             local = dependency.get("path") is not None or target.startswith("fraktor-") or target in KERNEL_TEST_ALLOWED
             platform = dependency.get("target")
             suffix = f" for {platform}" if platform else ""
-            if name in DEPENDENCY_FREE:
+            if name in DEPENDENCY_FREE or (name in REMOTE_ALLOWED and target == "parking_lot"):
                 found.append(f"{name} depends on {target} ({kind}){suffix}")
                 continue
             if not local:
@@ -93,7 +117,7 @@ def violations(metadata: dict, allowed: dict[str, set[str]] = ALLOWED) -> list[s
             if target in allowed[name] or (kind == "dev" and target in DEV_ONLY.get(name, ())):
                 continue
             found.append(f"{name} depends on {target} ({kind}){suffix}")
-    missing = set(allowed) - {package["name"] for package in metadata["packages"]}
+    missing = set(allowed) - REMOTE_ALLOWED.keys() - {package["name"] for package in metadata["packages"]}
     found.extend(f"{name} is missing from Cargo metadata" for name in missing)
     return sorted(found)
 
@@ -113,17 +137,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--metadata", type=Path, help="check saved root workspace metadata only")
     args = parser.parse_args(argv)
-    checked = len(ALLOWED)
     if args.metadata is None:
-        found = violations(cargo_metadata("--no-deps"))
-        if not found:
-            test_metadata = cargo_metadata(
-                "--locked", "--all-features", "--manifest-path", "tools/kernel-source-tests/Cargo.toml"
-            )
-            found = violations(test_metadata, KERNEL_TEST_ALLOWED)
-            checked += len(KERNEL_TEST_ALLOWED)
+        metadata = cargo_metadata("--no-deps")
     else:
-        found = violations(json.loads(args.metadata.read_text(encoding="utf-8")))
+        metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
+    found = violations(metadata)
+    checked = sum(package["name"] in ALLOWED for package in metadata["packages"])
+    if args.metadata is None and not found:
+        test_metadata = cargo_metadata(
+            "--locked", "--all-features", "--manifest-path", "tools/kernel-source-tests/Cargo.toml"
+        )
+        found = violations(test_metadata, KERNEL_TEST_ALLOWED)
+        checked += len(KERNEL_TEST_ALLOWED)
     for line in found:
         print(f"ERROR {line}", file=sys.stderr)
     print(f"crate dependencies: {checked} crate(s) checked, {len(found)} violation(s)")

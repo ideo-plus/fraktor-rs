@@ -23,17 +23,18 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
-use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
 
-use super::TestActorRef;
-use crate::default_timeout::DefaultTimeout;
+use super::{StartSystem, TestActorRef};
 use crate::event_filter::EventFilter;
 use crate::fraktorspec::FraktorSpec;
+use crate::test_kit_extension::TestKitSettings;
 
 use core::any;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
@@ -105,10 +106,36 @@ fn system_with_pooled_default_dispatcher(name: &str) -> ActorSystem {
   ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup)
 }
 
+struct ShortStartTimeoutSystem<'a> {
+  system: &'a mut ActorSystem,
+  timeout: Duration,
+}
+
+impl StartSystem for ShortStartTimeoutSystem<'_> {
+  fn weak_system(&self) -> WeakActorSystem {
+    self.system.downgrade()
+  }
+
+  fn dead_letters_ref(&self) -> ActorRef {
+    self.system.dead_letters()
+  }
+
+  fn start_timeout(&self) -> Option<Duration> {
+    Some(self.timeout)
+  }
+
+  fn guardian_ref(&self) -> Option<ActorRef> {
+    Some(self.system.guardian())
+  }
+}
+
 #[test]
 fn wait_for_start_times_out_within_default_timeout_when_pooled_factory_blocks() {
   let mut system = system_with_pooled_default_dispatcher("TestActorRefBlockedFactory");
-  let timeout = DefaultTimeout::timeout(&system).duration();
+  let settings = TestKitSettings::from_system(&system);
+  let timeout = settings.dilated(Duration::from_millis(100));
+  let entered_timeout = settings.dilated(Duration::from_secs(2));
+  let done_timeout = timeout + settings.dilated(Duration::from_secs(1));
   let (entered_tx, entered_rx) = mpsc::channel();
   let (release_tx, release_rx) = mpsc::channel::<()>();
   let release_rx = Arc::new(Mutex::new(release_rx));
@@ -121,7 +148,9 @@ fn wait_for_start_times_out_within_default_timeout_when_pooled_factory_blocks() 
       RestartingActor::default()
     })
     .with_dispatcher(DEFAULT_DISPATCHER_ID);
-    let outcome = catch_unwind(AssertUnwindSafe(|| TestActorRef::from_props(&mut system, props)));
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+      TestActorRef::from_props(ShortStartTimeoutSystem { system: &mut system, timeout }, props)
+    }));
     let message = outcome.err().map(|payload| {
       payload
         .downcast_ref::<String>()
@@ -133,8 +162,8 @@ fn wait_for_start_times_out_within_default_timeout_when_pooled_factory_blocks() 
     system
   });
 
-  entered_rx.recv_timeout(Duration::from_secs(2)).expect("factory must start on pool worker");
-  let result = done_rx.recv_timeout(timeout + Duration::from_secs(1));
+  entered_rx.recv_timeout(entered_timeout).expect("factory must start on pool worker");
+  let result = done_rx.recv_timeout(done_timeout);
   let _ = release_tx.send(());
   let mut system = handle.join().expect("starter thread must join after factory unblocks");
   system.terminate();

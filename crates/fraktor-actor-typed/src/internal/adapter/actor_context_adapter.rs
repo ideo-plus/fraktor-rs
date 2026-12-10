@@ -19,7 +19,9 @@
 use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
 use core::{
   any::{Any, TypeId},
+  cell::OnceCell,
   convert::Infallible,
+  mem,
   time::Duration,
 };
 
@@ -27,8 +29,7 @@ use fraktor_actor_kernel::kernel::{
   actor::{
     actor_ref::ActorRef as ClassicActorRef,
     scheduler::{Cancellable, FnSchedulerTask},
-    supervision::SupervisorStrategy,
-    ActorContext as ClassicActorContext, DeadLetter, Dropped,
+    ActorContext as ClassicActorContext, ActorCreationError, DeadLetter, Dropped, Props as ClassicProps,
   },
   routing::TimeoutException,
 };
@@ -67,21 +68,63 @@ pub(crate) struct ActorContextAdapter<'a, 'k, T: 'static> {
   current: &'a Behavior<T>,
   on_failure: &'a mut Option<Behavior<T>>,
   state: &'a mut ActorAdapterState<T>,
-  logger: &'a mut KernelActorLogger,
+  logger: &'a mut OnceCell<KernelActorLogger>,
 }
 
 impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
   /// Wraps `classic` for an actor that runs `current`, keeps the behavior of a
   /// failed unstash in `on_failure`, owns the registered message adapters, and
-  /// borrows the actor's logger.
+  /// borrows the slot of the actor's logger, which is made the first time
+  /// the behavior asks for it.
   pub(crate) fn new(
     classic: &'a mut ClassicActorContext<'k>,
     current: &'a Behavior<T>,
     on_failure: &'a mut Option<Behavior<T>>,
     state: &'a mut ActorAdapterState<T>,
-    logger: &'a mut KernelActorLogger,
+    logger: &'a mut OnceCell<KernelActorLogger>,
   ) -> Self {
     Self { classic, current, on_failure, state, logger }
+  }
+
+  /// Returns the children the kernel's context watches.
+  fn watched_children(&self) -> Vec<ClassicActorRef> {
+    self.classic.children().into_iter().filter(|child| self.classic.is_watching(child)).collect()
+  }
+
+  /// Records the watches the kernel's context gained and lost since
+  /// `before`, the children it watched when it was lent, and forgets the
+  /// recorded children that have stopped.
+  ///
+  /// Only the changes are recorded: the kernel does not tell a watch with a
+  /// custom message from a plain one, and a child watched with `watch_with`
+  /// before the lend must not become a plain watch. A stopped child leaves
+  /// the records here even when its notice was a custom message, which
+  /// `ActorAdapter::terminated` does not see.
+  fn sync_watched_children(&mut self, before: &[ClassicActorRef]) {
+    let after = self.watched_children();
+    let gained: Vec<ClassicActorRef> = after.iter().filter(|child| !before.contains(child)).cloned().collect();
+    let lost: Vec<ClassicActorRef> = before.iter().filter(|child| !after.contains(child)).cloned().collect();
+    let removed = {
+      let mut refs = self.state.watched_refs.lock();
+      let mut removed = Vec::new();
+      let mut index = 0;
+      while index < refs.len() {
+        if lost.contains(&refs[index]) || refs[index].is_terminated() {
+          removed.push(refs.swap_remove(index));
+        } else {
+          index += 1;
+        }
+      }
+      for child in gained {
+        if !refs.contains(&child) {
+          refs.push(child);
+        }
+      }
+      removed
+    };
+    drop(removed);
+    drop(lost);
+    drop(after);
   }
 
   /// Returns the typed reference to the actor the kernel names `target`.
@@ -150,16 +193,49 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   /// for an anonymous child.
   ///
   /// Mirrors `ActorRefFactoryAdapter.spawn` and `spawnAnonymous`, which call
-  /// the classic `actorOf(props, name)` and `actorOf(props)`. The kernel
-  /// places an anonymous child under the strategy it is given, which is the
-  /// typed parent's own: it stops a child that fails.
+  /// the classic `actorOf(props, name)` and `actorOf(props)`. Both named and
+  /// anonymous children inherit this actor's `Actor::supervisor_strategy`.
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
     let props = behavior.classic_props();
     let child = match name {
       | Some(name) => self.classic.actor_of(props, name).unwrap_or_else(|error| panic!("{error}")),
-      | None => self.classic.actor_of_with_strategy(props, SupervisorStrategy::stopping_strategy()),
+      | None => self.classic.actor_of_anonymous(props),
     };
-    ActorRef::new(Arc::new(ErasedClassicRef::new(child, self.classic.dead_letters(), behavior.tell_classic())))
+    self.state.remember_typed_child(child.clone());
+    ActorRef::new(Arc::new(ErasedClassicRef::spawned(child, self.classic.dead_letters(), behavior.tell_classic())))
+  }
+
+  /// Starts a classic child under `name`, or under the name the kernel
+  /// generates.
+  ///
+  /// Both a named and an anonymous child take this actor's strategy, through
+  /// the kernel's `actor_of` and `actor_of_anonymous`.
+  fn classic_actor_of(
+    &mut self,
+    props: ClassicProps,
+    name: Option<&str>,
+  ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
+    let child = match name {
+      | Some(name) => self.classic.actor_of(props, name),
+      | None => Ok(self.classic.actor_of_anonymous(props)),
+    };
+    Some(child)
+  }
+
+  /// Lends the kernel's context, then records the watches it gained and
+  /// lost, so that a child watched or unwatched through the kernel's
+  /// context is signalled as one watched through this context is, with
+  /// `ChildFailed` after a failure (`ActorAdapter.scala:272-277` asks the
+  /// cell whether it watches the child).
+  ///
+  /// The records are made by a guard when it is dropped, so a callback that
+  /// watches a child and then unwinds leaves them in step with the kernel.
+  fn lend_classic(&mut self, use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
+    let before = self.watched_children();
+    let guard = WatchSync { adapter: self, before };
+    use_classic(guard.adapter.classic);
+    drop(guard);
+    true
   }
 
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {
@@ -220,12 +296,23 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     self.watch_ref_with_eq(other, Box::new(message), eq_typed::<T>);
   }
 
+  /// Mirrors `ActorContextImpl.log`, whose `loggingContext` makes the logger
+  /// the first time it is asked for.
   fn log(&self) -> &dyn ActorLogger {
-    self.logger
+    self.logger.get_or_init(|| KernelActorLogger::from_classic(self.classic))
   }
 
+  /// Mirrors `ActorContextImpl.setLoggerName`, which makes the logger first
+  /// when no one has asked for it yet.
   fn set_logger_name(&mut self, name: &str) {
-    self.logger.set_logger_name(name);
+    match self.logger.get_mut() {
+      | Some(logger) => logger.set_logger_name(name),
+      | None => {
+        let mut logger = KernelActorLogger::from_classic(self.classic);
+        logger.set_logger_name(name);
+        *self.logger = OnceCell::from(logger);
+      },
+    }
   }
 
   fn keep_behavior_on_failure(&mut self, behavior: &Behavior<T>) -> bool {
@@ -266,7 +353,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     let no_sender = self.classic.dead_letters();
     let pending = Arc::clone(&self.state.pending_supervisor_signals);
     let task = Arc::new(FnSchedulerTask::new(move || {
-      pending.lock().push(signal);
+      pending.push(signal);
       self_classic.tell(signal, no_sender.clone());
     }));
     let scheduler = self.classic.scheduler();
@@ -360,6 +447,18 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
 
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
     ActorContext::spawn_child(self, behavior, name)
+  }
+
+  fn classic_actor_of(
+    &mut self,
+    props: ClassicProps,
+    name: Option<&str>,
+  ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
+    ActorContext::classic_actor_of(self, props, name)
+  }
+
+  fn lend_classic(&mut self, use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
+    ActorContext::lend_classic(self, use_classic)
   }
 
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {
@@ -636,5 +735,19 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
 
   fn restart_stash_capacity(&self) -> usize {
     ActorContext::restart_stash_capacity(self)
+  }
+}
+
+/// Makes the watched children of an adapter's state those its kernel's
+/// context watches when it is dropped, also while unwinding.
+struct WatchSync<'g, 'a, 'k, T: Send + 'static> {
+  adapter: &'g mut ActorContextAdapter<'a, 'k, T>,
+  before: Vec<ClassicActorRef>,
+}
+
+impl<T: Send + 'static> Drop for WatchSync<'_, '_, '_, T> {
+  fn drop(&mut self) {
+    let before = mem::take(&mut self.before);
+    self.adapter.sync_watched_children(&before);
   }
 }
