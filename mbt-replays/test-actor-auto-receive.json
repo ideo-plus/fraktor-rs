@@ -1,6 +1,21 @@
 {
   "spec": "crates/fraktor-testkit/specs/test_actor_auto_receive.qnt",
   "source": "crates/fraktor-testkit/tests/test_actor_auto_receive_mbt_test.rs",
+  "layer": "runtime",
+  "target_crate": "fraktor-testkit",
+  "role": "positive",
+  "mode": "fixture",
+  "negative_controls": [
+    "test-actor-auto-receive-auto-pilot-mutant",
+    "test-actor-auto-receive-identify-mutant",
+    "test-actor-auto-receive-in-hand-mutant",
+    "test-actor-auto-receive-kill-mutant",
+    "test-actor-auto-receive-kill-silent-mutant",
+    "test-actor-auto-receive-queue-mutant",
+    "test-actor-auto-receive-sender-mutant",
+    "test-actor-auto-receive-spawn-mutant",
+    "test-actor-auto-receive-terminated-first-mutant"
+  ],
   "package": "fraktor-testkit",
   "target": "test_actor_auto_receive_mbt_test",
   "test": "test_actor_auto_receive_replays_the_selected_runs",

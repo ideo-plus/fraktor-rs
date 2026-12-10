@@ -39,6 +39,33 @@
 // ("Kill") from the target's path; `killErrors` counts them. No other stop
 // logs one.
 module test_actor_auto_receive {
+  type Event =
+    | WatchTarget | SendMessage | SendIdentify | SetAutoPilot | SendAutoPilotStop
+    | SpawnWithStrategy | SpawnWithoutStrategy | SendKill | SendPoisonPill | StopTarget
+    | SendIdentifyFromAnotherThread | SendKillFromAnotherThread | StopWithMessageInHand | Idle
+
+  type Mutation =
+    | Correct | QueueIdentify | QueueKill | FailSender | TerminatedFirst | SilentKill
+    | KeepQueue | KeepQueueButCount | LoseInHand | LoseInHandButCount
+    | SkipLiveIdentity | ContinueAutoPilot | IgnoreStrategy
+
+  pure val mutation: Mutation = Correct
+
+  pure val events = Set(
+    WatchTarget, SendMessage, SendIdentify, SetAutoPilot, SendAutoPilotStop,
+    SpawnWithStrategy, SpawnWithoutStrategy, SendKill, SendPoisonPill, StopTarget,
+    SendIdentifyFromAnotherThread, SendKillFromAnotherThread, StopWithMessageInHand, Idle,
+  )
+
+  type Expected = {
+    queued: int,
+    liveIdentifies: int,
+    stoppedIdentifies: int,
+    killReceived: bool,
+    autoPilotHandled: int,
+    supervisedChildren: int,
+  }
+
   var running: bool
   var watched: bool
   var queued: int
@@ -50,16 +77,11 @@ module test_actor_auto_receive {
   var senderFailed: bool
   var lettersBeforeTerminated: int
   var killErrors: int
-  var stoppedByKill: bool
-  var liveIdentifies: int
-  var stoppedIdentifies: int
   var autoPilotActive: bool
   var autoPilotHandled: int
-  var expectedAutoPilotHandled: int
   var spawnedChildren: int
   var supervisedChildren: int
-  var expectedSupervisedChildren: int
-  var expectedQueued: int
+  var expected: Expected
 
   action init = all {
     running' = true,
@@ -73,325 +95,162 @@ module test_actor_auto_receive {
     senderFailed' = false,
     lettersBeforeTerminated' = 0,
     killErrors' = 0,
-    stoppedByKill' = false,
-    liveIdentifies' = 0,
-    stoppedIdentifies' = 0,
     autoPilotActive' = false,
     autoPilotHandled' = 0,
-    expectedAutoPilotHandled' = 0,
     spawnedChildren' = 0,
     supervisedChildren' = 0,
-    expectedSupervisedChildren' = 0,
-    expectedQueued' = 0,
+    expected' = {
+      queued: 0, liveIdentifies: 0, stoppedIdentifies: 0,
+      killReceived: false, autoPilotHandled: 0, supervisedChildren: 0,
+    },
   }
 
-  action watchTarget = all {
-    running,
-    not(watched),
-    watched' = true,
-    running' = running, queued' = queued, deadLetters' = deadLetters, terminated' = terminated,
-    identified' = identified, unidentified' = unidentified, sent' = sent,
-    senderFailed' = senderFailed,
-    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
-    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
+  pure def countIf(condition: bool): int = if (condition) 1 else 0
+
+  pure def failsFromAnotherThread(event: Event, fault: Mutation): bool =
+    fault == FailSender and (event == SendIdentifyFromAnotherThread or event == SendKillFromAnotherThread)
+
+  def canTake(event: Event, fault: Mutation): bool =
+    if (failsFromAnotherThread(event, fault) or (event == SendKill and fault == QueueKill)) sent < 4
+    else match event {
+      | WatchTarget => running and not(watched)
+      | SendMessage => sent < 4
+      | SendIdentify => sent < 4
+      | SetAutoPilot => running and not(autoPilotActive)
+      | SendAutoPilotStop => running and autoPilotActive and sent < 4
+      | SpawnWithStrategy => running and sent < 4
+      | SpawnWithoutStrategy => running and sent < 4
+      | SendKill => running
+      | SendPoisonPill => running
+      | StopTarget => running
+      | SendIdentifyFromAnotherThread => sent < 4
+      | SendKillFromAnotherThread => running
+      | StopWithMessageInHand => running and sent < 4
+      | Idle => sent >= 4
+    }
+
+  action applyEvent(event: Event, fault: Mutation): bool = {
+    val senderFails = failsFromAnotherThread(event, fault)
+    val identify = (event == SendIdentify or event == SendIdentifyFromAnotherThread) and not(senderFails)
+    val kill = (event == SendKill or event == SendKillFromAnotherThread) and not(senderFails)
+    val queuesKill = event == SendKill and fault == QueueKill
+    val queuesIdentify = identify and running and fault == QueueIdentify
+    val plain = event == SendMessage or queuesKill
+    val endAutoPilot = event == SendAutoPilotStop
+    val inHand = event == StopWithMessageInHand
+    val spawnsWithStrategy = event == SpawnWithStrategy
+    val spawns = spawnsWithStrategy or event == SpawnWithoutStrategy
+    val stops = (kill and not(queuesKill)) or event == SendPoisonPill or event == StopTarget or inHand
+    val entersQueue = (running and plain) or endAutoPilot or inHand
+    val pilotRuns = (running and plain and autoPilotActive) or endAutoPilot
+    val pilotContinues = event == SendMessage and running and fault == ContinueAutoPilot
+    val toDrain = queued + (if (inHand) 2 else 0)
+    val keepsQueue = not(inHand) and (fault == KeepQueue or fault == KeepQueueButCount)
+    val losesInHand = inHand and (fault == LoseInHand or fault == LoseInHandButCount)
+    val drained =
+      if (not(stops) or keepsQueue) 0
+      else if (losesInHand) queued
+      else toDrain
+    // These controls isolate dropped letters from the ordering of Terminated.
+    val reportsFullDrain =
+      (not(inHand) and fault == KeepQueueButCount) or (inHand and fault == LoseInHandButCount)
+    val drainedBeforeTerminated =
+      if (not(inHand) and fault == TerminatedFirst) 0
+      else if (reportsFullDrain) toDrain
+      else drained
+    all {
+      running' = (running and not(stops)),
+      watched' = (watched or event == WatchTarget),
+      queued' = queued + countIf(entersQueue or queuesIdentify),
+      deadLetters' = deadLetters + drained + countIf(not(running) and plain),
+      terminated' = terminated + countIf(stops and watched),
+      identified' = identified + countIf(identify and running and not(queuesIdentify) and fault != SkipLiveIdentity),
+      unidentified' = unidentified + countIf(identify and not(running)),
+      sent' = sent + countIf(plain or identify or endAutoPilot or spawns or inHand or senderFails),
+      senderFailed' = (senderFailed or senderFails),
+      lettersBeforeTerminated' =
+        if (not(stops)) lettersBeforeTerminated
+        else if (watched) deadLetters + drainedBeforeTerminated
+        else 0,
+      killErrors' = killErrors + countIf(kill and stops and fault != SilentKill),
+      autoPilotActive' = ((autoPilotActive or event == SetAutoPilot) and not(endAutoPilot)),
+      autoPilotHandled' = autoPilotHandled + countIf(pilotRuns or pilotContinues),
+      spawnedChildren' = spawnedChildren + countIf(spawns),
+      supervisedChildren' = supervisedChildren + countIf(spawnsWithStrategy and fault != IgnoreStrategy),
+      expected' = {
+        queued: expected.queued + countIf((running and event == SendMessage) or endAutoPilot or inHand),
+        liveIdentifies: expected.liveIdentifies + countIf(identify and running),
+        stoppedIdentifies: expected.stoppedIdentifies + countIf(identify and not(running)),
+        killReceived: expected.killReceived or kill,
+        autoPilotHandled: expected.autoPilotHandled + countIf((running and event == SendMessage and autoPilotActive) or endAutoPilot),
+        supervisedChildren: expected.supervisedChildren + countIf(spawnsWithStrategy),
+      },
+    }
   }
 
-  action sendMessage = all {
-    sent < 4,
-    sent' = sent + 1,
-    queued' = if (running) queued + 1 else queued,
-    expectedQueued' = if (running) expectedQueued + 1 else expectedQueued,
-    deadLetters' = if (running) deadLetters else deadLetters + 1,
-    autoPilotHandled' = if (running and autoPilotActive) autoPilotHandled + 1 else autoPilotHandled,
-    expectedAutoPilotHandled' = if (running and autoPilotActive) expectedAutoPilotHandled + 1 else expectedAutoPilotHandled,
-    running' = running, watched' = watched, terminated' = terminated,
-    identified' = identified, unidentified' = unidentified,
-    senderFailed' = senderFailed,
-    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
-    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotActive' = autoPilotActive,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren,
+  action take(event: Event, fault: Mutation): bool = all {
+    canTake(event, fault),
+    applyEvent(event, fault),
   }
 
-  action sendIdentify = all {
-    sent < 4,
-    sent' = sent + 1,
-    identified' = if (running) identified + 1 else identified,
-    unidentified' = if (running) unidentified else unidentified + 1,
-    liveIdentifies' = if (running) liveIdentifies + 1 else liveIdentifies,
-    stoppedIdentifies' = if (running) stoppedIdentifies else stoppedIdentifies + 1,
-    queued' = queued,
-    running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
-    senderFailed' = senderFailed,
-    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
-    stoppedByKill' = stoppedByKill,
-    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
+  // Apalache checks one symbolic transition over the enabled events.
+  // The named replay actions use the same guards and updates.
+  action step = {
+    nondet event = events.filter(e => canTake(e, mutation)).oneOf()
+    applyEvent(event, mutation)
   }
 
-  // TestKit.scala:130: SetAutoPilot installs an AutoPilot without entering the queue.
-  action setAutoPilot = all {
-    running,
-    not(autoPilotActive),
-    autoPilotActive' = true,
-    running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,
-    terminated' = terminated, identified' = identified, unidentified' = unidentified, sent' = sent,
-    senderFailed' = senderFailed, lettersBeforeTerminated' = lettersBeforeTerminated,
-    killErrors' = killErrors, stoppedByKill' = stoppedByKill,
-    liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotHandled' = autoPilotHandled, expectedAutoPilotHandled' = expectedAutoPilotHandled,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
-  }
+  action watchTarget = take(WatchTarget, mutation)
+  action sendMessage = take(SendMessage, mutation)
+  action sendIdentify = take(SendIdentify, mutation)
 
-  // TestKit.scala:136-141, TestProbeSpec.scala:126-149: an AutoPilot returns NoAutoPilot
-  // on a stop message, still letting the message enter the queue, and stops handling later ones.
-  action sendAutoPilotStop = all {
-    running,
-    autoPilotActive,
-    sent < 4,
-    sent' = sent + 1,
-    queued' = queued + 1,
-    expectedQueued' = expectedQueued + 1,
-    autoPilotActive' = false,
-    autoPilotHandled' = autoPilotHandled + 1,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled + 1,
-    running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
-    identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
-    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
-    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren,
-  }
+  // TestKit.scala:130-141: SetAutoPilot installs the pilot without entering the
+  // queue. NoAutoPilot ends the pilot after handling the current message.
+  action setAutoPilot = take(SetAutoPilot, mutation)
+  action sendAutoPilotStop = take(SendAutoPilotStop, mutation)
 
-  // TestKit.scala:131-134,884-916, TestProbeSpec.scala:59-91: childActorOf spawns a child,
-  // optionally registers a supervisor strategy, and consumes the returned child ref.
-  action spawnChild(withStrategy: bool): bool = all {
-    running,
-    sent < 4,
-    sent' = sent + 1,
-    spawnedChildren' = spawnedChildren + 1,
-    supervisedChildren' = if (withStrategy) supervisedChildren + 1 else supervisedChildren,
-    expectedSupervisedChildren' = if (withStrategy) expectedSupervisedChildren + 1 else expectedSupervisedChildren,
-    queued' = queued, expectedQueued' = expectedQueued,
-    running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
-    identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
-    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
-    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-  }
+  // TestKit.scala:131-134,884-916: childActorOf consumes the returned child
+  // ref and registers the supervisor strategy when one was supplied.
+  action spawnChild(withStrategy: bool): bool =
+    take(if (withStrategy) SpawnWithStrategy else SpawnWithoutStrategy, mutation)
 
-  // The stop of a running target, which logs `errors` failures on its way.
-  action stopLogging(errors: int, byKill: bool): bool = all {
-    running,
-    running' = false,
-    deadLetters' = deadLetters + queued,
-    terminated' = if (watched) terminated + 1 else terminated,
-    lettersBeforeTerminated' = if (watched) deadLetters + queued else 0,
-    killErrors' = killErrors + errors,
-    stoppedByKill' = byKill,
-    queued' = queued, watched' = watched, identified' = identified, unidentified' = unidentified, sent' = sent,
-    senderFailed' = senderFailed,
-    liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
-  }
+  action sendKill = take(SendKill, mutation)
+  action sendPoisonPill = take(SendPoisonPill, mutation)
+  action stopTarget = take(StopTarget, mutation)
+  action sendIdentifyFromAnotherThread = take(SendIdentifyFromAnotherThread, mutation)
+  action sendKillFromAnotherThread = take(SendKillFromAnotherThread, mutation)
+  action stopWithAMessageInHand = take(StopWithMessageInHand, mutation)
 
-  // The stop of a running target that does not fail it.
-  action stop = stopLogging(0, false)
-
-  action sendKill = stopLogging(1, true)
-
-  action sendPoisonPill = stop
-
-  action stopTarget = stop
-
-  action sendIdentifyFromAnotherThread = sendIdentify
-
-  action sendKillFromAnotherThread = stopLogging(1, true)
-
-  // Every send is spent. Nothing changes from here: the stopped target only
-  // leaves later messages to dead letters, which the bound on `sent` cuts off.
-  action idle = all {
-    sent >= 4,
-    running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,
-    terminated' = terminated, identified' = identified, unidentified' = unidentified, sent' = sent,
-    senderFailed' = senderFailed,
-    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
-    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
-  }
-
-  // A message reaches the running target, which stops while it handles it,
-  // after a second message has been sent to it. The message in hand enters
-  // the queue once the handling returns; both reach dead letters.
-  action stopWithAMessageInHand = all {
-    running,
-    sent < 4,
-    sent' = sent + 1,
-    running' = false,
-    queued' = queued + 1,
-    expectedQueued' = expectedQueued + 1,
-    deadLetters' = deadLetters + queued + 2,
-    terminated' = if (watched) terminated + 1 else terminated,
-    lettersBeforeTerminated' = if (watched) deadLetters + queued + 2 else 0,
-    watched' = watched, identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
-    killErrors' = killErrors, stoppedByKill' = false,
-    liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren,
-  }
-
-  // The behavior before #1192: the stopped target keeps its queue from dead
-  // letters.
-  action stopBugKeepsTheQueue = all {
-    running,
-    running' = false,
-    terminated' = if (watched) terminated + 1 else terminated,
-    deadLetters' = deadLetters,
-    queued' = queued, watched' = watched, identified' = identified, unidentified' = unidentified, sent' = sent,
-    senderFailed' = senderFailed,
-    lettersBeforeTerminated' = if (watched) deadLetters else 0, killErrors' = killErrors,
-    stoppedByKill' = false, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
-  }
-
-  // The first form of #1192 (#1257): a sender that does not drive the system
-  // enters it while another thread drives it and fails; the target neither
-  // answers nor stops.
-  action sendFromAnotherThreadBugSenderFails = all {
-    sent < 4,
-    sent' = sent + 1,
-    senderFailed' = true,
-    running' = running, watched' = watched, queued' = queued, deadLetters' = deadLetters,
-    terminated' = terminated, identified' = identified, unidentified' = unidentified,
-    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
-    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
-  }
-
-  // The first form of #1192 (#1257): the message in hand enters the queue
-  // after the stop took its copy, and the message behind it stays pending;
-  // neither reaches dead letters.
-  action stopWithAMessageInHandBugKeepsIt = all {
-    running,
-    sent < 4,
-    sent' = sent + 1,
-    running' = false,
-    queued' = queued + 1,
-    expectedQueued' = expectedQueued + 1,
-    deadLetters' = queued + deadLetters,
-    terminated' = if (watched) terminated + 1 else terminated,
-    lettersBeforeTerminated' = if (watched) queued + deadLetters else 0,
-    watched' = watched, identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
-    killErrors' = killErrors, stoppedByKill' = false,
-    liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren,
-  }
-
-  // #1850: Kill stops without logging Error("Kill").
-  action sendKillBugSilent = stopLogging(0, true)
-
-  // #1850: Identify to a running target does not answer with ActorIdentity.
-  action sendIdentifyBugNoReply = all {
-    sent < 4,
-    sent' = sent + 1,
-    identified' = identified,
-    unidentified' = if (running) unidentified else unidentified + 1,
-    liveIdentifies' = if (running) liveIdentifies + 1 else liveIdentifies,
-    stoppedIdentifies' = if (running) stoppedIdentifies else stoppedIdentifies + 1,
-    queued' = queued,
-    running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
-    senderFailed' = senderFailed, lettersBeforeTerminated' = lettersBeforeTerminated,
-    killErrors' = killErrors, stoppedByKill' = stoppedByKill,
-    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
-  }
-
-  // #1851: AutoPilot keeps running even after returning NoAutoPilot.
+  action stopBugKeepsTheQueue = take(StopTarget, KeepQueue)
+  action sendFromAnotherThreadBugSenderFails = take(SendIdentifyFromAnotherThread, FailSender)
+  action stopWithAMessageInHandBugKeepsIt = take(StopWithMessageInHand, LoseInHand)
+  action sendKillBugSilent = take(SendKill, SilentKill)
+  action sendIdentifyBugNoReply = take(SendIdentify, SkipLiveIdentity)
   action sendMessageBugAutoPilotContinues = all {
     running,
     not(autoPilotActive),
-    sent < 4,
-    sent' = sent + 1,
-    queued' = queued + 1,
-    expectedQueued' = expectedQueued + 1,
-    autoPilotHandled' = autoPilotHandled + 1,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-    running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
-    identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
-    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
-    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotActive' = autoPilotActive,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren,
+    take(SendMessage, ContinueAutoPilot),
   }
-
-  // #1851: Spawn ignores the supplied supervisor strategy.
-  action spawnChildBugIgnoresStrategy = all {
-    running,
-    sent < 4,
-    sent' = sent + 1,
-    queued' = queued,
-    expectedQueued' = expectedQueued,
-    spawnedChildren' = spawnedChildren + 1,
-    supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren + 1,
-    running' = running, watched' = watched, deadLetters' = deadLetters, terminated' = terminated,
-    identified' = identified, unidentified' = unidentified, senderFailed' = senderFailed,
-    lettersBeforeTerminated' = lettersBeforeTerminated, killErrors' = killErrors,
-    stoppedByKill' = stoppedByKill, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-  }
-
-  action step = any {
-    watchTarget, sendMessage, sendIdentify, setAutoPilot, sendAutoPilotStop,
-    spawnChild(true), spawnChild(false),
-    sendKill, sendPoisonPill, stopTarget,
-    sendIdentifyFromAnotherThread, sendKillFromAnotherThread, stopWithAMessageInHand, idle,
-  }
+  action spawnChildBugIgnoresStrategy = take(SpawnWithStrategy, IgnoreStrategy)
+  action stopBugTerminatedFirst = take(StopTarget, TerminatedFirst)
+  action sendKillBugQueued = take(SendKill, QueueKill)
+  action sendIdentifyBugQueued = take(SendIdentify, QueueIdentify)
 
   val lettersOnlyAfterTheStop = running implies deadLetters == 0
   val queueLeftToDeadLetters = not(running) implies deadLetters >= queued
   val watcherToldOnce = terminated == (if (watched and not(running)) 1 else 0)
   val senderNeverFails = not(senderFailed)
   val queueBeforeTerminated = terminated > 0 implies lettersBeforeTerminated >= queued
-  val killLogsOneError = killErrors == (if (stoppedByKill) 1 else 0)
-  val identifyAnswered = identified == liveIdentifies and unidentified == stoppedIdentifies
-  val queueMatchesContract = queued == expectedQueued
-  val autoPilotMatchesContract = autoPilotHandled == expectedAutoPilotHandled
+  val killLogsOneError = killErrors == (if (expected.killReceived) 1 else 0)
+  val killStopsTarget = expected.killReceived implies not(running)
+  val identifyAnswered = identified == expected.liveIdentifies and unidentified == expected.stoppedIdentifies
+  val queueMatchesContract = queued == expected.queued
+  val autoPilotMatchesContract = autoPilotHandled == expected.autoPilotHandled
   val supervisedMatchesContract =
-    supervisedChildren == expectedSupervisedChildren and supervisedChildren <= spawnedChildren
+    supervisedChildren == expected.supervisedChildren and supervisedChildren <= spawnedChildren
   val invariant =
     lettersOnlyAfterTheStop and queueLeftToDeadLetters and watcherToldOnce and senderNeverFails
-      and queueBeforeTerminated and killLogsOneError and identifyAnswered
+      and queueBeforeTerminated and killLogsOneError and killStopsTarget and identifyAnswered
       and queueMatchesContract and autoPilotMatchesContract and supervisedMatchesContract
 
   run identifyIsAnsweredByTheTargetTest =
@@ -442,24 +301,6 @@ module test_actor_auto_receive {
       .then(sendMessage)
       .expect(not(running) and terminated == 1 and deadLetters == 4 and lettersBeforeTerminated == 3)
 
-  // The behavior before #1213: the function reference that stood for the
-  // test actor told its watchers before it sent its queue to dead letters.
-  action stopBugTerminatedFirst = all {
-    running,
-    running' = false,
-    deadLetters' = queued + deadLetters,
-    terminated' = if (watched) terminated + 1 else terminated,
-    lettersBeforeTerminated' = if (watched) deadLetters else 0,
-    killErrors' = killErrors,
-    stoppedByKill' = false, liveIdentifies' = liveIdentifies, stoppedIdentifies' = stoppedIdentifies,
-    autoPilotActive' = autoPilotActive, autoPilotHandled' = autoPilotHandled,
-    expectedAutoPilotHandled' = expectedAutoPilotHandled,
-    spawnedChildren' = spawnedChildren, supervisedChildren' = supervisedChildren,
-    expectedSupervisedChildren' = expectedSupervisedChildren, expectedQueued' = expectedQueued,
-    queued' = queued, watched' = watched, identified' = identified, unidentified' = unidentified, sent' = sent,
-    senderFailed' = senderFailed,
-  }
-
   run autoPilotChainsUntilNoAutoPilotTest =
     init
       .then(setAutoPilot)
@@ -507,12 +348,22 @@ module test_actor_auto_receive {
       .then(watchTarget)
       .then(sendMessage)
       .then(sendKillBugSilent)
-      .expect(not(running) and stoppedByKill and killErrors == 0 and not(killLogsOneError) and not(invariant))
+      .expect(not(running) and expected.killReceived and killErrors == 0 and not(killLogsOneError) and not(invariant))
+
+  run bugKillIsQueuedTest =
+    init
+      .then(sendKillBugQueued)
+      .expect(running and queued == 1 and not(killStopsTarget) and not(invariant))
 
   run bugIdentifyNoReplyTest =
     init
       .then(sendIdentifyBugNoReply)
-      .expect(running and liveIdentifies == 1 and identified == 0 and not(identifyAnswered) and not(invariant))
+      .expect(running and expected.liveIdentifies == 1 and identified == 0 and not(identifyAnswered) and not(invariant))
+
+  run bugIdentifyIsQueuedTest =
+    init
+      .then(sendIdentifyBugQueued)
+      .expect(running and queued == 1 and not(identifyAnswered) and not(queueMatchesContract) and not(invariant))
 
   run bugAutoPilotContinuesAfterStopTest =
     init
