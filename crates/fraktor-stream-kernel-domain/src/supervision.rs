@@ -21,6 +21,10 @@ mod recover_with_budget;
 mod supervision_directive;
 mod supervision_outcome;
 
+#[cfg(test)]
+#[path = "supervision_test.rs"]
+mod tests;
+
 pub use recover_budget_error::RecoverBudgetError;
 pub use recover_with_budget::RecoverWithBudget;
 pub use supervision_directive::SupervisionDirective;

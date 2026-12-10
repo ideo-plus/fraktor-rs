@@ -24,7 +24,10 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::scheduler::Cancellable;
+use fraktor_actor_kernel::kernel::actor::{
+  actor_ref::ActorRef as ClassicActorRef, scheduler::Cancellable, ActorContext as ClassicActorContext,
+  ActorCreationError, Props as ClassicProps,
+};
 
 use crate::{
   actor_ref::ActorRef,
@@ -67,6 +70,24 @@ pub trait ErasedActorContext {
   /// [`ActorContext::spawn_child`](crate::context::ActorContext::spawn_child)
   /// does.
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;
+
+  /// Starts a classic child, as
+  /// [`ActorContext::classic_actor_of`](crate::context::ActorContext::classic_actor_of)
+  /// does, or answers `None` when no kernel actor runs the behavior.
+  fn classic_actor_of(
+    &mut self,
+    _props: ClassicProps,
+    _name: Option<&str>,
+  ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
+    None
+  }
+
+  /// Lends the kernel's context, as
+  /// [`ActorContext::lend_classic`](crate::context::ActorContext::lend_classic)
+  /// does, and answers whether a kernel actor runs the behavior.
+  fn lend_classic(&mut self, _use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
+    false
+  }
 
   /// Stops `child`, as
   /// [`ActorContext::stop_child`](crate::context::ActorContext::stop_child)

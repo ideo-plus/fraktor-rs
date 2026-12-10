@@ -16,25 +16,22 @@
 
 //! The kernel actor that runs a typed behavior.
 
-use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, format, sync::Arc};
 use core::{
   any::{Any, TypeId},
   cell::OnceCell,
   convert::Infallible,
-  mem,
 };
 
 use fraktor_actor_kernel::kernel::{
   actor::{
-    actor_ref::ActorRef as ClassicActorRef,
     dispatch_settings::DispatchSettings,
-    supervision::{ActorError, Directive, FailureCause, SupervisorStrategy},
+    supervision::{ActorError, FailureCause, SupervisorStrategy},
     Actor, ActorContext as ClassicActorContext, Props, Terminated as ClassicTerminated,
   },
   message::Message,
 };
 use fraktor_actor_typed_domain::behavior::NextBehaviorStep;
-use spin::Mutex;
 
 use crate::{
   actor_ref::ActorRef,
@@ -42,7 +39,7 @@ use crate::{
   internal::{
     adapter::{
       ActorAdapterState, ActorContextAdapter, AdaptMessage, AdaptWithRegisteredMessageAdapter, CarriedMessage,
-      ClassicRef, ErasedWatchMessage, KernelActorLogger,
+      ClassicRef, ErasedWatchMessage, KernelActorLogger, SupervisionRegistry,
     },
     supervision::{SupervisorSignal, TypedActorFailedError},
     timer::{ActorTimersHandle, TimerMsg},
@@ -64,24 +61,64 @@ use crate::{
 /// `PostStop`, the actor moves on to the behavior a stash kept while it handed
 /// that behavior a message that failed, as Pekko's `handleUnstashException`
 /// installs it.
+///
+/// An actor started through the public adapter, from a classic parent or a
+/// classic system, also takes a message of its own type that a classic
+/// actor sent as it is, and stops itself when its behavior fails instead of
+/// failing to its parent, as Pekko's `ActorAdapter` does with
+/// `rethrowTypedFailure = false`.
 pub(crate) struct ActorAdapter<T: 'static> {
   behavior: Behavior<T>,
   on_failure: Option<Behavior<T>>,
   state: ActorAdapterState<T>,
   logger: OnceCell<KernelActorLogger>,
-  child_failures: Arc<Mutex<Vec<(ClassicActorRef, FailureCause)>>>,
+  classic_message: Option<fn(&Message) -> Option<T>>,
+  rethrow_typed_failure: bool,
+  registry: SupervisionRegistry,
+}
+
+/// Reads a message a classic actor sent as it is, cloning it out of the
+/// kernel's message, which is shared and read by reference.
+fn classic_message<T: Clone + 'static>(message: &Message) -> Option<T> {
+  message.downcast_ref::<T>().cloned()
 }
 
 impl<T: Send + 'static> ActorAdapter<T> {
   /// Returns the kernel recipe of an actor that runs `behavior`.
   pub(crate) fn props(behavior: Behavior<T>) -> Props {
-    Props::new(move || Self {
+    Self::props_from(behavior, None, true)
+  }
+
+  fn props_from(
+    behavior: Behavior<T>,
+    classic_message: Option<fn(&Message) -> Option<T>>,
+    rethrow_typed_failure: bool,
+  ) -> Props {
+    let registry = SupervisionRegistry::new();
+    Props::with_context(move |classic: &mut ClassicActorContext<'_>| Self {
       behavior: behavior.clone(),
       on_failure: None,
-      state: ActorAdapterState::new(),
+      state: ActorAdapterState::new(registry.incarnation(&classic.self_ref())),
       logger: OnceCell::new(),
-      child_failures: Arc::new(Mutex::new(Vec::new())),
+      classic_message,
+      rethrow_typed_failure,
+      registry: registry.clone(),
     })
+  }
+
+  /// Returns the kernel recipe of an actor that runs `behavior` as `props`
+  /// choose, for a typed actor that the public adapter starts.
+  ///
+  /// Mirrors `PropsAdapter(behavior, props, rethrowTypedFailure = false)`
+  /// (`PropsAdapter.scala:34-47`): the actor stops itself when its behavior
+  /// fails, and takes a message of type `T` that a classic actor sent as it
+  /// is, as Pekko's typed actor takes every message its classic reference is
+  /// sent.
+  pub(crate) fn adapted_props(behavior: Behavior<T>, props: &TypedProps) -> Props
+  where
+    T: Clone + Sync,
+  {
+    Self::with_mailbox(Self::props_from(behavior, Some(classic_message::<T>), false), props)
   }
 
   /// Returns the kernel recipe of an actor that runs `behavior` as `props`
@@ -91,7 +128,10 @@ impl<T: Send + 'static> ActorAdapter<T> {
   /// selector becomes the kernel mailbox id `bounded-capacity:<N>`, and a
   /// selector from configuration names its id.
   pub(crate) fn props_with(behavior: Behavior<T>, props: &TypedProps) -> Props {
-    let classic = Self::props(behavior);
+    Self::with_mailbox(Self::props(behavior), props)
+  }
+
+  fn with_mailbox(classic: Props, props: &TypedProps) -> Props {
     match props.mailbox() {
       | None => classic,
       | Some(MailboxSelector::Bounded(capacity)) => {
@@ -191,7 +231,13 @@ impl<T: Send + 'static> ActorAdapter<T> {
       },
       | NextBehaviorStep::Fail | NextBehaviorStep::Stop => {
         if let Some(cause) = next.failed_cause() {
-          return Err(ActorError::from(TypedActorFailedError::new(cause.clone())));
+          if self.rethrow_typed_failure {
+            return Err(ActorError::from(TypedActorFailedError::new(cause.clone())));
+          }
+          // The actor stops instead of failing, so the behavior a failed
+          // unstash left behind is installed now, as a restart or a stop after
+          // a failure installs it, and is sent `PostStop`.
+          self.install_behavior_on_failure();
         }
         classic.stop(&classic.self_ref());
       },
@@ -250,8 +296,9 @@ impl<T: Send + 'static> ActorAdapter<T> {
       watched.iter().position(|w| w == terminated.target()).map(|idx| watched.swap_remove(idx))
     };
     drop(removed_watch);
+    self.state.forget_typed_child(terminated.target());
     let cause = {
-      let mut failures = self.child_failures.lock();
+      let mut failures = self.state.child_failures.lock();
       failures.iter().position(|(child, _)| child == terminated.target()).map(|idx| failures.swap_remove(idx).1)
     };
     if let Some(cause) = cause {
@@ -259,13 +306,6 @@ impl<T: Send + 'static> ActorAdapter<T> {
     } else {
       Signal::Terminated(Terminated::new(&actor_ref))
     }
-  }
-  fn is_typed_actor_failed(cause: &FailureCause) -> bool {
-    cause.is::<TypedActorFailedError>() || cause.cause().is_some_and(FailureCause::is::<TypedActorFailedError>)
-  }
-
-  fn unwrap_typed_actor_failed(cause: &FailureCause) -> Option<FailureCause> {
-    cause.with_ref::<TypedActorFailedError, _>(|wrapped| FailureCause::from(wrapped.cause().clone())).ok().flatten()
   }
 }
 
@@ -282,7 +322,9 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     }
     if !self.behavior.is_alive() {
       if let Some(cause) = self.behavior.failed_cause() {
-        return Err(ActorError::from(TypedActorFailedError::new(cause.clone())));
+        if self.rethrow_typed_failure {
+          return Err(ActorError::from(TypedActorFailedError::new(cause.clone())));
+        }
       }
       classic.stop(&classic.self_ref());
     }
@@ -340,6 +382,8 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
       if let Some(payload) = watch_msg.take() {
         self.handle_any_message(classic, payload)?;
       }
+    } else if let Some(message) = self.classic_message.and_then(|read| read(&message)) {
+      self.handle_message(classic, message)?;
     } else {
       panic!("a typed actor cannot handle a message of type {}", message.payload_type_name());
     }
@@ -380,31 +424,11 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
       Ok(Behaviors::stopped())
     };
     self.behavior = Behaviors::stopped();
+    self.registry.forget(&classic.self_ref());
     result.map(|_| ())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
-    let failures = Arc::clone(&self.child_failures);
-    let watched_refs = Arc::clone(&self.state.watched_refs);
-    SupervisorStrategy::stopping_strategy().with_log_filter(|cause| !Self::is_typed_actor_failed(cause)).with_decider(
-      move |child: &ClassicActorRef, cause: &FailureCause| {
-        let is_watched = watched_refs.lock().iter().any(|w| w == child);
-        if !is_watched {
-          return Directive::Stop;
-        }
-        let recorded_cause = Self::unwrap_typed_actor_failed(cause).unwrap_or_else(|| cause.clone());
-        let replaced = {
-          let mut guard = failures.lock();
-          if let Some(existing) = guard.iter_mut().find(|(c, _)| c == child) {
-            Some(mem::replace(&mut existing.1, recorded_cause))
-          } else {
-            guard.push((child.clone(), recorded_cause));
-            None
-          }
-        };
-        drop(replaced);
-        Directive::Stop
-      },
-    )
+    self.state.supervisor_strategy()
   }
 }
