@@ -1,16 +1,9 @@
 {
-  "source": "crates/fraktor-actor/tests/pool_drain_idle_mbt_test.rs",
-  "package": "fraktor-actor",
-  "target": "pool_drain_idle_mbt_test",
-  "job": "check",
-  "step": "cargo test",
-  "generator": "scripts/quint_run_fixtures.py",
-  "spec": "crates/fraktor-actor/specs/pool_drain_idle.qnt",
-  "test": "pool_drain_idle_matches_quint_spec",
-  "fixture": "crates/fraktor-actor/tests/pool_drain_idle_traces.json",
-  "excluded_runs": {
-    "brokenIgnoreInFlightViolatesInvariantTest": "ignoreInFlight の欠陥を示す負の対照の run。同じ欠陥は変異の fixture として pool-drain-idle-mutants が退ける（quint test が検査する）",
-    "brokenIgnoreDeferredViolatesInvariantTest": "ignoreDeferred の欠陥を示す負の対照の run。同じ欠陥は変異の fixture として pool-drain-idle-mutants が退ける（quint test が検査する）",
-    "brokenIgnoreEpochViolatesInvariantTest": "ignoreEpoch の欠陥を示す負の対照の run。同じ欠陥は変異の fixture として pool-drain-idle-mutants が退ける（quint test が検査する）"
-  }
+  "source": "crates/fraktor-actor-kernel/src/kernel/executor/pool_drain_idle_mbt_test.rs",
+  "manifest": "tools/kernel-source-tests/Cargo.toml",
+  "target": "kernel_source_tests",
+  "job": "quint",
+  "step": "quint-connect MBT",
+  "test": "kernel_crate::kernel::executor::executor_value::tests::pool_drain_idle_mbt_test::pool_drain_idle_matches_quint_spec",
+  "spec": "crates/fraktor-actor/specs/pool_drain_idle.qnt"
 }
