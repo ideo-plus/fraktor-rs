@@ -265,18 +265,7 @@ impl<T: Send + 'static> ActorAdapter<T> {
   }
 
   fn unwrap_typed_actor_failed(cause: &FailureCause) -> Option<FailureCause> {
-    cause
-      .with_ref::<TypedActorFailedError, _>(|wrapped| FailureCause::from(wrapped.cause().clone()))
-      .ok()
-      .flatten()
-      .or_else(|| {
-        cause.cause().and_then(|inner| {
-          inner
-            .with_ref::<TypedActorFailedError, _>(|wrapped| FailureCause::from(wrapped.cause().clone()))
-            .ok()
-            .flatten()
-        })
-      })
+    cause.with_ref::<TypedActorFailedError, _>(|wrapped| FailureCause::from(wrapped.cause().clone())).ok().flatten()
   }
 }
 

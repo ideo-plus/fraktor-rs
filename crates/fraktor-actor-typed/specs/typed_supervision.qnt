@@ -266,7 +266,7 @@ module typed_supervision {
         escalated' = true,
         childFailedSent' = true,
         parentErrorLogged' = true,
-        errorLogCount' = errorLogCount + 1,
+        errorLogCount' = errorLogCount + 2,
         restartCount' = restartCount,
         windowActive' = windowActive,
         activeChildren' = activeChildren,
