@@ -189,8 +189,12 @@ with_runs_lock() {
   return "$status"
 }
 release_runs_lock() {
-  rm -f "$runs_lock"
   holds_runs_lock=false
+  # Only a link to this run's pid: a signal that lands after the removal must
+  # not take down the lock another run has taken since.
+  if [ "$(readlink "$runs_lock" 2>/dev/null)" = "$$" ]; then
+    rm -f "$runs_lock"
+  fi
 }
 register_run() {
   mkdir -p "$runs_dir"
