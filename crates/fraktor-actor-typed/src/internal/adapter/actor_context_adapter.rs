@@ -70,7 +70,7 @@ pub(crate) struct ActorContextAdapter<'a, 'k, T: 'static> {
   on_failure: &'a mut Option<Behavior<T>>,
   state: &'a mut ActorAdapterState<T>,
   logger: &'a mut OnceCell<KernelActorLogger>,
-  system: KernelActorSystemView,
+  system: OnceCell<KernelActorSystemView>,
 }
 
 impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
@@ -85,8 +85,12 @@ impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
     state: &'a mut ActorAdapterState<T>,
     logger: &'a mut OnceCell<KernelActorLogger>,
   ) -> Self {
-    let system = KernelActorSystemView::from_root(classic.self_ref().path().root().clone());
-    Self { classic, current, on_failure, state, logger, system }
+    Self { classic, current, on_failure, state, logger, system: OnceCell::new() }
+  }
+
+  /// Lazily initializes and returns the actor system view for this delivery.
+  fn system_view(&self) -> &dyn ActorSystemView {
+    self.system.get_or_init(|| KernelActorSystemView::from_root(self.classic.self_ref().path().root().clone()))
   }
 
   /// Returns the children the kernel's context watches.
@@ -171,7 +175,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   }
 
   fn system(&self) -> &dyn ActorSystemView {
-    &self.system
+    self.system_view()
   }
 
   fn current_behavior(&self) -> Behavior<T> {
@@ -435,7 +439,7 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
   }
 
   fn system(&self) -> &dyn ActorSystemView {
-    &self.system
+    self.system_view()
   }
 
   fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {

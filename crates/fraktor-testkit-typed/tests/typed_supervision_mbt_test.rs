@@ -200,6 +200,10 @@ impl ActorContext<Cmd> for ReplayContext {
     self.inner.self_ref()
   }
 
+  fn system(&self) -> &dyn ActorSystemView {
+    self.inner.system()
+  }
+
   fn current_behavior(&self) -> Behavior<Cmd> {
     self.inner.current_behavior()
   }

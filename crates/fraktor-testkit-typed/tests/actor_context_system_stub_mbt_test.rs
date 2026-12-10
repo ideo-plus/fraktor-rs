@@ -190,7 +190,16 @@ impl ReplayHarness {
   }
 }
 
-fn replay_fixture(json: &str) -> Result<(), String> {
+#[derive(Debug)]
+struct Mismatch {
+  run_name: String,
+  step_idx: usize,
+  action: String,
+  expected: Snapshot,
+  actual: Snapshot,
+}
+
+fn replay_fixture(json: &str) -> Result<(), Box<Mismatch>> {
   let runs: BTreeMap<String, Vec<Frame>> = serde_json::from_str(json).expect("valid trace json");
   for (run_name, frames) in runs {
     let mut harness = ReplayHarness::new();
@@ -199,7 +208,7 @@ fn replay_fixture(json: &str) -> Result<(), String> {
       let actual = harness.snapshot();
       let expected = frame.expected_snapshot();
       if actual != expected {
-        return Err(format!("{run_name} step {step_idx} ({}): expected {expected:?}, got {actual:?}", frame.action));
+        return Err(Box::new(Mismatch { run_name, step_idx, action: frame.action.clone(), expected, actual }));
       }
     }
   }
@@ -210,30 +219,51 @@ fn replay_fixture(json: &str) -> Result<(), String> {
 fn actor_context_system_stub_replays_the_runs() {
   let traces = include_str!("actor_context_system_stub_traces.json");
   if let Err(err) = replay_fixture(traces) {
-    panic!("clean trace replay failed: {err}");
+    panic!(
+      "clean trace replay failed at {} step {} ({}): expected {:?}, got {:?}",
+      err.run_name, err.step_idx, err.action, err.expected, err.actual
+    );
   }
 }
 
 #[test]
 fn actor_context_system_stub_rejects_wrong_protocol() {
   let traces = include_str!("actor_context_system_stub_wrong_protocol_traces.json");
-  assert!(replay_fixture(traces).is_err(), "mutant wrong_protocol must be rejected by real implementation");
+  let mismatch = replay_fixture(traces).expect_err("mutant wrong_protocol must be rejected by real implementation");
+  assert_eq!(mismatch.action, "init");
+  assert_eq!(mismatch.expected.address_protocol, "akka");
+  assert_eq!(mismatch.actual.address_protocol, "pekko");
 }
 
 #[test]
 fn actor_context_system_stub_rejects_clears_address_on_terminate() {
   let traces = include_str!("actor_context_system_stub_clears_address_on_terminate_traces.json");
-  assert!(
-    replay_fixture(traces).is_err(),
-    "mutant clears_address_on_terminate must be rejected by real implementation"
-  );
+  let mismatch =
+    replay_fixture(traces).expect_err("mutant clears_address_on_terminate must be rejected by real implementation");
+  assert_eq!(mismatch.action, "terminateSystem");
+  assert_eq!(mismatch.expected.address_system, "");
+  assert_eq!(mismatch.actual.address_system, "StubbedActorContext");
 }
 
 #[test]
 fn actor_context_system_stub_rejects_reverts_terminated_on_close() {
   let traces = include_str!("actor_context_system_stub_reverts_terminated_on_close_traces.json");
-  assert!(
-    replay_fixture(traces).is_err(),
-    "mutant reverts_terminated_on_close must be rejected by real implementation"
-  );
+  let mismatch =
+    replay_fixture(traces).expect_err("mutant reverts_terminated_on_close must be rejected by real implementation");
+  assert_eq!(mismatch.action, "closeSystem");
+  assert!(!mismatch.expected.terminated);
+  assert!(mismatch.actual.terminated);
+}
+
+#[test]
+fn spawned_child_shares_parent_actor_system_stub_termination_state() {
+  let mut harness = ReplayHarness::new();
+  harness.apply("terminateSystem");
+  harness.apply("spawnChildAndReadSystem");
+  let snapshot = harness.snapshot();
+  assert!(snapshot.terminated);
+  assert!(snapshot.child_spawned);
+  assert!(snapshot.last_observed_terminated);
+  assert_eq!(snapshot.last_observed_protocol, "pekko");
+  assert_eq!(snapshot.last_observed_system, "StubbedActorContext");
 }

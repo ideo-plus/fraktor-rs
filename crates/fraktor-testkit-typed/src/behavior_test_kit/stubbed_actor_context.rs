@@ -77,7 +77,7 @@ use fraktor_actor_typed::internal::supervision;
 use fraktor_actor_typed::internal::supervision::SupervisorSignal;
 use std::sync;
 pub struct StubbedActorContext<T: 'static> {
-  system: ActorSystemStub,
+  system: Arc<ActorSystemStub>,
   self_inbox: TestInbox<T>,
   dead_letters: TestInbox<T>,
   current: Option<Behavior<T>>,
@@ -115,7 +115,11 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   /// Creates the context of the actor whose own inbox is `self_inbox`.
   pub(crate) fn with_inbox(self_inbox: TestInbox<T>) -> Self {
-    let system = ActorSystemStub::default();
+    Self::with_inbox_and_system(self_inbox, Arc::new(ActorSystemStub::default()))
+  }
+
+  /// Creates the context of an actor sharing `system` with its parent context.
+  pub(crate) fn with_inbox_and_system(self_inbox: TestInbox<T>, system: Arc<ActorSystemStub>) -> Self {
     let dead_letters = TestInbox::at(Self::dead_letters_path(), next_uid());
     Self {
       system,
@@ -142,7 +146,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   ///
   /// Mirrors `StubbedActorContext.system`.
   pub fn system(&self) -> &ActorSystemStub {
-    &self.system
+    self.system.as_ref()
   }
 
   /// Advances the stubbed monotonic clock used by supervision retry windows.
@@ -357,7 +361,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
     };
     let path = self.self_inbox.actor_ref().path().with_child(&child_name);
     let uid = next_uid();
-    self.children.insert(child_name, StubbedChild::ignoring(path.clone(), uid));
+    self.children.insert(child_name, StubbedChild::ignoring(path.clone(), uid, Arc::clone(&self.system)));
     ActorRef::new(Arc::new(FunctionRef::new(path, uid, ErasedActorContext::self_ref(self), adapt)))
   }
 
@@ -454,7 +458,7 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
   }
 
   fn system(&self) -> &dyn ActorSystemView {
-    &self.system
+    self.system.as_ref()
   }
 
   fn current_behavior(&self) -> Behavior<T> {
@@ -487,7 +491,7 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
       | None => self.next_anonymous_name(),
     };
     let path = self.self_inbox.actor_ref().path().with_child(&child_name);
-    let child = StubbedChild::new(behavior.clone(), path, next_uid());
+    let child = StubbedChild::new(behavior.clone(), path, next_uid(), Arc::clone(&self.system));
     let actor_ref = child.actor_ref().clone();
     self.children.insert(child_name.clone(), child);
     let effect = match name {
@@ -633,7 +637,7 @@ impl<T: Send + 'static> ErasedActorContext for StubbedActorContext<T> {
   }
 
   fn system(&self) -> &dyn ActorSystemView {
-    &self.system
+    self.system.as_ref()
   }
 
   fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {
@@ -761,7 +765,12 @@ impl<T: Send + 'static> ErasedActorContext for StubbedActorContext<T> {
       let child_name = format!("{}-adapter", self.next_anonymous_name());
       let path = self.self_inbox.actor_ref().path().with_child(&child_name);
       let uid = next_uid();
-      let child = StubbedChild::new(ChildBehavior::new(Behaviors::ignore::<Box<dyn Any + Send>>()), path.clone(), uid);
+      let child = StubbedChild::new(
+        ChildBehavior::new(Behaviors::ignore::<Box<dyn Any + Send>>()),
+        path.clone(),
+        uid,
+        Arc::clone(&self.system),
+      );
       self.children.insert(child_name, child);
       let created = ActorRef::new(Arc::new(RegisteredAdapterRef::new(path, uid, self.self_inbox.queue())));
       self.message_adapter_ref = Some(created.clone());
