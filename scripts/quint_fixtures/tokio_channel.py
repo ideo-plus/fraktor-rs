@@ -18,6 +18,7 @@ def observed_state(_field: str, state: dict) -> dict:
         "signalRaised": state["signalRaised"],
         "waiter": state["waiter"]["tag"],
         "lastPolled": number(state["lastPolled"]),
+        "droppedBeforeRollback": state["droppedBeforeRollback"],
     }
 
 
@@ -34,6 +35,7 @@ FIXTURE = Fixture(
         "signalOnClosedPostViolatesInvariantTest",
         "losePostDuringPollWithinViolatesInvariantTest",
         "dropQueuedOnCloseViolatesInvariantTest",
+        "dropBeforePendingRollbackViolatesInvariantTest",
     ),
     fields=("s",),
     project=observed_state,

@@ -19,6 +19,7 @@
 //   DoubleConsume      : reads `raised` without lowering it, letting two waits consume one notify
 //   SkipTimeoutRecheck : omits final `raised.swap(false)` when `block_until` returns `None`
 //   WakeOnlyOneWaiter  : wakes only the first waiter on `notify`, leaving the second waiter unnotified
+//   ConsumeOnCancel    : clears `raised` when a parked `wait_async` waiter is dropped/cancelled
 module tokio_signal {
   type Mode =
     | Fixed
@@ -26,6 +27,7 @@ module tokio_signal {
     | DoubleConsume
     | SkipTimeoutRecheck
     | WakeOnlyOneWaiter
+    | ConsumeOnCancel
 
   type Waiter =
     | Idle
@@ -46,6 +48,7 @@ module tokio_signal {
     consumeCount: int,
     raisedAtFalseReturn: bool,
     missedWaiterNotify: bool,
+    consumedOnCancel: bool,
   }
 
   var s: State
@@ -63,6 +66,7 @@ module tokio_signal {
       consumeCount: 0,
       raisedAtFalseReturn: false,
       missedWaiterNotify: false,
+      consumedOnCancel: false,
     }
 
   action init = initWith(Fixed)
@@ -70,6 +74,7 @@ module tokio_signal {
   action initDoubleConsume = initWith(DoubleConsume)
   action initSkipTimeoutRecheck = initWith(SkipTimeoutRecheck)
   action initWakeOnlyOneWaiter = initWith(WakeOnlyOneWaiter)
+  action initConsumeOnCancel = initWith(ConsumeOnCancel)
 
   action notify = all {
     s.notifyCount < 4,
@@ -274,12 +279,32 @@ module tokio_signal {
     }
   }
 
+  action cancelWaiter = all {
+    s.waiter == Parked,
+    if (s.mode == ConsumeOnCancel and s.raised) {
+      s' = {
+        ...s,
+        raised: false,
+        hasPendingNotified: false,
+        waiter: Idle,
+        consumedOnCancel: true,
+      }
+    } else {
+      s' = {
+        ...s,
+        hasPendingNotified: false,
+        waiter: Idle,
+      }
+    }
+  }
+
   action step = any {
     notify,
     beginWait,
     parkWaiter,
     wakeParked,
     timeoutWaiter,
+    cancelWaiter,
     beginSecondWait,
     parkSecondWaiter,
     wakeSecondParked,
@@ -288,6 +313,7 @@ module tokio_signal {
 
   val noOverConsume = s.consumeCount <= s.raiseCount
   val noLostWakeOnTimeout = not(s.raisedAtFalseReturn)
+  val cancelDoesNotConsumeSignal = not(s.consumedOnCancel)
   val parkedWithRaisedMustHaveNotified =
     ((s.waiter == Parked and s.raised) implies s.hasPendingNotified)
       and ((s.secondWaiter == Parked and s.raised) implies s.secondHasPendingNotified)
@@ -296,6 +322,7 @@ module tokio_signal {
   val invariant =
     noOverConsume
       and noLostWakeOnTimeout
+      and cancelDoesNotConsumeSignal
       and parkedWithRaisedMustHaveNotified
 
   run notifyBeforeWaitConsumesOnceTest =
@@ -343,6 +370,15 @@ module tokio_signal {
       .then(timeoutSecondWaiter)
       .expect(s.waiter == GotTrue and s.secondWaiter == GotFalse and s.consumeCount == 1 and invariant)
 
+  run cancelParkedWaiterPreservesSignalForNextWaiterTest =
+    init
+      .then(beginWait)
+      .then(parkWaiter)
+      .then(notify)
+      .then(cancelWaiter)
+      .then(beginWait)
+      .expect(s.waiter == GotTrue and not(s.raised) and s.consumeCount == 1 and invariant)
+
   // Negative controls
   run losePreWaitNotifyViolatesInvariantTest =
     initLosePreWaitNotify
@@ -374,4 +410,12 @@ module tokio_signal {
       .then(parkSecondWaiter)
       .then(notify)
       .expect(s.hasPendingNotified and not(s.secondHasPendingNotified) and not(parkedWithRaisedMustHaveNotified) and not(invariant))
+
+  run consumeOnCancelViolatesInvariantTest =
+    initConsumeOnCancel
+      .then(beginWait)
+      .then(parkWaiter)
+      .then(notify)
+      .then(cancelWaiter)
+      .expect(not(s.raised) and s.consumedOnCancel and not(cancelDoesNotConsumeSignal) and not(invariant))
 }
