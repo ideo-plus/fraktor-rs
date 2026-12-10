@@ -25,7 +25,7 @@ use fraktor_stream_port::{FileChannelOpenerPort, FileChannelPort, IoErrorKind, P
 use crate::kernel::{
   attributes::{Attributes, InputBufferAttribute},
   error::StreamError,
-  io::{port_call, IllegalArgumentError, IoOperationIncompleteError, IoResult, IoResultFuture},
+  io::{close_port, port_call, IllegalArgumentError, IoOperationIncompleteError, IoResult, IoResultFuture},
   operators::{SharedCore, SourceStage},
   shape::OutletId,
   stage::{OutHandler, StageContext, StageLogic},
@@ -155,11 +155,7 @@ impl FileSourceState {
 
   fn close_channel(&mut self) {
     if let Some(channel) = self.channel.take() {
-      // The channel moves into the guarded call, so a panic in its `Drop` is caught as well.
-      drop(port_call(move || {
-        let mut channel = channel;
-        channel.close()
-      }));
+      drop(close_port(channel, |channel| channel.close()));
     }
   }
 }

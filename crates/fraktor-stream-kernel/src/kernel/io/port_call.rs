@@ -16,6 +16,8 @@
 
 //! Calls into an IO port with the stage's failure handling.
 
+use alloc::boxed::Box;
+
 use fraktor_stream_port::PortIoError;
 
 use crate::kernel::error::StreamError;
@@ -24,4 +26,20 @@ use crate::kernel::error::StreamError;
 /// stage state taken out of its `SharedCore` is always put back and the `IoResult` completes.
 pub(crate) fn port_call<R>(call: impl FnOnce() -> Result<R, PortIoError>) -> Result<R, StreamError> {
   StreamError::catching(call).and_then(|outcome| outcome.map_err(StreamError::from_error))
+}
+
+/// Closes `port` and then drops it, each in its own guarded call, and keeps the first failure.
+///
+/// The port stays owned outside the call that closes it, so a panic in `close` does not drop the
+/// port while unwinding: a panicking `Drop` then would abort the process.
+pub(crate) fn close_port<P: ?Sized>(
+  mut port: Box<P>,
+  close: impl FnOnce(&mut P) -> Result<(), PortIoError>,
+) -> Result<(), StreamError> {
+  let closed = port_call(|| close(&mut port));
+  let dropped = port_call(move || {
+    drop(port);
+    Ok(())
+  });
+  closed.and(dropped)
 }

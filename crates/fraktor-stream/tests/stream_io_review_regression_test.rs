@@ -346,3 +346,56 @@ fn output_stream_sink_closes_the_stream_after_a_failed_flush() {
   assert!(future.value().expect("completed").is_err(), "the flush failure is the outcome");
   assert!(closed.load(Ordering::SeqCst), "close runs even though flush failed");
 }
+
+struct ClosePanicking;
+
+impl BlockingByteSourcePort for ClosePanicking {
+  fn read(&mut self, _buffer: &mut [u8]) -> Result<usize, PortIoError> {
+    Ok(0)
+  }
+
+  fn close(&mut self) -> Result<(), PortIoError> {
+    panic!("close panicked")
+  }
+}
+
+impl BlockingByteSinkPort for ClosePanicking {
+  fn write_all(&mut self, _bytes: &[u8]) -> Result<(), PortIoError> {
+    Ok(())
+  }
+
+  fn flush(&mut self) -> Result<(), PortIoError> {
+    Ok(())
+  }
+
+  fn close(&mut self) -> Result<(), PortIoError> {
+    panic!("close panicked")
+  }
+}
+
+impl Drop for ClosePanicking {
+  fn drop(&mut self) {
+    panic!("drop panicked")
+  }
+}
+
+#[test]
+fn input_stream_source_survives_a_port_whose_close_and_drop_panic() {
+  let future =
+    run_to_ignore(InputStreamSourceStage::new(|| Ok(Box::new(ClosePanicking) as Box<dyn BlockingByteSourcePort>), 8));
+  assert!(future.value().expect("the IOResult is completed").is_err());
+}
+
+#[test]
+fn output_stream_sink_survives_a_port_whose_close_and_drop_panic() {
+  let sink = OutputStreamSinkStage::new(|| Ok(Box::new(ClosePanicking) as Box<dyn BlockingByteSinkPort>), false);
+  let future = sink.io_result();
+  LinearStreamProbe::<ByteString, ByteString>::scripted_to_sink(
+    vec![Ok(ByteString::from_string("a"))],
+    Vec::new(),
+    Box::new(sink),
+    &Attributes::none(),
+  )
+  .run_until_idle();
+  assert!(future.value().expect("the IOResult is completed").is_err());
+}

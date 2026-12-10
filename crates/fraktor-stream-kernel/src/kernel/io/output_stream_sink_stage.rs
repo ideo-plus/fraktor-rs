@@ -24,7 +24,7 @@ use fraktor_stream_port::BlockingByteSinkPort;
 use crate::kernel::{
   attributes::Attributes,
   error::StreamError,
-  io::{port_call, IoOperationIncompleteError, IoResult, IoResultFuture},
+  io::{close_port, port_call, IoOperationIncompleteError, IoResult, IoResultFuture},
   operators::{SharedCore, SinkStage},
   shape::InletId,
   stage::{InHandler, StageContext, StageLogic},
@@ -164,10 +164,7 @@ impl SinkStage for OutputStreamSinkStage {
           // flush failure stays the outcome.
           | Some(mut stream) => {
             let flushed = port_call(|| stream.flush());
-            let closed = port_call(move || {
-              let mut stream = stream;
-              stream.close()
-            });
+            let closed = close_port(stream, |stream| stream.close());
             flushed.and(closed)
           },
           | None => Ok(()),

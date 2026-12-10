@@ -52,4 +52,4 @@ pub use output_stream_sink_stage::OutputStreamSinkStage;
 pub use parse_error::ParseError;
 pub use parse_result::ParseResult;
 pub use parse_step::ParseStep;
-use port_call::port_call;
+use port_call::{close_port, port_call};

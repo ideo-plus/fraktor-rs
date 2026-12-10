@@ -24,7 +24,7 @@ use fraktor_stream_port::{FileChannelOpenerPort, FileChannelPort, FileWriteOptio
 use crate::kernel::{
   attributes::Attributes,
   error::{AbruptTerminationError, StreamError},
-  io::{port_call, IoOperationIncompleteError, IoResult, IoResultFuture},
+  io::{close_port, port_call, IoOperationIncompleteError, IoResult, IoResultFuture},
   operators::{SharedCore, SinkStage},
   shape::InletId,
   stage::{InHandler, StageContext, StageLogic},
@@ -84,13 +84,7 @@ struct FileSinkState {
 impl FileSinkState {
   // `closeFile` (`FileOutputStage.scala:113-125`).
   fn close_file(&mut self, failed: Option<StreamError>) {
-    // The channel moves into the guarded call, so a panic in its `Drop` is caught as well.
-    let closed = self.channel.take().map_or(Ok(()), |channel| {
-      port_call(move || {
-        let mut channel = channel;
-        channel.close()
-      })
-    });
+    let closed = self.channel.take().map_or(Ok(()), |channel| close_port(channel, |channel| channel.close()));
     match (closed, failed) {
       | (Ok(()), Some(error)) | (Err(_), Some(error)) => {
         self.io_result.try_complete(Err(error));

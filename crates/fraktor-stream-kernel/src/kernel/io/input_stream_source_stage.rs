@@ -24,7 +24,7 @@ use fraktor_stream_port::BlockingByteSourcePort;
 use crate::kernel::{
   attributes::Attributes,
   error::{AbruptTerminationError, StreamError},
-  io::{port_call, IoOperationIncompleteError, IoResult, IoResultFuture},
+  io::{close_port, port_call, IoOperationIncompleteError, IoResult, IoResultFuture},
   operators::{SharedCore, SourceStage},
   shape::OutletId,
   stage::{OutHandler, StageContext, StageLogic},
@@ -76,11 +76,7 @@ struct InputStreamSourceState {
 impl InputStreamSourceState {
   fn close_input_stream(&mut self, cx: &mut StageContext<'_>) {
     if let Some(stream) = self.stream.take() {
-      // The stream moves into the guarded call, so a panic in its `Drop` is caught as well.
-      if let Err(error) = port_call(move || {
-        let mut stream = stream;
-        stream.close()
-      }) {
+      if let Err(error) = close_port(stream, |stream| stream.close()) {
         self.io_result.try_complete(Err(StreamError::from_error(IoOperationIncompleteError::new(
           self.read_bytes_total,
           error.clone(),
@@ -184,10 +180,7 @@ impl SourceStage for InputStreamSourceStage {
       stop.run(|state| {
         if !state.io_result.is_completed() {
           if let Some(stream) = state.stream.take() {
-            drop(port_call(move || {
-              let mut stream = stream;
-              stream.close()
-            }));
+            drop(close_port(stream, |stream| stream.close()));
           }
           state.io_result.try_complete(Err(StreamError::from_error(AbruptTerminationError::new(
             "Processor actor terminated abruptly (InputStreamSource)",
