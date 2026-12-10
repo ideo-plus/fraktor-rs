@@ -228,9 +228,10 @@ impl ActorSystem {
 
   /// Gets or installs the typed adapter for this system.
   ///
-  /// The typed crate supplies the adapter so the kernel has no dependency on
-  /// its type. Initialization runs before publication and may be re-entered.
-  /// All callers get the same published adapter.
+  /// Concurrent callers wait for one initializer and get its adapter.
+  /// The typed crate supplies `create` to assemble the adapter from existing
+  /// handles. It must only wrap those handles: driving the executor may run
+  /// callbacks that re-enter this conversion while initialization is pending.
   ///
   /// # Panics
   ///
@@ -247,18 +248,14 @@ impl ActorSystem {
           .expect("the adapter is alive while its system is borrowed");
       },
     };
-    let slot = extensions.adapter();
-    let stored = if let Some(stored) = slot.get() {
-      stored
-    } else {
-      let candidate = Arc::new_cyclic(|this| {
+    let stored = extensions.adapter().call_once(|| {
+      let adapter = Arc::new_cyclic(|this| {
         let access =
           ExtensionAccess::Adapter { extensions: Arc::downgrade(extensions), instance: Box::new(this.clone()) };
         create(self.adapter_view(access))
       });
-      let candidate: Box<dyn Any + Send + Sync> = Box::new(candidate);
-      slot.call_once(|| candidate)
-    };
+      Box::new(adapter)
+    });
     stored.downcast_ref::<Arc<A>>().expect("the system already has an adapter of another type").clone()
   }
 }

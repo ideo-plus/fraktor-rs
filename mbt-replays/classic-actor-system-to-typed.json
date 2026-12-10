@@ -14,6 +14,7 @@
   "mode": "fixture",
   "negative_controls": [
     "classic-actor-system-to-typed-recreates-adapter",
-    "classic-actor-system-to-typed-drop-terminates"
+    "classic-actor-system-to-typed-drop-terminates",
+    "classic-actor-system-to-typed-conversion-drives-termination"
   ]
 }

@@ -16,12 +16,12 @@ FIXTURE = Fixture(
     out="crates/fraktor-testkit-typed/tests/classic_actor_system_to_typed_traces.json",
     fields=("systems",),
     project=project,
-    runs=("sameInstanceTest", "keepsCacheTest", "terminateTest", "dropOwnerTest"),
+    runs=("sameInstanceTest", "keepsCacheTest", "terminateTest", "dropOwnerTest", "concurrentFirstConversionsTest"),
     mutants=(
         Mutant(
             "recreates_adapter",
-            (("action adapt(id: str): bool = adaptAs(id, false)",
-              "action adapt(id: str): bool = adaptAs(id, true)"),),
+            (("action adapt(id: str): bool = adaptAs(id, false, false)",
+              "action adapt(id: str): bool = adaptAs(id, true, false)"),),
             ("sameInstanceTest",),
         ),
         Mutant(
@@ -29,6 +29,12 @@ FIXTURE = Fixture(
             (("action dropView(id: str): bool = dropViewAs(id, false)",
               "action dropView(id: str): bool = dropViewAs(id, true)"),),
             ("keepsCacheTest",),
+        ),
+        Mutant(
+            "conversion_drives_termination",
+            (("action adaptConcurrently(id: str): bool = adaptAs(id, false, false)",
+              "action adaptConcurrently(id: str): bool = adaptAs(id, false, true)"),),
+            ("concurrentFirstConversionsTest",),
         ),
     ),
 )
