@@ -34,11 +34,18 @@ use alloc::{
 };
 use core::{
   cell::RefCell,
-  fmt::{Debug, Formatter},
+  fmt::{self, Debug, Formatter},
   hash::BuildHasher,
-  sync::atomic::{AtomicUsize, Ordering},
+  result,
 };
-use std::{path::PathBuf, rc::Rc};
+use std::{
+  collections::hash_map::RandomState,
+  env, fs,
+  io::{self, ErrorKind},
+  path::{Path, PathBuf},
+  process,
+  rc::Rc,
+};
 
 use quint_connect::{
   runner::{run_test, Config, RunConfig, TestConfig},
@@ -46,13 +53,6 @@ use quint_connect::{
 };
 use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 
-use core::fmt;
-use core::result;
-use std::collections::hash_map::RandomState;
-use std::env;
-use std::fs;
-use std::io;
-use std::path;
 fn fresh_random_seed() -> String {
   let seed = (RandomState::new().hash_one(0_u64) & 0xffff_ffff) as u32;
   format!("0x{seed:x}")
@@ -106,19 +106,55 @@ pub(crate) fn replay_mbt<D: Driver>(
   run_test(driver, config)
 }
 
+struct TempDir {
+  path: PathBuf,
+}
+
+impl TempDir {
+  fn new(prefix: &str) -> Self {
+    Self::new_in(&env::temp_dir(), prefix)
+  }
+
+  fn new_in(base: &Path, prefix: &str) -> Self {
+    Self { path: reserve_temp_dir_in(base, prefix) }
+  }
+
+  fn path(&self) -> &Path {
+    &self.path
+  }
+}
+
+impl Drop for TempDir {
+  fn drop(&mut self) {
+    drop(fs::remove_dir_all(&self.path));
+  }
+}
+
+fn reserve_temp_dir_in(base: &Path, prefix: &str) -> PathBuf {
+  let pid = process::id();
+  let mut attempt = 0_u32;
+  loop {
+    let dir = base.join(format!("{prefix}-{pid}-{attempt}"));
+    match fs::create_dir(&dir) {
+      | Ok(()) => return dir,
+      | Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
+      | Err(error) => panic!("create temporary directory {}: {error}", dir.display()),
+    }
+  }
+}
+
 /// A parameterised model of `crates/fraktor-actor/specs` run on its own: a copy of
 /// `<model>.qnt`, with `from` replaced by `to` when a mutation is given, next
 /// to a module `main` that imports it with `params`. Both live in a temporary
 /// directory that is removed on drop. quint resolves an import relative to the
 /// importing file, so the model is copied next to the module.
 pub(crate) struct ModelEntry {
-  dir: PathBuf,
+  _dir: TempDir,
   spec: String,
 }
 
 impl ModelEntry {
   pub(crate) fn new(model: &str, main: &str, params: &str, mutation: Option<(&str, &str)>) -> Self {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let source = fs::read_to_string(format!("../../crates/fraktor-actor/specs/{model}.qnt")).expect("read the model");
     let text = match mutation {
       | Some((from, to)) => {
@@ -127,28 +163,17 @@ impl ModelEntry {
       },
       | None => source,
     };
-    let dir = env::temp_dir().join(format!(
-      "fraktor-actor-mbt-{}-{model}-{}",
-      std::process::id(),
-      NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir_all(&dir).expect("create the model directory");
-    fs::write(dir.join(format!("{model}.qnt")), text).expect("copy the model");
-    let entry = dir.join("entry.qnt");
+    let dir = TempDir::new(&format!("fraktor-actor-mbt-{model}"));
+    fs::write(dir.path().join(format!("{model}.qnt")), text).expect("copy the model");
+    let entry = dir.path().join("entry.qnt");
     fs::write(&entry, format!("module {main} {{\n  import {model}_model({params}).* from \"./{model}\"\n}}\n"))
       .expect("write the entry module");
     let spec = entry.to_str().expect("a UTF-8 temporary path").to_string();
-    Self { dir, spec }
+    Self { _dir: dir, spec }
   }
 
   pub(crate) fn spec(&self) -> &str {
     &self.spec
-  }
-}
-
-impl Drop for ModelEntry {
-  fn drop(&mut self) {
-    let _ = fs::remove_dir_all(&self.dir);
   }
 }
 
@@ -205,25 +230,17 @@ fn reject_each_mutant<D: Driver>(
   mutants: &[(&TraceMutant<'_, D::State>, Option<&str>)],
   driver: impl Fn() -> D,
 ) {
-  static NEXT: AtomicUsize = AtomicUsize::new(0);
   let source = fs::read_to_string(spec).expect("read the spec");
-  let file = path::Path::new(spec).file_name().expect("a spec file").to_owned();
+  let file = Path::new(spec).file_name().expect("a spec file").to_owned();
   assert_all_rejected(mutants.iter().map(|&(&TraceMutant { name, from, to, differs }, at)| {
     assert_eq!(source.matches(from).count(), 1, "the {name} mutation names one place in {spec}");
-    let dir = env::temp_dir().join(format!(
-      "fraktor-actor-mutant-{}-{name}-{}",
-      std::process::id(),
-      NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir_all(&dir).expect("create the mutant directory");
-    let path = dir.join(&file);
+    let dir = TempDir::new(&format!("fraktor-actor-mutant-{name}"));
+    let path = dir.path().join(&file);
     fs::write(&path, source.replacen(from, to, 1)).expect("write the mutant");
     let path = path.to_str().expect("a UTF-8 temporary path");
-    let verdict = rejected_as_named(&format!("{test_name} {name}"), driver(), at, differs, |observed| {
+    rejected_as_named(&format!("{test_name} {name}"), driver(), at, differs, |observed| {
       replay_mbt(&format!("{test_name} {name}"), path, main, seed, max_samples, max_steps, observed)
-    });
-    let _ = fs::remove_dir_all(&dir);
-    verdict
+    })
   }));
 }
 
@@ -399,18 +416,12 @@ pub(crate) fn assert_rejects_run_mutants<D: Driver>(
   mutants: &[RunMutant<'_, D::State>],
   driver: impl Fn() -> D,
 ) {
-  static NEXT: AtomicUsize = AtomicUsize::new(0);
   let source = fs::read_to_string(spec).expect("read the spec");
-  let file = path::Path::new(spec).file_name().expect("a spec file").to_owned();
+  let file = Path::new(spec).file_name().expect("a spec file").to_owned();
   assert_all_rejected(mutants.iter().map(|&RunMutant { name, from, to, run, at, differs }| {
     assert_eq!(source.matches(from).count(), 1, "the {name} mutation names one place in {spec}");
-    let dir = env::temp_dir().join(format!(
-      "fraktor-actor-run-mutant-{}-{name}-{}",
-      std::process::id(),
-      NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir_all(&dir).expect("create the mutant directory");
-    let path = dir.join(&file);
+    let dir = TempDir::new(&format!("fraktor-actor-run-mutant-{name}"));
+    let path = dir.path().join(&file);
     fs::write(&path, without_expects(&source.replacen(from, to, 1))).expect("write the mutant");
     let config = Config {
       test_name: format!("{run} {name}"),
@@ -422,10 +433,7 @@ pub(crate) fn assert_rejects_run_mutants<D: Driver>(
         seed: seed.to_string(),
       },
     };
-    let verdict =
-      rejected_as_named(&format!("{run} {name}"), driver(), Some(at), differs, |observed| run_test(observed, config));
-    let _ = fs::remove_dir_all(&dir);
-    verdict
+    rejected_as_named(&format!("{run} {name}"), driver(), Some(at), differs, |observed| run_test(observed, config))
   }));
 }
 
@@ -475,4 +483,26 @@ pub(crate) fn pick_enum<T: DeserializeOwned>(step: &Step, name: &str) -> Result<
 pub(crate) fn pick_value<T: DeserializeOwned>(step: &Step, name: &str) -> Result<T> {
   let pick = step.nondet_picks.get(name).ok_or_else(|| io::Error::other(format!("missing nondet pick `{name}`")))?;
   Ok(T::deserialize(pick.clone())?)
+}
+
+#[test]
+fn temp_dir_allocates_fresh_name_without_touching_existing_dir() {
+  let sandbox = TempDir::new("fraktor-actor-mbt-collision");
+  let prefix = "fraktor-actor-mutant-dup";
+  let existing = sandbox.path().join(format!("{prefix}-{}-0", process::id()));
+  fs::create_dir(&existing).expect("create pre-existing dir");
+  let sentinel = existing.join("sentinel.txt");
+  fs::write(&sentinel, "keep").expect("write sentinel");
+
+  let allocated_path = {
+    let allocated = TempDir::new_in(sandbox.path(), prefix);
+    assert_ne!(allocated.path(), existing);
+    assert!(allocated.path().is_dir());
+    assert_eq!(fs::read_to_string(&sentinel).expect("read sentinel"), "keep");
+    allocated.path().to_path_buf()
+  };
+
+  assert!(!allocated_path.exists());
+  assert!(existing.is_dir());
+  assert_eq!(fs::read_to_string(&sentinel).expect("sentinel survives drop"), "keep");
 }

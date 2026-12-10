@@ -1,24 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-  fs,
+  env, fs,
+  io::ErrorKind,
   path::{Path, PathBuf},
-  time::{SystemTime, UNIX_EPOCH},
+  process,
 };
 
 use syn_check::pub_api;
 
-use std::env;
+fn reserve_temp_dir_in(base: &Path, prefix: &str) -> PathBuf {
+  let pid = process::id();
+  let mut attempt = 0_u32;
+  loop {
+    let dir = base.join(format!("{prefix}-{pid}-{attempt}"));
+    match fs::create_dir(&dir) {
+      | Ok(()) => return dir,
+      | Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
+      | Err(error) => panic!("create temporary directory {}: {error}", dir.display()),
+    }
+  }
+}
+
 struct TempCrate {
   root: PathBuf,
 }
 
 impl TempCrate {
   fn new(label: &str) -> Self {
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
-    let root = env::temp_dir().join(format!("syn-check-pub-api-{label}-{}-{stamp}", std::process::id()));
-    fs::create_dir_all(root.join("src")).expect("create src dir");
-    Self { root }
+    Self::new_in(&env::temp_dir(), label)
+  }
+
+  fn new_in(base: &Path, label: &str) -> Self {
+    let root = reserve_temp_dir_in(base, &format!("syn-check-pub-api-{label}"));
+    let tmp = Self { root };
+    fs::create_dir(tmp.root.join("src")).expect("create src dir");
+    tmp
   }
 
   fn write(&self, rel: &str, content: &str) {
@@ -36,7 +53,7 @@ impl TempCrate {
 
 impl Drop for TempCrate {
   fn drop(&mut self) {
-    let _removed = fs::remove_dir_all(&self.root);
+    drop(fs::remove_dir_all(&self.root));
   }
 }
 
@@ -154,4 +171,25 @@ fn a_module_reexported_inside_itself_does_not_recurse_infinitely() {
 
   assert!(items.contains(&"pub struct loopy::a::X".to_string()), "{items:#?}");
   assert!(items.contains(&"pub struct loopy::a::b::Y".to_string()), "{items:#?}");
+}
+
+#[test]
+fn temp_crate_allocates_fresh_name_without_touching_existing_dir() {
+  let sandbox = TempCrate::new("collision-sandbox");
+  let existing = sandbox.path().join(format!("syn-check-pub-api-dup-{}-0", process::id()));
+  fs::create_dir(&existing).expect("create pre-existing dir");
+  let sentinel = existing.join("sentinel.txt");
+  fs::write(&sentinel, "keep").expect("write sentinel");
+
+  let allocated_path = {
+    let allocated = TempCrate::new_in(sandbox.path(), "dup");
+    assert_ne!(allocated.path(), existing);
+    assert!(allocated.path().join("src").is_dir());
+    assert_eq!(fs::read_to_string(&sentinel).expect("read sentinel"), "keep");
+    allocated.path().to_path_buf()
+  };
+
+  assert!(!allocated_path.exists());
+  assert!(existing.is_dir());
+  assert_eq!(fs::read_to_string(&sentinel).expect("sentinel survives drop"), "keep");
 }

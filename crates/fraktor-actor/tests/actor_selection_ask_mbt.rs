@@ -22,8 +22,16 @@
 // selection before its `Identify` is delivered. The replay must stop at the
 // command the mutant changes, on the field it changes.
 
-use core::time::Duration;
-use std::{cell::RefCell, io, rc::Rc, sync::Arc};
+use core::{result, time::Duration};
+use std::{
+  cell::RefCell,
+  env, fs,
+  io::{self, ErrorKind},
+  path::{Path, PathBuf},
+  process,
+  rc::Rc,
+  sync::Arc,
+};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
@@ -37,9 +45,6 @@ use fraktor_testkit::{test_actors::echo_actor_props, test_kit::TestProbe};
 use quint_connect::{quint_test, runner, Config, Driver, Result, State, Step};
 use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 
-use core::result;
-use std::env;
-use std::fs;
 struct FixedClock(Duration);
 
 impl Clock for FixedClock {
@@ -459,6 +464,43 @@ const MUTANTS: [Mutant; 3] = [
   },
 ];
 
+struct TempDir {
+  path: PathBuf,
+}
+
+impl TempDir {
+  fn new(prefix: &str) -> Self {
+    Self::new_in(&env::temp_dir(), prefix)
+  }
+
+  fn new_in(base: &Path, prefix: &str) -> Self {
+    Self { path: reserve_temp_dir_in(base, prefix) }
+  }
+
+  fn path(&self) -> &Path {
+    &self.path
+  }
+}
+
+impl Drop for TempDir {
+  fn drop(&mut self) {
+    drop(fs::remove_dir_all(&self.path));
+  }
+}
+
+fn reserve_temp_dir_in(base: &Path, prefix: &str) -> PathBuf {
+  let pid = process::id();
+  let mut attempt = 0_u32;
+  loop {
+    let dir = base.join(format!("{prefix}-{pid}-{attempt}"));
+    match fs::create_dir(&dir) {
+      | Ok(()) => return dir,
+      | Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
+      | Err(error) => panic!("create temporary directory {}: {error}", dir.display()),
+    }
+  }
+}
+
 /// Replays the run of `mutant` and returns the replay's result with the first
 /// divergence.
 fn replay_mutant(mutant: &Mutant) -> (Result, Option<Divergence>) {
@@ -467,9 +509,8 @@ fn replay_mutant(mutant: &Mutant) -> (Result, Option<Divergence>) {
     assert_eq!(source.matches(from).count(), 1, "the {} mutation names one place in the spec", mutant.name);
     source = source.replacen(from, to, 1);
   }
-  let dir = env::temp_dir().join(format!("fraktor-selection-ask-mutant-{}-{}", std::process::id(), mutant.name));
-  fs::create_dir_all(&dir).expect("create the mutant directory");
-  let spec = dir.join("actor_selection_ask.qnt");
+  let dir = TempDir::new(&format!("fraktor-selection-ask-mutant-{}", mutant.name));
+  let spec = dir.path().join("actor_selection_ask.qnt");
   fs::write(&spec, without_expects(&source)).expect("write the mutant");
   let config = runner::Config {
     test_name: format!("{} {}", mutant.run, mutant.name),
@@ -483,9 +524,30 @@ fn replay_mutant(mutant: &Mutant) -> (Result, Option<Divergence>) {
   };
   let watch = Rc::new(RefCell::new(Watch::default()));
   let result = runner::run_test(WatchedDriver { driver: SelectionAskDriver::new(), watch: Rc::clone(&watch) }, config);
-  let _ = fs::remove_dir_all(&dir);
   let divergence = watch.borrow_mut().divergence.take();
   (result, divergence)
+}
+
+#[test]
+fn temp_dir_allocates_fresh_name_without_touching_existing_dir() {
+  let sandbox = TempDir::new("fraktor-selection-ask-mutant-collision");
+  let prefix = "fraktor-selection-ask-mutant-dup";
+  let existing = sandbox.path().join(format!("{prefix}-{}-0", process::id()));
+  fs::create_dir(&existing).expect("create pre-existing dir");
+  let sentinel = existing.join("sentinel.txt");
+  fs::write(&sentinel, "keep").expect("write sentinel");
+
+  let allocated_path = {
+    let allocated = TempDir::new_in(sandbox.path(), prefix);
+    assert_ne!(allocated.path(), existing);
+    assert!(allocated.path().is_dir());
+    assert_eq!(fs::read_to_string(&sentinel).expect("read sentinel"), "keep");
+    allocated.path().to_path_buf()
+  };
+
+  assert!(!allocated_path.exists());
+  assert!(existing.is_dir());
+  assert_eq!(fs::read_to_string(&sentinel).expect("sentinel survives drop"), "keep");
 }
 
 #[test]

@@ -3,13 +3,14 @@
 //! tree across files.
 
 use std::{
-  fs,
+  env, fs,
+  io::ErrorKind,
   path::{Path, PathBuf},
+  process,
 };
 
 use syn_check::{layout::Layout, options::Options, report::Report};
 
-use std::env;
 const FIXTURES: &str = "tests/ui/synthetic/module-wiring";
 
 fn run(root: &Path, layout: Layout) -> Report {
@@ -163,11 +164,48 @@ fn the_layout_does_not_change_the_result() {
   }
 }
 
+struct TempDir {
+  path: PathBuf,
+}
+
+impl TempDir {
+  fn new(prefix: &str) -> Self {
+    Self::new_in(&env::temp_dir(), prefix)
+  }
+
+  fn new_in(base: &Path, prefix: &str) -> Self {
+    Self { path: reserve_temp_dir_in(base, prefix) }
+  }
+
+  fn path(&self) -> &Path {
+    &self.path
+  }
+}
+
+impl Drop for TempDir {
+  fn drop(&mut self) {
+    drop(fs::remove_dir_all(&self.path));
+  }
+}
+
+fn reserve_temp_dir_in(base: &Path, prefix: &str) -> PathBuf {
+  let pid = process::id();
+  let mut attempt = 0_u32;
+  loop {
+    let dir = base.join(format!("{prefix}-{pid}-{attempt}"));
+    match fs::create_dir(&dir) {
+      | Ok(()) => return dir,
+      | Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
+      | Err(error) => panic!("create temporary directory {}: {error}", dir.display()),
+    }
+  }
+}
+
 /// A tree with `mod.rs` files. The repository forbids `mod.rs`, so the tree
 /// is written to a temporary directory instead of being committed.
 #[test]
 fn mod_rs_files_resolve_their_children_in_their_own_directory() {
-  let root = env::temp_dir().join(format!("syn-check-module-wiring-mod-rs-{}", std::process::id()));
+  let root = TempDir::new("syn-check-module-wiring-mod-rs");
   let files = [
     ("src/lib.rs", "mod legacy;\npub mod dup;\n\npub use legacy::Legacy;\n"),
     ("src/legacy/mod.rs", "mod part;\npub mod open;\n\npub use part::Legacy;\n"),
@@ -177,17 +215,35 @@ fn mod_rs_files_resolve_their_children_in_their_own_directory() {
     ("src/dup.rs", "pub struct Dup;\n"),
     ("src/dup/mod.rs", "pub struct Dup;\n"),
   ];
-  if root.exists() {
-    fs::remove_dir_all(&root).expect("remove fixtures left by an earlier run");
-  }
   for (path, text) in files {
-    let path: PathBuf = root.join(path);
+    let path: PathBuf = root.path().join(path);
     fs::create_dir_all(path.parent().expect("has a directory")).expect("create a directory");
     fs::write(path, text).expect("write a fixture");
   }
-  let report = run(&root, Layout::Ng);
-  fs::remove_dir_all(&root).expect("remove the fixtures");
-  assert_eq!(locations(&report, &root), expected(&[("src/legacy/mod.rs", 2), ("src/lib.rs", 4)]));
+  let report = run(root.path(), Layout::Ng);
+  assert_eq!(locations(&report, root.path()), expected(&[("src/legacy/mod.rs", 2), ("src/lib.rs", 4)]));
+}
+
+#[test]
+fn temp_dir_allocates_fresh_name_without_touching_existing_dir() {
+  let sandbox = TempDir::new("syn-check-module-wiring-collision");
+  let prefix = "syn-check-module-wiring-mod-rs";
+  let existing = sandbox.path().join(format!("{prefix}-{}-0", process::id()));
+  fs::create_dir(&existing).expect("create pre-existing dir");
+  let sentinel = existing.join("sentinel.txt");
+  fs::write(&sentinel, "keep").expect("write sentinel");
+
+  let allocated_path = {
+    let allocated = TempDir::new_in(sandbox.path(), prefix);
+    assert_ne!(allocated.path(), existing);
+    assert!(allocated.path().is_dir());
+    assert_eq!(fs::read_to_string(&sentinel).expect("read sentinel"), "keep");
+    allocated.path().to_path_buf()
+  };
+
+  assert!(!allocated_path.exists());
+  assert!(existing.is_dir());
+  assert_eq!(fs::read_to_string(&sentinel).expect("sentinel survives drop"), "keep");
 }
 
 fn sorted(mut locations: Vec<(String, usize)>) -> Vec<(String, usize)> {

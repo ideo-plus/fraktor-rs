@@ -1,16 +1,51 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-  fs,
+  env, fs,
+  io::ErrorKind,
   path::{Path, PathBuf},
-  time::{SystemTime, UNIX_EPOCH},
+  process::{self, Command},
 };
 
-use syn_check::metrics::{MetricsOptions, Scope, analyze_source, run};
+use syn_check::metrics::{FunctionMetric, MetricsOptions, Scope, analyze_source, run};
 
-use std::env;
-use std::process;
-use syn_check::metrics::FunctionMetric;
+struct TempDir {
+  path: PathBuf,
+}
+
+impl TempDir {
+  fn new(prefix: &str) -> Self {
+    Self::new_in(&env::temp_dir(), prefix)
+  }
+
+  fn new_in(base: &Path, prefix: &str) -> Self {
+    Self { path: reserve_temp_dir_in(base, prefix) }
+  }
+
+  fn path(&self) -> &Path {
+    &self.path
+  }
+}
+
+impl Drop for TempDir {
+  fn drop(&mut self) {
+    drop(fs::remove_dir_all(&self.path));
+  }
+}
+
+fn reserve_temp_dir_in(base: &Path, prefix: &str) -> PathBuf {
+  let pid = process::id();
+  let mut attempt = 0_u32;
+  loop {
+    let dir = base.join(format!("{prefix}-{pid}-{attempt}"));
+    match fs::create_dir(&dir) {
+      | Ok(()) => return dir,
+      | Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
+      | Err(error) => panic!("create temporary directory {}: {error}", dir.display()),
+    }
+  }
+}
+
 fn metric_for<'a>(report: &'a [FunctionMetric], name: &str) -> &'a FunctionMetric {
   report
     .iter()
@@ -267,15 +302,15 @@ fn prod_and_test_scopes_are_separated_by_attributes_and_paths() {
 
 #[test]
 fn report_renders_valid_json_and_prometheus_with_bounded_labels() {
-  let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-  let dir = env::temp_dir().join(format!("syn_check_metrics_test_{nanos}"));
+  let root = TempDir::new("syn-check-metrics-test");
+  let dir = root.path();
   let prod_file = dir.join("crates/demo-crate/src/lib.rs");
   let test_file = dir.join("crates/demo-crate/src/lib_test.rs");
   fs::create_dir_all(prod_file.parent().unwrap()).unwrap();
   fs::write(&prod_file, "pub fn alpha(a: bool, b: bool) -> i32 { if a && b { 1 } else { 0 } }\n").unwrap();
   fs::write(&test_file, "fn beta() { if true {} }\n").unwrap();
 
-  let report = run(&[dir.clone()], &MetricsOptions { repo: "fraktor-rs".to_string(), top: 20 }).unwrap();
+  let report = run(&[dir.to_path_buf()], &MetricsOptions { repo: "fraktor-rs".to_string(), top: 20 }).unwrap();
   let json = report.to_json();
   assert_eq!(json["repo"], "fraktor-rs");
   assert_eq!(json["summary"].as_array().unwrap().len(), 2);
@@ -296,8 +331,6 @@ fn report_renders_valid_json_and_prometheus_with_bounded_labels() {
   assert!(prom.contains(r#"fraktor_code_sloc_total{repo="fraktor-rs",crate="demo-crate",scope="prod"} 1"#));
   assert_eq!(json["totals"]["prod"]["total_sloc"], 1);
   assert!(!prom.contains("function="), "Prometheus labels must not contain high-cardinality function names");
-
-  let _ = fs::remove_dir_all(PathBuf::from(&dir));
 }
 
 #[test]
@@ -360,8 +393,8 @@ fn sloc_excludes_blank_and_comment_only_lines() {
 
 #[test]
 fn absolute_paths_with_tests_or_tools_ancestors_classify_using_root_relative_path() {
-  let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-  let dir = env::temp_dir().join(format!("tests/tools/repo_{nanos}"));
+  let root = TempDir::new("syn-check-metrics-ancestors");
+  let dir = root.path().join("tests/tools/repo");
   let prod_file = dir.join("crates/demo-crate/src/lib.rs");
   let bench_file = dir.join("benches/perf.rs");
   fs::create_dir_all(prod_file.parent().unwrap()).unwrap();
@@ -382,24 +415,39 @@ fn absolute_paths_with_tests_or_tools_ancestors_classify_using_root_relative_pat
   let benches_only = run(&[dir.join("benches")], &MetricsOptions::default()).unwrap();
   assert_eq!(benches_only.summaries.len(), 1);
   assert_eq!(benches_only.summaries[0].scope, Scope::Test);
-
-  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn metrics_cli_exits_nonzero_on_parse_failure() {
-  let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-  let dir = env::temp_dir().join(format!("syn_check_metrics_bad_{nanos}"));
+  let root = TempDir::new("syn-check-metrics-bad");
+  let dir = root.path();
   let bad_file = dir.join("crates/demo/src/bad.rs");
   fs::create_dir_all(bad_file.parent().unwrap()).unwrap();
   fs::write(&bad_file, "pub fn broken( {\n").unwrap();
 
-  let status = process::Command::new(env!("CARGO_BIN_EXE_syn-check"))
-    .args(["metrics", "--format", "json"])
-    .arg(&dir)
-    .status()
-    .unwrap();
+  let status =
+    Command::new(env!("CARGO_BIN_EXE_syn-check")).args(["metrics", "--format", "json"]).arg(dir).status().unwrap();
   assert_eq!(status.code(), Some(1));
+}
 
-  let _ = fs::remove_dir_all(&dir);
+#[test]
+fn temp_dir_allocates_fresh_name_without_touching_existing_dir() {
+  let sandbox = TempDir::new("syn-check-metrics-collision");
+  let prefix = "syn-check-metrics-test";
+  let existing = sandbox.path().join(format!("{prefix}-{}-0", process::id()));
+  fs::create_dir(&existing).expect("create pre-existing dir");
+  let sentinel = existing.join("sentinel.txt");
+  fs::write(&sentinel, "keep").expect("write sentinel");
+
+  let allocated_path = {
+    let allocated = TempDir::new_in(sandbox.path(), prefix);
+    assert_ne!(allocated.path(), existing);
+    assert!(allocated.path().is_dir());
+    assert_eq!(fs::read_to_string(&sentinel).expect("read sentinel"), "keep");
+    allocated.path().to_path_buf()
+  };
+
+  assert!(!allocated_path.exists());
+  assert!(existing.is_dir());
+  assert_eq!(fs::read_to_string(&sentinel).expect("sentinel survives drop"), "keep");
 }
