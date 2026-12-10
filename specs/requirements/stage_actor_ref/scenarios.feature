@@ -31,7 +31,7 @@
   シナリオ: 監視している相手の Terminated を 1 回だけ振る舞いへ渡す
     前提 StageActor は相手を監視している
     もし 相手が終了し、その Terminated が処理される
-    ならば Terminated は 1 回だけ振る舞いへ渡され、監視は外れる
+    ならば 監視中の Terminated は監視を外してから今の振る舞い（become 後の ECHO を含む）へ 1 回だけ渡され、監視していない相手の Terminated は捨てられる
 
   @SCN-SSA-006 @EARS-SSA-009 @status:reverse-draft
   シナリオ: StageActor をストリーム監督者の子として作り、先行実体化した StageActor を要求の前から使う

@@ -63,6 +63,7 @@ module actor_ref_source {
     deadLetters: int,
     warnings: int,
     failureSeen: bool,
+    pushInProgress: bool,
   }
 
   var s: SrcState
@@ -73,12 +74,15 @@ module actor_ref_source {
   // ActorRefSource.scala:92-96 + GraphStage afterPostStop — FunctionRef removed, pending callbacks dropped
   pure def stopStage(st: SrcState, phase: int, by: int): SrcState =
     { ...st, phase: phase, doneBy: by, refRegistered: false, mailbox: List(), current: NO_MSG,
-      emittedAtStop: st.emitted.length() }
+      emittedAtStop: st.emitted.length(), pushInProgress: false }
+
+  // (3) push(out, m) is in progress until the stage's next own event; a pull may re-enter meanwhile
+  pure def settle(st: SrcState): SrcState = { ...st, pushInProgress: false }
 
   pure def pushOne(st: SrcState, m: int): SrcState =
-    { ...st, emitted: st.emitted.append(m), demand: st.demand - 1 }
+    { ...st, emitted: st.emitted.append(m), demand: st.demand - 1, pushInProgress: true }
 
-  // ActorRefSource.scala:185-194 — tryPush
+  // ActorRefSource.scala:185-194 — tryPush dequeues the head before push(out, msg)
   pure def tryPush(st: SrcState): SrcState =
     val pushed = if (st.demand > 0 and st.buffer.length() > 0)
       { ...pushOne(st, st.buffer.head()), buffer: st.buffer.tail() }
@@ -119,7 +123,7 @@ module actor_ref_source {
     maxBuffer: mb, overflow: ov, buffer: List(), mailbox: List(), current: NO_MSG, emitted: List(),
     demand: 0, requested: 0, nextElem: 1, completing: false, drainLimit: 0, phase: RUNNING,
     doneBy: BY_NONE, refRegistered: true, overflowDropped: 0, noDemandDropped: 0, emittedAtStop: 0,
-    deadLetters: 0, warnings: 0, failureSeen: false,
+    deadLetters: 0, warnings: 0, failureSeen: false, pushInProgress: false,
   }
 
   action initWith(mb: int, ov: int): bool = s' = initial(mb, ov)
@@ -158,18 +162,26 @@ module actor_ref_source {
     s.phase == RUNNING,
     s.current == NO_MSG,
     s.mailbox.length() > 0,
-    s' = { ...s, current: s.mailbox.head(), mailbox: s.mailbox.tail() },
+    s' = { ...settle(s), current: s.mailbox.head(), mailbox: s.mailbox.tail() },
   }
 
   action handleCurrent: bool = all {
     s.phase == RUNNING,
     s.current != NO_MSG,
-    s' = { ...onMessage(s, s.current), current: NO_MSG },
+    s' = { ...onMessage(settle(s), s.current), current: NO_MSG },
   }
 
-  // ActorRefSource.scala:196 — onPull → tryPush; (3) also the re-entrant pull fired by a push
+  // ActorRefSource.scala:196 — onPull → tryPush
   action requestDemand: bool = all {
     s.phase == RUNNING,
+    s.requested < MAX_REQUESTED,
+    s' = tryPush({ ...settle(s), demand: s.demand + 1, requested: s.requested + 1 }),
+  }
+
+  // (3) a pull that re-enters onPull → tryPush while the previous push(out, m) is still in progress
+  action reentrantPull: bool = all {
+    s.phase == RUNNING,
+    s.pushInProgress,
     s.requested < MAX_REQUESTED,
     s' = tryPush({ ...s, demand: s.demand + 1, requested: s.requested + 1 }),
   }
@@ -177,7 +189,7 @@ module actor_ref_source {
   // (2) downstream cancel drops the queued mailbox and the in-flight message
   action cancelDownstream: bool = all {
     s.phase == RUNNING,
-    s' = stopStage(s, CANCELLED, BY_CANCEL),
+    s' = stopStage(settle(s), CANCELLED, BY_CANCEL),
   }
 
   action idle: bool = s' = s
@@ -190,6 +202,7 @@ module actor_ref_source {
     popMailbox,
     handleCurrent,
     requestDemand,
+    reentrantPull,
     cancelDownstream,
     idle,
   }
@@ -230,12 +243,13 @@ module actor_ref_source {
     s' = { ...s, buffer: s.buffer.append(s.nextElem), nextElem: s.nextElem + 1 },
   }
 
-  // (3) re-entrant onPull pushes the buffer head a second time before it was dequeued
-  action bugDoublePushOnReentrantPull: bool = all {
+  // (3) push(out, head) before dequeuing it; a pull re-entering during that push sees the same head
+  action bugPushBeforeDequeue: bool = all {
     s.phase == RUNNING,
     s.buffer.length() > 0,
-    s' = { ...s, emitted: s.emitted.append(s.buffer.head()).append(s.buffer.head()),
-           buffer: s.buffer.tail(), requested: s.requested + 2 },
+    s.requested < MAX_REQUESTED,
+    s' = { ...settle(s), emitted: s.emitted.append(s.buffer.head()), requested: s.requested + 1,
+           pushInProgress: true },
   }
 
   // (2) stopping keeps the FunctionRef registered and the queued mailbox alive
@@ -378,12 +392,21 @@ module actor_ref_source {
       .expect(and { invariant, s.phase == CANCELLED, s.mailbox == [], s.current == NO_MSG,
                     s.deadLetters == 1, s.emitted == [] })
 
-  run reentrantPullPushesEachElementOnceTest =
+  run sequentialPullsPushEachElementOnceTest =
     initWith(2, OV_FAIL)
       .then(tellElement).then(popMailbox).then(handleCurrent)
       .then(tellElement).then(popMailbox).then(handleCurrent)
       .then(requestDemand)
       .then(requestDemand)
+      .expect(and { invariant, s.emitted == [1, 2], s.buffer == [] })
+
+  run reentrantPullDuringPushPushesEachElementOnceTest =
+    initWith(2, OV_FAIL)
+      .then(tellElement).then(popMailbox).then(handleCurrent)
+      .then(tellElement).then(popMailbox).then(handleCurrent)
+      .then(requestDemand)
+      .expect(and { invariant, s.pushInProgress, s.emitted == [1], s.buffer == [2] })
+      .then(reentrantPull)
       .expect(and { invariant, s.emitted == [1, 2], s.buffer == [] })
 
   // --- Negative-control runs ---
@@ -395,7 +418,9 @@ module actor_ref_source {
   run bugDoublePushOnReentrantPullTest =
     initWith(2, OV_FAIL)
       .then(tellElement).then(popMailbox).then(handleCurrent)
-      .then(bugDoublePushOnReentrantPull)
+      .then(tellElement).then(popMailbox).then(handleCurrent)
+      .then(bugPushBeforeDequeue)
+      .then(reentrantPull)
       .expect(not(emittedInSendOrderWithoutDuplicates) and not(invariant))
 
   run bugKeepQueuedWorkAfterStopTest =

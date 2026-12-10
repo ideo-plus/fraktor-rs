@@ -67,11 +67,13 @@ scenarios:
     quint_runs:
     - backpressureSendsOnlyOnAckTest
     - otherMessagesIgnoredTest
+    - anyMessageCountsAsAckWithoutAckMessageTest
     quint_invariants:
     - backpressureSendsOnlyWithAckCredit
     - initMessageBeforeData
     - inputBufferWithinMax
     - completionOnlyAfterAllElementsForwarded
+    - anyMessageIsAckWithoutAckMessage
     quint_actions:
     - upstreamPush
     - upstreamFinish
@@ -139,6 +141,12 @@ negative_control_runs:
     - EARS-SAK-005
     breaks:
     - backpressureSendsOnlyWithAckCredit
+    mbt_excluded_reason: 壊れたモード。段 9A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 9B 以降（#1898）で Rust 負の対照へ接続する
+  bugIgnoreOtherWithoutAckMessageTest:
+    ears_ids:
+    - EARS-SAK-005
+    breaks:
+    - anyMessageIsAckWithoutAckMessage
     mbt_excluded_reason: 壊れたモード。段 9A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 9B 以降（#1898）で Rust 負の対照へ接続する
   bugForgetPullOnAckWhenFullTest:
     ears_ids:

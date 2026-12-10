@@ -84,8 +84,11 @@ module stage_actor_ref {
   pure def handle(st: StageActorState, m: int): StageActorState =
     val counted = { ...st, handled: st.handled + 1, maxDepth: if (st.maxDepth < 1) 1 else st.maxDepth }
     if (m == MSG_TARGET_TERMINATED)
+      // unwatch first, then hand the Terminated to the current behavior (ECHO replies to it as well)
       if (counted.targetWatched)
-        { ...counted, targetWatched: false, targetTerminatedDelivered: counted.targetTerminatedDelivered + 1 }
+        val unwatched = { ...counted, targetWatched: false,
+                          targetTerminatedDelivered: counted.targetTerminatedDelivered + 1 }
+        if (unwatched.behavior == BEHAVIOR_ECHO) { ...unwatched, replies: unwatched.replies + 1 } else unwatched
       else counted
     else if (counted.behavior == BEHAVIOR_ECHO) { ...counted, replies: counted.replies + 1 }
     else if (m == MSG_ADD) { ...counted, sum: counted.sum + 1 }
@@ -346,6 +349,21 @@ module stage_actor_ref {
       .then(targetTerminates)
       .then(drainPoll).then(drainHandle)
       .expect(and { invariant, s.targetTerminatedDelivered == 1, not(s.targetWatched) })
+
+  run watchedTargetTerminatedReachesCurrentBehaviorTest =
+    init
+      .then(stageWatchesTarget)
+      .then(tell(MSG_BECOME_ECHO)).then(drainPoll).then(drainHandle)
+      .then(targetTerminates)
+      .then(drainPoll).then(drainHandle)
+      .expect(and { invariant, s.targetTerminatedDelivered == 1, not(s.targetWatched), s.replies == 1 })
+
+  run unwatchedTargetTerminatedIsDroppedTest =
+    init
+      .then(tell(MSG_BECOME_ECHO)).then(drainPoll).then(drainHandle)
+      .then(targetTerminates)
+      .then(drainPoll).then(drainHandle)
+      .expect(and { invariant, s.targetTerminatedDelivered == 0, s.replies == 0 })
 
   // --- Negative-control runs ---
   run bugNewRefOnReentrantGetStageActorTest =

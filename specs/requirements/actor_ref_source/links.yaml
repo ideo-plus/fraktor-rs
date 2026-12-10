@@ -19,7 +19,8 @@ scenarios:
   SCN-SAS-001:
     quint_runs:
     - emitReceivedMessagesTest
-    - reentrantPullPushesEachElementOnceTest
+    - sequentialPullsPushEachElementOnceTest
+    - reentrantPullDuringPushPushesEachElementOnceTest
     quint_invariants:
     - bufferWithinMaxBuffer
     - emittedInSendOrderWithoutDuplicates
@@ -29,6 +30,7 @@ scenarios:
     - popMailbox
     - handleCurrent
     - requestDemand
+    - reentrantPull
     mbt_replays:
     - mbt-replays/stream-actor-ref-source.json
     rust_tests: []

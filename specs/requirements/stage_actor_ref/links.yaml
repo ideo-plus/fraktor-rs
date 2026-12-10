@@ -90,11 +90,14 @@ scenarios:
   SCN-SSA-005:
     quint_runs:
     - watchedTargetTerminatedDeliveredOnceTest
+    - watchedTargetTerminatedReachesCurrentBehaviorTest
+    - unwatchedTargetTerminatedIsDroppedTest
     quint_invariants:
     - targetTerminatedDeliveredAtMostOnce
     quint_actions:
     - stageWatchesTarget
     - targetTerminates
+    - tell
     - drainPoll
     - drainHandle
     mbt_replays:

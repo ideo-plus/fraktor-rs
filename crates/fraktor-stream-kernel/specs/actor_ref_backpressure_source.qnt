@@ -50,19 +50,25 @@ module actor_ref_backpressure_source {
     emittedAtStop: int,
     refRegistered: bool,
     deadLetters: int,
+    ackInFlight: bool,
+    clearAfterAck: bool,
   }
 
   var s: BpState
 
   pure def stopStage(st: BpState, phase: int, by: int): BpState =
     { ...st, phase: phase, doneBy: by, refRegistered: false, mailbox: List(), current: NO_MSG,
-      pending: NO_MSG, emittedAtStop: st.emitted.length() }
+      pending: NO_MSG, emittedAtStop: st.emitted.length(), ackInFlight: false, clearAfterAck: false }
+
+  // (3) the ack has left the stage; the stage's next own event ends that window
+  pure def settle(st: BpState): BpState =
+    { ...st, pending: if (st.clearAfterAck) NO_MSG else st.pending, ackInFlight: false, clearAfterAck: false }
 
   // ActorRefBackpressureSource.scala:86-97 — push, clear the slot, then ack; complete when draining and empty
   pure def tryPush(st: BpState): BpState =
     val pushed = if (st.demand > 0 and st.pending != NO_MSG)
       { ...st, emitted: st.emitted.append(st.pending), demand: st.demand - 1, pending: NO_MSG,
-        acks: st.acks + 1 }
+        acks: st.acks + 1, ackInFlight: true }
     else st
     if (pushed.completing and pushed.pending == NO_MSG) stopStage(pushed, COMPLETED, BY_DRAIN)
     else pushed
@@ -78,7 +84,7 @@ module actor_ref_backpressure_source {
   pure val initial: BpState = {
     mailbox: List(), current: NO_MSG, pending: NO_MSG, emitted: List(), demand: 0, requested: 0,
     nextElem: 1, completing: false, phase: RUNNING, doneBy: BY_NONE, received: 0, acks: 0,
-    emittedAtStop: 0, refRegistered: true, deadLetters: 0,
+    emittedAtStop: 0, refRegistered: true, deadLetters: 0, ackInFlight: false, clearAfterAck: false,
   }
 
   action init: bool = s' = initial
@@ -103,25 +109,37 @@ module actor_ref_backpressure_source {
     s.phase == RUNNING,
     s.current == NO_MSG,
     s.mailbox.length() > 0,
-    s' = { ...s, current: s.mailbox.head(), mailbox: s.mailbox.tail() },
+    s' = { ...settle(s), current: s.mailbox.head(), mailbox: s.mailbox.tail() },
   }
 
   action handleCurrent: bool = all {
     s.phase == RUNNING,
     s.current != NO_MSG,
-    s' = { ...onMessage(s, s.current), current: NO_MSG },
+    s' = { ...onMessage(settle(s), s.current), current: NO_MSG },
   }
 
   // ActorRefBackpressureSource.scala:99 — onPull → tryPush
   action requestDemand: bool = all {
     s.phase == RUNNING,
     s.requested < MAX_REQUESTED,
-    s' = tryPush({ ...s, demand: s.demand + 1, requested: s.requested + 1 }),
+    s' = tryPush({ ...settle(s), demand: s.demand + 1, requested: s.requested + 1 }),
+  }
+
+  // (3) the producer reacts to the ack at once and its next element re-enters onMessage while the
+  // ack is still in flight; the slot was cleared before the ack left, so the element is accepted
+  // (messages from the producer stay FIFO, so the re-entrant one cannot overtake queued ones)
+  action reentrantTell: bool = all {
+    s.phase == RUNNING,
+    s.ackInFlight,
+    s.mailbox.length() == 0,
+    s.current == NO_MSG,
+    s.nextElem <= MAX_ELEM,
+    s' = { ...onMessage({ ...s, ackInFlight: false }, s.nextElem), nextElem: s.nextElem + 1 },
   }
 
   action cancelDownstream: bool = all {
     s.phase == RUNNING,
-    s' = stopStage(s, CANCELLED, BY_CANCEL),
+    s' = stopStage(settle(s), CANCELLED, BY_CANCEL),
   }
 
   action idle: bool = s' = s
@@ -133,6 +151,7 @@ module actor_ref_backpressure_source {
     popMailbox,
     handleCurrent,
     requestDemand,
+    reentrantTell,
     cancelDownstream,
     idle,
   }
@@ -168,8 +187,8 @@ module actor_ref_backpressure_source {
     s.phase == RUNNING,
     s.pending != NO_MSG,
     s.requested < MAX_REQUESTED,
-    s' = stopStage({ ...s, emitted: s.emitted.append(s.pending), requested: s.requested + 1,
-                     acks: s.acks + 1, received: s.received + 1 }, FAILED, BY_OVERRUN),
+    s' = { ...settle(s), emitted: s.emitted.append(s.pending), requested: s.requested + 1, acks: s.acks + 1,
+           ackInFlight: true, clearAfterAck: true },
   }
 
   action bugAckWithoutPush: bool = all {
@@ -253,6 +272,14 @@ module actor_ref_backpressure_source {
       .then(requestDemand)
       .expect(and { invariant, s.phase == COMPLETED, s.emitted == [1], s.acks == 1 })
 
+  run reentrantTellAfterAckIsAcceptedTest =
+    init
+      .then(requestDemand)
+      .then(tellElement).then(popMailbox).then(handleCurrent)
+      .expect(and { invariant, s.ackInFlight, s.acks == 1, s.pending == NO_MSG })
+      .then(reentrantTell)
+      .expect(and { invariant, s.phase == RUNNING, s.pending == 2, s.received == 2, s.acks == 1 })
+
   run cancelDropsPendingWithoutAckTest =
     init
       .then(tellElement).then(popMailbox).then(handleCurrent)
@@ -265,6 +292,7 @@ module actor_ref_backpressure_source {
     init
       .then(tellElement).then(popMailbox).then(handleCurrent)
       .then(bugAckBeforeClearingPending)
+      .then(reentrantTell)
       .expect(not(overrunFailureOnlyOnSecondUnackedElement) and not(invariant))
 
   run bugAckWithoutPushTest =

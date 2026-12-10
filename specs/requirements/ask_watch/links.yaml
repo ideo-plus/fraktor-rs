@@ -41,6 +41,7 @@ scenarios:
     - askFailureFailsFastUnderStopTest
     - askTimeoutFailsStageTest
     - wrongReplyTypeFailsUnderStopTest
+    - wrongReplyTypeFailsOnlyAtHeadWithDemandTest
     quint_invariants:
     - stopDeciderNeverSkips
     - emittedOnlySuccessfulReplies
@@ -75,11 +76,15 @@ scenarios:
     quint_runs:
     - askTargetTerminationNamesAskStageTest
     - watchPassesThroughUntilTerminationTest
+    - askUpstreamFinishStopsWatchTest
     quint_invariants:
     - terminationFailureNamesOperator
+    - watchTerminationOnlyBeforeUpstreamFinish
     quint_actions:
     - upstreamPush
     - requestDemand
+    - upstreamFinish
+    - reply
     - targetTerminates
     - handleTermination
     - lateReply
@@ -119,6 +124,12 @@ negative_control_runs:
     - EARS-SAW-006
     breaks:
     - terminationFailureNamesOperator
+    mbt_excluded_reason: 壊れたモード。段 9A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 9B 以降（#1898）で Rust 負の対照へ接続する
+  bugTerminationAfterUpstreamFinishTest:
+    ears_ids:
+    - EARS-SAW-006
+    breaks:
+    - watchTerminationOnlyBeforeUpstreamFinish
     mbt_excluded_reason: 壊れたモード。段 9A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 9B 以降（#1898）で Rust 負の対照へ接続する
   bugResumeUnderStopDeciderTest:
     ears_ids:

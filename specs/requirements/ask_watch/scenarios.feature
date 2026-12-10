@@ -12,7 +12,7 @@
   @SCN-SAW-002 @EARS-SAW-003 @EARS-SAW-004 @status:reverse-draft
   シナリオ: Stop の監督で応答の失敗・タイムアウト・型違いがステージを失敗させる
     前提 Flow.ask は Stop の監督で応答を待っている
-    もし Status.Failure かタイムアウトか期待と違う型の応答が届く
+    もし Status.Failure かタイムアウトか期待と違う型の応答が届き、型違いの応答は先頭に来て下流の要求で引かれる
     ならば ステージはその例外で失敗し、応答待ちは捨てられる
 
   @SCN-SAW-003 @EARS-SAW-005 @status:reverse-draft
@@ -25,7 +25,7 @@
   シナリオ: 対象の終了で名前つきの例外により失敗する
     前提 Flow.ask か Flow.watch が対象アクターを監視している
     もし 対象アクターが終了し、その通知が処理される
-    ならば Flow.watch は Watch の名前で、Flow.ask は ask() の名前で失敗し、通知の前に届いた要素は通る
+    ならば Flow.watch は Watch の名前で、Flow.ask は ask() の名前で失敗し、要求のある Flow.watch では通知の前に届いた要素が通り、Flow.ask の未放出の応答は捨てられる。上流の完了後に Flow.ask の監視は止まる
 
   @SCN-SAW-005 @EARS-SAW-008 @status:reverse-draft
   シナリオ: 取り消しで応答待ちを捨て、後から届いた応答を放出しない

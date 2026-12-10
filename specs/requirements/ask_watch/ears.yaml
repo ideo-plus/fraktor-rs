@@ -29,7 +29,7 @@ requirements:
 - id: EARS-SAW-004
   parent: SRS-SAW-002
   pattern: event_driven
-  text: 応答が期待した型でないとき、Flow.ask は ClassCastException を監督の判断に渡し、Stop ならステージを失敗させなければならない。
+  text: 期待した型でない応答が上流の順の先頭に来て下流の要求で引かれたとき、Flow.ask は ClassCastException を監督の判断に渡し、Stop ならステージを失敗させなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Flow.scala:1522-1528
@@ -43,7 +43,7 @@ requirements:
 - id: EARS-SAW-006
   parent: SRS-SAW-003
   pattern: event_driven
-  text: 監視している対象アクターが終了したとき、Flow.watch は Watch の名前を持つ WatchedActorTerminatedException で失敗し、Flow.ask は名前を ask() に替えた同じ例外で失敗しなければならない。
+  text: 上流の完了前に監視している対象アクターが終了したとき、Flow.watch は Watch の名前を持つ WatchedActorTerminatedException で失敗し、Flow.ask は名前を ask() に替えた同じ例外で失敗しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/Ops.scala:1617-1622

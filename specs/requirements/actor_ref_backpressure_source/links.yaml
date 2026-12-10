@@ -21,6 +21,7 @@ scenarios:
     - emitAndAckEachElementTest
     - drainWaitsForPendingPushTest
     - noAckForElementsAfterCompletionTest
+    - reentrantTellAfterAckIsAcceptedTest
     quint_invariants:
     - ackExactlyOncePerEmittedElement
     - emittedWithinDemand
@@ -33,6 +34,7 @@ scenarios:
     - popMailbox
     - handleCurrent
     - requestDemand
+    - reentrantTell
     mbt_replays:
     - mbt-replays/stream-actor-ref-backpressure-source.json
     rust_tests: []

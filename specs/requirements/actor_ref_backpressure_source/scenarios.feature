@@ -7,7 +7,7 @@
   シナリオ: 要素を放出するたびに ack を返し、Draining で保留を流してから完了する
     前提 Source.actorRefWithBackpressure は下流の要求を持つ
     もし 要素を 1 つずつ送り、Draining の完了メッセージを送る
-    ならば 各要素は放出の後に 1 回だけ ack され、保留が空になってから完了し、完了後の要素は dead letters に回る
+    ならば 各要素は保留を空にしてから 1 回だけ ack され、ack に応じて直ちに届いた次の要素は受け付けられ、保留が空になってから完了し、完了後の要素は dead letters に回る
 
   @SCN-SAP-002 @EARS-SAP-002 @status:reverse-draft
   シナリオ: ack 前の次の要素でステージを失敗させる

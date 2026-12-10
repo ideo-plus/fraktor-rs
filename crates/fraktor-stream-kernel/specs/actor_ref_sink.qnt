@@ -59,6 +59,8 @@ module actor_ref_sink {
     phase: int,
     sentAtStop: int,
     terminatedHandled: bool,
+    ackConfigured: bool,
+    ignoredMessages: int,
   }
 
   var s: SinkState
@@ -104,7 +106,9 @@ module actor_ref_sink {
 
   pure def onStageMessage(st: SinkState, m: int): SinkState =
     if (m == STAGE_TERMINATED) stopStage({ ...st, terminatedHandled: true }, TARGET_TERMINATED)
-    else if (m == STAGE_ACK and st.kind == KIND_BACKPRESSURE) onAck(st)
+    // ActorRefBackpressureSinkStage.scala:56 — without ackMessage any message is an ack
+    else if (st.kind == KIND_BACKPRESSURE and (m == STAGE_ACK or not(st.ackConfigured))) onAck(st)
+    else if (st.kind == KIND_BACKPRESSURE) { ...st, ignoredMessages: st.ignoredMessages + 1 }
     else st
 
   // preStart (ActorRefSinkStage.scala:46-54 / ActorRefBackpressureSinkStage.scala:70-75)
@@ -113,6 +117,7 @@ module actor_ref_sink {
     upstreamDone: false, sentData: List(), initSent: kind == KIND_BACKPRESSURE, acks: 0, ackReady: false,
     ackTells: 0, stageQueue: List(), current: NO_MSG, completeSent: 0, failureSent: 0,
     completionSignalled: false, phase: RUNNING, sentAtStop: 0, terminatedHandled: false,
+    ackConfigured: true, ignoredMessages: 0,
   }
 
   action initWith(kind: int, mb: int): bool = all {
@@ -120,10 +125,17 @@ module actor_ref_sink {
     s' = initial(kind, mb),
   }
 
+  // Sink.actorRefWithBackpressure without an ackMessage (ackMessage = None)
+  action initWithAnyAck(mb: int): bool = all {
+    isValidInputBuffer(mb),
+    s' = { ...initial(KIND_BACKPRESSURE, mb), ackConfigured: false },
+  }
+
   action init: bool = {
     nondet kind = Set(KIND_PLAIN, KIND_BACKPRESSURE).oneOf()
     nondet mb = Set(1, 2).oneOf()
-    initWith(kind, mb)
+    nondet anyAck = Set(true, false).oneOf()
+    if (anyAck and kind == KIND_BACKPRESSURE) initWithAnyAck(mb) else initWith(kind, mb)
   }
 
   action upstreamPush: bool = all {
@@ -214,6 +226,8 @@ module actor_ref_sink {
     (s.phase == RUNNING and not(s.upstreamDone) and not(s.pulled)) implies s.buffer.length() == s.maxBuffer
   val initMessageBeforeData = (s.kind == KIND_BACKPRESSURE and s.sentData.length() > 0) implies s.initSent
   val inputBufferPositive = isValidInputBuffer(s.maxBuffer)
+  val anyMessageIsAckWithoutAckMessage =
+    (s.kind == KIND_BACKPRESSURE and not(s.ackConfigured)) implies s.ignoredMessages == 0
   val targetTerminationStopsStage = s.terminatedHandled implies s.phase == TARGET_TERMINATED
   val noForwardingAfterStop = s.phase != RUNNING implies s.sentData.length() == s.sentAtStop
 
@@ -228,6 +242,7 @@ module actor_ref_sink {
     initMessageBeforeData,
     inputBufferPositive,
     targetTerminationStopsStage,
+    anyMessageIsAckWithoutAckMessage,
     noForwardingAfterStop,
   }
 
@@ -277,6 +292,14 @@ module actor_ref_sink {
     s.phase == RUNNING,
     s.current == STAGE_TERMINATED,
     s' = { ...s, current: NO_MSG, terminatedHandled: true },
+  }
+
+  action bugIgnoreOtherWithoutAckMessage: bool = all {
+    s.phase == RUNNING,
+    s.kind == KIND_BACKPRESSURE,
+    not(s.ackConfigured),
+    s.current == STAGE_OTHER,
+    s' = { ...s, current: NO_MSG, ignoredMessages: s.ignoredMessages + 1 },
   }
 
   action bugAcceptZeroInputBuffer: bool = s' = initial(KIND_BACKPRESSURE, 0)
@@ -334,6 +357,12 @@ module actor_ref_sink {
       .then(upstreamPush)
       .expect(and { invariant, s.sentData == [], s.acks == 0 })
 
+  run anyMessageCountsAsAckWithoutAckMessageTest =
+    initWithAnyAck(1)
+      .then(targetSendsOther).then(popStageQueue).then(handleCurrent)
+      .then(upstreamPush)
+      .expect(and { invariant, s.sentData == [1], s.acks == 1, s.ignoredMessages == 0 })
+
   run abruptTerminationSignalsFailureOnceTest =
     initWith(KIND_BACKPRESSURE, 1)
       .then(upstreamPush)
@@ -380,6 +409,12 @@ module actor_ref_sink {
       .then(targetTerminates).then(popStageQueue)
       .then(bugIgnoreTargetTerminated)
       .expect(not(targetTerminationStopsStage) and not(invariant))
+
+  run bugIgnoreOtherWithoutAckMessageTest =
+    initWithAnyAck(1)
+      .then(targetSendsOther).then(popStageQueue)
+      .then(bugIgnoreOtherWithoutAckMessage)
+      .expect(not(anyMessageIsAckWithoutAckMessage) and not(invariant))
 
   run bugAcceptZeroInputBufferTest =
     initWith(KIND_BACKPRESSURE, 1)

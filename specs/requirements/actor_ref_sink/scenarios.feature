@@ -24,7 +24,7 @@
   @SCN-SAK-004 @EARS-SAK-005 @EARS-SAK-007 @status:reverse-draft
   シナリオ: 背圧つきの Sink が ack ごとに 1 要素を送り、バッファを流してから完了する
     前提 Sink.actorRefWithBackpressure は onInitMessage を送った
-    もし 要素を送り、ack と ack に当たらないメッセージを返し、上流が完了する
+    もし 要素を送り、ack と ack に当たらないメッセージを返し、上流が完了する（ackMessage を指定しない設定ではどのメッセージも ack になる）
     ならば 要素は ack 1 つにつき 1 つ送られ、バッファが空になって ack を受けてから完了のメッセージが送られる
 
   @SCN-SAK-005 @EARS-SAK-006 @status:reverse-draft

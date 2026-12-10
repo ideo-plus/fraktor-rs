@@ -30,10 +30,10 @@
 
 | `.qnt` | ① `pop` 後〜完了前（in-flight / deferred） | ② キュー投入後の未実行 `Drop`（stop / cancel） | ③ コールバック内の再入 |
 |---|---|---|---|
-| `actor_ref_source` | `popMailbox` と `handleCurrent` を分け、`current` を処理中として持つ | `stopStage` が `mailbox` と `current` を捨て、`refRegistered` を外す（`stopReleasesRefAndQueuedWork`） | push の中で再入する `onPull` が同じ要素を 2 回出さない（`bugDoublePushOnReentrantPull`） |
-| `actor_ref_backpressure_source` | 保留中の `pending` と処理中の `current` | 取り消しで `pending` を ack なしで捨てる（`bugAckDroppedPendingOnCancel`） | ack を送る前に保留を空にしないと、送り手の即時の tell が誤って失敗させる（`bugAckBeforeClearingPending`） |
+| `actor_ref_source` | `popMailbox` と `handleCurrent` を分け、`current` を処理中として持つ | `stopStage` が `mailbox` と `current` を捨て、`refRegistered` を外す（`stopReleasesRefAndQueuedWork`） | push の途中（`pushInProgress`）に再入する `reentrantPull` が同じ要素を 2 回出さない。`tryPush` は push の前に取り出すので、取り出す前に push すると再入で二重に出る（`bugPushBeforeDequeue` → `bugDoublePushOnReentrantPullTest`） |
+| `actor_ref_backpressure_source` | 保留中の `pending` と処理中の `current` | 取り消しで `pending` を ack なしで捨てる（`bugAckDroppedPendingOnCancel`） | ack が出ている間（`ackInFlight`）に送り手の次の tell が `reentrantTell` で再入する。保留を空にしてから ack を送るので受け付けられる。ack の後に空にすると再入した要素が Overrun で失敗する（`bugAckBeforeClearingPending` → `reentrantTell`） |
 | `actor_ref_sink` | ステージアクターの `stageQueue` に積まれた ack と Terminated（遅れて届く通知） | 突然の停止で `stageQueue` と入力バッファを捨て、postStop が失敗を 1 回送る（`bugSilentAbruptStop`） | `finish()` の中の `completeStage` が postStop を同期で呼ぶので、完了の印を先に立てる（`bugCompleteStageBeforeSignalFlag`） |
-| `ask_watch` | 応答待ちのスロット（`PENDING`）と、積まれた Terminated（`terminationQueued`） | 取り消しと失敗でスロットを捨て、後から届いた応答を出さない（`lateReply`・`bugEmitLateReplyAfterCancel`） | 応答のコールバックが先頭の未完了を追い越して出さない（`bugEmitCompletedReplyOutOfOrder`） |
+| `ask_watch` | 応答待ちのスロット（`PENDING`）と、積まれた Terminated（`terminationQueued`） | 取り消しと失敗でスロットを捨て、後から届いた応答を出さない（`lateReply`・`bugEmitLateReplyAfterCancel`） | 応答のコールバックが先頭の未完了を追い越して出さない（`bugEmitCompletedReplyOutOfOrder`）。Resume で失敗を読み飛ばした後の繰り返しは同じコールバックの中で続け、`continuing` の間は外の遷移を選ばせない |
 | `stage_actor_ref` | ドレインが取り出した `current` と、IDLE へ戻るときの確かめ直し（`bugIdleWithoutRecheck`） | ステージの停止でキューと `current` を捨て、停止後の tell を dead letters に回す（`bugHandleQueuedAfterStop`） | ハンドラの中の `getStageActor` は同じ ref を返し（`bugNewRefOnReentrantGetStageActor`）、自分への tell は入れ子で処理しない（`bugSynchronousSelfTell`） |
 | `stream_log` | 上流へ引いた要素は `onPush` まで記録しない | 取り消しで引いていた要素を記録せず、停止後は何も記録しない（`bugRecordAfterCancel`） | `onUpstreamFinish` の中の完了が `onDownstreamFinish` に再入して 2 回記録しない（`bugReentrantDownstreamFinishRecord`） |
 
@@ -42,7 +42,7 @@
 ## 3. 既存資産の再利用と重複排除
 
 1. **`FunctionRef` の再利用**: `Source.actorRef` と `StageActor` の原典は `ActorCell.addFunctionRef` で登録した FunctionRef をステージの ActorRef にする（`ActorRefSource.scala:73-88`、`GraphStage.scala:255-271`）。fraktor には `fraktor-actor-kernel` の `kernel::actor::FunctionRef` があるので、stream 側で同じ役割の型を作らない。
-2. **ask の再利用**: `Flow.ask` の応答待ちは `pattern.ask`（`AskSupport.scala:615-625`）の Future に当たる。fraktor の `fraktor-actor-kernel` の `kernel::pattern::AskFuture`・`StatusAskFuture` を使い、`Status.Success` と `Status.Failure` の取り出しを二重に書かない。ask のタイムアウトと遅れて届く応答は `crates/fraktor-actor/specs/ask_pipe_timeout.qnt` が受け持つので、`ask_watch.qnt` は応答を `PENDING`・成功・失敗・タイムアウト・型違いの 5 値に抽象化した。
+2. **ask の再利用**: `Flow.ask` の応答待ちは `pattern.ask`（`AskSupport.scala:615-625`）の Future に当たる。fraktor の `fraktor-actor-kernel` の `kernel::pattern::AskFuture` は応答の `Message` を変換せずに返し（`ask_future.rs:85-91`）、`StatusAskFuture` は応答を `StatusReply` としてだけ読み、それ以外を `StatusAskError::UnexpectedReply` にする（`status_ask_future.rs:22-26`）。どちらも classic の `Status.Success` と `Status.Failure` を取り出さない。そこで `Flow.ask` の実装は `AskFuture` の応答を受け、`Status.Success` の中身の取り出しと `Status.Failure` の失敗への変換を自分で行う（`AskSupport.scala:622-623`。§4 の `ask_reply` の判定）。ask のタイムアウトと遅れて届く応答は `crates/fraktor-actor/specs/ask_pipe_timeout.qnt` が受け持つので、`ask_watch.qnt` は応答を `PENDING`・成功・失敗・タイムアウト・型違いの 5 値に抽象化した。
 3. **DeathWatch の再利用**: `watch` の Terminated の配送は actor 側の `crates/fraktor-actor/specs/death_watch.qnt` が受け持つ。段 9 の各 `.qnt` は、ステージアクターに届いた後の扱い（監視中だけ渡す、1 回だけ渡す、停止させる）だけを書いた。
 4. **mapAsync の再利用**: 段 6 の `async_callback_map.qnt` が `MapAsync` の並列度と順序を受け持つ。`ask_watch.qnt` は parallelism 2 の 2 枠に絞り、ask に固有の部分（Stop の監督での即時の失敗、型の確かめ、`ask()` への名前の付け替え）を書いた。
 
@@ -54,7 +54,7 @@
 
 | モジュール（案） | 翻訳元 `.qnt` の判定 | 定理（案） |
 |---|---|---|
-| `actor_ref_overflow` | `actor_ref_source.qnt` の `onElement`・`onOverflow`・`tryPush` | 判定後のバッファ長は `maxBuffer` 以下。`Fail` と `Backpressure` は要素を捨てない。`completing` の間は新しい要素を入れない。`maxBuffer = 0` は入れない |
+| `actor_ref_overflow` | `actor_ref_source.qnt` の `onElement`・`onOverflow`・`tryPush` | 判定後のバッファ長は `maxBuffer` 以下。バッファが満杯で要素が届いたとき、`Fail` と `Backpressure` はステージを失敗させ、新しい要素をバッファにも出力にも加えず、既存の要素も捨てない。`completing` の間は新しい要素を入れない。`maxBuffer = 0` は入れない |
 | `completion_matcher` | `actor_ref_source.qnt`・`actor_ref_backpressure_source.qnt` の `onMessage` | failureMatcher に合うメッセージは完了にならない。Draining はバッファ（保留）が空になるまで完了しない |
 | `ack_gate` | `actor_ref_backpressure_source.qnt` の `onMessage`・`tryPush` | 保留があるときの要素は Overrun の失敗になる。ack の数は放出の数と等しい |
 | `backpressure_sink_buffer` | `actor_ref_sink.qnt` の `isValidInputBuffer`・`onPush`・`onAck`・`onUpstreamFinish` | 入力バッファは 1 以上。送信数は ack の数以下。満杯のときの ack は引き直す。完了はバッファが空のときだけ |
@@ -91,16 +91,16 @@
 
 ## 6. 段 9A の検証実測記録（Apalache 48 秒上限・負の対照ミュータント）
 
-全 6 仕様について、`heavy-queue run --kind apalache -- timeout 300` で `quint verify --max-steps=6 --invariant=invariant` と `--step=mutantStep` を実測した（quint 0.35.0、Mac の apalache の札）。`quint test` の数は正の run と負の対照の run の合計で、負の対照の run はどれも対応する不変条件と `invariant` が破れることを確かめる。CI と同じ `quint run --invariant=invariant --max-steps=20 --max-samples=10000` も 6 仕様とも違反なしだった。
+全 6 仕様について、Spark の入口 `heavy-queue-quint-verify` で `quint verify --max-steps=6 --invariant=invariant` と `--step=mutantStep`、`check_pr.sh` の Phase 2 が使う `--max-steps=8` を実測した（PR #2388 のレビュー指摘を反映した版、quint 0.35.0）。秒数は Apalache の報告で、壁時計には Spark のコンテナの準備の約 15 秒が加わる。`quint test` の数は正の run と負の対照の run の合計で、負の対照の run はどれも対応する不変条件と `invariant` が破れることを確かめる。CI と同じ `quint run --invariant=invariant --max-steps=20 --max-samples=10000` も 6 仕様とも違反なしだった。
 
-| `.qnt` 仕様 | `quint test` | Apalache `[ok]`（`max_steps=6`） | Apalache ミュータント（`--step=mutantStep`） | 破れる不変条件（`quint test` の負の対照の run で確認）・反例のステップ（Apalache） |
-|---|---:|---|---|---|
-| `actor_ref_source.qnt` | 20 passing | `[ok]` 7.36s（壁時計 8.38s） | `[violation]` 4.00s（壁時計 4.95s） | `bugEnqueueBeyondMaxBuffer` → State 1 で `bufferWithinMaxBuffer` |
-| `actor_ref_backpressure_source.qnt` | 13 passing | `[ok]` 4.75s（壁時計 5.55s） | `[violation]` 4.04s（壁時計 4.87s） | `bugAckWithoutPush` → State 4 で `ackExactlyOncePerEmittedElement` |
-| `actor_ref_sink.qnt` | 16 passing | `[ok]` 6.93s（壁時計 7.80s） | `[violation]` 3.81s（壁時計 4.71s） | `bugCompleteStageBeforeSignalFlag` → State 1 で `atMostOneTerminalSignal` |
-| `ask_watch.qnt` | 16 passing | `[ok]` 16.02s（壁時計 17.18s） | `[violation]` 4.86s（壁時計 5.99s） | `bugExceedParallelism` → State 3 で `inFlightWithinParallelism` |
-| `stage_actor_ref.qnt` | 19 passing | `[ok]` 9.28s（壁時計 10.70s） | `[violation]` 5.10s（壁時計 6.48s） | `bugPoisonPillStopsStage` → State 1 で `poisonPillAndKillNeverStopStage` |
-| `stream_log.qnt` | 16 passing | `[ok]` 17.58s（壁時計 18.51s） | `[violation]` 14.17s（壁時計 17.41s） | `bugReentrantDownstreamFinishRecord` → State 1 で `atMostOneTerminationRecord` |
+| `.qnt` 仕様 | `quint test` | Apalache `[ok]`（`max_steps=6`） | Apalache ミュータント（`--step=mutantStep`） | `max_steps=8`（`full_max_steps`） | 破れる不変条件（`quint test` の負の対照の run で確認）・反例のステップ（Apalache） |
+|---|---:|---|---|---|---|
+| `actor_ref_source.qnt` | 21 passing | `[ok]` 10.35s | `[violation]` 5.09s | `[ok]` 45.72s | `bugEnqueueBeyondMaxBuffer` → State 1 で `bufferWithinMaxBuffer` |
+| `actor_ref_backpressure_source.qnt` | 14 passing | `[ok]` 6.92s | `[violation]` 4.83s | `[ok]` 20.41s | `bugAckWithoutPush` → State 4 で `ackExactlyOncePerEmittedElement` |
+| `actor_ref_sink.qnt` | 18 passing | `[ok]` 8.67s | `[violation]` 5.07s | `[ok]` 21.89s | `bugCompleteStageBeforeSignalFlag` → State 1 で `atMostOneTerminalSignal` |
+| `ask_watch.qnt` | 19 passing | `[ok]` 32.34s（再測 35.84s） | `[violation]` 7.76s | 対象外（`full_max_steps: 6`） | `bugExceedParallelism` → State 3 で `inFlightWithinParallelism` |
+| `stage_actor_ref.qnt` | 21 passing | `[ok]` 7.52s | `[violation]` 6.20s | `[ok]` 10.44s | `bugPoisonPillStopsStage` → State 1 で `poisonPillAndKillNeverStopStage` |
+| `stream_log.qnt` | 16 passing | `[ok]` 8.03s | `[violation]` 4.96s | `[ok]` 14.88s | `bugReentrantDownstreamFinishRecord` → State 1 で `atMostOneTerminationRecord` |
 
-- `ask_watch.qnt` は、最初の版（応答待ちをレコードのリストで持ち、`pushNextIfPossible` の繰り返しを 1 遷移の中で 2 回入れ子に展開した形）が Apalache で 300 秒を超えた。応答待ちを固定 2 枠の値で持ち、繰り返しの 2 回目以降を `pushReady` の遷移に分けて 17 秒に収めた。
-- `check_pr.sh` の Phase 2 が使う `full_max_steps` も Spark（`heavy-queue-quint-verify`）で `--max-steps=8` を実測した。`actor_ref_source` 43.8s、`actor_ref_backpressure_source` 10.7s、`actor_ref_sink` 22.5s、`stage_actor_ref` 10.1s、`stream_log` 14.0s で、どれも `[ok]` で `full_timeout_sec: 90` に収まった。`ask_watch` は 138.6s で 90 秒を超えたので、`quint-verify/ask_watch.json` の `full_max_steps` を 6（上の表で 16.0s）にした。
+- `ask_watch.qnt` は、最初の版（応答待ちをレコードのリストで持ち、`pushNextIfPossible` の繰り返しを 1 遷移の中で 2 回入れ子に展開した形）が Apalache で 300 秒を超えた。応答待ちを固定 2 枠の値で持ち、繰り返しの続きを `pushReady` の遷移に分けた。レビュー指摘で `continuing`（繰り返しの間は外の遷移を選ばせない）を足した後は 52 秒になったので、上限の定数（`MAX_ELEM`・`MAX_REQUESTED` を 3、`MAX_LATE` を 1）と、失敗した応答の番号の集合を「成功でない応答を放出したか」の真偽値に替えて 32〜36 秒に収めた。
+- `ask_watch` は最初の版で `--max-steps=8` が 138.6s と `full_timeout_sec: 90` を超えたので、`quint-verify/ask_watch.json` の `full_max_steps` を 6 にしている。
