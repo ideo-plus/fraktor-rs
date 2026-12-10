@@ -39,6 +39,9 @@ use crate::{
   logging::LogLevel,
 };
 
+use crate::internal::context::ErasedContextView;
+use crate::internal::context::RewrapBehaviorFn;
+use core::mem;
 static NEXT_SUPERVISOR_OWNER_ID: AtomicUsize = AtomicUsize::new(1);
 
 #[derive(Clone, Debug)]
@@ -326,7 +329,7 @@ impl<T: 'static> RestartSupervisor<T> {
     let (reset_schedule, stashed_inputs) = {
       let mut guard = self.state.lock();
       let stashed = match guard.in_progress.as_mut() {
-        | Some(progress) => core::mem::take(&mut progress.stash),
+        | Some(progress) => mem::take(&mut progress.stash),
         | None => VecDeque::new(),
       };
       let reset = if self.config.is_backoff { Some(guard.restart_count) } else { None };
@@ -598,7 +601,7 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
     ctx: &mut dyn ActorContext<T>,
     signal: SupervisorSignal,
     target: &Behavior<T>,
-    rewrap: Option<crate::internal::context::RewrapBehaviorFn<'_, T>>,
+    rewrap: Option<RewrapBehaviorFn<'_, T>>,
   ) -> Result<Behavior<T>, ActorError> {
     match signal {
       | SupervisorSignal::ScheduledRestart { owner_id } if owner_id == self.owner_id => {
@@ -632,7 +635,7 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
       },
       | other => {
         let result = if let Some(erased) = ctx.as_erased_context() {
-          let mut view = crate::internal::context::ErasedContextView::<T>::with_nested(erased, target, rewrap, false);
+          let mut view = ErasedContextView::<T>::with_nested(erased, target, rewrap, false);
           FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(&mut view, other))
         } else {
           FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, other))

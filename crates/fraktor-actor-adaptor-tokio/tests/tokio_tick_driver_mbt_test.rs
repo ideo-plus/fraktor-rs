@@ -33,6 +33,9 @@ use fraktor_actor_port::scheduler::{SchedulerTick, TickOutcome};
 use serde::Deserialize;
 use tokio::{runtime::Builder, task::JoinError};
 
+use tokio::time::sleep;
+use tokio::time::timeout;
+use tokio::time::Instant;
 const LONG_SLEEP: Duration = Duration::from_secs(3600);
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -245,10 +248,10 @@ impl ObservedDriver {
 }
 
 async fn wait_wheel_released(wheel: &Arc<ScriptedWheel>, target_count: usize) {
-  let deadline = tokio::time::Instant::now() + STEP_TIMEOUT;
+  let deadline = Instant::now() + STEP_TIMEOUT;
   while Arc::strong_count(wheel) > target_count {
     assert!(tokio::time::Instant::now() < deadline, "the driver task must exit and release the wheel");
-    tokio::time::sleep(Duration::from_millis(2)).await;
+    sleep(Duration::from_millis(2)).await;
   }
 }
 
@@ -292,7 +295,7 @@ fn replay(name: &str) -> Option<String> {
         | "stepSleeps" => {
           decision_tx.send(StepDecision::Sleep(LONG_SLEEP)).expect("send Sleep");
           left_rx.recv_timeout(STEP_TIMEOUT).expect("stepSleeps finishes");
-          tokio::time::sleep(Duration::from_millis(5)).await;
+          sleep(Duration::from_millis(5)).await;
           let expected_alive_refs = if driver.is_some() { 2 } else { 1 };
           let still_sleeping =
             Arc::strong_count(&wheel) > expected_alive_refs && !wheel.in_step.load(Ordering::Acquire);
@@ -337,7 +340,7 @@ fn replay(name: &str) -> Option<String> {
             ready
           } else {
             assert!(!pending_shutdowns.is_empty(), "a pending shutdown future exists");
-            tokio::time::timeout(STEP_TIMEOUT, poll_any_shutdown(&mut pending_shutdowns))
+            timeout(STEP_TIMEOUT, poll_any_shutdown(&mut pending_shutdowns))
               .await
               .expect("shutdown completes within timeout")
           };
@@ -362,7 +365,7 @@ fn replay(name: &str) -> Option<String> {
       decision_tx.send(StepDecision::Stopped).ok();
     }
     if let Some(driver) = driver.take() {
-      let _ = tokio::time::timeout(STEP_TIMEOUT, driver.shutdown()).await;
+      let _ = timeout(STEP_TIMEOUT, driver.shutdown()).await;
     }
     disagreement
   })

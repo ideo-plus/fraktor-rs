@@ -51,6 +51,7 @@ use crate::{
   timer::TimerScheduler,
 };
 
+use crate::internal::context::ErasedContextView;
 fn tell_erased(target: &ClassicActorRef, message: Box<dyn Any + Send>, no_sender: ClassicActorRef) {
   target.tell(CarriedMessage::new(message), no_sender);
 }
@@ -370,7 +371,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     name: Option<&str>,
   ) -> ActorRef<Box<dyn Any + Send>> {
     let erased_adapt: ErasedMessageAdapter<Box<dyn Any + Send>> =
-      Arc::new(move |msg| crate::internal::context::ErasedContextView::<T>::erase_message(adapt(msg)));
+      Arc::new(move |msg| ErasedContextView::<T>::erase_message(adapt(msg)));
     ErasedActorContext::spawn_message_adapter_erased(self, erased_adapt, name)
   }
 
@@ -381,15 +382,12 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     adapt: ErasedMessageAdapter<T>,
   ) -> ActorRef<Box<dyn Any + Send>> {
     let erased_adapt: ErasedMessageAdapter<Box<dyn Any + Send>> =
-      Arc::new(move |msg| crate::internal::context::ErasedContextView::<T>::erase_message(adapt(msg)));
+      Arc::new(move |msg| ErasedContextView::<T>::erase_message(adapt(msg)));
     ErasedActorContext::message_adapter_erased(self, message_type, message_type_name, erased_adapt)
   }
 
   fn ask_erased(&mut self, request: AskRequest<T>) {
-    ErasedActorContext::ask_erased(
-      self,
-      request.map_target(crate::internal::context::ErasedContextView::<T>::erase_message),
-    );
+    ErasedActorContext::ask_erased(self, request.map_target(ErasedContextView::<T>::erase_message));
   }
 
   fn as_erased_context(&mut self) -> Option<&mut dyn ErasedActorContext> {

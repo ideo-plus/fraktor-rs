@@ -33,6 +33,8 @@ use crate::test_kit::TestKit;
 
 mod dead_letter_warning_subscription_mbt_test;
 
+use core::fmt;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 struct RecordingHooks {
   events: Arc<Mutex<Vec<&'static str>>>,
 }
@@ -117,8 +119,8 @@ struct PublishOnDrop {
   dead_letters: ActorRef,
 }
 
-impl core::fmt::Display for PublishOnDrop {
-  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for PublishOnDrop {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     formatter.write_str("outer")
   }
 }
@@ -147,11 +149,7 @@ fn dropping_a_dead_letter_payload_can_publish_another_letter() {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }

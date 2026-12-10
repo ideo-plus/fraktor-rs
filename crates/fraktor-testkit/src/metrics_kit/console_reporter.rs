@@ -34,6 +34,7 @@ mod tests;
 /// One metric, read for printing: the values a report prints, taken under
 /// the locks and from the operating system and the clock before any line
 /// is written.
+use core::iter;
 pub(crate) enum MetricReading {
   /// An averaging gauge, with its current value.
   AveragingGauge { value: f64 },
@@ -724,7 +725,7 @@ fn format_fixed_text(value: f64, decimals: usize) -> String {
     let shift = exponent - digits.len() as i32 + 1 + decimals as i32;
     if shift >= 0 {
       let mut scaled = digits;
-      scaled.extend(core::iter::repeat_n(b'0', shift as usize));
+      scaled.extend(iter::repeat_n(b'0', shift as usize));
       scaled
     } else {
       let drop = (-shift) as usize;

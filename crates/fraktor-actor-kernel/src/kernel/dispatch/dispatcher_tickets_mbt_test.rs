@@ -52,6 +52,8 @@ use crate::kernel::{
 };
 
 /// The actor of a replayed mailbox; the replay never runs it.
+use alloc::vec;
+use core::mem;
 struct Probe;
 
 impl MailboxCell for Probe {
@@ -77,7 +79,7 @@ struct Keeper {
 }
 
 impl DispatcherExecutor for Keeper {
-  fn execute(&self, task: Task) -> core::result::Result<(), RejectedExecution> {
+  fn execute(&self, task: Task) -> Result<(), RejectedExecution> {
     let hook = self.hook.lock().take();
     if let Some(hook) = hook {
       hook();
@@ -214,7 +216,7 @@ impl Bench {
     });
     let counted = Arc::clone(&reported);
     manual.install_pool(DispatcherPool::new(
-      alloc::vec![Arc::clone(&keeper) as Arc<dyn DispatcherExecutor>],
+      vec![Arc::clone(&keeper) as Arc<dyn DispatcherExecutor>],
       Some(0),
       ticket,
       Box::new(move || {
@@ -333,7 +335,7 @@ impl Bench {
         *self.taken.lock() = Some(taken);
       },
       | "finish" => {
-        let name = core::mem::take(&mut *self.running.lock());
+        let name = mem::take(&mut *self.running.lock());
         let task = self.taken.lock().take().expect("a task runs");
         drop(task);
         if name != "g" {
@@ -430,7 +432,7 @@ fn a_refusing_slot_does_not_hold_back_the_tickets_of_another() {
   let shut = Arc::new(Keeper::default());
   let other = Arc::new(Keeper::default());
   manual.install_pool(DispatcherPool::new(
-    alloc::vec![Arc::clone(&shut) as Arc<dyn DispatcherExecutor>, Arc::clone(&other) as Arc<dyn DispatcherExecutor>],
+    vec![Arc::clone(&shut) as Arc<dyn DispatcherExecutor>, Arc::clone(&other) as Arc<dyn DispatcherExecutor>],
     None,
     Box::new(|_slot: usize| -> Task { Box::new(|| {}) }),
     Box::new(|| {}),

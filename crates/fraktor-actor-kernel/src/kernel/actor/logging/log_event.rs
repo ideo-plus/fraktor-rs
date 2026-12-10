@@ -29,6 +29,7 @@ use crate::kernel::actor::logging::MdcValue;
 /// execution host gives; a host without them leaves both `None`. The kind of
 /// a cause is reported as its name, which is what
 /// `org.apache.pekko.event.Logging.LogEventWithCause` lets a filter compare.
+use core::any::TypeId;
 pub trait LogEvent {
   /// Returns the severity of this event.
   fn level(&self) -> LogLevel;
@@ -118,7 +119,7 @@ pub trait LogEvent {
   /// the cause value itself, and this answers with its exact type. The default
   /// is `None`, so an event kind that carries no cause value answers as it did
   /// before.
-  fn cause_type_id(&self) -> Option<core::any::TypeId> {
+  fn cause_type_id(&self) -> Option<TypeId> {
     None
   }
 }

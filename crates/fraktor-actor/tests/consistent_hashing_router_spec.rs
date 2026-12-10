@@ -36,14 +36,11 @@ use fraktor_actor_kernel::kernel::routing::{
   GetRoutees, Routees,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 struct EchoActor;
 
 impl Actor for EchoActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let sender = context.sender();
     if message.is::<ConsistentHashableEnvelope>() {
       context.tell(&sender, String::from("Unexpected envelope"));
@@ -237,11 +234,7 @@ fn consistent_hashing_unwraps_only_outer_envelope_preserving_inner_broadcast() {
   let (mut system, probe, replies, _letters) = new_system("ConsistentHashNestedBroadcastSpec", &[]);
   struct InspectActor;
   impl Actor for InspectActor {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       let sender = context.sender();
       context.tell(&sender, message.is::<Broadcast>());
       Ok(())

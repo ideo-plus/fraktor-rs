@@ -34,6 +34,8 @@ use crate::test_kit_extension::TestTimeFactor;
 
 mod test_latch_mbt_test;
 
+use core::any::Any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn system() -> ActorSystem {
   ActorSystem::new("TestLatchTest", Arc::new(ChannelBoundary::new()))
 }
@@ -42,7 +44,7 @@ fn latch(count: usize, system: &ActorSystem) -> TestLatch {
   TestLatch::new(count, TestKitSettings::from_system(system))
 }
 
-fn failure_text(failure: Box<dyn core::any::Any + Send>) -> String {
+fn failure_text(failure: Box<dyn Any + Send>) -> String {
   match failure.downcast::<String>() {
     | Ok(text) => *text,
     | Err(failure) => failure.downcast::<&'static str>().map(|text| text.to_string()).unwrap_or_default(),
@@ -54,11 +56,7 @@ struct CountDownOnMessage {
 }
 
 impl Actor for CountDownOnMessage {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.latch.count_down();
     Ok(())
   }
@@ -269,11 +267,7 @@ struct CountDownLate {
 }
 
 impl Actor for CountDownLate {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     thread::sleep(Duration::from_millis(100));
     self.latch.count_down();
     Ok(())

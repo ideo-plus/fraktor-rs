@@ -29,6 +29,7 @@ use fraktor_actor_port::sync::RawLock;
 
 /// The work a task returns: it ends with success or with the error the
 /// phase recovers from or fails with.
+use core::mem;
 pub(crate) type TaskFuture = Pin<Box<dyn Future<Output = Result<(), Box<dyn Error + Send + Sync>>> + Send>>;
 
 /// The function a task runs when its phase starts.
@@ -78,7 +79,7 @@ impl ShutdownTask {
   /// Marks the task running and returns its function, unless it was
   /// cancelled or has started already.
   pub(crate) fn start(&self) -> Option<TaskFactory> {
-    self.state.with(|state| match core::mem::replace(state, TaskState::Running) {
+    self.state.with(|state| match mem::replace(state, TaskState::Running) {
       | TaskState::Pending(factory) => Some(factory),
       | TaskState::Cancelled => {
         *state = TaskState::Cancelled;
@@ -98,7 +99,7 @@ impl Cancellable for ShutdownTask {
   /// [`Cancellable::cancel`] promises `false`. A task that has started
   /// answers `false`.
   fn cancel(&self) -> bool {
-    let (cancelled, factory) = self.state.with(|state| match core::mem::replace(state, TaskState::Cancelled) {
+    let (cancelled, factory) = self.state.with(|state| match mem::replace(state, TaskState::Cancelled) {
       | TaskState::Pending(factory) => (true, Some(factory)),
       | TaskState::Cancelled => (true, None),
       | TaskState::Running => {

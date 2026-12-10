@@ -18,6 +18,13 @@ use crate::kernel::tests::{
 };
 
 /// A timer for tests whose asks schedule no watcher deadline.
+use crate::kernel::routing::AskTimeoutException;
+use std::boxed::Box;
+use std::panic;
+use std::string::String;
+use std::sync;
+use std::task;
+use std::thread_local;
 const NO_DEADLINES: AskTimer = AskTimer { schedule_after: no_deadline, now: AskTimer::LINKED.now };
 
 fn no_deadline(_delay: Duration, _decide: TimerDecision) -> TimerCancel {
@@ -103,7 +110,7 @@ fn is_timed_out_failure(message: &Message) -> bool {
   message
     .downcast_ref::<Status>()
     .and_then(Status::cause)
-    .is_some_and(|cause| cause.downcast_ref::<crate::kernel::routing::AskTimeoutException>().is_some())
+    .is_some_and(|cause| cause.downcast_ref::<AskTimeoutException>().is_some())
 }
 
 #[test]
@@ -211,7 +218,7 @@ fn a_panicking_piped_recipient_does_not_stop_the_next_expiry_or_the_wait() {
   assert_eq!(armed_decisions(), 1, "both recipients are piped before the deadline");
   advance_manual_clock(TIMEOUT);
 
-  let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.is_completed()));
+  let result = panic::catch_unwind(panic::AssertUnwindSafe(|| future.is_completed()));
 
   assert!(matches!(result, Ok(true)), "looking at the ask gets its expiry, not the panic");
   assert_eq!(received.lock().unwrap().len(), 1, "the panic did not stop the next recipient's expiry");
@@ -317,7 +324,7 @@ fn an_ask_past_its_deadline_at_its_systems_termination_expires() {
   drop(observer.terminate());
 }
 
-std::thread_local! {
+thread_local! {
   /// The decisions the keeping timer was handed, on this thread.
   static KEPT: core::cell::RefCell<Vec<TimerDecision>> = const { core::cell::RefCell::new(Vec::new()) };
 }
@@ -329,7 +336,7 @@ const KEEPING: AskTimer = AskTimer { schedule_after: keep, now: before_any_deadl
 
 fn keep(_delay: Duration, decide: TimerDecision) -> TimerCancel {
   KEPT.with(|kept| kept.borrow_mut().push(decide));
-  std::boxed::Box::new(|| {})
+  Box::new(|| {})
 }
 
 fn before_any_deadline() -> Duration {
@@ -341,7 +348,7 @@ fn a_decision_that_runs_after_the_termination_does_not_arm_the_discarded_deadlin
   let mut system = system();
   let mut observer = ActorSystem::new("AskProtocolObserver", Arc::new(ChannelBoundary::new()));
   let responder = system.function_ref("responder", |_: Option<&ActorRef>, _: Message| {});
-  let cause = crate::kernel::routing::AskTimeoutException::new(std::string::String::from("timed out"));
+  let cause = AskTimeoutException::new(String::from("timed out"));
   let future = responder.start_ask_with("responder", AskDeadline::At(TIMEOUT, cause), KEEPING, |replier| {
     responder.tell("question", replier);
   });
@@ -374,8 +381,8 @@ fn a_wait_on_an_ask_without_its_deadline_tells_a_reply_after_its_limit_apart() {
 /// that takes time would.
 struct AdvancesClock(Duration);
 
-impl std::task::Wake for AdvancesClock {
-  fn wake(self: std::sync::Arc<Self>) {
+impl task::Wake for AdvancesClock {
+  fn wake(self: sync::Arc<Self>) {
     advance_manual_clock(self.0);
   }
 }
@@ -389,7 +396,7 @@ fn the_time_an_expiry_takes_at_the_termination_does_not_expire_a_later_pending_a
     let deadline = manual_deadline(TIMEOUT * 2, &responder, "&str");
     responder.start_ask_with("responder", deadline, MANUAL_ASK_TIMER, |replier| responder.tell("question", replier))
   };
-  let waker = std::task::Waker::from(std::sync::Arc::new(AdvancesClock(TIMEOUT * 2)));
+  let waker = task::Waker::from(sync::Arc::new(AdvancesClock(TIMEOUT * 2)));
   first.slot.with(|state| state.register(&waker));
   advance_manual_clock(TIMEOUT);
 

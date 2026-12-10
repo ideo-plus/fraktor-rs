@@ -41,6 +41,7 @@ use fraktor_actor_kernel::kernel::message::Envelope;
 use fraktor_actor_port::supervision::FailureCatcher;
 use serde::Deserialize;
 
+use std::any::Any;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Step {
@@ -136,7 +137,7 @@ impl EventSink for ErrorSink {
     }
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }

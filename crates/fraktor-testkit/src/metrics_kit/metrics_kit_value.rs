@@ -34,6 +34,10 @@ use crate::metrics_kit::{
 #[path = "metrics_kit_value_test.rs"]
 mod tests;
 
+use crate::metrics_kit::KnownOpsInTimespanTimer;
+use core::mem;
+use std::thread;
+
 /// Where the scheduled report thread is in its life.
 enum ReporterThreadState {
   /// The thread is running; its handle is moved out when transitioning to `Joining`.
@@ -92,7 +96,7 @@ impl MetricsKitShared {
   /// Metrics registered after the take stay registered.
   fn take_metrics_for_report(&self) -> Arc<BTreeMap<String, Metric>> {
     let mut state = self.registry.lock().expect("registry lock");
-    let snapshot = Arc::new(std::mem::take(&mut state.metrics));
+    let snapshot = Arc::new(mem::take(&mut state.metrics));
     state.candidates.push(ReportCandidate { snapshot: Arc::clone(&snapshot) });
     snapshot
   }
@@ -140,7 +144,7 @@ impl MetricsKitShared {
     self.stop_condvar.notify_all();
     let mut state = self.reporter_thread.lock().expect("reporter thread lock");
     loop {
-      match core::mem::replace(&mut *state, ReporterThreadState::Joining) {
+      match mem::replace(&mut *state, ReporterThreadState::Joining) {
         | ReporterThreadState::Finished => {
           *state = ReporterThreadState::Finished;
           return;
@@ -212,7 +216,7 @@ fn kind_conflict(key: &MetricKey, existing: &Metric, candidate: &Metric, request
 
 /// Stops its timer when dropped, on a normal return and on a panic alike.
 struct StopOnDrop<'a> {
-  timer: &'a crate::metrics_kit::KnownOpsInTimespanTimer,
+  timer: &'a KnownOpsInTimespanTimer,
 }
 
 impl Drop for StopOnDrop<'_> {
@@ -268,7 +272,7 @@ pub struct MetricsKit {
 impl MetricsKit {
   /// Creates a kit that reports to the standard output.
   pub fn new(settings: MetricsKitSettings) -> Self {
-    Self::with_output(settings, Box::new(std::io::stdout()))
+    Self::with_output(settings, Box::new(io::stdout()))
   }
 
   /// Creates a kit that reports to `output`. The lock `output` takes
@@ -291,7 +295,7 @@ impl MetricsKit {
     });
     if shared.console_reporter.is_some() && shared.scheduled_report_interval > Duration::ZERO {
       let thread_shared = Arc::clone(&shared);
-      let handle = std::thread::spawn(move || loop {
+      let handle = thread::spawn(move || loop {
         let stop_requested = thread_shared.stop_requested.lock().expect("stop lock");
         let (stop_requested, _) = thread_shared
           .stop_condvar
@@ -377,11 +381,11 @@ impl MetricsKit {
       match state.metrics.get(key.as_str()) {
         | Some(Metric::KnownOpsInTimespanTimer(timer)) => timer.clone(),
         | Some(existing) => {
-          let candidate = Metric::KnownOpsInTimespanTimer(crate::metrics_kit::KnownOpsInTimespanTimer::new(ops));
+          let candidate = Metric::KnownOpsInTimespanTimer(KnownOpsInTimespanTimer::new(ops));
           return Err(kind_conflict(key, existing, &candidate, "KnownOpsInTimespanTimer"));
         },
         | None => {
-          let timer = crate::metrics_kit::KnownOpsInTimespanTimer::new(ops);
+          let timer = KnownOpsInTimespanTimer::new(ops);
           state.metrics.insert(key.as_str().to_owned(), Metric::KnownOpsInTimespanTimer(timer.clone()));
           timer
         },

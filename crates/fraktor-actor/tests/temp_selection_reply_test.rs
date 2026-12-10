@@ -35,17 +35,14 @@ use fraktor_testkit::test_kit::TestProbe;
 
 /// Keeps only the path of whoever asked, and replies to it through a
 /// selection when told `"reply"`.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Default)]
 struct PathKeeper {
   asker: Option<ActorPath>,
 }
 
 impl Actor for PathKeeper {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&str>().copied() {
       | Some("reply") => {
         let path = self.asker.take().expect("an ask came first");

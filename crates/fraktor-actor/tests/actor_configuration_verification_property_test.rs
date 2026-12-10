@@ -28,6 +28,9 @@ use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{ActorCreationError, PoolKind, Props, RouterConfig};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 
+use fraktor_actor_kernel::kernel::actor;
+use fraktor_testkit::event_filter::EventFilter;
+use fraktor_testkit::fraktorspec::FraktorSpec;
 fn system() -> ActorSystem {
   let dispatchers = Dispatchers::new(vec![
     DispatcherConfig { id: "balancing-dispatcher".to_string(), kind: DispatcherKind::Balancing },
@@ -131,17 +134,16 @@ fn verification_matches_the_table_for_every_combination() {
 // routees, each of which reports it as unhandled (#269 Stage 1).
 #[test]
 fn router_head_reports_messages_as_unhandled() {
-  let mut spec = fraktor_testkit::fraktorspec::FraktorSpec::new("ActorConfigurationVerificationTable");
-  let props =
-    Props::empty().with_router(fraktor_actor_kernel::kernel::actor::RouterConfig::new(PoolKind::Broadcast, 5));
+  let mut spec = FraktorSpec::new("ActorConfigurationVerificationTable");
+  let props = Props::empty().with_router(actor::RouterConfig::new(PoolKind::Broadcast, 5));
   let head = spec.system_mut().try_actor_of(props, None).expect("the router head is created");
   let dead_letters = spec.system().dead_letters();
   let message = "hello";
-  let filter = fraktor_testkit::event_filter::EventFilter::warning()
+  let filter = EventFilter::warning()
     .with_message(&format!("unhandled message from Actor[{}]: {message}", dead_letters.path()))
     .with_occurrences(5);
   let from = dead_letters.clone();
-  fraktor_testkit::event_filter::EventFilter::intercept(&filter, spec.system_mut(), move || {
+  EventFilter::intercept(&filter, spec.system_mut(), move || {
     head.tell(message, from);
   });
   spec.terminate();

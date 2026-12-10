@@ -37,6 +37,9 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, pick_bool, pick_value, run_mbt, TraceMutant, UnwindCatcher},
 };
 
+use core::any;
+use core::result;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/actor_error_supervision.qnt";
 const SEED: &str = "0x2193";
 const SAMPLES: usize = 120;
@@ -71,7 +74,7 @@ impl FailureCatcher for PanicOverErrorCatcher {
     body();
     RunOutcome::Failed {
       message: Some(String::from("panic over error")),
-      cause_type: core::any::type_name::<&str>(),
+      cause_type: any::type_name::<&str>(),
       payload: Some(Box::new("panic over error")),
     }
   }
@@ -135,7 +138,7 @@ fn make_domain_error(tag: &str) -> Result<(ActorError, &'static str)> {
   match tag {
     | "domainA" => Ok((ActorError::from(DomainErrorA), "domainA")),
     | "domainB" => Ok((ActorError::from(DomainErrorB), "domainB")),
-    | other => Err(std::io::Error::other(format!("unexpected error tag `{other}`")).into()),
+    | other => Err(io::Error::other(format!("unexpected error tag `{other}`")).into()),
   }
 }
 
@@ -226,7 +229,7 @@ impl Driver for ActorErrorSupervisionDriver {
       },
       | "failByPanicStep" => {
         let dp = pick_bool(step, "dp")?;
-        let outcome = run_actor_hook(active_catcher, dp, || -> core::result::Result<(), ActorError> {
+        let outcome = run_actor_hook(active_catcher, dp, || -> result::Result<(), ActorError> {
           panic!("mbt panic");
         });
         self.last_action = "failByPanic";
@@ -248,7 +251,7 @@ impl Driver for ActorErrorSupervisionDriver {
         self.record_outcome(outcome);
       },
       | action => {
-        return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
+        return Err(io::Error::other(format!("unexpected action `{action}`")).into());
       },
     }
     Ok(())

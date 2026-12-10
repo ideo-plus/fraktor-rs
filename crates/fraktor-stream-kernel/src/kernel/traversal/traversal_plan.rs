@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 use super::TraversalStep;
 
 /// Immutable sequence of traversal instructions produced by a completed [`TraversalBuilder`](super::TraversalBuilder).
+use alloc::vec;
 #[derive(Debug, Clone)]
 pub struct Traversal {
   steps: Vec<TraversalStep>,
@@ -45,7 +46,7 @@ impl Traversal {
   #[must_use]
   pub fn empty() -> Self {
     Self {
-      steps: alloc::vec![TraversalStep::PushNotUsed],
+      steps: vec![TraversalStep::PushNotUsed],
       wires: Vec::new(),
       linear_default_offset: -1,
       rewired_first_to: false,

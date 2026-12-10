@@ -31,11 +31,13 @@ use fraktor_actor_port::supervision::RunOutcome;
 /// The failure message is the payload of the panic: `&'static str` and `String`
 /// are read as text, which is how a ported test states the cause it expects. A
 /// panic with any other payload reports no message (`None`).
+use core::any;
+use std::panic;
 pub(crate) struct UnwindCatcher;
 
 impl FailureCatcher for UnwindCatcher {
   fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
-    match std::panic::catch_unwind(AssertUnwindSafe(body)) {
+    match panic::catch_unwind(AssertUnwindSafe(body)) {
       | Ok(()) => RunOutcome::Completed,
       | Err(payload) => RunOutcome::Failed {
         message: panic_message(payload.as_ref()),
@@ -54,12 +56,12 @@ impl FailureCatcher for UnwindCatcher {
 /// inside a `Box<dyn Any + Send>`.
 fn panic_cause_type(payload: &(dyn Any + Send)) -> &'static str {
   if payload.downcast_ref::<&'static str>().is_some() {
-    return core::any::type_name::<&str>();
+    return any::type_name::<&str>();
   }
   if payload.downcast_ref::<String>().is_some() {
-    return core::any::type_name::<String>();
+    return any::type_name::<String>();
   }
-  core::any::type_name::<Box<dyn Any + Send>>()
+  any::type_name::<Box<dyn Any + Send>>()
 }
 
 /// Returns the text a panic payload carries, or `None` when it carries none.

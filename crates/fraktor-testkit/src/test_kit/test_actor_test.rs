@@ -30,6 +30,7 @@ use crate::test_kit::TestActorQueue;
 mod test_actor_ignore_mbt_test;
 
 /// Starts a test actor below `/system` that queues into the returned queue.
+use core::iter;
 fn spawn(system: &ActorSystem, name: &str) -> (ActorRef, Arc<TestActorQueue>) {
   let queue = Arc::new(TestActorQueue::new());
   let actor =
@@ -58,7 +59,7 @@ fn a_filter_that_installs_another_filter_on_the_same_test_actor_applies_it_from_
   actor.tell("judged by the second filter", system.dead_letters());
   system.run_until_idle();
 
-  let kept: Vec<_> = core::iter::from_fn(|| queue.take_next()).map(|received| received.message().clone()).collect();
+  let kept: Vec<_> = iter::from_fn(|| queue.take_next()).map(|received| received.message().clone()).collect();
   assert_eq!(kept.len(), 2, "kept {kept:?}");
   assert!(kept[0] == "judged by the first filter" && kept[1] == "judged by the first filter too", "kept {kept:?}");
 }

@@ -28,6 +28,7 @@ use super::super::FraktorSpec;
 use crate::event_filter::{EventFilter, EventSinkRegistry};
 use crate::tests::{assert_rejected_as_named, pick, run_mbt, Mutant};
 
+use std::io;
 const SPEC: &str = "specs/dead_letter_warning_subscription.qnt";
 const SEED: &str = "0x865";
 const SAMPLES: usize = 48;
@@ -267,7 +268,7 @@ impl Driver for SubscriptionDriver {
       | "init" => self.world = None,
       | "start" => self.world = Some(World::new()),
       | action => {
-        let world = self.world.as_mut().ok_or_else(|| std::io::Error::other("system has not started"))?;
+        let world = self.world.as_mut().ok_or_else(|| io::Error::other("system has not started"))?;
         match action {
           | "publishDirect" => {
             world.publish_direct();
@@ -285,7 +286,7 @@ impl Driver for SubscriptionDriver {
             world.publish_direct();
             world.publish_routed();
           },
-          | action => return Err(std::io::Error::other(format!("unexpected action {action}")).into()),
+          | action => return Err(io::Error::other(format!("unexpected action {action}")).into()),
         }
         world.spec.system_mut().run_until_idle();
       },

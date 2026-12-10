@@ -38,14 +38,12 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Props
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::event::EventStream;
 struct Sink;
 
 impl Actor for Sink {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -61,7 +59,7 @@ enum Seen {
 
 type Log = Arc<Mutex<Vec<Seen>>>;
 
-fn subscribe_collector(system: &mut ActorSystem, stream: fraktor_actor_kernel::kernel::event::EventStream) -> Log {
+fn subscribe_collector(system: &mut ActorSystem, stream: EventStream) -> Log {
   let log: Log = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&log);
   let collector = system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {

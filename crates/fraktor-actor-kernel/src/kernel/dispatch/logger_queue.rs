@@ -35,6 +35,7 @@ use fraktor_actor_port::sync::LockFactory;
 /// drains every remaining message and forwards each [`LogEvent`] whose level
 /// is within the active [`LogLevel`] to the configured [`EventSink`], skipping
 /// out-of-level and non-log messages rather than routing them to dead letters.
+use core::mem;
 pub struct LoggerQueue {
   envelopes: LockCell<VecDeque<Envelope>>,
 }
@@ -107,6 +108,6 @@ impl MessageQueue for LoggerQueue {
   }
 
   fn drain(&self) -> Vec<Envelope> {
-    Vec::from(self.envelopes.with(core::mem::take))
+    Vec::from(self.envelopes.with(mem::take))
   }
 }

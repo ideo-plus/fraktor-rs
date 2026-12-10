@@ -29,6 +29,7 @@ use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::extension::{Extension, ExtensionError, ExtensionId};
 
 /// An extension registered from this crate.
+use fraktor_actor_kernel::library_extension;
 struct RegisteredHere;
 
 impl Extension for RegisteredHere {}
@@ -44,7 +45,7 @@ impl ExtensionId for RegisteredHereId {
   }
 }
 
-fraktor_actor_kernel::library_extension!(RegisteredHereId);
+library_extension!(RegisteredHereId);
 
 #[test]
 fn a_registration_from_another_crate_reaches_a_new_system() {

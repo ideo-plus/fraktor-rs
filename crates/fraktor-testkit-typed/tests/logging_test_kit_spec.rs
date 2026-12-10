@@ -27,13 +27,15 @@ use fraktor_actor_typed::logging::LogLevel;
 use fraktor_testkit_typed::logging_test_kit::{LoggingEvent, LoggingTestKit};
 
 /// `AnError`.
+use std::any;
+use std::thread;
 struct AnError;
 
 /// `AnotherError`.
 struct AnotherError;
 
 fn logger_name() -> &'static str {
-  std::any::type_name::<LoggingEvent>()
+  any::type_name::<LoggingEvent>()
 }
 
 /// An event logged now on this thread, as the original builds each one with
@@ -41,7 +43,7 @@ fn logger_name() -> &'static str {
 fn event(level: LogLevel, message: &str) -> LoggingEvent {
   let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is after the epoch").as_millis();
   LoggingEvent::new(level, logger_name(), message)
-    .with_thread_name(std::thread::current().name().unwrap_or_default())
+    .with_thread_name(thread::current().name().unwrap_or_default())
     .with_time_stamp(i64::try_from(now).expect("the time fits"))
 }
 

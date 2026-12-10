@@ -29,6 +29,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 enum Action {
@@ -101,11 +102,7 @@ impl DeadLetterSuppression for SentSuppressed {}
 struct RecordingActor(Arc<Mutex<Vec<i64>>>);
 
 impl Actor for RecordingActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(sent) = message.downcast_ref::<Sent>() {
       self.0.lock().unwrap().push(sent.id);
     } else if let Some(sent) = message.downcast_ref::<SentSuppressed>() {

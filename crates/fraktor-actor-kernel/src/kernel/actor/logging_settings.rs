@@ -29,6 +29,7 @@ use crate::kernel::actor::logging::LogLevel;
 /// value, which
 /// [`ActorSystem::with_setup`](crate::kernel::actor::actor_system::ActorSystem::with_setup)
 /// reads before any actor starts.
+use crate::kernel::actor::setup::Setup;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LoggingSettings {
   log_level: LogLevel,
@@ -36,7 +37,7 @@ pub struct LoggingSettings {
   logger_startup_timeout: Duration,
 }
 
-impl crate::kernel::actor::setup::Setup for LoggingSettings {}
+impl Setup for LoggingSettings {}
 
 impl Default for LoggingSettings {
   fn default() -> Self {

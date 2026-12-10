@@ -35,6 +35,9 @@ use fraktor_actor_kernel::kernel::actor::{
 };
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
+use std::thread;
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<String>>>);
 
@@ -54,24 +57,17 @@ struct Leaf {
 }
 
 impl Actor for Leaf {
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.log.push(format!("{}:pre_start", self.name));
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.log.push(format!("{}:post_stop", self.name));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.log.push(format!("{}:{text}", self.name));
     };
@@ -86,26 +82,19 @@ struct Guardian {
 }
 
 impl Actor for Guardian {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.log.push("guardian:pre_start");
     let log = self.log.clone();
     context.actor_of(Props::new(move || Leaf { name: "child", log: log.clone() }), "child").expect("a free child name");
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.log.push("guardian:post_stop");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&'static str>() {
       | Some(&"stop") => {
         let me = context.self_ref();
@@ -282,19 +271,12 @@ struct Ticking {
 }
 
 impl Actor for Ticking {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.self_ref().tell("tick", context.self_ref());
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     *self.ticks.lock().expect("ticks lock") += 1;
     context.self_ref().tell("tick", context.self_ref());
     Ok(())
@@ -391,18 +373,14 @@ fn a_test_actor_attaches_to_the_provided_guardian_before_the_system_is_driven() 
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
 
-fn guardian_on_mailbox(mailbox: &str) -> std::thread::Result<ActorSystem> {
+fn guardian_on_mailbox(mailbox: &str) -> thread::Result<ActorSystem> {
   let props = Props::new(|| Idle).with_mailbox(mailbox);
-  std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+  panic::catch_unwind(panic::AssertUnwindSafe(move || {
     ActorSystem::with_guardian("GuardianMailbox", Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty(), props)
   }))
 }

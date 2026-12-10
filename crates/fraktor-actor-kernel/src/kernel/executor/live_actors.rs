@@ -37,6 +37,7 @@ use fraktor_actor_port::sync::LockFactory;
 mod tests;
 
 /// The smallest size of the `/temp` table at which a registration sweeps it.
+use core::mem;
 #[cfg(feature = "blocking-api")]
 const TEMP_SWEEP_MIN: usize = 64;
 
@@ -501,7 +502,7 @@ impl ActorTree {
 
   /// Forgets every actor and child record, for a system that terminates.
   pub(crate) fn clear(&self) {
-    let cleared = self.state.with(core::mem::take);
+    let cleared = self.state.with(mem::take);
     drop(cleared);
   }
 }

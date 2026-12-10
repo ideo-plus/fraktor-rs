@@ -25,6 +25,7 @@ use crate::kernel::message::Message;
 /// the actor that sent it, and the actor that did not handle it. Pekko's event
 /// stream publishes it on the `UnhandledMessage` channel, where a logger can
 /// turn it into a debug event.
+use core::any::Any;
 #[derive(Clone)]
 pub struct UnhandledMessage {
   message: Message,
@@ -34,7 +35,7 @@ pub struct UnhandledMessage {
 
 impl UnhandledMessage {
   /// Creates the report of `message`, sent by `sender` to `recipient`.
-  pub fn new<M: core::any::Any + Send + Sync>(message: M, sender: ActorRef, recipient: ActorRef) -> Self {
+  pub fn new<M: Any + Send + Sync>(message: M, sender: ActorRef, recipient: ActorRef) -> Self {
     Self { message: Message::new(message), sender, recipient }
   }
 

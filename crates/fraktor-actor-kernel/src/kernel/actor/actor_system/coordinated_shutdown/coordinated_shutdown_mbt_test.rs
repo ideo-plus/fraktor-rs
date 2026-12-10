@@ -52,6 +52,7 @@ use crate::kernel::sync::Arc;
 use crate::kernel::tests::{pick_bool, pick_i64, run_mbt};
 
 /// One tick of the model.
+use std::io;
 const TICK: Duration = Duration::from_millis(100);
 
 const PHASES: [&str; 3] = ["a", "b", "c"];
@@ -264,7 +265,7 @@ impl ShutdownDriver {
       | "complete" => self.complete(int(0), flag(1)),
       | "tick" => self.tick(),
       | "drive" => self.drive(),
-      | action => return Err(std::io::Error::other(format!("unknown shutdown action: {action}")).into()),
+      | action => return Err(io::Error::other(format!("unknown shutdown action: {action}")).into()),
     }
     Ok(())
   }
@@ -346,7 +347,7 @@ impl Driver for ShutdownDriver {
       | "complete" => self.complete(pick_i64(step, "id")?, pick_bool(step, "succeeded")?),
       | "tick" => self.tick(),
       | "drive" => self.drive(),
-      | action => return Err(std::io::Error::other(format!("unknown shutdown action: {action}")).into()),
+      | action => return Err(io::Error::other(format!("unknown shutdown action: {action}")).into()),
     }
     Ok(())
   }

@@ -39,6 +39,7 @@ use fraktor_actor_port::dns::NameserverAddressError;
 ///
 /// Mirrors the failures the original `class DnsSettings` raises while resolving
 /// its fields, keeping the evaluation order so the first failure wins.
+use core::error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DnsSettingsError {
   /// A single name server address did not parse.
@@ -70,8 +71,8 @@ impl fmt::Display for DnsSettingsError {
   }
 }
 
-impl core::error::Error for DnsSettingsError {
-  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+impl error::Error for DnsSettingsError {
+  fn source(&self) -> Option<&(dyn error::Error + 'static)> {
     match self {
       | Self::InvalidNameserver(error) => Some(error),
       | _ => None,

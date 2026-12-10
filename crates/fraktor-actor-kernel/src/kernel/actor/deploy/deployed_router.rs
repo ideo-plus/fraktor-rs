@@ -31,6 +31,8 @@ use crate::kernel::sync::Arc;
 /// existing [`RouterConfig`](crate::kernel::actor::RouterConfig) of
 /// #194 is a narrower shape kept for verification and is not changed;
 /// the two are left to be unified in a later issue.
+use alloc::string::String;
+use alloc::vec::Vec;
 #[derive(Clone, PartialEq, Debug)]
 pub enum DeployedRouter {
   /// `router = from-code`. Mirrors `NoRouter`.
@@ -53,7 +55,7 @@ pub enum DeployedRouter {
     /// The kind of group.
     kind: GroupKind,
     /// The routee paths, from the section's `routees.paths`.
-    paths: alloc::vec::Vec<alloc::string::String>,
+    paths: Vec<String>,
   },
   /// A router the user writes, created by the function registered
   /// under the section's name. Mirrors a `CustomRouterConfig`.

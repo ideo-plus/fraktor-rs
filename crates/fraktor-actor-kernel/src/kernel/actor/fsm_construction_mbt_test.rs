@@ -60,6 +60,9 @@ use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::{assert_rejects_mutants, run_mbt, TraceMutant};
 
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/fsm_construction.qnt";
 const TEST_NAME: &str = "fsm_construction_matches_quint_spec";
 const SEED: &str = "0x1209";
@@ -171,10 +174,7 @@ struct Wrapper {
 }
 
 impl Actor for Wrapper {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
     self.fsm.pre_start(context)?;
     if self.initialize_in_pre_start {
       self.fsm.initialize();
@@ -182,18 +182,11 @@ impl Actor for Wrapper {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     self.fsm.receive(context, message)
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
     self.fsm.post_stop_with_context(context)
   }
 }
@@ -283,7 +276,7 @@ impl Action {
       | "start" => Self::Start,
       | "message" => Self::Message,
       | "stop" => Self::Stop,
-      | action => return Err(std::io::Error::other(format!("unexpected action `{action}`")).into()),
+      | action => return Err(io::Error::other(format!("unexpected action `{action}`")).into()),
     })
   }
 }

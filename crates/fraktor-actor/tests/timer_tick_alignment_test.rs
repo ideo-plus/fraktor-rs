@@ -38,6 +38,8 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::Clock;
 
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const TICK: Duration = Duration::from_millis(10);
 
 #[derive(Clone)]
@@ -78,21 +80,14 @@ struct ReceiveTimeoutRecorder {
 }
 
 impl Actor for ReceiveTimeoutRecorder {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if let Some(setting) = self.initial {
       context.set_receive_timeout(setting);
     };
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&setting) = message.downcast_ref::<ReceiveTimeoutSetting>() {
       context.set_receive_timeout(setting);
     } else if message.is::<ReceiveTimeout>() {
@@ -585,11 +580,7 @@ fn receive_timeout_starts_the_shared_phase_before_the_scheduler_ticks_and_the_cl
 fn observe_short_fixed_rate(bounded: bool, stop_on_first: bool) -> ([u64; 5], usize) {
   let mut settings = DispatchSettings::new();
   let mailbox = "pekko.actor.mailbox.bounded-deque-based";
-  settings.define_mailbox(
-    mailbox,
-    MailboxDefinition::bounded(2, 2)
-      .with_push_timeout(fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout::ZERO),
-  );
+  settings.define_mailbox(mailbox, MailboxDefinition::bounded(2, 2).with_push_timeout(PushTimeout::ZERO));
   let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK)).with_setup(settings);
   let mut system = ActorSystem::with_setup("ShortFixedRate", Arc::new(ChannelBoundary::new()), setup);
   let clock = ControlledClock::new(Duration::ZERO);

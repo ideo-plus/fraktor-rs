@@ -23,6 +23,8 @@ use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::actor_path::RootActorPath;
 use crate::kernel::actor::address::Address;
 
+use crate::kernel::sync::Weak;
+use core::time::Duration;
 struct SilentBoundary;
 
 impl ShardBoundary for SilentBoundary {
@@ -32,7 +34,7 @@ impl ShardBoundary for SilentBoundary {
     None
   }
 
-  fn poll_within(&self, _max: core::time::Duration) -> Option<Envelope> {
+  fn poll_within(&self, _max: Duration) -> Option<Envelope> {
     None
   }
 
@@ -140,7 +142,7 @@ fn a_detached_noop_keeps_the_identity_and_path_over_a_separate_delivery() {
 impl ActorRef {
   /// Returns a weak handle to the actor's mailbox, for a test that the
   /// mailbox goes away.
-  pub(crate) fn mailbox_weak(&self) -> crate::kernel::sync::Weak<Mailbox<ActorCell>> {
+  pub(crate) fn mailbox_weak(&self) -> Weak<Mailbox<ActorCell>> {
     Arc::downgrade(self.mailbox_endpoint().unwrap_or_else(|| panic!("{self:?} has no mailbox")))
   }
 

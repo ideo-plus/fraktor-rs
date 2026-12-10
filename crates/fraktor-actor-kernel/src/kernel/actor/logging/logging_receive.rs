@@ -29,6 +29,7 @@ use crate::kernel::message::Message;
 ///
 /// Stands for `DummyClassForStringSources`, the class
 /// `LogSource.fromAnyRef` gives a `String` source.
+use alloc::format;
 const STRING_SOURCE_LOG_CLASS: i32 = 0;
 
 /// A receive that publishes a log event for each message before it is
@@ -109,7 +110,7 @@ impl LoggingReceive {
     if stream.log_level().is_none_or(|level| level < self.log_level) {
       return;
     }
-    let text = alloc::format!(
+    let text = format!(
       "received {} message {} from {}{}",
       if handled { "handled" } else { "unhandled" },
       message.display_text(),

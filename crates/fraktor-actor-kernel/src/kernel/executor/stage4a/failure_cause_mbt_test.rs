@@ -58,6 +58,12 @@ use crate::kernel::{
   sync::Arc,
 };
 
+use crate::kernel::actor::supervision;
+use crate::kernel::actor::supervision::ActorError;
+use alloc::format;
+use alloc::vec;
+#[cfg(test)]
+use std::panic;
 #[derive(Debug, Deserialize)]
 struct Step {
   action: String,
@@ -228,7 +234,7 @@ fn sender_number(shared: &Shared, sender: &ActorRef) -> Option<i64> {
 }
 
 fn raise(shared: &Shared) -> ! {
-  std::panic::panic_any(Token(next_value(shared)))
+  panic::panic_any(Token(next_value(shared)))
 }
 
 fn token(cause: Option<&FailureCause>) -> i64 {
@@ -261,11 +267,7 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message == "fail" {
       raise(&self.shared);
     };
@@ -276,9 +278,9 @@ impl Actor for Child {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &crate::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     let sender = context.sender();
     if let Some(number) = sender_number(&self.shared, &sender) {
       self.shared.lock().child_pre_replies.push(number);
@@ -288,10 +290,7 @@ impl Actor for Child {
   }
 
   /// Ticket669Spec's `postStop`: answers the sender of the failing message.
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let sender = context.sender();
     if let Some(number) = sender_number(&self.shared, &sender) {
       self.shared.lock().child_post_stop_replies.push(number);
@@ -300,11 +299,7 @@ impl Actor for Child {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    reason: &FailureCause,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, reason: &FailureCause) -> Result<(), ActorError> {
     let ok = {
       let mut script = self.shared.lock();
       script.child_post_restart.push(observed(reason));
@@ -324,10 +319,7 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if context.child("c").is_none() {
       let shared = self.shared.clone();
       let child = context.actor_of(Props::new(move || Child { shared: shared.clone() }), "c").expect("start the child");
@@ -336,28 +328,20 @@ impl Actor for Parent {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &crate::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    reason: &FailureCause,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, reason: &FailureCause) -> Result<(), ActorError> {
     self.shared.lock().parent_post_restart.push(observed(reason));
     Ok(())
   }
@@ -448,7 +432,7 @@ fn replay<'a>(run: &str, steps: &'a [Step]) -> Result<(), Rejection<'a>> {
       // The failing message comes from a sender numbered as the model numbers
       // it: the value the failure raises.
       let number = shared.lock().next_value;
-      let sender = system.function_ref(&alloc::format!("s{number}"), |_: Option<&ActorRef>, _: Message| {});
+      let sender = system.function_ref(&format!("s{number}"), |_: Option<&ActorRef>, _: Message| {});
       shared.lock().senders.push((number, sender.clone()));
       child.tell("fail", sender);
       system.run_until_idle();
@@ -498,7 +482,7 @@ fn failure_cause_replay_rejects_each_broken_mode() {
       &Rejection {
         index: 3,
         action: "restartChild(true)",
-        difference: Difference::ParentDecider { model: alloc::vec![thrown(0)], system: alloc::vec![thrown(1)] },
+        difference: Difference::ParentDecider { model: vec![thrown(0)], system: vec![thrown(1)] },
       },
     )],
   );
@@ -511,8 +495,8 @@ fn failure_cause_replay_rejects_each_broken_mode() {
         index: 5,
         action: "stopChild",
         difference: Difference::ParentDecider {
-          model: alloc::vec![thrown(1), Cause { kind: Kind::PostRestart, value: 2, original: 0 }],
-          system: alloc::vec![thrown(1), Cause { kind: Kind::PostRestart, value: 2, original: 1 }],
+          model: vec![thrown(1), Cause { kind: Kind::PostRestart, value: 2, original: 0 }],
+          system: vec![thrown(1), Cause { kind: Kind::PostRestart, value: 2, original: 1 }],
         },
       },
     )],
@@ -525,7 +509,7 @@ fn failure_cause_replay_rejects_each_broken_mode() {
       &Rejection {
         index: 3,
         action: "restartChild(true)",
-        difference: Difference::ChildPostRestart { model: alloc::vec![thrown(0)], system: alloc::vec![thrown(1)] },
+        difference: Difference::ChildPostRestart { model: vec![thrown(0)], system: vec![thrown(1)] },
       },
     )],
   );
@@ -539,7 +523,7 @@ fn failure_cause_replay_rejects_each_broken_mode() {
       &Rejection {
         index: 3,
         action: "restartChild(true)",
-        difference: Difference::ChildPreRestartReplies { model: alloc::vec![0], system: alloc::vec![1] },
+        difference: Difference::ChildPreRestartReplies { model: vec![0], system: vec![1] },
       },
     )],
   );
@@ -551,7 +535,7 @@ fn failure_cause_replay_rejects_each_broken_mode() {
       &Rejection {
         index: 3,
         action: "stopChild",
-        difference: Difference::ChildPostStopReplies { model: alloc::vec![0], system: alloc::vec![1] },
+        difference: Difference::ChildPostStopReplies { model: vec![0], system: vec![1] },
       },
     )],
   );

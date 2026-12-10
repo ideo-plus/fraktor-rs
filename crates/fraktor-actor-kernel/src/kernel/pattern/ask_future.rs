@@ -43,6 +43,7 @@ mod tests;
 /// uses a temporary function reference as the sender and stores the reply in a
 /// slot that the waiting thread observes. The kernel's ask protocol keeps the
 /// slot; this type is the user's handle on it.
+use core::any::Any;
 pub struct AskFuture {
   handle: AskHandle,
 }
@@ -125,7 +126,7 @@ impl ActorRef {
   /// resolved to no actor, or a stopped actor) still gets the message, with
   /// no sender to reply to, and the ask fails at once with
   /// [`AskError::AskTimedOut`].
-  pub fn ask<M: core::any::Any + Send + Sync>(&self, message: M) -> AskFuture {
+  pub fn ask<M: Any + Send + Sync>(&self, message: M) -> AskFuture {
     let message = Message::new(message);
     if self.is_terminated() {
       return self.ask_terminated(message);
@@ -143,7 +144,7 @@ impl ActorRef {
   /// [`NonPositiveAskTimeoutError`] without sending the question, unless the
   /// recipient has already been terminated, which fails it as
   /// [`ask`](Self::ask) does.
-  pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
+  pub fn ask_with_timeout<M: Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
     let message = Message::new(message);
     if self.is_terminated() {
       return self.ask_terminated(message);
@@ -177,7 +178,7 @@ impl ActorSelection {
   /// Mirrors `org.apache.pekko.pattern.AskableActorSelection.?`: a temporary
   /// reply handle is passed as the sender to [`ActorSelection::tell`], and the
   /// returned future completes when the first matching actor replies.
-  pub fn ask<M: core::any::Any + Send + Sync>(&self, message: M) -> AskFuture {
+  pub fn ask<M: Any + Send + Sync>(&self, message: M) -> AskFuture {
     AskFuture::new(self.anchor().start_ask_with(
       &self.temp_name_prefix(),
       AskDeadline::Unspecified,
@@ -200,7 +201,7 @@ impl ActorSelection {
   /// system and expires at its deadline.
   /// A deadline beyond the range of the wait clock does not expire within the
   /// clock's range. Each caller's waiting limit still applies.
-  pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
+  pub fn ask_with_timeout<M: Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
     let message = Message::new(message);
     let message_type = message.payload_type_name();
     if timeout.duration().is_zero() {

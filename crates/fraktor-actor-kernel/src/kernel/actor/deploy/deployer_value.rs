@@ -56,6 +56,7 @@ mod tests;
 /// deployer is consulted when an actor that is not a router is created:
 /// the dispatcher and mailbox of the deployment found for the actor's
 /// path override the ones in its `Props`.
+use alloc::format;
 #[derive(Clone, Debug, Default)]
 pub struct Deployer {
   index: WildcardIndex<Deploy>,
@@ -141,7 +142,7 @@ impl Deployer {
     let elements = split_deployment_path(&deploy.path);
     for element in &elements {
       if element.is_empty() {
-        return Err(DeployError::InvalidName(InvalidActorNameException::invalid_name(alloc::format!(
+        return Err(DeployError::InvalidName(InvalidActorNameException::invalid_name(format!(
           "Actor name in deployment [{}] must not be empty",
           deploy.path
         ))));

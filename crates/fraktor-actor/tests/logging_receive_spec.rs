@@ -38,16 +38,13 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_actor_ref::{TestActorRef, CALLING_THREAD_DISPATCHER_ID};
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 struct TestLogActor;
 
 impl Actor for TestLogActor {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -241,11 +238,7 @@ fn debug_probe(system: &mut ActorSystem) -> TestProbe {
 struct LoggedActor(Box<dyn Receive>);
 
 impl Actor for LoggedActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.0.receive(context, message);
     Ok(())
   }
@@ -295,11 +288,7 @@ fn logging_receive_must_decorate_a_receive() {
 struct SwitchingActor(Box<dyn Receive>);
 
 impl Actor for SwitchingActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&str>() == Some(&"becomenull") {
       let mut switched = ReceiveUnit;
       context.push_behavior(move |context, message| {
@@ -372,19 +361,12 @@ struct DiagnosticReceive {
 }
 
 impl Actor for DiagnosticReceive {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.receive = Some(LoggingReceive::apply(context, Box::new(Hello)));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.receive.as_mut().unwrap().receive(context, message);
     Ok(())
   }

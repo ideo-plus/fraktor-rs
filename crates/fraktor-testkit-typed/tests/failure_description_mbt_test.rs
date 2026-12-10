@@ -39,6 +39,7 @@ use fraktor_actor_typed::behavior::{Behavior, Behaviors};
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, TestException};
 use serde::Deserialize;
 
+use std::mem;
 #[derive(Deserialize)]
 struct Row {
   action: String,
@@ -102,7 +103,7 @@ fn described(kit: &ActorTestKit, kind: &str) -> bool {
   actor.tell(());
   system.run_until_idle();
   kit.system().classic().event_stream().unsubscribe_all(Some(listener));
-  let logged = std::mem::take(&mut *logged.lock().expect("lock logged"));
+  let logged = mem::take(&mut *logged.lock().expect("lock logged"));
   assert_eq!(logged.len(), 1, "one Error for the failure of {kind}: {logged:?}");
   let (message, cause_name) = &logged[0];
   let is_described = !text.is_empty() && message == text && cause_name.as_deref() == Some(name);

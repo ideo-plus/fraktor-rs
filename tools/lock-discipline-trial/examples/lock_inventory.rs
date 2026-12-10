@@ -15,6 +15,8 @@ use std::{
   path::{Path, PathBuf},
 };
 
+use std::collections::BTreeSet;
+use std::io;
 #[derive(Default)]
 struct Row {
   path: String,
@@ -47,7 +49,7 @@ fn scan(root: &Path, path: &Path) -> Option<Row> {
   let lines = code_lines(&text);
   let uses_spin_mutex = lines.iter().any(|line| line.contains("use spin::Mutex"));
   let has_cell = lines.iter().any(|line| line.contains("LockCell<"));
-  let mut locking_fns = std::collections::BTreeSet::new();
+  let mut locking_fns = BTreeSet::new();
   let mut row = Row { path: path.strip_prefix(root).ok()?.display().to_string(), ..Row::default() };
   for (at, line) in lines.iter().enumerate() {
     row.spin_mutex_mentions_on(line);
@@ -166,5 +168,5 @@ fn main() {
       total(|row| row.pub_locking_fns)
     ));
   }
-  std::io::Write::write_all(&mut std::io::stdout(), out.as_bytes()).expect("stdout");
+  io::Write::write_all(&mut io::stdout(), out.as_bytes()).expect("stdout");
 }

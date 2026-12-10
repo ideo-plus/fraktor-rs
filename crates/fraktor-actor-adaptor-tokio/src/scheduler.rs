@@ -30,6 +30,9 @@ mod tests;
 
 /// The shortest sleep between two steps, so a wheel that reports no wait does
 /// not spin the task.
+use std::panic;
+use tokio::task::spawn_blocking;
+use tokio::time::timeout;
 const MIN_SLEEP: Duration = Duration::from_millis(1);
 
 /// Drives a scheduler's wheel on a task of a tokio runtime, through the
@@ -99,18 +102,16 @@ impl Drop for TokioTickDriver {
 async fn drive(scheduler: Arc<dyn SchedulerTick>, stop: Arc<Notify>) {
   while !scheduler.is_closed() {
     let wheel = Arc::clone(&scheduler);
-    let step =
-      tokio::task::spawn_blocking(move || if wheel.is_closed() { TickOutcome::Stopped } else { wheel.next_tick() })
-        .await;
+    let step = spawn_blocking(move || if wheel.is_closed() { TickOutcome::Stopped } else { wheel.next_tick() }).await;
     let outcome = match step {
       | Ok(outcome) => outcome,
-      | Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+      | Err(error) if error.is_panic() => panic::resume_unwind(error.into_panic()),
       | Err(_) => break,
     };
     match outcome {
       | TickOutcome::Advanced => {},
       | TickOutcome::Sleep(duration) => {
-        if scheduler.is_closed() || tokio::time::timeout(duration.max(MIN_SLEEP), stop.notified()).await.is_ok() {
+        if scheduler.is_closed() || timeout(duration.max(MIN_SLEEP), stop.notified()).await.is_ok() {
           break;
         }
       },

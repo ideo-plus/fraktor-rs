@@ -35,6 +35,8 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::any::Any;
 const SYSTEM_NAME: &str = "EscalateSupervisionReplay";
 const GUARDIAN_FAILED: &str = "guardian failed, shutting down system";
 
@@ -153,11 +155,7 @@ struct SpawnC;
 struct Child;
 
 impl Actor for Child {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "c failed");
     Ok(())
   }
@@ -169,11 +167,7 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<SpawnC>().is_some() {
       let child = context.actor_of(Props::new(|| Child), "c").expect("p starts c");
       *self.child.lock().unwrap() = Some(child);
@@ -237,7 +231,7 @@ impl EventSink for EventLog {
     self.events.lock().unwrap().push(recorded);
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }

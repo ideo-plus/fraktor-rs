@@ -20,6 +20,7 @@ use std::panic::{self, AssertUnwindSafe};
 use super::PriorityBackingQueue;
 use crate::kernel::collections::bounded_blocking_queue::BackingQueue;
 
+use core::iter;
 fn queue_of(values: &[u32]) -> PriorityBackingQueue<u32> {
   let mut queue = PriorityBackingQueue::stable();
   for value in values {
@@ -36,7 +37,7 @@ fn a_removal_whose_predicate_panics_keeps_the_elements() {
   }));
   assert!(removal.is_err());
   assert_eq!(queue.size(), 3, "a panicking predicate must not drop the elements");
-  let drained: Vec<u32> = core::iter::from_fn(|| queue.poll()).collect();
+  let drained: Vec<u32> = iter::from_fn(|| queue.poll()).collect();
   assert_eq!(drained, [1, 2, 3], "the heap order holds after the panic");
 }
 

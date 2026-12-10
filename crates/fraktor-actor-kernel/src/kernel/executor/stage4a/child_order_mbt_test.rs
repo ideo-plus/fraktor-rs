@@ -40,6 +40,16 @@ use serde::Deserialize;
 use super::{one_restart_for_all, Siblings};
 use crate::kernel::tests::{assert_all_rejected, rejected_as_named};
 
+#[cfg(test)]
+use std::env;
+#[cfg(test)]
+use std::fs;
+#[cfg(test)]
+use std::io;
+#[cfg(test)]
+use std::path;
+#[cfg(test)]
+use std::process;
 const MAIN: &str = "child_order";
 const SEED: &str = "0x333";
 // Swaps the name order for the registration order [b, a].
@@ -91,7 +101,7 @@ impl ChildOrderDriver {
   }
 
   fn decide(&mut self) -> Result {
-    let siblings = self.siblings.as_mut().ok_or_else(|| std::io::Error::other("step before init"))?;
+    let siblings = self.siblings.as_mut().ok_or_else(|| io::Error::other("step before init"))?;
     let failed = match self.failing {
       | Failing::A => siblings.a.clone(),
       | Failing::B => siblings.b.clone(),
@@ -103,12 +113,12 @@ impl ChildOrderDriver {
     let granted = match (recreated, terminated) {
       | (2, 0) => true,
       | (0, 2) => false,
-      | _ => return Err(std::io::Error::other(format!("neither a restart nor a stop of both: {sends:?}")).into()),
+      | _ => return Err(io::Error::other(format!("neither a restart nor a stop of both: {sends:?}")).into()),
     };
     siblings.system.run_until_idle();
     let stopped = [&siblings.a, &siblings.b].map(|child| siblings.system.is_actor_terminated(child));
     if stopped != [!granted; 2] {
-      return Err(std::io::Error::other(format!("granted={granted} but terminated (a, b)={stopped:?}")).into());
+      return Err(io::Error::other(format!("granted={granted} but terminated (a, b)={stopped:?}")).into());
     }
     self.observed = ChildOrderState::new(self.observed.round + 1, counts, granted);
     Ok(())
@@ -128,15 +138,15 @@ impl Driver for ChildOrderDriver {
     match step.action_taken.as_str() {
       | "init" => self.init(),
       | "step" => self.decide()?,
-      | action => return Err(std::io::Error::other(format!("unexpected action `{action}`")).into()),
+      | action => return Err(io::Error::other(format!("unexpected action `{action}`")).into()),
     }
     self.replayed.borrow_mut().push(self.observed.clone());
     Ok(())
   }
 }
 
-fn design_spec() -> std::path::PathBuf {
-  std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/fraktor-actor/specs/child_order.qnt")
+fn design_spec() -> path::PathBuf {
+  path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/fraktor-actor/specs/child_order.qnt")
 }
 
 // The model's whole trace: both permitted at round 1, then a refused first
@@ -156,42 +166,42 @@ static NEXT_MUTANT: AtomicUsize = AtomicUsize::new(0);
 // other's copy, and quint still takes `child_order` as the main module.
 // Dropping it removes only that directory.
 struct Mutant {
-  dir: std::path::PathBuf,
+  dir: path::PathBuf,
 }
 
 impl Mutant {
   fn new(variant: &str, (from, to): (&str, &str)) -> Self {
-    let source = std::fs::read_to_string(design_spec()).expect("the design model is readable");
+    let source = fs::read_to_string(design_spec()).expect("the design model is readable");
     assert_eq!(source.matches(from).count(), 1, "the {variant} mutation applies exactly once");
     let call = NEXT_MUTANT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("fraktor-child-order-{}-{call}-{variant}", std::process::id()));
-    std::fs::create_dir(&dir).expect("a new directory for this mutant");
+    let dir = env::temp_dir().join(format!("fraktor-child-order-{}-{call}-{variant}", std::process::id()));
+    fs::create_dir(&dir).expect("a new directory for this mutant");
     let mutant = Self { dir };
-    std::fs::write(mutant.spec(), source.replacen(from, to, 1)).expect("the mutant is written");
+    fs::write(mutant.spec(), source.replacen(from, to, 1)).expect("the mutant is written");
     mutant
   }
 
-  fn spec(&self) -> std::path::PathBuf {
+  fn spec(&self) -> path::PathBuf {
     self.dir.join("child_order.qnt")
   }
 }
 
 impl Drop for Mutant {
   fn drop(&mut self) {
-    let _ = std::fs::remove_dir_all(&self.dir);
+    let _ = fs::remove_dir_all(&self.dir);
   }
 }
 
 // Replays one trace of `spec` on the real executor and returns quint-connect's
 // verdict with every state the driver observed, in order.
-fn replay(spec: &std::path::Path, failing: Failing) -> (Result, Vec<ChildOrderState>) {
+fn replay(spec: &path::Path, failing: Failing) -> (Result, Vec<ChildOrderState>) {
   let replayed = Rc::new(RefCell::new(Vec::new()));
   let result = run_test(ChildOrderDriver::new(failing, Rc::clone(&replayed)), config(spec, failing));
   let replayed = replayed.take();
   (result, replayed)
 }
 
-fn config(spec: &std::path::Path, failing: Failing) -> Config<RunConfig> {
+fn config(spec: &path::Path, failing: Failing) -> Config<RunConfig> {
   Config {
     test_name: format!("child_order {} failing {failing:?}", spec.display()),
     gen_config: RunConfig {
@@ -229,8 +239,8 @@ fn assert_rust_rejects(variant: &str, mutation: (&str, &str)) {
 
 // quint's exit code, and whether it reported `history` as violated. Exit code
 // 1 alone also covers a missing or broken spec.
-fn quint_history(spec: &std::path::Path) -> (Option<i32>, bool) {
-  let output = std::process::Command::new("quint")
+fn quint_history(spec: &path::Path) -> (Option<i32>, bool) {
+  let output = process::Command::new("quint")
     .arg("run")
     .arg(spec)
     .args(["--main", MAIN, "--invariant=history", "--max-steps=2", "--max-samples=1", "--seed=333", "--verbosity=0"])

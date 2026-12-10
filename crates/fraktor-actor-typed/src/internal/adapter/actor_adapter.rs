@@ -17,7 +17,11 @@
 //! The kernel actor that runs a typed behavior.
 
 use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
-use core::{any::Any, convert::Infallible};
+use core::{
+  any::{Any, TypeId},
+  convert::Infallible,
+  mem,
+};
 
 use fraktor_actor_kernel::kernel::{
   actor::{
@@ -180,9 +184,7 @@ impl<T: Send + 'static> ActorAdapter<T> {
       .message_adapters
       .iter()
       .find(|(ty, _)| *ty == message_type)
-      .or_else(|| {
-        self.state.message_adapters.iter().find(|(ty, _)| *ty == core::any::TypeId::of::<Box<dyn Any + Send>>())
-      })
+      .or_else(|| self.state.message_adapters.iter().find(|(ty, _)| *ty == TypeId::of::<Box<dyn Any + Send>>()))
       .map(|(_, f)| Arc::clone(f));
     if let Some(adapt) = adapter {
       let adapted = adapt(payload);
@@ -281,7 +283,7 @@ impl<T: Send + 'static> ActorAdapter<T> {
   fn drain_pending_supervisor_signals(&mut self, classic: &mut ClassicActorContext<'_>) -> Result<(), ActorError> {
     let signals = {
       let mut guard = self.state.pending_supervisor_signals.lock();
-      core::mem::take(&mut *guard)
+      mem::take(&mut *guard)
     };
     for signal in signals {
       self.handle_supervisor_signal(classic, signal)?;

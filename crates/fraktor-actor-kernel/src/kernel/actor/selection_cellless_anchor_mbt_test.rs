@@ -65,6 +65,10 @@ use crate::kernel::{
   tests::{assert_all_rejected, rejected_as_named, run_mbt, ChannelBoundary},
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
+use core::time;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/selection_cellless_anchor.qnt";
 const SEED: &str = "0x1919";
 const SAMPLES: usize = 60;
@@ -86,21 +90,14 @@ struct Tagged {
 }
 
 impl Actor for Tagged {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
     if let Some(child) = self.child.clone() {
       context.actor_of(child, "c").expect("the child name is free");
     };
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> result::Result<(), ActorError> {
     self.reached.send(self.tag).ok();
     Ok(())
   }
@@ -111,11 +108,7 @@ struct Askee {
 }
 
 impl Actor for Askee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> result::Result<(), ActorError> {
     self.senders.send(context.sender()).ok();
     Ok(())
   }
@@ -159,11 +152,11 @@ impl World {
         Props::new(move || Tagged { tag: "parent", child: Some(child.clone()), reached: parent_reached.clone() }),
         "p",
       )
-      .map_err(|error| std::io::Error::other(format!("the parent does not start: {error:?}")))?;
+      .map_err(|error| io::Error::other(format!("the parent does not start: {error:?}")))?;
     let (senders_to, senders) = mpsc::channel();
     let askee = system
       .actor_of_named(Props::new(move || Askee { senders: senders_to.clone() }), "askee")
-      .map_err(|error| std::io::Error::other(format!("the askee does not start: {error:?}")))?;
+      .map_err(|error| io::Error::other(format!("the askee does not start: {error:?}")))?;
     system.run_until_idle();
     let mut world = Self {
       system,
@@ -187,19 +180,18 @@ impl World {
   fn ask(&mut self) -> Result {
     self.pending = Some(self.askee.ask("question"));
     self.system.run_until_idle();
-    self.reply_address =
-      Some(self.senders.try_recv().map_err(|_| std::io::Error::other("the askee saw no reply address"))?);
+    self.reply_address = Some(self.senders.try_recv().map_err(|_| io::Error::other("the askee saw no reply address"))?);
     self.quiet();
     Ok(())
   }
 
   fn answer(&mut self) -> Result {
-    let reply_address = self.reply_address.clone().ok_or_else(|| std::io::Error::other("no reply address"))?;
+    let reply_address = self.reply_address.clone().ok_or_else(|| io::Error::other("no reply address"))?;
     reply_address.tell("answer", self.askee.clone());
     self.system.run_until_idle();
-    let pending = self.pending.take().ok_or_else(|| std::io::Error::other("no pending ask"))?;
+    let pending = self.pending.take().ok_or_else(|| io::Error::other("no pending ask"))?;
     if !pending.is_completed() {
-      return Err(std::io::Error::other("the answer did not complete the ask").into());
+      return Err(io::Error::other("the answer did not complete the ask").into());
     }
     self.answered = 2;
     self.quiet();
@@ -231,7 +223,7 @@ impl World {
   }
 
   fn function(&self) -> Result<ActorRef> {
-    Ok(self.function.clone().ok_or_else(|| std::io::Error::other("no function reference"))?)
+    Ok(self.function.clone().ok_or_else(|| io::Error::other("no function reference"))?)
   }
 
   fn select(&mut self, anchor: ActorRef, path: &str) {
@@ -241,7 +233,7 @@ impl World {
     places.extend(self.dead.try_iter().map(|()| "deadLetters"));
     let completed = self.pending.as_ref().is_some_and(AskFuture::is_completed);
     if completed {
-      let answer = self.pending.take().and_then(|pending| pending.try_await_result(core::time::Duration::ZERO).ok());
+      let answer = self.pending.take().and_then(|pending| pending.try_await_result(time::Duration::ZERO).ok());
       if answer.is_some_and(|message| message.is::<ActorSelectionMessage>()) {
         places.push("reply");
       }
@@ -278,13 +270,13 @@ struct SelectionCelllessAnchorDriver {
 
 impl SelectionCelllessAnchorDriver {
   fn world(&mut self) -> Result<&mut World> {
-    self.world.as_mut().ok_or_else(|| std::io::Error::other("no system before init").into())
+    self.world.as_mut().ok_or_else(|| io::Error::other("no system before init").into())
   }
 }
 
 impl State<SelectionCelllessAnchorDriver> for SelectionCelllessAnchorState {
   fn from_driver(driver: &SelectionCelllessAnchorDriver) -> Result<Self> {
-    let world = driver.world.as_ref().ok_or_else(|| std::io::Error::other("no system before init"))?;
+    let world = driver.world.as_ref().ok_or_else(|| io::Error::other("no system before init"))?;
     Ok(Self {
       reply: world.reply(),
       function: i64::from(world.function.is_some()),
@@ -321,7 +313,7 @@ impl Driver for SelectionCelllessAnchorDriver {
       },
       | "selectFromReply" | "bugSelectFromReply" => {
         let world = self.world()?;
-        let reply_address = world.reply_address.clone().ok_or_else(|| std::io::Error::other("no reply address"))?;
+        let reply_address = world.reply_address.clone().ok_or_else(|| io::Error::other("no reply address"))?;
         world.select(reply_address, "x/y");
         Ok(())
       },
@@ -362,7 +354,7 @@ impl Driver for SelectionCelllessAnchorDriver {
         world.select(parent, "c");
         Ok(())
       },
-      | other => Err(std::io::Error::other(format!("unexpected selection action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected selection action `{other}`")).into()),
     }
   }
 }

@@ -57,6 +57,12 @@ use crate::kernel::{
 use fraktor_actor_kernel_domain::dispatch::{DispatcherLookupVerdict, DispatcherRef, DispatcherSelection};
 use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
 
+use crate::kernel::actor::setup::ActorSystemSetup;
+use crate::kernel::actor::setup::BootstrapSetup;
+use crate::kernel::execution_host::catch_unwind;
+use alloc::format;
+use core::any::TypeId;
+use core::mem;
 type SelectedMailbox<'a> = (Cow<'a, MailboxKind>, (CapacityLimit, CapacityLimit), PushTimeout);
 
 /// Outcome of resolving a dispatcher name across `DispatchSettings` and
@@ -102,7 +108,7 @@ impl SharedTables {
   /// an alias of the default dispatcher leads to the empty name, which names
   /// no dispatcher: Pekko's `defaultGlobalDispatcher` throws
   /// `ConfigurationException` when the system starts.
-  pub(super) fn apply_dispatch_setup(&self, setup: &crate::kernel::actor::setup::ActorSystemSetup, waits: bool) {
+  pub(super) fn apply_dispatch_setup(&self, setup: &ActorSystemSetup, waits: bool) {
     let mut dispatchers = setup.get::<Dispatchers>().cloned().unwrap_or_default();
     let default = self.default_dispatcher_under(&dispatchers);
     assert!(!default.is_empty(), "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the empty dispatcher name");
@@ -117,7 +123,7 @@ impl SharedTables {
     let has_executor = default != DEFAULT_DISPATCHER_ID
       && dispatchers.executor_registrations().iter().any(|registration| registration.id == default);
     let context = setup
-      .get::<crate::kernel::actor::setup::BootstrapSetup>()
+      .get::<BootstrapSetup>()
       .and_then(|bootstrap| bootstrap.default_execution_context())
       .filter(|_| !has_executor);
     let prior_default_factory = dispatchers
@@ -263,7 +269,7 @@ impl SharedTables {
           .unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
         Ok(MessageDispatcher::new(terminal.to_string(), throughput))
       },
-      | DispatcherLookup::Undefined => Err(alloc::format!("Dispatcher [{id}] not configured")),
+      | DispatcherLookup::Undefined => Err(format!("Dispatcher [{id}] not configured")),
       | DispatcherLookup::Broken(error) => Err(error.to_string()),
     })
   }
@@ -277,14 +283,14 @@ impl SharedTables {
     waits: bool,
   ) {
     let pool = self.make_pool(&dispatchers, bootstrap_context, prior_default_factory, waits);
-    let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
+    let previous = self.inner.with(|s| mem::replace(&mut s.dispatchers, dispatchers));
     drop(previous);
     if let Some((pool, slots, pinned, default_fallback)) = pool {
       let previous = self.inner.with(|s| {
         (
-          core::mem::replace(&mut s.pool_slots, slots),
-          core::mem::replace(&mut s.pinned_factories, pinned),
-          core::mem::replace(&mut s.default_executor_factory, default_fallback),
+          mem::replace(&mut s.pool_slots, slots),
+          mem::replace(&mut s.pinned_factories, pinned),
+          mem::replace(&mut s.default_executor_factory, default_fallback),
         )
       });
       drop(previous);
@@ -330,7 +336,7 @@ impl SharedTables {
       .collect();
     for registration in registrations.iter().filter(|registration| !registration.pinned) {
       slots.insert(registration.id.clone(), (executors.len(), registration.throughput));
-      executors.push(Arc::from(registration.factory.create(&alloc::format!("{system}-{}", registration.id))));
+      executors.push(Arc::from(registration.factory.create(&format!("{system}-{}", registration.id))));
     }
     // The work of no mailbox, such as the user guardian's turns, runs where
     // an actor that names no dispatcher runs (#1630). When that resolved
@@ -351,7 +357,7 @@ impl SharedTables {
         let throughput =
           Self::builtin_default_throughput(default_id.as_str()).unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
         slots.insert(default_id.clone(), (executors.len(), throughput));
-        executors.push(Arc::from(factory.create(&alloc::format!("{system}-{default_id}"))));
+        executors.push(Arc::from(factory.create(&format!("{system}-{default_id}"))));
       }
     }
     let default_slot = slots.get(default_id.as_str()).map(|(slot, _)| *slot);
@@ -527,9 +533,7 @@ impl SharedTables {
     inner: String,
   ) -> ConfigurationException {
     ConfigurationException::with_source(
-      alloc::format!(
-        "configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]"
-      ),
+      format!("configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]"),
       ConfigurationException::new(inner),
     )
   }
@@ -539,9 +543,7 @@ impl SharedTables {
   pub(super) fn queue_problem(path: &ActorPath, props: &Props) -> String {
     let dispatcher = Self::effective_dispatcher(props.dispatcher());
     let mailbox = Self::effective_mailbox(props.mailbox());
-    alloc::format!(
-      "configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]"
-    )
+    format!("configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]")
   }
 
   /// Answers a queue factory that threw while creating an actor: the
@@ -571,7 +573,7 @@ impl SharedTables {
           | DispatcherLookup::Configured(_) => {},
           | DispatcherLookup::Undefined => {
             let target = if head.is_some() { "routees of" } else { "path" };
-            return Err(ConfigurationException::new(alloc::format!(
+            return Err(ConfigurationException::new(format!(
               "Dispatcher [{routee_name}] not configured for {target} {path}"
             )));
           },
@@ -589,7 +591,7 @@ impl SharedTables {
           path,
           Self::effective_dispatcher(routee),
           mailbox,
-          alloc::format!("Mailbox Type [{mailbox}] not configured"),
+          format!("Mailbox Type [{mailbox}] not configured"),
         ));
       }
       if let Some(head) = head {
@@ -705,7 +707,7 @@ impl SharedTables {
       });
     if let (Some((id, factory)), Some(pool)) = (pinned, self.manual.pool()) {
       let system = self.root.root().address().system().to_string();
-      let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&alloc::format!("{system}-{id}")));
+      let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&format!("{system}-{id}")));
       let slot = pool.add(executor);
       let place = Some((slot, Throughput::new(u32::MAX), true));
       let built = self.build_mailbox_with_timeout(
@@ -763,7 +765,7 @@ impl SharedTables {
     throughput: Throughput,
   ) -> PoolPlace {
     let system = self.root.root().address().system().to_string();
-    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create(&alloc::format!("{system}-{id}")));
+    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create(&format!("{system}-{id}")));
     let slot = pool.add(executor);
     let (chosen, duplicate) = self.inner.with(|s| {
       if let Some(&existing) = s.pool_slots.get(&id) {
@@ -843,7 +845,7 @@ impl SharedTables {
       let unstarted = Arc::new(UnstartedQueue::new(Box::new(build)));
       (Arc::clone(&unstarted) as Arc<dyn MessageQueue>, Some(unstarted))
     } else {
-      (crate::kernel::execution_host::catch_unwind(build)?, None)
+      (catch_unwind(build)?, None)
     };
     let limits = if calling_thread {
       RunLimits::calling_thread()
@@ -869,7 +871,7 @@ impl SharedTables {
     kind: &MailboxKind,
     bounded_capacity: usize,
     push_timeout: PushTimeout,
-    control: &Arc<LockCell<BTreeSet<core::any::TypeId>>>,
+    control: &Arc<LockCell<BTreeSet<TypeId>>>,
   ) -> Arc<dyn MessageQueue> {
     match kind {
       | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),

@@ -49,6 +49,7 @@ use crate::kernel::routing::broadcast::{Subscribe, Unsubscribe, WithSubscribers}
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary};
 
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/listeners_order.qnt";
 const SEED: &str = "0x1510";
 const SAMPLES: usize = 100;
@@ -98,7 +99,7 @@ impl ListenersOrderDriver {
     usize::try_from(a)
       .ok()
       .and_then(|index| self.listeners.get(index).cloned())
-      .ok_or_else(|| std::io::Error::other(format!("listener `{a}` out of range")).into())
+      .ok_or_else(|| io::Error::other(format!("listener `{a}` out of range")).into())
   }
 
   fn manage(&mut self, message: Message) {
@@ -137,7 +138,7 @@ impl Driver for ListenersOrderDriver {
         let listener = self.listener(pick_i64(step, "a")?)?;
         self.manage(Message::new(Unsubscribe::new(listener)));
       },
-      | other => return Err(std::io::Error::other(format!("unexpected listeners order action `{other}`")).into()),
+      | other => return Err(io::Error::other(format!("unexpected listeners order action `{other}`")).into()),
     }
     Ok(())
   }

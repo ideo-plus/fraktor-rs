@@ -40,6 +40,7 @@ mod tests;
 
 /// The class the ported debug events report, standing in for the `Class` of the
 /// unsubscriber that Pekko names.
+use core::mem;
 const DEBUG_LOG_CLASS: i32 = 0;
 
 /// An event bus whose classifier is an actor.
@@ -223,7 +224,7 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
     }
     let removal_pending = &self.removal_pending;
     let pending = borrow(&self.shared, |shared| {
-      let pending = core::mem::take(&mut shared.pending_removals);
+      let pending = mem::take(&mut shared.pending_removals);
       removal_pending.store(false, Ordering::Release);
       pending
     });

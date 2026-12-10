@@ -33,6 +33,7 @@ pub use scope::Scope;
 use crate::{parse_failure::ParseFailure, run_error::RunError, source_file::SourceFile, workspace::Workspace};
 
 /// Parses and analyzes a single Rust source snippet for tests and callers.
+use std::slice;
 pub fn analyze_source(path: &Path, text: &str) -> FileAnalysis {
   let source = SourceFile::from_text(path, text.to_string());
   match source.ast() {
@@ -92,7 +93,7 @@ fn discover_with_classification_paths(roots: &[PathBuf]) -> Result<Vec<(PathBuf,
   let mut by_path: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
   for root in roots {
     let is_dir = fs::metadata(root).map_err(|error| RunError::Io(root.clone(), error))?.is_dir();
-    let files = Workspace::discover(std::slice::from_ref(root))?;
+    let files = Workspace::discover(slice::from_ref(root))?;
     let strip_base = if is_dir && root.is_absolute() { classification_base(root) } else { None };
     for path in files {
       let classify_path = match &strip_base {

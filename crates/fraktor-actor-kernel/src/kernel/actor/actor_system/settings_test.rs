@@ -19,6 +19,7 @@ use alloc::string::{String, ToString};
 use super::Settings;
 use crate::kernel::actor::setup::{ActorSystemSetup, Setup};
 
+use alloc::format;
 #[derive(Debug)]
 struct Home {
   #[expect(dead_code, reason = "read only through Debug, which renders the settings")]
@@ -48,7 +49,7 @@ fn replaces_the_user_name_with_a_marker() {
 
 #[test]
 fn the_debug_form_is_redacted_as_well() {
-  let text = alloc::format!("{:?}", settings(Some("alice")));
+  let text = format!("{:?}", settings(Some("alice")));
   assert!(!text.contains("alice"), "{text}");
   assert!(text.contains("<username>"), "{text}");
 }

@@ -49,6 +49,10 @@ use fraktor_actor_kernel::kernel::routing::AdjustPoolSize;
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_testkit::{event_filter::EventFilter, fraktorspec::FraktorSpec};
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
+use std::sync;
+use std::thread;
 const UNKNOWN_DISPATCHER: &str = "missing-dispatcher";
 const UNKNOWN_MAILBOX: &str = "missing-mailbox";
 
@@ -59,18 +63,11 @@ fn system() -> ActorSystem {
 struct CountStarts(Arc<AtomicUsize>);
 
 impl Actor for CountStarts {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    _: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.0.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -141,7 +138,7 @@ fn assert_illegal_state(result: Result<ActorRef, ActorCreationError>, expected: 
   }
 }
 
-fn assert_panic(result: std::thread::Result<ActorRef>, diagnostic: &str) {
+fn assert_panic(result: thread::Result<ActorRef>, diagnostic: &str) {
   let panic = result.expect_err("creation must panic at the call site");
   let message = panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied());
   assert!(message.is_some_and(|message| message.contains(diagnostic)), "{message:?}");
@@ -273,11 +270,7 @@ fn bounded_capacity_names_make_a_bounded_queue_of_that_capacity() {
   struct Silent;
 
   impl Actor for Silent {
-    fn receive(
-      &mut self,
-      _: &mut ActorContext<'_>,
-      _: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -597,11 +590,7 @@ type ContextAction = Box<dyn Fn(&mut ActorContext<'_>) + Send + Sync>;
 struct Parent(SupervisorStrategy);
 
 impl Actor for Parent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     message.downcast_ref::<ContextAction>().expect("a context action")(context);
     Ok(())
   }
@@ -955,19 +944,12 @@ struct RouteeProbe {
 }
 
 impl Actor for RouteeProbe {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     self.received.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    _: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.starts.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -976,11 +958,7 @@ impl Actor for RouteeProbe {
 struct UnhandledCollector(mpsc::Sender<UnhandledMessage>);
 
 impl Actor for UnhandledCollector {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(unhandled) = message.downcast_ref::<UnhandledMessage>() {
       self.0.send(unhandled.clone()).unwrap();
     };
@@ -1376,7 +1354,7 @@ struct ThrowingQueue;
 
 impl MessageQueueFactory for ThrowingQueue {
   fn create_queue(&self, _: &dyn LockFactory) -> Arc<dyn MessageQueue> {
-    std::panic::panic_any(FAILURE)
+    panic::panic_any(FAILURE)
   }
 }
 
@@ -1445,8 +1423,8 @@ fn child_router_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause()
 // returns, and the queue that throws when the user guardian starts the actor
 // fails its initialization, so the guardian logs one ActorInitializationException
 // and stops it (RepointableActorRef.scala L112-121, Dispatch.scala L117-125).
-fn collect_errors(system: &mut ActorSystem) -> Arc<std::sync::Mutex<Vec<ErrorEvent>>> {
-  let errors = Arc::new(std::sync::Mutex::new(Vec::<ErrorEvent>::new()));
+fn collect_errors(system: &mut ActorSystem) -> Arc<sync::Mutex<Vec<ErrorEvent>>> {
+  let errors = Arc::new(sync::Mutex::new(Vec::<ErrorEvent>::new()));
   let collector = system.function_ref("errors", {
     let errors = Arc::clone(&errors);
     move |_: Option<&ActorRef>, message: Message| {
@@ -1713,7 +1691,7 @@ struct ThrowsAfter(AtomicUsize);
 impl MessageQueueFactory for ThrowsAfter {
   fn create_queue(&self, locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
     if self.0.fetch_sub(1, Ordering::SeqCst) == 0 {
-      std::panic::panic_any(FAILURE);
+      panic::panic_any(FAILURE);
     }
     Arc::new(UnboundedQueue::new(locks))
   }
@@ -1817,11 +1795,7 @@ impl MessageQueueFactory for CountingQueue {
 struct Recording(Arc<Mutex<Vec<u32>>>);
 
 impl Actor for Recording {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(number) = message.downcast_ref::<u32>() {
       self.0.lock().unwrap().push(*number);
     };

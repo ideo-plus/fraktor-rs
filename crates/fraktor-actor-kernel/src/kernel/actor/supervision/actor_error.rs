@@ -26,6 +26,7 @@ use crate::kernel::{actor::supervision::ErrorCause, sync::Arc};
 mod tests;
 
 /// Static dispatch table for one concrete error type stored in [`ActorError`].
+use core::any;
 struct ErrorVTable {
   cause_type: fn() -> &'static str,
   display: fn(&(dyn Any + Send + Sync), &mut fmt::Formatter<'_>) -> fmt::Result,
@@ -106,14 +107,14 @@ impl ActorError {
   pub fn custom<T: Any + Send + Sync + fmt::Display + fmt::Debug + 'static>(value: T) -> Self {
     const fn vtable_for<T: Any + Send + Sync + fmt::Display + fmt::Debug + 'static>() -> &'static ErrorVTable {
       &ErrorVTable {
-        cause_type: core::any::type_name::<T>,
+        cause_type: any::type_name::<T>,
         display: |any, formatter| match any.downcast_ref::<T>() {
           | Some(concrete) => fmt::Display::fmt(concrete, formatter),
-          | None => formatter.write_str(core::any::type_name::<T>()),
+          | None => formatter.write_str(any::type_name::<T>()),
         },
         debug: |any, formatter| match any.downcast_ref::<T>() {
           | Some(concrete) => fmt::Debug::fmt(concrete, formatter),
-          | None => formatter.write_str(core::any::type_name::<T>()),
+          | None => formatter.write_str(any::type_name::<T>()),
         },
         as_error: |_| None,
       }
@@ -200,14 +201,14 @@ impl<E: Error + Send + Sync + 'static> From<E> for ActorError {
   fn from(error: E) -> Self {
     const fn vtable_for<E: Error + Send + Sync + 'static>() -> &'static ErrorVTable {
       &ErrorVTable {
-        cause_type: core::any::type_name::<E>,
+        cause_type: any::type_name::<E>,
         display: |any, formatter| match any.downcast_ref::<E>() {
           | Some(concrete) => fmt::Display::fmt(concrete, formatter),
-          | None => formatter.write_str(core::any::type_name::<E>()),
+          | None => formatter.write_str(any::type_name::<E>()),
         },
         debug: |any, formatter| match any.downcast_ref::<E>() {
           | Some(concrete) => fmt::Debug::fmt(concrete, formatter),
-          | None => formatter.write_str(core::any::type_name::<E>()),
+          | None => formatter.write_str(any::type_name::<E>()),
         },
         as_error: |any| any.downcast_ref::<E>().map(|concrete| concrete as &(dyn Error + Send + Sync + 'static)),
       }

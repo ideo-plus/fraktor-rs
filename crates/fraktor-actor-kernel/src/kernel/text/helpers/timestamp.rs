@@ -37,13 +37,14 @@ use fraktor_actor_port::execution_host;
 /// The offset is the one the host gives for `time` itself, so a daylight
 /// saving change follows the host's zone rules. A host without a time zone
 /// writes UTC.
+use alloc::format;
 pub fn timestamp(time: i64) -> String {
   let offset_millis = i64::from(execution_host().utc_offset_seconds(time).unwrap_or(0)) * 1_000;
   let local = time.saturating_add(offset_millis);
   let days = local.div_euclid(86_400_000);
   let millis_of_day = local.rem_euclid(86_400_000);
   let (year, month, day) = civil_from_days(days);
-  alloc::format!(
+  format!(
     "{month:02}/{day:02}/{year:04} {:02}:{:02}:{:02}.{:03}",
     millis_of_day / 3_600_000,
     millis_of_day / 60_000 % 60,

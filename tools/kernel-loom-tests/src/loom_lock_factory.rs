@@ -8,16 +8,20 @@ use fraktor_actor_port::sync::{LockFactory, RawLock};
 
 /// Makes locks on `loom::sync::Mutex`, so that loom switches threads where
 /// the kernel takes and releases a lock it got from the port.
+use loom::sync::Mutex;
+use loom::sync::MutexGuard;
+use std::panic;
+use std::sync::TryLockError;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LoomLockFactory;
 
 impl LockFactory for LoomLockFactory {
   fn new_lock(&self) -> Box<dyn RawLock> {
-    Box::new(LoomRawLock(loom::sync::Mutex::new(())))
+    Box::new(LoomRawLock(Mutex::new(())))
   }
 }
 
-struct LoomRawLock(loom::sync::Mutex<()>);
+struct LoomRawLock(Mutex<()>);
 
 // SAFETY: loom's mutex lets one section run at a time, orders the end of one
 // section before the start of the next, never lets the thread that holds it in
@@ -36,18 +40,18 @@ unsafe impl RawLock for LoomRawLock {
   fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
     let guard = match self.0.try_lock() {
       | Ok(guard) => guard,
-      | Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-      | Err(std::sync::TryLockError::WouldBlock) => return false,
+      | Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+      | Err(TryLockError::WouldBlock) => return false,
     };
     run_then_release(guard, section);
     true
   }
 }
 
-fn run_then_release(guard: loom::sync::MutexGuard<'_, ()>, section: &mut dyn FnMut()) {
-  let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(section));
+fn run_then_release(guard: MutexGuard<'_, ()>, section: &mut dyn FnMut()) {
+  let unwound = panic::catch_unwind(panic::AssertUnwindSafe(section));
   drop(guard);
   if let Err(payload) = unwound {
-    std::panic::resume_unwind(payload);
+    panic::resume_unwind(payload);
   }
 }

@@ -37,6 +37,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const TEST_DISPATCHER: &str = "test-dispatcher";
 /// The `DefaultTimeout` of the original's test kit.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -56,11 +57,7 @@ fn spec_system() -> ActorSystem {
 struct TestActor;
 
 impl Actor for TestActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&str>().copied() {
       | Some("Hello") => context.sender().tell("World", context.self_ref()),
       | Some("Failure") => panic!("Expected exception; to test fault-tolerance"),
@@ -76,11 +73,7 @@ struct OneWayTestActor {
 }
 
 impl Actor for OneWayTestActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&str>() == Some(&"OneWay") {
       self.one_way.lock().unwrap().send(()).unwrap();
     };

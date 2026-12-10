@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use syn_check::{layout::Layout, options::Options};
 
+use std::time::Instant;
 const SAMPLE: &str = "tests/ui/synthetic/lock-callback/crates/sample/src";
 
 fn violations(file: &str) -> Vec<(usize, String)> {
@@ -117,7 +118,7 @@ fn writes_through_a_method_call_on_a_bound_guard_are_reported() {
 /// すべて並べる既定の型の連鎖（179）は重ねずに読むので、どちらも時間がかからず報告しない。
 #[test]
 fn aliases_are_read_with_their_arguments_in_place() {
-  let started = std::time::Instant::now();
+  let started = Instant::now();
   assert_eq!(lines("alias_shadowing.rs"), vec![46, 58, 107, 125, 129]);
   assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
 }
@@ -153,7 +154,7 @@ fn a_default_stops_only_at_its_own_parameter() {
 /// 持たないので報告しない。
 #[test]
 fn defaults_are_read_once_per_parameter() {
-  let started = std::time::Instant::now();
+  let started = Instant::now();
   assert_eq!(lines("alias_default_blowup.rs"), Vec::<usize>::new());
   assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
 }

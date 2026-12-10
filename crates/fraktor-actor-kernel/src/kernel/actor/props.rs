@@ -34,6 +34,11 @@ use crate::kernel::sync::Arc;
 #[path = "props_test.rs"]
 mod tests;
 
+use crate::kernel::actor::supervision;
+use crate::kernel::actor::CustomRouterConfig;
+use crate::kernel::actor::FromConfig;
+use crate::kernel::actor::GroupRouterConfig;
+use crate::kernel::actor::RouterConfig;
 type ActorFactory = Arc<dyn Fn(&mut ActorContext<'_>) -> Box<dyn Actor> + Send + Sync>;
 
 /// A recipe that creates an actor when the system is asked to start it.
@@ -52,10 +57,10 @@ pub struct Props {
   mailbox_requirement: Option<Arc<MailboxRequirement>>,
   dispatcher: Option<Arc<str>>,
   mailbox: Option<Arc<str>>,
-  router: Option<crate::kernel::actor::RouterConfig>,
-  group_router: Option<crate::kernel::actor::GroupRouterConfig>,
-  from_config: Option<crate::kernel::actor::FromConfig>,
-  custom_router: Option<Arc<dyn crate::kernel::actor::CustomRouterConfig>>,
+  router: Option<RouterConfig>,
+  group_router: Option<GroupRouterConfig>,
+  from_config: Option<FromConfig>,
+  custom_router: Option<Arc<dyn CustomRouterConfig>>,
 }
 
 /// The actor that [`Props::empty`] builds.
@@ -67,11 +72,7 @@ pub struct Props {
 struct EmptyActor;
 
 impl Actor for EmptyActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), supervision::ActorError> {
     context.unhandled(message);
     Ok(())
   }
@@ -337,7 +338,7 @@ impl Props {
   ///
   /// Mirrors `Props.withRouter(router)`. A supported pool creates a router
   /// head and uses this recipe to create its child routees.
-  pub fn with_router(mut self, router: crate::kernel::actor::RouterConfig) -> Self {
+  pub fn with_router(mut self, router: RouterConfig) -> Self {
     self.router = Some(router);
     self.group_router = None;
     self.from_config = None;
@@ -349,7 +350,7 @@ impl Props {
   ///
   /// Mirrors `Props.routerConfig` narrowed to the record this port
   /// keeps.
-  pub fn router(&self) -> Option<&crate::kernel::actor::RouterConfig> {
+  pub fn router(&self) -> Option<&RouterConfig> {
     self.router.as_ref()
   }
 
@@ -357,7 +358,7 @@ impl Props {
   /// router configuration previously set on this recipe.
   ///
   /// Mirrors `Props.withRouter(group)`.
-  pub fn with_group_router(mut self, router: crate::kernel::actor::GroupRouterConfig) -> Self {
+  pub fn with_group_router(mut self, router: GroupRouterConfig) -> Self {
     self.group_router = Some(router);
     self.router = None;
     self.from_config = None;
@@ -366,7 +367,7 @@ impl Props {
   }
 
   /// Returns the group router the recipe records, when one was set.
-  pub fn group_router(&self) -> Option<&crate::kernel::actor::GroupRouterConfig> {
+  pub fn group_router(&self) -> Option<&GroupRouterConfig> {
     self.group_router.as_ref()
   }
 
@@ -376,7 +377,7 @@ impl Props {
   ///
   /// Mirrors `Props.withRouter(FromConfig)`, which `FromConfig.props`
   /// builds.
-  pub fn with_from_config(mut self, from_config: crate::kernel::actor::FromConfig) -> Self {
+  pub fn with_from_config(mut self, from_config: FromConfig) -> Self {
     self.from_config = Some(from_config);
     self.router = None;
     self.group_router = None;
@@ -384,7 +385,7 @@ impl Props {
     self
   }
 
-  pub(crate) fn router_from_config(&self) -> Option<&crate::kernel::actor::FromConfig> {
+  pub(crate) fn router_from_config(&self) -> Option<&FromConfig> {
     self.from_config.as_ref()
   }
 
@@ -393,7 +394,7 @@ impl Props {
   ///
   /// Mirrors `Props.withRouter(customRouterConfig)`, which the deployment
   /// of a section naming a user's router applies.
-  pub(crate) fn with_custom_router(mut self, router: Arc<dyn crate::kernel::actor::CustomRouterConfig>) -> Self {
+  pub(crate) fn with_custom_router(mut self, router: Arc<dyn CustomRouterConfig>) -> Self {
     self.custom_router = Some(router);
     self.router = None;
     self.group_router = None;
@@ -401,7 +402,7 @@ impl Props {
     self
   }
 
-  pub(crate) fn custom_router(&self) -> Option<&Arc<dyn crate::kernel::actor::CustomRouterConfig>> {
+  pub(crate) fn custom_router(&self) -> Option<&Arc<dyn CustomRouterConfig>> {
     self.custom_router.as_ref()
   }
 

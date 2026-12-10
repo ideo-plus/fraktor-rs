@@ -40,27 +40,160 @@ impl MetricsReport {
     let mut out = String::new();
     let repo = escape_label(&self.repo);
 
-    write_metric(&mut out, "fraktor_code_cyclomatic_max", "Maximum cyclomatic complexity per crate and scope.", &self.summaries, &repo, |b| b.cyclomatic.max.to_string());
-    write_metric(&mut out, "fraktor_code_cyclomatic_p95", "95th percentile cyclomatic complexity per crate and scope.", &self.summaries, &repo, |b| fmt_float(b.cyclomatic.p95));
-    write_metric(&mut out, "fraktor_code_cyclomatic_p99", "99th percentile cyclomatic complexity per crate and scope.", &self.summaries, &repo, |b| fmt_float(b.cyclomatic.p99));
-    write_metric(&mut out, "fraktor_code_cyclomatic_mean", "Mean cyclomatic complexity per crate and scope.", &self.summaries, &repo, |b| fmt_float(b.cyclomatic.mean));
-    write_metric(&mut out, "fraktor_code_cyclomatic_sum", "Sum of cyclomatic complexity per crate and scope.", &self.summaries, &repo, |b| b.cyclomatic.sum.to_string());
-    write_metric(&mut out, "fraktor_code_cyclomatic_over_15", "Functions with cyclomatic complexity over 15.", &self.summaries, &repo, |b| b.cyclomatic.over_15.to_string());
-    write_metric(&mut out, "fraktor_code_cyclomatic_over_25", "Functions with cyclomatic complexity over 25.", &self.summaries, &repo, |b| b.cyclomatic.over_25.to_string());
+    write_metric(
+      &mut out,
+      "fraktor_code_cyclomatic_max",
+      "Maximum cyclomatic complexity per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| b.cyclomatic.max.to_string(),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_cyclomatic_p95",
+      "95th percentile cyclomatic complexity per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| fmt_float(b.cyclomatic.p95),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_cyclomatic_p99",
+      "99th percentile cyclomatic complexity per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| fmt_float(b.cyclomatic.p99),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_cyclomatic_mean",
+      "Mean cyclomatic complexity per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| fmt_float(b.cyclomatic.mean),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_cyclomatic_sum",
+      "Sum of cyclomatic complexity per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| b.cyclomatic.sum.to_string(),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_cyclomatic_over_15",
+      "Functions with cyclomatic complexity over 15.",
+      &self.summaries,
+      &repo,
+      |b| b.cyclomatic.over_15.to_string(),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_cyclomatic_over_25",
+      "Functions with cyclomatic complexity over 25.",
+      &self.summaries,
+      &repo,
+      |b| b.cyclomatic.over_25.to_string(),
+    );
 
-    write_metric(&mut out, "fraktor_code_cognitive_max", "Maximum cognitive complexity per crate and scope.", &self.summaries, &repo, |b| b.cognitive.max.to_string());
-    write_metric(&mut out, "fraktor_code_cognitive_p95", "95th percentile cognitive complexity per crate and scope.", &self.summaries, &repo, |b| fmt_float(b.cognitive.p95));
-    write_metric(&mut out, "fraktor_code_cognitive_p99", "99th percentile cognitive complexity per crate and scope.", &self.summaries, &repo, |b| fmt_float(b.cognitive.p99));
-    write_metric(&mut out, "fraktor_code_cognitive_mean", "Mean cognitive complexity per crate and scope.", &self.summaries, &repo, |b| fmt_float(b.cognitive.mean));
-    write_metric(&mut out, "fraktor_code_cognitive_sum", "Sum of cognitive complexity per crate and scope.", &self.summaries, &repo, |b| b.cognitive.sum.to_string());
-    write_metric(&mut out, "fraktor_code_cognitive_over_15", "Functions with cognitive complexity over 15.", &self.summaries, &repo, |b| b.cognitive.over_15.to_string());
-    write_metric(&mut out, "fraktor_code_cognitive_over_25", "Functions with cognitive complexity over 25.", &self.summaries, &repo, |b| b.cognitive.over_25.to_string());
+    write_metric(
+      &mut out,
+      "fraktor_code_cognitive_max",
+      "Maximum cognitive complexity per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| b.cognitive.max.to_string(),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_cognitive_p95",
+      "95th percentile cognitive complexity per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| fmt_float(b.cognitive.p95),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_cognitive_p99",
+      "99th percentile cognitive complexity per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| fmt_float(b.cognitive.p99),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_cognitive_mean",
+      "Mean cognitive complexity per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| fmt_float(b.cognitive.mean),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_cognitive_sum",
+      "Sum of cognitive complexity per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| b.cognitive.sum.to_string(),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_cognitive_over_15",
+      "Functions with cognitive complexity over 15.",
+      &self.summaries,
+      &repo,
+      |b| b.cognitive.over_15.to_string(),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_cognitive_over_25",
+      "Functions with cognitive complexity over 25.",
+      &self.summaries,
+      &repo,
+      |b| b.cognitive.over_25.to_string(),
+    );
 
-    write_metric(&mut out, "fraktor_code_functions_total", "Total analyzed functions per crate and scope.", &self.summaries, &repo, |b| b.function_count.to_string());
-    write_metric(&mut out, "fraktor_code_file_lines_max", "Maximum file line count per crate and scope.", &self.summaries, &repo, |b| b.max_file_lines.to_string());
-    write_metric(&mut out, "fraktor_code_files_over_1000", "Files exceeding 1000 lines per crate and scope.", &self.summaries, &repo, |b| b.files_over_1000.to_string());
-    write_metric(&mut out, "fraktor_code_lines_total", "Total physical lines across analyzed files per crate and scope.", &self.summaries, &repo, |b| b.total_lines.to_string());
-    write_metric(&mut out, "fraktor_code_sloc_total", "Total source lines of code (excluding blanks and comments) per crate and scope.", &self.summaries, &repo, |b| b.total_sloc.to_string());
+    write_metric(
+      &mut out,
+      "fraktor_code_functions_total",
+      "Total analyzed functions per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| b.function_count.to_string(),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_file_lines_max",
+      "Maximum file line count per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| b.max_file_lines.to_string(),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_files_over_1000",
+      "Files exceeding 1000 lines per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| b.files_over_1000.to_string(),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_lines_total",
+      "Total physical lines across analyzed files per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| b.total_lines.to_string(),
+    );
+    write_metric(
+      &mut out,
+      "fraktor_code_sloc_total",
+      "Total source lines of code (excluding blanks and comments) per crate and scope.",
+      &self.summaries,
+      &repo,
+      |b| b.total_sloc.to_string(),
+    );
 
     out
   }
@@ -105,14 +238,8 @@ fn function_to_json(func: &FunctionMetric) -> Value {
   })
 }
 
-fn write_metric<F>(
-  out: &mut String,
-  name: &str,
-  help: &str,
-  summaries: &[BucketSummary],
-  repo: &str,
-  value_fn: F,
-) where
+fn write_metric<F>(out: &mut String, name: &str, help: &str, summaries: &[BucketSummary], repo: &str, value_fn: F)
+where
   F: Fn(&BucketSummary) -> String,
 {
   out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} gauge\n"));

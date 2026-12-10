@@ -23,6 +23,7 @@ use super::GraphInterpreterShell;
 use crate::kernel::error::{AbruptTerminationError, StreamError};
 
 /// Island actor state machine coordinating initial and subfused [`GraphInterpreterShell`]s.
+use alloc::vec;
 #[derive(Debug)]
 pub struct ActorGraphInterpreter {
   dispatcher: String,
@@ -56,7 +57,7 @@ impl ActorGraphInterpreter {
       dispatcher: dispatcher.into(),
       sync_processing_limit: effective_limit,
       current_limit: effective_limit,
-      active_shells: alloc::vec![initial_shell],
+      active_shells: vec![initial_shell],
       new_shells: Vec::new(),
       short_circuit_queue: VecDeque::new(),
       resume_pending: false,

@@ -49,6 +49,7 @@ use serde::Deserialize;
 use super::super::{super::report, WatchHandle};
 use crate::tests::{assert_rejected_as_named, run_mbt, Mutant};
 
+use std::thread;
 const SPEC: &str = "specs/watch_handle.qnt";
 const SEED: &str = "0xc0";
 const SAMPLES: usize = 60;
@@ -152,19 +153,19 @@ impl Watch {
 
   fn request_cancel(&mut self) -> Result {
     let handle = self.handle.clone();
-    self.cancel = Some(std::thread::spawn(move || handle.cancel()));
+    self.cancel = Some(thread::spawn(move || handle.cancel()));
     for _ in 0..1000 {
       if self.handle.lock().outcome.is_some() {
         return Ok(());
       }
-      std::thread::sleep(Duration::from_millis(1));
+      thread::sleep(Duration::from_millis(1));
     }
-    Err(std::io::Error::other("the cancel decided no outcome").into())
+    Err(io::Error::other("the cancel decided no outcome").into())
   }
 
   fn join_cancel(&mut self) -> Result {
-    let call = self.cancel.take().ok_or_else(|| std::io::Error::other("no cancel call is running"))?;
-    call.join().map_err(|_| std::io::Error::other("the cancel call panicked"))?;
+    let call = self.cancel.take().ok_or_else(|| io::Error::other("no cancel call is running"))?;
+    call.join().map_err(|_| io::Error::other("the cancel call panicked"))?;
     self.cancel_returned = true;
     Ok(())
   }
@@ -185,13 +186,13 @@ struct WatchHandleDriver {
 
 impl WatchHandleDriver {
   fn watch(&mut self) -> Result<&mut Watch> {
-    self.watch.as_mut().ok_or_else(|| std::io::Error::other("no watch before init").into())
+    self.watch.as_mut().ok_or_else(|| io::Error::other("no watch before init").into())
   }
 }
 
 impl State<WatchHandleDriver> for WatchHandleState {
   fn from_driver(driver: &WatchHandleDriver) -> Result<Self> {
-    let watch = driver.watch.as_ref().ok_or_else(|| std::io::Error::other("no watch before init"))?;
+    let watch = driver.watch.as_ref().ok_or_else(|| io::Error::other("no watch before init"))?;
     let progress = watch.handle.lock();
     let outcome = match progress.outcome {
       | None => Outcome::Pending,
@@ -232,7 +233,7 @@ impl Driver for WatchHandleDriver {
       | "finish" => self.watch()?.handle.finished(),
       | "cancelRequest" => self.watch()?.request_cancel()?,
       | "cancelReturnFinished" | "cancelReturnTimedOut" => self.watch()?.join_cancel()?,
-      | other => return Err(std::io::Error::other(format!("unexpected watch action `{other}`")).into()),
+      | other => return Err(io::Error::other(format!("unexpected watch action `{other}`")).into()),
     }
     Ok(())
   }

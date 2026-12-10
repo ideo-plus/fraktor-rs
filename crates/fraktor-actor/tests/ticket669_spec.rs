@@ -31,13 +31,16 @@ use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
 
+use core::any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
 const SPEC_SYSTEM_NAME: &str = "Ticket669Spec";
 
 // The cause name the port records for a formatted message-handling panic
 // (`panic!("{CAUSE_MESSAGE}")`), which carries a `String` payload; the message
 // is the panic text.
 fn cause_name() -> &'static str {
-  core::any::type_name::<String>()
+  any::type_name::<String>()
 }
 
 const CAUSE_MESSAGE: &str = "test";
@@ -52,11 +55,7 @@ struct SupervisorActor {
 
 impl Actor for SupervisorActor {
   // Original: `case x: Props => sender() ! context.actorOf(x)`
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
       return Ok(());
     };
@@ -80,9 +79,9 @@ impl Actor for SupervisorActor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -94,11 +93,7 @@ struct SupervisedActor;
 
 impl Actor for SupervisedActor {
   // Original: `def receive = { case _ => throw new Exception("test") }`
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     panic!("{CAUSE_MESSAGE}");
   }
 
@@ -110,9 +105,9 @@ impl Actor for SupervisedActor {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     context.sender().tell("failure1", context.self_ref());
     Ok(())
   }
@@ -122,10 +117,7 @@ impl Actor for SupervisedActor {
   // `post_stop` has no context in the port, so the stop hook that carries the
   // original sender is `post_stop_with_context`, which defaults to `post_stop`.
   // `sender()` there is the actor that sent the failing message.
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.sender().tell("failure2", context.self_ref());
     Ok(())
   }

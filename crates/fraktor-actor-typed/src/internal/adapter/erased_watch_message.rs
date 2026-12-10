@@ -28,6 +28,7 @@ use crate::internal::adapter::{CarriedMessage, LentMessage};
 /// never holds a lock during the comparator and always restores both payloads
 /// even if the comparator panics. Two empty (already-consumed) envelopes never
 /// compare equal.
+use core::ptr;
 pub(crate) struct ErasedWatchMessage {
   payload: CarriedMessage<Box<dyn Any + Send>>,
   eq_fn: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
@@ -45,7 +46,7 @@ impl ErasedWatchMessage {
 
 impl PartialEq for ErasedWatchMessage {
   fn eq(&self, other: &Self) -> bool {
-    if core::ptr::eq(self, other) {
+    if ptr::eq(self, other) {
       return true;
     }
     let mine = LentMessage::lend(&self.payload);

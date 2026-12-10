@@ -29,8 +29,9 @@ mod tests;
 /// which the `fork-join-executor`'s `parallelism-min`, `parallelism-factor`
 /// and `parallelism-max` go through. The number of processors is
 /// [`thread::available_parallelism`], or 1 when it cannot be read.
+use std::num;
 pub fn scaled_pool_size(floor: usize, multiplier: f64, ceiling: usize) -> usize {
-  let processors = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+  let processors = thread::available_parallelism().map_or(1, num::NonZeroUsize::get);
   scaled(processors, floor, multiplier, ceiling)
 }
 

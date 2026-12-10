@@ -26,6 +26,10 @@ use crate::kernel::sync::Arc;
 /// `AskSupport.scala` builds for an ask: the timeout of a `PromiseActorRef`
 /// (L712-737) and `recipientTerminatedException` (L311-318). An ask names no
 /// sender, so those messages never carry the original's ` was sent by [...]`.
+#[cfg(feature = "blocking-api")]
+use alloc::format;
+#[cfg(feature = "blocking-api")]
+use core::time::Duration;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AskTimeoutException {
   /// Shared, so that each read of a timed-out ask copies no text under the
@@ -42,9 +46,9 @@ impl AskTimeoutException {
   /// The failure of an ask to `target` with a message of type
   /// `message_type` that got no reply within `timeout`.
   #[cfg(feature = "blocking-api")]
-  pub(crate) fn timed_out(target: &dyn fmt::Display, timeout: core::time::Duration, message_type: &str) -> Self {
+  pub(crate) fn timed_out(target: &dyn fmt::Display, timeout: Duration, message_type: &str) -> Self {
     Self {
-      message: Arc::new(alloc::format!(
+      message: Arc::new(format!(
         "Ask timed out on [{target}] after [{} ms]. Message of type [{message_type}]. A typical reason for `AskTimeoutException` is that the recipient actor didn't send a reply.",
         timeout.as_millis()
       )),
@@ -55,9 +59,7 @@ impl AskTimeoutException {
   #[cfg(feature = "blocking-api")]
   pub(crate) fn recipient_terminated(target: &dyn fmt::Display, message_type: &str) -> Self {
     Self {
-      message: Arc::new(alloc::format!(
-        "Recipient [{target}] had already been terminated. Message of type [{message_type}]."
-      )),
+      message: Arc::new(format!("Recipient [{target}] had already been terminated. Message of type [{message_type}].")),
     }
   }
 

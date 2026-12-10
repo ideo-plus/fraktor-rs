@@ -52,7 +52,10 @@ use super::weak_actor_ref::WeakActorRef;
 #[path = "actor_ref_value_test.rs"]
 mod tests;
 
+use crate::kernel::executor;
 /// The kind of actor a handle was created for.
+use alloc::vec::Vec;
+use core::cmp;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ActorRefKind {
   DeadLetters,
@@ -401,7 +404,7 @@ impl ActorRef {
   ///
   /// The order is not an [`Ord`] because it disagrees with the equality of
   /// handles, which compares the handle identity rather than the path.
-  pub fn compare_to(&self, other: &ActorRef) -> core::cmp::Ordering {
+  pub fn compare_to(&self, other: &ActorRef) -> cmp::Ordering {
     self.path.compare_to(&other.path).then_with(|| self.uid.get().cmp(&other.uid.get()))
   }
 
@@ -652,7 +655,7 @@ impl ActorRef {
   /// strong reference cycle upon termination.
   pub(crate) fn clear_routed_routees(&self) {
     if let Endpoint::Routed(routed) = &self.endpoint {
-      routed.set_routees(alloc::vec::Vec::new());
+      routed.set_routees(Vec::new());
     }
   }
 
@@ -688,7 +691,7 @@ impl ActorRef {
       generation: self.generation,
       uid: self.uid,
       path: Arc::clone(&self.path),
-      endpoint: Endpoint::Boundary(Arc::new(crate::kernel::executor::NoOpBoundary)),
+      endpoint: Endpoint::Boundary(Arc::new(executor::NoOpBoundary)),
       owner_executor: None,
       detached: true,
       kind: ActorRefKind::Unclassified,

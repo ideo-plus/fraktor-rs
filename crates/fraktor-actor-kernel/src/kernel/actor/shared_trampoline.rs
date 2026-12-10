@@ -33,6 +33,7 @@ use crate::kernel::sync::{LockCell, SpinLockFactory};
 /// environment driven by one execution subject: with several threads a
 /// job queued by one thread may run on the thread that is already
 /// running the queue.
+use core::mem;
 pub(crate) struct SharedTrampoline {
   state: LockCell<SharedState>,
 }
@@ -105,7 +106,7 @@ impl Drop for SharedGuard<'_> {
     }
     let queued = self.state.with(|state| {
       state.running = false;
-      core::mem::take(&mut state.queue)
+      mem::take(&mut state.queue)
     });
     drop(queued);
   }

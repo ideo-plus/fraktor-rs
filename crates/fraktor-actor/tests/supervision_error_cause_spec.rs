@@ -44,6 +44,10 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, ActorKilledExcept
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
+use std::time;
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty())
 }
@@ -77,13 +81,9 @@ struct MyCustomError {
 struct CustomPanicActor;
 
 impl Actor for CustomPanicActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"fail") {
-      std::panic::panic_any(MyCustomError { code: 42, detail: "boom" });
+      panic::panic_any(MyCustomError { code: 42, detail: "boom" });
     };
     Ok(())
   }
@@ -120,11 +120,7 @@ fn r1_custom_struct_panic_any_preserves_concrete_cause_value_and_type_id() {
 struct StrPanicActor;
 
 impl Actor for StrPanicActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "expected-str");
     Ok(())
   }
@@ -164,15 +160,11 @@ struct StringPanicActor {
 }
 
 impl Actor for StringPanicActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"fail") {
       let payload = String::from("expected-7");
       self.payload_address.store(payload.as_ptr() as usize, Ordering::SeqCst);
-      std::panic::panic_any(payload);
+      panic::panic_any(payload);
     };
     Ok(())
   }
@@ -223,20 +215,13 @@ struct DeciderPanicParent {
 }
 
 impl Actor for DeciderPanicParent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let child = context.actor_of(Props::new(|| StrPanicActor), "child").expect("child spawns");
     *self.child_slot.lock().unwrap() = Some(child);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -253,7 +238,7 @@ fn r4_decider_panic_preserves_cause_for_regular_parent_and_guardian() {
     let errors = subscribe_errors(&mut system);
     let child_slot: Arc<Mutex<Option<ActorRef>>> = Arc::new(Mutex::new(None));
     let strategy = SupervisorStrategy::one_for_one(3).with_decider(|_, _| {
-      std::panic::panic_any(MyDeciderError(99));
+      panic::panic_any(MyDeciderError(99));
     });
     let parent = system.actor_of(Props::new({
       let child_slot = Arc::clone(&child_slot);
@@ -290,7 +275,7 @@ fn r4_decider_panic_preserves_cause_for_regular_parent_and_guardian() {
   {
     let setup = ActorSystemSetup::empty().with_setup(GuardianSupervisorStrategy::new(|| {
       SupervisorStrategy::one_for_one(3).with_decider(|_, _| {
-        std::panic::panic_any(MyDeciderError(77));
+        panic::panic_any(MyDeciderError(77));
       })
     }));
     let mut system = ActorSystem::with_setup("CauseR4Guardian", Arc::new(ChannelBoundary::new()), setup);
@@ -324,16 +309,12 @@ struct MyHookError(u32);
 struct PostStopPanicActor;
 
 impl Actor for PostStopPanicActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-    std::panic::panic_any(MyHookError(11));
+  fn post_stop(&mut self) -> Result<(), ActorError> {
+    panic::panic_any(MyHookError(11));
   }
 }
 
@@ -343,20 +324,13 @@ struct ChildTerminatedHookParent {
 }
 
 impl Actor for ChildTerminatedHookParent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let child = context.actor_of(Props::new(|| StrPanicActor), "kid").expect("kid spawns");
     *self.child_slot.lock().unwrap() = Some(child);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -400,7 +374,7 @@ fn r5_post_stop_and_handle_child_terminated_panics_preserve_cause() {
     let errors = subscribe_errors(&mut system);
     let child_slot: Arc<Mutex<Option<ActorRef>>> = Arc::new(Mutex::new(None));
     let strategy = SupervisorStrategy::one_for_one(3).with_child_terminated(|_context, _child, _siblings| {
-      std::panic::panic_any(MyHookError(22));
+      panic::panic_any(MyHookError(22));
     });
     let parent = system.actor_of(Props::new({
       let child_slot = Arc::clone(&child_slot);
@@ -444,13 +418,9 @@ struct SendOnlyError(Cell<u32>);
 struct SendOnlyPanicActor;
 
 impl Actor for SendOnlyPanicActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"fail") {
-      std::panic::panic_any(SendOnlyError(Cell::new(123)));
+      panic::panic_any(SendOnlyError(Cell::new(123)));
     };
     Ok(())
   }
@@ -487,18 +457,11 @@ fn r6_send_only_non_sync_panic_payload_is_delivered_and_readable() {
 struct PreStartFailActor;
 
 impl Actor for PreStartFailActor {
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     panic!("init boom");
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -506,11 +469,7 @@ impl Actor for PreStartFailActor {
 struct PreRestartFailActor;
 
 impl Actor for PreRestartFailActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "trigger pre_restart");
     Ok(())
   }
@@ -518,9 +477,9 @@ impl Actor for PreRestartFailActor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     panic!("pre_restart boom");
   }
 }
@@ -530,20 +489,12 @@ struct PostRestartFailActor {
 }
 
 impl Actor for PostRestartFailActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "trigger post_restart");
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     assert!(self.starts.fetch_add(1, Ordering::SeqCst) != 0, "post_restart boom");
     Ok(())
   }
@@ -756,13 +707,9 @@ struct DropProbeActor {
 }
 
 impl Actor for DropProbeActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"fail") {
-      std::panic::panic_any(DropProbe { value: Cell::new(1), drops: Arc::clone(&self.drops) });
+      panic::panic_any(DropProbe { value: Cell::new(1), drops: Arc::clone(&self.drops) });
     };
     Ok(())
   }
@@ -789,11 +736,11 @@ fn r9_unwind_restores_the_same_value_and_drops_it_once() {
   assert_eq!(drops.load(Ordering::SeqCst), 0, "the event must own the value");
 
   let mut address = 0usize;
-  let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+  let panicked = panic::catch_unwind(panic::AssertUnwindSafe(|| {
     let _read = error.with_cause_ref::<DropProbe, _>(|cause| {
       address = cause as *const DropProbe as usize;
       cause.value.set(7);
-      std::panic::panic_any(ReaderPanic);
+      panic::panic_any(ReaderPanic);
     });
   }));
   let thrown = panicked.expect_err("the reader panic must reach the caller");
@@ -830,13 +777,13 @@ fn r10_shared_cause_reads_concurrently_without_a_loan() {
     recorded[0].clone()
   };
 
-  let (entered_a_tx, entered_a_rx) = std::sync::mpsc::channel();
-  let (release_a_tx, release_a_rx) = std::sync::mpsc::channel();
-  let (entered_b_tx, entered_b_rx) = std::sync::mpsc::channel();
-  let (release_b_tx, release_b_rx) = std::sync::mpsc::channel();
+  let (entered_a_tx, entered_a_rx) = mpsc::channel();
+  let (release_a_tx, release_a_rx) = mpsc::channel();
+  let (entered_b_tx, entered_b_rx) = mpsc::channel();
+  let (release_b_tx, release_b_rx) = mpsc::channel();
 
   let a_event = error.clone();
-  let a = std::thread::spawn(move || {
+  let a = thread::spawn(move || {
     a_event.with_cause_ref::<SharedCause, _>(|cause| {
       entered_a_tx.send(()).expect("reader A is waiting");
       release_a_rx.recv().expect("reader A releases");
@@ -844,7 +791,7 @@ fn r10_shared_cause_reads_concurrently_without_a_loan() {
     })
   });
   let b_event = error.clone();
-  let b = std::thread::spawn(move || {
+  let b = thread::spawn(move || {
     b_event.with_cause_ref::<SharedCause, _>(|cause| {
       entered_b_tx.send(()).expect("reader B is waiting");
       release_b_rx.recv().expect("reader B releases");
@@ -852,8 +799,8 @@ fn r10_shared_cause_reads_concurrently_without_a_loan() {
     })
   });
 
-  let entered = entered_a_rx.recv_timeout(std::time::Duration::from_secs(30)).is_ok()
-    && entered_b_rx.recv_timeout(std::time::Duration::from_secs(30)).is_ok();
+  let entered = entered_a_rx.recv_timeout(time::Duration::from_secs(30)).is_ok()
+    && entered_b_rx.recv_timeout(time::Duration::from_secs(30)).is_ok();
   if !entered {
     drop(release_a_tx);
     drop(release_b_tx);
@@ -882,20 +829,13 @@ fn r11_kill_hands_the_same_actor_killed_exception_to_the_decider_and_the_event()
   }
 
   impl Actor for KillParent {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let child = context.actor_of(Props::new(|| StrPanicActor), "killed").expect("start the child");
       *self.child.lock().unwrap() = Some(child);
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
 
@@ -941,10 +881,7 @@ struct MessageReadingParent {
 }
 
 impl Actor for MessageReadingParent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let custom = context.actor_of(Props::new(|| CustomPanicActor), "custom").expect("child spawns");
     let text = context.actor_of(Props::new(|| StrPanicActor), "text").expect("child spawns");
     *self.child_slot.lock().unwrap() = Some(custom.clone());
@@ -953,11 +890,7 @@ impl Actor for MessageReadingParent {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -1026,25 +959,17 @@ fn r13_post_restart_receives_the_cause_the_decider_saw() {
   }
 
   impl Actor for Restarting {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message.downcast_ref::<&'static str>() == Some(&"fail") {
-        std::panic::panic_any(MyCustomError { code: 7, detail: "receive" });
+        panic::panic_any(MyCustomError { code: 7, detail: "receive" });
       };
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      reason: &FailureCause,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, reason: &FailureCause) -> Result<(), ActorError> {
       self.post_restarts.lock().unwrap().push(seen(reason));
       if self.post_restart_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-        std::panic::panic_any(MyCustomError { code: 8, detail: "post_restart" });
+        panic::panic_any(MyCustomError { code: 8, detail: "post_restart" });
       };
       Ok(())
     }
@@ -1057,20 +982,13 @@ fn r13_post_restart_receives_the_cause_the_decider_saw() {
   }
 
   impl Actor for RestartingParent {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let child = context.actor_of(self.child_props.clone(), "restarting").expect("start the child");
       *self.child.lock().unwrap() = Some(child);
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
 

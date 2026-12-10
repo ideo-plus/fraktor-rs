@@ -25,6 +25,7 @@ use super::StatusReply;
 use crate::kernel::pattern::{ErrorMessage, StatusReplyAck};
 
 // An error whose `Debug` and `Display` print only the message.
+use core::any;
 #[derive(PartialEq)]
 struct Unnamed(&'static str);
 
@@ -52,7 +53,7 @@ fn a_success_renders_its_value_and_keeps_it() {
 
 #[test]
 fn a_kept_error_renders_its_type_and_still_downcasts() {
-  let name = core::any::type_name::<Unnamed>();
+  let name = any::type_name::<Unnamed>();
   for reply in [StatusReply::error(Unnamed("boo")), StatusReply::from_result_keep_error(Err::<(), _>(Unnamed("boo")))] {
     assert_eq!(format!("{reply:?}"), format!("Error({name}: boo)"));
     assert_eq!(reply.get_error().expect("a failure").downcast_ref::<Unnamed>(), Some(&Unnamed("boo")));
@@ -86,7 +87,7 @@ impl Error for Redacted {}
 
 #[test]
 fn a_kept_error_renders_through_its_own_debug_and_never_its_display() {
-  let name = core::any::type_name::<Redacted>();
+  let name = any::type_name::<Redacted>();
   for reply in [StatusReply::error(Redacted), StatusReply::from_result_keep_error(Err::<(), _>(Redacted))] {
     let rendered = format!("{reply:?}");
     assert!(rendered.contains(name), "rendered [{rendered}]");

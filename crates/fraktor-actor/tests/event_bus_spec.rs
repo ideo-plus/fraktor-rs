@@ -56,6 +56,8 @@ use fraktor_testkit::test_kit::TestProbe;
 // Pekko's `expectMsg` and `expectTerminated` use the test kit's
 // `single-expect-default`; the port spells that wait out explicitly where a
 // bare `TestProbe` or `TestKit` takes a duration.
+use core::fmt;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
@@ -75,11 +77,7 @@ impl TestActorWrapperActor {
 }
 
 impl Actor for TestActorWrapperActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     context.tell(&self.test_actor, message);
     Ok(())
   }
@@ -133,9 +131,9 @@ impl Ord for TestSubscriber {
 // same three types as associated types of this trait, so one generic body can
 // stand for each original case.
 trait EventBusUnderTest {
-  type Event: Clone + PartialEq + core::fmt::Debug + 'static;
-  type Classifier: Clone + PartialEq + core::fmt::Debug;
-  type Subscriber: Clone + core::fmt::Debug;
+  type Event: Clone + PartialEq + fmt::Debug + 'static;
+  type Classifier: Clone + PartialEq + fmt::Debug;
+  type Subscriber: Clone + fmt::Debug;
 
   fn test_actor(&self) -> ActorRef;
 

@@ -31,6 +31,7 @@ use std::collections::BTreeMap;
 
 use fraktor_actor_kernel::kernel::collections::immutable_int_map::ImmutableIntMap;
 
+use std::mem;
 struct SplitMix64 {
   state: u64,
 }
@@ -74,7 +75,7 @@ fn random_operations_match_the_btree_model() {
       // map that was the receiver is compared, after the call, against the
       // model as it was before the call.
       let model_before = model.clone();
-      let receiver = std::mem::replace(&mut map, ImmutableIntMap::empty());
+      let receiver = mem::replace(&mut map, ImmutableIntMap::empty());
       map = match random.below(3) {
         | 0 => {
           let value = random.pick(&VALUES);

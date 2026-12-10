@@ -14,6 +14,7 @@ use crate::kernel::{
 };
 use portable_atomic::{AtomicUsize, Ordering};
 
+use crate::kernel::actor::dispatch_settings::PushTimeout;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Checkpoint {
@@ -45,10 +46,7 @@ impl Replay {
     let boundary = Arc::new(ObservedBoundary::new());
     let mut system = ActorSystem::with_failure_catcher("BoundedDeathWatch", boundary.clone(), Arc::new(UnwindCatcher));
     let mut settings = DispatchSettings::new();
-    settings.define_dispatcher(
-      "bounded-one",
-      MailboxDefinition::bounded(1, 0).with_push_timeout(crate::kernel::actor::dispatch_settings::PushTimeout::ZERO),
-    );
+    settings.define_dispatcher("bounded-one", MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::ZERO));
     Executor::lend(system.executor_for_test(), |executor| executor.set_dispatch_settings(settings));
 
     let received = Arc::new(Mutex::new(Vec::new()));
