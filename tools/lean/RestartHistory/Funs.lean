@@ -520,6 +520,126 @@ def executor.permit_acquire_decision.PermitAcquireDecision.decide
           else ok executor.permit_acquire_decision.PermitAcquireDecision.Refuse
       else ok executor.permit_acquire_decision.PermitAcquireDecision.Refuse
 
+/-- [fraktor_actor_kernel_domain::executor::pool_drain_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 24:9-24:14
+    Visibility: public -/
+def executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCloneClone.clone
+  (self : executor.pool_drain_decision.PoolDrainDecision) :
+  Result executor.pool_drain_decision.PoolDrainDecision
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::pool_drain_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 24:9-24:14 -/
+@[reducible]
+def executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCloneClone :
+  core.clone.Clone executor.pool_drain_decision.PoolDrainDecision := {
+  clone :=
+    executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::pool_drain_decision::{impl core::marker::Copy for fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 24:16-24:20 -/
+@[reducible]
+def executor.pool_drain_decision.PoolDrainDecision.Insts.CoreMarkerCopy :
+  core.marker.Copy executor.pool_drain_decision.PoolDrainDecision := {
+  cloneInst :=
+    executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::executor::pool_drain_decision::{impl core::fmt::Debug for fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 24:22-24:27
+    Visibility: public -/
+def executor.pool_drain_decision.PoolDrainDecision.Insts.CoreFmtDebug.fmt
+  (self : executor.pool_drain_decision.PoolDrainDecision)
+  (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | executor.pool_drain_decision.PoolDrainDecision.DrainQueued =>
+    core.fmt.Formatter.write_str f (toStr "DrainQueued")
+  | executor.pool_drain_decision.PoolDrainDecision.WaitForWorkers =>
+    core.fmt.Formatter.write_str f (toStr "WaitForWorkers")
+  | executor.pool_drain_decision.PoolDrainDecision.Redrive =>
+    core.fmt.Formatter.write_str f (toStr "Redrive")
+  | executor.pool_drain_decision.PoolDrainDecision.Idle =>
+    core.fmt.Formatter.write_str f (toStr "Idle")
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::pool_drain_decision::{impl core::fmt::Debug for fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 24:22-24:27 -/
+@[reducible]
+def executor.pool_drain_decision.PoolDrainDecision.Insts.CoreFmtDebug :
+  core.fmt.Debug executor.pool_drain_decision.PoolDrainDecision := {
+  fmt := executor.pool_drain_decision.PoolDrainDecision.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::executor::pool_drain_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision> for fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 24:29-24:38
+    Visibility: public -/
+def
+  executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCmpPartialEqPoolDrainDecision.eq
+  (self : executor.pool_drain_decision.PoolDrainDecision)
+  (other : executor.pool_drain_decision.PoolDrainDecision) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::pool_drain_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision> for fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 24:29-24:38 -/
+@[reducible]
+impl_def
+  executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCmpPartialEqPoolDrainDecision
+  : core.cmp.PartialEq executor.pool_drain_decision.PoolDrainDecision
+  executor.pool_drain_decision.PoolDrainDecision := {
+  eq :=
+    executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCmpPartialEqPoolDrainDecision.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCmpPartialEqPoolDrainDecision
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::pool_drain_decision::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 24:29-24:38 -/
+@[reducible]
+def
+  executor.pool_drain_decision.PoolDrainDecision.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  executor.pool_drain_decision.PoolDrainDecision := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::executor::pool_drain_decision::{impl core::cmp::Eq for fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 24:40-24:42 -/
+@[reducible]
+impl_def executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCmpEq :
+  core.cmp.Eq executor.pool_drain_decision.PoolDrainDecision := {
+  partialEqInst :=
+    executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCmpPartialEqPoolDrainDecision
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::executor::pool_drain_decision::{fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 54:2-69:3
+    Visibility: public -/
+def executor.pool_drain_decision.PoolDrainDecision.decide
+  (queue_empty : Bool) (in_flight_workers : Std.Usize)
+  (deferred_completions : Std.Usize) (worker_completed_since_drive : Bool) :
+  Result executor.pool_drain_decision.PoolDrainDecision
+  := do
+  if queue_empty
+  then
+    if in_flight_workers > 0#usize
+    then ok executor.pool_drain_decision.PoolDrainDecision.WaitForWorkers
+    else
+      if deferred_completions > 0#usize
+      then ok executor.pool_drain_decision.PoolDrainDecision.WaitForWorkers
+      else
+        if worker_completed_since_drive
+        then ok executor.pool_drain_decision.PoolDrainDecision.Redrive
+        else ok executor.pool_drain_decision.PoolDrainDecision.Idle
+  else ok executor.pool_drain_decision.PoolDrainDecision.DrainQueued
+
 /-- [fraktor_actor_kernel_domain::executor::termination_settle_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs', lines 22:9-22:14
     Visibility: public -/

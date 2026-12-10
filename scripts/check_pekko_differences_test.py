@@ -10,25 +10,44 @@ from __future__ import annotations
 
 import contextlib
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from check_pekko_differences import main  # noqa: E402
 
-HEADER = "| 区分 | 話題 | 原典の行（Pekko v2.0.0） | fraktor の今の振る舞い | issue | 戻す段・入る PR | 状態 |"
-SEPARATOR = "|:---|:---|:---|:---|:---|:---|:---|"
 
-
-def row(category: str, issue: str, topic: str = "topic", state: str = "open") -> str:
-    return f"| {category} | {topic} | | | {issue} | | {state} |"
-
-
-def differences(*rows: str) -> str:
-    return "\n".join(["# 差の一覧", "", HEADER, SEPARATOR, *rows, ""])
+def write_entry(
+    directory: Path,
+    filename: str,
+    *,
+    category: str = "一時的（原典どおりに戻す）",
+    topic: str = "topic",
+    pekko_source: str = "",
+    current_behavior: str = "current behavior",
+    issue: str = "#311",
+    resolution_plan: str = "",
+    status: str = "open",
+) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "category": category,
+        "topic": topic,
+        "pekko_source": pekko_source,
+        "current_behavior": current_behavior,
+        "issue": issue,
+        "resolution_plan": resolution_plan,
+        "status": status,
+    }
+    path = directory / filename
+    path.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return path
 
 
 def node(node_id: str, status: str, reason: str) -> str:
@@ -56,14 +75,17 @@ class CheckPekkoDifferencesTest(unittest.TestCase):
     def test_flags_ported_nodes_that_reference_temporary_issues(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            table = root / "differences.md"
-            table.write_text(
-                differences(
-                    row("一時的（原典どおりに戻す）", "#311", "sender"),
-                    row("環境の違い（JVM 固有。写していないのではない）", "#340", "rlimit"),
-                    row("原典に定めが無い（fraktor の公開 API の選び）", "#350", "strategy"),
-                ),
-                encoding="utf-8",
+            diffs = root / "pekko-differences"
+            write_entry(diffs, "311.yaml", issue="#311", topic="sender")
+            write_entry(
+                diffs, "340.yaml",
+                category="環境の違い（JVM 固有。写していないのではない）",
+                issue="#340", topic="rlimit", status="—",
+            )
+            write_entry(
+                diffs, "350.yaml",
+                category="原典に定めが無い（fraktor の公開 API の選び）",
+                issue="#350", topic="strategy", status="—",
             )
             ledger = root / "nodes.yaml"
             ledger.write_text(
@@ -81,7 +103,7 @@ class CheckPekkoDifferencesTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+            code, stdout, _ = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
 
         self.assertEqual(code, 1)
         self.assertIn("食い違い: 2 件", stdout)
@@ -91,29 +113,88 @@ class CheckPekkoDifferencesTest(unittest.TestCase):
         self.assertNotIn("environment-node", stdout)
         self.assertNotIn("unrelated-node", stdout)
 
-    def test_malformed_table_exits_2(self) -> None:
+    def test_legacy_single_file_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            table = root / "differences.md"
-            table.write_text(
-                differences("| 一時的（原典どおりに戻す） | topic | | #311 | answer | open |"),
-                encoding="utf-8",
-            )
+            diffs = root / "pekko-differences"
+            write_entry(diffs, "311.yaml", issue="#311", topic="sender")
+            (root / "pekko-differences.md").write_text("# legacy\n", encoding="utf-8")
             ledger = root / "nodes.yaml"
             ledger.write_text("nodes: []\n", encoding="utf-8")
 
-            code, _, stderr = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+            code, _, stderr = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
 
         self.assertEqual(code, 2)
-        self.assertIn("欄が 7 個でない", stderr)
+        self.assertIn("pekko-differences.md", stderr)
+        self.assertIn("1件1ファイル", stderr)
+
+    def test_passing_single_file_path_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy = root / "pekko-differences.md"
+            legacy.write_text("# legacy\n", encoding="utf-8")
+            ledger = root / "nodes.yaml"
+            ledger.write_text("nodes: []\n", encoding="utf-8")
+
+            code, _, stderr = run_quietly(["--differences", str(legacy), "--ledger", str(ledger)])
+
+        self.assertEqual(code, 2)
+        self.assertIn("単一ファイル", stderr)
+
+    def test_stray_file_and_bad_filename_are_rejected(self) -> None:
+        for bad_name in ("notes.md", "311.yml", "Upper.yaml"):
+            with self.subTest(bad_name=bad_name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                diffs = root / "pekko-differences"
+                diffs.mkdir()
+                (diffs / bad_name).write_text("category: x\n", encoding="utf-8")
+                ledger = root / "nodes.yaml"
+                ledger.write_text("nodes: []\n", encoding="utf-8")
+
+                code, _, stderr = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
+
+            self.assertEqual(code, 2)
+            self.assertIn(bad_name, stderr)
+
+    def test_malformed_entry_schema_exits_2(self) -> None:
+        cases = (
+            ("missing-field", "category: 一時的\ntopic: t\n"),
+            (
+                "non-string-value",
+                "category: 一時的\ntopic: t\npekko_source: ''\ncurrent_behavior: b\n"
+                "issue: 311\nresolution_plan: ''\nstatus: open\n",
+            ),
+            (
+                "empty-required",
+                "category: 一時的\ntopic: ''\npekko_source: ''\ncurrent_behavior: b\n"
+                "issue: '#311'\nresolution_plan: ''\nstatus: open\n",
+            ),
+            ("not-mapping", "- item1\n- item2\n"),
+            (
+                "duplicate-key",
+                "category: 一時的\ncategory: 環境の違い\ntopic: t\npekko_source: ''\n"
+                "current_behavior: b\nissue: '#311'\nresolution_plan: ''\nstatus: —\n",
+            ),
+            ("unhashable-key", "? [category]\n: x\n"),
+        )
+        for label, content in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                diffs = root / "pekko-differences"
+                diffs.mkdir()
+                (diffs / "311.yaml").write_text(content, encoding="utf-8")
+                ledger = root / "nodes.yaml"
+                ledger.write_text("nodes: []\n", encoding="utf-8")
+
+                code, _, stderr = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
+
+            self.assertEqual(code, 2, stderr)
 
     def test_references_next_to_japanese_text_are_found(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            table = root / "differences.md"
-            table.write_text(
-                differences(row("一時的（原典どおりに戻す）", "#311", "sender")), encoding="utf-8"
-            )
+            diffs = root / "pekko-differences"
+            write_entry(diffs, "311.yaml", issue="#311", topic="sender")
             ledger = root / "nodes.yaml"
             ledger.write_text(
                 "\n".join(
@@ -128,7 +209,7 @@ class CheckPekkoDifferencesTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+            code, stdout, _ = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
 
         self.assertEqual(code, 1)
         self.assertIn("食い違い: 2 件", stdout)
@@ -139,10 +220,8 @@ class CheckPekkoDifferencesTest(unittest.TestCase):
     def test_matches_quoted_and_indented_ids_and_comment_references(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            table = root / "differences.md"
-            table.write_text(
-                differences(row("一時的（原典どおりに戻す）", "#311", "sender")), encoding="utf-8"
-            )
+            diffs = root / "pekko-differences"
+            write_entry(diffs, "311.yaml", issue="#311", topic="sender")
             ledger = root / "nodes.yaml"
             ledger.write_text(
                 "\n".join(
@@ -162,197 +241,166 @@ class CheckPekkoDifferencesTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+            code, stdout, _ = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
 
         self.assertEqual(code, 1)
         self.assertIn("食い違い: 2 件", stdout)
         self.assertIn(": quoted-node", stdout)
         self.assertIn(": inline-node", stdout)
 
-    def test_escaped_pipe_stays_in_one_cell(self) -> None:
+    def test_closed_temporary_entry_is_rejected(self) -> None:
+        for state in ("closed", "closed（#385）"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                diffs = root / "pekko-differences"
+                write_entry(diffs, "356.yaml", issue="#356", topic="timer guard", status=state)
+                ledger = root / "nodes.yaml"
+                ledger.write_text("nodes: []\n", encoding="utf-8")
+
+                code, _, stderr = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
+
+            self.assertEqual(code, 2)
+            self.assertIn("削除", stderr)
+
+    def test_closed_non_temporary_entry_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            table = root / "differences.md"
-            table.write_text(
-                differences("| 一時的（原典どおりに戻す） | 話題 \\| その2 | | | #311 | | open |"),
-                encoding="utf-8",
-            )
-            ledger = root / "nodes.yaml"
-            ledger.write_text(
-                "\n".join(["nodes:", node("pipe-node", "green", "復元は issues/311")]) + "\n",
-                encoding="utf-8",
-            )
-
-            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
-
-        self.assertEqual(code, 1)
-        self.assertIn("食い違い: 1 件", stdout)
-        self.assertIn(": pipe-node", stdout)
-
-    def test_ported_node_referencing_closed_temporary_issue_passes(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            table = root / "differences.md"
-            table.write_text(
-                differences(
-                    row("一時的（原典どおりに戻す）", "#356", "timer guard", state="closed（#385）"),
-                    row("一時的（原典どおりに戻す）", "#357", "terminate", state="closed"),
-                ),
-                encoding="utf-8",
-            )
-            ledger = root / "nodes.yaml"
-            ledger.write_text(
-                "\n".join(
-                    [
-                        "nodes:",
-                        node("restored-node", "green", "直すのは #356"),
-                        node("restored-plain-node", "green", "直すのは #357"),
-                    ]
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-
-            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
-
-        self.assertEqual(code, 0)
-        self.assertIn("食い違い: 0 件", stdout)
-        self.assertNotIn("restored-node", stdout)
-        self.assertNotIn("restored-plain-node", stdout)
-
-    def test_ported_node_referencing_open_temporary_issue_still_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            table = root / "differences.md"
-            table.write_text(
-                differences(
-                    row("一時的（原典どおりに戻す）", "#311", "sender", state="open"),
-                ),
-                encoding="utf-8",
-            )
-            ledger = root / "nodes.yaml"
-            ledger.write_text(
-                "\n".join(
-                    [
-                        "nodes:",
-                        node("open-node", "green", "直すのは #311"),
-                    ]
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-
-            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
-
-        self.assertEqual(code, 1)
-        self.assertIn("食い違い: 1 件", stdout)
-        self.assertIn("issue #311（sender）: open-node", stdout)
-
-    def test_temporary_count_excludes_closed_rows(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            table = root / "differences.md"
-            table.write_text(
-                differences(
-                    row("一時的（原典どおりに戻す）", "#311", "sender", state="open"),
-                    row("一時的（原典どおりに戻す）", "#333", "order", state="open"),
-                    row("一時的（原典どおりに戻す）", "#356", "timer guard", state="closed（#385）"),
-                    row("一時的（原典どおりに戻す）", "#357", "terminate", state="closed"),
-                ),
-                encoding="utf-8",
-            )
+            diffs = root / "pekko-differences"
+            write_entry(diffs, "350.yaml", category="環境の違い", issue="#350", topic="api", status="closed")
             ledger = root / "nodes.yaml"
             ledger.write_text("nodes: []\n", encoding="utf-8")
 
-            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+            code, _, stderr = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
+
+        self.assertEqual(code, 2)
+        self.assertIn("削除", stderr)
+
+    def test_ported_node_passes_when_resolved_entry_is_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            diffs = root / "pekko-differences"
+            diffs.mkdir()
+            (diffs / "README.md").write_text("# rules\n", encoding="utf-8")
+            ledger = root / "nodes.yaml"
+            ledger.write_text(
+                "\n".join(["nodes:", node("restored-node", "green", "直した #356")]) + "\n",
+                encoding="utf-8",
+            )
+
+            code, stdout, _ = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
+
+        self.assertEqual(code, 0)
+        self.assertIn("食い違い: 0 件", stdout)
+
+    def test_temporary_count_excludes_non_temporary_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            diffs = root / "pekko-differences"
+            diffs.mkdir()
+            (diffs / "README.md").write_text("# rules\n", encoding="utf-8")
+            write_entry(diffs, "311.yaml", issue="#311", topic="sender", status="open")
+            write_entry(diffs, "333.yaml", issue="#333", topic="order", status="open")
+            write_entry(diffs, "340.yaml", category="環境の違い", issue="#340", topic="rlimit", status="—")
+            ledger = root / "nodes.yaml"
+            ledger.write_text("nodes: []\n", encoding="utf-8")
+
+            code, stdout, _ = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
 
         self.assertEqual(code, 0)
         self.assertIn("の一時的なずれ: 2 件", stdout)
 
-    def test_non_temporary_rows_with_dash_state_are_not_counted(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            table = root / "differences.md"
-            table.write_text(
-                differences(
-                    row("一時的（原典どおりに戻す）", "#311", "sender", state="open"),
-                    row("環境の違い（JVM 固有。写していないのではない）", "#340", "rlimit", state="—"),
-                    row("原典に定めが無い（fraktor の公開 API の選び）", "#350", "strategy", state="—"),
-                ),
-                encoding="utf-8",
-            )
-            ledger = root / "nodes.yaml"
-            ledger.write_text(
-                "\n".join(
-                    [
-                        "nodes:",
-                        node("environment-node", "green", "記録は #340"),
-                        node("unspecified-node", "green", "記録は #350"),
-                    ]
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-
-            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
-
-        self.assertEqual(code, 0)
-        self.assertIn("の一時的なずれ: 1 件", stdout)
-        self.assertIn("食い違い: 0 件", stdout)
-
     def test_duplicate_open_temporary_entry_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            table = root / "differences.md"
-            table.write_text(
-                differences(
-                    row("一時的（原典どおりに戻す）", "#311", "sender", state="open"),
-                    row("一時的（原典どおりに戻す）", "#311", "sender", state="open"),
-                ),
-                encoding="utf-8",
-            )
+            diffs = root / "pekko-differences"
+            write_entry(diffs, "311-a.yaml", issue="#311", topic="sender", status="open")
+            write_entry(diffs, "311-b.yaml", issue="#311", topic="sender", status="open")
             ledger = root / "nodes.yaml"
             ledger.write_text("nodes: []\n", encoding="utf-8")
 
-            code, _, stderr = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+            code, _, stderr = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
 
         self.assertEqual(code, 2)
         self.assertIn("#311", stderr)
-        self.assertIn("closed（#PR）", stderr)
+        self.assertIn("削除", stderr)
 
     def test_invalid_temporary_state_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            table = root / "differences.md"
-            table.write_text(
-                differences(row("一時的（原典どおりに戻す）", "#311", "sender", state="resolved")),
-                encoding="utf-8",
-            )
+            diffs = root / "pekko-differences"
+            write_entry(diffs, "311.yaml", issue="#311", topic="sender", status="resolved")
             ledger = root / "nodes.yaml"
             ledger.write_text("nodes: []\n", encoding="utf-8")
 
-            code, _, stderr = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+            code, _, stderr = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
 
         self.assertEqual(code, 2)
         self.assertIn("open", stderr)
-        self.assertIn("closed（#PR）", stderr)
+        self.assertIn("削除", stderr)
 
     def test_conflict_output_includes_actionable_hint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            table = root / "differences.md"
-            table.write_text(
-                differences(row("一時的（原典どおりに戻す）", "#311", "sender", state="open")),
-                encoding="utf-8",
-            )
+            diffs = root / "pekko-differences"
+            write_entry(diffs, "311.yaml", issue="#311", topic="sender", status="open")
             ledger = root / "nodes.yaml"
             ledger.write_text("nodes:\n" + node("conflict-node", "green", "直すのは #311") + "\n", encoding="utf-8")
 
-            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+            code, stdout, _ = run_quietly(["--differences", str(diffs), "--ledger", str(ledger)])
 
         self.assertEqual(code, 1)
         self.assertIn("hint:", stdout)
-        self.assertIn("closed（#PR）", stdout)
+        self.assertIn("削除", stdout)
+
+    def test_render_outputs_deterministic_markdown_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            diffs = root / "pekko-differences"
+            write_entry(diffs, "1511.yaml", issue="#1511", topic="second | piped")
+            write_entry(diffs, "336.yaml", category="環境の違い", issue="#336", topic="first", status="—")
+
+            code, stdout, stderr = run_quietly(["--differences", str(diffs), "--render"])
+
+        self.assertEqual(code, 0, stderr)
+        lines = stdout.splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertIn("#336", lines[2])
+        self.assertIn("#1511", lines[3])
+        self.assertIn("second \\| piped", lines[3])
+
+    def test_parallel_branches_adding_different_entries_merge_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+
+            def git(*args: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=t@example.invalid", *args],
+                    check=True, capture_output=True, text=True,
+                )
+
+            git("init", "-q", "-b", "main")
+            diffs = repo / "docs" / "pekko-differences"
+            write_entry(diffs, "219.yaml", issue="#219", topic="base")
+            git("add", "-A")
+            git("commit", "-qm", "base")
+
+            git("switch", "-qc", "branch-a", "main")
+            write_entry(diffs, "1511.yaml", issue="#1511", topic="entry a")
+            git("add", "-A")
+            git("commit", "-qm", "add 1511")
+
+            git("switch", "-qc", "branch-b", "main")
+            write_entry(diffs, "1512.yaml", issue="#1512", topic="entry b")
+            git("add", "-A")
+            git("commit", "-qm", "add 1512")
+
+            merged = subprocess.run(
+                ["git", "-C", str(repo), "merge-tree", "--write-tree", "branch-a", "branch-b"],
+                capture_output=True, text=True,
+            )
+
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
 
 
 if __name__ == "__main__":

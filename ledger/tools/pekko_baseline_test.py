@@ -483,13 +483,23 @@ def test_check_node_rejects_invalid_not_counted_reasons() -> None:
         pekko = root / "pekko"
         pekko.mkdir()
         _write(root / "docs/decisions/ledger-schema-draft.md", "# draft\n")
-        _write(root / "docs/pekko-differences.md", (
-            "# Pekko differences\n\n"
-            "## 一時的な差\n\n"
-            "| 項目 | 内容 | 追跡 |\n"
-            "|---|---|---|\n"
-            "| open diff | temporary | #420 (open) |\n"
-            "| closed diff | resolved | #375 (closed) |\n"
+        _write(root / "docs/pekko-differences/420.yaml", (
+            "category: 一時的（原典どおりに戻す）\n"
+            "topic: open diff\n"
+            "pekko_source: ''\n"
+            "current_behavior: temporary\n"
+            "issue: '#420'\n"
+            "resolution_plan: ''\n"
+            "status: open\n"
+        ))
+        _write(root / "docs/pekko-differences/375.yaml", (
+            "category: 一時的（原典どおりに戻す）\n"
+            "topic: closed diff\n"
+            "pekko_source: ''\n"
+            "current_behavior: resolved\n"
+            "issue: '#375'\n"
+            "resolution_plan: ''\n"
+            "status: closed\n"
         ))
         main = "crates/c/tests/s.rs"
         _write(root / main, "#[test]\nfn rep_fn() {}\n#[test]\nfn d1() {}\n#[test]\nfn d2() {}\n")
@@ -856,12 +866,23 @@ def test_open_difference_issues_reads_only_the_issue_column() -> None:
         root = Path(tmp)
         pekko = root / "pekko"
         pekko.mkdir()
-        _write(root / "docs/pekko-differences.md", (
-            "# Pekko differences\n\n"
-            "| 区分 | 話題 | 原典の行（Pekko v2.0.0） | fraktor の今の振る舞い | issue | 戻す段・入る PR | 状態 |\n"
-            "|:---|:---|:---|:---|:---|:---|:---|\n"
-            "| 一時的（原典どおりに戻す） | open | x | y | #420 | ずれを戻す（#9999 で対応） | open |\n"
-            "| 一時的（原典どおりに戻す） | closed | x | y | #375 | old | closed（#375） |\n"
+        _write(root / "docs/pekko-differences/420.yaml", (
+            "category: 一時的（原典どおりに戻す）\n"
+            "topic: open\n"
+            "pekko_source: x\n"
+            "current_behavior: y\n"
+            "issue: '#420'\n"
+            "resolution_plan: ずれを戻す（#9999 で対応）\n"
+            "status: open\n"
+        ))
+        _write(root / "docs/pekko-differences/375.yaml", (
+            "category: 一時的（原典どおりに戻す）\n"
+            "topic: closed\n"
+            "pekko_source: x\n"
+            "current_behavior: y\n"
+            "issue: '#375'\n"
+            "resolution_plan: old\n"
+            "status: closed（#375）\n"
         ))
         main = "crates/c/tests/s.rs"
         _write(root / main, "#[test]\nfn rep_fn() {}\n#[test]\nfn deferred_fn() {}\n")

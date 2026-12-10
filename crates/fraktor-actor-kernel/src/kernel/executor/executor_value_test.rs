@@ -42,6 +42,7 @@ mod fatal_stop_unwind_mbt_test;
 mod function_ref_mbt_test;
 mod lock_release_test;
 mod non_user_guardian_failure_test;
+mod pool_drain_idle_mbt_test;
 mod receive_timeout_mbt_test;
 mod router_mailbox_selection_mbt_test;
 #[cfg(feature = "blocking-api")]

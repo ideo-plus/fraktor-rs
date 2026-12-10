@@ -9,11 +9,11 @@
 [![Rust: stable](https://img.shields.io/badge/rust-stable-orange.svg)](rust-toolchain.toml)
 [![no_std](https://img.shields.io/badge/no__std-kernel-lightgrey.svg)](https://doc.rust-lang.org/reference/names/preludes.html#the-no_std-attribute)
 
-> **開発中です。** crate はまだ crates.io に公開していません（すべての crate が `publish = false`）。Pekko との互換を進めている途中で、残っている差は [docs/pekko-differences.md](docs/pekko-differences.md) に一覧にしてあります。kernel は `std` なしで組めます（CI で `thumbv7em-none-eabihf` 向けのビルドを確かめています）。
+> **開発中です。** crate はまだ crates.io に公開していません（すべての crate が `publish = false`）。Pekko との互換を進めている途中で、残っている差は [docs/pekko-differences/](docs/pekko-differences/README.md) に1件1ファイルで記録してあります。kernel は `std` なしで組めます（CI で `thumbv7em-none-eabihf` 向けのビルドを確かめています）。
 
 ## Highlights
 
-- **Pekko v2.0.0 の意味論を基準にしている。** 振る舞いは Pekko v2.0.0 の原典と1つずつ突き合わせて決め、まだ原典とずれている点はすべて [docs/pekko-differences.md](docs/pekko-differences.md) に記録している。
+- **Pekko v2.0.0 の意味論を基準にしている。** 振る舞いは Pekko v2.0.0 の原典と1つずつ突き合わせて決め、まだ原典とずれている点はすべて [docs/pekko-differences/](docs/pekko-differences/README.md) に記録している。
 - **アクターの kernel は `no_std`。** kernel は標準ライブラリなしで組むことができ、外とのやり取りはポートだけを通す。同じコードを標準ライブラリのある環境でも、組み込みのターゲットでも動かせる。
 - **Port & Adaptor に分かれている。** kernel は `fraktor-actor-port` の trait を通してだけ外と話す。標準ライブラリと Tokio がそれぞれアダプターを用意し、最終的なバイナリはそのうち1つだけをリンクする。
 - **進み具合を台帳で追っている。** Pekko のテストクラスを1つずつ [ledger/nodes.yaml](ledger/nodes.yaml) のノードにしてあり、移植済みと未移植は1か所で確かめられる。
@@ -105,7 +105,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 
 - 開発ガイド（移植・試験・Quint/MBT・Lean 4/Aeneas・GitHub 運用）: [docs/guides/README.md](docs/guides/README.md)
 - 設計判断: [docs/decisions/](docs/decisions/)
-- Pekko v2.0.0 との差: [docs/pekko-differences.md](docs/pekko-differences.md)
+- Pekko v2.0.0 との差: [docs/pekko-differences/](docs/pekko-differences/README.md)
 - actor-typed の移植の計画: [docs/design/actor-typed-plan.md](docs/design/actor-typed-plan.md)
 - stream の移植の計画: [docs/design/stream-port-plan.md](docs/design/stream-port-plan.md)
 - 進み具合の台帳: [ledger/README.md](ledger/README.md)
@@ -114,7 +114,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 ## 困ったときは
 
 - Issue: https://github.com/ideo-plus/fraktor-rs/issues
-- Pekko と違う振る舞いを見つけたら、まず [docs/pekko-differences.md](docs/pekko-differences.md) を見る。すでに一覧にあれば、原典どおりに戻す段と issue がそこに書いてある。
+- Pekko と違う振る舞いを見つけたら、まず [docs/pekko-differences/](docs/pekko-differences/README.md) を見る。すでに一覧にあれば、原典どおりに戻す段と issue がそこに書いてある。
 
 ## 参加する
 

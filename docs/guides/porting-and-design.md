@@ -101,12 +101,12 @@
 
 - 出どころ：オーナー（2026-12-06「芋づる式に問題が露呈するのは事前の考慮が無かったから」）
 
-## 8. `docs/pekko-differences.md` の運用
+## 8. `docs/pekko-differences/` の運用
 
-基本規則は [docs/pekko-differences.md](../pekko-differences.md) 冒頭の 4 ルールを正本とする。
+基本規則は [docs/pekko-differences/README.md](../pekko-differences/README.md) 冒頭の 4 ルールを正本とする。
 
-- `docs/pekko-differences.md` に「一時的」の行を追加する PR は、同じ PR 内で戻すか、すぐ後に続く issue（番号）で戻す道筋を PR 本文と行に明記する。戻す道筋の無い一時的なずれは追加しない。
+- `docs/pekko-differences/<issue>-<slug>.yaml` に「一時的」のエントリを追加する PR は、同じ PR 内で戻すか、すぐ後に続く issue（番号）で戻す道筋を PR 本文とファイルに明記する。戻す道筋の無い一時的なずれは追加しない。
 - 一時的なずれを戻す作業は bug と同じ扱いとし、新しい移植より優先する。
-- 原典どおりに直したら、同じ PR で該当行を削除せず状態を `closed（#PR）` へ更新する（`AGENTS.md`）。
+- 原典どおりに直したら、同じ PR で `status: closed` を残さず該当する `docs/pekko-differences/<file>.yaml` を削除する（履歴は Git に任せる。`AGENTS.md`）。
 - Rust で同じ振る舞いを作れる差を「承認待ち」「許された差」と書かず、「原典と違う。直すのは #N、原典の行はここ」と記録して原典どおりに寄せる。
   - 出どころ：オーナー（2026-11-28）、元帥（2026-11-28・2026-12-07）
