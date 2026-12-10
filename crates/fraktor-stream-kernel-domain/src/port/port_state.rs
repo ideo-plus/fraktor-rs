@@ -18,6 +18,10 @@
 
 use super::{PortEvent, PortPhase, PortProtocolError, PortTransition};
 
+#[cfg(test)]
+#[path = "port_state_test.rs"]
+mod tests;
+
 /// Connection port state mirroring `Connection.portState` in Pekko `GraphInterpreter`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PortState {
