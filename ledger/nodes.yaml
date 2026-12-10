@@ -4039,10 +4039,10 @@ nodes:
     module: actor-tests
     class: JavaAPITestBase
     test_cases_approx: 2
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典2件のうち #1777 で mustBeAbleToGetNoLogging を移植・通過済み。残る mustBeAbleToUseCurrentSystem は JVM 固有の JavaSerializer.currentSystem を検証するケースのため未移植とし red を維持する。'
   needs:
     testkit: []
     premise_flags: ['java-serialization']
@@ -4050,13 +4050,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/java_api_test_base.rs
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/util/JavaConverterScala3InlineTest.java
   name: actor-tests:JavaConverterScala3InlineTest
