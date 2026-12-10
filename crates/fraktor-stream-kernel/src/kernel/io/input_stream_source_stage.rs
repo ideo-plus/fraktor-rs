@@ -75,8 +75,12 @@ struct InputStreamSourceState {
 
 impl InputStreamSourceState {
   fn close_input_stream(&mut self, cx: &mut StageContext<'_>) {
-    if let Some(stream) = self.stream.as_mut() {
-      if let Err(error) = port_call(|| stream.close()) {
+    if let Some(stream) = self.stream.take() {
+      // The stream moves into the guarded call, so a panic in its `Drop` is caught as well.
+      if let Err(error) = port_call(move || {
+        let mut stream = stream;
+        stream.close()
+      }) {
         self.io_result.try_complete(Err(StreamError::from_error(IoOperationIncompleteError::new(
           self.read_bytes_total,
           error.clone(),
@@ -179,8 +183,11 @@ impl SourceStage for InputStreamSourceStage {
     logic.set_post_stop_fallible(move || {
       stop.run(|state| {
         if !state.io_result.is_completed() {
-          if let Some(mut stream) = state.stream.take() {
-            drop(port_call(|| stream.close()));
+          if let Some(stream) = state.stream.take() {
+            drop(port_call(move || {
+              let mut stream = stream;
+              stream.close()
+            }));
           }
           state.io_result.try_complete(Err(StreamError::from_error(AbruptTerminationError::new(
             "Processor actor terminated abruptly (InputStreamSource)",

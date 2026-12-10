@@ -60,11 +60,14 @@ struct Observed {
   emitted: usize,
   completed: bool,
   failed: bool,
+  upstream_cancelled: bool,
 }
 
 type Shared = Arc<Mutex<Observed>>;
 
-struct ManualUpstream;
+struct ManualUpstream {
+  observed: Shared,
+}
 
 impl OutHandler for ManualUpstream {
   fn on_pull(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
@@ -76,6 +79,7 @@ impl OutHandler for ManualUpstream {
     _cx: &mut StageContext<'_>,
     _cause: Option<StreamError>,
   ) -> Result<(), StreamError> {
+    self.observed.lock().unwrap().upstream_cancelled = true;
     Ok(())
   }
 }
@@ -116,7 +120,7 @@ impl Pipeline {
   fn new(stage: Box<dyn FlowStage>, auto_demand: bool) -> Self {
     let observed = Shared::default();
     let mut upstream = StageLogic::new(vec![], vec![0]);
-    upstream.set_out_handler(0, Box::new(ManualUpstream));
+    upstream.set_out_handler(0, Box::new(ManualUpstream { observed: observed.clone() }));
     let operator = stage.create_logic(0, 1, &Attributes::none());
     let mut collector = StageLogic::new(vec![1], vec![]);
     collector.set_in_handler(0, Box::new(Collector { observed: observed.clone(), auto_demand }));
@@ -267,6 +271,11 @@ fn replay(run: &str, rows: &[TraceRow]) {
     let observed = pipeline.observed.lock().unwrap();
     assert!(!(observed.completed && (st.failed || st.cancelled)), "{at}: completed where the model does not");
     assert!(!(observed.failed && (st.completed || st.cancelled)), "{at}: failed where the model does not");
+    assert!(!st.cancelled || observed.upstream_cancelled, "{at}: the downstream cancel reaches upstream");
+    assert!(
+      !observed.upstream_cancelled || st.cancelled || observed.completed || observed.failed,
+      "{at}: upstream cancelled without a cancel or a terminal state"
+    );
     let held_now = if row.action == "downstreamCancel" { held_before } else { held(st) };
     assert!(observed.emitted >= st.emitted, "{at}: emitted {} < {}", observed.emitted, st.emitted);
     assert!(

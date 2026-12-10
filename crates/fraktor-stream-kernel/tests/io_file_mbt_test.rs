@@ -272,6 +272,9 @@ struct FileState {
   sink_abrupt: bool,
   sink_closes: usize,
   src_buffered: usize,
+  src_in_flight: usize,
+  src_position: usize,
+  src_eof: bool,
   src_delivered: usize,
   src_mat: u8,
   src_completed: bool,
@@ -299,17 +302,35 @@ fn mat_code(result: &IoResultFuture) -> u8 {
   }
 }
 
+// The bytes an IOResult reports, whether it is a successful or failed result or the failure.
+fn source_count(result: &IoResultFuture) -> Option<u64> {
+  match result.value()? {
+    | Ok(io) => Some(io.count()),
+    | Err(error) => error.downcast_ref::<IoOperationIncompleteError>().map(IoOperationIncompleteError::count),
+  }
+}
+
 /// Applies each Quint action of one run to the real stages and checks the projection of the state
 /// after it: written bytes, closes and the IOResult of the sink; delivered chunks, completion,
-/// closes and the IOResult of the source.
+/// closes, the read position and the IOResult of the source.
+///
+/// The source reads ahead only when pulled, so `srcBeginEmit` pulls once: the stage reads the
+/// chunks the model holds and pushes the first, which the model counts at `srcFinishEmit`. The
+/// delivered chunks are therefore checked against the window from the model's delivered chunks to
+/// those plus the chunks it holds.
 fn replay(run: &str, rows: &[TraceRow]) {
-  let read_ahead = rows.iter().map(|row| row.st.src_buffered).max().unwrap_or(1).max(1);
+  let fails_mid_read = rows.iter().any(|row| row.action == "srcReadFails");
+  let read_ahead = rows.iter().map(|row| row.st.src_buffered).max().unwrap_or(1).max(1) + usize::from(fails_mid_read);
+  let mut held_before = 0;
   let mut sink: Option<(Shared, SinkRun)> = None;
   let mut source: Option<(Shared, SourceRun)> = None;
   for (index, row) in rows.iter().enumerate() {
     let at = format!("{run} step {index} ({})", row.action);
     match row.action.as_str() {
-      | "init" | "idle" | "sinkPush" | "srcReadEof" | "srcBeginEmit" | "srcReentrantPull" => {},
+      | "init" | "idle" | "sinkPush" | "srcReadEof" | "srcReentrantPull" => {},
+      | "srcBeginEmit" => {
+        source.as_mut().expect("source opened").1.pull();
+      },
       | "sinkOpen" | "sinkOpenFails" => {
         let (file, opener) = fake(FakeFile { fail_open: row.action == "sinkOpenFails", ..FakeFile::default() });
         sink = Some((file, SinkRun::new(sink_stage(opener))));
@@ -341,7 +362,9 @@ fn replay(run: &str, rows: &[TraceRow]) {
       },
       | "srcFinishEmit" | "srcPullAtEof" => {
         let (_, run) = source.as_mut().expect("source opened");
-        run.pull();
+        if row.action == "srcPullAtEof" {
+          run.pull();
+        }
         for _ in 0..FILE_CHUNKS {
           if run.delivered() >= row.st.src_delivered {
             break;
@@ -356,9 +379,12 @@ fn replay(run: &str, rows: &[TraceRow]) {
         source.as_mut().expect("source opened").1.cancel(Some(StreamError::from_message("downstream failed")));
       },
       | "srcReadFails" => {
+        // The model read `srcPosition` chunks before this read fails; the stage reads the missing
+        // ones in the same pull and then meets the failure.
         let (file, run) = source.as_mut().expect("source opened");
-        let next = file.lock().unwrap().reads + 1;
-        file.lock().unwrap().fail_read_at = Some(next);
+        let reads = file.lock().unwrap().reads;
+        let missing = row.st.src_position.saturating_sub(reads);
+        file.lock().unwrap().fail_read_at = Some(reads + missing + 1);
         run.pull();
       },
       | other => panic!("{at}: unexpected Quint action {other}"),
@@ -380,11 +406,35 @@ fn replay(run: &str, rows: &[TraceRow]) {
       }
     }
     if let Some((file, run)) = &source {
-      assert_eq!(file.lock().unwrap().closes, row.st.src_closes, "{at}: srcCloses");
-      assert_eq!(mat_code(&run.result), row.st.src_mat, "{at}: srcMat");
-      assert_eq!(run.completed(), row.st.src_completed, "{at}: srcCompleted");
-      assert_eq!(run.delivered(), row.st.src_delivered, "{at}: srcDelivered");
+      let st = &row.st;
+      // A stage that read to the end completes, closes and succeeds when the last chunk is pushed,
+      // which may be a step before the model's `srcFinishEmit`.
+      let completed_early = run.completed() && !st.src_completed;
+      let (closes, mat) = if completed_early { (1, 1) } else { (st.src_closes, st.src_mat) };
+      assert_eq!(file.lock().unwrap().closes, closes, "{at}: srcCloses");
+      assert_eq!(mat_code(&run.result), mat, "{at}: srcMat");
+      if st.src_mat != 0 {
+        assert_eq!(source_count(&run.result), Some((st.src_position * CHUNK) as u64), "{at}: srcPosition bytes");
+      }
+      let held_now = st.src_in_flight + st.src_buffered;
+      let held = if st.src_mat != 0 && !st.src_completed { held_now.max(held_before) } else { held_now };
+      let delivered = run.delivered();
+      assert!(delivered >= st.src_delivered, "{at}: delivered {delivered} < {}", st.src_delivered);
+      assert!(delivered <= st.src_delivered + held, "{at}: delivered {delivered} beyond {} + {held}", st.src_delivered);
+      if st.src_completed {
+        assert!(run.completed(), "{at}: srcCompleted");
+        assert_eq!(delivered, st.src_delivered, "{at}: srcDelivered at completion");
+      } else if run.completed() {
+        assert!(
+          st.src_eof && delivered == st.src_delivered + held_now,
+          "{at}: completed before the model read to the end"
+        );
+      }
+      held_before = held_now;
     }
+  }
+  if let (Some((_, stage)), Some(last)) = (&source, rows.last()) {
+    assert_eq!(stage.completed(), last.st.src_completed, "{run}: srcCompleted at the end of the run");
   }
 }
 

@@ -154,10 +154,12 @@ impl FileSourceState {
   }
 
   fn close_channel(&mut self) {
-    if let Some(mut channel) = self.channel.take() {
-      if port_call(|| channel.close()).is_err() {
-        self.channel = None;
-      }
+    if let Some(channel) = self.channel.take() {
+      // The channel moves into the guarded call, so a panic in its `Drop` is caught as well.
+      drop(port_call(move || {
+        let mut channel = channel;
+        channel.close()
+      }));
     }
   }
 }

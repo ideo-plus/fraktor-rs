@@ -34,7 +34,7 @@ use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
 use fraktor_stream_adaptor_std::{StdFileChannel, StdFileChannelOpener};
 use fraktor_stream_kernel::kernel::{
   attributes::Attributes,
-  io::{InputStreamSourceStage, IoResultFuture, OutputStreamSinkStage},
+  io::{FileSinkStage, FileSourceStage, InputStreamSourceStage, IoResultFuture, OutputStreamSinkStage},
   operators::ForeachSink,
 };
 use fraktor_stream_port::{
@@ -239,4 +239,110 @@ fn file_io_never_redirects_a_non_utf8_path_to_another_file() {
   let source_error = FileIO::from_path(&target).err().expect("a non-UTF-8 path is rejected");
   assert_eq!(source_error.kind(), IoErrorKind::InvalidArgument);
   assert!(!lossy.exists());
+}
+
+struct DropPanickingChannel;
+
+impl FileChannelPort for DropPanickingChannel {
+  fn read_at(&mut self, _buffer: &mut [u8], _position: u64) -> Result<usize, PortIoError> {
+    Ok(0)
+  }
+
+  fn write_all(&mut self, _bytes: &[u8]) -> Result<(), PortIoError> {
+    Ok(())
+  }
+
+  fn force(&mut self) -> Result<(), PortIoError> {
+    Ok(())
+  }
+
+  fn close(&mut self) -> Result<(), PortIoError> {
+    Ok(())
+  }
+}
+
+impl Drop for DropPanickingChannel {
+  fn drop(&mut self) {
+    panic!("channel drop panicked");
+  }
+}
+
+struct DropPanickingOpener;
+
+impl FileChannelOpenerPort for DropPanickingOpener {
+  fn open_read(&self, _path: &str) -> Result<Box<dyn FileChannelPort>, PortIoError> {
+    Ok(Box::new(DropPanickingChannel))
+  }
+
+  fn open_write(
+    &self,
+    _path: &str,
+    _options: FileWriteOptions,
+    _start: u64,
+  ) -> Result<Box<dyn FileChannelPort>, PortIoError> {
+    Ok(Box::new(DropPanickingChannel))
+  }
+}
+
+#[test]
+fn file_sink_completes_its_io_result_when_the_channel_drop_panics() {
+  let sink = FileSinkStage::new(Arc::new(DropPanickingOpener), "f", FileWriteOptions::overwrite(), 0);
+  let future = sink.io_result();
+  LinearStreamProbe::<ByteString, ByteString>::scripted_to_sink(
+    vec![Ok(ByteString::from_string("a"))],
+    Vec::new(),
+    Box::new(sink),
+    &Attributes::none(),
+  )
+  .run_until_idle();
+  assert!(future.value().expect("the IOResult is completed").is_err());
+}
+
+#[test]
+fn file_source_completes_its_io_result_when_the_channel_drop_panics() {
+  let source = FileSourceStage::new(Arc::new(DropPanickingOpener), "f", 8, 0);
+  let future = source.io_result();
+  LinearStreamProbe::<ByteString, ByteString>::from_source_stage(Box::new(source), Vec::new(), &Attributes::none())
+    .request(1)
+    .expect_complete();
+  assert!(future.value().expect("the IOResult is completed").is_ok());
+}
+
+struct FlushFailingSink {
+  closed: Arc<AtomicBool>,
+}
+
+impl BlockingByteSinkPort for FlushFailingSink {
+  fn write_all(&mut self, _bytes: &[u8]) -> Result<(), PortIoError> {
+    Ok(())
+  }
+
+  fn flush(&mut self) -> Result<(), PortIoError> {
+    Err(PortIoError::new(IoErrorKind::Other, "flush failed"))
+  }
+
+  fn close(&mut self) -> Result<(), PortIoError> {
+    self.closed.store(true, Ordering::SeqCst);
+    Ok(())
+  }
+}
+
+#[test]
+fn output_stream_sink_closes_the_stream_after_a_failed_flush() {
+  let closed = Arc::new(AtomicBool::new(false));
+  let flag = closed.clone();
+  let sink = OutputStreamSinkStage::new(
+    move || Ok(Box::new(FlushFailingSink { closed: flag }) as Box<dyn BlockingByteSinkPort>),
+    false,
+  );
+  let future = sink.io_result();
+  LinearStreamProbe::<ByteString, ByteString>::scripted_to_sink(
+    vec![Ok(ByteString::from_string("a"))],
+    Vec::new(),
+    Box::new(sink),
+    &Attributes::none(),
+  )
+  .run_until_idle();
+  assert!(future.value().expect("completed").is_err(), "the flush failure is the outcome");
+  assert!(closed.load(Ordering::SeqCst), "close runs even though flush failed");
 }

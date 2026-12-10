@@ -84,7 +84,13 @@ struct FileSinkState {
 impl FileSinkState {
   // `closeFile` (`FileOutputStage.scala:113-125`).
   fn close_file(&mut self, failed: Option<StreamError>) {
-    let closed = self.channel.take().map_or(Ok(()), |mut channel| port_call(|| channel.close()));
+    // The channel moves into the guarded call, so a panic in its `Drop` is caught as well.
+    let closed = self.channel.take().map_or(Ok(()), |channel| {
+      port_call(move || {
+        let mut channel = channel;
+        channel.close()
+      })
+    });
     match (closed, failed) {
       | (Ok(()), Some(error)) | (Err(_), Some(error)) => {
         self.io_result.try_complete(Err(error));
