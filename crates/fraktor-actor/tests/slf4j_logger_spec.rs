@@ -32,11 +32,10 @@
 //   * "include actorSystem name in sourceActorSystem"
 // Pekko's `null` marker is an event without a marker here, and its `null`
 // MDC value is `None`, which the logger writes as `null` as `String.valueOf`
-// does. The first, second, fifth and seventh also match `sourceThread` in the
-// original; the log events carry no thread yet, so that part waits for the
-// thread name of #304. The first also matches the stack trace lines of the cause, which a
-// Rust cause does not have; the cause is matched as `<name>: <message>`, the
-// line a `Throwable` starts with.
+// does. The first, second, fifth and seventh also match `sourceThread` (and
+// `pekkoTimestamp`) as in the original. The first also matches the stack trace
+// lines of the cause, which a Rust cause does not have; the cause is matched as
+// `<name>: <message>`, the line a `Throwable` starts with.
 //
 // The other six are not ported here (docs/design/issue-1219-tracing-logger.md):
 //   * "log info with slf4j marker", "log info with slf4j marker and MDC": SLF4J's `Marker`, which
@@ -56,20 +55,23 @@ mod support {
   pub(super) use tracing_capture::TracingCapture;
 }
 
-use std::{any::type_name, fmt, sync::Arc, time::Duration};
+use std::{any::type_name, fmt, num::NonZeroUsize, sync::Arc, time::Duration};
 
-use fraktor_actor::adaptor::TracingLogger;
+use fraktor_actor::adaptor::{ChannelBoundary, TracingLogger};
+use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
 use fraktor_actor_kernel::kernel::{
   actor::{
     actor_ref::ActorRef,
+    actor_system::ActorSystem,
     logging::{LogClass, LogLevel, LogMarker, LogMarkerAdapter, LogPublisher, LoggerSpec, LoggersSetup, Mdc, MdcValue},
     setup::ActorSystemSetup,
     Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, DiagnosticActorLogging, LoggingSettings, Props,
   },
+  dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID},
   event::EventStream,
   message::Message,
 };
-use fraktor_testkit::fraktorspec::FraktorSpec;
+use fraktor_testkit::test_kit::TestKit;
 use support::{CapturedEvent, TracingCapture};
 use tracing_core::metadata::Level;
 
@@ -130,34 +132,70 @@ impl DiagnosticActorLogging for LogProducer {
   }
 }
 
-fn start(system_name: &str) -> (FraktorSpec, EventStream, &'static TracingCapture) {
+fn start(system_name: &str) -> (TestKit, EventStream, &'static TracingCapture) {
   let capture = TracingCapture::install();
-  let setup = ActorSystemSetup::empty().and(LoggingSettings::defaults().with_log_level(LogLevel::Info)).and(
-    LoggersSetup::defaults().with_loggers(vec![LoggerSpec::for_actor::<TracingLogger>(Props::new(TracingLogger::new))]),
+  let dispatchers = Dispatchers::with_defaults().with_executor(
+    DEFAULT_DISPATCHER_ID,
+    Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).expect("non-zero thread count"))),
+    Throughput::new(5),
   );
-  let spec = FraktorSpec::with_setup(system_name, setup);
-  let stream = spec.system().event_stream();
-  (spec, stream, capture)
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(dispatchers)
+    .and(LoggingSettings::defaults().with_log_level(LogLevel::Info))
+    .and(
+      LoggersSetup::defaults()
+        .with_loggers(vec![LoggerSpec::for_actor::<TracingLogger>(Props::new(TracingLogger::new))]),
+    );
+  let system = ActorSystem::with_setup(system_name, Arc::new(ChannelBoundary::new()), setup);
+  let stream = system.event_stream();
+  (TestKit::new(system), stream, capture)
 }
 
-fn log_producer(spec: &mut FraktorSpec) -> ActorRef {
+fn log_producer(spec: &mut TestKit) -> ActorRef {
   spec
     .system_mut()
     .actor_of_named(Props::diagnostic(|log| LogProducer { log }), "logProducer")
     .expect("the name is free")
 }
 
-fn await_event(
-  spec: &mut FraktorSpec,
-  capture: &TracingCapture,
-  pick: impl Fn(&CapturedEvent) -> bool,
-) -> CapturedEvent {
+fn await_event(spec: &mut TestKit, capture: &TracingCapture, pick: impl Fn(&CapturedEvent) -> bool) -> CapturedEvent {
   spec.await_cond(|| !capture.events(&pick).is_empty(), Duration::from_secs(5));
   capture.events(&pick).remove(0)
 }
 
 fn of_system<'a>(system_name: &'a str, message: &'a str) -> impl Fn(&CapturedEvent) -> bool + 'a {
   move |event| event.field("sourceActorSystem") == Some(system_name) && event.field("message") == Some(message)
+}
+
+fn assert_source_thread(event: &CapturedEvent, system_name: &str) {
+  let thread = event.field("sourceThread").expect("event carries sourceThread");
+  let prefix = format!("{system_name}-pekko.actor.default-dispatcher-");
+  let suffix = thread.strip_prefix(&prefix).unwrap_or_else(|| panic!("unexpected sourceThread: {thread}"));
+  assert!(
+    !suffix.is_empty() && !suffix.starts_with('0') && suffix.bytes().all(|b| b.is_ascii_digit()),
+    "unexpected dispatcher thread suffix in sourceThread: {thread}",
+  );
+}
+
+fn assert_pekko_timestamp(event: &CapturedEvent) {
+  let ts = event.field("pekkoTimestamp").expect("event carries pekkoTimestamp");
+  let bytes = ts.as_bytes();
+  let valid = bytes.len() == 15
+    && bytes[0].is_ascii_digit()
+    && bytes[1].is_ascii_digit()
+    && bytes[2] == b':'
+    && bytes[3].is_ascii_digit()
+    && bytes[4].is_ascii_digit()
+    && bytes[5] == b':'
+    && bytes[6].is_ascii_digit()
+    && bytes[7].is_ascii_digit()
+    && bytes[8] == b'.'
+    && bytes[9].is_ascii_digit()
+    && bytes[10].is_ascii_digit()
+    && bytes[11].is_ascii_digit()
+    && &bytes[12..] == b"UTC";
+  assert!(valid, "unexpected pekkoTimestamp format: {ts}");
 }
 
 #[test]
@@ -172,10 +210,12 @@ fn slf4j_logger_must_log_error_with_stack_trace() {
   assert_eq!(event.field("pekkoSource"), Some("pekko://Slf4jLoggerSpecError/user/logProducer"));
   assert_eq!(event.field("pekkoAddress"), Some("pekko://Slf4jLoggerSpecError"));
   assert_eq!(event.field("pekkoUid"), Some(spec.system().uid().to_string().as_str()));
+  assert_source_thread(&event, SYSTEM);
+  assert_pekko_timestamp(&event);
   assert_eq!(event.level, Level::ERROR);
   assert_eq!(event.target, type_name::<LogProducer>());
   assert_eq!(event.field("cause"), Some("RuntimeException: Simulated error"));
-  spec.terminate();
+  spec.system_mut().terminate();
 }
 
 #[test]
@@ -187,12 +227,17 @@ fn slf4j_logger_must_log_info_with_parameters() {
   producer.tell(WithParameters("test x={} y={}", 3, 17), spec.system().dead_letters());
 
   let event = await_event(&mut spec, capture, of_system(SYSTEM, "test x=3 y=17"));
-  assert_eq!(event.names(), ["message", "pekkoAddress", "pekkoSource", "pekkoUid", "sourceActorSystem"]);
+  assert_eq!(
+    event.names(),
+    ["message", "pekkoAddress", "pekkoSource", "pekkoTimestamp", "pekkoUid", "sourceActorSystem", "sourceThread"]
+  );
   assert_eq!(event.field("pekkoSource"), Some("pekko://Slf4jLoggerSpecParameters/user/logProducer"));
   assert_eq!(event.field("pekkoAddress"), Some("pekko://Slf4jLoggerSpecParameters"));
+  assert_source_thread(&event, SYSTEM);
+  assert_pekko_timestamp(&event);
   assert_eq!(event.level, Level::INFO);
   assert_eq!(event.target, type_name::<LogProducer>());
-  spec.terminate();
+  spec.system_mut().terminate();
 }
 
 #[test]
@@ -206,8 +251,20 @@ fn slf4j_logger_must_log_info_with_marker() {
   let event = await_event(&mut spec, capture, of_system(SYSTEM, "security-wise interesting message"));
   assert_eq!(event.field("marker"), Some("SECURITY"));
   // `Security` has no properties, so the event has no field besides these.
-  assert_eq!(event.names(), ["message", "marker", "pekkoAddress", "pekkoSource", "pekkoUid", "sourceActorSystem"]);
-  spec.terminate();
+  assert_eq!(
+    event.names(),
+    [
+      "message",
+      "marker",
+      "pekkoAddress",
+      "pekkoSource",
+      "pekkoTimestamp",
+      "pekkoUid",
+      "sourceActorSystem",
+      "sourceThread"
+    ]
+  );
+  spec.system_mut().terminate();
 }
 
 #[test]
@@ -225,7 +282,7 @@ fn slf4j_logger_must_log_info_with_marker_and_properties() {
   assert_eq!(event.field("marker"), Some("testMarker"));
   assert_eq!(event.field("p1"), Some("1"));
   assert_eq!(event.field("p2"), Some("B"));
-  spec.terminate();
+  spec.system_mut().terminate();
 }
 
 #[test]
@@ -241,10 +298,12 @@ fn slf4j_logger_must_put_custom_mdc_values_when_specified() {
 
   let event = await_event(&mut spec, capture, of_system(SYSTEM, "Message with custom MDC values"));
   assert_eq!(event.field("pekkoSource"), Some("pekko://Slf4jLoggerSpecMdc/user/logProducer"));
+  assert_source_thread(&event, SYSTEM);
+  assert_pekko_timestamp(&event);
   assert_eq!(event.level, Level::INFO);
   assert_eq!(event.target, type_name::<LogProducer>());
   assert_eq!(event.field("ticketDesc"), Some("Custom MDC Values"));
-  spec.terminate();
+  spec.system_mut().terminate();
 }
 
 #[test]
@@ -258,7 +317,7 @@ fn slf4j_logger_must_include_actor_system_name_in_source_actor_system() {
     event.field("pekkoSource") == Some(SOURCE) && event.field("message") == Some("test")
   });
   assert_eq!(event.field("sourceActorSystem"), Some("Slf4jLoggerSpec"));
-  spec.terminate();
+  spec.system_mut().terminate();
 }
 
 #[test]
@@ -271,7 +330,7 @@ fn slf4j_logger_must_support_null_marker() {
 
   let event = await_event(&mut spec, capture, of_system(SYSTEM, "security-wise interesting message"));
   assert_eq!(event.field("marker"), None);
-  spec.terminate();
+  spec.system_mut().terminate();
 }
 
 #[test]
@@ -287,10 +346,12 @@ fn slf4j_logger_must_support_null_values_in_custom_mdc() {
 
   let event = await_event(&mut spec, capture, of_system(SYSTEM, "Message with null custom MDC values"));
   assert_eq!(event.field("pekkoSource"), Some("pekko://Slf4jLoggerSpecNullMdc/user/logProducer"));
+  assert_source_thread(&event, SYSTEM);
+  assert_pekko_timestamp(&event);
   assert_eq!(event.level, Level::INFO);
   assert_eq!(event.target, type_name::<LogProducer>());
   assert_eq!(event.field("ticketDesc"), Some("null"));
-  spec.terminate();
+  spec.system_mut().terminate();
 }
 
 // The marker of a dead letter (#1354): `DeadLetterListener` publishes an `Info`
@@ -314,5 +375,5 @@ fn slf4j_logger_must_emit_marker_properties_as_fields() {
     event.field("sourceActorSystem") == Some(SYSTEM) && event.field("marker") == Some("pekkoDeadLetter")
   });
   assert_eq!(event.field("pekkoMessageClass"), Some(type_name::<MarkerPropertyDeadLetterPayload>()));
-  spec.terminate();
+  spec.system_mut().terminate();
 }

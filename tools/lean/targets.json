@@ -376,6 +376,18 @@
       "extract": null
     },
     {
+      "name": "UtcTimeOfDay",
+      "lake_target": "UtcTimeOfDay",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/UtcTimeOfDay.lean",
+        "tools/lean/UtcTimeOfDay/*"
+      ],
+      "axioms_file": "UtcTimeOfDay/Axioms.lean",
+      "extract": null
+    },
+    {
       "name": "SynCheck",
       "lake_target": "SynCheck",
       "rust_paths": [

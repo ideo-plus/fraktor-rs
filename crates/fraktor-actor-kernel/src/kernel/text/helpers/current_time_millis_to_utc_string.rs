@@ -28,6 +28,8 @@
 
 use alloc::string::String;
 
+use fraktor_actor_kernel_domain::event::UtcTimeOfDay;
+
 /// Formats `timestamp`, milliseconds since the Unix epoch, as the UTC time
 /// of day `HH:mm:ss.SSSUTC`.
 ///
@@ -36,11 +38,11 @@ use alloc::string::String;
 /// signs, and a part below ten (below a hundred for the milliseconds) gets the
 /// same leading zeros.
 pub fn current_time_millis_to_utc_string(timestamp: i64) -> String {
-  let time_of_day = timestamp % 86_400_000;
-  let hours = time_of_day / 3_600_000;
-  let minutes = time_of_day / 60_000 % 60;
-  let seconds = time_of_day / 1_000 % 60;
-  let ms = time_of_day % 1_000;
+  let parts = UtcTimeOfDay::from_epoch_millis(timestamp);
+  let hours = parts.hours();
+  let minutes = parts.minutes();
+  let seconds = parts.seconds();
+  let ms = parts.millis();
 
   let mut text = String::with_capacity(15);
   for (part, separator) in [(hours, ':'), (minutes, ':'), (seconds, '.')] {

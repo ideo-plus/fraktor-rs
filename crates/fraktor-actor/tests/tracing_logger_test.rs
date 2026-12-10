@@ -24,17 +24,21 @@ mod support {
   pub(super) use tracing_capture::TracingCapture;
 }
 
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::{
+  sync::{Arc, Mutex},
+  time::Duration,
+};
 
 use fraktor_actor::adaptor::TracingLogger;
-use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor::logging::{
-  LogClass, LogLevel, LogMarker, LogMarkerAdapter, LogPublisher, LoggerInitialized, Mdc, MdcValue,
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    actor_ref::ActorRef,
+    logging::{LogClass, LogLevel, LogMarker, LogMarkerAdapter, LogPublisher, LoggerInitialized, Mdc, MdcValue},
+    Props, UnhandledMessage,
+  },
+  event::EventClass,
+  message::Message,
 };
-use fraktor_actor_kernel::kernel::actor::{Props, UnhandledMessage};
-use fraktor_actor_kernel::kernel::event::EventClass;
-use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use support::{CapturedEvent, TracingCapture};
 use tracing_core::metadata::Level;
@@ -100,7 +104,17 @@ fn a_str_value_in_the_diagnostic_context_is_its_text() {
   assert_eq!(event.target, SOURCE);
   assert_eq!(
     event.names(),
-    ["message", "count", "pekkoAddress", "pekkoSource", "pekkoUid", "sourceActorSystem", "user"]
+    [
+      "message",
+      "count",
+      "pekkoAddress",
+      "pekkoSource",
+      "pekkoTimestamp",
+      "pekkoUid",
+      "sourceActorSystem",
+      "sourceThread",
+      "user"
+    ]
   );
   assert_eq!(event.field("user"), Some("alice"));
   assert_eq!(event.field("count"), Some("3"));
@@ -126,9 +140,62 @@ fn a_marker_property_named_like_a_field_of_the_event() {
   let event = capture.events(pick).remove(0);
   assert_eq!(
     event.names(),
-    ["message", "marker", "message", "pekkoAddress", "pekkoSource", "pekkoUid", "sourceActorSystem"]
+    [
+      "message",
+      "marker",
+      "message",
+      "pekkoAddress",
+      "pekkoSource",
+      "pekkoTimestamp",
+      "pekkoUid",
+      "sourceActorSystem",
+      "sourceThread"
+    ]
   );
   assert_eq!(event.fields[0].1, "the message");
   assert_eq!(event.fields[2].1, "from the marker");
+  spec.terminate();
+}
+
+#[test]
+fn source_thread_and_pekko_timestamp_capture_event_origin() {
+  const SOURCE: &str = "TracingLoggerOriginThread";
+  let (mut spec, capture) = start("TracingLoggerOriginThread");
+  let stream = spec.system().event_stream();
+  std::thread::Builder::new()
+    .name(String::from("custom-log-producer-thread"))
+    .spawn(move || {
+      LogPublisher::new(&stream, SOURCE, LogClass::new(0)).log::<&str>(LogLevel::Info, "from custom thread", &[]);
+    })
+    .expect("spawn producer thread")
+    .join()
+    .expect("join producer thread");
+
+  let pick = |event: &CapturedEvent| event.field("pekkoSource") == Some(SOURCE);
+  spec.await_cond(|| !capture.events(pick).is_empty(), Duration::from_secs(5));
+  let event = capture.events(pick).remove(0);
+  assert_eq!(event.field("sourceThread"), Some("custom-log-producer-thread"));
+  let ts = event.field("pekkoTimestamp").expect("event carries pekkoTimestamp");
+  assert_eq!(ts.len(), 15, "UTC timestamp format HH:mm:ss.SSSUTC: {ts}");
+  assert!(ts.ends_with("UTC"), "UTC suffix: {ts}");
+  spec.terminate();
+}
+
+#[test]
+fn event_mdc_overrides_source_thread_and_pekko_timestamp() {
+  const SOURCE: &str = "TracingLoggerMdcOverrideOrigin";
+  let (mut spec, capture) = start("TracingLoggerMdcOverrideOrigin");
+  let mut mdc = Mdc::new();
+  mdc.insert(String::from("sourceThread"), MdcValue::new("override-thread"));
+  mdc.insert(String::from("pekkoTimestamp"), MdcValue::new("override-ts"));
+  let mut log = LogPublisher::new(&spec.system().event_stream(), SOURCE, LogClass::new(0));
+  log.set_mdc(Some(&mdc));
+  log.log::<&str>(LogLevel::Info, "overridden origin", &[]);
+
+  let pick = |event: &CapturedEvent| event.field("pekkoSource") == Some(SOURCE);
+  spec.await_cond(|| !capture.events(pick).is_empty(), Duration::from_secs(5));
+  let event = capture.events(pick).remove(0);
+  assert_eq!(event.field("sourceThread"), Some("override-thread"));
+  assert_eq!(event.field("pekkoTimestamp"), Some("override-ts"));
   spec.terminate();
 }
