@@ -21,6 +21,7 @@ scenarios:
   SCN-STB-001:
     quint_runs:
     - wireCompleteAndKeepLeftTest
+    - keepLeftTraversalReplayTest
     quint_invariants:
     - noTraversalWhileUnwired
     - linearDefaultOffsetConsistent
@@ -48,6 +49,9 @@ scenarios:
   SCN-STB-002:
     quint_runs:
     - keepRightBothNoneAndTransformTest
+    - keepRightTraversalReplayTest
+    - keepBothTraversalReplayTest
+    - keepNoneTraversalReplayTest
     quint_invariants:
     - matStackNonNegativeAndFinalOne
     - keepSelectionMatchesPekko
@@ -75,6 +79,7 @@ scenarios:
   SCN-STB-003:
     quint_runs:
     - asyncIslandNestingBalancedTest
+    - asyncIslandTraversalReplayTest
     quint_invariants:
     - matStackNonNegativeAndFinalOne
     - islandAlwaysInsideAttributes
@@ -93,6 +98,21 @@ scenarios:
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/TraversalBuilder.scala:478-481
     - stream/src/main/scala/org/apache/pekko/stream/impl/TraversalBuilder.scala:856-869
+  SCN-STB-004:
+    quint_runs:
+    - wrongStackDepthTraversalReplayTest
+    quint_invariants:
+    - matStackNonNegativeAndFinalOne
+    quint_actions:
+    - emitMaterializeAtomic
+    - finishMaterialize
+    mbt_replays:
+    - mbt-replays/stream-traversal-builder.json
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/traversal_builder_mbt_test.rs::traversal_builder_runs_replay
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/PhasedFusingActorMaterializer.scala:532-538
+    - stream/src/main/scala/org/apache/pekko/stream/impl/PhasedFusingActorMaterializer.scala:585-590
 negative_control_runs:
   bugAcquireIncompleteTraversalTest:
     ears_ids:

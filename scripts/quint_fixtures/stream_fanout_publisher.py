@@ -29,8 +29,8 @@ FIXTURE = Fixture(
         Mutant(
             name="reentrant_delivery",
             edits=((
-                "    timeoutEvent' = timeoutEvent,\n    duringSubscribeDeliveries' = 0,",
-                "    timeoutEvent' = timeoutEvent,\n    duringSubscribeDeliveries' = 1,",
+                "  action fanoutSubscribeWithDemand: bool = subscribeWithDemand(0)",
+                "  action fanoutSubscribeWithDemand: bool = subscribeWithDemand(1)",
             ),),
             runs=("fanoutRequestFromOnSubscribeTest",),
         ),

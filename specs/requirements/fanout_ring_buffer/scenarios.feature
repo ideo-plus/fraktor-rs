@@ -18,5 +18,11 @@
   @SCN-SFB-003 @EARS-SFB-005 @EARS-SFB-006 @status:reverse-draft
   シナリオ: 購読タイムアウトの Warn では稼働を維持し Cancel および上流失敗では遅延購読者へ失敗を届ける
     前提 FanoutPublisherBridgeStage に購読者がまだ接続されていない
-    もし WarnTermination 満了後に CancelTermination 満了または上流失敗が起きて遅延購読者が接続する
+    もし WarnTermination と CancelTermination の各設定で購読タイムアウトが満了するか、別のステージで上流が失敗してから購読者が接続する
     ならば Warn では稼働を維持し Cancel と上流失敗ではステージと遅延購読者が失敗状態へ遷移する
+
+  @SCN-SFB-004 @EARS-SFB-007 @status:reverse-draft
+  シナリオ: 購読通知の中で要素を要求しても配送は購読通知の完了後に行われる
+    前提 FanoutPublisherBridge に要素が 1 件あり、購読者はまだいない
+    もし 購読者が on_subscribe の実行中に要素を 1 件要求する
+    ならば on_subscribe が戻ってから要素が 1 件配送される

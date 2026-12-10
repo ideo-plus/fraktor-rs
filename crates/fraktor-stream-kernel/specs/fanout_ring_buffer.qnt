@@ -410,7 +410,9 @@ module fanout_ring_buffer {
   // FanoutPublisherBridgeStage.scala:78-81 — partial cancel deactivates cancelled subscriber's cursor and keeps remaining alive; last cancel shuts down normally.
 
   // A request made from onSubscribe is serviced after that callback returns.
-  action fanoutSubscribeWithDemand: bool = all {
+  action fanoutSubscribeWithDemand: bool = subscribeWithDemand(0)
+
+  action subscribeWithDemand(deliveriesDuringSubscribe: int): bool = all {
     not(everSubscribed),
     upstreamState == 0,
     stageState == 0,
@@ -439,7 +441,7 @@ module fanout_ring_buffer {
     stageState' = stageState,
     lateSubOutcome' = lateSubOutcome,
     timeoutEvent' = timeoutEvent,
-    duringSubscribeDeliveries' = 0,
+    duringSubscribeDeliveries' = deliveriesDuringSubscribe,
   }
 
   action fanoutCancelSub: bool = all {
@@ -818,6 +820,12 @@ module fanout_ring_buffer {
       .expect(invariant and subCount == 1 and expectedUsed == 0)
 
   // --- Negative control runs (mutants) ---
+
+  run bugFanoutDeliveryDuringSubscribeTest =
+    init
+      .then(bufWrite)
+      .then(subscribeWithDemand(1))
+      .expect(not(callbacksAreSerialized))
 
   // EARS-SFB-001: selecting FixedSizeBuffer (0) for size=256 >= maxFixed=128 breaks bufferSelectionMatchesPekko.
   run bugBufferSelectionWrongKindTest =

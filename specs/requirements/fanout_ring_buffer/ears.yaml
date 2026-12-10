@@ -53,3 +53,11 @@ requirements:
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:92-113
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/FanoutPublisherBehaviorSpec.scala:232-268
+  - id: EARS-SFB-007
+    parent: SRS-SFB-003
+    pattern: event_driven
+    text: 購読者が on_subscribe の実行中にバッファ済み要素を要求したとき、FanoutPublisherBridge は on_subscribe が戻った後に要素を配送しなければならない。
+    status: reverse-draft
+    sources:
+      - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:72-76
+      - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:85-88

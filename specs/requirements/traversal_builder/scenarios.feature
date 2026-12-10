@@ -20,3 +20,9 @@
     前提 TraversalBuilder が完了している
     もし isAsync 属性で非同期島へ入りステージを materialize してから島を抜ける
     ならば 常に islandDepth <= attrDepth が保たれ完了時に両深度が 0 へ戻る
+
+  @SCN-STB-004 @EARS-STB-005 @status:reverse-draft
+  シナリオ: Fraktor は未合成の materialized value が複数残るプランを拒否する
+    前提 materialized value を積むステージが 2 つあり、値を合成する命令がない
+    もし プランを materialize する
+    ならば スタック長の不一致がエラーとして返る
