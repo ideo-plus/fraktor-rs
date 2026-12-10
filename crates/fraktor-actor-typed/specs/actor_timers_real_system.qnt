@@ -5,17 +5,20 @@
 //   (`startTimer`, `cancel`, `cancelAll`, `interceptTimerMsg`)
 // - `actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/adapter/ActorAdapter.scala`
 //   (`handleMessage` asks `interceptTimerMsg`; `postStop` calls `cancelAllTimers`)
+// - `actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/Supervision.scala`
+//   (the restart supervisor calls `cancelAllTimers` before restarting)
 //
 // Each start of a key takes a new generation and cancels the key's previous
 // reservation; a reservation that fires puts a TimerMsg of its generation in
 // the mailbox; the actor hands the behavior the timer's message only while the
 // key still names that generation, and drops a single timer once handed over.
-// A TimerMsg a cancelled or replaced timer left in the mailbox is dropped.
+// TimerMsg entries survive cancellation and restart in the mailbox, but are
+// discarded when received. Generations stand for the pair of owner and
+// generation in Pekko, so a timer started on restart gets a fresh identity.
 //
 // Scope & check size: two keys ("A", "B"), bounded by `max_steps` in
-// `quint-verify/actor_timers_real_system.json`. Not modeled: the scheduler's
-// clock (a fire is one step), restarts (the typed module has no
-// `Behaviors.supervise` yet).
+// `quint-verify/actor_timers_real_system.json`. A fire represents advancing
+// the scheduler to a reservation's deadline. The restart is immediate.
 module actor_timers_real_system {
   pure val Keys = Set("A", "B")
   pure val MaxStarts = 4
@@ -30,7 +33,8 @@ module actor_timers_real_system {
   var nextGeneration: int
   var mailbox: List[Entry]
   var delivered: List[Entry]
-  var cancelledGenerations: Set[int]
+  // Each key's retired generations are at or below this watermark.
+  var retiredThrough: str -> int
   // Set when a TimerMsg of a cancelled generation reaches the behavior.
   var staleDelivered: bool
   var alive: bool
@@ -42,13 +46,10 @@ module actor_timers_real_system {
     nextGeneration' = 1,
     mailbox' = [],
     delivered' = [],
-    cancelledGenerations' = Set(),
+    retiredThrough' = Keys.mapBy(_ => 0),
     staleDelivered' = false,
     alive' = true,
   }
-
-  pure def retire(cancelled: Set[int], generation: int): Set[int] =
-    if (generation == 0) cancelled else cancelled.union(Set(generation))
 
   // `startSingleTimer` / `startTimerWithFixedDelay`: cancels the key's timer,
   // then reserves the new generation.
@@ -59,7 +60,7 @@ module actor_timers_real_system {
     repeating' = repeating.set(key, repeat),
     reserved' = reserved.set(key, nextGeneration),
     nextGeneration' = nextGeneration + 1,
-    cancelledGenerations' = retire(cancelledGenerations, active.get(key)),
+    retiredThrough' = retiredThrough.set(key, nextGeneration - 1),
     mailbox' = mailbox,
     delivered' = delivered,
     staleDelivered' = staleDelivered,
@@ -76,7 +77,7 @@ module actor_timers_real_system {
     repeating' = repeating,
     nextGeneration' = nextGeneration,
     delivered' = delivered,
-    cancelledGenerations' = cancelledGenerations,
+    retiredThrough' = retiredThrough,
     staleDelivered' = staleDelivered,
     alive' = alive,
   }
@@ -87,7 +88,7 @@ module actor_timers_real_system {
     active.get(key) != 0,
     active' = active.set(key, 0),
     reserved' = reserved.set(key, 0),
-    cancelledGenerations' = retire(cancelledGenerations, active.get(key)),
+    retiredThrough' = retiredThrough.set(key, nextGeneration - 1),
     repeating' = repeating,
     nextGeneration' = nextGeneration,
     mailbox' = mailbox,
@@ -102,15 +103,72 @@ module actor_timers_real_system {
     mailbox.length() > 0,
     val entry = mailbox.head()
     val current = active.get(entry.key) == entry.generation
+    val consumedSingle = current and not(repeating.get(entry.key))
     all {
       mailbox' = mailbox.tail(),
       delivered' = if (current) delivered.append(entry) else delivered,
-      staleDelivered' = (staleDelivered or (current and (active.get(entry.key) != entry.generation or cancelledGenerations.contains(entry.generation)))),
-      active' = if (current and not(repeating.get(entry.key))) active.set(entry.key, 0) else active,
-      reserved' = reserved,
+      staleDelivered' = (staleDelivered or (current and active.get(entry.key) != entry.generation)),
+      active' = if (consumedSingle) active.set(entry.key, 0) else active,
+      // The single timer's reservation is already spent when its message arrives.
+      reserved' = if (consumedSingle) reserved.set(entry.key, 0) else reserved,
       repeating' = repeating,
       nextGeneration' = nextGeneration,
-      cancelledGenerations' = cancelledGenerations,
+      retiredThrough' = retiredThrough,
+      alive' = alive,
+    },
+  }
+
+  // A restart retires every old timer. The restarted behavior can rearm the
+  // same key before processing the old mailbox entries.
+  action restart(rearm: bool): bool = all {
+    alive,
+    not(rearm) or nextGeneration <= MaxStarts,
+    val fresh = Keys.mapBy(k => if (rearm and k == "A") nextGeneration else 0)
+    all {
+      active' = fresh,
+      reserved' = fresh,
+      repeating' = Keys.mapBy(k => rearm and k == "A"),
+      nextGeneration' = if (rearm) nextGeneration + 1 else nextGeneration,
+      retiredThrough' = Keys.mapBy(_ => nextGeneration - 1),
+      mailbox' = mailbox,
+      delivered' = delivered,
+      staleDelivered' = staleDelivered,
+      alive' = alive,
+    },
+  }
+
+  // A message enters withTimers. The factory starts a repeating timer whose
+  // first fire queues a TimerMsg, then throws before returning a behavior.
+  // Restart must retire that entry and cancel the next reservation.
+  action failTimerSetup(key: str): bool = all {
+    alive,
+    nextGeneration <= MaxStarts,
+    active' = Keys.mapBy(_ => 0),
+    reserved' = Keys.mapBy(_ => 0),
+    mailbox' = mailbox.append({ key: key, generation: nextGeneration }),
+    repeating' = Keys.mapBy(_ => false),
+    nextGeneration' = nextGeneration + 1,
+    retiredThrough' = Keys.mapBy(_ => nextGeneration),
+    delivered' = delivered,
+    staleDelivered' = staleDelivered,
+    alive' = alive,
+  }
+
+  // Advance past a cancelled timer's deadline with an empty mailbox.
+  action elapseWithoutTimer(key: str): bool = all {
+    alive,
+    Keys.forall(k => active.get(k) == 0),
+    mailbox.length() == 0,
+    val generation = reserved.get(key)
+    all {
+      mailbox' = if (generation == 0) mailbox else mailbox.append({ key: key, generation: generation }),
+      reserved' = if (repeating.get(key)) reserved else reserved.set(key, 0),
+      active' = active,
+      repeating' = repeating,
+      nextGeneration' = nextGeneration,
+      delivered' = delivered,
+      retiredThrough' = retiredThrough,
+      staleDelivered' = staleDelivered,
       alive' = alive,
     },
   }
@@ -121,7 +179,7 @@ module actor_timers_real_system {
     alive' = false,
     active' = Keys.mapBy(_ => 0),
     reserved' = Keys.mapBy(_ => 0),
-    cancelledGenerations' = Keys.fold(cancelledGenerations, (acc, k) => retire(acc, active.get(k))),
+    retiredThrough' = Keys.mapBy(_ => nextGeneration - 1),
     repeating' = repeating,
     nextGeneration' = nextGeneration,
     mailbox' = mailbox,
@@ -138,7 +196,7 @@ module actor_timers_real_system {
     nextGeneration' = nextGeneration,
     mailbox' = mailbox,
     delivered' = delivered,
-    cancelledGenerations' = cancelledGenerations,
+    retiredThrough' = retiredThrough,
     staleDelivered' = staleDelivered,
     alive' = alive,
   }
@@ -152,23 +210,30 @@ module actor_timers_real_system {
     nondet key = Keys.oneOf()
     cancel(key),
     receive,
+    nondet rearm = Set(true, false).oneOf()
+    restart(rearm),
+    nondet key = Keys.oneOf()
+    failTimerSetup(key),
     stop,
     idle,
   }
 
   // No TimerMsg of a cancelled or replaced timer reaches the behavior.
   val noStaleDelivery: bool = not(staleDelivered)
+  // A retired generation cannot become active again, even on the same key.
+  val noRetiredTimerActive: bool = Keys.forall(k => active.get(k) == 0 or active.get(k) > retiredThrough.get(k))
   // A key's reservation, when live, is of the key's active generation.
   val reservationsMatchActive: bool = Keys.forall(k => reserved.get(k) == 0 or reserved.get(k) == active.get(k))
   // A stopped actor has no active timer and no live reservation.
   val stoppedHoldsNothing: bool = alive or Keys.forall(k => active.get(k) == 0 and reserved.get(k) == 0)
 
-  val invariant: bool = all { noStaleDelivery, reservationsMatchActive, stoppedHoldsNothing }
+  val invariant: bool = all { noStaleDelivery, noRetiredTimerActive, reservationsMatchActive, stoppedHoldsNothing }
 
   run singleFiresOnceTest =
     init
       .then(start("A", false))
       .then(fire("A"))
+      .expect(reserved.get("A") == 0)
       .then(receive)
       .expect(delivered == [{ key: "A", generation: 1 }] and active.get("A") == 0 and invariant)
 
@@ -196,4 +261,30 @@ module actor_timers_real_system {
       .then(start("B", false))
       .then(stop)
       .expect(Keys.forall(k => reserved.get(k) == 0) and invariant)
+
+  run restartDiscardsQueuedTimerTest =
+    init
+      .then(start("A", true))
+      .then(fire("A"))
+      .then(restart(true))
+      .then(receive)
+      .then(fire("A"))
+      .then(receive)
+      .expect(delivered == [{ key: "A", generation: 2 }] and invariant)
+
+  run restartCancelsTimerReservationTest =
+    init
+      .then(start("A", true))
+      .then(fire("A"))
+      .then(restart(false))
+      .then(receive)
+      .then(elapseWithoutTimer("A"))
+      .expect(delivered == [] and mailbox == [] and invariant)
+
+  run failedTimerSetupCancelsReservationTest =
+    init
+      .then(failTimerSetup("A"))
+      .then(receive)
+      .then(elapseWithoutTimer("A"))
+      .expect(delivered == [] and mailbox == [] and invariant)
 }

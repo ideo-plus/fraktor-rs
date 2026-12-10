@@ -29,8 +29,11 @@ FIXTURE = Fixture(
         "replaceDiscardsStaleTest",
         "cancelDiscardsEnqueuedTest",
         "stopCancelsEveryTimerTest",
+        "restartDiscardsQueuedTimerTest",
+        "restartCancelsTimerReservationTest",
+        "failedTimerSetupCancelsReservationTest",
     ),
-    fields=("active", "delivered", "alive"),
+    fields=("active", "delivered", "alive", "mailbox"),
     project=project,
     mutants=(
         # The actor hands over every TimerMsg without asking for its generation,
@@ -38,13 +41,29 @@ FIXTURE = Fixture(
         Mutant(
             "no_generation_check",
             (("val current = active.get(entry.key) == entry.generation", "val current = active.get(entry.key) != 0 or true"),),
-            runs=("replaceDiscardsStaleTest", "cancelDiscardsEnqueuedTest"),
+            runs=(
+                "replaceDiscardsStaleTest",
+                "cancelDiscardsEnqueuedTest",
+                "restartDiscardsQueuedTimerTest",
+                "failedTimerSetupCancelsReservationTest",
+            ),
         ),
         # The actor stops without cancelling its timers.
         Mutant(
             "stop_keeps_timers",
             (("    alive' = false,\n    active' = Keys.mapBy(_ => 0),", "    alive' = false,\n    active' = active,"),),
             runs=("stopCancelsEveryTimerTest",),
+        ),
+        Mutant(
+            "failure_keeps_reservations",
+            (
+                ("reserved' = fresh,", "reserved' = if (rearm) fresh else reserved,"),
+                (
+                    "reserved' = Keys.mapBy(_ => 0),\n    mailbox' = mailbox.append",
+                    "reserved' = reserved.set(key, nextGeneration),\n    mailbox' = mailbox.append",
+                ),
+            ),
+            runs=("restartCancelsTimerReservationTest", "failedTimerSetupCancelsReservationTest"),
         ),
     ),
 )
