@@ -57,14 +57,14 @@ fraktor-remote-testkit ────> fraktor-remote-kernel, fraktor-testkit
 
 | ドメインモジュール | 純粋判定・値オブジェクト | 原典 `file:line` | 主な証明定理候補 |
 |---|---|---|---|
-| `framing` | 接続ヘッダ（設定可能な 4 バイト `tcp-magic` 配列［送信は先頭値、受信は配列内の全値を許可、既定 `["PEKK", "AKKA"]`］＋1 バイト `streamId` ∈ `{1,2,3}`）検証、4 バイト LE フレーム長と `maximumFrameSize` / `maximumLargeFrameSize` 上限判定、不完全ヘッダ/不正長拒否 | `artery/tcp/TcpFraming.scala:41-85`、`artery/ArteryTransport.scala:1035-1037` | 設定済み `acceptedMagic` に含まれない magic・不正 `streamId`・0 以下/上限超過長は必ず拒否；設定済み `acceptedMagic` の任意の値（カスタム magic 含む）を受理；large stream（`streamId == 3`）のみ `maximumLargeFrameSize` を適用 |
+| `framing` | 接続ヘッダ（設定可能な 4 バイト `tcp-magic` 配列［送信は先頭値、受信は配列内の全値を許可、既定 `["PEKK", "AKKA"]`］＋1 バイト `streamId` ∈ `{1,2,3}`）検証、4 バイト LE フレーム長と `maximumFrameSize` / `maximumLargeFrameSize` 上限判定、不完全ヘッダ/負数・上限超過長拒否（長さ 0 は空フレームとして許可） | `artery/tcp/TcpFraming.scala:41-85,125-131`、`artery/ArteryTransport.scala:1035-1037` | 設定済み `acceptedMagic` に含まれない magic・不正 `streamId`・負数長（`< 0`）・上限超過長は必ず拒否（長さ 0 は空フレームとして受理）；設定済み `acceptedMagic` の任意の値（カスタム magic 含む）を受理；large stream（`streamId == 3`）のみ `maximumLargeFrameSize` を適用 |
 | `envelope_header` | 28 バイト固定ヘッダ（version・flags・compression table versions・originUid・serializerId・sender/recipient/manifest tag）のエンコード/デコードと境界検証 | `artery/EnvelopeBufferPool.scala:102-116,421-468` | 有効ヘッダの encode→decode 往復同一性；28 バイト未満および不正バージョンは必ず拒否 |
 | `association_state` | `AssociationState` の UID 世代更新（`newIncarnation`）、クォランティン登録・判定（`isQuarantined(uid)`）、`harmless` クォランティン区分、旧 UID 遅延パケット破棄判定 | `artery/ArteryTransport.scala:135-250`、`artery/InboundQuarantineCheck.scala:31-55` | 一度クォランティンされた UID は同一 incarnation 内で復帰しない；旧 UID は新 incarnation 確立後も必ず拒否される |
 | `handshake` | `HandshakeReq` / `HandshakeRsp` の宛先アドレス一致・自己 UID 整合・リトライ上限・タイムアウト遷移判定 | `artery/Handshake.scala:43-63,232-270` | 宛先アドレス不一致の `HandshakeReq` は拒否；タイムアウト到達時は必ずクォランティン/失敗へ遷移 |
 | `system_message` | `SystemMessageDelivery` の単調増加 `SeqNo` 採番・送信キュー上限超過によるクォランティン判定・累積 `Ack(seqNo)` によるプレフィックス解放・重複/欠番判定 | `artery/SystemMessageDelivery.scala:53-83,243-340` | `Ack(n)` は `seqNo <= n` のみを解放し順序逆転しない；重複受信は再配信せず `Ack` のみ返す；キュー上限超過は必ずクォランティン遷移 |
 | `failure_detector` | `PhiAccrualFailureDetector` の標本ウィンドウ平均・標準偏差下限（`minStdDeviation`）・`phi` 値と閾値比較（整数/固定小数点または有理表現による境界判定）、`DeadlineFailureDetector` の期限判定 | `PhiAccrualFailureDetector.scala:136-210`、`DeadlineFailureDetector.scala:20-95` | 標本 0 件時は `phi == 0`（available）；`elapsed <= acceptableHeartbeatPause` の単調性；閾値超過で `isAvailable == false` |
 | `remote_watcher` | `RemoteWatcher` の監視登録/解除・未到達集合（`unreachable`）管理・再到達解除・隔離（`Quarantine`）発火判定 | `RemoteWatcher.scala:60-61,152-240` | 監視対象 0 件のノードはハートビート対象外；未到達判定済みの監視対象には `AddressTerminated` をちょうど 1 回通知 |
-| `compression_table` | 圧縮テーブルの循環バージョン更新（有効版数 `0..=127` の循環値で `127 → 0` の折り返しを許可、未設定 `-1`）・上限サイズ・未登録インデックス拒否・`CountMinSketch` バケット添字境界 | `artery/compress/CompressionTable.scala`、`artery/compress/InboundCompressions.scala`、`CountMinSketch.java` | 範囲外インデックス・アクティブ外バージョンは必ず `None`/エラー；版数は `0..=127` の循環値として `127 → 0` の正常折り返しを許可し、`127 → 0` 更新を単体・MBT で検証する |
+| `compression_table` | 圧縮テーブルの循環バージョン更新（有効版数 `0..=127` の循環値で `127 → 0` の折り返しを許可、未設定 `-1`）・切替後の旧テーブル保持（`activeTable`＋最大 `keepOldTables`［既定 3］世代の `oldTables`）・上限サイズ・未登録インデックス拒否・`CountMinSketch` バケット添字境界 | `artery/compress/CompressionTable.scala`、`artery/compress/InboundCompressions.scala:326-374`、`CountMinSketch.java` | `activeTable` および保持済み `oldTables`（最大 3 世代）に一致する版数は受理し、未保持バージョン・範囲外インデックスは必ず `None`/エラー；版数は `0..=127` の循環値として `127 → 0` の正常折り返しを許可し、`127 → 0` 更新および切替後の旧版フレーム復号を単体・MBT で検証する |
 
 **`domain` に入れないもの（厳格 4 類による `Lean 対象外`）**:
 - ① 内部可変性・ロック・並行: `Association` のレーン間同期・`SendQueue` の並行投入・`ActorRefResolveCache` の並行更新（Quint＋MBT で受け持つ）。
@@ -185,12 +185,12 @@ fraktor-remote-testkit ────> fraktor-remote-kernel, fraktor-testkit
 
 | `.qnt` 仕様 | 担当段 | ① `pop` 後〜完了前（`in-flight` / `deferred`） | ② 未実行 `Drop`（切断・shutdown・cancel） | ③ コールバック再入 | リモート固有 3 境界（不正フレーム・上限超過・旧 UID 遅延パケット） |
 |---|---|---|---|---|---|
-| `remote_framing.qnt` | 段 1 | 分割チャンク受信途中（header 読了〜body 完了前）で次フレームを混ぜない | 接続切断・stage 破棄時に途中フレームとプールバッファを 1 回だけ解放 | フレーム放出コールバック内の再入読み出しを禁止 | 設定済み `acceptedMagic` 外の magic・不正 `streamId`・0 以下長・`maximumFrameSize`/`maximumLargeFrameSize` 超過を即拒否し接続を閉じる（カスタム `tcp-magic` 設定時はその配列を受理） |
+| `remote_framing.qnt` | 段 1 | 分割チャンク受信途中（header 読了〜body 完了前）で次フレームを混ぜない | 接続切断・stage 破棄時に途中フレームとプールバッファを 1 回だけ解放 | フレーム放出コールバック内の再入読み出しを禁止 | 設定済み `acceptedMagic` 外の magic・不正 `streamId`・負数長（`< 0`）・`maximumFrameSize`/`maximumLargeFrameSize` 超過を即拒否し接続を閉じる（長さ 0 は空フレームとして受理、カスタム `tcp-magic` 設定時はその配列を受理） |
 | `remote_handshake.qnt` | 段 1〜2 | `HandshakeReq` 送出済み・`HandshakeRsp` 待ち（`in-flight`）の間は通常メッセージを流さない | ハンドシェイク未完了のまま shutdown/timeout したら保留バッファを破棄し再送タイマを解放 | `HandshakeRsp` 受信コールバックから再入で重複 `HandshakeReq` を積まない | 宛先アドレス不一致・タイムアウト超過・再起動後の旧 UID からの遅延 `HandshakeRsp` を拒否 |
 | `remote_quarantine.qnt` | 段 2 | クォランティン遷移中（`Quarantined` 通知送出中）に通常メッセージをすり抜けさせない | 隔離済み `Association` のアイドル停止・`Drop` 時に隔離 UID 記録を `remove-quarantined-association-after` まで保持 | 隔離通知イベントのリスナから同一アドレスへ再送信してもゲートを突破しない | **旧 UID の遅延パケット（制御・通常・大メッセージ）を `InboundQuarantineCheck` で必ず破棄**し、新 incarnation の UID と混同しない |
 | `remote_system_message.qnt` | 段 2 | `SeqNo` 採番・送出済みで `Ack` 未到達（`in-flight`）のメッセージを再送キューに保持 | 切断・クォランティン時に未 `Ack` キューを破棄し `Drop` 漏れを起こさない | `Ack` 受信処理中に再送トリガが再入して順序を逆転させない | 送信キュー上限（`system-message-buffer-size`）超過で必ずクォランティンへ遷移；重複/範囲外 `SeqNo` を安全に無視 |
 | `remote_failure_detector.qnt` | 段 3 | ハートビート送信済み・応答待ち（`in-flight`）の経過時間計算 | `RemoteWatcher` 停止・監視対象解除時に未送信ハートビートとタイマを解放 | 監視通知（`AddressTerminated`）処理中の再 `watch`/`unwatch` 再入を整合させる | 時刻巻き戻り・極端な遅延間隔・標本ウィンドウ上限（`maxSampleSize`）超過でのオーバーフロー/飽和を防止 |
-| `remote_compression.qnt` | 段 6 | 圧縮テーブル広告送出済み・`Ack` 待ち（`in-flight`）の間は新テーブルで圧縮送信しない | 切断・ハンドシェイク再実行時に進行中の圧縮テーブルと広告状態を破棄（`HandshakeShouldDropCompressionTableSpec`） | テーブル切替コールバック中の圧縮参照が新旧バージョンを混在させない | アクティブ外テーブルバージョン（ただし `127 → 0` の循環折り返しは正常更新として許可）・範囲外圧縮インデックス・旧 UID からの遅延圧縮フレームを拒否 |
+| `remote_compression.qnt` | 段 6 | 圧縮テーブル広告送出済み・`Ack` 待ち（`in-flight`）の間は新テーブルで圧縮送信しない | 切断・ハンドシェイク再実行時に進行中の圧縮テーブルと広告状態を破棄（`HandshakeShouldDropCompressionTableSpec`） | テーブル切替コールバック中の圧縮参照が新旧バージョンを混在させない | 未保持テーブルバージョン（`activeTable` および保持済み `oldTables` 最大 3 世代は受理、`127 → 0` の循環折り返しは正常更新として許可）・範囲外圧縮インデックス・旧 UID からの遅延圧縮フレームを拒否 |
 
 ### 4.3 1:1 MBT と負の対照
 
