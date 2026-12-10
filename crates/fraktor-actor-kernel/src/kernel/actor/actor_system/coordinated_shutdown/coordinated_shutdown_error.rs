@@ -28,6 +28,7 @@ use core::fmt;
 /// `:605-612`) and that `timeout` throws (`:795-800`), and the
 /// `NoSuchElementException` that `run` raises when it reaches a phase that is
 /// only named as a dependency (`:722`).
+use core::error;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoordinatedShutdownError {
   /// A task was added to a phase that is neither defined nor named as a
@@ -74,4 +75,4 @@ impl fmt::Display for CoordinatedShutdownError {
   }
 }
 
-impl core::error::Error for CoordinatedShutdownError {}
+impl error::Error for CoordinatedShutdownError {}

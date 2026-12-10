@@ -49,6 +49,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_kit::{ReceiveWhile, TestProbe};
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const DRAIN: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -93,11 +94,7 @@ struct Relay {
 }
 
 impl Actor for Relay {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(PillFromAnotherThread(target)) = message.downcast_ref::<PillFromAnotherThread>() else {
       return Ok(());
     };

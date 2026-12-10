@@ -43,6 +43,7 @@ use fraktor_actor_kernel::kernel::actor::{
 use fraktor_actor_kernel::kernel::message::Message;
 
 /// One state of a run, with the action that led to it.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Debug, serde::Deserialize)]
 struct Step {
   action: String,
@@ -135,16 +136,12 @@ struct Leaf {
 }
 
 impl Actor for Leaf {
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.log.push(self.name);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -157,25 +154,18 @@ struct Guardian {
 }
 
 impl Actor for Guardian {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let log = self.log.clone();
     context.actor_of(Props::new(move || Leaf { name: "child", log: log.clone() }), "child").expect("a free child name");
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.log.push("guardian");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&'static str>() {
       | Some(&"stop") => {
         let me = context.self_ref();

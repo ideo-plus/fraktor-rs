@@ -17,15 +17,18 @@ use fraktor_actor_port::{ExecutionHost, PanicPayload};
 
 /// The host of this binary: it catches with `catch_unwind` and names every
 /// caller by one context.
+use fraktor_actor_port::define_execution_host;
+use std::panic;
+use std::sync::MutexGuard;
 struct OwnHost;
 
 impl ExecutionHost for OwnHost {
   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), PanicPayload> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+    panic::catch_unwind(panic::AssertUnwindSafe(body))
   }
 
   fn resume(&self, payload: PanicPayload) -> ! {
-    std::panic::resume_unwind(payload)
+    panic::resume_unwind(payload)
   }
 
   fn context_id(&self) -> Option<usize> {
@@ -41,6 +44,8 @@ impl ExecutionHost for OwnHost {
 /// take one flag, so exactly one of them happens.
 #[cfg(feature = "deadlines")]
 mod deadlines {
+  use fraktor_actor_port::define_execution_host;
+  use std::thread;
   use std::sync::atomic::{AtomicBool, Ordering};
   use std::sync::Arc;
   use std::time::Duration;
@@ -51,11 +56,11 @@ mod deadlines {
     fn schedule_after(&self, delay: Duration, decide: DeadlineDecision) -> DeadlineJob {
       let taken = Arc::new(AtomicBool::new(false));
       let running = Arc::clone(&taken);
-      std::thread::spawn(move || {
-        std::thread::sleep(delay);
+      thread::spawn(move || {
+        thread::sleep(delay);
         if !running.swap(true, Ordering::SeqCst) {
           if let Some(delivery) = decide() {
-            std::thread::spawn(delivery);
+            thread::spawn(delivery);
           }
         }
       });
@@ -65,11 +70,11 @@ mod deadlines {
     }
   }
 
-  fraktor_actor_port::define_execution_host!(super::OwnHost, deadlines);
+  define_execution_host!(super::OwnHost, deadlines);
 }
 
 #[cfg(not(feature = "deadlines"))]
-fraktor_actor_port::define_execution_host!(OwnHost);
+define_execution_host!(OwnHost);
 
 /// A boundary that queues the envelopes in memory, until it closes.
 #[derive(Default)]
@@ -79,7 +84,7 @@ struct QueueBoundary {
 }
 
 impl QueueBoundary {
-  fn queue(&self) -> std::sync::MutexGuard<'_, VecDeque<Envelope>> {
+  fn queue(&self) -> MutexGuard<'_, VecDeque<Envelope>> {
     self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 }

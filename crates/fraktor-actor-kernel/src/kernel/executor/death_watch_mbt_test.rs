@@ -80,6 +80,9 @@ use crate::kernel::{
   tests::{assert_all_rejected, UnwindCatcher},
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use std::format;
+use std::sync::Mutex;
 #[derive(Debug, Deserialize)]
 struct Tag {
   tag: String,
@@ -188,7 +191,7 @@ impl Observed {
         .map(|cell| (cell.to_string(), step.normal.get(*cell).copied().unwrap_or(0)))
         .collect(),
       delivered: step.delivered.iter().map(|(watcher, watchee, _)| (watcher.clone(), watchee.clone())).collect(),
-      dead_letters: step.dead_letters.iter().map(|event| std::format!("{}({})", event.tag, event.value)).collect(),
+      dead_letters: step.dead_letters.iter().map(|event| format!("{}({})", event.tag, event.value)).collect(),
     }
   }
 
@@ -215,19 +218,15 @@ struct Divergence {
 
 impl Divergence {
   fn describe(&self) -> String {
-    std::format!(
+    format!(
       "{}, state {} after {}: model {:?}, executor {:?}",
-      self.run,
-      self.index,
-      self.action,
-      self.model,
-      self.executor
+      self.run, self.index, self.action, self.model, self.executor
     )
   }
 }
 
-type Names = Arc<std::sync::Mutex<Vec<(ActorRef, &'static str)>>>;
-type Delivered = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+type Names = Arc<Mutex<Vec<(ActorRef, &'static str)>>>;
+type Delivered = Arc<Mutex<Vec<(String, String)>>>;
 
 fn name_of(names: &Names, target: &ActorRef) -> String {
   names
@@ -249,11 +248,7 @@ struct Cell {
 const FAIL: &str = "fail";
 
 impl Actor for Cell {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message != FAIL, "{} fails (expected)", self.name);
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       let watchee = name_of(&self.names, terminated.target());
@@ -280,7 +275,7 @@ fn dead_letter_kind(message: &Message) -> String {
     | None => "Message",
   };
   let class = if matches!(event, AnyDeadLetter::Suppressed(_)) { "Suppressed" } else { "Dead" };
-  std::format!("{class}({kind})")
+  format!("{class}({kind})")
 }
 
 struct World {
@@ -290,7 +285,7 @@ struct World {
   refs: BTreeMap<&'static str, ActorRef>,
   names: Names,
   delivered: Delivered,
-  dead_letters: Arc<std::sync::Mutex<Vec<String>>>,
+  dead_letters: Arc<Mutex<Vec<String>>>,
 }
 
 impl World {
@@ -316,7 +311,7 @@ impl World {
     let refs: BTreeMap<_, _> = [("p", p), ("c", c), ("w", w), ("x", x), ("d", d), ("o", o)].into_iter().collect();
     names.lock().unwrap().extend(refs.iter().map(|(name, actor)| (actor.clone(), *name)));
 
-    let dead_letters = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let dead_letters = Arc::new(Mutex::new(Vec::new()));
     let collector = executor.function_ref("deathWatchDeadLetters", {
       let dead_letters = dead_letters.clone();
       move |_: Option<&ActorRef>, message: Message| dead_letters.lock().unwrap().push(dead_letter_kind(&message))
@@ -537,19 +532,19 @@ impl Control {
   fn verdict(&self) -> Result<(), String> {
     let runs = Traces::load(self.traces).runs();
     let [(run, steps)] = runs.as_slice() else {
-      return Err(std::format!("{}: expected one run in the fixture, got {}", self.name, runs.len()));
+      return Err(format!("{}: expected one run in the fixture, got {}", self.name, runs.len()));
     };
     match replay(run, steps) {
       | Err(divergence) if divergence.action == self.at && (self.differs)(&divergence.model, &divergence.executor) => {
         Ok(())
       },
-      | Err(divergence) => Err(std::format!(
+      | Err(divergence) => Err(format!(
         "{}: expected a rejection after {} on the difference it names, got {}",
         self.name,
         self.at,
         divergence.describe()
       )),
-      | Ok(()) => Err(std::format!("{}: expected a rejection after {}, but {run} replayed", self.name, self.at)),
+      | Ok(()) => Err(format!("{}: expected a rejection after {}, but {run} replayed", self.name, self.at)),
     }
   }
 }

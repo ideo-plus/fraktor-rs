@@ -27,16 +27,14 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
+use crate::kernel::actor::supervision::ActorError;
+use std::thread;
 struct CountingActor {
   received: Arc<AtomicUsize>,
 }
 
 impl Actor for CountingActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.received.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -88,7 +86,7 @@ fn attaching_on_another_thread_does_not_let_this_thread_drive() {
   let (system, received) = system_with_a_pending_message("WaitDriversOtherThread");
   let wait_drivers = Arc::clone(system.when_terminated().wait_drivers());
   let handle = system.downgrade();
-  std::thread::scope(|scope| {
+  thread::scope(|scope| {
     scope.spawn(|| wait_drivers.attach(&handle));
   });
 

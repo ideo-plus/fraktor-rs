@@ -14,6 +14,9 @@ use crate::{position::Position, sink::Sink};
 
 /// The lock methods that return a guard when called without arguments:
 /// `Mutex::lock`, `RwLock::read`, `RwLock::write` and their `try_` forms.
+use core::mem;
+use syn::visit;
+use syn::visit::Visit;
 const GUARD_METHODS: [&str; 7] = ["lock", "try_lock", "read", "write", "try_read", "try_write", "upgradeable_read"];
 
 /// The free functions that take a lock and return its guard, such as
@@ -60,7 +63,7 @@ pub(super) struct Scan<'c, 's> {
   bindings: Vec<Binding>,
   /// How many `with` sections the scan is inside. An assignment there runs
   /// under the lock the section holds, as under a guard.
-  sections:         usize,
+  sections: usize,
   /// Parameter closure names already reported by call/method checks inside the
   /// innermost `with` section, so `section_drop` does not duplicate them.
   section_reported: BTreeSet<String>,
@@ -70,11 +73,11 @@ pub(super) struct Scan<'c, 's> {
 /// binding in scope rather than to every binding of that name.
 #[derive(Clone)]
 struct Binding {
-  name:         Option<String>,
-  kind:         BindingKind,
+  name: Option<String>,
+  kind: BindingKind,
   /// For a guard, the fields read on the way to the lock it took
   /// (`event_sink` in `let slot = self.event_sink.lock();`).
-  fields:       Vec<FieldUse>,
+  fields: Vec<FieldUse>,
   /// Function parameter whose owned closure value this binding carries
   /// (`let boxed = Box::new(callback);` maps `boxed` to `callback`).
   origin_param: Option<String>,
@@ -208,7 +211,12 @@ impl<'c, 's> Scan<'c, 's> {
   /// guard or a closure literal of the same name until its scope ends.
   fn shadow(&mut self, pat: &Pat) {
     for name in pattern_names(pat) {
-      self.bindings.push(Binding { name: Some(name), kind: BindingKind::Value, fields: Vec::new(), origin_param: None });
+      self.bindings.push(Binding {
+        name: Some(name),
+        kind: BindingKind::Value,
+        fields: Vec::new(),
+        origin_param: None,
+      });
     }
   }
 
@@ -519,27 +527,24 @@ impl<'c, 's> Scan<'c, 's> {
       }
       if let Some(place) = closure.inputs.first().and_then(bound_name) {
         self.bindings.push(Binding {
-          name:         Some(place),
-          kind:         BindingKind::SectionPlace,
-          fields:       fields.clone(),
+          name: Some(place),
+          kind: BindingKind::SectionPlace,
+          fields: fields.clone(),
           origin_param: None,
         });
       }
-      let outer_reported = core::mem::take(&mut self.section_reported);
+      let outer_reported = mem::take(&mut self.section_reported);
       self.sections += 1;
       self.expr(&closure.body, locked || made);
       self.sections -= 1;
-      let reported_here = core::mem::replace(&mut self.section_reported, outer_reported);
+      let reported_here = mem::replace(&mut self.section_reported, outer_reported);
       self.bindings = outside;
-      for name in section_drop::check_section(
-        &call.receiver,
-        closure,
-        &fields,
-        &visible_origins,
-        &reported_here,
-        self.cx,
-      ) {
-        let what = format!("`with` の区間へ値で持ち込んだクロージャ `{name}` の `Drop`（持たせない道では区間の外へ返して落とす）");
+      for name in
+        section_drop::check_section(&call.receiver, closure, &fields, &visible_origins, &reported_here, self.cx)
+      {
+        let what = format!(
+          "`with` の区間へ値で持ち込んだクロージャ `{name}` の `Drop`（持たせない道では区間の外へ返して落とす）"
+        );
         self.report_with(call.method.span(), Some(what));
       }
     }
@@ -701,13 +706,13 @@ fn holds_no_guard(expr: &Expr) -> bool {
 /// borrow, whose temporary the `let` extends.
 fn binds_a_value(pat: &Pat) -> bool {
   struct Finder(bool);
-  impl<'ast> syn::visit::Visit<'ast> for Finder {
+  impl<'ast> Visit<'ast> for Finder {
     fn visit_pat_ident(&mut self, _pat: &'ast syn::PatIdent) {
       self.0 = true;
     }
   }
   let mut finder = Finder(false);
-  syn::visit::Visit::visit_pat(&mut finder, pat);
+  Visit::visit_pat(&mut finder, pat);
   finder.0
 }
 
@@ -755,14 +760,14 @@ fn dropped_name(expr: &Expr) -> Option<String> {
 /// Every name `pat` binds.
 fn pattern_names(pat: &Pat) -> Vec<String> {
   struct Finder(Vec<String>);
-  impl<'ast> syn::visit::Visit<'ast> for Finder {
+  impl<'ast> Visit<'ast> for Finder {
     fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
       self.0.push(pat.ident.to_string());
-      syn::visit::visit_pat_ident(self, pat);
+      visit::visit_pat_ident(self, pat);
     }
   }
   let mut finder = Finder(Vec::new());
-  syn::visit::Visit::visit_pat(&mut finder, pat);
+  Visit::visit_pat(&mut finder, pat);
   finder.0
 }
 

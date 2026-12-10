@@ -37,6 +37,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::routing::{AddRoutee, AdjustPoolSize, GetRoutees, RemoveRoutee, Routee, Routees};
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
 }
@@ -47,21 +48,14 @@ struct RecordingActor {
 }
 
 impl Actor for RecordingActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<u32>() || message.is::<&'static str>() {
       *self.counts.lock().unwrap().entry(context.self_ref().path().to_string()).or_insert(0) += 1;
     };
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.stopped.lock().unwrap().push(context.self_ref().path().to_string());
     Ok(())
   }
@@ -73,19 +67,12 @@ struct WatcherActor {
 }
 
 impl Actor for WatcherActor {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.watch(&self.target);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(t) = message.downcast_ref::<Terminated>() {
       self.terminated.lock().unwrap().push(t.target().clone());
     };
@@ -98,11 +85,7 @@ struct UnhandledCollector {
 }
 
 impl Actor for UnhandledCollector {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(u) = message.downcast_ref::<UnhandledMessage>() {
       self.recipients.lock().unwrap().push(u.recipient().clone());
     };
@@ -115,11 +98,7 @@ struct DeadLetterCollector {
 }
 
 impl Actor for DeadLetterCollector {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<DeadLetter>() {
       *self.count.lock().unwrap() += 1;
     };

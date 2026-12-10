@@ -55,6 +55,9 @@ use fraktor_testkit::test_kit::TestProbe;
 // The ask expires at this deadline, read on the execution host's wait clock,
 // which a test cannot move by hand. However long the setup takes, the ask
 // still ends as AskTimedOut and the watcher is still told.
+use core::mem;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 const EXPIRING_ASK: Duration = Duration::from_millis(200);
 // Long enough that the answer always reaches the ask before its deadline.
 const ANSWERED_ASK: Duration = Duration::from_secs(60);
@@ -66,11 +69,7 @@ struct Silent {
 }
 
 impl Actor for Silent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.probe.tell(context.sender(), context.self_ref());
     Ok(())
   }
@@ -166,7 +165,7 @@ fn an_ask_in_a_terminated_system_stays_pending_past_its_deadline_and_tells_no_wa
     set_up_in_time(|| start_ask("AskTerminated", TERMINATED_ASK), |fixture| fixture.started, AskFixture::finish);
 
   fixture.asking.terminate();
-  std::thread::sleep(TERMINATED_ASK + Duration::from_millis(500));
+  thread::sleep(TERMINATED_ASK + Duration::from_millis(500));
   let outcome = fixture.pending.try_await_result(Duration::from_millis(100));
   assert!(matches!(outcome, Err(AskError::WaitTimedOut)), "expected the ask to stay pending, got {outcome:?}");
   assert!(!fixture.pending.is_completed(), "the ask stays pending past its deadline");
@@ -195,7 +194,7 @@ fn an_actor_selection_ask_in_a_terminated_system_stays_pending_past_its_deadline
   let (_, mut asking, pending, reply_address) =
     set_up_in_time(start, |(started, ..)| *started, |(_, mut asking, ..)| asking.terminate());
   asking.terminate();
-  std::thread::sleep(TERMINATED_ASK + Duration::from_millis(500));
+  thread::sleep(TERMINATED_ASK + Duration::from_millis(500));
   assert!(!pending.is_completed(), "the selection's ask stays pending past its deadline");
 
   reply_address.tell("answer", reply_address.clone());
@@ -224,11 +223,7 @@ struct SilentWatchingRoutee {
 }
 
 impl Actor for SilentWatchingRoutee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(notice) = message.downcast_ref::<Terminated>() {
       self.notices.lock().unwrap().push(notice.clone());
     } else {
@@ -297,13 +292,13 @@ impl ScatterGatherFixture {
   }
 
   fn take_reply(&self) -> Message {
-    let replies = core::mem::take(&mut *self.replies.lock().unwrap());
+    let replies = mem::take(&mut *self.replies.lock().unwrap());
     assert_eq!(replies.len(), 1, "the asker gets exactly one answer");
     replies.into_iter().next().expect("checked above")
   }
 
   fn assert_watcher_told(&self) {
-    let notices = core::mem::take(&mut *self.notices.lock().unwrap());
+    let notices = mem::take(&mut *self.notices.lock().unwrap());
     assert_eq!(notices.len(), 1, "the watcher gets exactly one Terminated for the reply address");
     assert_eq!(notices[0].target(), &self.reply_address);
     assert!(notices[0].existence_confirmed());
@@ -356,11 +351,7 @@ struct SilentReportingRoutee {
 }
 
 impl Actor for SilentReportingRoutee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.watcher.tell(context.sender(), context.self_ref());
     Ok(())
   }
@@ -374,11 +365,7 @@ struct ReplyAddressWatcher {
 }
 
 impl Actor for ReplyAddressWatcher {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(notice) = message.downcast_ref::<Terminated>() {
       self.notices.lock().unwrap().push(notice.clone());
     } else if let Some(reply_address) = message.downcast_ref::<ActorRef>() {
@@ -442,11 +429,11 @@ fn a_scatter_gather_whose_routee_system_terminated_stays_pending_past_within_and
 
   reply_address.tell("answer", gathering.dead_letters());
   gathering.run_until_idle();
-  let replies = core::mem::take(&mut *replies.lock().unwrap());
+  let replies = mem::take(&mut *replies.lock().unwrap());
   assert_eq!(replies.len(), 1, "a later answer reaches the asker once");
   assert_eq!(replies[0].downcast_ref::<&str>(), Some(&"answer"));
   for notices in [&notices, &late_notices] {
-    let notices = core::mem::take(&mut *notices.lock().unwrap());
+    let notices = mem::take(&mut *notices.lock().unwrap());
     assert_eq!(notices.len(), 1, "each watcher gets exactly one Terminated for the reply address");
     assert_eq!(notices[0].target(), &reply_address);
   }

@@ -52,6 +52,7 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const ECHO: i64 = 10;
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -106,11 +107,7 @@ struct Target {
 }
 
 impl Actor for Target {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message != "fail", "the target fails on purpose");
     if let Some(&number) = message.downcast_ref::<i64>() {
       if number < ECHO && number % 2 == 1 {
@@ -134,10 +131,7 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let processed = Arc::clone(&self.processed);
     let threads = Arc::clone(&self.threads);
     let props = Props::new(move || Target { processed: Arc::clone(&processed), threads: Arc::clone(&threads) })
@@ -147,11 +141,7 @@ impl Actor for Parent {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -167,11 +157,7 @@ struct Blocker {
 }
 
 impl Actor for Blocker {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.entered.lock().unwrap().send(()).unwrap();
     self.release.lock().unwrap().recv_timeout(WAIT).expect("the replay releases the blocker");
     Ok(())

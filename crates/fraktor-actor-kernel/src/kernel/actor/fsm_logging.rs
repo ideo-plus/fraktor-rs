@@ -31,6 +31,10 @@ use crate::kernel::message::Message;
 /// with the state and data it arrived in. Type-erased so that a machine
 /// whose data is not `Sync` stays `Send`; only a machine that asks for
 /// the log needs `D: Sync`.
+use alloc::format;
+use core::any;
+use core::fmt;
+use core::mem;
 pub(super) type LogRecorder<S, D> = Box<dyn FnMut(&S, &D, &Message) + Send>;
 
 impl<S, D> Fsm<S, D>
@@ -113,9 +117,9 @@ where
   /// keep building.
   pub fn with_data_display(&mut self)
   where
-    D: core::fmt::Display,
+    D: fmt::Display,
   {
-    self.data_display = Some(|data: &D| alloc::format!("{data}"));
+    self.data_display = Some(|data: &D| format!("{data}"));
   }
 
   /// Reads `debugEvent` for this instance: on for a `LoggingFSM` when
@@ -141,7 +145,7 @@ where
       if enabled {
         Vec::new()
       } else {
-        core::mem::take(&mut timers.debug_lines)
+        mem::take(&mut timers.debug_lines)
       }
     });
     drop(dropped);
@@ -184,7 +188,7 @@ where
     // As `log.debug` does, the line is built only when it is published.
     let debug_event = self.debug_event && context.is_debug_enabled();
     if debug_event {
-      let line = alloc::format!(
+      let line = format!(
         "processing Event({},{}) from {} in state {}",
         event.display_text(),
         self.data_text(data),
@@ -211,7 +215,7 @@ where
       return;
     };
     if &before != after && context.is_debug_enabled() {
-      let line = alloc::format!("transition {} -> {}", self.state_text(&before), self.state_text(after));
+      let line = format!("transition {} -> {}", self.state_text(&before), self.state_text(after));
       context.log_debug(&line);
     }
   }
@@ -220,7 +224,7 @@ where
   fn data_text(&self, data: &D) -> String {
     match self.data_display {
       | Some(display) => display(data),
-      | None => core::any::type_name::<D>().into(),
+      | None => any::type_name::<D>().into(),
     }
   }
 }

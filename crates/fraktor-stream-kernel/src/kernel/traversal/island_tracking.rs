@@ -23,6 +23,7 @@ use fraktor_stream_kernel_domain::traversal::{IslandCursor, WireLocality};
 use crate::kernel::error::StreamError;
 
 /// Tracks nested execution islands, local inlet slot assignment, and wire locality.
+use alloc::vec;
 #[derive(Debug, Clone)]
 pub struct IslandTracking {
   global_offset: u32,
@@ -37,7 +38,7 @@ impl IslandTracking {
   /// Creates a root island tracker starting at global offset `0` on island `0`.
   #[must_use]
   pub fn new() -> Self {
-    let stack = alloc::vec![IslandCursor::new(0, 0)];
+    let stack = vec![IslandCursor::new(0, 0)];
     Self {
       global_offset: 0,
       stack,

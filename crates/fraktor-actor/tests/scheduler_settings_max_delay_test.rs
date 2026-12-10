@@ -37,6 +37,7 @@ use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_port::{Clock, WakeSignal};
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SYSTEM_NAME: &str = "SchedulerSettingsMaxDelayTest";
 const TICK_20MS: Duration = Duration::from_millis(20);
 const MAX_20MS: Duration = Duration::from_millis(42_949_672_940);
@@ -228,11 +229,7 @@ struct ReceiveTimeoutActor {
 }
 
 impl Actor for ReceiveTimeoutActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<ReceiveTimeout>() {
       self.log.lock().unwrap().push("receive-timeout".to_string());
       return Ok(());

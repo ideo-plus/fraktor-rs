@@ -44,6 +44,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 struct TestActor {
@@ -51,11 +52,7 @@ struct TestActor {
 }
 
 impl Actor for TestActor {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     assert_ne!(self.magic_number, 0);
     Ok(())
   }
@@ -64,11 +61,7 @@ impl Actor for TestActor {
 struct OtherActor;
 
 impl Actor for OtherActor {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }

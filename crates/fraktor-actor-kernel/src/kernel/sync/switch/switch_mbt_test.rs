@@ -41,6 +41,11 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, pick_bool, run_mbt, TraceMutant},
 };
 
+use core::result;
+use core::time::Duration;
+use std::io;
+use std::sync::mpsc;
+use std::thread;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 struct FrameState {
   acting: bool,
@@ -61,7 +66,7 @@ enum Cmd {
   Acquire,
   FlipAndAct,
   Flip,
-  FinishAction(core::result::Result<(), ()>),
+  FinishAction(result::Result<(), ()>),
   Release,
 }
 
@@ -69,18 +74,18 @@ enum Ack {
   Acquired { on: bool },
   Acting { from: bool },
   Flipped { changed: bool },
-  Finished { changed: core::result::Result<bool, ()> },
+  Finished { changed: result::Result<bool, ()> },
   Released,
 }
 
 // How a nested run of commands ended.
 enum Exit {
   Released,
-  Finished(core::result::Result<(), ()>),
+  Finished(result::Result<(), ()>),
   Closed,
 }
 
-const ACK_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
+const ACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 // Runs commands on `switch` until the innermost section ends, entering the
 // switch again for every section that a command opens.
@@ -132,15 +137,15 @@ fn serve(switch: &Switch, cmds: &Receiver<Cmd>, acks: &Sender<Ack>) -> Exit {
 struct WorkerHandle {
   cmd_tx: Option<Sender<Cmd>>,
   ack_rx: Receiver<Ack>,
-  join: Option<std::thread::JoinHandle<()>>,
+  join: Option<thread::JoinHandle<()>>,
   timed_out: bool,
 }
 
 impl WorkerHandle {
   fn spawn(switch: Arc<Switch>) -> Self {
-    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Cmd>();
-    let (ack_tx, ack_rx) = std::sync::mpsc::channel::<Ack>();
-    let join = std::thread::spawn(move || match serve(&switch, &cmd_rx, &ack_tx) {
+    let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
+    let (ack_tx, ack_rx) = mpsc::channel::<Ack>();
+    let join = thread::spawn(move || match serve(&switch, &cmd_rx, &ack_tx) {
       | Exit::Closed => {},
       | Exit::Released | Exit::Finished(_) => panic!("a section ended outside any section"),
     });
@@ -151,17 +156,17 @@ impl WorkerHandle {
     self
       .cmd_tx
       .as_ref()
-      .ok_or_else(|| std::io::Error::other("switch worker channel closed"))?
+      .ok_or_else(|| io::Error::other("switch worker channel closed"))?
       .send(cmd)
-      .map_err(std::io::Error::other)?;
+      .map_err(io::Error::other)?;
     match self.ack_rx.recv_timeout(ACK_TIMEOUT) {
       | Ok(ack) => Ok(ack),
-      | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+      | Err(mpsc::RecvTimeoutError::Timeout) => {
         self.timed_out = true;
-        Err(std::io::Error::other(format!("switch worker timed out waiting for ack of `{cmd_name}`")).into())
+        Err(io::Error::other(format!("switch worker timed out waiting for ack of `{cmd_name}`")).into())
       },
-      | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-        Err(std::io::Error::other(format!("switch worker disconnected while waiting for ack of `{cmd_name}`")).into())
+      | Err(mpsc::RecvTimeoutError::Disconnected) => {
+        Err(io::Error::other(format!("switch worker disconnected while waiting for ack of `{cmd_name}`")).into())
       },
     }
   }
@@ -228,7 +233,7 @@ impl SwitchDriver {
   fn leave(&mut self, acting: bool) -> Result {
     match self.frames.pop() {
       | Some(frame) if frame.acting == acting => Ok(()),
-      | _ => Err(std::io::Error::other("the innermost section is not the one the step leaves").into()),
+      | _ => Err(io::Error::other("the innermost section is not the one the step leaves").into()),
     }
   }
 }
@@ -264,14 +269,14 @@ impl Driver for SwitchDriver {
           self.enter(FrameState { acting: false, from: on });
           Ok(())
         },
-        | _ => Err(std::io::Error::other("expected Ack::Acquired").into()),
+        | _ => Err(io::Error::other("expected Ack::Acquired").into()),
       },
       | "flipAndAct" => match self.call(Cmd::FlipAndAct, "flipAndAct")? {
         | Ack::Acting { from } => {
           self.enter(FrameState { acting: true, from });
           Ok(())
         },
-        | _ => Err(std::io::Error::other("expected Ack::Acting").into()),
+        | _ => Err(io::Error::other("expected Ack::Acting").into()),
       },
       | "flip" => match self.call(Cmd::Flip, "flip")? {
         | Ack::Flipped { changed: true } => {
@@ -280,21 +285,21 @@ impl Driver for SwitchDriver {
           }
           Ok(())
         },
-        | _ => Err(std::io::Error::other("expected Ack::Flipped(true)").into()),
+        | _ => Err(io::Error::other("expected Ack::Flipped(true)").into()),
       },
       | "actionSucceeds" => match self.call(Cmd::FinishAction(Ok(())), "actionSucceeds")? {
         | Ack::Finished { changed: Ok(true) } => self.leave(true),
-        | _ => Err(std::io::Error::other("expected Ack::Finished(Ok(true))").into()),
+        | _ => Err(io::Error::other("expected Ack::Finished(Ok(true))").into()),
       },
       | "actionFails" => match self.call(Cmd::FinishAction(Err(())), "actionFails")? {
         | Ack::Finished { changed: Err(()) } => self.leave(true),
-        | _ => Err(std::io::Error::other("expected Ack::Finished(Err(()))").into()),
+        | _ => Err(io::Error::other("expected Ack::Finished(Err(()))").into()),
       },
       | "release" => match self.call(Cmd::Release, "release")? {
         | Ack::Released => self.leave(false),
-        | _ => Err(std::io::Error::other("expected Ack::Released").into()),
+        | _ => Err(io::Error::other("expected Ack::Released").into()),
       },
-      | other => Err(std::io::Error::other(format!("unexpected switch action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected switch action `{other}`")).into()),
     }
   }
 }

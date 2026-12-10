@@ -60,9 +60,22 @@ mod tests;
 use crate::kernel::actor::fsm_timer_flush::TimerFlushGuard;
 use crate::kernel::actor::BeforeInstallToken;
 
+use crate::kernel::actor::fsm_logging::LogRecorder;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::fsm_view;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::test_support::FsmDataCloner;
+use crate::kernel::actor::FsmTimerMode;
+#[cfg(feature = "test-support")]
+use crate::kernel::sync;
 /// The state timeout Pekko treats as "effectively disable": `forMax`
 /// of `Long.MaxValue` nanoseconds is `SomeMaxFiniteDuration`, which
 /// `makeTransition` arms nothing for, instead of scheduling it.
+use alloc::format;
+use core::any;
+#[cfg(feature = "test-support")]
+use core::any::Any;
+use core::fmt;
 const SOME_MAX_FINITE_DURATION: Duration = Duration::from_nanos(i64::MAX as u64);
 
 /// The counter machine instance identities come from.
@@ -147,7 +160,7 @@ pub struct Fsm<S, D> {
   pub(super) data_display: Option<fn(&D) -> String>,
   pub(super) logging_fsm: bool,
   pub(super) debug_event: bool,
-  pub(super) rolling_log: Option<crate::kernel::actor::fsm_logging::LogRecorder<S, D>>,
+  pub(super) rolling_log: Option<LogRecorder<S, D>>,
   #[cfg(feature = "test-support")]
   pub(super) handle: Option<FsmHandle<S, D>>,
   #[cfg(feature = "test-support")]
@@ -233,9 +246,9 @@ where
   where
     D: Clone + Sync,
   {
-    let cloner: crate::kernel::actor::test_support::FsmDataCloner<D> = crate::kernel::sync::Arc::new(|data: &D| {
-      let copy: Box<dyn core::any::Any + Send + Sync> = Box::new(data.clone());
-      crate::kernel::sync::Arc::from(copy)
+    let cloner: FsmDataCloner<D> = sync::Arc::new(|data: &D| {
+      let copy: Box<dyn Any + Send + Sync> = Box::new(data.clone());
+      sync::Arc::from(copy)
     });
     handle.install(self.current.as_ref().map(|(state, data)| (state, data)), cloner);
     let state_names: Vec<S> = self.state_functions.iter().map(|(name, _)| name.clone()).collect();
@@ -322,9 +335,9 @@ where
   /// keep building as they did.
   pub fn with_state_display(&mut self)
   where
-    S: core::fmt::Display,
+    S: fmt::Display,
   {
-    self.state_display = Some(|state: &S| alloc::format!("{state}"));
+    self.state_display = Some(|state: &S| format!("{state}"));
   }
 
   /// Adds the fallback state function, called when every state function
@@ -409,7 +422,7 @@ where
   pub(super) fn state_text(&self, state: &S) -> String {
     match self.state_display {
       | Some(display) => display(state),
-      | None => core::any::type_name::<S>().into(),
+      | None => any::type_name::<S>().into(),
     }
   }
 
@@ -417,7 +430,7 @@ where
   /// records, as Pekko's `makeTransition` records
   /// `Failure("Next state %s does not exist")` through `terminate`.
   pub(super) fn missing_state_reason(&self, state: &S) -> FsmStopReason {
-    FsmStopReason::failure(alloc::format!("Next state {} does not exist", self.state_text(state)))
+    FsmStopReason::failure(format!("Next state {} does not exist", self.state_text(state)))
   }
 
   /// Applies one answered state: flushes the timer operations, runs
@@ -575,7 +588,7 @@ where
       return;
     };
     let state = state.clone();
-    let text = alloc::format!("unhandled event {} in state {}", event.display_text(), self.state_text(&state));
+    let text = format!("unhandled event {} in state {}", event.display_text(), self.state_text(&state));
     context.publish_warning(&text);
     let sender = context.sender();
     let change = self.apply_next(context, FsmState::stay(), sender);
@@ -754,12 +767,12 @@ where
         // Pekko's scheduler throws `checkPeriod` after `startTimer`
         // cancelled the old timer, and the entry stays.
         let mode = match kind {
-          | FsmTimerKind::Single => crate::kernel::actor::FsmTimerMode::Single,
-          | FsmTimerKind::FixedDelay => crate::kernel::actor::FsmTimerMode::FixedDelay,
-          | FsmTimerKind::FixedRate => crate::kernel::actor::FsmTimerMode::FixedRate,
+          | FsmTimerKind::Single => FsmTimerMode::Single,
+          | FsmTimerKind::FixedDelay => FsmTimerMode::FixedDelay,
+          | FsmTimerKind::FixedRate => FsmTimerMode::FixedRate,
         };
         // `TestFSMRef` goes through `startTimer`, which logs first.
-        crate::kernel::actor::fsm_view::note_setting(&self.timer_state, name, message, *delay, mode);
+        fsm_view::note_setting(&self.timer_state, name, message, *delay, mode);
         let invalid_period = matches!(kind, FsmTimerKind::FixedDelay | FsmTimerKind::FixedRate) && delay.is_zero();
         if invalid_period || check_max_delay(tick_duration, *delay).is_err() {
           {
@@ -798,7 +811,7 @@ where
         // executor's mark is.
         let accepted = self.timer_state.with(|state| state.live(name, *generation));
         if let Some((mode, message)) = accepted {
-          if mode == crate::kernel::actor::FsmTimerMode::Single {
+          if mode == FsmTimerMode::Single {
             self.timer_state.with(|state| state.timers.retain(|(used, _)| used != name));
             if let Some(handle) = &self.handle {
               handle.remove_timer_record(name);
@@ -807,7 +820,7 @@ where
           // A timer receipt is an ordinary receipt for the state timer:
           // it cancels it and advances the generation, as Pekko's does.
           self.cancel_state_timer_with_context(context);
-          let before = self.before_processing(context, &message, |_| alloc::format!("timer {name}"));
+          let before = self.before_processing(context, &message, |_| format!("timer {name}"));
           self.process_event(context, &message);
           self.after_processing(context, before);
         }
@@ -1005,7 +1018,7 @@ where
           let Some((mode, timer_message)) = accepted else {
             return Ok(());
           };
-          if mode == crate::kernel::actor::FsmTimerMode::Single {
+          if mode == FsmTimerMode::Single {
             self.timer_state.with(|state| state.timers.retain(|(used, _)| used != &name));
             #[cfg(feature = "test-support")]
             if let Some(handle) = &self.handle {
@@ -1015,7 +1028,7 @@ where
           // A timer receipt is an ordinary receipt for the state
           // timer: it cancels it and advances the generation.
           self.cancel_state_timer_with_context(context);
-          self.offer_logged(context, &timer_message, false, |_| alloc::format!("timer {name}"));
+          self.offer_logged(context, &timer_message, false, |_| format!("timer {name}"));
         },
         | FsmTimerMark::StateTimeout { generation, .. } => {
           if self.state_generation != generation {
@@ -1050,7 +1063,7 @@ where
     // subscribe, unsubscribe, and listener-terminated receipts above
     // are the exceptions Pekko names, and they return before this point.
     self.cancel_state_timer_with_context(context);
-    self.offer_logged(context, &message, true, |context| alloc::format!("{}", context.sender()));
+    self.offer_logged(context, &message, true, |context| format!("{}", context.sender()));
     Ok(())
   }
 

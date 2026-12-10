@@ -25,6 +25,7 @@ use serde::Deserialize;
 
 use crate::kernel::tests::{assert_rejects_mutants, run_mbt, TraceMutant};
 
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/pool_drain_idle.qnt";
 const SEED: &str = "0x2242";
 const SAMPLES: usize = 120;
@@ -155,7 +156,7 @@ impl Driver for PoolDrainIdleDriver {
         self.last_action = "stutter";
       },
       | action => {
-        return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
+        return Err(io::Error::other(format!("unexpected action `{action}`")).into());
       },
     }
     Ok(())

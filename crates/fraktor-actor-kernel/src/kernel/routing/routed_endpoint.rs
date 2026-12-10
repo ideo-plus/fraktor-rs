@@ -55,6 +55,7 @@ mod tests;
 /// swaps an `Arc` of one under a lock held only for the swap, so the
 /// routing logic and routees, which the user may write, are neither run
 /// nor dropped while it is held.
+use core::mem;
 pub(crate) struct RoutedEndpoint {
   head_mailbox: Arc<Mailbox<ActorCell>>,
   buffer_until_idle: AtomicBool,
@@ -119,7 +120,7 @@ impl RoutedEndpoint {
   pub(crate) fn set_routees(&self, routees: Vec<Routee>) {
     let replaced = self.router.with(|router| {
       let updated = router.with_routees(routees);
-      core::mem::replace(router, Arc::new(updated))
+      mem::replace(router, Arc::new(updated))
     });
     drop(replaced);
   }
@@ -128,7 +129,7 @@ impl RoutedEndpoint {
   pub(crate) fn add_routee(&self, routee: Routee) {
     let replaced = self.router.with(|router| {
       let updated = router.add_routee(routee);
-      core::mem::replace(router, Arc::new(updated))
+      mem::replace(router, Arc::new(updated))
     });
     drop(replaced);
   }
@@ -139,7 +140,7 @@ impl RoutedEndpoint {
       let mut combined = router.routees().to_vec();
       combined.extend(routees);
       let updated = router.with_routees(combined);
-      core::mem::replace(router, Arc::new(updated))
+      mem::replace(router, Arc::new(updated))
     });
     drop(replaced);
   }
@@ -150,7 +151,7 @@ impl RoutedEndpoint {
     let (replaced, empty) = self.router.with(|router| {
       let updated = router.remove_routee(routee);
       let empty = updated.routees().is_empty();
-      (core::mem::replace(router, Arc::new(updated)), empty)
+      (mem::replace(router, Arc::new(updated)), empty)
     });
     drop(replaced);
     empty
@@ -164,7 +165,7 @@ impl RoutedEndpoint {
     let replaced = self.router.with(|router| {
       let kept = router.routees().iter().filter(|routee| !abandon.contains(routee)).cloned().collect();
       let updated = router.with_routees(kept);
-      core::mem::replace(router, Arc::new(updated))
+      mem::replace(router, Arc::new(updated))
     });
     drop(replaced);
   }

@@ -48,6 +48,7 @@
 // passes the same choices in `LoggersSetup` and `LoggingSettings` on
 // `ActorSystemSetup`, which `ActorSystem` starts automatically on boot.
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 mod support {
   mod captured_event;
   mod tracing_capture;
@@ -104,11 +105,7 @@ struct LogProducer {
 }
 
 impl Actor for LogProducer {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(Fail(text)) = message.downcast_ref::<Fail>() {
       self.log.error::<_, &str>(Arc::new(RuntimeException(text)), text, &[]);
     } else if let Some(WithParameters(template, x, y)) = message.downcast_ref::<WithParameters>() {

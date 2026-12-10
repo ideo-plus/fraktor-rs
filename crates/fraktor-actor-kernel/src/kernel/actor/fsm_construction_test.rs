@@ -42,6 +42,7 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
+use crate::kernel::actor::supervision::ActorError;
 const LONG: Duration = Duration::from_secs(60);
 const NOWHERE: i32 = 9;
 
@@ -180,10 +181,7 @@ struct Wrapper {
 }
 
 impl Actor for Wrapper {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.fsm.pre_start(context)?;
     if let Some(after) = self.after_pre_start {
       after(&mut self.fsm);
@@ -194,11 +192,7 @@ impl Actor for Wrapper {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"arm") {
       self.fsm.start_single_timer("T", Message::new("t"), LONG);
       return Ok(());
@@ -206,10 +200,7 @@ impl Actor for Wrapper {
     self.fsm.receive(context, message)
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.fsm.post_stop_with_context(context)
   }
 }
@@ -276,21 +267,14 @@ fn enabling_logging_after_the_start_keeps_the_debug_setting() {
     seen: Arc<Mutex<Option<bool>>>,
   }
   impl Actor for Late {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       self.fsm.pre_start(context)?;
       self.fsm.enable_logging_fsm();
       *self.seen.lock() = Some(self.fsm.timer_state.with(|timers| timers.debug_event));
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       self.fsm.receive(context, message)
     }
   }

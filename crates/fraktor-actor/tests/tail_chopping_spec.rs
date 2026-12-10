@@ -33,6 +33,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::routing::{AskTimeoutException, Broadcast};
 use fraktor_actor_port::Clock;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Default)]
 struct ManualClock(Mutex<Duration>);
 
@@ -56,11 +57,7 @@ struct CountingResponder {
 }
 
 impl Actor for CountingResponder {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&str>() == Some(&"broadcast-inc") {
       self.hits.fetch_add(1, Ordering::SeqCst);
       return Ok(());

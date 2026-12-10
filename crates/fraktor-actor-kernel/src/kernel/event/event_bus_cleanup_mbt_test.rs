@@ -36,6 +36,7 @@ use crate::kernel::{
   tests::{assert_rejects_run_mutants, run_mbt, ChannelBoundary, RunMutant},
 };
 
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/event_bus_cleanup.qnt";
 const SEED: &str = "0x889";
 const DROPPED_ACTOR_BUS: &str = "droppedActorBusTest";
@@ -122,7 +123,7 @@ impl World {
         stream.events.publish(UnhandledMessage::new("unhandled", endpoint.clone(), endpoint));
       },
       | "DropStreamSystem" => self.stream = None,
-      | other => return Err(std::io::Error::other(format!("unexpected event bus action `{other}`")).into()),
+      | other => return Err(io::Error::other(format!("unexpected event bus action `{other}`")).into()),
     }
     self.debug_deliveries = self.debug_events.try_iter().count();
     Ok(())

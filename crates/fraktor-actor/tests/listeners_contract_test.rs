@@ -28,6 +28,8 @@ use fraktor_actor_kernel::kernel::routing::broadcast::{Subscribe, Subscribers, U
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::sync::Mutex;
 const SPEC_SYSTEM_NAME: &str = "ListenersContractTest";
 
 fn expect_timeout() -> Duration {
@@ -49,11 +51,7 @@ struct Broadcaster {
 }
 
 impl Actor for Broadcaster {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if self.subscribers.handle_management(&message) {
       return Ok(());
     }
@@ -78,11 +76,7 @@ struct RecordingListener {
 }
 
 impl Actor for RecordingListener {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.probe.tell((*text, context.sender()), context.self_ref());
     };
@@ -248,7 +242,7 @@ fn with_listeners_traverses_in_actor_ref_tree_set_order() {
   broadcaster.tell(Subscribe::new(actor_b.clone()), sender.clone());
   broadcaster.tell(Subscribe::new(actor_a.clone()), sender.clone());
 
-  let visited = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let visited = Arc::new(Mutex::new(Vec::new()));
   let visited_ref = visited.clone();
   broadcaster.tell(
     WithSubscribers::new(move |listener: &ActorRef| {

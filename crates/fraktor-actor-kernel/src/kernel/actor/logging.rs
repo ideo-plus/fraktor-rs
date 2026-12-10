@@ -21,7 +21,9 @@
 ///
 /// Each value is an [`MdcValue`] that keeps its own type, so a context can
 /// carry the integer `1`, the string `"1"`, and a type of the caller's own.
-pub type Mdc = alloc::collections::BTreeMap<alloc::string::String, MdcValue>;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+pub type Mdc = BTreeMap<String, MdcValue>;
 
 mod actor_log_class;
 mod debug;

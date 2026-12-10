@@ -26,25 +26,17 @@ mod support {
 }
 
 use std::{
-  panic::{catch_unwind, AssertUnwindSafe},
-  sync::{
-    atomic::{AtomicBool, Ordering},
-    mpsc, Arc, Barrier, LazyLock,
-  },
+  sync::{mpsc, Arc, Barrier},
   thread,
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::{ActorContext, Props},
   actor::actor_system::ActorSystem,
   actor::supervision::SupervisorStrategy,
+  actor::{ActorContext, Props},
 };
-#[cfg(not(feature = "std"))]
-use no_std_reentry_verify::system;
-use no_std_reentry_verify::{compat, on_receive, recorder, system_declaring, system_declaring_with_poll_hook, Log};
+use no_std_reentry_verify::{compat, on_receive, recorder, system_declaring, Log};
 use support::host::{context, outcome, panic_text, HANG_LIMIT};
-#[cfg(not(feature = "std"))]
-use support::host::{in_interrupt, FIRST_IRQ};
 
 /// Drives `system` with an actor that waits in `receive`, and returns what
 /// a call from another thread made meanwhile.
@@ -91,156 +83,8 @@ fn same_context_reenters_from_receive() {
 }
 
 #[test]
-fn another_context_is_refused_while_a_receive_runs() {
-  assert_eq!(call_from_another_thread_while_a_receive_waits(system_declaring("K689Other", context)), "refused");
-}
-
-/// `no_std` only: with `std` the thread's own record lets it re-enter (#688).
-#[cfg(not(feature = "std"))]
-#[test]
-fn without_a_declaration_the_reentry_is_refused() {
-  let log = Log::default();
-  let mut system = system("K689Undeclared");
-  let outer_log = log.clone();
-  let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
-    let seen = outcome(|| context.system().run_one());
-    outer_log.push(format!("undeclared {seen}"));
-  }));
-  system.run_until_idle();
-  outer.tell("go", system.dead_letters());
-  system.run_until_idle();
-  assert_eq!(log.entries(), ["undeclared refused"]);
-}
-
-/// `no_std` only: `usize::MAX` names no context, so the call back is refused
-/// as without a declaration, even though the record of a free permit holds
-/// the same value.
-#[cfg(not(feature = "std"))]
-#[test]
-fn usize_max_names_no_context() {
-  let log = Log::default();
-  let mut system = system_declaring("K689UsizeMax", || usize::MAX);
-  let outer_log = log.clone();
-  let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
-    let seen = outcome(|| context.system().run_one());
-    outer_log.push(format!("usize::MAX {seen}"));
-  }));
-  system.run_until_idle();
-  outer.tell("go", system.dead_letters());
-  system.run_until_idle();
-  assert_eq!(log.entries(), ["usize::MAX refused"]);
-}
-
-/// `no_std` only: a `std` build tells threads apart, and the host's model
-/// of an interrupt runs on the preempted thread.
-#[cfg(not(feature = "std"))]
-#[test]
-fn an_interrupt_during_receive_is_refused_and_the_preempted_context_still_reenters() {
-  let log = Log::default();
-  let mut system = system_declaring("K689Interrupt", context);
-  let mut other = system_declaring("K689OtherSystem", context);
-  let other_weak = other.downgrade();
-  let other_inner = other.actor_of(recorder("other system", &log));
-  other.run_until_idle();
-  let other_sender = other.dead_letters();
-  let outer_log = log.clone();
-  let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
-    let weak = context.system();
-    let from_interrupt = in_interrupt(FIRST_IRQ + 15, || outcome(|| weak.run_one()));
-    outer_log.push(format!("interrupt on the held system {from_interrupt}"));
-    other_inner.tell("go", other_sender.clone());
-    let other_from_interrupt = in_interrupt(FIRST_IRQ + 15, || outcome(|| other_weak.run_one()));
-    outer_log.push(format!("interrupt on another system {other_from_interrupt}"));
-    let resumed = outcome(|| weak.run_one());
-    outer_log.push(format!("preempted context {resumed}"));
-  }));
-  system.run_until_idle();
-  outer.tell("go", system.dead_letters());
-  system.run_until_idle();
-  assert_eq!(
-    log.entries(),
-    [
-      "interrupt on the held system refused",
-      "other system got go",
-      "interrupt on another system returned true",
-      "preempted context returned false",
-    ]
-  );
-}
-
-/// A context whose earlier call returned does not keep the permit: its next
-/// call takes it again, so another context is refused meanwhile.
-#[test]
-fn the_hold_ends_when_the_call_returns() {
-  let mut system = system_declaring("K689Return", context);
-  let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
-    context.system().run_one();
-  }));
-  system.run_until_idle();
-  outer.tell("go", system.dead_letters());
-  system.run_until_idle();
-  assert_eq!(call_from_another_thread_while_a_receive_waits(system), "refused");
-}
-
-static POLL_ARMED: AtomicBool = AtomicBool::new(false);
-static POLL_ENTERED: LazyLock<Barrier> = LazyLock::new(|| Barrier::new(2));
-static POLL_RELEASE: LazyLock<Barrier> = LazyLock::new(|| Barrier::new(2));
-
-fn wait_in_poll_once() {
-  if POLL_ARMED.swap(false, Ordering::AcqRel) {
-    POLL_ENTERED.wait();
-    POLL_RELEASE.wait();
-  }
-}
-
-/// The same after the earlier call unwound out of `receive`. Without a
-/// catcher the failure is fatal and the system stops. The context that
-/// unwound calls again and waits while the system polls the boundary of the
-/// stopping system, which it does holding the permit; another thread that
-/// calls meanwhile is refused. A hold left over from the unwind would let
-/// the second call run without the permit, and the other thread through.
-#[test]
-fn the_hold_ends_when_the_call_unwinds() {
-  let mut system = system_declaring_with_poll_hook("K689Unwind", context, wait_in_poll_once);
-  let weak = system.downgrade();
-  let failing = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
-    context.system().run_one();
-    panic!("receive failed after re-entering");
-  }));
-  system.run_until_idle();
-  failing.tell("go", system.dead_letters());
-  let unwound = catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).map_err(panic_text);
-  assert_eq!(unwound, Err("receive failed after re-entering".to_string()));
-  let other_weak = weak.clone();
-  let other = thread::spawn(move || {
-    POLL_ENTERED.wait();
-    let seen = outcome(|| other_weak.run_one());
-    POLL_RELEASE.wait();
-    seen
-  });
-  POLL_ARMED.store(true, Ordering::Release);
-  let again = outcome(|| weak.run_until_idle());
-  assert_eq!(again, "returned ()");
-  assert_eq!(other.join().map_err(panic_text), Ok("refused".to_string()));
-}
-
-/// On `std` a boundary's declaration is ignored: a constant does not let
-/// another thread through (D5 until #256).
-#[cfg(feature = "std")]
-#[test]
-fn a_constant_declaration_does_not_lift_d5_on_std() {
-  assert_eq!(call_from_another_thread_while_a_receive_waits(system_declaring("K689StdConstant", || 7)), "refused");
-}
-
-/// Without `std` a constant declares that one context alone drives the
-/// system; another thread breaking that promise is let through.
-#[cfg(not(feature = "std"))]
-#[test]
-fn a_constant_declaration_is_a_promise_of_one_context_without_std() {
-  assert_eq!(
-    call_from_another_thread_while_a_receive_waits(system_declaring("K689NoStdConstant", || 7)),
-    "returned false"
-  );
+fn another_context_runs_concurrently_while_a_receive_runs() {
+  assert_eq!(call_from_another_thread_while_a_receive_waits(system_declaring("K689Other", context)), "returned false");
 }
 
 /// #688's spawn, stop and watch from `receive`

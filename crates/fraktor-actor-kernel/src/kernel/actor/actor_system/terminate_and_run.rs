@@ -16,6 +16,7 @@
 
 use crate::kernel::actor::actor_system::{ActorSystem, TerminationFuture};
 
+use core::hint;
 impl ActorSystem {
   /// Starts the end of the system and drives it on the calling context until
   /// no work is left, then returns its end.
@@ -31,6 +32,9 @@ impl ActorSystem {
     let end = self.terminate();
     self.scheduler.fire_due_tasks();
     self.drain_end_until_idle();
+    while self.is_terminated() && !end.is_completed() && !self.executor.is_in_deferred_completion() {
+      hint::spin_loop();
+    }
     end
   }
 }

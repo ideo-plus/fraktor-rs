@@ -30,6 +30,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{pipe_to, pipe_to_selection};
 use fraktor_testkit::{fraktorspec::FraktorSpec, test_kit::TestProbe};
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const VALUE: i32 = 42;
 
 #[derive(Debug)]
@@ -46,11 +47,7 @@ impl Error for Failed {}
 struct ForwardTo(ActorRef);
 
 impl Actor for ForwardTo {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.0.forward(message, context);
     Ok(())
   }

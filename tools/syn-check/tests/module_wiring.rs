@@ -9,6 +9,7 @@ use std::{
 
 use syn_check::{layout::Layout, options::Options, report::Report};
 
+use std::env;
 const FIXTURES: &str = "tests/ui/synthetic/module-wiring";
 
 fn run(root: &Path, layout: Layout) -> Report {
@@ -166,7 +167,7 @@ fn the_layout_does_not_change_the_result() {
 /// is written to a temporary directory instead of being committed.
 #[test]
 fn mod_rs_files_resolve_their_children_in_their_own_directory() {
-  let root = std::env::temp_dir().join(format!("syn-check-module-wiring-mod-rs-{}", std::process::id()));
+  let root = env::temp_dir().join(format!("syn-check-module-wiring-mod-rs-{}", std::process::id()));
   let files = [
     ("src/lib.rs", "mod legacy;\npub mod dup;\n\npub use legacy::Legacy;\n"),
     ("src/legacy/mod.rs", "mod part;\npub mod open;\n\npub use part::Legacy;\n"),

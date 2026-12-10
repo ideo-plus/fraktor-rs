@@ -35,16 +35,13 @@ use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
 // Props.empty does not reply. Record delivery without adding a reply path.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 struct NonReplyingActor {
   received_hallo: Arc<AtomicBool>,
 }
 
 impl Actor for NonReplyingActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&str>() == Some(&"hallo") {
       self.received_hallo.store(true, Ordering::SeqCst);
     };

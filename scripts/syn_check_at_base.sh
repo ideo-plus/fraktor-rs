@@ -30,7 +30,8 @@ cargo build --quiet --release --locked --manifest-path "$manifest"
 checker="$work/tools/syn-check/target/release/syn-check"
 
 status=0
-for dir in crates/*/; do
+for dir in crates/*/ examples; do
+  [[ -d "$dir" ]] || continue
   "$checker" --format text "${dir%/}" || status=1
 done
 exit "$status"

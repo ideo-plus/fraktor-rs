@@ -33,6 +33,7 @@ use fraktor_actor_kernel::kernel::routing::{
 };
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ModelState {
@@ -52,11 +53,7 @@ struct Step {
 struct EchoProbeActor;
 
 impl Actor for EchoProbeActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let sender = context.sender();
     let unwrapped = !message.is::<ConsistentHashableEnvelope>();
     context.tell(&sender, (context.self_ref(), unwrapped));

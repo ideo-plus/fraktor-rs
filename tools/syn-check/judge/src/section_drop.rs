@@ -81,7 +81,11 @@ pub fn judge(rule: &Rule, check: &SectionCheck) -> Option<Name> {
   if !param_is_owned_closure(rule, check) {
     return None;
   }
-  if has_unsafe_path(rule, &check.paths) { Some(check.param_name) } else { None }
+  if has_unsafe_path(rule, &check.paths) {
+    Some(check.param_name)
+  } else {
+    None
+  }
 }
 
 pub fn param_is_owned_closure(rule: &Rule, check: &SectionCheck) -> bool {

@@ -28,6 +28,7 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 
+use fraktor_examples::run_example;
 struct Swap;
 
 struct HotSwapActor;
@@ -149,5 +150,5 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-  fraktor_examples::run_example(run)
+  run_example(run)
 }

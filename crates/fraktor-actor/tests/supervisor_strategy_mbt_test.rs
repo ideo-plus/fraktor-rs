@@ -32,6 +32,7 @@ use fraktor_actor_kernel::kernel::{
 };
 use serde::Deserialize;
 
+use core::any::Any;
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(tag = "tag")]
 enum StrategyKind {
@@ -304,7 +305,7 @@ fn make_strategy(kind: StrategyKind, max_retries: u32, next_directive: Arc<Mutex
   base.with_decider(move |_, _| *next_directive.lock().unwrap())
 }
 
-fn ask(system: &mut ActorSystem, target: &ActorRef, message: impl core::any::Any + Send + Sync) -> Message {
+fn ask(system: &mut ActorSystem, target: &ActorRef, message: impl Any + Send + Sync) -> Message {
   let reply = target.ask(message);
   system.run_until_idle();
   reply.try_await_result(Duration::from_secs(1)).expect("actor answers")

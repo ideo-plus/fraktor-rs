@@ -25,6 +25,7 @@ use crate::kernel::{
   tests::UnwindCatcher,
 };
 
+use core::any;
 impl HookOutcome {
   pub(crate) fn into_failure_cause(self, kind: FailureKind) -> Option<FailureCause> {
     match self {
@@ -54,7 +55,7 @@ impl FailureCatcher for PanicAfterBodyCatcher {
     body();
     RunOutcome::Failed {
       message: Some(String::from("catcher panic")),
-      cause_type: core::any::type_name::<&str>(),
+      cause_type: any::type_name::<&str>(),
       payload: Some(Box::new("catcher panic")),
     }
   }

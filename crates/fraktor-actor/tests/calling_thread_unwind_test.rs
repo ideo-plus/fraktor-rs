@@ -37,6 +37,7 @@ use fraktor_actor_port::sync::LockFactory;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const FAILING_MAILBOX: &str = "dequeue-fails-once";
 
 /// An unbounded queue whose first `dequeue` panics.
@@ -86,11 +87,7 @@ struct Counts {
 }
 
 impl Actor for Counts {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.handled.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }

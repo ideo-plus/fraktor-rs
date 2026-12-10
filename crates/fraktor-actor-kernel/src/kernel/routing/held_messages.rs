@@ -26,6 +26,7 @@ use crate::kernel::message::Message;
 ///
 /// Mirrors the queue of the `UnstartedCell` that stands for a router until
 /// `RoutedActorCell.start` has returned (`RepointableActorRef.scala:112-133`).
+use core::mem;
 pub(crate) struct HeldMessages {
   pool: ActorRef,
   messages: Vec<(Message, ActorRef)>,
@@ -50,6 +51,6 @@ impl HeldMessages {
   /// Takes the held messages, in the order they were sent, with the pool
   /// they were sent to.
   pub(crate) fn take(&mut self) -> (ActorRef, Vec<(Message, ActorRef)>) {
-    (self.pool.clone(), core::mem::take(&mut self.messages))
+    (self.pool.clone(), mem::take(&mut self.messages))
   }
 }

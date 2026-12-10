@@ -72,6 +72,8 @@ use crate::kernel::{
   tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt_with_step, ChannelBoundary},
 };
 
+use core::mem;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/actor_event_bus_order.qnt";
 const SEED: &str = "0x1554";
 const SAMPLES: usize = 60;
@@ -135,15 +137,13 @@ impl World {
     self.senders.lock().clear();
     self.bus.publish(&c);
     self.system.run_until_idle();
-    let reached = core::mem::take(&mut *self.senders.lock());
+    let reached = mem::take(&mut *self.senders.lock());
     reached
       .into_iter()
       .map(|(rank, sender)| match sender {
         | None => Ok((rank, String::from("noSender"))),
         | Some(sender) if sender == self.subscribers[rank as usize] => Ok((rank, String::from("subscriber"))),
-        | Some(sender) => {
-          Err(std::io::Error::other(format!("subscriber {rank} received the event from {sender}")).into())
-        },
+        | Some(sender) => Err(io::Error::other(format!("subscriber {rank} received the event from {sender}")).into()),
       })
       .collect()
   }
@@ -153,7 +153,7 @@ impl World {
     let classifier = usize::try_from(c - 1).ok().and_then(|index| self.classifiers.get(index).cloned());
     match (subscriber, classifier) {
       | (Some(subscriber), Some(classifier)) => Ok((subscriber, classifier)),
-      | _ => Err(std::io::Error::other(format!("pair `({s}, {c})` out of range")).into()),
+      | _ => Err(io::Error::other(format!("pair `({s}, {c})` out of range")).into()),
     }
   }
 
@@ -161,7 +161,7 @@ impl World {
     usize::try_from(s)
       .ok()
       .and_then(|index| self.subscribers.get(index).cloned())
-      .ok_or_else(|| std::io::Error::other(format!("subscriber `{s}` out of range")).into())
+      .ok_or_else(|| io::Error::other(format!("subscriber `{s}` out of range")).into())
   }
 
   fn stop(&mut self, s: i64) -> Result {
@@ -188,7 +188,7 @@ impl World {
           .subscribers
           .iter()
           .position(|known| known == subscriber)
-          .ok_or_else(|| std::io::Error::other(format!("unknown subscriber {subscriber}")))? as i64;
+          .ok_or_else(|| io::Error::other(format!("unknown subscriber {subscriber}")))? as i64;
         ranks.push(rank);
         if !self.system.is_actor_terminated(subscriber) {
           running.push(rank);
@@ -196,7 +196,7 @@ impl World {
       }
       if walks[c] != running {
         return Err(
-          std::io::Error::other(format!(
+          io::Error::other(format!(
             "classifier {c} delivered to {:?}, not to its running subscribers {running:?} in order",
             walks[c]
           ))
@@ -230,7 +230,7 @@ struct ActorEventBusOrderDriver {
 
 impl ActorEventBusOrderDriver {
   fn world(&mut self) -> Result<&mut World> {
-    self.world.as_mut().ok_or_else(|| std::io::Error::other("no bus before init").into())
+    self.world.as_mut().ok_or_else(|| io::Error::other("no bus before init").into())
   }
 }
 
@@ -271,9 +271,7 @@ impl Driver for ActorEventBusOrderDriver {
       },
       | "stop" | "bugStopKeepsClassifier" => self.world()?.stop(pick_i64(step, "s")?)?,
       | "publish" | "bugPublishFromSubscriber" => self.last_senders = self.world()?.publish(pick_i64(step, "c")?)?,
-      | other => {
-        return Err(std::io::Error::other(format!("unexpected actor event bus order action `{other}`")).into())
-      },
+      | other => return Err(io::Error::other(format!("unexpected actor event bus order action `{other}`")).into()),
     }
     self.walks = self.world()?.tables()?;
     Ok(())

@@ -36,6 +36,7 @@ mod tests;
 
 // The increment added to the per-thread state on each draw, as in the
 // SplitMix-style state of Java's `ThreadLocalRandom`.
+use std::collections::hash_map::RandomState;
 const THREAD_LOCAL_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 
 thread_local! {
@@ -131,7 +132,7 @@ fn mix32(mut value: u64) -> u32 {
 
 // A fresh per-thread seed, from the standard library's random hasher key.
 fn seed() -> u64 {
-  std::collections::hash_map::RandomState::new().build_hasher().finish()
+  RandomState::new().build_hasher().finish()
 }
 
 // Two bytes from the operating system's entropy source, as the original's

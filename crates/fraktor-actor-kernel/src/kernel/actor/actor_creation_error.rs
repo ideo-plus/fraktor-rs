@@ -35,6 +35,7 @@ use crate::kernel::actor::UnsupportedOperationException;
 /// ([`ActorSystem::try_actor_of`](crate::kernel::actor::actor_system::ActorSystem::try_actor_of)
 /// and [`ActorSystem::actor_of_named`](crate::kernel::actor::actor_system::ActorSystem::actor_of_named))
 /// return this one error so a caller matches a single value.
+use core::error;
 #[derive(Clone, PartialEq, Eq)]
 pub enum ActorCreationError {
   /// The name failed the name checks.
@@ -90,8 +91,8 @@ impl fmt::Debug for ActorCreationError {
   }
 }
 
-impl core::error::Error for ActorCreationError {
-  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+impl error::Error for ActorCreationError {
+  fn source(&self) -> Option<&(dyn error::Error + 'static)> {
     match self {
       | ActorCreationError::InvalidName(error) => error.source(),
       | ActorCreationError::IllegalState(error) => error.source(),

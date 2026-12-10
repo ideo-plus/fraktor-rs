@@ -21,6 +21,7 @@ use fraktor_actor_kernel::kernel::actor::Props;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
+use std::slice;
 struct SpecHarness {
   spec: FraktorSpec,
 }
@@ -76,7 +77,7 @@ fn run_spec_filter_events(system_name: &str, filters: &[EventFilter], warning_co
 fn assert_all_three_paths_pass(prefix: &str, filter: &EventFilter, warning_count: usize) {
   run_event_filter_intercept(&format!("{prefix}EventFilterIntercept"), filter, warning_count);
   run_spec_intercept(&format!("{prefix}SpecIntercept"), filter, warning_count);
-  run_spec_filter_events(&format!("{prefix}SpecFilterEvents"), std::slice::from_ref(filter), warning_count);
+  run_spec_filter_events(&format!("{prefix}SpecFilterEvents"), slice::from_ref(filter), warning_count);
 }
 
 fn assert_all_three_paths_panic(prefix: &str, filter: &EventFilter, warning_count: usize) {
@@ -97,7 +98,7 @@ fn assert_all_three_paths_panic(prefix: &str, filter: &EventFilter, warning_coun
   );
 
   let filter_events_result = catch_unwind(AssertUnwindSafe(|| {
-    run_spec_filter_events(&format!("{prefix}SpecFilterEvents"), std::slice::from_ref(filter), warning_count);
+    run_spec_filter_events(&format!("{prefix}SpecFilterEvents"), slice::from_ref(filter), warning_count);
   }));
   assert!(
     filter_events_result.is_err(),

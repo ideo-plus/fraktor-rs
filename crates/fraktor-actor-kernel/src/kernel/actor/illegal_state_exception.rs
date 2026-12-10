@@ -30,6 +30,8 @@ use core::fmt;
 /// ([`InvalidActorNameException`](super::InvalidActorNameException)) and the
 /// configuration checks
 /// ([`ConfigurationException`](super::ConfigurationException)), as in Pekko.
+use core::any::TypeId;
+use core::error;
 #[derive(Clone, PartialEq, Eq)]
 pub struct IllegalStateException {
   cause: String,
@@ -55,7 +57,7 @@ impl IllegalStateException {
   /// concrete error narrows it the same way it would narrow a caught
   /// exception.
   pub fn is<T: Any>(&self) -> bool {
-    core::any::TypeId::of::<T>() == core::any::TypeId::of::<Self>()
+    TypeId::of::<T>() == TypeId::of::<Self>()
   }
 }
 
@@ -71,4 +73,4 @@ impl fmt::Debug for IllegalStateException {
   }
 }
 
-impl core::error::Error for IllegalStateException {}
+impl error::Error for IllegalStateException {}

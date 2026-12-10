@@ -388,6 +388,18 @@
       "extract": null
     },
     {
+      "name": "DispatcherResolution",
+      "lake_target": "DispatcherResolution",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/DispatcherResolution.lean",
+        "tools/lean/DispatcherResolution/*"
+      ],
+      "axioms_file": "DispatcherResolution/Axioms.lean",
+      "extract": null
+    },
+    {
       "name": "SynCheck",
       "lake_target": "SynCheck",
       "rust_paths": [
@@ -512,6 +524,29 @@
       ],
       "axioms_file": "BoundedPushWait/Axioms.lean",
       "extract": null
+    },
+    {
+      "name": "TypedInterceptor",
+      "lake_target": "TypedInterceptor",
+      "rust_paths": [
+        "crates/fraktor-actor-typed/src/internal/behavior/interceptor_decision.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/TypedInterceptor.lean",
+        "tools/lean/TypedInterceptor/*"
+      ],
+      "axioms_file": null,
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-typed",
+        "start_from": "crate::internal::behavior::interceptor_decision::InterceptorDecision::decide_message_routing,crate::internal::behavior::interceptor_decision::InterceptorDecision::decide_deduplicate,crate::internal::behavior::interceptor_decision::InterceptorDecision::decide_transform_is_same,crate::internal::behavior::interceptor_decision::InterceptorDecision::decide_transform_match",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "TypedInterceptor.llbc",
+        "aeneas_flags": [],
+        "generated_files": [
+          {"generated": "TypedInterceptor.lean", "committed": "tools/lean/TypedInterceptor/Generated.lean"}
+        ]
+      }
     }
   ]
 }

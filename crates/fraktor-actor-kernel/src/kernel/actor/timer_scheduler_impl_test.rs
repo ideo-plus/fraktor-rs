@@ -32,6 +32,9 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
+use crate::kernel::actor::scheduler::FnSchedulerTask;
+use core::mem;
+use std::panic;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RecordedKind {
   Once { delay: Duration },
@@ -62,7 +65,7 @@ impl MockScheduler {
   }
 
   fn take_records(&self) -> Vec<RecordedSchedule> {
-    core::mem::take(&mut *self.records.lock())
+    mem::take(&mut *self.records.lock())
   }
 
   fn record_message(
@@ -79,7 +82,7 @@ impl MockScheduler {
     let receiver_for_task = receiver.clone();
     let message_for_task = message.clone();
     let sender_for_task = sender.clone();
-    let task: Arc<dyn SchedulerTask> = Arc::new(crate::kernel::actor::scheduler::FnSchedulerTask::new(move || {
+    let task: Arc<dyn SchedulerTask> = Arc::new(FnSchedulerTask::new(move || {
       receiver_for_task.send_message(message_for_task.clone(), sender_for_task.clone());
     }));
     let handle = Arc::new(TaskHolder::new(task, 1, executor));
@@ -406,7 +409,7 @@ fn schedule_failure_cancels_existing_timer_and_leaves_no_invalid_entry() {
   assert_eq!(initial_records.len(), 1);
 
   mock.fail_next(ScheduleError::DelayTooLong(String::from("delay exceeds max")));
-  let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+  let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| {
     timers.start_single_timer("T", Message::new("failing"), Duration::from_secs(999_999));
   }));
   assert!(outcome.is_err());

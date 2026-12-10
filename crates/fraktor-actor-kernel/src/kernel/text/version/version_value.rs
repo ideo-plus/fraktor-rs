@@ -40,6 +40,7 @@ mod tests;
 /// numbers compares inconsistently depending on the direction. This port keeps
 /// ordering antisymmetric, so an unqualified release sorts above the qualified
 /// version of the same numbers in both directions.
+use core::hash::Hasher;
 #[derive(Debug, Clone)]
 pub struct Version {
   text: String,
@@ -174,7 +175,7 @@ impl Ord for Version {
 }
 
 impl Hash for Version {
-  fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+  fn hash<H: Hasher>(&self, state: &mut H) {
     self.numbers.hash(state);
     self.qualifier.hash(state);
   }

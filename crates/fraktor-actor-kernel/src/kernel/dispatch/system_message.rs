@@ -35,6 +35,10 @@ use crate::kernel::{
 /// has already used and the strategy it was started under live in the
 /// parent's table, and the sender of the failed message lives in the
 /// child's cell, so neither rides here.
+use alloc::vec::Vec;
+use core::fmt::Debug;
+use core::fmt::Formatter;
+use core::fmt::Result;
 #[derive(Clone, Debug)]
 pub(crate) struct Failure {
   /// The child that failed.
@@ -118,7 +122,7 @@ impl RestartCause {
   }
 
   pub(crate) fn of(failure: &Failure) -> Self {
-    let mut caused_by = alloc::vec::Vec::new();
+    let mut caused_by = Vec::new();
     if let Some((_, original)) = failure.restart_cause.as_deref() {
       caused_by.push(Self {
         cause_name: original.cause_name,
@@ -157,13 +161,13 @@ pub(crate) struct CauseMessage {
   /// The failure's own message, or `None` when it has none.
   text: Option<String>,
   /// The causes the reported failure wraps, nearest first.
-  caused_by: alloc::vec::Vec<RestartCause>,
+  caused_by: Vec<RestartCause>,
 }
 
 impl CauseMessage {
   /// Returns a message with no chain.
   pub(crate) fn new(text: Option<String>) -> Self {
-    Self { text, caused_by: alloc::vec::Vec::new() }
+    Self { text, caused_by: Vec::new() }
   }
 
   /// Returns the failure's own message, or `None` when it has none.
@@ -195,8 +199,8 @@ impl PartialEq<&str> for CauseMessage {
   }
 }
 
-impl core::fmt::Debug for CauseMessage {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Debug for CauseMessage {
+  fn fmt(&self, f: &mut Formatter<'_>) -> Result {
     match &self.text {
       | Some(text) => write!(f, "{text:?}")?,
       | None => f.write_str("null")?,

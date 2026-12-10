@@ -65,6 +65,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::FsmView;
 const SPEC_SYSTEM_NAME: &str = "AbstractFSMWithStashActorTest";
 
 // Original: `public static class MyFSM extends AbstractFSMWithStash<String, String>`.
@@ -73,10 +74,7 @@ fn my_fsm(probe: ActorRef) -> Fsm<String, String> {
   fsm.start_with(String::from("start"), String::from("data"));
   fsm.when(
     String::from("start"),
-    |context: &mut ActorContext<'_>,
-     _view: &fraktor_actor_kernel::kernel::actor::FsmView<String>,
-     event: &Message,
-     _data: &String| {
+    |context: &mut ActorContext<'_>, _view: &FsmView<String>, event: &Message, _data: &String| {
       let event = event.downcast_ref::<&'static str>()?;
       if *event == "go" {
         context.unstash_all();
@@ -89,10 +87,7 @@ fn my_fsm(probe: ActorRef) -> Fsm<String, String> {
   );
   fsm.when(
     String::from("next"),
-    move |context: &mut ActorContext<'_>,
-          _view: &fraktor_actor_kernel::kernel::actor::FsmView<String>,
-          event: &Message,
-          _data: &String| {
+    move |context: &mut ActorContext<'_>, _view: &FsmView<String>, event: &Message, _data: &String| {
       event.downcast_ref::<&'static str>()?;
       probe.tell(event.clone(), context.self_ref());
       Some(FsmState::stay())

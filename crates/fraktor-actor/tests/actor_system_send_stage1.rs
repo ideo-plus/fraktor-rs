@@ -38,6 +38,8 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::event::EventStream;
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn assert_send<T: Send>() {}
 fn assert_sync<T: Sync>() {}
 fn assert_send_sync<T: Send + Sync>() {}
@@ -48,8 +50,8 @@ fn actor_system_handles_are_send_and_sync() {
   assert_send_sync::<WeakActorSystem>();
   assert_send_sync::<EventStream>();
   // Kept from the design's prototype: these already passed before the stage.
-  assert_send::<fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef>();
-  assert_sync::<fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef>();
+  assert_send::<ActorRef>();
+  assert_sync::<ActorRef>();
   assert_send_sync::<Props>();
 }
 
@@ -61,11 +63,7 @@ struct Reentering {
 }
 
 impl Actor for Reentering {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     // The call reaches the executor that is delivering this message, on the
     // same thread, and returns, as a call from Pekko's `receive` does.
     self.system.run_one();

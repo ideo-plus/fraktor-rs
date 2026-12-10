@@ -36,6 +36,9 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_examples::run_example;
 struct ArithmeticError;
 struct NullPointerError;
 struct IllegalArgumentError;
@@ -57,11 +60,7 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(cmd) = message.downcast_ref::<ChildCommand>() {
       match cmd {
         | ChildCommand::Set(value) => self.state = *value,
@@ -98,11 +97,7 @@ impl Actor for Supervisor {
     fault_handling_strategy()
   }
 
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(SpawnChild(name)) = message.downcast_ref::<SpawnChild>() {
       if let Ok(child) = ctx.actor_of(Props::new(|| Child { state: 0 }), name) {
         ctx.sender().tell(child, ctx.self_ref());
@@ -122,17 +117,13 @@ impl Actor for Supervisor2 {
   fn pre_restart(
     &mut self,
     _ctx: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(SpawnChild(name)) = message.downcast_ref::<SpawnChild>() {
       if let Ok(child) = ctx.actor_of(Props::new(|| Child { state: 0 }), name) {
         ctx.sender().tell(child, ctx.self_ref());
@@ -156,11 +147,7 @@ impl Actor for Supervisor3 {
       })
   }
 
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(SpawnChild(name)) = message.downcast_ref::<SpawnChild>() {
       if let Ok(child) = ctx.actor_of(Props::new(|| Child { state: 0 }), name) {
         ctx.sender().tell(child, ctx.self_ref());
@@ -177,11 +164,7 @@ impl Actor for AllForOneSupervisor {
     SupervisorStrategy::all_for_one(10, RestartWindow::Within(Duration::from_secs(60)))
   }
 
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(SpawnChild(name)) = message.downcast_ref::<SpawnChild>() {
       if let Ok(child) = ctx.actor_of(Props::new(|| Child { state: 0 }), name) {
         ctx.sender().tell(child, ctx.self_ref());
@@ -197,19 +180,12 @@ struct TerminatedRecorder {
 }
 
 impl Actor for TerminatedRecorder {
-  fn pre_start(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) -> Result<(), ActorError> {
     ctx.watch(&self.target);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       if terminated.target() == &self.target {
         if let Ok(mut slot) = self.recorded.lock() {
@@ -346,5 +322,5 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-  fraktor_examples::run_example(run)
+  run_example(run)
 }

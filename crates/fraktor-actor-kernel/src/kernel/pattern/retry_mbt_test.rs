@@ -47,6 +47,9 @@ use crate::kernel::tests::{pick_i64, run_mbt};
 
 /// A step of a run in the fixture: the action of the run's `.then(...)` chain
 /// and the model's state after it.
+use core::result;
+use serde::de::Error;
+use std::io;
 #[derive(Deserialize)]
 struct FixtureStep {
   action: String,
@@ -83,7 +86,7 @@ impl Runs {
   }
 }
 
-type AttemptResult = core::result::Result<i64, i64>;
+type AttemptResult = result::Result<i64, i64>;
 type Retry = Pin<Box<dyn Future<Output = AttemptResult>>>;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -100,8 +103,8 @@ enum Phase {
 }
 
 // ITF buffers integers inside tagged variants as decimal strings.
-fn phase_result<'de, D: Deserializer<'de>>(deserializer: D) -> core::result::Result<i64, D::Error> {
-  String::deserialize(deserializer)?.parse().map_err(serde::de::Error::custom)
+fn phase_result<'de, D: Deserializer<'de>>(deserializer: D) -> result::Result<i64, D::Error> {
+  String::deserialize(deserializer)?.parse().map_err(Error::custom)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -174,7 +177,7 @@ impl RetryDriver {
     let retry = retry_with(
       move || Ok(attempt(Rc::clone(&attempt_observations))),
       additional_attempts,
-      core::result::Result::is_err,
+      result::Result::is_err,
       move |number| wait(Rc::clone(&wait_observations), number),
     );
     Self { additional_attempts, observations, retry: Some(Box::pin(retry)), completed: None }
@@ -208,7 +211,7 @@ impl RetryDriver {
         self.poll();
       },
       | "cancel" => drop(self.retry.take()),
-      | action => return Err(std::io::Error::other(format!("unknown retry action: {action}")).into()),
+      | action => return Err(io::Error::other(format!("unknown retry action: {action}")).into()),
     }
     Ok(())
   }
@@ -243,7 +246,7 @@ impl State<RetryDriver> for RetryState {
       | (true, None, Some(active)) => active,
       | (true, Some(result), None) => Phase::Completed { value: result.unwrap_or_else(|error| -error) },
       | (false, None, None) => Phase::Dropped,
-      | _ => return Err(std::io::Error::other("a completed or dropped retry retained an active future").into()),
+      | _ => return Err(io::Error::other("a completed or dropped retry retained an active future").into()),
     };
     Ok(Self {
       phase,

@@ -47,6 +47,7 @@ mod tests;
 /// executor at the call site; this keeps the handle independent of the
 /// executor's `Rc`/`Arc` choice. `Copy` is not derived because
 /// `ActorRef` is not `Copy`.
+use crate::kernel::actor::ActorContext;
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct FunctionRef {
   inner: ActorRef,
@@ -79,7 +80,7 @@ impl FunctionRef {
 
   /// Forwards `message` keeping the sender of the current delivery, as
   /// [`ActorRef::forward`] does.
-  pub fn forward(&self, message: Message, context: &mut crate::kernel::actor::ActorContext<'_>) {
+  pub fn forward(&self, message: Message, context: &mut ActorContext<'_>) {
     self.inner.forward(message, context);
   }
 }

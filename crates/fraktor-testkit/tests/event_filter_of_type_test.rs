@@ -28,6 +28,8 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
 struct Thrown;
 
 struct Other;
@@ -37,12 +39,8 @@ struct Other;
 struct ThrowingActor;
 
 impl Actor for ThrowingActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-    std::panic::panic_any(Thrown);
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    panic::panic_any(Thrown);
   }
 }
 

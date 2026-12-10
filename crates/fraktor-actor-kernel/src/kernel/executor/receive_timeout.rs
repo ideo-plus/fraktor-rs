@@ -37,6 +37,7 @@ use crate::kernel::{
 };
 
 /// Ordered index of scheduled receive timeouts by `(deadline, seq)`.
+use core::any::TypeId;
 pub(super) type ReceiveTimeoutIndex = BTreeMap<(Duration, u64), (ActorKey, u32)>;
 
 /// The reverse of [`ReceiveTimeoutIndex`]: the row an actor stands in.
@@ -89,7 +90,7 @@ impl SharedTables {
 
   /// Registers a payload type whose messages do not influence the receive
   /// timeout, as `register_dead_letter_suppression` does for its table.
-  pub(crate) fn register_not_influence_receive_timeout(&self, id: core::any::TypeId) {
+  pub(crate) fn register_not_influence_receive_timeout(&self, id: TypeId) {
     self.not_influence_receive_timeout.with(|table| table.insert(id));
   }
 

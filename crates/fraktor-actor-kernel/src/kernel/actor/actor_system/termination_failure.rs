@@ -28,6 +28,7 @@ use core::fmt;
 /// publishes with the failure event. A failure of `/user` or `/system` is
 /// handled by the root guardian's `SupervisorStrategy.Stop` and is not
 /// reported here, as in the original (`ActorRefProvider.scala:525-529`).
+use core::error;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TerminationFailure {
   cause_name: String,
@@ -60,4 +61,4 @@ impl fmt::Display for TerminationFailure {
   }
 }
 
-impl core::error::Error for TerminationFailure {}
+impl error::Error for TerminationFailure {}

@@ -19,6 +19,9 @@ use super::*;
 use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::{LogEvent, LogLevel};
 
+use crate::kernel::actor::actor_path::RootActorPath;
+use crate::kernel::actor::address::Address;
+use core::any::Any;
 #[derive(Default)]
 struct WarningSink {
   warnings: Mutex<Vec<String>>,
@@ -31,14 +34,14 @@ impl EventSink for WarningSink {
     }
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }
 
 fn executor_with(settings: SchedulerSettings) -> Executor {
-  let address = crate::kernel::actor::address::Address::new("pekko", "TickDuration");
-  let root = crate::kernel::actor::actor_path::RootActorPath::new(address);
+  let address = Address::new("pekko", "TickDuration");
+  let root = RootActorPath::new(address);
   Executor::new_with_scheduler(
     ActorPath::from_root(root),
     Arc::new(ChannelBoundary::new()),
@@ -49,7 +52,7 @@ fn executor_with(settings: SchedulerSettings) -> Executor {
   )
 }
 
-fn install_event_stream(executor: &Executor, handle: &Arc<GatedExecutor>) {
+fn install_event_stream(executor: &Executor, handle: &Arc<Executor>) {
   let stream = EventStream::new(
     WeakActorSystem::new(
       "TickDuration".to_string(),
@@ -90,7 +93,7 @@ fn a_raised_tick_warns_once_when_the_event_stream_is_installed() {
   executor.set_event_sink(sink.clone());
   assert!(sink.warnings.lock().unwrap().is_empty());
 
-  let handle = Arc::new(GatedExecutor::new(Executor { shared: executor.shared.clone() }));
+  let handle = Arc::new(Executor { shared: executor.shared.clone() });
   install_event_stream(&executor, &handle);
   install_event_stream(&executor, &handle);
 
@@ -106,7 +109,7 @@ fn a_supported_tick_does_not_warn() {
 
   let sink = Arc::new(WarningSink::default());
   executor.set_event_sink(sink.clone());
-  let handle = Arc::new(GatedExecutor::new(Executor { shared: executor.shared.clone() }));
+  let handle = Arc::new(Executor { shared: executor.shared.clone() });
   install_event_stream(&executor, &handle);
 
   assert!(sink.warnings.lock().unwrap().is_empty());

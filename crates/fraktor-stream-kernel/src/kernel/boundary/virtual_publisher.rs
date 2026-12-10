@@ -25,6 +25,7 @@ use crate::kernel::{
   sync::{Arc, LockCell},
 };
 
+use core::mem;
 enum VirtualPublisherSlot<T> {
   Empty,
   HasSubscriber { subscriber: Arc<dyn Subscriber<T>>, is_cancelling: bool },
@@ -87,7 +88,7 @@ impl<T: Send + 'static> VirtualPublisher<T> {
         return RegisterAction::AlreadyRegistered;
       }
       st.publisher_registered = true;
-      match core::mem::replace(&mut st.slot, VirtualPublisherSlot::Inert) {
+      match mem::replace(&mut st.slot, VirtualPublisherSlot::Inert) {
         | VirtualPublisherSlot::Empty => {
           if let Some(pub_ref) = pending_pub.take() {
             st.slot = VirtualPublisherSlot::HasPublisher(pub_ref);
@@ -186,7 +187,7 @@ impl<T: Send + 'static> VirtualPublisher<T> {
   }
 
   fn subscribe_inner(&self, subscriber: Arc<dyn Subscriber<T>>, is_cancelling: bool) {
-    let action = self.state.with(|st| match core::mem::replace(&mut st.slot, VirtualPublisherSlot::Inert) {
+    let action = self.state.with(|st| match mem::replace(&mut st.slot, VirtualPublisherSlot::Inert) {
       | VirtualPublisherSlot::Empty => {
         if is_cancelling {
           st.timed_out = true;

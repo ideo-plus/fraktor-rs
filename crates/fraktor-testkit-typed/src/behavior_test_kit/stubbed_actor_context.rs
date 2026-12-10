@@ -34,13 +34,14 @@ use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors},
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
-  internal::timer::TimerSchedulerImpl,
+  internal::{context::ErasedActorContext, timer::TimerSchedulerImpl},
   logging::ActorLogger,
   timer::TimerScheduler,
 };
 
 use crate::behavior_test_kit::{
   actor_thread_guard::ActorThreadGuard,
+  any_inbox_ref::AnyInboxRef,
   ask_initiated::AskInitiated,
   behavior_test_kit_value::BehaviorTestKit,
   captured_log_event::CapturedLogEvent,
@@ -60,6 +61,7 @@ use crate::behavior_test_kit::{
   stubbed_logger::StubbedLogger,
   stubbed_timer_scheduler::{ActiveTimers, StubbedTimerScheduler},
   test_inbox::{next_uid, TestInbox},
+  watched_with_erased::WatchedWithErased,
 };
 
 /// An actor context with no actor system behind it.
@@ -68,11 +70,16 @@ use crate::behavior_test_kit::{
 /// and the dead letters of its `ActorSystemStub`. Messages sent to the actor's
 /// own reference land in its [`self_inbox`](Self::self_inbox), and messages
 /// sent to the dead letters land in [`dead_letters`](Self::dead_letters).
+use core::mem;
+use fraktor_actor_typed::internal::supervision;
+use fraktor_actor_typed::internal::supervision::SupervisorSignal;
+use std::sync;
 pub struct StubbedActorContext<T: 'static> {
   self_inbox: TestInbox<T>,
   dead_letters: TestInbox<T>,
   current: Option<Behavior<T>>,
   unhandled: Vec<T>,
+  erased_unhandled: Vec<Box<dyn Any + Send>>,
   effects: EffectQueue<T>,
   /// The active timers every `TimerScheduler` of this actor shares.
   active_timers: ActiveTimers,
@@ -80,9 +87,10 @@ pub struct StubbedActorContext<T: 'static> {
   anonymous_children: u64,
   logger: StubbedLogger,
   current_actor_thread: Arc<Mutex<Option<ThreadId>>>,
-  message_adapters: Vec<(TypeId, ErasedMessageAdapter<T>)>,
+  message_adapters: Vec<(TypeId, ErasedMessageAdapter<Box<dyn Any + Send>>)>,
   message_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
   on_failure: Option<Behavior<T>>,
+  nested_on_failure: Vec<(usize, Box<dyn Any + Send>)>,
   monotonic_now: Duration,
 }
 
@@ -110,6 +118,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       dead_letters,
       current: None,
       unhandled: Vec::new(),
+      erased_unhandled: Vec::new(),
       effects: EffectQueue::new(),
       active_timers: ActiveTimers::default(),
       children: BTreeMap::new(),
@@ -119,6 +128,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       message_adapters: Vec::new(),
       message_adapter_ref: None,
       on_failure: None,
+      nested_on_failure: Vec::new(),
       monotonic_now: Duration::ZERO,
     }
   }
@@ -165,6 +175,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   /// Forgets the messages the behavior left unhandled.
   pub fn clear_unhandled(&mut self) {
     self.unhandled.clear();
+    self.erased_unhandled.clear();
   }
 
   /// Returns the log entries emitted through `context.log()`, oldest first,
@@ -311,8 +322,13 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   /// Adapts a message delivered through the shared `message_adapter` reference
   /// using the most recently registered adapter for `message_type`.
-  pub(crate) fn adapt_registered(&self, message_type: TypeId, payload: Box<dyn Any + Send>) -> T {
-    match self.message_adapters.iter().find(|(ty, _)| *ty == message_type) {
+  pub(crate) fn adapt_registered(&self, message_type: TypeId, payload: Box<dyn Any + Send>) -> Box<dyn Any + Send> {
+    let found = self
+      .message_adapters
+      .iter()
+      .find(|(ty, _)| *ty == message_type)
+      .or_else(|| self.message_adapters.iter().find(|(ty, _)| *ty == TypeId::of::<Box<dyn Any + Send>>()));
+    match found {
       | Some((_, adapt)) => adapt(payload),
       | None => panic!("can't find a message adaptor for {message_type:?}"),
     }
@@ -320,7 +336,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   fn internal_spawn_message_adapter(
     &mut self,
-    adapt: ErasedMessageAdapter<T>,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
     name: Option<&str>,
   ) -> ActorRef<Box<dyn Any + Send>> {
     let child_name = match name {
@@ -330,7 +346,15 @@ impl<T: Send + 'static> StubbedActorContext<T> {
     let path = self.self_inbox.actor_ref().path().with_child(&child_name);
     let uid = next_uid();
     self.children.insert(child_name, StubbedChild::ignoring(path.clone(), uid));
-    ActorRef::new(Arc::new(FunctionRef::new(path, uid, self.self_inbox.actor_ref().clone(), adapt)))
+    ActorRef::new(Arc::new(FunctionRef::new(path, uid, ErasedActorContext::self_ref(self), adapt)))
+  }
+
+  fn erase_typed_message(message: T) -> Box<dyn Any + Send> {
+    let boxed: Box<dyn Any + Send> = Box::new(message);
+    match boxed.downcast::<Box<dyn Any + Send>>() {
+      | Ok(inner) => *inner,
+      | Err(boxed) => boxed,
+    }
   }
 }
 
@@ -346,7 +370,7 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
   ) -> Arc<dyn TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>> {
     let self_ref = self.self_inbox.actor_ref().clone();
     let deliver = Arc::new(move |message: &Arc<dyn Any + Send + Sync>| self_ref.tell(clone_message(&**message)));
-    let record_message = Arc::new(move |message: &Arc<dyn Any + Send + Sync>| clone_message(&**message));
+    let record_message = Arc::new(move |message: &Arc<dyn Any + Send + Sync>| Ok(clone_message(&**message)));
     Arc::new(StubbedTimerScheduler::delivering(
       deliver,
       record_message,
@@ -376,17 +400,10 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
     // the erased queue, which from now on forwards to the typed one.
     let effects = EffectQueue::new();
     self.effects.forward_into(effects.clone(), typed.clone());
-    let message_adapters = self
-      .message_adapters
-      .into_iter()
-      .map(|(type_id, adapt)| {
-        let typed = typed.clone();
-        let mapped: ErasedMessageAdapter<U> = Arc::new(move |msg| typed(adapt(msg)));
-        (type_id, mapped)
-      })
-      .collect();
+    let message_adapters = self.message_adapters;
     StubbedActorContext {
       unhandled: self.unhandled.into_iter().map(&typed).collect(),
+      erased_unhandled: self.erased_unhandled,
       effects,
       active_timers: self.active_timers,
       self_inbox,
@@ -399,6 +416,7 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
       message_adapters,
       message_adapter_ref: self.message_adapter_ref,
       on_failure: None,
+      nested_on_failure: Vec::new(),
       monotonic_now: self.monotonic_now,
     }
   }
@@ -508,14 +526,16 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
 
   fn forget_behavior_on_failure(&mut self) {
     self.on_failure = None;
+    self.nested_on_failure.clear();
   }
 
   fn take_behavior_on_failure(&mut self) -> Option<Behavior<T>> {
+    self.nested_on_failure.clear();
     self.on_failure.take()
   }
 
   fn cancel_all_timers(&mut self) {
-    let drained = core::mem::take(&mut *self.active_timers.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let drained = mem::take(&mut *self.active_timers.lock().unwrap_or_else(sync::PoisonError::into_inner));
     drop(drained);
   }
 
@@ -523,11 +543,7 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
     self.monotonic_now
   }
 
-  fn schedule_supervisor_signal(
-    &mut self,
-    _delay: Duration,
-    _signal: fraktor_actor_typed::internal::supervision::SupervisorSignal,
-  ) -> Arc<dyn Cancellable> {
+  fn schedule_supervisor_signal(&mut self, _delay: Duration, _signal: SupervisorSignal) -> Arc<dyn Cancellable> {
     Arc::new(StubbedCancellable::new())
   }
 
@@ -560,6 +576,147 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
     adapt: ErasedMessageAdapter<T>,
     name: Option<&str>,
   ) -> ActorRef<Box<dyn Any + Send>> {
+    let erased: ErasedMessageAdapter<Box<dyn Any + Send>> = Arc::new(move |msg| Self::erase_typed_message(adapt(msg)));
+    ErasedActorContext::spawn_message_adapter_erased(self, erased, name)
+  }
+
+  fn message_adapter_erased(
+    &mut self,
+    message_type: TypeId,
+    message_type_name: &'static str,
+    adapt: ErasedMessageAdapter<T>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    let erased: ErasedMessageAdapter<Box<dyn Any + Send>> = Arc::new(move |msg| Self::erase_typed_message(adapt(msg)));
+    ErasedActorContext::message_adapter_erased(self, message_type, message_type_name, erased)
+  }
+
+  fn ask_erased(&mut self, request: AskRequest<T>) {
+    assert!(
+      !request.response_timeout().is_zero(),
+      "Timeout length must be positive, question not sent to [{:?}]",
+      request.target()
+    );
+    let ignore_ref = ActorRef::new(Arc::new(IgnoreRef::new(Self::system_root().with_child("ignore"), next_uid())));
+    let effect = AskInitiated::emitted(request, ignore_ref);
+    self.push_effect(Effect::AskInitiated(effect));
+  }
+
+  fn as_erased_context(&mut self) -> Option<&mut dyn ErasedActorContext> {
+    Some(self)
+  }
+}
+
+impl<T: Send + 'static> ErasedActorContext for StubbedActorContext<T> {
+  fn self_ref(&self) -> ActorRef<Box<dyn Any + Send>> {
+    ActorRef::new(Arc::new(AnyInboxRef::new(
+      self.self_inbox.actor_ref().path().clone(),
+      self.self_inbox.actor_ref().uid(),
+      self.self_inbox.queue(),
+    )))
+  }
+
+  fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {
+    match message.downcast::<T>() {
+      | Ok(typed) => ActorContext::on_unhandled(self, *typed),
+      | Err(other) => self.erased_unhandled.push(other),
+    }
+  }
+
+  fn send_to_dead_letters(&mut self, message: Box<dyn Any + Send>) {
+    match message.downcast::<T>() {
+      | Ok(typed) => ActorContext::send_to_dead_letters(self, *typed),
+      | Err(other) => self.dead_letters.queue().push(other),
+    }
+  }
+
+  fn children(&self) -> Vec<ActorRef<Infallible>> {
+    ActorContext::children(self)
+  }
+
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>> {
+    ActorContext::child(self, name)
+  }
+
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
+    ActorContext::spawn_child(self, behavior, name)
+  }
+
+  fn stop_child(&mut self, child: &ActorRef<Infallible>) {
+    ActorContext::stop_child(self, child);
+  }
+
+  fn watch_ref(&mut self, other: &ActorRef<Infallible>) {
+    ActorContext::watch_ref(self, other);
+  }
+
+  fn unwatch_ref(&mut self, other: &ActorRef<Infallible>) {
+    ActorContext::unwatch_ref(self, other);
+  }
+
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>) {
+    fn never_eq(_: &(dyn Any + Send), _: &(dyn Any + Send)) -> bool {
+      false
+    }
+    self.watch_ref_with_eq(other, message, never_eq);
+  }
+
+  fn watch_ref_with_eq(
+    &mut self,
+    other: &ActorRef<Infallible>,
+    message: Box<dyn Any + Send>,
+    eq_fn: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
+  ) {
+    match message.downcast::<T>() {
+      | Ok(typed) => self.record_watched_with(other, *typed),
+      | Err(other_msg) => {
+        self.push_effect(Effect::WatchedWithErased(WatchedWithErased::new(other.clone(), other_msg, eq_fn)))
+      },
+    }
+  }
+
+  fn log(&self) -> &dyn ActorLogger {
+    ActorContext::log(self)
+  }
+
+  fn set_logger_name(&mut self, name: &str) {
+    ActorContext::set_logger_name(self, name);
+  }
+
+  fn timer_scheduler_erased(
+    &mut self,
+    clone_message: fn(&(dyn Any + Send + Sync)) -> Box<dyn Any + Send>,
+  ) -> Arc<dyn TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>> {
+    let self_ref = ErasedActorContext::self_ref(self);
+    let deliver = Arc::new(move |message: &Arc<dyn Any + Send + Sync>| self_ref.tell(clone_message(&**message)));
+    let record_message = Arc::new(move |message: &Arc<dyn Any + Send + Sync>| {
+      let boxed = clone_message(&**message);
+      match boxed.downcast::<T>() {
+        | Ok(typed) => Ok(*typed),
+        | Err(_) => Err(Arc::clone(message)),
+      }
+    });
+    Arc::new(StubbedTimerScheduler::delivering(
+      deliver,
+      record_message,
+      self.effects.clone(),
+      Arc::clone(&self.active_timers),
+    ))
+  }
+
+  fn schedule_once_erased(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<Infallible>,
+    payload: Box<dyn ScheduleOncePayload>,
+  ) -> Arc<dyn Cancellable> {
+    ActorContext::schedule_once_erased(self, delay, target, payload)
+  }
+
+  fn spawn_message_adapter_erased(
+    &mut self,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
+    name: Option<&str>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
     let adapter_ref = self.internal_spawn_message_adapter(adapt, name);
     let effect = match name {
       | Some(n) => Effect::SpawnedAdapter(SpawnedAdapter::of(n, adapter_ref.to_nothing())),
@@ -573,7 +730,7 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
     &mut self,
     message_type: TypeId,
     message_type_name: &'static str,
-    adapt: ErasedMessageAdapter<T>,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
   ) -> ActorRef<Box<dyn Any + Send>> {
     self.message_adapters.retain(|(ty, _)| *ty != message_type);
     self.message_adapters.insert(0, (message_type, Arc::clone(&adapt)));
@@ -589,18 +746,88 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
       self.message_adapter_ref = Some(created.clone());
       created
     };
-    self.push_effect(Effect::MessageAdapter(MessageAdapter::new(message_type, message_type_name, adapt)));
+    self.push_effect(Effect::MessageAdapter(MessageAdapter::new_erased(message_type, message_type_name, adapt)));
     adapter_ref
   }
 
-  fn ask_erased(&mut self, request: AskRequest<T>) {
+  fn ask_erased(&mut self, request: AskRequest<Box<dyn Any + Send>>) {
     assert!(
       !request.response_timeout().is_zero(),
       "Timeout length must be positive, question not sent to [{:?}]",
       request.target()
     );
     let ignore_ref = ActorRef::new(Arc::new(IgnoreRef::new(Self::system_root().with_child("ignore"), next_uid())));
-    let effect = AskInitiated::emitted(request, ignore_ref);
+    let effect = AskInitiated::emitted_erased(request, ignore_ref);
     self.push_effect(Effect::AskInitiated(effect));
+  }
+
+  fn cancel_all_timers(&mut self) {
+    ActorContext::cancel_all_timers(self);
+  }
+
+  fn now_monotonic(&self) -> Duration {
+    ActorContext::now_monotonic(self)
+  }
+
+  fn schedule_supervisor_signal(
+    &mut self,
+    delay: Duration,
+    signal: supervision::SupervisorSignal,
+  ) -> Arc<dyn Cancellable> {
+    ActorContext::schedule_supervisor_signal(self, delay, signal)
+  }
+
+  fn current_behavior_erased(&self) -> Option<Box<dyn Any>> {
+    self.current.as_ref().map(|b| Box::new(b.clone()) as Box<dyn Any>)
+  }
+
+  fn keep_behavior_on_failure_erased(&mut self, behavior: Box<dyn Any>) -> bool {
+    match behavior.downcast::<Behavior<T>>() {
+      | Ok(b) => ActorContext::keep_behavior_on_failure(self, &b),
+      | Err(_) => false,
+    }
+  }
+
+  fn keep_nested_behavior_on_failure_erased(
+    &mut self,
+    nested_layers: Vec<(usize, Box<dyn Any + Send>)>,
+    outer: Box<dyn Any + Send>,
+  ) -> bool {
+    let kept_outer = match outer.downcast::<Behavior<T>>() {
+      | Ok(b) => ActorContext::keep_behavior_on_failure(self, &b),
+      | Err(_) => false,
+    };
+    if kept_outer {
+      self.nested_on_failure = nested_layers;
+      true
+    } else {
+      false
+    }
+  }
+
+  fn forget_behavior_on_failure(&mut self) {
+    ActorContext::forget_behavior_on_failure(self);
+  }
+
+  fn take_behavior_on_failure_erased(&mut self, expected_type: TypeId) -> Option<Box<dyn Any>> {
+    if expected_type != TypeId::of::<Behavior<T>>() {
+      return None;
+    }
+    ActorContext::take_behavior_on_failure(self).map(|b| Box::new(b) as Box<dyn Any>)
+  }
+
+  fn take_nested_behavior_on_failure_erased(
+    &mut self,
+    expected_type: TypeId,
+    expected_depth: usize,
+  ) -> Option<Box<dyn Any + Send>> {
+    let index = self
+      .nested_on_failure
+      .iter()
+      .position(|(depth, b)| *depth == expected_depth && (**b).type_id() == expected_type)?;
+    let (_, matched) = self.nested_on_failure.swap_remove(index);
+    self.nested_on_failure.clear();
+    self.on_failure = None;
+    Some(matched)
   }
 }

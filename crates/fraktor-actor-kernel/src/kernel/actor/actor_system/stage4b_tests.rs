@@ -31,22 +31,26 @@
 //! implementation's PR, where the behaviour is present; they are not written as
 //! tests here because they do not fail on this implementation.
 
-use alloc::{string::String, vec::Vec};
-use core::sync::atomic::{AtomicUsize, Ordering};
+use alloc::{format, string::String, vec, vec::Vec};
+use core::{
+  any::Any,
+  sync::atomic::{AtomicUsize, Ordering},
+};
 // The declaring module (`actor_system_value_test`) is itself loaded with
 // `#[path]`, so `cfg-std-forbid` cannot follow this file back to a `cfg(test)`
-// declaration; the one `std` use carries the test-only guard itself.
+// declaration; the `std` uses carry the test-only guard themselves.
 #[cfg(test)]
-use std::sync::Mutex;
+use std::{panic as std_panic, sync::Mutex};
 
 use super::stage4b_suspend_counts;
 use crate::kernel::{
-  actor::actor_ref::ActorRef,
-  actor::actor_system::ActorSystem,
-  actor::supervision::{ActorError, Directive, FailureCause, RestartWindow, SupervisorStrategy},
   actor::{
-    logging::{EventSink, LogEvent},
-    Actor, ActorContext, Props,
+    actor_ref::ActorRef,
+    actor_system::ActorSystem,
+    logging::{EventSink, LogEvent, LogLevel, LoggersSetup},
+    setup::ActorSystemSetup,
+    supervision::{ActorError, Directive, FailureCause, RestartWindow, SupervisorStrategy},
+    Actor, ActorContext, LoggingSettings, Props,
   },
   message::Message,
   sync::Arc,
@@ -92,14 +96,9 @@ fn position(seen: &[String], text: &str) -> usize {
 }
 
 fn with_catcher(name: &str) -> ActorSystem {
-  let setup = crate::kernel::actor::setup::ActorSystemSetup::empty()
-    .with_setup(
-      crate::kernel::actor::LoggingSettings::defaults()
-        .with_stdout_log_level(crate::kernel::actor::logging::LogLevel::Off),
-    )
-    .with_setup(
-      crate::kernel::actor::logging::LoggersSetup::defaults()
-        .with_loggers(alloc::vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+  let setup =
+    ActorSystemSetup::empty().with_setup(LoggingSettings::defaults().with_stdout_log_level(LogLevel::Off)).with_setup(
+      LoggersSetup::defaults().with_loggers(vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
     );
   ActorSystem::with_setup_and_failure_catcher(name, Arc::new(ChannelBoundary::new()), setup, Arc::new(UnwindCatcher))
 }
@@ -116,7 +115,7 @@ fn counts_of(system: &mut ActorSystem, targets: &[&ActorRef]) -> Vec<Option<usiz
 /// through the entry `ActorContext::actor_of` uses. The parent must have
 /// handled its `Create`, which registers that strategy.
 fn spawn_inheriting(system: &mut ActorSystem, parent: &ActorRef, props: Props, name: &str) -> ActorRef {
-  let executor = system.executor.executor();
+  let executor = &system.executor;
   executor.spawn_named_child(parent, props, name).expect("the parent takes a child that inherits its strategy")
 }
 
@@ -130,24 +129,24 @@ struct Worker {
 
 impl Actor for Worker {
   fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
-    self.log.lock().unwrap().push(std::format!("{}:pre_start", self.name));
+    self.log.lock().unwrap().push(format!("{}:pre_start", self.name));
     Ok(())
   }
 
   fn pre_restart(&mut self, _: &mut ActorContext<'_>, _: &FailureCause, _: Option<&Message>) -> Result<(), ActorError> {
-    self.log.lock().unwrap().push(std::format!("{}:pre_restart", self.name));
+    self.log.lock().unwrap().push(format!("{}:pre_restart", self.name));
     Ok(())
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
-    self.log.lock().unwrap().push(std::format!("{}:post_restart", self.name));
+    self.log.lock().unwrap().push(format!("{}:post_restart", self.name));
     Ok(())
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of {}", self.name);
     if let Some(text) = message.downcast_ref::<&'static str>() {
-      self.log.lock().unwrap().push(std::format!("{}:{text}", self.name));
+      self.log.lock().unwrap().push(format!("{}:{text}", self.name));
     };
     Ok(())
   }
@@ -170,18 +169,18 @@ impl Actor for Parent {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "simulated failure of {}", self.name);
     if let Some(text) = message.downcast_ref::<&'static str>() {
-      self.log.lock().unwrap().push(std::format!("{}:receive:{text}", self.name));
+      self.log.lock().unwrap().push(format!("{}:receive:{text}", self.name));
     };
     Ok(())
   }
 
   fn pre_restart(&mut self, _: &mut ActorContext<'_>, _: &FailureCause, _: Option<&Message>) -> Result<(), ActorError> {
-    self.log.lock().unwrap().push(std::format!("{}:pre_restart", self.name));
+    self.log.lock().unwrap().push(format!("{}:pre_restart", self.name));
     Ok(())
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
-    self.log.lock().unwrap().push(std::format!("{}:post_restart", self.name));
+    self.log.lock().unwrap().push(format!("{}:post_restart", self.name));
     Ok(())
   }
 
@@ -548,7 +547,7 @@ fn a_decider_panic_on_a_childs_failure_makes_the_parent_fail() {
   system.run_until_idle();
   let before = counted(&log, "parent:pre_restart");
 
-  let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+  let outcome = std_panic::catch_unwind(std_panic::AssertUnwindSafe(|| {
     child.tell("boom", guardian.clone());
     system.run_until_idle();
   }));
@@ -653,12 +652,12 @@ struct LateStarter {
 
 impl Actor for LateStarter {
   fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
-    self.log.lock().unwrap().push(std::format!("{}:pre_start", self.name));
+    self.log.lock().unwrap().push(format!("{}:pre_start", self.name));
     Ok(())
   }
 
   fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
-    self.log.lock().unwrap().push(std::format!("{}:post_restart", self.name));
+    self.log.lock().unwrap().push(format!("{}:post_restart", self.name));
     // The default `post_restart` runs `pre_start`; keep that so the sibling
     // records its second `pre_start`, as the `Create`-then-`Recreate` assembly
     // of section 11.13.5 does.
@@ -1088,7 +1087,7 @@ impl EventSink for RecordingSink {
     self.events.lock().unwrap().push((cause, String::from(event.message())));
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }

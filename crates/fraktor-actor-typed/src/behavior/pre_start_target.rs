@@ -16,20 +16,28 @@
 
 //! The intercepted behavior, seen from `around_start`.
 
+use alloc::boxed::Box;
+use core::any::{Any, TypeId};
+
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 
-use crate::{behavior::Behavior, context::ActorContext};
+use crate::{
+  behavior::Behavior,
+  context::ActorContext,
+  internal::context::{ErasedContextView, RewrapBehaviorFn},
+};
 
 /// Starts the intercepted behavior on behalf of an interceptor.
 ///
 /// Mirrors `BehaviorInterceptor.PreStartTarget`.
-pub struct PreStartTarget<'a, T: 'static> {
+pub struct PreStartTarget<'a, T: Send + 'static> {
   nested: &'a Behavior<T>,
+  rewrap: Option<RewrapBehaviorFn<'a, T>>,
 }
 
-impl<'a, T: 'static> PreStartTarget<'a, T> {
-  pub(crate) const fn new(nested: &'a Behavior<T>) -> Self {
-    Self { nested }
+impl<'a, T: Send + 'static> PreStartTarget<'a, T> {
+  pub(crate) fn new(nested: &'a Behavior<T>, rewrap: Option<RewrapBehaviorFn<'a, T>>) -> Self {
+    Self { nested, rewrap }
   }
 
   /// Starts the intercepted behavior, and returns the started behavior.
@@ -37,7 +45,22 @@ impl<'a, T: 'static> PreStartTarget<'a, T> {
   /// # Errors
   ///
   /// Returns [`ActorError`] when starting the nested behavior fails.
-  pub fn start(&self, ctx: &mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> {
-    self.nested.clone().start(ctx)
+  ///
+  /// # Panics
+  ///
+  /// Panics when `ctx` does not provide an erased context view.
+  pub fn start<O: 'static>(&self, ctx: &mut dyn ActorContext<O>) -> Result<Behavior<T>, ActorError> {
+    if let Some(erased) = ctx.as_erased_context() {
+      let mut view =
+        ErasedContextView::<T>::with_nested(erased, self.nested, self.rewrap, TypeId::of::<O>() != TypeId::of::<T>());
+      return self.nested.clone().start(&mut view);
+    }
+    if TypeId::of::<O>() == TypeId::of::<T>() {
+      let nested: Behavior<O> =
+        *(Box::new(self.nested.clone()) as Box<dyn Any>).downcast::<Behavior<O>>().expect("O equals T");
+      let started = nested.start(ctx)?;
+      return Ok(*(Box::new(started) as Box<dyn Any>).downcast::<Behavior<T>>().expect("O equals T"));
+    }
+    panic!("ActorContext must support erased context view for heterogeneous interception");
   }
 }

@@ -19,6 +19,7 @@ use fraktor_actor_kernel_domain::executor::FatalDeliveryState;
 use super::end_stage::EndStage;
 
 /// One of the three built-in guardians.
+use core::mem;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Guardian {
   /// The user guardian, `/user`.
@@ -136,7 +137,7 @@ impl SystemLifecycle {
       | Guardian::System => &mut self.system_guardian_told,
       | Guardian::Root => &mut self.root_guardian_told,
     };
-    core::mem::replace(told, true)
+    mem::replace(told, true)
   }
 
   /// Returns whether `guardian` is down: it takes no more children or
@@ -166,7 +167,7 @@ impl SystemLifecycle {
   /// Records that the user guardian is asked to stop, and returns whether
   /// this is the first time.
   pub(super) const fn begin_stopping_user_guardian(&mut self) -> bool {
-    !core::mem::replace(&mut self.user_guardian_stopping, true)
+    !mem::replace(&mut self.user_guardian_stopping, true)
   }
 
   /// Returns whether the system guardian has been asked to stop.
@@ -299,13 +300,13 @@ impl SystemLifecycle {
   /// Takes a completion left to the outermost call, and returns whether one
   /// was left.
   pub(super) const fn take_deferred_completion(&mut self) -> bool {
-    core::mem::replace(&mut self.pending_termination_completion, false)
+    mem::replace(&mut self.pending_termination_completion, false)
   }
 
   /// Records the first attempt to close the boundary, and returns whether
   /// this is it.
   pub(super) const fn claim_boundary_close(&mut self) -> bool {
-    !core::mem::replace(&mut self.boundary_close_attempted, true)
+    !mem::replace(&mut self.boundary_close_attempted, true)
   }
 
   /// Returns whether the system has tried to close its boundary.
@@ -350,6 +351,6 @@ impl SystemLifecycle {
 
   /// Takes the readiness to close, and returns whether the system was ready.
   pub(super) const fn take_finish_ready(&mut self) -> bool {
-    core::mem::replace(&mut self.finish_ready, false)
+    mem::replace(&mut self.finish_ready, false)
   }
 }

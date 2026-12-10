@@ -25,6 +25,8 @@ use crate::metrics_kit::{
   ConsoleReporter, FileDescriptorMetricSet, FileDescriptorValue, Metric, MetricKey, MetricsKit, MetricsKitSettings,
 };
 
+use std::error;
+use std::thread_local;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Getter {
   Open,
@@ -33,7 +35,7 @@ enum Getter {
 
 type Reading = (Getter, io::Result<u64>);
 
-std::thread_local! {
+thread_local! {
   static READINGS: RefCell<Option<VecDeque<Reading>>> = const { RefCell::new(None) };
 }
 
@@ -83,7 +85,7 @@ impl<const SOURCE: u8> fmt::Display for OriginalError<SOURCE> {
   }
 }
 
-impl<const SOURCE: u8> std::error::Error for OriginalError<SOURCE> {}
+impl<const SOURCE: u8> error::Error for OriginalError<SOURCE> {}
 
 fn fault<const SOURCE: u8>(id: u16) -> io::Error {
   io::Error::new(io::ErrorKind::Unsupported, OriginalError::<SOURCE>(id))

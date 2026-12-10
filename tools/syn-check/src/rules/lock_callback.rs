@@ -27,6 +27,7 @@ use crate::{check_context::CheckContext, paths, rule::Rule, sink::Sink, source_f
 /// The locks are not re-entrant, so such code that takes the same lock again
 /// never returns. The guard and its live range are found from syntax alone;
 /// `notes/lock-callback.md` lists what the rule sees and what it misses.
+use core::mem;
 pub(crate) struct LockCallback;
 
 impl Rule for LockCallback {
@@ -61,39 +62,39 @@ impl Rule for LockCallback {
 struct FileFacts {
   /// The functions that return a lock guard, such as
   /// `fn lock(&self) -> MutexGuard<'_, State>`.
-  guard_fns:       BTreeSet<String>,
+  guard_fns: BTreeSet<String>,
   /// The fields of every struct, with the resolved identity of the struct that
   /// declares each. A positional field is named by its index.
-  owned_fields:    Vec<OwnedField>,
+  owned_fields: Vec<OwnedField>,
   /// The generics of every struct, by resolved struct identity, with the scope
   /// where the struct is declared.
   struct_generics: BTreeMap<String, StructGenerics>,
   /// The type aliases of the file, by resolved alias identity
   /// (`sinks::Shared`).
-  aliases:         BTreeMap<String, Alias>,
+  aliases: BTreeMap<String, Alias>,
   /// The structs, type aliases, modules and imports of the file, to resolve
   /// struct targets and alias paths from the module where they are written
   /// (#2014).
-  types:           TypePaths,
+  types: TypePaths,
   /// The traits, modules and imports of the file, to resolve a trait bound to
   /// the trait it names (`trait Callback: Fn()` gives `Callback` the
   /// supertrait `Fn`, #2007).
-  traits:          TraitPaths,
+  traits: TraitPaths,
   /// Functions and methods declared in the file, keyed by name, for tracing
   /// whether a helper called inside `LockCell::with` stores, returns, or drops
   /// a closure parameter (#1424).
-  fn_bodies:       BTreeMap<String, Vec<FnBody>>,
+  fn_bodies: BTreeMap<String, Vec<FnBody>>,
   /// Last path segment and path of the enclosing `impl` target while collecting
   /// `fn_bodies`.
-  impl_owner:      Option<(String, Path)>,
+  impl_owner: Option<(String, Path)>,
   /// The module the visit is in, as the path of `mod` names from the file.
-  module:          Vec<String>,
+  module: Vec<String>,
   /// Names bound by `use`, `mod`, `type`, or `struct` in each enclosing block
   /// within the current module (`None` for a `use` that shadows outer items,
   /// `Some(segment)` for a block-local `mod`, `type`, or `struct`'s
   /// position-tagged segment). Non-empty when inside a block (so module-level
   /// tables are not polluted); cleared while visiting an inline `mod`.
-  block_locals:    Vec<BTreeMap<String, Option<String>>>,
+  block_locals: Vec<BTreeMap<String, Option<String>>>,
 }
 
 impl FileFacts {
@@ -148,7 +149,7 @@ fn type_last_ident(ty: &Type) -> Option<(String, Path)> {
 /// The generics of a struct together with the scope where its fields and
 /// bounds resolve.
 struct StructGenerics {
-  scope:    ResolveScope,
+  scope: ResolveScope,
   generics: Generics,
 }
 
@@ -160,42 +161,42 @@ struct StructGenerics {
 /// `module`).
 #[derive(Clone, Default)]
 pub(super) struct ResolveScope {
-  pub(super) module:       Vec<String>,
+  pub(super) module: Vec<String>,
   pub(super) block_locals: BTreeMap<String, Option<String>>,
 }
 
 /// A field and the resolved identity of the struct that declares it.
 struct OwnedField {
   owner: String,
-  name:  String,
-  ty:    Type,
+  name: String,
+  ty: Type,
 }
 
 /// A function or method body in the same file, used to trace closure fate
 /// across helper calls inside `LockCell::with` (#1424).
 pub(super) struct FnBody {
-  pub(super) module:       Vec<String>,
-  pub(super) scope:        ResolveScope,
-  pub(super) owner:        Option<String>,
-  pub(super) owner_path:   Option<Path>,
-  pub(super) is_async:     bool,
-  pub(super) params:       Vec<Option<String>>,
-  pub(super) body:         Block,
+  pub(super) module: Vec<String>,
+  pub(super) scope: ResolveScope,
+  pub(super) owner: Option<String>,
+  pub(super) owner_path: Option<Path>,
+  pub(super) is_async: bool,
+  pub(super) params: Vec<Option<String>>,
+  pub(super) body: Block,
 }
 
 /// A type alias: the scope where its body and defaults resolve, its type and
 /// const parameters in order, and the type it stands for.
 struct Alias {
-  scope:  ResolveScope,
+  scope: ResolveScope,
   params: Vec<Param>,
-  ty:     Type,
+  ty: Type,
 }
 
 /// A type or const parameter of an alias or a struct, in the order of the
 /// declaration, which is the order of the arguments that fill them. Lifetime
 /// parameters take no place: their arguments are left out of the list too.
 struct Param {
-  name:    String,
+  name: String,
   /// The default of a type parameter (`T = Box<dyn EventSink>`).
   default: Option<Type>,
 }
@@ -251,8 +252,7 @@ impl<'ast> Visit<'ast> for FileFacts {
   fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
     let segment = tagged_segment(&item.ident, !self.block_locals.is_empty());
     let owner = self.types.add_struct(&self.module, &segment);
-    let scope =
-      ResolveScope { module: self.module.clone(), block_locals: collect_block_locals(&self.block_locals) };
+    let scope = ResolveScope { module: self.module.clone(), block_locals: collect_block_locals(&self.block_locals) };
     for (index, field) in item.fields.iter().enumerate() {
       let field_name = field.ident.as_ref().map_or_else(|| index.to_string(), ToString::to_string);
       self.owned_fields.push(OwnedField { owner: owner.clone(), name: field_name, ty: field.ty.clone() });
@@ -264,8 +264,7 @@ impl<'ast> Visit<'ast> for FileFacts {
   fn visit_item_type(&mut self, item: &'ast ItemType) {
     let segment = tagged_segment(&item.ident, !self.block_locals.is_empty());
     let id = self.types.add_alias(&self.module, &segment);
-    let scope =
-      ResolveScope { module: self.module.clone(), block_locals: collect_block_locals(&self.block_locals) };
+    let scope = ResolveScope { module: self.module.clone(), block_locals: collect_block_locals(&self.block_locals) };
     let params = positional_params(&item.generics);
     self.aliases.insert(id, Alias { scope, params, ty: item.ty.as_ref().clone() });
     visit::visit_item_type(self, item);
@@ -280,14 +279,13 @@ impl<'ast> Visit<'ast> for FileFacts {
         | _ => None,
       })
       .collect();
-    let scope =
-      ResolveScope { module: self.module.clone(), block_locals: collect_block_locals(&self.block_locals) };
+    let scope = ResolveScope { module: self.module.clone(), block_locals: collect_block_locals(&self.block_locals) };
     self.traits.add_trait(scope, &item.ident.to_string(), supertraits);
     visit::visit_item_trait(self, item);
   }
 
   fn visit_item_mod(&mut self, item: &'ast ItemMod) {
-    let enclosing_blocks = core::mem::take(&mut self.block_locals);
+    let enclosing_blocks = mem::take(&mut self.block_locals);
     self.module.push(tagged_segment(&item.ident, !enclosing_blocks.is_empty()));
     self.traits.add_module(&self.module);
     self.types.add_module(&self.module);
@@ -305,7 +303,7 @@ impl<'ast> Visit<'ast> for FileFacts {
 
   fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
     let owner = type_last_ident(&item.self_ty);
-    let previous = core::mem::replace(&mut self.impl_owner, owner);
+    let previous = mem::replace(&mut self.impl_owner, owner);
     visit::visit_item_impl(self, item);
     self.impl_owner = previous;
   }
@@ -442,19 +440,19 @@ const RAW_LOCK_METHODS: [&str; 2] = ["lock", "try_lock"];
 /// Walks the items of a file and scans every function body, with the generics
 /// of the enclosing `impl` or `trait` in scope.
 struct Items<'a, 's> {
-  facts:            &'a FileFacts,
-  outer:            Vec<&'a Generics>,
+  facts: &'a FileFacts,
+  outer: Vec<&'a Generics>,
   /// Whether the innermost `impl` implements `RawLock`.
   in_raw_lock_impl: bool,
   /// The struct of the file that the innermost `impl` is for.
-  target:           Option<ImplTarget>,
+  target: Option<ImplTarget>,
   /// The module the visit is in, where paths and bounds in its items are
   /// resolved.
-  module:           Vec<String>,
+  module: Vec<String>,
   /// Names bound by `use`, `mod`, `type`, or `struct` in each enclosing block
   /// within the current module.
-  block_locals:     Vec<BTreeMap<String, Option<String>>>,
-  sink:             &'s mut Sink,
+  block_locals: Vec<BTreeMap<String, Option<String>>>,
+  sink: &'s mut Sink,
 }
 
 impl<'a> Items<'a, '_> {
@@ -478,11 +476,11 @@ impl<'a> Visit<'a> for Items<'a, '_> {
       .as_ref()
       .and_then(|(_, path, _)| path.segments.last())
       .is_some_and(|segment| segment.ident == RAW_LOCK_TRAIT);
-    let enclosing = core::mem::replace(&mut self.in_raw_lock_impl, implements_raw_lock);
+    let enclosing = mem::replace(&mut self.in_raw_lock_impl, implements_raw_lock);
     let scope = self.scope();
     let target = impl_target(&item.self_ty, &scope, self.facts)
       .filter(|target| self.facts.struct_generics.contains_key(&target.name));
-    let enclosing_target = core::mem::replace(&mut self.target, target);
+    let enclosing_target = mem::replace(&mut self.target, target);
     self.outer.push(&item.generics);
     visit::visit_item_impl(self, item);
     self.outer.pop();
@@ -491,7 +489,7 @@ impl<'a> Visit<'a> for Items<'a, '_> {
   }
 
   fn visit_item_mod(&mut self, item: &'a ItemMod) {
-    let enclosing_blocks = core::mem::take(&mut self.block_locals);
+    let enclosing_blocks = mem::take(&mut self.block_locals);
     self.module.push(tagged_segment(&item.ident, !enclosing_blocks.is_empty()));
     visit::visit_item_mod(self, item);
     self.module.pop();
@@ -511,7 +509,7 @@ impl<'a> Visit<'a> for Items<'a, '_> {
   }
 
   fn visit_item_fn(&mut self, item: &'a ItemFn) {
-    let outer = core::mem::take(&mut self.outer);
+    let outer = mem::take(&mut self.outer);
     self.scan(&item.sig, &item.block);
     visit::visit_item_fn(self, item);
     self.outer = outer;
@@ -521,7 +519,7 @@ impl<'a> Visit<'a> for Items<'a, '_> {
     if !(self.in_raw_lock_impl && RAW_LOCK_METHODS.iter().any(|method| item.sig.ident == method)) {
       self.scan(&item.sig, &item.block);
     }
-    let outer = core::mem::take(&mut self.outer);
+    let outer = mem::take(&mut self.outer);
     visit::visit_impl_item_fn(self, item);
     self.outer = outer;
   }
@@ -530,7 +528,7 @@ impl<'a> Visit<'a> for Items<'a, '_> {
     if let Some(body) = &item.default {
       self.scan(&item.sig, body);
     }
-    let outer = core::mem::take(&mut self.outer);
+    let outer = mem::take(&mut self.outer);
     visit::visit_trait_item_fn(self, item);
     self.outer = outer;
   }

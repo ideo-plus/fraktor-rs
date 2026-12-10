@@ -51,6 +51,8 @@ use crate::{
   tests::{assert_rejected_as_named, pick, run_mbt, Mutant},
 };
 
+use core::mem;
+use std::io;
 const SPEC: &str = "specs/receive_while.qnt";
 const SEED: &str = "0x5ec";
 const SAMPLES: usize = 60;
@@ -95,7 +97,7 @@ impl Call {
       kit.test_actor().tell(previous, kit.test_actor());
       let received = kit.expect_msg_type::<i64>();
       if received != previous {
-        return Err(std::io::Error::other(format!("the kit received {received}, not {previous}")).into());
+        return Err(io::Error::other(format!("the kit received {received}, not {previous}")).into());
       }
     }
     let limit = if limit < 0 { None } else { Some(usize::try_from(limit)?) };
@@ -104,7 +106,7 @@ impl Call {
 
   fn deliver_next(&mut self) -> Result {
     if self.waiting.is_empty() {
-      return Err(std::io::Error::other("no message is waiting").into());
+      return Err(io::Error::other("no message is waiting").into());
     }
     let message = self.waiting.remove(0);
     self.kit.test_actor().tell(message, self.kit.test_actor());
@@ -119,7 +121,7 @@ impl Call {
     let picked = self.kit.receive_while(limits, even);
     let last = self.kit.last_message().and_then(|last| last.downcast_ref::<i64>().copied()).unwrap_or(-1);
     self.ended = Some((picked, last));
-    for message in core::mem::take(&mut self.waiting) {
+    for message in mem::take(&mut self.waiting) {
       self.kit.test_actor().tell(message, self.kit.test_actor());
     }
     self.drain();
@@ -147,13 +149,13 @@ struct ReceiveWhileDriver {
 
 impl ReceiveWhileDriver {
   fn call(&mut self) -> Result<&mut Call> {
-    self.call.as_mut().ok_or_else(|| std::io::Error::other("no call before init").into())
+    self.call.as_mut().ok_or_else(|| io::Error::other("no call before init").into())
   }
 }
 
 impl State<ReceiveWhileDriver> for ReceiveWhileState {
   fn from_driver(driver: &ReceiveWhileDriver) -> Result<Self> {
-    let call = driver.call.as_ref().ok_or_else(|| std::io::Error::other("no call before init"))?;
+    let call = driver.call.as_ref().ok_or_else(|| io::Error::other("no call before init"))?;
     let (picked, last) = call.ended.clone().unwrap_or_default();
     Ok(Self { done: call.ended.is_some(), picked, last, queue: call.queue.clone() })
   }
@@ -183,7 +185,7 @@ impl Driver for ReceiveWhileDriver {
         call.end();
       },
       | "limitReached" | "timeOut" => self.call()?.end(),
-      | other => return Err(std::io::Error::other(format!("unexpected receive_while action `{other}`")).into()),
+      | other => return Err(io::Error::other(format!("unexpected receive_while action `{other}`")).into()),
     }
     Ok(())
   }
