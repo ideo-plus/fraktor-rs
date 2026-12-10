@@ -85,15 +85,18 @@ def mutantIgnoresParentInheritance (hasDeploy : Bool) (deploy _props : DRef) : S
   else
     .fromProps
 
-/-- Domain dispatcher kind tag (`Dispatchers.scala:270`, Issue #1566). -/
+/-- Domain dispatcher kind tag, translated from `crates/fraktor-actor/specs/default_pinned_dispatcher.qnt`
+(`Dispatchers.scala:270`, Issue #1566). -/
 inductive KindTag | defaultKind | forkJoin | pinned | balancing | manual | callingThread
   deriving DecidableEq, Repr
 
-/-- Actor executor placement mode for a resolved dispatcher (Issue #1566). -/
+/-- Actor executor placement mode, translated from `crates/fraktor-actor/specs/default_pinned_dispatcher.qnt`
+(Issue #1566). -/
 inductive Placement | sharedPoolSlot | dedicatedPinnedExecutor | manual
   deriving DecidableEq, Repr
 
-/-- Direct translation of `DefaultDispatcherPolicy::kind_after_registration` (`Dispatchers.scala:270`). -/
+/-- Direct translation of `default_pinned_dispatcher.qnt::kindAfterRegistration`
+(verified under `purePolicyConsistency` and `reregisterBalancingShared` / `reregisterDefaultShared`). -/
 def kindAfterRegistration (isDefaultId : Bool) (existing : Option KindTag) (pinned : Bool) : KindTag :=
   if pinned then
     .pinned
@@ -102,7 +105,8 @@ def kindAfterRegistration (isDefaultId : Bool) (existing : Option KindTag) (pinn
     | none | some .pinned => if isDefaultId then .defaultKind else .forkJoin
     | some other => other
 
-/-- Direct translation of `DefaultDispatcherPolicy::resolve_kind`. -/
+/-- Direct translation of `default_pinned_dispatcher.qnt::resolveKind`
+(verified under `kindMatchesRegistration`, `purePolicyConsistency`, and `queryUnregisteredCustom`). -/
 def resolveKind (isDefaultId isBuiltinNonDefault : Bool) (configured : Option KindTag) : Option KindTag :=
   match configured with
   | some k => some k
@@ -111,19 +115,23 @@ def resolveKind (isDefaultId isBuiltinNonDefault : Bool) (configured : Option Ki
     else if isBuiltinNonDefault then some .forkJoin
     else none
 
-/-- Direct translation of `DefaultDispatcherPolicy::allows_bootstrap_override`. -/
+/-- Direct translation of `default_pinned_dispatcher.qnt::allowsBootstrapOverride`
+(verified under `kindMatchesRegistration` and `configureDefaultPinned` / `configureAliasedPinned`). -/
 def allowsBootstrapOverride (isDefaultId hasShared hasPinned : Bool) : Bool :=
   if hasPinned then false
   else if isDefaultId then true
   else !hasShared
 
-/-- Direct translation of `DefaultDispatcherPolicy::actor_placement`. -/
+/-- Direct translation of `default_pinned_dispatcher.qnt::actorPlacement`
+(verified under `pinnedDefaultActorsHaveDedicatedDistinctSlots`, `purePolicyConsistency`,
+and `evaluateCoexistingPlacement`). -/
 def actorPlacement (hasShared hasPinned : Bool) : Placement :=
   if hasShared then .sharedPoolSlot
   else if hasPinned then .dedicatedPinnedExecutor
   else .manual
 
-/-- Negative-control mutant 4 (pre-#1566): `kind_of(default_id)` always returns `Default`. -/
+/-- Negative-control mutant 4 (pre-#1566, `bugDefaultKindAlwaysDefault`):
+`kind_of(default_id)` always returns `Default`. -/
 def mutantDefaultKindAlwaysDefault (isDefaultId isBuiltinNonDefault : Bool)
     (configured : Option KindTag) : Option KindTag :=
   if isDefaultId then some .defaultKind
@@ -132,8 +140,17 @@ def mutantDefaultKindAlwaysDefault (isDefaultId isBuiltinNonDefault : Bool)
     | some k => some k
     | none => if isBuiltinNonDefault then some .forkJoin else none
 
-/-- Negative-control mutant 5 (pre-#1566): `default_place()` only checks shared pool slots. -/
+/-- Negative-control mutant 5 (pre-#1566, `bugDeadLetterNotPinned`):
+`default_place()` only checks shared pool slots. -/
 def mutantDefaultPlaceSharedOnly (hasShared _hasPinned : Bool) : Placement :=
   if hasShared then .sharedPoolSlot else .manual
+
+/-- Negative-control mutant 6 (`bugBalancingOverwrittenToForkJoin`):
+re-registering an existing `Balancing` dispatcher as shared overwrites it with `ForkJoin`. -/
+def mutantBalancingOverwrittenToForkJoin (isDefaultId : Bool) (_existing : Option KindTag)
+    (pinned : Bool) : KindTag :=
+  if pinned then .pinned
+  else if isDefaultId then .defaultKind
+  else .forkJoin
 
 end DispatcherResolution.Spec

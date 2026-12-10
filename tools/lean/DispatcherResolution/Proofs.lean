@@ -23,6 +23,9 @@ translated from `crates/fraktor-actor/specs/dispatcher_inheritance.qnt`:
 | `kindMatchesRegistration`            | `reregister_shared_default_restores_default`   |
 | `pinnedDefaultActorsHaveDedicated...`| `pinned_default_places_actors_dedicated`       |
 | `bootstrapPresent` (pinned guard)    | `pinned_default_never_overridden_by_bootstrap` |
+| `purePolicyConsistency` (Balancing)  | `balancing_preserved_on_shared_reregistration` |
+| `purePolicyConsistency` (unreg)      | `unregistered_custom_resolves_to_none`         |
+| `purePolicyConsistency` (coexist)    | `coexisting_shared_and_pinned_prefers_shared`  |
 -/
 
 namespace DispatcherResolution.Proofs
@@ -243,6 +246,33 @@ theorem refutes_mutant_default_kind_always_default :
 
 theorem refutes_mutant_default_place_shared_only :
     actorPlacement false true ≠ mutantDefaultPlaceSharedOnly false true := by
+  decide
+
+/- Informal: translated from `default_pinned_dispatcher.qnt::purePolicyConsistency` /
+`reregisterBalancingShared`: re-registering an existing `Balancing` dispatcher as shared preserves `Balancing`. -/
+theorem balancing_preserved_on_shared_reregistration :
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.kind_after_registration false (some .Balancing) false =
+      ok .Balancing := by
+  rfl
+
+/- Informal: translated from `default_pinned_dispatcher.qnt::purePolicyConsistency` /
+`queryUnregisteredCustom`: an unregistered custom dispatcher ID resolves to `none`. -/
+theorem unregistered_custom_resolves_to_none :
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.resolve_kind false false none =
+      ok none := by
+  rfl
+
+/- Informal: translated from `default_pinned_dispatcher.qnt::purePolicyConsistency` /
+`evaluateCoexistingPlacement`: when shared and pinned coexist, placement selects `SharedPoolSlot`. -/
+theorem coexisting_shared_and_pinned_prefers_shared :
+    dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.actor_placement true true =
+      ok .SharedPoolSlot := by
+  rfl
+
+/- Informal: negative-control witness refutes `bugBalancingOverwrittenToForkJoin`. -/
+theorem refutes_mutant_balancing_overwritten_to_fork_join :
+    kindAfterRegistration false (some .balancing) false ≠
+      mutantBalancingOverwrittenToForkJoin false (some .balancing) false := by
   decide
 
 end DispatcherResolution.Proofs

@@ -12,11 +12,13 @@ FIXTURE = actor_fixture(
         "defaultPinnedIgnoresBootstrapAndReregisterTest",
         "aliasedPinnedWithDeadLetterTest",
         "abnormalInFlightReentryAndRollbackTest",
+        "purePolicyEdgeCasesTest",
     ),
     fields=("state",),
     mutants=(
         Mutant("default_kind_always_default", (), ("bugDefaultKindAlwaysDefaultTest",)),
         Mutant("dead_letter_not_pinned", (), ("bugDeadLetterNotPinnedTest",)),
         Mutant("failed_build_leaks_slot", (), ("bugFailedBuildLeaksSlotTest",)),
+        Mutant("balancing_overwritten_to_fork_join", (), ("bugBalancingOverwrittenToForkJoinTest",)),
     ),
 )

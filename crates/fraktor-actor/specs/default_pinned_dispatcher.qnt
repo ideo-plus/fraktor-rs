@@ -36,21 +36,47 @@ module default_pinned_dispatcher {
     rollbackCount: int,
     reentryCount: int,
     leakedSlots: int,
+    balancingKind: str,
+    unregisteredCustomKind: str,
+    coexistPlacement: str,
     lastAction: str
   }
 
   pure def isPinnedMode(mode: str): bool =
     mode == "Pinned" or mode == "AliasedPinned"
 
-  pure def allowsBootstrapOverride(mode: str): bool =
-    mode == "Default" or mode == "Shared"
+  // Pure policy operators (translated 1:1 to `tools/lean/DispatcherResolution/Spec.lean`).
+  // Kind tags: "None" | "Default" | "ForkJoin" | "Pinned" | "Balancing" | "Manual" | "CallingThread"
+  // Placements: "SharedPoolSlot" | "DedicatedPinnedExecutor" | "Manual"
+
+  pure def kindAfterRegistration(isDefaultId: bool, existing: str, pinned: bool): str =
+    if (pinned) "Pinned"
+    else if (existing == "None" or existing == "Pinned")
+      if (isDefaultId) "Default" else "ForkJoin"
+    else existing
+
+  pure def resolveKind(isDefaultId: bool, isBuiltinNonDefault: bool, configured: str): str =
+    if (configured != "None") configured
+    else if (isDefaultId) "Default"
+    else if (isBuiltinNonDefault) "ForkJoin"
+    else "None"
+
+  pure def allowsBootstrapOverride(isDefaultId: bool, hasShared: bool, hasPinned: bool): bool =
+    if (hasPinned) false
+    else if (isDefaultId) true
+    else not(hasShared)
+
+  pure def actorPlacement(hasShared: bool, hasPinned: bool): str =
+    if (hasShared) "SharedPoolSlot"
+    else if (hasPinned) "DedicatedPinnedExecutor"
+    else "Manual"
 
   var state: PinnedDefaultState
 
   action init: bool = {
     state' = {
       defaultMode: "Default",
-      kindOfDefault: "Default",
+      kindOfDefault: resolveKind(true, false, "None"),
       bootstrapPresent: false,
       bootstrapActive: false,
       defaultThroughput: THROUGHPUT_DEFAULT,
@@ -63,6 +89,9 @@ module default_pinned_dispatcher {
       rollbackCount: 0,
       reentryCount: 0,
       leakedSlots: 0,
+      balancingKind: "None",
+      unregisteredCustomKind: "None",
+      coexistPlacement: "None",
       lastAction: "init"
     }
   }
@@ -72,12 +101,13 @@ module default_pinned_dispatcher {
     state.deadLetterSlot == 0,
     state.actor1Slot == 0,
     state.actor2Slot == 0,
+    val nextKind = kindAfterRegistration(true, "None", true)
     state' = {
       ...state,
       defaultMode: "Pinned",
-      kindOfDefault: "Pinned",
+      kindOfDefault: resolveKind(true, false, nextKind),
       bootstrapPresent: withBootstrap,
-      bootstrapActive: false,
+      bootstrapActive: withBootstrap and allowsBootstrapOverride(true, false, true),
       defaultThroughput: THROUGHPUT_PINNED,
       guardianSlot: 1,
       lastAction: "configureDefaultPinned"
@@ -89,12 +119,13 @@ module default_pinned_dispatcher {
     state.deadLetterSlot == 0,
     state.actor1Slot == 0,
     state.actor2Slot == 0,
+    val nextKind = kindAfterRegistration(false, "None", true)
     state' = {
       ...state,
       defaultMode: "AliasedPinned",
-      kindOfDefault: "Pinned",
+      kindOfDefault: resolveKind(false, false, nextKind),
       bootstrapPresent: withBootstrap,
-      bootstrapActive: false,
+      bootstrapActive: withBootstrap and allowsBootstrapOverride(false, false, true),
       defaultThroughput: THROUGHPUT_PINNED,
       guardianSlot: 1,
       lastAction: "configureAliasedPinned"
@@ -106,12 +137,13 @@ module default_pinned_dispatcher {
     state.deadLetterSlot == 0,
     state.actor1Slot == 0,
     state.actor2Slot == 0,
+    val nextKind = kindAfterRegistration(true, "None", false)
     state' = {
       ...state,
       defaultMode: "Shared",
-      kindOfDefault: "Default",
+      kindOfDefault: resolveKind(true, false, nextKind),
       bootstrapPresent: withBootstrap,
-      bootstrapActive: withBootstrap,
+      bootstrapActive: withBootstrap and allowsBootstrapOverride(true, true, false),
       defaultThroughput: THROUGHPUT_DEFAULT,
       guardianSlot: 1,
       lastAction: "configureDefaultShared"
@@ -124,21 +156,50 @@ module default_pinned_dispatcher {
     state.actor1Slot == 0,
     state.actor2Slot == 0,
     state.inFlightActor == 0,
+    val nextKind = kindAfterRegistration(true, "Pinned", false)
     state' = {
       ...state,
       defaultMode: "Shared",
-      kindOfDefault: "Default",
-      bootstrapActive: state.bootstrapPresent,
+      kindOfDefault: resolveKind(true, false, nextKind),
+      bootstrapActive: state.bootstrapPresent and allowsBootstrapOverride(true, true, false),
       defaultThroughput: THROUGHPUT_DEFAULT,
       guardianSlot: 1,
       lastAction: "reregisterDefaultShared"
     }
   }
 
+  // Re-registering an existing Balancing dispatcher with a shared executor preserves Balancing.
+  action reregisterBalancingShared: bool = all {
+    state' = {
+      ...state,
+      balancingKind: kindAfterRegistration(false, "Balancing", false),
+      lastAction: "reregisterBalancingShared"
+    }
+  }
+
+  // Querying an unregistered custom dispatcher ID resolves to None.
+  action queryUnregisteredCustom: bool = all {
+    state' = {
+      ...state,
+      unregisteredCustomKind: resolveKind(false, false, "None"),
+      lastAction: "queryUnregisteredCustom"
+    }
+  }
+
+  // When shared and pinned executors coexist, actor placement selects SharedPoolSlot.
+  action evaluateCoexistingPlacement: bool = all {
+    state' = {
+      ...state,
+      coexistPlacement: actorPlacement(true, true),
+      lastAction: "evaluateCoexistingPlacement"
+    }
+  }
+
   action startDeadLetterListener: bool = all {
     state.defaultMode != "Default",
     state.deadLetterSlot == 0,
-    if (isPinnedMode(state.defaultMode)) {
+    val placement = actorPlacement(not(isPinnedMode(state.defaultMode)), isPinnedMode(state.defaultMode))
+    if (placement == "DedicatedPinnedExecutor") {
       state' = {
         ...state,
         deadLetterSlot: state.nextSlot,
@@ -157,7 +218,8 @@ module default_pinned_dispatcher {
   action spawnActor1: bool = all {
     state.defaultMode != "Default",
     state.actor1Slot == 0,
-    if (isPinnedMode(state.defaultMode)) {
+    val placement = actorPlacement(not(isPinnedMode(state.defaultMode)), isPinnedMode(state.defaultMode))
+    if (placement == "DedicatedPinnedExecutor") {
       state' = {
         ...state,
         actor1Slot: state.nextSlot,
@@ -176,7 +238,8 @@ module default_pinned_dispatcher {
   action spawnActor2: bool = all {
     state.defaultMode != "Default",
     state.actor2Slot == 0,
-    if (isPinnedMode(state.defaultMode)) {
+    val placement = actorPlacement(not(isPinnedMode(state.defaultMode)), isPinnedMode(state.defaultMode))
+    if (placement == "DedicatedPinnedExecutor") {
       state' = {
         ...state,
         actor2Slot: state.nextSlot,
@@ -277,6 +340,9 @@ module default_pinned_dispatcher {
       configureDefaultShared(withBootstrap),
     },
     reregisterDefaultShared,
+    reregisterBalancingShared,
+    queryUnregisteredCustom,
+    evaluateCoexistingPlacement,
     startDeadLetterListener,
     spawnActor1,
     spawnActor2,
@@ -330,12 +396,22 @@ module default_pinned_dispatcher {
       or (state.inFlightActor == 2 and state.actor2Slot > 0)
       or (state.inFlightActor == 3 and state.deadLetterSlot > 0)
 
+  val purePolicyConsistency: bool = all {
+    state.balancingKind == "None" or state.balancingKind == "Balancing",
+    state.unregisteredCustomKind == "None",
+    state.coexistPlacement == "None" or state.coexistPlacement == "SharedPoolSlot",
+    kindAfterRegistration(false, "Balancing", false) == "Balancing",
+    resolveKind(false, false, "None") == "None",
+    actorPlacement(true, true) == "SharedPoolSlot",
+  }
+
   val invariant: bool = all {
     kindMatchesRegistration,
     guardianHasDefaultSlotWhenConfigured,
     pinnedDefaultActorsHaveDedicatedDistinctSlots,
     noLeakedSlotsOnStopOrRollback,
     inFlightSlotIsLive,
+    purePolicyConsistency,
   }
 
   // --- Positive scenario runs for 1:1 Rust MBT ---
@@ -373,6 +449,12 @@ module default_pinned_dispatcher {
       .then(completeInFlight)
       .then(failBuildAndRollback)
       .then(stopActor2)
+
+  run purePolicyEdgeCasesTest =
+    init
+      .then(reregisterBalancingShared)
+      .then(queryUnregisteredCustom)
+      .then(evaluateCoexistingPlacement)
 
   // --- Negative-control mutants (Apalache [violation] + Rust MBT rejection) ---
 
@@ -441,4 +523,21 @@ module default_pinned_dispatcher {
     init
       .then(configureDefaultPinned(false))
       .then(bugFailedBuildLeaksSlot)
+
+  // Mutant 4: re-registering Balancing as shared overwrites Balancing with ForkJoin.
+  action bugBalancingOverwrittenToForkJoin: bool = all {
+    state' = {
+      ...state,
+      balancingKind: "ForkJoin",
+      lastAction: "reregisterBalancingShared"
+    }
+  }
+
+  action stepBugBalancingOverwrittenToForkJoin: bool = any {
+    step,
+    bugBalancingOverwrittenToForkJoin,
+  }
+
+  run bugBalancingOverwrittenToForkJoinTest =
+    init.then(bugBalancingOverwrittenToForkJoin)
 }

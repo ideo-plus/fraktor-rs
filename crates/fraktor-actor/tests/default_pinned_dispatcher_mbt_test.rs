@@ -44,8 +44,8 @@ use fraktor_actor_kernel::kernel::{
     Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoisonPill, Props,
   },
   dispatch::{
-    DispatcherKind, DispatcherPrerequisites, Dispatchers, MessageQueue, MessageQueueFactory, Throughput,
-    DEFAULT_DISPATCHER_ID,
+    DispatcherConfig, DispatcherKind, DispatcherPrerequisites, Dispatchers, MessageQueue, MessageQueueFactory,
+    Throughput, DEFAULT_DISPATCHER_ID,
   },
   message::Message,
 };
@@ -75,6 +75,9 @@ struct SpecState {
   rollback_count: i64,
   reentry_count: i64,
   leaked_slots: i64,
+  balancing_kind: String,
+  unregistered_custom_kind: String,
+  coexist_placement: String,
   last_action: String,
 }
 
@@ -100,6 +103,9 @@ struct ObservedState {
   rollback_count: i64,
   reentry_count: i64,
   leaked_slots: i64,
+  balancing_kind: String,
+  unregistered_custom_kind: String,
+  coexist_placement: String,
   last_action: String,
 }
 
@@ -120,6 +126,9 @@ impl ObservedState {
       rollback_count: spec.rollback_count,
       reentry_count: spec.reentry_count,
       leaked_slots: spec.leaked_slots,
+      balancing_kind: spec.balancing_kind.clone(),
+      unregistered_custom_kind: spec.unregistered_custom_kind.clone(),
+      coexist_placement: spec.coexist_placement.clone(),
       last_action: spec.last_action.clone(),
     }
   }
@@ -287,6 +296,9 @@ struct Driver {
   in_flight_actor: i64,
   rollback_count: i64,
   reentry_count: i64,
+  balancing_kind: String,
+  unregistered_custom_kind: String,
+  coexist_placement: String,
   last_action: String,
 }
 
@@ -318,6 +330,9 @@ impl Driver {
       in_flight_actor: 0,
       rollback_count: 0,
       reentry_count: 0,
+      balancing_kind: "None".to_string(),
+      unregistered_custom_kind: "None".to_string(),
+      coexist_placement: "None".to_string(),
       last_action: "init".to_string(),
     }
   }
@@ -329,7 +344,12 @@ impl Driver {
   fn kind_tag(kind: Option<DispatcherKind>) -> String {
     match kind {
       | Some(DispatcherKind::Pinned) => "Pinned".to_string(),
-      | _ => "Default".to_string(),
+      | Some(DispatcherKind::Balancing) => "Balancing".to_string(),
+      | Some(DispatcherKind::ForkJoin) => "ForkJoin".to_string(),
+      | Some(DispatcherKind::Default) => "Default".to_string(),
+      | Some(DispatcherKind::Manual) => "Manual".to_string(),
+      | Some(DispatcherKind::CallingThread) => "CallingThread".to_string(),
+      | None => "None".to_string(),
     }
   }
 
@@ -369,6 +389,7 @@ impl Driver {
     }
     let mut setup = ActorSystemSetup::empty()
       .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+      .with_setup(DeadLetterSettings::new(DeadLetterLogLimit::Off, None))
       .with_setup(settings)
       .with_setup(dispatchers);
     if with_bootstrap {
@@ -440,6 +461,40 @@ impl Driver {
     self.baseline_pinned = 0;
     assert_eq!(self.counters.created(), 0, "shared default creates 0 pinned executors");
     self.last_action = "reregisterDefaultShared".to_string();
+  }
+
+  fn reregister_balancing_shared(&mut self) {
+    let factory = TrackingFactory::new(PinnedCounters::new());
+    let dispatchers =
+      Dispatchers::new(vec![DispatcherConfig { id: "balancing".to_string(), kind: DispatcherKind::Balancing }])
+        .with_executor("balancing", factory, Throughput::new(5));
+    self.balancing_kind = Self::kind_tag(dispatchers.kind_of("balancing"));
+    self.last_action = "reregisterBalancingShared".to_string();
+  }
+
+  fn query_unregistered_custom(&mut self) {
+    let dispatchers = Dispatchers::with_defaults();
+    self.unregistered_custom_kind = Self::kind_tag(dispatchers.kind_of("unregistered-custom"));
+    self.last_action = "queryUnregisteredCustom".to_string();
+  }
+
+  fn evaluate_coexisting_placement(&mut self) {
+    let counters = PinnedCounters::new();
+    let factory = TrackingFactory::new(Arc::clone(&counters));
+    let dispatchers = Dispatchers::with_defaults()
+      .with_pinned(DEFAULT_DISPATCHER_ID, Arc::clone(&factory) as Arc<dyn DispatcherExecutorFactory>)
+      .with_executor(DEFAULT_DISPATCHER_ID, factory, Throughput::new(5));
+    let setup = ActorSystemSetup::empty()
+      .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+      .with_setup(DeadLetterSettings::new(DeadLetterLogLimit::Off, None))
+      .with_setup(dispatchers);
+    let mut system = ActorSystem::with_setup("CoexistPlacementMbt", Arc::new(ChannelBoundary::new()), setup);
+    let actor = system.actor_of(Props::new(|| ProbeActor));
+    let (_tid, _name) = Self::probe_actor(&system, &actor);
+    self.coexist_placement =
+      if counters.created() == 0 { "SharedPoolSlot".to_string() } else { "DedicatedPinnedExecutor".to_string() };
+    system.terminate_and_run();
+    self.last_action = "evaluateCoexistingPlacement".to_string();
   }
 
   fn start_dead_letter_listener(&mut self) {
@@ -622,6 +677,9 @@ impl Driver {
       rollback_count: self.rollback_count,
       reentry_count: self.reentry_count,
       leaked_slots: leaked,
+      balancing_kind: self.balancing_kind.clone(),
+      unregistered_custom_kind: self.unregistered_custom_kind.clone(),
+      coexist_placement: self.coexist_placement.clone(),
       last_action: self.last_action.clone(),
     }
   }
@@ -645,6 +703,9 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
       | "configureAliasedPinned(false)" => driver.configure_aliased_pinned(false),
       | "configureAliasedPinned(true)" => driver.configure_aliased_pinned(true),
       | "reregisterDefaultShared" => driver.reregister_default_shared(),
+      | "reregisterBalancingShared" => driver.reregister_balancing_shared(),
+      | "queryUnregisteredCustom" => driver.query_unregistered_custom(),
+      | "evaluateCoexistingPlacement" => driver.evaluate_coexisting_placement(),
       | "startDeadLetterListener" => driver.start_dead_letter_listener(),
       | "spawnActor1" => driver.spawn_actor(1),
       | "spawnActor2" => driver.spawn_actor(2),
@@ -658,6 +719,7 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
       | "bugDefaultKindAlwaysDefault" => driver.configure_default_pinned(false),
       | "bugDeadLetterNotPinned" => driver.start_dead_letter_listener(),
       | "bugFailedBuildLeaksSlot" => driver.fail_build_and_rollback(),
+      | "bugBalancingOverwrittenToForkJoin" => driver.reregister_balancing_shared(),
       | other => return Err(format!("{name} step {idx}: unexpected action {other}")),
     }
     let observed = driver.observe();
@@ -684,11 +746,15 @@ struct Traces {
   #[serde(default)]
   abnormal_in_flight_reentry_and_rollback_test: Vec<TraceStep>,
   #[serde(default)]
+  pure_policy_edge_cases_test: Vec<TraceStep>,
+  #[serde(default)]
   bug_default_kind_always_default_test: Vec<TraceStep>,
   #[serde(default)]
   bug_dead_letter_not_pinned_test: Vec<TraceStep>,
   #[serde(default)]
   bug_failed_build_leaks_slot_test: Vec<TraceStep>,
+  #[serde(default)]
+  bug_balancing_overwritten_to_fork_join_test: Vec<TraceStep>,
 }
 
 #[test]
@@ -699,6 +765,7 @@ fn default_pinned_dispatcher_matches_quint_spec() {
     ("defaultPinnedIgnoresBootstrapAndReregisterTest", &traces.default_pinned_ignores_bootstrap_and_reregister_test),
     ("aliasedPinnedWithDeadLetterTest", &traces.aliased_pinned_with_dead_letter_test),
     ("abnormalInFlightReentryAndRollbackTest", &traces.abnormal_in_flight_reentry_and_rollback_test),
+    ("purePolicyEdgeCasesTest", &traces.pure_policy_edge_cases_test),
   ] {
     assert!(!steps.is_empty(), "{name} trace must not be empty");
     replay_trace(name, steps).unwrap_or_else(|error| panic!("{error}"));
@@ -718,4 +785,11 @@ fn default_pinned_dispatcher_rejects_broken_mutants() {
   let m3: Traces = itf::from_str(include_str!("default_pinned_dispatcher_failed_build_leaks_slot_traces.json"))
     .expect("valid mutant 3");
   assert!(replay_trace("bugFailedBuildLeaksSlotTest", &m3.bug_failed_build_leaks_slot_test).is_err());
+
+  let m4: Traces =
+    itf::from_str(include_str!("default_pinned_dispatcher_balancing_overwritten_to_fork_join_traces.json"))
+      .expect("valid mutant 4");
+  assert!(
+    replay_trace("bugBalancingOverwrittenToForkJoinTest", &m4.bug_balancing_overwritten_to_fork_join_test).is_err()
+  );
 }
