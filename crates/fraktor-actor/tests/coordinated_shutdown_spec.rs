@@ -53,6 +53,10 @@ use fraktor_actor_kernel::kernel::{
 use fraktor_actor_port::{scheduler::TickOutcome, Clock};
 use fraktor_testkit::test_kit::TestProbe;
 
+use std::any::Any;
+use std::future;
+use std::sync::atomic::AtomicUsize;
+use std::thread;
 fn phase(depends_on: &[&str]) -> ShutdownPhaseConfig {
   ShutdownPhaseConfig {
     depends_on: depends_on.iter().copied().map(str::to_owned).collect(),
@@ -320,7 +324,7 @@ fn later_on(
   }));
   let (scheduler, executor) = timers;
   let scheduled = scheduler.schedule_once(delay, task, Arc::clone(executor)).expect("the scheduler is running");
-  std::future::poll_fn(move |context| {
+  future::poll_fn(move |context| {
     let _scheduled = &scheduled;
     let mut later = state.lock().unwrap();
     if later.done {
@@ -333,10 +337,7 @@ fn later_on(
 }
 
 /// A task that tells `message` and succeeds at once.
-fn tell(
-  messages: &Messages,
-  message: &'static str,
-) -> impl FnOnce() -> std::future::Ready<TaskResult> + Send + 'static {
+fn tell(messages: &Messages, message: &'static str) -> impl FnOnce() -> future::Ready<TaskResult> + Send + 'static {
   let messages = messages.clone();
   move || {
     messages.tell(message);
@@ -618,8 +619,8 @@ fn coordinated_shutdown_must_cancel_tasks_across_threads() {
   let should_be_cancelled: Vec<Arc<dyn Cancellable>> = cancellables.iter().step_by(2).cloned().collect();
   let cancels: Vec<Arc<dyn Cancellable>> =
     cancellables.iter().flat_map(|_| should_be_cancelled.iter().cloned()).collect();
-  let next = std::sync::atomic::AtomicUsize::new(0);
-  std::thread::scope(|scope| {
+  let next = AtomicUsize::new(0);
+  thread::scope(|scope| {
     for _ in 0..25 {
       scope.spawn(|| {
         while let Some(c) = cancels.get(next.fetch_add(1, Ordering::AcqRel)) {
@@ -658,7 +659,7 @@ fn coordinated_shutdown_must_run_from_a_given_phase() {
 }
 
 fn is_custom_reason(reason: Option<Arc<dyn Reason>>) -> bool {
-  reason.is_some_and(|reason| (&*reason as &dyn std::any::Any).is::<CustomReason>())
+  reason.is_some_and(|reason| (&*reason as &dyn Any).is::<CustomReason>())
 }
 
 // CoordinatedShutdown must "only run once".
@@ -838,7 +839,7 @@ fn new_system(config: CoordinatedShutdownConfig) -> ActorSystem {
 }
 
 fn is_reason<R: Reason>(reason: Option<Arc<dyn Reason>>) -> bool {
-  reason.is_some_and(|reason| (&*reason as &dyn std::any::Any).is::<R>())
+  reason.is_some_and(|reason| (&*reason as &dyn Any).is::<R>())
 }
 
 // CoordinatedShutdown must "terminate ActorSystem".

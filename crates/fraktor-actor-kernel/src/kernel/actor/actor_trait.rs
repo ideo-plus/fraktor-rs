@@ -42,6 +42,10 @@ use crate::kernel::message::Message;
 /// cannot override the hook either, as writing the method's signature
 /// needs the token's type. The cell that restarts an actor is the only
 /// caller, and it hands a token to the candidate it has just built.
+#[cfg(feature = "test-support")]
+use alloc::boxed::Box;
+#[cfg(feature = "test-support")]
+use core::any::Any;
 pub(crate) struct BeforeInstallToken {
   _private: (),
 }
@@ -89,6 +93,18 @@ pub trait Actor: Send {
   /// Returning `Err(error)` enters the same supervision funnel as a caught
   /// panic in `std`, and works identically in `no_std`.
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError>;
+
+  /// Reports whether the kernel should keep extra clones of the current
+  /// [`Message`] while [`receive`](Self::receive) runs (for classic `stash()`
+  /// and `pre_restart`'s `Option<&Message>`).
+  ///
+  /// Classic actors return `true` (the default). Adapters that consume raw
+  /// messages by value via [`Message::try_into_inner`] and do not use classic
+  /// `stash()` or `pre_restart`'s message reference return `false` so a
+  /// uniquely sent message arrives with sole ownership.
+  fn retains_message_during_receive(&self) -> bool {
+    true
+  }
 
   /// Runs after the actor has been started and before its first message.
   ///
@@ -243,7 +259,7 @@ pub trait Actor: Send {
   /// the `test-support` feature, so the default build's trait carries
   /// no such promise.
   #[cfg(feature = "test-support")]
-  fn underlying_snapshot(&self) -> Option<alloc::boxed::Box<dyn core::any::Any + Send + Sync>> {
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
     None
   }
 }

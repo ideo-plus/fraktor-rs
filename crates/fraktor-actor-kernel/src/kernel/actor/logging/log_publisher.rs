@@ -61,6 +61,7 @@ use fraktor_actor_port::sync::LockFactory;
 /// allowing a `Props` factory to capture it. Publishing stops when the last
 /// strong reference to the table is dropped. An unsubscriber can keep the
 /// table alive after the last [`EventStream`] handle is dropped.
+use core::mem;
 pub struct LogPublisher {
   bus: EventStreamBusWeak,
   log_source: String,
@@ -194,7 +195,7 @@ impl LogPublisher {
     if let Some(actor_mdc) = &self.actor_mdc {
       let current = self.mdc.clone();
       let replaced = actor_mdc
-        .try_with(|shared| core::mem::replace(shared, current))
+        .try_with(|shared| mem::replace(shared, current))
         .unwrap_or_else(|| panic!("already borrowed: re-entrant or concurrent use"));
       drop(replaced);
     }

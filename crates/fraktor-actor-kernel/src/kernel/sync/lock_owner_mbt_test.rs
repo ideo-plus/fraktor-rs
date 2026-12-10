@@ -48,6 +48,8 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, pick_value, run_mbt, StdLockFactory, TraceMutant},
 };
 
+use core::any::Any;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/lock_owner.qnt";
 const SEED: &str = "0x1294";
 const SAMPLES: usize = 60;
@@ -111,7 +113,7 @@ enum Exit {
 /// `resume_unwind`, which skips the panic hook.
 struct Unwinding;
 
-fn panic_text(payload: &(dyn core::any::Any + Send)) -> String {
+fn panic_text(payload: &(dyn Any + Send)) -> String {
   payload
     .downcast_ref::<String>()
     .cloned()
@@ -192,8 +194,8 @@ impl Worker {
   }
 }
 
-fn mismatch(message: String) -> std::io::Error {
-  std::io::Error::other(message)
+fn mismatch(message: String) -> io::Error {
+  io::Error::other(message)
 }
 
 // How often a replay took the steps the owner record is for: a re-entry of
@@ -408,6 +410,15 @@ fn lock_owner_mbt_rejects_each_mutant() {
         name: "unwind-keeps-the-record",
         from: "action unwindFromCell(t: Tid): bool = leaveCell(t, NoOne)",
         to: "action unwindFromCell(t: Tid): bool = leaveCell(t, t)",
+        differs: |model, rust| model.cell_record != rust.cell_record,
+      },
+      // A take of the free cell leaves the record alone (#2324): the holder's
+      // next take would find no holder and wait for itself instead of
+      // panicking.
+      Mutant {
+        name: "take-skips-the-record",
+        from: "      cellHolder' = t,\n      cellRecord' = t,",
+        to: "      cellHolder' = t,\n      cellRecord' = cellRecord,",
         differs: |model, rust| model.cell_record != rust.cell_record,
       },
       // A context that waits for the cell writes its name over the holder's.

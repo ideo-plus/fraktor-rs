@@ -78,6 +78,9 @@ use crate::kernel::{
   tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/selection_incarnation.qnt";
 const SEED: &str = "0x1434";
 const SAMPLES: usize = 60;
@@ -102,11 +105,7 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> result::Result<(), ActorError> {
     self.received.send(self.incarnation).ok();
     Ok(())
   }
@@ -120,10 +119,7 @@ struct Anchor {
 }
 
 impl Actor for Anchor {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
     let incarnation = self.incarnation;
     let received = self.received.clone();
     let child = context
@@ -137,11 +133,7 @@ impl Actor for Anchor {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if message.downcast_ref::<&str>() == Some(&"select") {
       *self.selection.lock().expect("the selection slot is not poisoned") =
         Some(context.actor_selection_from_string("child"));
@@ -232,12 +224,12 @@ impl World {
         }),
         "anchor",
       )
-      .map_err(|error| std::io::Error::other(format!("the anchor does not start: {error:?}")))?;
+      .map_err(|error| io::Error::other(format!("the anchor does not start: {error:?}")))?;
     if draws_next {
       Executor::lend(self.system.executor_for_test(), |executor| executor.draw_actor_id_ahead(anchor.path()));
     }
     self.system.run_until_idle();
-    let (child, child2) = children.try_recv().map_err(|_| std::io::Error::other("the anchor created no children"))?;
+    let (child, child2) = children.try_recv().map_err(|_| io::Error::other("the anchor created no children"))?;
     self.child_uids.push(child.uid());
     self.children.push(child);
     self.children2.push(child2);
@@ -248,7 +240,7 @@ impl World {
   }
 
   fn stop(&mut self) -> Result {
-    let (_, anchor) = self.live.take().ok_or_else(|| std::io::Error::other("no live anchor to stop"))?;
+    let (_, anchor) = self.live.take().ok_or_else(|| io::Error::other("no live anchor to stop"))?;
     self.system.stop(&anchor);
     self.system.run_until_idle();
     self.quiet();
@@ -256,7 +248,7 @@ impl World {
   }
 
   fn make_selection(&mut self) -> Result {
-    let (incarnation, anchor) = self.live.clone().ok_or_else(|| std::io::Error::other("no live anchor to select"))?;
+    let (incarnation, anchor) = self.live.clone().ok_or_else(|| io::Error::other("no live anchor to select"))?;
     anchor.tell("select", anchor.clone());
     self.system.run_until_idle();
     let selection = self
@@ -264,14 +256,14 @@ impl World {
       .lock()
       .expect("the selection slot is not poisoned")
       .take()
-      .ok_or_else(|| std::io::Error::other("the anchor made no selection"))?;
+      .ok_or_else(|| io::Error::other("the anchor made no selection"))?;
     self.held = Some((incarnation, selection));
     self.quiet();
     Ok(())
   }
 
   fn send_held(&mut self) -> Result {
-    let (_, selection) = self.held.clone().ok_or_else(|| std::io::Error::other("no held selection"))?;
+    let (_, selection) = self.held.clone().ok_or_else(|| io::Error::other("no held selection"))?;
     self.send(&selection, 0);
     Ok(())
   }
@@ -303,12 +295,12 @@ impl World {
 
   fn of_incarnation(handles: &[ActorRef], incarnation: i64) -> Result<ActorRef> {
     let index = usize::try_from(incarnation - 1)?;
-    Ok(handles.get(index).cloned().ok_or_else(|| std::io::Error::other("no such incarnation"))?)
+    Ok(handles.get(index).cloned().ok_or_else(|| io::Error::other("no such incarnation"))?)
   }
 
   fn send_by_uid(&mut self, incarnation: i64) -> Result {
     let index = usize::try_from(incarnation - 1)?;
-    let uid = self.child_uids.get(index).ok_or_else(|| std::io::Error::other("no such incarnation"))?;
+    let uid = self.child_uids.get(index).ok_or_else(|| io::Error::other("no such incarnation"))?;
     let selection = self.system.actor_selection_from_string(&format!("/user/anchor/child#{uid}"));
     self.send(&selection, incarnation);
     Ok(())
@@ -404,13 +396,13 @@ struct SelectionIncarnationDriver {
 
 impl SelectionIncarnationDriver {
   fn world(&mut self) -> Result<&mut World> {
-    self.world.as_mut().ok_or_else(|| std::io::Error::other("no system before init").into())
+    self.world.as_mut().ok_or_else(|| io::Error::other("no system before init").into())
   }
 }
 
 impl State<SelectionIncarnationDriver> for SelectionIncarnationState {
   fn from_driver(driver: &SelectionIncarnationDriver) -> Result<Self> {
-    let world = driver.world.as_ref().ok_or_else(|| std::io::Error::other("no system before init"))?;
+    let world = driver.world.as_ref().ok_or_else(|| io::Error::other("no system before init"))?;
     Ok(Self {
       live: world.live.as_ref().map_or(0, |(incarnation, _)| *incarnation),
       held: world.held.as_ref().map_or(0, |(incarnation, _)| *incarnation),
@@ -490,7 +482,7 @@ impl Driver for SelectionIncarnationDriver {
         self.world()?.identify_system_path("/deadLetters");
         Ok(())
       },
-      | other => Err(std::io::Error::other(format!("unexpected selection incarnation action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected selection incarnation action `{other}`")).into()),
     }
   }
 }

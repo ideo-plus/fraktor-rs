@@ -46,6 +46,8 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
 const SPEC_SYSTEM_NAME: &str = "PreRestartExceptionKillSpec";
 
 const PRE_RESTART_EXCEPTION: &str = "PreRestartException";
@@ -101,11 +103,7 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
       return Ok(());
     };
@@ -122,9 +120,9 @@ impl Actor for Supervisor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -136,11 +134,7 @@ struct Killed {
 }
 
 impl Actor for Killed {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Ping>() {
       context.sender().tell(Pong, context.self_ref());
     };
@@ -150,14 +144,14 @@ impl Actor for Killed {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.probe.tell("pre_restart", self.probe.clone());
     panic!("Don't wanna!");
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.probe.tell("post_stop", self.probe.clone());
     Ok(())
   }

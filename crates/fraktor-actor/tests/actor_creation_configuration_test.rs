@@ -30,7 +30,7 @@ use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::deploy::GroupKind;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
-  DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics,
+  DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics, PushTimeout,
 };
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, Error as ErrorEvent, LogEvent};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
@@ -45,9 +45,14 @@ use fraktor_actor_kernel::kernel::dispatch::{
 };
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::routing::AdjustPoolSize;
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_testkit::{event_filter::EventFilter, fraktorspec::FraktorSpec};
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
+use std::sync;
+use std::thread;
 const UNKNOWN_DISPATCHER: &str = "missing-dispatcher";
 const UNKNOWN_MAILBOX: &str = "missing-mailbox";
 
@@ -58,18 +63,11 @@ fn system() -> ActorSystem {
 struct CountStarts(Arc<AtomicUsize>);
 
 impl Actor for CountStarts {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    _: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.0.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -140,7 +138,7 @@ fn assert_illegal_state(result: Result<ActorRef, ActorCreationError>, expected: 
   }
 }
 
-fn assert_panic(result: std::thread::Result<ActorRef>, diagnostic: &str) {
+fn assert_panic(result: thread::Result<ActorRef>, diagnostic: &str) {
   let panic = result.expect_err("creation must panic at the call site");
   let message = panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied());
   assert!(message.is_some_and(|message| message.contains(diagnostic)), "{message:?}");
@@ -242,12 +240,23 @@ fn fixture_dispatchers_are_unknown_in_an_unconfigured_system() {
 }
 
 #[test]
-fn unsupported_builtin_names_are_configuration_errors() {
+fn builtin_dispatcher_names_and_parent_inheritance_are_supported_while_unknown_mailbox_is_rejected() {
   let mut system = system();
-  for id in ["pekko.actor.internal-dispatcher", "pekko.actor.default-blocking-io-dispatcher", ".."] {
-    assert_configuration(system.actor_of_named(Props::empty().with_dispatcher(id), "candidate"), id);
+  for (idx, id) in
+    ["pekko.actor.internal-dispatcher", "pekko.actor.default-blocking-io-dispatcher", ".."].iter().enumerate()
+  {
+    let name = format!("builtin-{idx}");
+    assert!(
+      system.actor_of_named(Props::empty().with_dispatcher(id), &name).is_ok(),
+      "expected built-in dispatcher [{id}] to be accepted"
+    );
   }
-  assert_configuration(system.actor_of_named(Props::empty().with_mailbox("bounded"), "candidate"), "bounded");
+}
+
+#[test]
+fn builtin_bounded_mailbox_name_is_accepted_without_explicit_configuration() {
+  let mut system = system();
+  assert!(system.actor_of_named(Props::empty().with_mailbox("bounded"), "candidate").is_ok());
 }
 
 // `Mailboxes.lookupConfigurator` (`Mailboxes.scala:220-226`) turns a
@@ -261,11 +270,7 @@ fn bounded_capacity_names_make_a_bounded_queue_of_that_capacity() {
   struct Silent;
 
   impl Actor for Silent {
-    fn receive(
-      &mut self,
-      _: &mut ActorContext<'_>,
-      _: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -585,11 +590,7 @@ type ContextAction = Box<dyn Fn(&mut ActorContext<'_>) + Send + Sync>;
 struct Parent(SupervisorStrategy);
 
 impl Actor for Parent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     message.downcast_ref::<ContextAction>().expect("a context action")(context);
     Ok(())
   }
@@ -943,19 +944,12 @@ struct RouteeProbe {
 }
 
 impl Actor for RouteeProbe {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     self.received.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    _: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.starts.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -964,11 +958,7 @@ impl Actor for RouteeProbe {
 struct UnhandledCollector(mpsc::Sender<UnhandledMessage>);
 
 impl Actor for UnhandledCollector {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(unhandled) = message.downcast_ref::<UnhandledMessage>() {
       self.0.send(unhandled.clone()).unwrap();
     };
@@ -1195,12 +1185,20 @@ fn context_actor_of_valid_router_child_runs_router_head_and_reports_unhandled_me
   router.tell(42_i32, sender.clone());
   system.run_until_idle();
 
-  assert_eq!(routee_starts.load(Ordering::SeqCst), 0, "child router must start RouterHeadActor, not the routee actor");
-  assert_eq!(routee_received.load(Ordering::SeqCst), 0, "routee actor must not receive messages sent to the head");
-  let unhandled = recv.try_recv().expect("RouterHeadActor must report the message as UnhandledMessage");
-  assert_eq!(unhandled.message().downcast_ref::<i32>(), Some(&42));
+  assert_eq!(routee_starts.load(Ordering::SeqCst), 5, "child consistent-hashing pool must start its 5 routees");
+  assert_eq!(routee_received.load(Ordering::SeqCst), 0, "unmapped message must not be delivered to routees");
+
+  let group_props = Props::empty()
+    .with_group_router(GroupRouterConfig::new(GroupKind::ConsistentHashing { virtual_nodes_factor: 10 }, Vec::new()));
+  let group = in_context(&mut system, &parent, move |context| context.actor_of(group_props.clone(), "group-router"))
+    .expect("valid child group router must be created");
+  group.tell(AdjustPoolSize::new(1), sender.clone());
+  system.run_until_idle();
+
+  let unhandled = recv.try_recv().expect("RouterHeadActor must report AdjustPoolSize on group as UnhandledMessage");
+  assert_eq!(unhandled.message().downcast_ref::<AdjustPoolSize>(), Some(&AdjustPoolSize::new(1)));
   assert_eq!(unhandled.sender(), &sender);
-  assert_eq!(unhandled.recipient(), &router);
+  assert_eq!(unhandled.recipient(), &group);
 }
 
 #[test]
@@ -1356,7 +1354,7 @@ struct ThrowingQueue;
 
 impl MessageQueueFactory for ThrowingQueue {
   fn create_queue(&self, _: &dyn LockFactory) -> Arc<dyn MessageQueue> {
-    std::panic::panic_any(FAILURE)
+    panic::panic_any(FAILURE)
   }
 }
 
@@ -1425,8 +1423,8 @@ fn child_router_whose_mailbox_throws_is_refused_with_the_thrown_value_as_cause()
 // returns, and the queue that throws when the user guardian starts the actor
 // fails its initialization, so the guardian logs one ActorInitializationException
 // and stops it (RepointableActorRef.scala L112-121, Dispatch.scala L117-125).
-fn collect_errors(system: &mut ActorSystem) -> Arc<std::sync::Mutex<Vec<ErrorEvent>>> {
-  let errors = Arc::new(std::sync::Mutex::new(Vec::<ErrorEvent>::new()));
+fn collect_errors(system: &mut ActorSystem) -> Arc<sync::Mutex<Vec<ErrorEvent>>> {
+  let errors = Arc::new(sync::Mutex::new(Vec::<ErrorEvent>::new()));
   let collector = system.function_ref("errors", {
     let errors = Arc::clone(&errors);
     move |_: Option<&ActorRef>, message: Message| {
@@ -1693,7 +1691,7 @@ struct ThrowsAfter(AtomicUsize);
 impl MessageQueueFactory for ThrowsAfter {
   fn create_queue(&self, locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
     if self.0.fetch_sub(1, Ordering::SeqCst) == 0 {
-      std::panic::panic_any(FAILURE);
+      panic::panic_any(FAILURE);
     }
     Arc::new(UnboundedQueue::new(locks))
   }
@@ -1797,11 +1795,7 @@ impl MessageQueueFactory for CountingQueue {
 struct Recording(Arc<Mutex<Vec<u32>>>);
 
 impl Actor for Recording {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(number) = message.downcast_ref::<u32>() {
       self.0.lock().unwrap().push(*number);
     };
@@ -1933,11 +1927,7 @@ fn group_head_whose_queue_throws_routes_nothing() {
   let received = Arc::new(Mutex::new(Vec::new()));
   let routee = system.actor_of_named(recording_props(&received), "routee").unwrap();
   system.run_until_idle();
-  let group = GroupRouterConfig {
-    kind: GroupKind::RoundRobin,
-    paths: vec![routee.path().to_string_without_address()],
-    router_dispatcher: None,
-  };
+  let group = GroupRouterConfig::new(GroupKind::RoundRobin, vec![routee.path().to_string_without_address()]);
   let head = system.try_actor_of(Props::empty().with_mailbox(ERROR_MAILBOX).with_group_router(group), Some("group"));
   let head = head.expect("the handle returns before the guardian builds the head's queue");
 
@@ -1959,7 +1949,7 @@ fn group_head_whose_queue_throws_routes_nothing() {
 #[test]
 fn attached_actor_with_a_full_bounded_mailbox_refuses_in_the_guardians_turn() {
   let mut settings = DispatchSettings::new();
-  settings.define_mailbox("bounded-one", MailboxDefinition::bounded(1, 1));
+  settings.define_mailbox("bounded-one", MailboxDefinition::bounded(1, 1).with_push_timeout(PushTimeout::ZERO));
   settings.set_mailbox_kind("bounded-one", MailboxKind::Bounded);
   let mut system = ActorSystem::with_setup(
     "BoundedInGuardianTurn",
@@ -1997,7 +1987,7 @@ fn attached_actor_with_a_full_bounded_mailbox_refuses_in_the_guardians_turn() {
 #[test]
 fn a_send_from_a_dead_letter_subscriber_during_the_move_goes_on_after_it() {
   let mut settings = DispatchSettings::new();
-  settings.define_mailbox("bounded-one", MailboxDefinition::bounded(1, 1));
+  settings.define_mailbox("bounded-one", MailboxDefinition::bounded(1, 1).with_push_timeout(PushTimeout::ZERO));
   settings.set_mailbox_kind("bounded-one", MailboxKind::Bounded);
   let mut system = ActorSystem::with_setup(
     "SendFromDeadLetterDuringMove",

@@ -45,6 +45,9 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use core::time::Duration;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 const SPEC_SYSTEM_NAME: &str = "FSMTransitionSpec";
 
 fn sender(spec: &FraktorSpec) -> ActorRef {
@@ -133,11 +136,7 @@ struct Forwarder {
 }
 
 impl Actor for Forwarder {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let sender = context.sender();
     self.target.tell(message, sender);
     Ok(())
@@ -156,7 +155,7 @@ fn does_not_trigger_on_transition_for_stay() {
   assert_eq!(initial, (0, 0));
 
   fsm.tell("stay", sender(&spec));
-  probe.expect_no_message(core::time::Duration::from_millis(500));
+  probe.expect_no_message(Duration::from_millis(500));
 
   fsm.tell("goto-self", sender(&spec));
   let again: (i32, i32) = probe.expect_msg_type();
@@ -206,11 +205,11 @@ fn does_not_fail_when_a_listener_goes_away() {
 
   probe.watch(&listener);
   spec.system_mut().stop(&listener);
-  let terminated = probe.expect_msg_terminated_within(core::time::Duration::from_secs(1));
+  let terminated = probe.expect_msg_terminated_within(Duration::from_secs(1));
   assert_eq!(terminated.target(), &listener);
   fsm.tell("tick", sender(&spec));
   fsm.tell("tick", sender(&spec));
-  probe.expect_no_message(core::time::Duration::from_millis(100));
+  probe.expect_no_message(Duration::from_millis(100));
 
   // The machine kept running and toggled twice, so it is back in state 0.
   fsm.tell(SubscribeTransitionCallBack(probe_ref.clone()), sender(&spec));
@@ -237,7 +236,7 @@ fn removes_stopped_listeners() {
 
   probe.watch(&listener);
   spec.system_mut().stop(&listener);
-  let terminated = probe.expect_msg_terminated_within(core::time::Duration::from_secs(1));
+  let terminated = probe.expect_msg_terminated_within(Duration::from_secs(1));
   assert_eq!(terminated.target(), &listener);
 
   // The port of `awaitAssert { fsm ! ListenerCount; expectMsg(0) }`: ask
@@ -250,7 +249,7 @@ fn removes_stopped_listeners() {
     if count == 0 {
       break;
     }
-    std::thread::sleep(core::time::Duration::from_millis(100));
+    thread::sleep(Duration::from_millis(100));
   }
   assert_eq!(answered, Some(0), "the stopped listener is still in the set");
   spec.terminate();
@@ -317,7 +316,7 @@ fn does_not_trigger_a_transition_event_on_stay() {
   // The explicit `stay()` of state 0 must not produce a transition event.
   fsm.tell("stay", sender(&spec));
   // The original's `expectNoMessage()` uses the 100 ms default.
-  probe.expect_no_message(core::time::Duration::from_millis(100));
+  probe.expect_no_message(Duration::from_millis(100));
   spec.terminate();
 }
 

@@ -51,6 +51,9 @@ use crate::kernel::{
   tests::{assert_rejects_run_mutants, pick_bool, pick_i64, run_mbt, ChannelBoundary, RunMutant},
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/dead_letter_listener.qnt";
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -139,13 +142,12 @@ impl DeadLetterListenerDriver {
 
 fn parse_logged_count(line: &str) -> Result<i64> {
   let suffix = " dead letters encountered";
-  let end =
-    line.find(suffix).ok_or_else(|| std::io::Error::other(format!("missing `{suffix}` in log line: {line}")))?;
+  let end = line.find(suffix).ok_or_else(|| io::Error::other(format!("missing `{suffix}` in log line: {line}")))?;
   let before = &line[..end];
   let open =
-    before.rfind('[').ok_or_else(|| std::io::Error::other(format!("missing `[` before count in log line: {line}")))?;
+    before.rfind('[').ok_or_else(|| io::Error::other(format!("missing `[` before count in log line: {line}")))?;
   let close =
-    before.rfind(']').ok_or_else(|| std::io::Error::other(format!("missing `]` after count in log line: {line}")))?;
+    before.rfind(']').ok_or_else(|| io::Error::other(format!("missing `]` after count in log line: {line}")))?;
   Ok(before[open + 1..close].parse::<i64>()?)
 }
 
@@ -153,11 +155,11 @@ fn parse_not_logged_count(line: &str) -> Result<i64> {
   let prefix = ", of which ";
   let suffix = " were not logged.";
   let start =
-    line.find(prefix).ok_or_else(|| std::io::Error::other(format!("missing `{prefix}` in resume log line: {line}")))?
+    line.find(prefix).ok_or_else(|| io::Error::other(format!("missing `{prefix}` in resume log line: {line}")))?
       + prefix.len();
   let rest = &line[start..];
   let end =
-    rest.find(suffix).ok_or_else(|| std::io::Error::other(format!("missing `{suffix}` in resume log line: {line}")))?;
+    rest.find(suffix).ok_or_else(|| io::Error::other(format!("missing `{suffix}` in resume log line: {line}")))?;
   Ok(rest[..end].parse::<i64>()?)
 }
 
@@ -193,7 +195,7 @@ impl Driver for DeadLetterListenerDriver {
           DeadLetterLogLimit::Unlimited
         } else {
           let non_zero =
-            NonZeroU32::new(l as u32).ok_or_else(|| std::io::Error::other(format!("unexpected zero limit `{l}`")))?;
+            NonZeroU32::new(l as u32).ok_or_else(|| io::Error::other(format!("unexpected zero limit `{l}`")))?;
           DeadLetterLogLimit::Count(non_zero)
         };
         let duration = Duration::from_secs(d as u64);
@@ -261,7 +263,7 @@ impl Driver for DeadLetterListenerDriver {
       },
       | "shutdownBeginNonTerminating" | "shutdownBeginReasonOverrideNonTerminating" => {},
       | action => {
-        return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
+        return Err(io::Error::other(format!("unexpected action `{action}`")).into());
       },
     }
     Ok(())
@@ -379,11 +381,7 @@ const INFO_BUDGET: usize = 16;
 struct InfoSubscriber;
 
 impl Actor for InfoSubscriber {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> result::Result<(), ActorError> {
     Ok(())
   }
 }
@@ -494,7 +492,7 @@ impl ListenerLifecycle {
       | "ReachLimit" => self.reach_limit(),
       | "ReplaceListener" => self.replace_listener(),
       | "DrainStop" => self.system.run_until_idle(),
-      | _ => return Err(std::io::Error::other(format!("unexpected lifecycle action `{action}`")).into()),
+      | _ => return Err(io::Error::other(format!("unexpected lifecycle action `{action}`")).into()),
     }
     Ok(())
   }

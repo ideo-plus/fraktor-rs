@@ -18,6 +18,7 @@ def observed_state(_field: str, state: dict) -> dict:
         "futureReady": state["futureReady"],
         "phase": state["phase"]["tag"],
         "polls": number(state["polls"]),
+        "futureDropped": state["futureDropped"],
     }
 
 
@@ -31,9 +32,11 @@ FIXTURE = Fixture(
         "wakeFromAnotherThreadEndsBlockTest",
         "spuriousUnparkRepollsUntilWakeTest",
         "withoutDeadlineWaitsForWakeTest",
+        "selfWakeInPollRepollsWithoutParkingTest",
         "pollBeforeDeadlineCheckViolatesInvariantTest",
         "ignoreSpuriousUnparkViolatesInvariantTest",
         "dropWakeWithoutDeadlineViolatesInvariantTest",
+        "dropSelfWakeInPollViolatesInvariantTest",
     ),
     fields=("s",),
     project=observed_state,

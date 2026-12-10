@@ -13,6 +13,8 @@ extern crate fraktor_actor as _;
 use fraktor_actor_kernel::ActorSystem;
 use fraktor_actor_port::{ExecutionHost, PanicPayload};
 
+use fraktor_actor_port::define_execution_host;
+use std::panic;
 struct OwnHost;
 
 impl ExecutionHost for OwnHost {
@@ -22,7 +24,7 @@ impl ExecutionHost for OwnHost {
   }
 
   fn resume(&self, payload: PanicPayload) -> ! {
-    std::panic::resume_unwind(payload)
+    panic::resume_unwind(payload)
   }
 
   fn context_id(&self) -> Option<usize> {
@@ -34,7 +36,7 @@ impl ExecutionHost for OwnHost {
   }
 }
 
-fraktor_actor_port::define_execution_host!(OwnHost);
+define_execution_host!(OwnHost);
 
 fn main() {
   observe::observe("own_host", &ActorSystem::new(observe::OwnBoundary));

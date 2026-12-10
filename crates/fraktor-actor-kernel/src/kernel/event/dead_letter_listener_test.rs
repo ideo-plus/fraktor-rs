@@ -42,16 +42,17 @@ use crate::kernel::tests::ChannelBoundary;
 
 mod dead_letter_listener_mbt_test;
 
+use crate::kernel::actor::actor_path;
+use crate::kernel::actor::actor_path::RootActorPath;
+use crate::kernel::actor::address::Address;
+use core::any;
+use std::sync;
 fn dead_letters_handle() -> ActorRef {
   ActorRef::new(
     0,
     0,
-    std::sync::Arc::new(crate::kernel::actor::actor_path::ActorPath::from_root(
-      crate::kernel::actor::actor_path::RootActorPath::new(crate::kernel::actor::address::Address::new(
-        "pekko", "Listener",
-      )),
-    )),
-    std::sync::Arc::new(ChannelBoundary::new()),
+    sync::Arc::new(actor_path::ActorPath::from_root(RootActorPath::new(Address::new("pekko", "Listener")))),
+    sync::Arc::new(ChannelBoundary::new()),
   )
 }
 
@@ -59,12 +60,8 @@ fn target() -> ActorRef {
   ActorRef::new(
     1,
     0,
-    std::sync::Arc::new(crate::kernel::actor::actor_path::ActorPath::from_root(
-      crate::kernel::actor::actor_path::RootActorPath::new(crate::kernel::actor::address::Address::new(
-        "pekko", "Listener",
-      )),
-    )),
-    std::sync::Arc::new(ChannelBoundary::new()),
+    sync::Arc::new(actor_path::ActorPath::from_root(RootActorPath::new(Address::new("pekko", "Listener")))),
+    sync::Arc::new(ChannelBoundary::new()),
   )
 }
 
@@ -75,7 +72,7 @@ fn never_suppressed(_: &Message) -> bool {
 /// The name the port gives a system message's `kind`: the module path of
 /// `SystemMessage`, as its type name shows it, and the kind.
 fn system_message_kind(kind: &str) -> String {
-  let system_message = core::any::type_name::<SystemMessage>();
+  let system_message = any::type_name::<SystemMessage>();
   format!("{}::{kind}", system_message.strip_suffix("::SystemMessage").expect("the enum's own name"))
 }
 

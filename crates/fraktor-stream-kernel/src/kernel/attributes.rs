@@ -19,6 +19,7 @@
 mod async_boundary_attribute;
 mod attribute;
 mod attributes_bundle;
+mod cancellation_strategy_attribute;
 mod dispatcher_attribute;
 mod input_buffer_attribute;
 mod max_fixed_buffer_size_attribute;
@@ -26,11 +27,13 @@ mod name_attribute;
 mod stream_attributes;
 mod subscription_timeout_attribute;
 mod subscription_timeout_mode;
+mod supervision_strategy_attribute;
 mod sync_processing_limit_attribute;
 
 pub use async_boundary_attribute::AsyncBoundaryAttribute;
 pub use attribute::Attribute;
 pub use attributes_bundle::Attributes;
+pub use cancellation_strategy_attribute::CancellationStrategyAttribute;
 pub use dispatcher_attribute::DispatcherAttribute;
 pub use input_buffer_attribute::InputBufferAttribute;
 pub use max_fixed_buffer_size_attribute::MaxFixedBufferSizeAttribute;
@@ -38,4 +41,5 @@ pub use name_attribute::NameAttribute;
 pub use stream_attributes::StreamAttributes;
 pub use subscription_timeout_attribute::SubscriptionTimeoutAttribute;
 pub use subscription_timeout_mode::SubscriptionTimeoutMode;
+pub use supervision_strategy_attribute::SupervisionStrategyAttribute;
 pub use sync_processing_limit_attribute::SyncProcessingLimitAttribute;

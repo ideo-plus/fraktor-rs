@@ -30,6 +30,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const EXPECTED_MESSAGE: &str = "FOO";
 
 const CUSTOM_SPEC_SYSTEM_NAME: &str = "ForwardActorSpec";
@@ -42,11 +43,7 @@ fn five_seconds() -> Duration {
 struct Replier;
 
 impl Actor for Replier {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     context.sender().tell(message, context.self_ref());
     Ok(())
   }
@@ -58,11 +55,7 @@ struct Forwarder {
 }
 
 impl Actor for Forwarder {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.forward_to.forward(message, context);
     Ok(())
   }
@@ -91,11 +84,7 @@ struct ReplyToTestActor {
 }
 
 impl Actor for ReplyToTestActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message == EXPECTED_MESSAGE {
       self.test_actor.tell(EXPECTED_MESSAGE, self.test_actor.clone());
     };

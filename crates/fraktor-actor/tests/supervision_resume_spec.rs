@@ -35,6 +35,8 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SPEC_SYSTEM_NAME: &str = "SupervisionResumeSpec";
 
 fn default_timeout() -> Duration {
@@ -78,11 +80,7 @@ struct SupervisorActor {
 }
 
 impl Actor for SupervisorActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
       return Ok(());
     };
@@ -100,9 +98,9 @@ impl Actor for SupervisorActor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -126,11 +124,7 @@ struct CounterWorker {
 }
 
 impl Actor for CounterWorker {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(props) = message.downcast_ref::<Props>() {
       let child = context.actor_of(props.clone(), "grandchild").expect("the child starts its grandchild");
       context.sender().tell(child, context.self_ref());
@@ -156,23 +150,19 @@ impl Actor for CounterWorker {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.counts.pre_restart.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.counts.post_restart.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.counts.post_stop.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -255,11 +245,7 @@ impl ShardBoundary for ClocklessBoundary {
 struct PingWorker;
 
 impl Actor for PingWorker {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"ping") {
       context.sender().tell("pong", context.self_ref());
     };
@@ -272,11 +258,7 @@ struct FlakyPostRestartWorker {
 }
 
 impl Actor for FlakyPostRestartWorker {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&'static str>().copied() {
       | Some("fail") => panic!("trigger restart"),
       | Some("ping") => context.sender().tell("pong", context.self_ref()),
@@ -288,24 +270,20 @@ impl Actor for FlakyPostRestartWorker {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.counts.pre_restart.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     let call = self.counts.post_restart.fetch_add(1, Ordering::SeqCst) + 1;
     assert!(call != 1, "first post_restart fails fatally");
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.counts.post_stop.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -760,11 +738,7 @@ struct SpawnAndPanicParent {
 }
 
 impl Actor for SpawnAndPanicParent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"spawn-and-panic") {
       let child = context.actor_of(self.child_props.clone(), "unstarted").expect("spawn child");
       *self.child_slot.lock().expect("child slot lock") = Some(child);

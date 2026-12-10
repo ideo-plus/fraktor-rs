@@ -34,6 +34,7 @@ use fraktor_actor_kernel::kernel::{
 };
 use fraktor_actor_port::Clock;
 
+use fraktor_examples::run_example;
 const TICK_KEY: &str = "tick-key";
 const REPLACE_KEY: &str = "replace-key";
 const TICK_STEP: Duration = Duration::from_millis(10);
@@ -178,5 +179,5 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-  fraktor_examples::run_example(run)
+  run_example(run)
 }

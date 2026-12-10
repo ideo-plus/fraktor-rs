@@ -47,7 +47,33 @@ use crate::kernel::sync::SpinLockFactory;
 // specs/bounded_push_wait.qnt (#1223).
 mod bounded_push_wait_mbt_test;
 
+// A normal send without the gate and the close that waits for it, and the
+// replay of specs/mailbox_send_admission.qnt (#2325).
+mod mailbox_send_admission_mbt_test;
+
 // A cell that keeps the numbers of the messages it handled.
+use crate::kernel::dispatch;
+use crate::kernel::dispatch::BoundedQueue;
+use crate::kernel::dispatch::MessagePriority;
+use crate::kernel::dispatch::PriorityQueue;
+use crate::kernel::sync::Weak;
+use core::mem;
+use core::result;
+use fraktor_actor_port::sync::LockFactory;
+use fraktor_actor_port::sync::RawLock;
+use std::boxed;
+use std::env;
+use std::io;
+use std::panic as std_panic;
+use std::sync::atomic;
+use std::sync::mpsc;
+use std::sync::Barrier;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::TryLockError;
+use std::thread;
+use std::time::{Duration, Instant};
+use std::vec;
 #[derive(Default)]
 struct Keeper {
   handled: Vec<u32>,
@@ -210,7 +236,7 @@ fn check(ops: &[Op], shared: bool) {
 }
 
 fn sequences(max: usize, mut visit: impl FnMut(&[Op])) {
-  let mut frontier: Vec<Vec<Op>> = std::vec![Vec::new()];
+  let mut frontier: Vec<Vec<Op>> = vec![Vec::new()];
   visit(&[]);
   for _ in 0..max {
     let mut next = Vec::with_capacity(frontier.len() * ALPHABET.len());
@@ -235,6 +261,141 @@ fn mailboxes_with_their_own_queues_turn_away_what_comes_after_closing() {
 #[test]
 fn a_team_keeps_its_shared_queue_when_a_member_closes() {
   sequences(5, |ops| check(ops, true));
+}
+
+// Senders put messages on a mailbox without its gate while another thread
+// closes it (#2325): each message is either turned away by the send, or taken
+// by the close's drain, never both and never neither, and nothing reaches the
+// queue after the drain.
+#[test]
+fn a_close_racing_senders_without_the_gate_loses_no_message() {
+  const SENDERS: u32 = 4;
+  const PER_SENDER: u32 = 2_000;
+  for _ in 0..20 {
+    let mailbox = Arc::new(mailbox(unbounded(), false));
+    let start = Arc::new(Barrier::new(SENDERS as usize + 1));
+    let senders: Vec<_> = (0..SENDERS)
+      .map(|sender| {
+        let mailbox = Arc::clone(&mailbox);
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+          start.wait();
+          let mut refused = Vec::new();
+          for value in 0..PER_SENDER {
+            if let Err(back) = mailbox.enqueue(envelope(sender * PER_SENDER + value)) {
+              refused.push(number(&back));
+            }
+          }
+          refused
+        })
+      })
+      .collect();
+    start.wait();
+    let drain = mailbox.close();
+    let mut seen: Vec<u32> = drain.messages.iter().map(number).collect();
+    for sender in senders {
+      seen.extend(sender.join().expect("a sender"));
+    }
+    assert_eq!(mailbox.number_of_messages(), 0, "a message reached the queue after the drain");
+    seen.sort_unstable();
+    assert_eq!(seen, (0..SENDERS * PER_SENDER).collect::<Vec<_>>(), "every message is drained or refused once");
+  }
+}
+
+fn dilated(duration: Duration) -> Duration {
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|text| text.trim().parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  duration.mul_f64(factor)
+}
+
+// A queue whose `enqueue_classified` holds its sender until the test lets
+// it go, so the sender stays between its admission and its retirement.
+struct HeldQueue {
+  inner: UnboundedQueue,
+  entered: Mutex<mpsc::Sender<()>>,
+  release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl MessageQueue for HeldQueue {
+  fn enqueue_classified(&self, envelope: dispatch::ClassifiedEnvelope) -> result::Result<(), Envelope> {
+    self.entered.lock().unwrap().send(()).expect("the test waits for the sender");
+    self.release.lock().unwrap().recv().expect("the test lets the sender go");
+    self.inner.enqueue_classified(envelope)
+  }
+
+  fn dequeue(&self) -> Option<Envelope> {
+    self.inner.dequeue()
+  }
+
+  fn has_messages(&self) -> bool {
+    self.inner.has_messages()
+  }
+
+  fn number_of_messages(&self) -> usize {
+    self.inner.number_of_messages()
+  }
+
+  fn drain(&self) -> Vec<Envelope> {
+    self.inner.drain()
+  }
+}
+
+// `Mailbox::close` waits for a sender that was admitted before it and has not
+// retired, and its drain then holds that sender's envelope. Senders that come
+// after the close are turned away at once, uncounted, and do not hold the
+// close back (#2325, review of PR #2366).
+#[test]
+fn close_waits_for_an_admitted_sender_and_drains_its_envelope() {
+  let (entered_tx, entered) = mpsc::channel();
+  let (release, release_rx) = mpsc::channel();
+  let queue = Arc::new(HeldQueue {
+    inner: UnboundedQueue::new(&SpinLockFactory),
+    entered: Mutex::new(entered_tx),
+    release: Mutex::new(release_rx),
+  });
+  let mailbox = Arc::new(mailbox(queue, false));
+  let held = {
+    let mailbox = Arc::clone(&mailbox);
+    thread::spawn(move || mailbox.enqueue(envelope(1)).is_ok())
+  };
+  entered.recv_timeout(dilated(Duration::from_secs(5))).expect("the sender reaches the queue");
+  assert_eq!(mailbox.admissions.announced(), 1, "the held sender is admitted");
+
+  let (closed_tx, closed) = mpsc::channel();
+  let closer = {
+    let mailbox = Arc::clone(&mailbox);
+    thread::spawn(move || closed_tx.send(mailbox.close().messages.iter().map(number).collect::<Vec<_>>()).ok())
+  };
+  let sealed_by = Instant::now() + dilated(Duration::from_secs(5));
+  while !mailbox.admissions.is_sealed() {
+    assert!(Instant::now() < sealed_by, "the close seals the admissions");
+    thread::yield_now();
+  }
+  let late: Vec<_> = (0..4_u32)
+    .map(|sender| {
+      let mailbox = Arc::clone(&mailbox);
+      thread::spawn(move || (0..1_000).all(|value| mailbox.enqueue(envelope(100 + sender * 1_000 + value)).is_err()))
+    })
+    .collect();
+  for sender in late {
+    assert!(sender.join().expect("a late sender"), "a sender after the close is turned away");
+  }
+  assert_eq!(mailbox.admissions.announced(), 1, "no sender after the close is counted");
+  assert!(
+    closed.recv_timeout(dilated(Duration::from_millis(100))).is_err(),
+    "the close returned while an admitted sender had not retired"
+  );
+
+  release.send(()).expect("the held sender waits");
+  assert!(held.join().expect("the held sender"), "the admitted sender's envelope is taken");
+  let drained =
+    closed.recv_timeout(dilated(Duration::from_secs(5))).expect("the close returns once the sender retired");
+  closer.join().expect("the closer");
+  assert_eq!(drained, [1], "the drain holds the admitted sender's envelope");
+  assert_eq!(mailbox.number_of_messages(), 0);
 }
 
 #[test]
@@ -304,7 +465,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
         | SystemMessage::Suspend => assert!(*attempts < BURST_SIZE - 1),
         | SystemMessage::Create => {
           assert_eq!(*attempts, BURST_SIZE - 1);
-          std::panic::panic_any(PenultimatePanic);
+          std_panic::panic_any(PenultimatePanic);
         },
         | SystemMessage::Resume { cause: None } => *last += 1,
         | other => panic!("unexpected system message: {other:?}"),
@@ -331,7 +492,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
 
   let mut seen = (0, 0);
   let Some((ManualTask::Run(run), None)) = executor.pop() else { panic!("the burst should be scheduled") };
-  let Err(error) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.run(&mut seen, None))) else {
+  let Err(error) = std_panic::catch_unwind(std_panic::AssertUnwindSafe(|| run.run(&mut seen, None))) else {
     panic!("the penultimate message should unwind");
   };
   assert!(error.is::<PenultimatePanic>());
@@ -361,11 +522,11 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
 // gate from inside the gate fails the test instead of hanging it.
 struct CheckedLocks;
 
-struct CheckedLock(std::sync::Mutex<()>, std::sync::atomic::AtomicBool);
+struct CheckedLock(Mutex<()>, atomic::AtomicBool);
 
 // SAFETY: the mutex excludes and orders the sections; the flag only turns a
 // re-entry, which would block forever, into a panic.
-unsafe impl fraktor_actor_port::sync::RawLock for CheckedLock {
+unsafe impl RawLock for CheckedLock {
   fn lock(&self, section: &mut dyn FnMut()) {
     use std::sync::atomic::Ordering;
     let _guard = self.0.try_lock().unwrap_or_else(|_| panic!("a lock was taken again while held"));
@@ -378,8 +539,8 @@ unsafe impl fraktor_actor_port::sync::RawLock for CheckedLock {
     use std::sync::atomic::Ordering;
     let _guard = match self.0.try_lock() {
       | Ok(guard) => guard,
-      | Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-      | Err(std::sync::TryLockError::WouldBlock) => return false,
+      | Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+      | Err(TryLockError::WouldBlock) => return false,
     };
     self.1.store(true, Ordering::SeqCst);
     section();
@@ -388,21 +549,20 @@ unsafe impl fraktor_actor_port::sync::RawLock for CheckedLock {
   }
 }
 
-impl fraktor_actor_port::sync::LockFactory for CheckedLocks {
-  fn new_lock(&self) -> std::boxed::Box<dyn fraktor_actor_port::sync::RawLock> {
-    std::boxed::Box::new(CheckedLock(std::sync::Mutex::new(()), std::sync::atomic::AtomicBool::new(false)))
+impl LockFactory for CheckedLocks {
+  fn new_lock(&self) -> boxed::Box<dyn RawLock> {
+    boxed::Box::new(CheckedLock(Mutex::new(()), atomic::AtomicBool::new(false)))
   }
 }
 
-type Slot = Arc<std::sync::OnceLock<std::sync::Weak<Mailbox<Keeper>>>>;
+type Slot = Arc<OnceLock<Weak<Mailbox<Keeper>>>>;
 
 fn priority_mailbox(
-  priority: impl Fn(&Slot, &Message) -> crate::kernel::dispatch::MessagePriority + Send + Sync + 'static,
+  priority: impl Fn(&Slot, &Message) -> MessagePriority + Send + Sync + 'static,
 ) -> (Arc<Mailbox<Keeper>>, Slot) {
-  let slot: Slot = Arc::new(std::sync::OnceLock::new());
+  let slot: Slot = Arc::new(OnceLock::new());
   let seen = Arc::clone(&slot);
-  let queue =
-    Arc::new(crate::kernel::dispatch::PriorityQueue::new(move |message| priority(&seen, message), true, &CheckedLocks));
+  let queue = Arc::new(PriorityQueue::new(move |message| priority(&seen, message), true, &CheckedLocks));
   let mailbox = Arc::new(Mailbox::new(Keeper::default(), queue, RunLimits::new(Throughput::new(5)), &CheckedLocks));
   slot.set(Arc::downgrade(&mailbox)).expect("set once");
   (mailbox, slot)
@@ -413,9 +573,9 @@ fn priority_mailbox(
 #[test]
 fn the_priority_function_runs_outside_the_gate() {
   let (mailbox, _slot) = priority_mailbox(|slot, message| {
-    let mailbox = slot.get().and_then(std::sync::Weak::upgrade).expect("the mailbox");
+    let mailbox = slot.get().and_then(Weak::upgrade).expect("the mailbox");
     assert!(!mailbox.has_system_messages());
-    crate::kernel::dispatch::MessagePriority::new(*message.downcast_ref::<u32>().expect("a u32") as i32)
+    MessagePriority::new(*message.downcast_ref::<u32>().expect("a u32") as i32)
   });
 
   assert!(mailbox.enqueue(envelope(2)).is_ok());
@@ -425,13 +585,13 @@ fn the_priority_function_runs_outside_the_gate() {
 }
 
 // A payload whose drop reaches the mailbox it was sent to.
-struct ReachesTheGate(Slot, Arc<std::sync::atomic::AtomicBool>);
+struct ReachesTheGate(Slot, Arc<atomic::AtomicBool>);
 
 impl Drop for ReachesTheGate {
   fn drop(&mut self) {
-    if let Some(mailbox) = self.0.get().and_then(std::sync::Weak::upgrade) {
+    if let Some(mailbox) = self.0.get().and_then(Weak::upgrade) {
       let _ = mailbox.has_system_messages();
-      self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+      self.1.store(true, atomic::Ordering::SeqCst);
     }
   }
 }
@@ -441,13 +601,13 @@ impl Drop for ReachesTheGate {
 #[test]
 fn an_envelope_is_dropped_outside_the_gate_when_the_priority_function_panics() {
   let (mailbox, slot) = priority_mailbox(|_, _| panic!("the priority function fails"));
-  let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let dropped = Arc::new(atomic::AtomicBool::new(false));
   let root = RootActorPath::new(Address::new("fraktor", "mailbox-test"));
   let actor = next_actor_ref(ActorPath::from_root(root), Arc::new(NoOpBoundary));
   let payload = ReachesTheGate(Arc::clone(&slot), Arc::clone(&dropped));
   let sent = Envelope::new(actor.clone(), Message::new(payload), actor);
 
-  let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mailbox.enqueue(sent).is_ok()));
+  let unwound = std_panic::catch_unwind(std_panic::AssertUnwindSafe(|| mailbox.enqueue(sent).is_ok()));
 
   assert!(unwound.is_err());
   assert!(dropped.load(std::sync::atomic::Ordering::SeqCst), "the drop reached the gate");
@@ -456,8 +616,8 @@ fn an_envelope_is_dropped_outside_the_gate_when_the_priority_function_panics() {
 
 #[test]
 fn send_first_schedules_mailbox_on_partial_bounded_enqueue_and_skips_when_all_refused() {
-  let manual = Arc::new(crate::kernel::dispatch::ManualExecutor::new(0, None, &CheckedLocks));
-  let queue = Arc::new(crate::kernel::dispatch::BoundedQueue::new(2, &CheckedLocks));
+  let manual = Arc::new(dispatch::ManualExecutor::new(0, None, &CheckedLocks));
+  let queue = Arc::new(BoundedQueue::new(2, &CheckedLocks));
   let mailbox = Arc::new(Mailbox::for_actor(
     queue,
     RunLimits::new(Throughput::new(5)),
@@ -465,18 +625,18 @@ fn send_first_schedules_mailbox_on_partial_bounded_enqueue_and_skips_when_all_re
     Arc::downgrade(&manual),
     Mailbox::<Keeper>::recording_refused_route(),
   ));
-  mailbox.put_back_cell(std::boxed::Box::new(Keeper::default()));
+  mailbox.put_back_cell(boxed::Box::new(Keeper::default()));
   assert!(mailbox.enqueue(envelope(10)).is_ok());
   assert!(manual.pop().is_none(), "enqueue alone does not schedule the mailbox");
 
   let refused =
-    Mailbox::send_first(&mailbox, std::vec![envelope(1), envelope(2)]).expect_err("partial enqueue returns victims");
+    Mailbox::send_first(&mailbox, vec![envelope(1), envelope(2)]).expect_err("partial enqueue returns victims");
   assert_eq!(refused.iter().map(number).collect::<Vec<_>>(), [1]);
   assert!(manual.pop().is_some(), "partial send_first must schedule the mailbox");
   assert_eq!(mailbox.queue.drain().iter().map(number).collect::<Vec<_>>(), [2, 10]);
 
-  let manual_full = Arc::new(crate::kernel::dispatch::ManualExecutor::new(0, None, &CheckedLocks));
-  let queue_full = Arc::new(crate::kernel::dispatch::BoundedQueue::new(1, &CheckedLocks));
+  let manual_full = Arc::new(dispatch::ManualExecutor::new(0, None, &CheckedLocks));
+  let queue_full = Arc::new(BoundedQueue::new(1, &CheckedLocks));
   let mailbox_full = Arc::new(Mailbox::for_actor(
     queue_full,
     RunLimits::new(Throughput::new(5)),
@@ -484,11 +644,11 @@ fn send_first_schedules_mailbox_on_partial_bounded_enqueue_and_skips_when_all_re
     Arc::downgrade(&manual_full),
     Mailbox::<Keeper>::recording_refused_route(),
   ));
-  mailbox_full.put_back_cell(std::boxed::Box::new(Keeper::default()));
+  mailbox_full.put_back_cell(boxed::Box::new(Keeper::default()));
   assert!(mailbox_full.enqueue(envelope(10)).is_ok());
 
   let refused_all =
-    Mailbox::send_first(&mailbox_full, std::vec![envelope(1), envelope(2)]).expect_err("full queue refuses all");
+    Mailbox::send_first(&mailbox_full, vec![envelope(1), envelope(2)]).expect_err("full queue refuses all");
   assert_eq!(refused_all.iter().map(number).collect::<Vec<_>>(), [2, 1]);
   assert!(manual_full.pop().is_none(), "send_first must not schedule when nothing was enqueued");
 }
@@ -531,6 +691,7 @@ mod routed_startup_mbt_test {
         Mailbox::<Keeper>::recording_refused_route(),
       )
       .with_deferred_start(true);
+      head.mark_routing_head();
       head.put_back_cell(Box::new(Keeper::default()));
       Self {
         dispatcher,
@@ -559,7 +720,7 @@ mod routed_startup_mbt_test {
         panic!("expected a head run");
       };
       assert!(matches!(run.run(&mut (), None).outcome, RunOutcome::Idle));
-      let delivered = self.head.with_cell_mut(|cell| core::mem::take(&mut cell.handled)).expect("head cell");
+      let delivered = self.head.with_cell_mut(|cell| mem::take(&mut cell.handled)).expect("head cell");
       self.delivered.extend(delivered);
     }
 
@@ -573,8 +734,8 @@ mod routed_startup_mbt_test {
       self.record(outcome)
     }
 
-    fn record(&mut self, outcome: core::result::Result<Option<Envelope>, Envelope>) -> Result<()> {
-      if let Some(routed) = outcome.map_err(|_| std::io::Error::other("head refused a message"))? {
+    fn record(&mut self, outcome: result::Result<Option<Envelope>, Envelope>) -> Result<()> {
+      if let Some(routed) = outcome.map_err(|_| io::Error::other("head refused a message"))? {
         self.delivered.push(number(&routed));
       }
       Ok(())
@@ -626,7 +787,7 @@ mod routed_startup_mbt_test {
         | "drainHead" => self.drain_head(),
         | "sendAfterDrain" => self.send(2)?,
         | "finishSend" => self.finish_send()?,
-        | action => return Err(std::io::Error::other(format!("unexpected action {action}")).into()),
+        | action => return Err(io::Error::other(format!("unexpected action {action}")).into()),
       }
       Ok(())
     }
@@ -710,17 +871,17 @@ impl<C: MailboxCell> Mailbox<C> {
   /// a dispatcher. Closing the mailbox takes what the queue still holds.
   pub(crate) fn new(
     cell: C,
-    queue: Arc<dyn crate::kernel::dispatch::MessageQueue>,
+    queue: Arc<dyn dispatch::MessageQueue>,
     limits: RunLimits,
-    locks: &dyn fraktor_actor_port::sync::LockFactory,
+    locks: &dyn LockFactory,
   ) -> Self {
     Self::with_queue(
-      Some(std::boxed::Box::new(cell)),
+      Some(boxed::Box::new(cell)),
       queue,
       false,
       limits,
       locks,
-      crate::kernel::sync::Weak::new(),
+      Weak::new(),
       Self::recording_refused_route(),
     )
   }
@@ -729,17 +890,17 @@ impl<C: MailboxCell> Mailbox<C> {
   /// Closing the mailbox leaves the queue to the rest of the team.
   pub(crate) fn sharing(
     cell: C,
-    queue: Arc<dyn crate::kernel::dispatch::MessageQueue>,
+    queue: Arc<dyn dispatch::MessageQueue>,
     limits: RunLimits,
-    locks: &dyn fraktor_actor_port::sync::LockFactory,
+    locks: &dyn LockFactory,
   ) -> Self {
     Self::with_queue(
-      Some(std::boxed::Box::new(cell)),
+      Some(boxed::Box::new(cell)),
       queue,
       true,
       limits,
       locks,
-      crate::kernel::sync::Weak::new(),
+      Weak::new(),
       Self::recording_refused_route(),
     )
   }
@@ -751,7 +912,7 @@ impl<C: MailboxCell> Mailbox<C> {
   /// section 4.1); a unit test passes a recorder where production passes the
   /// dead letter route.
   pub(crate) fn recording_refused_route() -> Arc<dyn Fn(Envelope) + Send + Sync> {
-    let refused: Arc<std::sync::Mutex<Vec<Envelope>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let refused: Arc<Mutex<Vec<Envelope>>> = Arc::new(Mutex::new(Vec::new()));
     Arc::new(move |envelope: Envelope| {
       refused.lock().unwrap().push(envelope);
     })
@@ -779,7 +940,7 @@ impl<C: MailboxCell> Mailbox<C> {
   }
 
   /// Takes the actor out of its slot, panicking when it is absent.
-  pub(crate) fn take_cell(&self) -> std::boxed::Box<C> {
+  pub(crate) fn take_cell(&self) -> boxed::Box<C> {
     let super::AcquireCell::Acquired(cell) = self.acquire_cell_for_run() else {
       panic!("two runs of one mailbox at once (invariant I1)");
     };

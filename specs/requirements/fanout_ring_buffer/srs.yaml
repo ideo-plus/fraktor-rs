@@ -29,8 +29,8 @@ requirements:
       - stream/src/main/scala/org/apache/pekko/stream/impl/ResizableMultiReaderRingBuffer.scala:65-125
   - id: SRS-SFB-003
     parent: SRS-SFB-000
-    title: FanoutPublisherBridgeStage のマルチ購読・遅延購読者終端通知および購読タイムアウト
-    description: 複数購読者の部分キャンセルで残存購読者を維持し、終端後の遅延購読者へ完了または失敗を伝え、CancelTermination と WarnTermination のタイムアウト挙動を区別すること。
+    title: FanoutPublisherBridgeStage の購読・配送順序・終端通知および購読タイムアウト
+    description: 購読通知の完了後に要素を配送し、部分キャンセルで残存購読者を維持する。終端後の遅延購読者へ完了または失敗を伝え、CancelTermination と WarnTermination のタイムアウト挙動を区別する。
     status: reverse-draft
     sources:
       - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:59-127

@@ -35,6 +35,8 @@ use crate::kernel::sync::{Arc, LockCell};
 use fraktor_actor_port::sync::LockFactory;
 
 /// One task's wait for the end of an actor.
+use alloc::vec;
+use core::mem;
 #[derive(Default)]
 struct Waiting {
   outcome: Option<Result<(), TimeoutException>>,
@@ -168,7 +170,7 @@ impl TerminationWatcher {
       if !seen {
         match watched.waiting.iter_mut().find(|(waited, _)| waited == actor) {
           | Some((_, waiters)) => waiters.push(Arc::clone(&waiter)),
-          | None => watched.waiting.push((actor.clone(), alloc::vec![Arc::clone(&waiter)])),
+          | None => watched.waiting.push((actor.clone(), vec![Arc::clone(&waiter)])),
         }
       }
       seen
@@ -226,7 +228,7 @@ impl TerminationWatcher {
 
   /// Registers the termination callback on the first use.
   fn listen(&self, system: &WeakActorSystem) {
-    if self.listening.with(|listening| core::mem::replace(listening, true)) {
+    if self.listening.with(|listening| mem::replace(listening, true)) {
       return;
     }
     let watched = Arc::clone(&self.watched);

@@ -30,7 +30,7 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition, PushTimeout};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::supervision::SupervisorStrategy;
 use fraktor_actor_kernel::kernel::actor::{
@@ -39,6 +39,7 @@ use fraktor_actor_kernel::kernel::actor::{
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Seen {
   kind: &'static str,
@@ -60,11 +61,7 @@ struct RecordingActor {
 }
 
 impl Actor for RecordingActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.received.lock().unwrap().push(*text);
     };
@@ -125,7 +122,7 @@ fn recording_props(received: &Arc<Mutex<Vec<&'static str>>>) -> Props {
 #[test]
 fn bounded_mailbox_via_dispatcher_routes_overflow_tell_to_dead_letters() {
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("bounded-d", MailboxDefinition::bounded(2, 0));
+  settings.define_dispatcher("bounded-d", MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO));
   let mut system = system_with_settings(settings);
   let dead_letters = subscribe_dead_letters(&mut system);
   let received = Arc::new(Mutex::new(Vec::new()));
@@ -160,8 +157,8 @@ fn bounded_mailbox_via_dispatcher_routes_overflow_tell_to_dead_letters() {
 #[test]
 fn bounded_mailbox_via_mailbox_and_dispatcher_alias_routes_overflow() {
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("bounded-d", MailboxDefinition::bounded(2, 0));
-  settings.define_mailbox("bounded-m", MailboxDefinition::bounded(2, 0));
+  settings.define_dispatcher("bounded-d", MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO));
+  settings.define_mailbox("bounded-m", MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO));
   settings.alias_dispatcher("alias-1", "bounded-d");
   settings.alias_dispatcher("alias-2", "alias-1");
   let mut system = system_with_settings(settings);
@@ -199,7 +196,7 @@ fn bounded_mailbox_via_mailbox_and_dispatcher_alias_routes_overflow() {
 #[test]
 fn bounded_mailbox_recovers_capacity_after_draining() {
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("bounded-d", MailboxDefinition::bounded(2, 0));
+  settings.define_dispatcher("bounded-d", MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO));
   let mut system = system_with_settings(settings);
   let dead_letters = subscribe_dead_letters(&mut system);
   let received = Arc::new(Mutex::new(Vec::new()));
@@ -235,7 +232,7 @@ fn bounded_mailbox_recovers_capacity_after_draining() {
 #[test]
 fn unbounded_mailbox_override_on_bounded_dispatcher_does_not_overflow() {
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("bounded-d", MailboxDefinition::bounded(2, 0));
+  settings.define_dispatcher("bounded-d", MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO));
   settings.define_mailbox("unbounded-m", MailboxDefinition::new(None, None));
   let mut system = system_with_settings(settings);
   let dead_letters = subscribe_dead_letters(&mut system);
@@ -259,7 +256,7 @@ fn unbounded_mailbox_override_on_bounded_dispatcher_does_not_overflow() {
 #[test]
 fn full_bounded_mailbox_preserves_sender_and_handles_dead_letter_suppression() {
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("bounded-1", MailboxDefinition::bounded(1, 0));
+  settings.define_dispatcher("bounded-1", MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::ZERO));
   let mut system = system_with_settings(settings);
   system.register_dead_letter_suppression::<Quiet>();
   let dead_letters_log = subscribe_dead_letters(&mut system);
@@ -305,7 +302,7 @@ fn full_bounded_mailbox_preserves_sender_and_handles_dead_letter_suppression() {
 #[test]
 fn full_bounded_mailbox_still_accepts_stop_system_message_and_cleans_up() {
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("bounded-d", MailboxDefinition::bounded(2, 0));
+  settings.define_dispatcher("bounded-d", MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO));
   let mut system = system_with_settings(settings);
   let dead_letters = subscribe_dead_letters(&mut system);
   let received = Arc::new(Mutex::new(Vec::new()));
@@ -358,11 +355,7 @@ mod death_watch_retention {
   struct Target;
 
   impl Actor for Target {
-    fn receive(
-      &mut self,
-      _: &mut ActorContext<'_>,
-      _: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -373,11 +366,7 @@ mod death_watch_retention {
   }
 
   impl Actor for Watcher {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       match message.downcast_ref::<Command>() {
         | Some(Command::Watch) => {
           context.watch_with(&self.target, "OLD");
@@ -401,7 +390,7 @@ mod death_watch_retention {
 
   fn observe(unwatch_first: bool, reuse_name: bool, expected: &'static str) {
     let mut settings = DispatchSettings::new();
-    settings.define_dispatcher("bounded-one", MailboxDefinition::bounded(1, 0));
+    settings.define_dispatcher("bounded-one", MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::ZERO));
     let mut system = system_with_settings(settings);
     let target = system.actor_of_named(Props::new(|| Target), "target").unwrap();
     let watched = target.clone();

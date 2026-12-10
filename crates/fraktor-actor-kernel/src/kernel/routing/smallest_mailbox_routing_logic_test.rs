@@ -21,14 +21,11 @@ use crate::kernel::routing::{Routee, RoutingLogic, SmallestMailboxRoutingLogic};
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
+use crate::kernel::actor::supervision::ActorError;
 struct NoOpActor;
 
 impl Actor for NoOpActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }

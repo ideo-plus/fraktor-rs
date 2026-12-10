@@ -37,6 +37,9 @@ use fraktor_actor_kernel::kernel::{
   routing::{AdjustPoolSize, GetRoutees, Routees},
 };
 
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::mem;
 const BOUNDED: &str = "pekko.actor.mailbox.bounded-queue-based";
 const UNBOUNDED_DEQUE: &str = "pekko.actor.mailbox.unbounded-deque-based";
 const BURST: [&str; 3] = ["first", "second", "third"];
@@ -46,11 +49,7 @@ type Received = Arc<Mutex<Vec<&'static str>>>;
 struct Recorder(Received);
 
 impl Actor for Recorder {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&text) = message.downcast_ref::<&'static str>() {
       self.0.lock().unwrap().push(text);
     };
@@ -71,8 +70,8 @@ fn section(dispatcher: &str, mailbox: &str) -> DeploymentSection {
 fn system(deployments: &[(&str, DeploymentSection)]) -> ActorSystem {
   let mut settings = DispatchSettings::new();
   settings
-    .define_mailbox(BOUNDED, MailboxDefinition::bounded(2, 0))
-    .define_dispatcher("bounded-dispatcher", MailboxDefinition::bounded(2, 0))
+    .define_mailbox(BOUNDED, MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO))
+    .define_dispatcher("bounded-dispatcher", MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO))
     .set_dispatcher_mailbox_kind("bounded-dispatcher", MailboxKind::Bounded);
   let deployer = Deployer::from_sections(deployments.iter().map(|(path, section)| (path.to_string(), section.clone())))
     .expect("the deployments are valid");
@@ -85,7 +84,7 @@ fn burst(system: &mut ActorSystem, actor: &ActorRef, received: &Received) -> Vec
     actor.tell(text, actor.clone());
   }
   system.run_until_idle();
-  std::mem::take(&mut *received.lock().unwrap())
+  mem::take(&mut *received.lock().unwrap())
 }
 
 fn is_configuration_error(result: Result<ActorRef, ActorCreationError>) -> bool {
@@ -122,9 +121,11 @@ fn a_deployed_dispatcher_overrides_the_dispatcher_of_the_props() {
 }
 
 #[test]
-fn a_dispatcher_same_as_parent_is_refused_until_it_can_be_inherited() {
+fn a_dispatcher_same_as_parent_inherits_from_parent() {
   let mut system = system(&[("/inherit", section("..", ""))]);
-  assert!(is_configuration_error(system.actor_of_named(recorder().0, "inherit")));
+  let (props, received) = recorder();
+  let actor = system.actor_of_named(props, "inherit").expect(".. inherits parent dispatcher");
+  assert_eq!(burst(&mut system, &actor, &received), ["first", "second", "third"]);
 }
 
 struct Parent {
@@ -134,10 +135,7 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let child = if self.named {
       context.actor_of(self.child.clone(), "child").unwrap()
     } else {
@@ -147,11 +145,7 @@ impl Actor for Parent {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -223,20 +217,13 @@ struct PoolParent {
 }
 
 impl Actor for PoolParent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let refused = matches!(context.actor_of(self.pool.clone(), "pool"), Err(ActorCreationError::Configuration(_)));
     self.report.send(refused).unwrap();
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -341,11 +328,7 @@ fn a_consistent_hashing_section_refuses_another_kind_of_router() {
   let pool = creation_panic(&mut system, Props::empty().with_router(pool(2)), "pool");
   let group = creation_panic(
     &mut system,
-    Props::empty().with_group_router(GroupRouterConfig {
-      kind: GroupKind::RoundRobin,
-      paths: vec!["/user/a".into()],
-      router_dispatcher: None,
-    }),
+    Props::empty().with_group_router(GroupRouterConfig::new(GroupKind::RoundRobin, vec!["/user/a".into()])),
     "group",
   );
 

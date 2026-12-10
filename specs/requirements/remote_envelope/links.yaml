@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: remote_envelope
+domain_code: REN
+quint:
+  spec: crates/fraktor-remote-kernel/specs/remote_envelope.qnt
+  invariant_root: invariant
+  step_action: step
+  model_internal:
+  - init
+  - step
+  - reopen
+pekko:
+  ref: v2.0.0
+  commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
+ledger:
+  nodes:
+  - remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala
+scenarios:
+  SCN-REN-001:
+    quint_runs:
+    - fixedOffsetsAndMixedTagsTest
+    quint_invariants:
+    - fixedHeaderPreserved
+    quint_actions:
+    - acquire
+    - decode
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:102-116
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:421-484
+  SCN-REN-002:
+    quint_runs:
+    - fixedOffsetsAndMixedTagsTest
+    - literalAndCompressedHeadersTest
+    - metadataAndDeferredInputTest
+    quint_invariants:
+    - fixedHeaderPreserved
+    - payloadAdmitted
+    quint_actions:
+    - acquire
+    - decode
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:493-559
+    - remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala:77-224
+    - remote/src/main/scala/org/apache/pekko/remote/MessageSerializer.scala:105-112
+  SCN-REN-003:
+    quint_runs:
+    - rejectShortOrFutureHeaderTest
+    quint_invariants:
+    - fixedHeaderAdmitted
+    quint_actions:
+    - decode
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:468-491
+    - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:1023-1024
+  SCN-REN-004:
+    quint_runs:
+    - protobufControlLayoutsTest
+    - rejectMalformedSectionsTest
+    quint_invariants:
+    - payloadAdmitted
+    quint_actions:
+    - acquire
+    - decode
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/protobuf/ArteryControlFormats.proto:24-57
+    - remote/src/main/protobuf/ArteryControlFormats.proto:78-91
+    - remote/src/main/scala/org/apache/pekko/remote/serialization/ArteryMessageSerializer.scala:121-150
+  SCN-REN-005:
+    quint_runs:
+    - bufferCopyTest
+    quint_invariants: []
+    quint_actions: []
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:571-579
+    - remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala:226-245
+  SCN-REN-006:
+    quint_runs:
+    - closeInFlightTest
+    quint_invariants:
+    - stoppedBufferReleased
+    quint_actions:
+    - closeDecoder
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:36-54
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:126-177
+  SCN-REN-007:
+    quint_runs:
+    - metadataAndDeferredInputTest
+    quint_invariants:
+    - callbackIsExclusive
+    quint_actions:
+    - callbackInput
+    - finishDelivery
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:486-491
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:512-538
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:65-80
+negative_control_runs:
+  bugDecodeShortHeaderTest:
+    ears_ids:
+    - EARS-REN-002
+    breaks:
+    - fixedHeaderAdmitted
+    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:468-491
+  bugTruncateOriginUidTest:
+    ears_ids:
+    - EARS-REN-001
+    breaks:
+    - fixedHeaderPreserved
+    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:107-112
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:481-484
+  bugDecodeWrongWireTypeTest:
+    ears_ids:
+    - EARS-REN-005
+    breaks:
+    - payloadAdmitted
+    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/protobuf/ArteryControlFormats.proto:24-36
+  bugKeepDecodeBufferTest:
+    ears_ids:
+    - EARS-REN-007
+    breaks:
+    - stoppedBufferReleased
+    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:36-54
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:175-177
+  bugReplaceInputDuringCallbackTest:
+    ears_ids:
+    - EARS-REN-008
+    breaks:
+    - callbackIsExclusive
+    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:421-428
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:65-80
+source_cases:
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala
+  case: be able to encode and decode headers with compressed literals
+  scenarios:
+  - SCN-REN-001
+  - SCN-REN-002
+  gaps:
+  - GAP-REN-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala
+  case: be able to encode and decode headers with uncompressed literals
+  scenarios:
+  - SCN-REN-001
+  - SCN-REN-002
+  gaps:
+  - GAP-REN-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala
+  case: be able to encode and decode headers with mixed literals
+  scenarios:
+  - SCN-REN-001
+  - SCN-REN-002
+  gaps:
+  - GAP-REN-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala
+  case: be able to encode and decode headers with mixed literals and payload
+  scenarios:
+  - SCN-REN-002
+  gaps:
+  - GAP-REN-001
+- node: remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala
+  case: produce an identical copy
+  scenarios:
+  - SCN-REN-005
+  gaps:
+  - GAP-REN-001
+gaps:
+- id: GAP-REN-001
+  issue: '#179'
+  reason: 段 1B で EnvelopeBufferSpec（#179 の項目342）を移植する。固定部のバイト一致、独立したバッファの所有権、Protobuf の値・varint・文字列、Pekko JVM との往復を実経路 MBT
+    とバイト列試験に接続する。envelope_header と Protobuf codec の純粋判定を Lean 4 で証明する。
+  ears_ids:
+  - EARS-REN-001
+  - EARS-REN-002
+  - EARS-REN-003
+  - EARS-REN-004
+  - EARS-REN-005
+  - EARS-REN-006
+  - EARS-REN-007
+  - EARS-REN-008

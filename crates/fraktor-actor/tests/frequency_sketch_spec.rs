@@ -79,6 +79,9 @@ use fraktor_actor_kernel::kernel::collections::frequency_sketch::{
 };
 
 // `java.util.Random`, which `scala.util.Random(seed)` wraps.
+use core::cell::RefCell;
+use std::panic::catch_unwind;
+use std::panic::AssertUnwindSafe;
 struct JavaRandom {
   seed: u64,
 }
@@ -299,7 +302,7 @@ fn frequency_sketch_compare_frequencies_for_more_popular_items_with_reasonable_a
 // "compare frequencies for random zipfian distribution with reasonable accuracy"
 #[test]
 fn frequency_sketch_compare_frequencies_for_random_zipfian_distribution_with_reasonable_accuracy() {
-  let sketch = core::cell::RefCell::new(sketch(FrequencySketchSettings::default()));
+  let sketch = RefCell::new(sketch(FrequencySketchSettings::default()));
   let accuracy =
     zipfian_accuracy(|value| sketch.borrow_mut().increment(value), |value| sketch.borrow().frequency(value));
   assert!(accuracy > 0.95, "accuracy {accuracy}"); // note: depends on the hash collisions, and random distribution
@@ -595,7 +598,7 @@ fn fast_frequency_sketch_compare_frequencies_for_more_popular_items_with_reasona
 // "compare frequencies for random zipfian distribution with reasonable accuracy"
 #[test]
 fn fast_frequency_sketch_compare_frequencies_for_random_zipfian_distribution_with_reasonable_accuracy() {
-  let sketch = core::cell::RefCell::new(fast_sketch(FastFrequencySketchSettings::default()));
+  let sketch = RefCell::new(fast_sketch(FastFrequencySketchSettings::default()));
   let accuracy =
     zipfian_accuracy(|value| sketch.borrow_mut().increment(value), |value| sketch.borrow().frequency(value));
   assert!(accuracy > 0.95, "accuracy {accuracy}"); // note: depends on the hash collisions, and random distribution
@@ -628,7 +631,7 @@ fn fast_frequency_sketch_reject_capacity_that_would_cause_width_to_overflow_int_
 /// Returns the text of the panic `body` raises, as `an[IllegalArgumentException]
 /// should be thrownBy` reads the exception the original throws.
 fn panic_text<R>(body: impl FnOnce() -> R) -> String {
-  let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).err().expect("the settings are refused");
+  let payload = catch_unwind(AssertUnwindSafe(body)).err().expect("the settings are refused");
   payload
     .downcast_ref::<String>()
     .cloned()

@@ -1,6 +1,6 @@
 # syn-check
 
-fraktor-ng-rs の構造ルールを検査する静的チェッカーである。旧 fraktor-rs が dylint で運用していた lint のうち 10 本を、syn の上に移植した。旧 lint に無い規則として、`lock-callback`（#1266）を足した。stable の toolchain で動く。検査対象のコードはコンパイルしない。
+fraktor-ng-rs の構造ルールを検査する静的チェッカーである。旧 fraktor-rs が dylint で運用していた lint のうち 10 本を、syn の上に移植した。旧 lint に無い規則として、`lock-callback`（#1266）、`inline-qualified-path`（#2265）、`tell-self-sender`（#1845）を足した。stable の toolchain で動く。検査対象のコードはコンパイルしない。
 
 状態は運用中である。CI（`.github/workflows/ci.yml` の `check` ジョブ）では、PR・`merge_group`・`main` への `push`・手動 `workflow_dispatch`（`jobs=all` または `jobs=check`）で全クレートに対して `syn checker` を実行する（#2043）。ローカルの `scripts/check_pr.sh` では、Rust 非変更時は `syn-check` 段を省略し、`tools/syn-check` のみの変更時は `syn-check` 試験と全クレート検査を実行し、Rust 変更時（または `--all` 指定時）に全クレートへ `syn checker` を実行する。
 
@@ -63,6 +63,8 @@ JSON の出力は次の形である。
 | `port-adaptor-boundary` | port-adaptor-boundary-lint | adaptor の公開 struct が kernel の具象 API をフィールドに持つこと | 変わる | [notes/port-adaptor-boundary.md](notes/port-adaptor-boundary.md) |
 | `cfg-std-forbid` | cfg-std-forbid-lint | kernel の `#[cfg(feature = "std")]` と `use std::...` | 変わる | [notes/cfg-std-forbid.md](notes/cfg-std-forbid.md) |
 | `lock-callback` | なし（#1266） | ロックのガードが生きている区間での `Waker::wake`、閉包と関数の値の呼び出し、境界つきの型引数の `Clone`・`PartialEq`・`PartialOrd`・`Ord` の実装の呼び出し、`dyn` か閉包の型のフィールドを代入で置き換えて古い値を落とすこと。`with` の区間の中で引数の閉包を呼ぶこと。試験、ベンチ、example のファイルと、`RawLock` を実装する impl の `lock`・`try_lock` の本体は対象外 | 変わらない | [notes/lock-callback.md](notes/lock-callback.md) |
+| `inline-qualified-path` | なし（#2265） | `use`・`extern crate`・属性・可視性制限・マクロ本体の外に書かれたインライン完全修飾パス（先頭 `::`、`core::*` / `alloc::*` / `std::*` / `crate::*` / `fraktor_*::*`、2 段以上のモジュール階層を直接たどる 3 セグメント以上のパス）。`tests/`・`examples/`・`benches/` を含む全ファイルが対象 | 変わらない | [notes/inline-qualified-path.md](notes/inline-qualified-path.md) |
+| `tell-self-sender` | なし（#1845） | `tell`・`send_message` の送り手に宛先自身（同じ式、`.clone()`・`&` つき、同じ関数で束ねた別名）を渡すこと。直し方は `recipient.no_sender()` か原典の送り手。宛先が dead letters のときと、試験、ベンチ、example のファイルは対象外 | 変わらない | [notes/tell-self-sender.md](notes/tell-self-sender.md) |
 
 `lock-callback` は #1287 から既定で有効で、違反は既定の `syn checker` の段で落ちる。経緯は [notes/lock-callback.md](notes/lock-callback.md) にある。
 

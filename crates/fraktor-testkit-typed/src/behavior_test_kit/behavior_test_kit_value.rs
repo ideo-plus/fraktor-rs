@@ -37,6 +37,7 @@ use crate::behavior_test_kit::{
   test_inbox::{next_uid, TestInbox},
 };
 
+use std::iter;
 type StepOutcome<T> = Result<Result<(Behavior<T>, Behavior<T>), ActorError>, Box<dyn Any + Send>>;
 
 /// Runs a behavior synchronously on the calling thread, one message or signal
@@ -123,6 +124,26 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
     self.advance(outcome)
   }
 
+  /// Lets the behavior handle `message` with its type erased, delivering
+  /// through [`Behavior::interpret_message`] when it matches `T` or
+  /// [`Behavior::interpret_any_message`] otherwise.
+  pub(crate) fn run_any(&mut self, message: Box<dyn Any + Send>) {
+    match message.downcast::<T>() {
+      | Ok(typed) => self.run(*typed),
+      | Err(raw) => {
+        let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+          let _guard = self.context.enter_actor_thread();
+          let returned = self.current.interpret_any_message(&mut self.context, raw)?;
+          let current = returned.clone().canonicalize(&self.current, &mut self.context)?;
+          Ok((returned, current))
+        }));
+        if let Err(err) = self.advance(outcome) {
+          panic!("{err}");
+        }
+      },
+    }
+  }
+
   /// Lets the behavior handle the oldest message of its own inbox.
   ///
   /// # Panics
@@ -136,7 +157,10 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
           let _guard = self.context.enter_actor_thread();
           let message = self.context.adapt_registered(message_type, payload);
-          let returned = self.current.interpret_message(&mut self.context, message)?;
+          let returned = match message.downcast::<T>() {
+            | Ok(typed) => self.current.interpret_message(&mut self.context, *typed)?,
+            | Err(erased) => self.current.interpret_any_message(&mut self.context, erased)?,
+          };
           let current = returned.clone().canonicalize(&self.current, &mut self.context)?;
           Ok((returned, current))
         }));
@@ -144,10 +168,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
           panic!("{err}");
         }
       },
-      | Err(raw) => {
-        let message = TestInbox::<T>::unbox_raw(raw);
-        self.run(message);
-      },
+      | Err(raw) => self.run_any(raw),
     }
   }
 
@@ -271,7 +292,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   ///
   /// Mirrors `BehaviorTestKit.retrieveAllEffects`.
   pub fn retrieve_all_effects(&mut self) -> Vec<Effect<T>> {
-    std::iter::from_fn(|| self.context.poll_effect()).collect()
+    iter::from_fn(|| self.context.poll_effect()).collect()
   }
 
   /// Returns the inbox of `child`, a child the behavior spawned.

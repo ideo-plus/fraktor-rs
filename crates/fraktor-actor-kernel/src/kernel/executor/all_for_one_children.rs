@@ -30,6 +30,7 @@ mod tests;
 /// The children an all-for-one decision covers, in the order the decision
 /// asks for their restart permission, restarts them and stops them: by name,
 /// as Pekko's `ChildrenContainer` enumerates them (#333).
+use core::slice;
 pub(super) struct AllForOneChildren {
   children: Vec<ActorRef>,
 }
@@ -42,7 +43,7 @@ impl AllForOneChildren {
   }
 
   /// The children, in name order.
-  pub(super) fn iter(&self) -> core::slice::Iter<'_, ActorRef> {
+  pub(super) fn iter(&self) -> slice::Iter<'_, ActorRef> {
     self.children.iter()
   }
 

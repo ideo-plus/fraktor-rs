@@ -39,9 +39,12 @@ use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::Envelope;
 #[cfg(feature = "std")]
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_port::execution_host;
+use fraktor_actor_port::{execution_context_id, execution_host};
 
 /// A boundary of its own, carrying envelopes in a queue.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::any::Any;
+use std::thread;
 #[derive(Default)]
 struct QueueBoundary(Mutex<VecDeque<Envelope>>);
 
@@ -78,7 +81,7 @@ impl Actor for CallBack {
     &mut self,
     context: &mut ActorContext<'_>,
     _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     let outcome = catch_unwind(AssertUnwindSafe(|| context.system().run_one())).map_err(panic_text);
     *self.0.lock().unwrap() = Some(outcome);
     Ok(())
@@ -86,7 +89,7 @@ impl Actor for CallBack {
 }
 
 #[cfg(feature = "std")]
-fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+fn panic_text(payload: Box<dyn Any + Send>) -> String {
   payload
     .downcast_ref::<&str>()
     .map(|text| (*text).to_string())
@@ -143,9 +146,19 @@ mod std_host {
     let here = host.context_id();
     assert!(here.is_some());
     assert_eq!(host.context_id(), here);
-    let there = std::thread::spawn(|| execution_host().context_id()).join().unwrap();
+    let there = thread::spawn(|| execution_host().context_id()).join().unwrap();
     assert!(there.is_some());
     assert_ne!(there, here);
+  }
+
+  /// The direct call names the context the linked host names, on each
+  /// thread (#2324).
+  #[test]
+  fn the_direct_context_id_names_what_the_linked_host_names() {
+    assert_eq!(execution_context_id(), execution_host().context_id());
+    let (direct, linked) = thread::spawn(|| (execution_context_id(), execution_host().context_id())).join().unwrap();
+    assert_eq!(direct, linked);
+    assert_ne!(direct, execution_context_id());
   }
 }
 
@@ -158,6 +171,7 @@ mod no_std_host {
   #[test]
   fn the_linked_host_catches_nothing_and_names_no_context() {
     assert_eq!(execution_host().context_id(), None);
+    assert_eq!(execution_context_id(), None);
     let escaped = catch_unwind(|| execution_host().catch(&mut || panic!("not caught by the host")));
     assert!(escaped.is_err());
   }

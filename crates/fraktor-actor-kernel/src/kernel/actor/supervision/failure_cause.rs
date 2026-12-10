@@ -58,6 +58,7 @@ mod tests;
 /// The causes a chain of failed restarts wraps are kept side by side, one
 /// link each, so a chain of any length is built and dropped without
 /// recursion.
+use alloc::vec;
 #[derive(Clone)]
 pub struct FailureCause {
   chain: Arc<Vec<CauseLink>>,
@@ -113,13 +114,11 @@ impl FailureCause {
     let message = Some(error.to_string());
     let cause_type = Some(error.cause_type());
     let value = Some(ErrorCause::from_actor_error(error));
-    Self::from_chain(alloc::vec![
-      CauseLink::thrown_with_type(FailureKind::MessageHandling, message, cause_type, value,)
-    ])
+    Self::from_chain(vec![CauseLink::thrown_with_type(FailureKind::MessageHandling, message, cause_type, value)])
   }
   /// Returns the cause for a value the actor raised itself.
   pub(crate) fn thrown(kind: FailureKind, message: Option<String>, value: Option<ErrorCause>) -> Self {
-    Self::from_chain(alloc::vec![CauseLink::thrown(kind, message, value)])
+    Self::from_chain(vec![CauseLink::thrown(kind, message, value)])
   }
 
   /// Returns the first cause of `chain`, each of whose links before the last

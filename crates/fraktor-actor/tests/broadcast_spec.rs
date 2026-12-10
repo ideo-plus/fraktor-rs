@@ -25,6 +25,7 @@ use fraktor_actor_kernel::kernel::actor::deploy::GroupKind;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, GroupRouterConfig, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
 }
@@ -36,11 +37,7 @@ struct CountingWorker {
 }
 
 impl Actor for CountingWorker {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&payload) = message.downcast_ref::<&'static str>() {
       self.log.lock().unwrap().push((self.name, payload));
       if let Some(reply) = self.reply_with {
@@ -64,11 +61,10 @@ fn broadcast_group_delivers_tell_messages_to_all_routees() {
       .expect("worker spawns");
   }
 
-  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-    kind: GroupKind::Broadcast,
-    paths: vec!["/user/w1".into(), "/user/w2".into(), "/user/w3".into(), "/user/w4".into()],
-    router_dispatcher: None,
-  }));
+  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig::new(
+    GroupKind::Broadcast,
+    vec!["/user/w1".into(), "/user/w2".into(), "/user/w3".into(), "/user/w4".into()],
+  )));
 
   let dead_letters = system.dead_letters();
   router.tell("hello", dead_letters.clone());
@@ -98,11 +94,10 @@ fn broadcast_group_delivers_ask_messages_and_returns_reply() {
       .expect("worker spawns");
   }
 
-  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-    kind: GroupKind::Broadcast,
-    paths: vec!["/user/w1".into(), "/user/w2".into(), "/user/w3".into(), "/user/w4".into()],
-    router_dispatcher: None,
-  }));
+  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig::new(
+    GroupKind::Broadcast,
+    vec!["/user/w1".into(), "/user/w2".into(), "/user/w3".into(), "/user/w4".into()],
+  )));
 
   let ask = router.ask("ping");
   system.run_until_idle();

@@ -16,7 +16,7 @@ Rust 向けの型付き（Typed ファースト）アクターおよびストリ
 - **Typed ファーストのアクターモデル。** `fraktor-actor-typed` は `Behavior<T>`・`Behaviors`・`ActorRef<T>` を提供し、メッセージのプロトコルをコンパイル時に検査します。監督・タイマー・stash も同じ `no_std` の型付き層に収めています。
 - **ストリームランタイム。** `fraktor-stream-kernel` は `no_std` で動くリアクティブストリームの実行カーネルを提供します。純粋なドメインロジックは `fraktor-stream-kernel-domain` に分離し、テスト用のプローブは `fraktor-stream-testkit` に用意しています。
 - **`no_std` カーネルと Port & Adaptor 構成。** アクターとストリームのカーネルは標準ライブラリや非同期ランタイムを直接呼び出しません。外部環境とのやり取りは `fraktor-actor-port` の trait だけを通し、`fraktor-actor-adaptor-std` と `fraktor-actor-adaptor-tokio` が実行環境ごとの実装を提供します。最終的なバイナリは実行ホストを 1 つリンクします。
-- **形式検証。** 状態遷移や並行プロトコルは Quint（`.qnt`）で仕様化し、Rust 実装に対して 1 対 1 のモデルベーステスト（MBT）で再生しています。`fraktor-actor-kernel-domain` と `fraktor-stream-kernel-domain` の純粋な判定ロジックは、Aeneas を通じて Lean 4 で証明しています。
+- **形式検証。** 状態遷移や並行プロトコルは Quint（`.qnt`）で仕様化し、Rust 実装に対して 1 対 1 のモデルベーステスト（MBT）で再生しています。`fraktor-actor-kernel-domain`・`fraktor-actor-typed-domain`・`fraktor-stream-kernel-domain` の純粋な判定ロジックは、Aeneas を通じて Lean 4 で証明しています。
 - **Apache Pekko v2.0.0 互換。** ランタイムの意味論は Apache Pekko v2.0.0（Akka 由来）に合わせています。既知の差分は [docs/pekko-differences/](docs/pekko-differences/README.md) に記録し、テストクラス単位の互換状況は [ledger/nodes.yaml](ledger/nodes.yaml) の台帳で追跡しています。
 
 ## クイックスタート
@@ -117,6 +117,7 @@ fn main() {
 | `fraktor-actor-kernel-domain` | アクターカーネルから切り出した純粋なドメインモデルと判定ロジック（Lean 4 / Aeneas の証明対象）。 | `no_std` |
 | `fraktor-actor-kernel` | `fraktor-actor-port` の trait だけを参照して実装したアクターカーネル本体。 | `no_std` |
 | `fraktor-actor-typed` | `fraktor-actor-kernel` と `fraktor-actor-port` の上に載る型付きアクター層（`Behavior`・`Behaviors`・`ActorContext`・`ActorSystem`・監督・タイマー・stash）。 | `no_std` |
+| `fraktor-actor-typed-domain` | 型付きアクター層から切り出した純粋な判定ロジック。Aeneas を通じて Lean 4 で証明します。 | `no_std` |
 | `fraktor-actor-adaptor-std` | 標準ライブラリ上で port を実装するアダプター。 | `std` |
 | `fraktor-actor-adaptor-tokio` | Tokio 上で port を実装するアダプター。 | Tokio |
 | `fraktor-actor` | `std` 環境でシステムを組み立てるバンドル。`adaptor` モジュールを持ち、`std` と `tokio` の feature を提供する。 | 任意 |

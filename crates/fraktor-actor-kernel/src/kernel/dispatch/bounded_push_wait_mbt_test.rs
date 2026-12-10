@@ -18,7 +18,7 @@
 //! tests that replay `specs/bounded_push_wait.qnt` traces against a real
 //! mailbox and a real [`BlockingBoundedQueue`] via `quint-connect`.
 //!
-//! Every offer goes through the mailbox's gate, every close through
+//! Every offer goes through `Mailbox::offer`, every close through
 //! [`Mailbox::close`], and every dequeue through the queue. A waiting sender
 //! is put among the queue's waiters with a signal that records whether it was
 //! raised, in place of the host's signal it would sleep on: the driver keeps
@@ -42,18 +42,24 @@ use portable_atomic::{AtomicBool, Ordering};
 use quint_connect::{Config, Driver, Result, State, Step};
 use serde::{Deserialize, Deserializer};
 
-use super::{super::Offer, Keeper, Mailbox};
+use super::{Keeper, Mailbox};
+use crate::kernel::dispatch::Offer;
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
   actor::actor_ref::next_actor_ref,
   actor::address::Address,
-  dispatch::{blocking_bounded_queue::RoomSignal, BlockingBoundedQueue, MessageQueue, RunLimits, Throughput},
+  actor::dispatch_settings::PushTimeout,
+  dispatch::{
+    blocking_bounded_queue::RoomSignal, BlockingBoundedQueue, MessageQueue, PushWaitDecision, RunLimits, Throughput,
+  },
   executor::NoOpBoundary,
   message::{Envelope, Message},
   sync::{Arc, SpinLockFactory},
   tests::{assert_rejects_mutants, pick_value, run_mbt, TraceMutant},
 };
 
+use core::result;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/bounded_push_wait.qnt";
 const SEED: &str = "0x1223";
 const SAMPLES: usize = 300;
@@ -136,6 +142,24 @@ impl WakeSignal for Recorded {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag")]
+enum TimeoutKind {
+  Immediate,
+  Finite,
+  Infinite,
+}
+
+impl TimeoutKind {
+  fn to_push_timeout(self) -> PushTimeout {
+    match self {
+      | Self::Immediate => PushTimeout::Immediate,
+      | Self::Finite => PushTimeout::Finite(LONG),
+      | Self::Infinite => PushTimeout::Infinite,
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag")]
 enum Phase {
   Idle,
   Gap,
@@ -161,7 +185,7 @@ struct PushWaitState {
 }
 
 impl<'de> Deserialize<'de> for PushWaitState {
-  fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+  fn deserialize<D>(deserializer: D) -> result::Result<Self, D::Error>
   where
     D: Deserializer<'de>,
   {
@@ -206,6 +230,7 @@ impl Waiting {
 }
 
 struct PushWaitDriver {
+  timeout: PushTimeout,
   queue: Arc<BlockingBoundedQueue>,
   mailbox: Arc<Mailbox<Keeper>>,
   // What the queue holds, oldest first, as the driver saw it go in and out.
@@ -215,19 +240,28 @@ struct PushWaitDriver {
   dead: Vec<String>,
 }
 
-impl Default for PushWaitDriver {
-  fn default() -> Self {
-    let (queue, mailbox) = bounded_mailbox(LONG);
+impl PushWaitDriver {
+  fn with_timeout(timeout: PushTimeout) -> Self {
+    let queue = Arc::new(BlockingBoundedQueue::with_push_timeout(CAPACITY, timeout, &SpinLockFactory));
+    let as_queue: Arc<dyn MessageQueue> = queue.clone();
+    let mailbox =
+      Arc::new(Mailbox::new(Keeper::default(), as_queue, RunLimits::new(Throughput::new(5)), &SpinLockFactory));
     let senders = SENDERS
       .iter()
       .map(|w| ((*w).to_string(), Waiting { phase: Phase::Idle, envelope: None, signal: None }))
       .collect();
-    Self { queue, mailbox, queued: VecDeque::new(), senders, delivered: Vec::new(), dead: Vec::new() }
+    Self { timeout, queue, mailbox, queued: VecDeque::new(), senders, delivered: Vec::new(), dead: Vec::new() }
   }
 }
 
-fn mismatch(message: String) -> std::io::Error {
-  std::io::Error::other(message)
+impl Default for PushWaitDriver {
+  fn default() -> Self {
+    Self::with_timeout(PushTimeout::Finite(LONG))
+  }
+}
+
+fn mismatch(message: String) -> io::Error {
+  io::Error::other(message)
 }
 
 impl PushWaitDriver {
@@ -277,8 +311,19 @@ impl PushWaitDriver {
   }
 
   // Outside the gate, the sender looks for room under the queue's own lock,
-  // or is put among its waiters with a fresh signal.
+  // or is put among its waiters with a fresh signal if the PushTimeout allows waiting.
   fn look_for_room(&mut self, who: &str) -> Result {
+    let has_room = self.queue.number_of_messages() < CAPACITY;
+    match PushWaitDecision::decide(CAPACITY, has_room, self.timeout, Duration::ZERO, true, Duration::from_secs(1)) {
+      | PushWaitDecision::RetryNow => {
+        self.sender(who)?.phase = Phase::Retrying;
+        return Ok(());
+      },
+      | PushWaitDecision::GiveUp => {
+        return Ok(());
+      },
+      | PushWaitDecision::Sleep(_) => {},
+    }
     let raised = Arc::new(AtomicBool::new(false));
     let signal: RoomSignal = Arc::new(Box::new(Recorded(Arc::clone(&raised))));
     let blocked = self.queue.wait_on(&signal);
@@ -350,7 +395,10 @@ impl Driver for PushWaitDriver {
   fn step(&mut self, step: &Step) -> Result {
     let who = || pick_value::<String>(step, "who");
     match step.action_taken.as_str() {
-      | "init" | "step" => *self = Self::default(),
+      | "init" | "step" => {
+        let timeout = pick_value::<TimeoutKind>(step, "timeout")?.to_push_timeout();
+        *self = Self::with_timeout(timeout);
+      },
       | "offer" => self.offer(&who()?)?,
       | "enterWait" => {
         let who = who()?;
@@ -379,10 +427,15 @@ impl Driver for PushWaitDriver {
         if self.sender(&who)?.phase != Phase::Gap || !full {
           return Err(mismatch(format!("{who} timed out with room or while waiting")).into());
         }
-        let sender = self.sender(&who)?;
-        sender.phase = Phase::Done;
-        let refused = sender.envelope.take().ok_or_else(|| mismatch(format!("{who} holds no envelope")))?;
-        self.dead.push(name(&refused));
+        if matches!(
+          PushWaitDecision::decide(CAPACITY, !full, self.timeout, LONG, true, Duration::from_secs(1)),
+          PushWaitDecision::GiveUp
+        ) {
+          let sender = self.sender(&who)?;
+          sender.phase = Phase::Done;
+          let refused = sender.envelope.take().ok_or_else(|| mismatch(format!("{who} holds no envelope")))?;
+          self.dead.push(name(&refused));
+        }
       },
       | "dequeue" => self.dequeue()?,
       | "close" => self.close()?,
@@ -422,6 +475,20 @@ fn bounded_push_wait_rejects_each_mutant() {
         from: "action init = initWith(Normal)",
         to: "action init = initWith(CloseNoWake)",
         differs: |model: &PushWaitState, rust: &PushWaitState| model.senders != rust.senders,
+      },
+      // pushTimeOut = 0 wrongly blocks when the queue is full.
+      TraceMutant {
+        name: "immediate-waits",
+        from: "action init = initWith(Normal)",
+        to: "action init = initImmediateWaits",
+        differs: |model: &PushWaitState, rust: &PushWaitState| model.senders != rust.senders,
+      },
+      // Negative pushTimeOut wrongly times out when the queue is full.
+      TraceMutant {
+        name: "infinite-times-out",
+        from: "action init = initWith(Normal)",
+        to: "action init = initInfiniteTimesOut",
+        differs: |model: &PushWaitState, rust: &PushWaitState| model.dead != rust.dead,
       },
     ],
     PushWaitDriver::default,

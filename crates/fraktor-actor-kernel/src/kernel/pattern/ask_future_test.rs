@@ -38,15 +38,25 @@ use super::AskFuture;
 mod ask_pipe_timeout_mbt_test;
 mod ask_start_mbt_test;
 
+use crate::kernel::actor::supervision::ActorError;
+use crate::kernel::actor::DeadLetter;
+use crate::kernel::event::EventClass;
+use crate::kernel::executor::ShardBoundary;
+use crate::kernel::message::Envelope;
+use alloc::string::String;
+use alloc::string::ToString;
+use core::mem;
+use std::panic;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time;
+
 /// An actor that ignores every message, so an `ask` it receives never replies.
 struct SilentActor;
 
 impl Actor for SilentActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -63,7 +73,7 @@ impl Sink {
   }
 
   fn take(&self) -> Vec<Message> {
-    core::mem::take(&mut self.received.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    mem::take(&mut self.received.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
   }
 }
 
@@ -114,7 +124,7 @@ fn a_panicking_ask_watcher_does_not_stop_other_notices_or_the_reply_pipe() {
     drop(replier.send_system_message(SystemMessage::Watch { watchee: replier.clone(), watcher }));
   }
 
-  let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replier.tell("answer", responder)));
+  let result = panic::catch_unwind(panic::AssertUnwindSafe(|| replier.tell("answer", responder)));
 
   let replies = replies.take();
   assert_eq!(replies.len(), 1, "watcher panic suppressed the reply pipe");
@@ -205,6 +215,28 @@ fn pipe_to_after_the_reply_sends_the_reply_at_once() {
   assert_eq!(received[0], "answer");
 }
 
+// Pekko's `resolveActorRef` walks from the root guardian, which answers
+// `temp` with the container of the temporary actors
+// (`ActorRefProvider.scala:554-556`, `:636-664`), so the path of an ask's
+// reply address resolves to it until the ask ends.
+#[test]
+fn the_path_of_an_ask_reply_address_resolves_to_it_until_the_ask_ends() {
+  let mut system = system();
+  let ask_sender = AskSender::default();
+  let captured = ask_sender.clone();
+  let responder =
+    system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| captured.set(sender));
+
+  let future = responder.ask("question");
+  let replier = ask_sender.take();
+  let resolved = system.resolve_actor_ref(&replier.path());
+  assert_eq!(resolved, replier, "the reply address resolves by its path under /temp");
+
+  resolved.tell("answer", responder.clone());
+  assert!(future.is_completed(), "a reply through the resolved address completes the ask");
+  assert_ne!(system.resolve_actor_ref(&replier.path()), replier, "an ended ask leaves /temp");
+}
+
 #[test]
 fn a_reply_to_the_piped_sender_is_dropped_and_the_result_is_unchanged() {
   let mut system = system();
@@ -246,9 +278,9 @@ fn an_unanswered_ask_on_a_registered_driver_times_out_within_max() {
   system.attach_wait_driver();
   let silent = system.actor_of(Props::new(|| SilentActor));
 
-  let max = core::time::Duration::from_millis(300);
-  let started = std::time::Instant::now();
-  let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| silent.ask("question").await_result(max)));
+  let max = time::Duration::from_millis(300);
+  let started = time::Instant::now();
+  let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| silent.ask("question").await_result(max)));
   let elapsed = started.elapsed();
 
   assert!(outcome.is_err(), "an unanswered ask should panic with the timeout");
@@ -260,12 +292,8 @@ fn an_unanswered_ask_on_a_registered_driver_times_out_within_max() {
 struct DelayedReply;
 
 impl Actor for DelayedReply {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
-    std::thread::sleep(Duration::from_millis(150));
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
+    thread::sleep(Duration::from_millis(150));
     context.sender().tell(message, context.self_ref());
     Ok(())
   }
@@ -319,35 +347,35 @@ fn a_timeout_beyond_the_clock_range_still_sends_the_question() {
 /// the clock once, for its uptime, before the test arms it.
 struct ClocklessBoundary {
   transport: ChannelBoundary,
-  armed: std::sync::atomic::AtomicBool,
+  armed: AtomicBool,
 }
 
-impl crate::kernel::executor::ShardBoundary for ClocklessBoundary {
+impl ShardBoundary for ClocklessBoundary {
   fn monotonic_time(&self) -> Option<Duration> {
-    if !self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+    if !self.armed.load(Ordering::SeqCst) {
       return None;
     }
     panic!("an ask's deadline must not read the boundary's clock");
   }
 
-  fn post(&self, envelope: crate::kernel::message::Envelope) {
-    crate::kernel::executor::ShardBoundary::post(&self.transport, envelope);
+  fn post(&self, envelope: Envelope) {
+    ShardBoundary::post(&self.transport, envelope);
   }
 
-  fn poll(&self) -> Option<crate::kernel::message::Envelope> {
-    crate::kernel::executor::ShardBoundary::poll(&self.transport)
+  fn poll(&self) -> Option<Envelope> {
+    ShardBoundary::poll(&self.transport)
   }
 
-  fn poll_within(&self, max: Duration) -> Option<crate::kernel::message::Envelope> {
-    crate::kernel::executor::ShardBoundary::poll_within(&self.transport, max)
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    ShardBoundary::poll_within(&self.transport, max)
   }
 
   fn has_pending(&self) -> bool {
-    crate::kernel::executor::ShardBoundary::has_pending(&self.transport)
+    ShardBoundary::has_pending(&self.transport)
   }
 
   fn close(&self) {
-    crate::kernel::executor::ShardBoundary::close(&self.transport);
+    ShardBoundary::close(&self.transport);
   }
 }
 
@@ -377,7 +405,7 @@ fn wait_for_notices(notices: &Sink, count: usize, max: Duration) -> usize {
     if held >= count || Instant::now() >= deadline {
       return held;
     }
-    std::thread::sleep(Duration::from_millis(2));
+    thread::sleep(Duration::from_millis(2));
   }
 }
 
@@ -389,16 +417,15 @@ fn a_watcher_gets_its_notice_at_the_deadline_without_a_drive() {
 
   assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(2)), 1, "the notice came without a drive");
   assert!(started.elapsed() >= Duration::from_millis(50), "the notice came before the deadline");
-  std::thread::sleep(Duration::from_millis(100));
+  thread::sleep(Duration::from_millis(100));
   assert_eq!(notices.take().len(), 1, "the notice came once");
 }
 
 #[test]
 fn a_clockless_system_gets_the_notice_in_real_time_without_reading_its_clock() {
-  let boundary =
-    Arc::new(ClocklessBoundary { transport: ChannelBoundary::new(), armed: std::sync::atomic::AtomicBool::new(false) });
+  let boundary = Arc::new(ClocklessBoundary { transport: ChannelBoundary::new(), armed: AtomicBool::new(false) });
   let mut system = ActorSystem::new("AskFutureClockless", boundary.clone());
-  boundary.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+  boundary.armed.store(true, Ordering::SeqCst);
   let (_future, _replier, _responder, notices, _started) =
     watched_ask(&mut system, Timeout::new(Duration::from_millis(50)));
 
@@ -411,14 +438,14 @@ fn a_reply_racing_the_deadline_gives_the_watcher_one_notice() {
     let mut system = system();
     let (future, replier, responder, notices, _started) =
       watched_ask(&mut system, Timeout::new(Duration::from_millis(20)));
-    let racer = std::thread::spawn(move || {
-      std::thread::sleep(Duration::from_millis(20));
+    let racer = thread::spawn(move || {
+      thread::sleep(Duration::from_millis(20));
       replier.tell("answer", responder);
     });
     racer.join().expect("the reply thread ends");
 
     assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(2)), 1);
-    std::thread::sleep(Duration::from_millis(60));
+    thread::sleep(Duration::from_millis(60));
     assert_eq!(notices.take().len(), 1, "the reply and the deadline gave one notice together");
     assert!(matches!(future.try_await_result(Duration::ZERO), Ok(_) | Err(AskError::AskTimedOut(_))));
   }
@@ -432,7 +459,7 @@ fn a_reply_before_a_long_deadline_gives_one_notice_and_cancels_the_deadline() {
   replier.tell("answer", responder);
 
   assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(1)), 1, "the reply ended the ask");
-  std::thread::sleep(Duration::from_millis(500));
+  thread::sleep(Duration::from_millis(500));
   assert_eq!(notices.take().len(), 1, "the cancelled deadline gave no second notice");
   assert_eq!(future.try_await_result(Duration::ZERO).expect("the reply"), "answer");
 }
@@ -442,7 +469,7 @@ fn a_deadline_beyond_the_clock_s_range_gives_no_notice_until_the_reply() {
   let mut system = system();
   let (_future, replier, responder, notices, _started) = watched_ask(&mut system, Timeout::new(Duration::MAX));
 
-  std::thread::sleep(Duration::from_millis(100));
+  thread::sleep(Duration::from_millis(100));
   assert!(notices.take().is_empty(), "a deadline beyond the clock's range never comes");
   replier.tell("answer", responder);
   assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(1)), 1, "the reply ended the ask");
@@ -459,9 +486,9 @@ fn a_wait_that_does_not_drive_wakes_soon_after_a_reply_from_another_thread() {
   // The reply thread counts its delay from the moment the wait is about to
   // start, so the reply comes while the wait sleeps, not before it.
   let (waiting, wait_started) = mpsc::channel::<()>();
-  let reply = std::thread::spawn(move || {
+  let reply = thread::spawn(move || {
     wait_started.recv().expect("the wait is about to start");
-    std::thread::sleep(Duration::from_millis(50));
+    thread::sleep(Duration::from_millis(50));
     replier.tell("answer", responder);
   });
 
@@ -497,9 +524,9 @@ fn an_ask_to_the_root_guardian_returns_a_future_instead_of_panicking() {
   assert!(ask.try_await_result(Duration::ZERO).is_err(), "the root guardian does not answer");
 }
 
-fn ask_timed_out(outcome: Result<Message, AskError>) -> alloc::string::String {
+fn ask_timed_out(outcome: Result<Message, AskError>) -> String {
   match outcome {
-    | Err(AskError::AskTimedOut(cause)) => alloc::string::ToString::to_string(cause.message()),
+    | Err(AskError::AskTimedOut(cause)) => ToString::to_string(cause.message()),
     | other => panic!("expected the ask to fail with AskTimeoutException, got {other:?}"),
   }
 }
@@ -596,11 +623,11 @@ fn a_selection_displays_its_anchor_and_path_as_the_original() {
   let user = system.dead_letters().path().parent().with_child("user");
   let selection = system.actor_selection(&user.with_child("a").with_child("b*"));
 
-  let shown = alloc::string::ToString::to_string(&selection);
+  let shown = ToString::to_string(&selection);
 
   assert!(shown.starts_with("ActorSelection[Anchor("), "{shown}");
   assert!(shown.ends_with("), Path(/user/a/b*)]"), "{shown}");
-  let root = alloc::string::ToString::to_string(&system.actor_selection(&user.parent()));
+  let root = ToString::to_string(&system.actor_selection(&user.parent()));
   assert!(root.ends_with("), Path(/)]"), "{root}");
 }
 
@@ -661,11 +688,7 @@ fn an_ask_to_a_stopped_function_reference_is_sent_and_fails_at_once_even_with_a_
 struct SenderRecorder(Arc<Mutex<Vec<ActorRef>>>);
 
 impl Actor for SenderRecorder {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.0.lock().unwrap().push(context.sender());
     Ok(())
   }
@@ -707,7 +730,7 @@ fn an_ask_to_a_stopped_actor_sends_the_question_from_dead_letters() {
   let letter_sink = letters.clone();
   let listener =
     system.function_ref("listener", move |_: Option<&ActorRef>, message: Message| letter_sink.record(message));
-  let letter_class = crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>();
+  let letter_class = EventClass::of::<DeadLetter>();
   assert!(system.event_stream().subscribe(Some(listener), letter_class));
   let stopped = system.actor_of(Props::new(|| SilentActor));
   system.run_until_idle();
@@ -720,7 +743,7 @@ fn an_ask_to_a_stopped_actor_sends_the_question_from_dead_letters() {
   let senders: Vec<ActorRef> = letters
     .take()
     .iter()
-    .filter_map(|message| message.downcast_ref::<crate::kernel::actor::DeadLetter>())
+    .filter_map(|message| message.downcast_ref::<DeadLetter>())
     .filter(|letter| letter.message().downcast_ref::<&str>() == Some(&"question"))
     .map(|letter| letter.sender().clone())
     .collect();
@@ -737,7 +760,7 @@ fn an_ask_to_a_path_without_an_actor_sends_the_question_from_dead_letters() {
   let letter_sink = letters.clone();
   let listener =
     system.function_ref("listener", move |_: Option<&ActorRef>, message: Message| letter_sink.record(message));
-  let letter_class = crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>();
+  let letter_class = EventClass::of::<DeadLetter>();
   assert!(system.event_stream().subscribe(Some(listener), letter_class));
   let unknown = system.dead_letters().path().parent().with_child("user").with_child("unknown");
   let empty = system.resolve_actor_ref(&unknown);
@@ -748,7 +771,7 @@ fn an_ask_to_a_path_without_an_actor_sends_the_question_from_dead_letters() {
   let senders: Vec<ActorRef> = letters
     .take()
     .iter()
-    .filter_map(|message| message.downcast_ref::<crate::kernel::actor::DeadLetter>())
+    .filter_map(|message| message.downcast_ref::<DeadLetter>())
     .filter(|letter| letter.message().downcast_ref::<&str>() == Some(&"question"))
     .map(|letter| letter.sender().clone())
     .collect();
@@ -787,7 +810,7 @@ fn an_ask_to_a_stopped_function_reference_sends_the_question_from_dead_letters()
   let letter_sink = letters.clone();
   let listener =
     system.function_ref("listener", move |_: Option<&ActorRef>, message: Message| letter_sink.record(message));
-  let letter_class = crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>();
+  let letter_class = EventClass::of::<DeadLetter>();
   assert!(system.event_stream().subscribe(Some(listener), letter_class));
   let stopped = system.function_ref("stopped", |_: Option<&ActorRef>, _: Message| {});
   system.stop(&stopped);
@@ -799,7 +822,7 @@ fn an_ask_to_a_stopped_function_reference_sends_the_question_from_dead_letters()
   let senders: Vec<ActorRef> = letters
     .take()
     .iter()
-    .filter_map(|message| message.downcast_ref::<crate::kernel::actor::DeadLetter>())
+    .filter_map(|message| message.downcast_ref::<DeadLetter>())
     .filter(|letter| letter.message().downcast_ref::<&str>() == Some(&"question"))
     .map(|letter| letter.sender().clone())
     .collect();

@@ -16,8 +16,8 @@
 
 //! Unit tests for [`RandomIdGenerator`](super::RandomIdGenerator).
 
+use alloc::collections::BTreeSet;
 use alloc::string::ToString;
-use std::sync::Arc;
 use std::thread;
 
 use fraktor_actor_port::id::{IdGenerationError, IdGenerator, IdGeneratorPolicy};
@@ -51,32 +51,29 @@ fn the_enhanced_double_hash_policy_is_rejected_with_its_name() {
   assert!(!error.to_string().is_empty());
 }
 
+fn assert_varied_ids(generator: &RandomIdGenerator) {
+  let ids: BTreeSet<_> = (0..64).map(|_| generator.next_id().expect("the generator produces an ID")).collect();
+  assert!(ids.len() >= 2, "64 draws yielded only one ID: {ids:?}");
+}
+
 #[test]
-fn the_thread_local_generator_produces_ids() {
+fn the_thread_local_generator_produces_varied_ids() {
+  assert_varied_ids(&generator(IdGeneratorPolicy::ThreadLocalRandom));
+}
+
+#[test]
+fn the_secure_generator_produces_varied_ids() {
+  assert_varied_ids(&generator(IdGeneratorPolicy::SecureRandom));
+}
+
+#[test]
+fn the_thread_local_generator_produces_varied_ids_when_shared_across_threads() {
   let generator = generator(IdGeneratorPolicy::ThreadLocalRandom);
-  assert!(generator.next_id().is_ok());
-  assert!(generator.next_id().is_ok());
-}
-
-#[test]
-fn the_secure_generator_produces_ids() {
-  let generator = generator(IdGeneratorPolicy::SecureRandom);
-  assert!(generator.next_id().is_ok());
-  assert!(generator.next_id().is_ok());
-}
-
-// `ThreadLocalRandom` keeps its state per thread, so a generator shared across
-// threads must still produce ids from each thread's own state.
-#[test]
-fn the_thread_local_generator_produces_ids_on_another_thread() {
-  let generator = Arc::new(generator(IdGeneratorPolicy::ThreadLocalRandom));
-  let handle = {
-    let generator = Arc::clone(&generator);
-    thread::spawn(move || (generator.next_id().is_ok(), generator.next_id().is_ok()))
-  };
-  let (first, second) = handle.join().expect("the worker thread");
-  assert!(first);
-  assert!(second);
+  thread::scope(|scope| {
+    let worker = scope.spawn(|| assert_varied_ids(&generator));
+    assert_varied_ids(&generator);
+    worker.join().expect("the worker generates varied IDs");
+  });
 }
 
 // `next_id(&self)` must be callable from several threads at once, which the

@@ -24,19 +24,29 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::{actor::scheduler::Cancellable, routing::TimeoutException};
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    actor_ref::ActorRef as ClassicActorRef, scheduler::Cancellable, ActorContext as ClassicActorContext,
+    ActorCreationError, Props as ClassicProps,
+  },
+  routing::TimeoutException,
+};
 
 use crate::{
   actor_ref::ActorRef,
   behavior::Behavior,
   context::{AskRequest, ChildBehavior, ScheduleOncePayload},
-  internal::{context::TypedScheduleOncePayload, supervision::SupervisorSignal},
+  internal::{
+    context::{ErasedActorContext, TypedScheduleOncePayload},
+    supervision::SupervisorSignal,
+  },
   logging::ActorLogger,
   pattern::StatusReply,
   timer::TimerScheduler,
 };
 
 /// Erased message adapter function (`U -> T`).
+use core::any;
 pub type ErasedMessageAdapter<T> = Arc<dyn Fn(Box<dyn Any + Send>) -> T + Send + Sync>;
 
 /// What a behavior can ask of the actor that runs it.
@@ -100,6 +110,35 @@ pub trait ActorContext<T: 'static> {
   /// `InvalidActorNameException`. The returned reference panics when it is
   /// told a message that is not of the child's message type.
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;
+
+  /// Starts a classic child of this actor that `props` describe, under
+  /// `name` or under a name the kernel generates, or answers `None` when no
+  /// kernel actor runs the behavior, as in the test kit.
+  ///
+  /// Mirrors `ActorContextAdapter.toClassic(ctx).actorOf(props)` and
+  /// `actorOf(props, name)`. The child is supervised by this actor's
+  /// strategy, which decides a classic child's failure with the classic
+  /// default decider. Behaviors call `TypedActorContextOps::actor_of` of the
+  /// `adapter` module.
+  fn classic_actor_of(
+    &mut self,
+    _props: ClassicProps,
+    _name: Option<&str>,
+  ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
+    None
+  }
+
+  /// Lends the kernel's context of this actor to `use_classic`, and answers
+  /// whether a kernel actor runs the behavior, which the test kit's context
+  /// does not.
+  ///
+  /// Mirrors `ActorContextAdapter.toClassic`. The kernel lends its context
+  /// only for the delivery the actor is handling, so the context is lent to a
+  /// function instead of being returned. Behaviors call
+  /// `TypedActorContextOps::to_classic` of the `adapter` module.
+  fn lend_classic(&mut self, _use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
+    false
+  }
 
   /// Stops `child`, a child of this actor.
   ///
@@ -241,6 +280,14 @@ pub trait ActorContext<T: 'static> {
   ///
   /// Behaviors call [`ask`](#method.ask).
   fn ask_erased(&mut self, request: AskRequest<T>);
+
+  /// Returns this context as an [`ErasedActorContext`] so interceptors whose
+  /// outer and inner message types differ can present a typed view to their
+  /// nested behavior.
+  #[doc(hidden)]
+  fn as_erased_context(&mut self) -> Option<&mut dyn ErasedActorContext> {
+    None
+  }
 }
 
 impl<T: 'static> dyn ActorContext<T> + '_ {
@@ -252,7 +299,7 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   ///
   /// Panics when `name` is the name of another child.
   pub fn spawn<U: Send + 'static>(&mut self, behavior: Behavior<U>, name: &str) -> ActorRef<U> {
-    self.spawn_child(ChildBehavior::new(behavior), Some(name)).typed()
+    self.spawn_child(ChildBehavior::new(behavior), Some(name)).typed_child()
   }
 
   /// Spawns a child actor that runs `behavior`, under a name the context
@@ -260,7 +307,7 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   ///
   /// Mirrors `ActorContext.spawnAnonymous`.
   pub fn spawn_anonymous<U: Send + 'static>(&mut self, behavior: Behavior<U>) -> ActorRef<U> {
-    self.spawn_child(ChildBehavior::new(behavior), None).typed()
+    self.spawn_child(ChildBehavior::new(behavior), None).typed_child()
   }
 
   /// Stops `child`, a child of this actor.
@@ -327,7 +374,12 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     f: impl Fn(U) -> T + Send + Sync + 'static,
   ) -> ActorRef<U> {
     let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
-      let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");
+      let msg = if TypeId::of::<U>() == TypeId::of::<Box<dyn Any + Send>>() {
+        let wrapped: Box<dyn Any + Send> = Box::new(boxed);
+        *wrapped.downcast::<U>().expect("U is Box<dyn Any + Send>")
+      } else {
+        *boxed.downcast::<U>().expect("message adapter received unexpected type")
+      };
       f(msg)
     });
     self.spawn_message_adapter_erased(adapt, None).typed()
@@ -343,7 +395,12 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     name: &str,
   ) -> ActorRef<U> {
     let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
-      let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");
+      let msg = if TypeId::of::<U>() == TypeId::of::<Box<dyn Any + Send>>() {
+        let wrapped: Box<dyn Any + Send> = Box::new(boxed);
+        *wrapped.downcast::<U>().expect("U is Box<dyn Any + Send>")
+      } else {
+        *boxed.downcast::<U>().expect("message adapter received unexpected type")
+      };
       f(msg)
     });
     self.spawn_message_adapter_erased(adapt, Some(name)).typed()
@@ -355,10 +412,15 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   /// Mirrors `ActorContext.messageAdapter`.
   pub fn message_adapter<U: Send + 'static>(&mut self, f: impl Fn(U) -> T + Send + Sync + 'static) -> ActorRef<U> {
     let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
-      let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");
+      let msg = if TypeId::of::<U>() == TypeId::of::<Box<dyn Any + Send>>() {
+        let wrapped: Box<dyn Any + Send> = Box::new(boxed);
+        *wrapped.downcast::<U>().expect("U is Box<dyn Any + Send>")
+      } else {
+        *boxed.downcast::<U>().expect("message adapter received unexpected type")
+      };
       f(msg)
     });
-    self.message_adapter_erased(TypeId::of::<U>(), core::any::type_name::<U>(), adapt).typed()
+    self.message_adapter_erased(TypeId::of::<U>(), any::type_name::<U>(), adapt).typed()
   }
 
   /// Sends a request created by `create_request` to `target` and adapts the

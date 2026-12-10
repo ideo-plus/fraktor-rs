@@ -253,3 +253,24 @@ requirements:
       - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:332-364
       - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:412-414
       - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:157-159
+  - id: EARS-ES-032
+    parent: SRS-ES-008
+    pattern: event_driven
+    text: 購読者と分類子の組の購読または解除が要求されたとき、イベントバスは対象の組を追加または削除できた場合に限り true を返さなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:117-119
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:244-246
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:309-330
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:366-383
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:61-97
+  - id: EARS-ES-033
+    parent: SRS-ES-008
+    pattern: event_driven
+    text: イベントが発行されたとき、イベントバスはそのイベントに一致する分類子と購読者の組ごとに 1 回配信しなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:123-126
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:256-263
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:395-400
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:99-155

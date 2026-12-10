@@ -40,9 +40,13 @@ use fraktor_actor_port::Clock;
 
 mod failure_catcher_replacement_mbt_test;
 
+use crate::kernel::actor::supervision::ActorError;
+use core::mem;
+use std::sync::mpsc;
+use std::thread;
 impl super::SchedulerInner {
   pub(super) fn set_failure_catcher(&self, catcher: Option<Arc<dyn FailureCatcher>>) {
-    let replaced = self.failure_catcher.with(|slot| core::mem::replace(slot, catcher));
+    let replaced = self.failure_catcher.with(|slot| mem::replace(slot, catcher));
     drop(replaced);
   }
 }
@@ -149,11 +153,7 @@ struct SinkActor {
 }
 
 impl Actor for SinkActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.received.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -1185,9 +1185,9 @@ fn replacing_the_failure_catcher_drops_the_old_one_outside_the_lock() {
     LightArrayRevolverScheduler::new(SchedulerSettings::new(Duration::from_millis(10)), clock as Arc<dyn Clock>);
   let catcher = CatcherReadingSchedulerOnDrop { scheduler: Mutex::new(Some(Arc::clone(&scheduler.inner))) };
   scheduler.set_failure_catcher(Some(Arc::new(catcher)));
-  let (done_tx, done_rx) = std::sync::mpsc::channel();
+  let (done_tx, done_rx) = mpsc::channel();
   let inner = Arc::clone(&scheduler.inner);
-  std::thread::spawn(move || {
+  thread::spawn(move || {
     inner.set_failure_catcher(None);
     done_tx.send(()).ok();
   });

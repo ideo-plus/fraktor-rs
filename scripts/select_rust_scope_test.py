@@ -122,23 +122,24 @@ class SelectRustScopeTest(unittest.TestCase):
         }
         self.assertIsNone(scope_for_paths(["examples/examples/smoke_hello.rs"], graph))
 
-    def test_syn_check_dirs_resolves_crates_members_and_skips_non_crates_members(self) -> None:
+    def test_syn_check_dirs_resolves_crates_and_examples_members_and_skips_other_members(self) -> None:
         graph = {
             **GRAPH,
             "fraktor-examples": ("examples", {"fraktor-actor", "fraktor-actor-kernel"}),
             "fraktor-renamed": ("crates/renamed-dir", set()),
+            "fraktor-tool": ("tools/other", set()),
         }
         self.assertEqual(
             select_rust_scope.syn_check_dirs_for_packages(
-                ["fraktor-actor-kernel", "fraktor-examples", "fraktor-renamed"],
+                ["fraktor-actor-kernel", "fraktor-examples", "fraktor-renamed", "fraktor-tool"],
                 graph,
             ),
-            ["crates/fraktor-actor-kernel", "crates/renamed-dir"],
+            ["crates/fraktor-actor-kernel", "crates/renamed-dir", "examples"],
         )
         with self.assertRaises(ValueError):
             select_rust_scope.syn_check_dirs_for_packages(["no-such-crate"], graph)
 
-    def test_workspace_manifest_members_resolve_to_existing_crates_dirs(self) -> None:
+    def test_workspace_manifest_members_resolve_to_existing_syn_check_dirs(self) -> None:
         root_manifest = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
         graph: dict[str, tuple[str, set[str]]] = {}
         for member in root_manifest["workspace"]["members"]:
@@ -150,14 +151,22 @@ class SelectRustScopeTest(unittest.TestCase):
         for directory in resolved:
             self.assertTrue((REPO_ROOT / directory).is_dir(), f"missing directory: {directory}")
 
-        expected_crates = sorted(
-            path.relative_to(REPO_ROOT).as_posix()
-            for path in (REPO_ROOT / "crates").iterdir()
-            if path.is_dir()
+        expected_dirs = sorted(
+            [
+                *(
+                    path.relative_to(REPO_ROOT).as_posix()
+                    for path in (REPO_ROOT / "crates").iterdir()
+                    if path.is_dir() and any(
+                        entry.name != "specs" or not entry.is_dir()
+                        for entry in path.iterdir()
+                    )
+                ),
+                "examples",
+            ]
         )
-        self.assertEqual(resolved, expected_crates)
+        self.assertEqual(resolved, expected_dirs)
 
-    def test_check_pr_scoped_run_with_fraktor_examples_passes_only_existing_crates_to_syn_check(self) -> None:
+    def test_check_pr_scoped_run_with_fraktor_examples_passes_crates_and_examples_to_syn_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "repo"
@@ -184,8 +193,9 @@ class SelectRustScopeTest(unittest.TestCase):
             calls = cargo_log.read_text(encoding="utf-8").splitlines()
             self.assertTrue(any("clippy" in line and "-p fraktor-examples" in line for line in calls), calls)
             syn_calls = [line for line in calls if "tools/syn-check/Cargo.toml" in line]
-            self.assertEqual(len(syn_calls), 1, syn_calls)
+            self.assertEqual(len(syn_calls), 2, syn_calls)
             self.assertTrue(syn_calls[0].endswith("--format json crates/fraktor-actor-kernel"), syn_calls)
+            self.assertTrue(syn_calls[1].endswith("--format json examples"), syn_calls)
 
     @staticmethod
     def _write_exec(path: Path, text: str) -> None:

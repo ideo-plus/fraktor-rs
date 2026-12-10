@@ -13,8 +13,10 @@ extern crate deadline_old_host as _;
 /// Host A defined in the binary itself, whose object the linker always
 /// takes: `define_execution_host!(HostOnlyInBinary)`, without a deadline
 /// timer (control (ii)). It names its contexts as host A does.
+use std::hint;
 #[cfg(feature = "host-only-in-binary")]
 mod host_only_in_binary {
+  use std::panic;
   use fraktor_actor_port as port;
   use port::{ExecutionHost, PanicPayload};
 
@@ -22,11 +24,11 @@ mod host_only_in_binary {
 
   impl ExecutionHost for HostOnlyInBinary {
     fn catch(&self, body: &mut dyn FnMut()) -> Result<(), PanicPayload> {
-      std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+      panic::catch_unwind(panic::AssertUnwindSafe(body))
     }
 
     fn resume(&self, payload: PanicPayload) -> ! {
-      std::panic::resume_unwind(payload)
+      panic::resume_unwind(payload)
     }
 
     fn context_id(&self) -> Option<usize> {
@@ -47,6 +49,8 @@ mod host_only_in_binary {
 /// invocation, so the marker check alone cannot tell it from the bundle's.
 #[cfg(feature = "own-with-deadlines-in-binary")]
 mod own_with_deadlines_in_binary {
+  use std::panic;
+  use std::thread;
   use std::{
     sync::{
       atomic::{AtomicBool, Ordering},
@@ -62,11 +66,11 @@ mod own_with_deadlines_in_binary {
 
   impl ExecutionHost for OwnWithDeadlines {
     fn catch(&self, body: &mut dyn FnMut()) -> Result<(), PanicPayload> {
-      std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+      panic::catch_unwind(panic::AssertUnwindSafe(body))
     }
 
     fn resume(&self, payload: PanicPayload) -> ! {
-      std::panic::resume_unwind(payload)
+      panic::resume_unwind(payload)
     }
 
     fn context_id(&self) -> Option<usize> {
@@ -83,8 +87,8 @@ mod own_with_deadlines_in_binary {
     fn schedule_after(&self, delay: Duration, decide: DeadlineDecision) -> DeadlineJob {
       let cancelled = Arc::new(AtomicBool::new(false));
       let seen = Arc::clone(&cancelled);
-      std::thread::spawn(move || {
-        std::thread::sleep(delay);
+      thread::spawn(move || {
+        thread::sleep(delay);
         if !seen.load(Ordering::SeqCst) {
           if let Some(delivery) = decide() {
             delivery();
@@ -104,10 +108,10 @@ mod own_with_deadlines_in_binary {
 pub fn print_host_and_start() {
   // Makes the linker take host A's object first (control (ii)).
   #[cfg(feature = "host-only-first")]
-  std::hint::black_box(deadline_host_only::pull_first());
+  hint::black_box(deadline_host_only::pull_first());
   // The same for the old host.
   #[cfg(feature = "old-host-first")]
-  std::hint::black_box(deadline_old_host::pull_first());
+  hint::black_box(deadline_old_host::pull_first());
   let host = match deadline_kernel::execution_context() {
     | Some(1001) => "with_deadlines",
     | Some(1002) => "host_only",

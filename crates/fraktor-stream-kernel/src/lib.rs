@@ -20,4 +20,5 @@
 
 extern crate alloc;
 
+pub mod async_time;
 pub mod kernel;

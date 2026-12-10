@@ -24,6 +24,7 @@ use fraktor_actor_kernel::kernel::actor::supervision::{ActorError, FailureCause}
 use crate::{context::ActorContext, logging::LogLevel};
 
 /// Matches an [`ActorError`] against a concrete Rust error type `E` or any error.
+use fraktor_actor_port::execution_host;
 #[derive(Clone, Copy)]
 pub(crate) struct FailureMatcher {
   target: Option<TypeId>,
@@ -59,7 +60,7 @@ impl FailureMatcher {
   {
     let mut body = Some(body);
     let mut outcome: Option<Result<R, ActorError>> = None;
-    let catch_result = fraktor_actor_port::execution_host().catch(&mut || {
+    let catch_result = execution_host().catch(&mut || {
       if let Some(run) = body.take() {
         outcome = Some(run());
       }
@@ -70,18 +71,28 @@ impl FailureMatcher {
     }
   }
 
-  /// Logs a supervised failure at `level` with `FailureCause` preserved.
+  /// Logs a failure that `supervisor` handles, at `level` with the
+  /// `FailureCause` preserved.
+  ///
+  /// Mirrors `AbstractSupervisor.log`: the message names the supervisor's
+  /// class and the text of the failure, which the logger describes when it
+  /// is a panic payload, and a backoff supervisor passes the `error_count` it
+  /// shows in brackets.
   pub(crate) fn log_failure<T: 'static>(
     ctx: &dyn ActorContext<T>,
     logging_enabled: bool,
     level: LogLevel,
-    action_description: &str,
+    supervisor: &str,
+    error_count: Option<u32>,
     error: &ActorError,
   ) {
     if !logging_enabled {
       return;
     }
-    let message = format!("Supervisor {action_description}: {error}");
-    ctx.log().log(level, &message, Some(FailureCause::from(error.clone())), None);
+    let logger = ctx.log();
+    let error = logger.describe_failure(error).unwrap_or_else(|| error.clone());
+    let count = error_count.map(|count| format!(" [{count}]")).unwrap_or_default();
+    let message = format!("Supervisor {supervisor} saw failure{count}: {error}");
+    logger.log(level, &message, Some(FailureCause::from(error)), None);
   }
 }

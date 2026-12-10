@@ -35,6 +35,7 @@ mod tests;
 
 /// Predicate that classifies whether a user message does not reset receive
 /// timeout.
+use core::mem;
 type NotInfluenceCheck = Arc<dyn Fn(&Message) -> bool + Send + Sync>;
 
 /// Actor-scoped timer state machine.
@@ -208,7 +209,7 @@ impl TimerScheduler for TimerSchedulerImpl {
   }
 
   fn cancel_all(&mut self) {
-    for (_, entry) in core::mem::take(&mut self.timers) {
+    for (_, entry) in mem::take(&mut self.timers) {
       entry.task.cancel();
     }
   }

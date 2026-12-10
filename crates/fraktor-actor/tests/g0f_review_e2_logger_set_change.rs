@@ -40,6 +40,8 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 
 // A logger that forwards every `Debug` event it receives to a destination set
 // at start.
+use fraktor_actor_kernel::kernel::actor::logging::LoggerInitialized;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 struct ForwardingLogger {
   destination: ActorRef,
 }
@@ -51,13 +53,9 @@ impl ForwardingLogger {
 }
 
 impl Actor for ForwardingLogger {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<InitializeLogger>() {
-      context.tell(&context.sender(), fraktor_actor_kernel::kernel::actor::logging::LoggerInitialized);
+      context.tell(&context.sender(), LoggerInitialized);
       return Ok(());
     }
     if message.is::<Debug>() {

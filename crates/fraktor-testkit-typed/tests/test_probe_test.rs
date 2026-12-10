@@ -24,7 +24,7 @@ use std::{
   time::Duration,
 };
 
-use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe, FishingOutcome};
+use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe, FishingOutcome, TestKitSettings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct EventT {
@@ -94,7 +94,8 @@ fn test_await_assert() {
 #[should_panic(expected = "checked exception")]
 fn test_await_assert_throwing_checked_exception() {
   let kit = ActorTestKit::new("TestProbeTestAwaitAssertFail");
-  let probe = TestProbe::<&'static str>::new(kit.system());
+  let settings = TestKitSettings::with_time_factor(kit.test_kit_settings().time_factor() * 0.05);
+  let probe = TestProbe::<&'static str>::with_settings(kit.system(), "testProbe", settings);
 
   probe.await_assert_default::<()>(|| panic!("checked exception"));
 }

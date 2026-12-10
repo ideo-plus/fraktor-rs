@@ -34,6 +34,8 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::sync::LockFactory;
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
 const ERROR_MAILBOX: &str = "error-mailbox";
 const COUNTED_MAILBOX: &str = "counted-mailbox";
 const ROUTEE_ERROR_MAILBOX: &str = "routee-error-mailbox";
@@ -88,7 +90,7 @@ struct ThrowingQueue(Arc<AtomicUsize>);
 impl MessageQueueFactory for ThrowingQueue {
   fn create_queue(&self, _: &dyn LockFactory) -> Arc<dyn MessageQueue> {
     self.0.fetch_add(1, Ordering::SeqCst);
-    std::panic::panic_any("deliberate test failure")
+    panic::panic_any("deliberate test failure")
   }
 }
 
@@ -109,7 +111,7 @@ struct ThrowsAfterTheHead(AtomicUsize);
 impl MessageQueueFactory for ThrowsAfterTheHead {
   fn create_queue(&self, locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
     if self.0.fetch_add(1, Ordering::SeqCst) > 0 {
-      std::panic::panic_any("deliberate test failure")
+      panic::panic_any("deliberate test failure")
     }
     Arc::new(UnboundedQueue::new(locks))
   }
@@ -126,19 +128,12 @@ struct Seen {
 struct Recorder(Arc<Mutex<Seen>>);
 
 impl Actor for Recorder {
-  fn pre_start(
-    &mut self,
-    _: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.0.lock().unwrap().started += 1;
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let sent = *message.downcast_ref::<i64>().expect("the replay sends numbers");
     self.0.lock().unwrap().delivered.push(sent);
     Ok(())

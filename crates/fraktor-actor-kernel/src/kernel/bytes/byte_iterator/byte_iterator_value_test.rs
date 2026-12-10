@@ -21,6 +21,7 @@ use alloc::{sync::Arc, vec, vec::Vec};
 use super::ByteIterator;
 use crate::kernel::bytes::byte_iterator::ByteOrder;
 
+use core::iter;
 fn over(arrays: &[&[u8]]) -> ByteIterator {
   ByteIterator::over_arrays(arrays.iter().map(|array| Arc::from(*array)).collect())
 }
@@ -120,7 +121,7 @@ fn remaining_saturates_instead_of_wrapping_when_the_lengths_exceed_usize() {
 #[test]
 fn remaining_stops_counting_at_the_limit() {
   // The lengths after the limit is reached are never read.
-  let lengths = [2, 2].into_iter().chain(core::iter::from_fn(|| panic!("read past the limit")));
+  let lengths = [2, 2].into_iter().chain(iter::from_fn(|| panic!("read past the limit")));
   assert_eq!(super::remaining_of(lengths, 0, 3), 3);
   assert_eq!(super::remaining_of(core::iter::from_fn(|| panic!("read for a zero limit")), 0, 0), 0);
   assert_eq!(over(&[&[1, 2], &[3]]).remaining_up_to(10), 3);

@@ -41,17 +41,19 @@
 // p's for c, and /user's for p. DPanic is a decider that throws. Every
 // decision of one failure happens before the next input.
 //
-// The modes other than Fixed are the implementation before #631:
-//   PublishBeforeEscalate : a decider that escalates, or throws, first
-//                           publishes the child's failure (#395).
-//   NoUserHook            : the hook of /user's strategy never runs, since
-//                           /user had no cell (#396).
-//   WrapEscalatedCause    : the escalating actor fails with a cause of its
-//                           own instead of the child's (#398; with no
-//                           Escalate, the decider's panic was the cause).
+// The mutants of scripts/quint_fixtures/escalate_supervision.py are the
+// implementation before #631, each a body of one helper below:
+//   publish_before_escalate : a decider that escalates, or throws, first
+//                             publishes the child's failure (#395).
+//   no_user_hook            : the hook of /user's strategy never runs, since
+//                             /user had no cell (#396).
+//   wrap_escalated_cause    : the escalating actor fails with a cause of its
+//                             own instead of the child's (#398; with no
+//                             Escalate, the decider's panic was the cause).
+// They are not modes of this module: a branch on a mode in the step made
+// Apalache about three times slower at 3 steps and five at 5 (#1764).
 module escalate_supervision {
   type Answer = DRestart | DStop | DResume | DEscalate | DPanic
-  type Mode = Fixed | PublishBeforeEscalate | NoUserHook | WrapEscalatedCause
 
   // level: "error" or "warning". source: "c", "p", "user" (/user) or
   // "provider" (LocalActorRefProvider). cause: the failure it reports, named
@@ -76,7 +78,6 @@ module escalate_supervision {
   pure val MaxFailures = 5
   pure val MaxSpawns = 3
 
-  var mode: Mode
   var observed: Observation
   var ghost: Ghost
 
@@ -94,52 +95,50 @@ module escalate_supervision {
     { ...publish(x, level, child, cause), g: { ...x.g, localDecisions: x.g.localDecisions + 1 } }
 
   // A decider that escalates or throws publishes nothing (#395).
-  pure def beforeEscalation(md: Mode, x: World, child: str, cause: str): World =
-    if (md == PublishBeforeEscalate) publish(x, "error", child, cause) else x
+  pure def beforeEscalation(x: World, child: str, cause: str): World = x
 
   // The cause the escalating actor fails with (#398).
-  pure def escalatedCause(md: Mode, escalator: str, cause: str): str =
-    if (md == WrapEscalatedCause) (if (escalator == "p") "pWrap" else "userWrap") else cause
+  pure def escalatedCause(escalator: str, cause: str): str = cause
 
   // p ends with c, and /user's hook runs for p (#396).
-  pure def endTopLevel(md: Mode, x: World): World = {
+  pure def endTopLevel(x: World): World = {
     val ended = { ...x, o: { ...x.o, pAlive: false, cAlive: false }, g: { ...x.g, topLevelEnds: x.g.topLevelEnds + 1 } }
-    if (md == NoUserHook) ended else { ...ended, o: { ...ended.o, hooks: ended.o.hooks.append("p") } }
+    { ...ended, o: { ...ended.o, hooks: ended.o.hooks.append("p") } }
   }
 
   // /user fails: the root guardian logs it and stops /user, which stops p.
-  pure def userFails(md: Mode, x: World, cause: str): World = {
+  pure def userFails(x: World, cause: str): World = {
     val told = { ...publish(x, "error", "provider", "guardian"), g: { ...x.g, guardianFailures: x.g.guardianFailures + 1 } }
     val stopped = logged(told, "error", "user", cause)
-    endTopLevel(md, { ...stopped, o: { ...stopped.o, userDown: true } })
+    endTopLevel({ ...stopped, o: { ...stopped.o, userDown: true } })
   }
 
   // /user decides p's failure. A restart of p stops c in the default
   // preRestart; a resume resumes c with it.
-  pure def userDecides(md: Mode, x: World, cause: str, ud: Answer): World = match ud {
+  pure def userDecides(x: World, cause: str, ud: Answer): World = match ud {
     | DRestart => { val y = logged(x, "error", "p", cause); { ...y, o: { ...y.o, cAlive: false } } }
-    | DStop => endTopLevel(md, logged(x, "error", "p", cause))
+    | DStop => endTopLevel(logged(x, "error", "p", cause))
     | DResume => logged(x, "warning", "p", cause)
     | DEscalate => {
-      val y = beforeEscalation(md, x, "p", cause)
-      userFails(md, y, escalatedCause(md, "user", cause))
+      val y = beforeEscalation(x, "p", cause)
+      userFails(y, escalatedCause("user", cause))
     }
-    | DPanic => userFails(md, raise(beforeEscalation(md, x, "p", cause), "userDecider"), "userDecider")
+    | DPanic => userFails(raise(beforeEscalation(x, "p", cause), "userDecider"), "userDecider")
   }
 
   // p decides c's failure; an escalation fails p, and /user decides.
-  pure def pDecides(md: Mode, x: World, pd: Answer, ud: Answer): World = match pd {
+  pure def pDecides(x: World, pd: Answer, ud: Answer): World = match pd {
     | DRestart => logged(x, "error", "c", "c")
     | DStop => { val y = logged(x, "error", "c", "c"); { ...y, o: { ...y.o, cAlive: false } } }
     | DResume => logged(x, "warning", "c", "c")
-    | DEscalate => userDecides(md, beforeEscalation(md, x, "c", "c"), escalatedCause(md, "p", "c"), ud)
-    | DPanic => userDecides(md, raise(beforeEscalation(md, x, "c", "c"), "pDecider"), "pDecider", ud)
+    | DEscalate => userDecides(beforeEscalation(x, "c", "c"), escalatedCause("p", "c"), ud)
+    | DPanic => userDecides(raise(beforeEscalation(x, "c", "c"), "pDecider"), "pDecider", ud)
   }
 
   pure def countFailure(x: World): World = { ...x, g: { ...x.g, failures: x.g.failures + 1 } }
   pure def countSpawn(x: World): World = { ...x, g: { ...x.g, spawns: x.g.spawns + 1 } }
 
-  action setWorld(x: World): bool = all { observed' = x.o, ghost' = x.g, mode' = mode }
+  action setWorld(x: World): bool = all { observed' = x.o, ghost' = x.g }
 
   val world: World = { o: observed, g: ghost }
   val running: bool = not(observed.userDown)
@@ -149,19 +148,19 @@ module escalate_supervision {
   // c's receive throws.
   action failC(pd: Answer, ud: Answer): bool = all {
     running, observed.cAlive, ghost.failures < MaxFailures,
-    setWorld(pDecides(mode, raise(countFailure(world), "c"), pd, ud)),
+    setWorld(pDecides(raise(countFailure(world), "c"), pd, ud)),
   }
 
   // p's receive throws.
   action failP(ud: Answer): bool = all {
     running, observed.pAlive, ghost.failures < MaxFailures,
-    setWorld(userDecides(mode, raise(countFailure(world), "p"), "p", ud)),
+    setWorld(userDecides(raise(countFailure(world), "p"), "p", ud)),
   }
 
   // system.stop(p).
   action stopP: bool = all {
     running, observed.pAlive,
-    setWorld(endTopLevel(mode, world)),
+    setWorld(endTopLevel(world)),
   }
 
   // /user starts p again under its freed name.
@@ -176,13 +175,10 @@ module escalate_supervision {
     setWorld({ ...countSpawn(world), o: { ...world.o, cAlive: true } }),
   }
 
-  action initWith(md: Mode): bool = all {
-    mode' = md,
+  action init = all {
     observed' = { pAlive: true, cAlive: true, userDown: false, events: [], hooks: [] },
     ghost' = { raised: Set(), localDecisions: 0, guardianFailures: 0, topLevelEnds: 0, failures: 0, spawns: 0 },
   }
-
-  action init = initWith(Fixed)
 
   pure val ANSWERS = Set(DRestart, DStop, DResume, DEscalate, DPanic)
 
@@ -261,16 +257,4 @@ module escalate_supervision {
       .then(failC(DPanic, DPanic))
       .expect(invariant and observed.userDown and observed.hooks == ["p"] and observed.events ==
         [ev("error", "provider", "guardian"), ev("error", "user", "userDecider")])
-
-  // Each broken mode breaks the invariant of its bug.
-  run publishBeforeEscalateIsDetectedTest =
-    initWith(PublishBeforeEscalate).then(failC(DEscalate, DRestart))
-      .expect(not(onlyLocalDecisionsPublish) and observed.events == [ev("error", "c", "c"), ev("error", "p", "c")])
-
-  run noUserHookIsDetectedTest =
-    initWith(NoUserHook).then(stopP).expect(not(everyTopLevelEndRunsTheHook) and observed.hooks == [])
-
-  run wrapEscalatedCauseIsDetectedTest =
-    initWith(WrapEscalatedCause).then(failC(DEscalate, DStop))
-      .expect(not(everyCauseWasRaised) and observed.events == [ev("error", "p", "pWrap")])
 }

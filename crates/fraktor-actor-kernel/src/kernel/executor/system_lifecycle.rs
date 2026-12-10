@@ -19,6 +19,7 @@ use fraktor_actor_kernel_domain::executor::FatalDeliveryState;
 use super::end_stage::EndStage;
 
 /// One of the three built-in guardians.
+use core::mem;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Guardian {
   /// The user guardian, `/user`.
@@ -85,6 +86,17 @@ pub(super) struct SystemLifecycle {
   termination_reserved: bool,
   end_requested: bool,
   terminating_system: bool,
+  // The context that drives the end while `terminating_system` is set, when
+  // the host can name it.
+  drive_context: Option<usize>,
+  // Whether another context gave up a settle while the end was driven.
+  drive_owed: bool,
+  // The context that drives the termination callbacks, when the host can
+  // name it.
+  callbacks_context: Option<usize>,
+  // Whether another context gave up a settle while the termination
+  // callbacks were driven.
+  callbacks_owed: bool,
   fatal_delivery: FatalDeliveryState,
   pending_termination_completion: bool,
   end: Option<EndProgress>,
@@ -111,6 +123,10 @@ impl SystemLifecycle {
       termination_reserved: false,
       end_requested: false,
       terminating_system: false,
+      drive_context: None,
+      drive_owed: false,
+      callbacks_context: None,
+      callbacks_owed: false,
       fatal_delivery: FatalDeliveryState::Idle,
       pending_termination_completion: false,
       end: None,
@@ -136,7 +152,7 @@ impl SystemLifecycle {
       | Guardian::System => &mut self.system_guardian_told,
       | Guardian::Root => &mut self.root_guardian_told,
     };
-    core::mem::replace(told, true)
+    mem::replace(told, true)
   }
 
   /// Returns whether `guardian` is down: it takes no more children or
@@ -166,7 +182,7 @@ impl SystemLifecycle {
   /// Records that the user guardian is asked to stop, and returns whether
   /// this is the first time.
   pub(super) const fn begin_stopping_user_guardian(&mut self) -> bool {
-    !core::mem::replace(&mut self.user_guardian_stopping, true)
+    !mem::replace(&mut self.user_guardian_stopping, true)
   }
 
   /// Returns whether the system guardian has been asked to stop.
@@ -239,14 +255,72 @@ impl SystemLifecycle {
     self.terminating_system
   }
 
-  /// Records that the ordinary end is being driven.
-  pub(super) const fn begin_terminating(&mut self) {
+  /// Records that `context` drives the ordinary end.
+  pub(super) const fn begin_terminating(&mut self, context: Option<usize>) {
     self.terminating_system = true;
+    self.drive_context = context;
+    self.drive_owed = false;
   }
 
   /// Records that the ordinary end is no longer being driven.
   pub(super) const fn end_terminating(&mut self) {
     self.terminating_system = false;
+    self.drive_owed = false;
+  }
+
+  /// Records that `context` gave up a settle because the end is being
+  /// driven. A settle of the driving context itself, made from a call nested
+  /// in its drive, is left to that drive: owing it would make the drive go
+  /// round for as long as the stage waits. A context is the driver's when
+  /// both name the same one, or neither is named: two contexts that can be
+  /// live at once never share a value, and a host that names none has one
+  /// context alone driving the system (`ShardBoundary::reentry_context_id`;
+  /// a `std` host names every thread).
+  pub(super) fn owe_drive(&mut self, context: Option<usize>) {
+    if self.terminating_system && context != self.drive_context {
+      self.drive_owed = true;
+    }
+  }
+
+  /// Lets go of the drive of the ordinary end, and returns whether another
+  /// context gave up a settle while it was driven, so that the driver
+  /// settles once more (#2317).
+  pub(super) const fn finish_drive(&mut self) -> bool {
+    let owed = self.drive_owed;
+    self.end_terminating();
+    owed
+  }
+
+  /// Records that `context` drives the termination callbacks.
+  pub(super) const fn begin_callbacks(&mut self, context: Option<usize>) {
+    self.callbacks_context = context;
+    self.callbacks_owed = false;
+  }
+
+  /// Records that `context` gave up a settle because the termination
+  /// callbacks are being driven (#2336). A settle of the driving context
+  /// itself, made from a call nested in a callback, is left to the drive
+  /// outside the callback, as a callback never moves the end on (#707). A
+  /// context is the driver's as in [`owe_drive`](Self::owe_drive).
+  pub(super) fn owe_callbacks(&mut self, context: Option<usize>) {
+    if context != self.callbacks_context {
+      self.callbacks_owed = true;
+    }
+  }
+
+  /// Lets go of the drive of the termination callbacks, and returns whether
+  /// the context that drove them must settle once more because a settle was
+  /// given up meanwhile (#2336). While the end is driven the debt goes to
+  /// that drive, also when the callbacks ran nested in it, since a settle of
+  /// the driving context itself is left to the drive and would be lost.
+  pub(super) const fn finish_callbacks(&mut self) -> bool {
+    let owed = self.callbacks_owed;
+    self.callbacks_owed = false;
+    if owed && self.terminating_system {
+      self.drive_owed = true;
+      return false;
+    }
+    owed
   }
 
   /// Records a delivery panic that has not reached an executor caller yet.
@@ -299,13 +373,13 @@ impl SystemLifecycle {
   /// Takes a completion left to the outermost call, and returns whether one
   /// was left.
   pub(super) const fn take_deferred_completion(&mut self) -> bool {
-    core::mem::replace(&mut self.pending_termination_completion, false)
+    mem::replace(&mut self.pending_termination_completion, false)
   }
 
   /// Records the first attempt to close the boundary, and returns whether
   /// this is it.
   pub(super) const fn claim_boundary_close(&mut self) -> bool {
-    !core::mem::replace(&mut self.boundary_close_attempted, true)
+    !mem::replace(&mut self.boundary_close_attempted, true)
   }
 
   /// Returns whether the system has tried to close its boundary.
@@ -350,6 +424,6 @@ impl SystemLifecycle {
 
   /// Takes the readiness to close, and returns whether the system was ready.
   pub(super) const fn take_finish_ready(&mut self) -> bool {
-    core::mem::replace(&mut self.finish_ready, false)
+    mem::replace(&mut self.finish_ready, false)
   }
 }

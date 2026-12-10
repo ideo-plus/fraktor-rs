@@ -31,6 +31,9 @@ use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
 
+use crate::kernel::execution_host::catch_unwind;
+use core::any;
+use core::any::TypeId;
 #[derive(Debug, PartialEq, Eq)]
 struct Recorded {
   level: LogLevel,
@@ -52,7 +55,7 @@ impl EventSink for RecordingSink {
       source: event.log_source().to_string(),
       message: event.message().to_string(),
       cause_name: event.cause_name().map(ToString::to_string),
-      cause_is_str: event.cause_type_id() == Some(core::any::TypeId::of::<&'static str>()),
+      cause_is_str: event.cause_type_id() == Some(TypeId::of::<&'static str>()),
     });
   }
 
@@ -124,7 +127,7 @@ fn report_failure_uses_dispatcher_class_name_as_log_source() {
   let (ctx, sink) = context_with_sink(None);
   let cause: Box<dyn Any + Send> = Box::new("TEST");
   ctx.report_failure(Some("plain"));
-  ctx.report_failure_with_cause(Some("TEST"), core::any::type_name::<&'static str>(), Some(cause));
+  ctx.report_failure_with_cause(Some("TEST"), any::type_name::<&'static str>(), Some(cause));
 
   let events = sink.events.lock();
   assert_eq!(events.len(), 2);
@@ -208,7 +211,7 @@ fn double_rejection_reports_dispatcher_error_and_panics() {
   });
   let (ctx, sink) = context_with_sink(Some(factory));
 
-  let result = crate::kernel::execution_host::catch_unwind(|| {
+  let result = catch_unwind(|| {
     ctx.execute(Box::new(|| {}));
   });
   assert!(result.is_err(), "double rejection must panic as Pekko throws RejectedExecutionException");
@@ -235,7 +238,7 @@ fn pool_backed_context_without_boundary_factory_rejects_after_manual_is_gone() {
   let ran = Arc::new(Mutex::new(false));
   let flag = Arc::clone(&ran);
 
-  let result = crate::kernel::execution_host::catch_unwind(|| {
+  let result = catch_unwind(|| {
     ctx.execute(Box::new(move || *flag.lock() = true));
   });
   assert!(result.is_err(), "pool-backed context must reject rather than fall back to inline after drop");

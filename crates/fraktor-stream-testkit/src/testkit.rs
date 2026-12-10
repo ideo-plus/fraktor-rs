@@ -16,18 +16,44 @@
 
 //! Stream testkit probe types mirroring Pekko `org.apache.pekko.stream.testkit`.
 
+mod async_time_chain;
+mod async_time_probe;
+mod async_time_signal;
 mod graph_interpreter_spec_kit;
+mod graph_seq_sink;
+mod graph_sink_probe;
+mod graph_source_probe;
+mod graph_terminal_source;
+mod graph_two_streams_publisher;
+mod graph_two_streams_setup;
+mod graph_vec_source;
 mod interpreter_test_event;
+mod linear_stream_probe;
+mod probe_signal;
 mod publisher_event;
 mod subscriber_event;
 mod test_publisher;
 mod test_sink;
 mod test_subscriber;
+mod upstream_signal;
 
+pub use async_time_chain::AsyncTimeChain;
+pub use async_time_probe::AsyncTimeProbe;
+pub use async_time_signal::AsyncTimeSignal;
 pub use graph_interpreter_spec_kit::GraphInterpreterSpecKit;
+pub use graph_seq_sink::GraphSeqSink;
+pub use graph_sink_probe::GraphSinkProbe;
+pub use graph_source_probe::GraphSourceProbe;
+pub use graph_terminal_source::GraphTerminalSource;
+pub use graph_two_streams_publisher::GraphTwoStreamsPublisher;
+pub use graph_two_streams_setup::GraphTwoStreamsSetup;
+pub use graph_vec_source::GraphVecSource;
 pub use interpreter_test_event::InterpreterTestEvent;
+pub use linear_stream_probe::LinearStreamProbe;
+pub use probe_signal::ProbeSignal;
 pub use publisher_event::PublisherEvent;
 pub use subscriber_event::SubscriberEvent;
 pub use test_publisher::TestPublisher;
 pub use test_sink::TestSink;
 pub use test_subscriber::TestSubscriber;
+pub use upstream_signal::UpstreamSignal;

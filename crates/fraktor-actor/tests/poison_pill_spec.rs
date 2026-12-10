@@ -39,6 +39,7 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn no_message_window() -> Duration {
   Duration::from_millis(100)
 }
@@ -52,11 +53,7 @@ struct RecordingActor {
 }
 
 impl Actor for RecordingActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.received.lock().unwrap().push((*text).to_string());
       let sender = context.sender();

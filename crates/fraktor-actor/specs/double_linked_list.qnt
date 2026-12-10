@@ -17,10 +17,11 @@
 // is violated (the negative control in double_linked_list_test.qnt).
 module double_linked_list_model {
   const IgnoreList: bool
+  const MaxLen: int
 
   pure val Lists: Set[int] = Set(0, 1)
   pure val Values: Set[int] = Set(0, 1, 2)
-  pure val MaxLen: int = 5
+  pure val Positions = 0.to(MaxLen - 1)
 
   type Handle = { list: int, n: int }
   type Link = Nil | To(Handle)
@@ -38,6 +39,7 @@ module double_linked_list_model {
   // Every handle any operation has returned for a new node, and how many.
   var issued: Set[Handle]
   var issueCount: int
+  var reusedHandle: bool
   // Whether the last operation returned the node the ghost semantics names.
   var resultOk: bool
 
@@ -123,11 +125,10 @@ module double_linked_list_model {
     walked.cur
   }
 
-  // Walk the links from the first node (or the last, backward), at most one step
-  // more than the node count, so that a cycle shows up as a too-long walk.
-  pure def walk(s: ListState, d: Dir): List[Handle] = {
+  // One step past MaxLen is enough to distinguish a cycle from a terminated walk.
+  pure def walk(s: ListState, d: Dir): { out: List[Handle], cur: Link } = {
     val start = if (d == Forward) s.first else s.last
-    val walked = range(0, s.nodes.keys().size() + 1).foldl({ out: List(), cur: start }, (acc, _) =>
+    range(0, MaxLen + 1).foldl({ out: List(), cur: start }, (acc, _) =>
       match acc.cur {
         | Nil => acc
         | To(k) =>
@@ -135,17 +136,6 @@ module double_linked_list_model {
             { out: acc.out.append(k), cur: if (d == Forward) s.nodes.get(k).next else s.nodes.get(k).prev }
           else { out: acc.out.append(k), cur: Nil }
       })
-    walked.out
-  }
-
-  pure def remaining(s: ListState, d: Dir): Link = {
-    val start = if (d == Forward) s.first else s.last
-    val walked = range(0, s.nodes.keys().size()).foldl(start, (cur, _) =>
-      match cur {
-        | Nil => Nil
-        | To(k) => if (s.nodes.keys().contains(k)) (if (d == Forward) s.nodes.get(k).next else s.nodes.get(k).prev) else Nil
-      })
-    walked
   }
 
   // --- the ghost order, as Pekko's operations change it -----------------------
@@ -153,9 +143,10 @@ module double_linked_list_model {
   // A ghost entry keeps the handle and the value the operation was asked to
   // store, independently of the links, so that a value stored or read wrong on
   // the links side shows up.
-  pure def holds(g: List[GEntry], h: Handle): bool = g.indices().exists(i => g[i].h == h)
+  pure def holds(g: List[GEntry], h: Handle): bool = g.foldl(false, (found, e) => found or e.h == h)
 
-  pure def indexOf(g: List[GEntry], h: Handle): int = g.indices().filter(i => g[i].h == h).fold(-1, (a, i) => i)
+  pure def indexOf(g: List[GEntry], h: Handle): int =
+    Positions.filter(i => i < g.length() and g[i].h == h).fold(-1, (_, i) => i)
 
   pure def insertAt(g: List[GEntry], i: int, e: GEntry): List[GEntry] =
     g.slice(0, i).append(e).concat(g.slice(i, g.length()))
@@ -184,6 +175,7 @@ module double_linked_list_model {
     ghost' = Lists.mapBy(_ => List()),
     issued' = Set(),
     issueCount' = 0,
+    reusedHandle' = false,
     resultOk' = true,
   }
 
@@ -194,6 +186,7 @@ module double_linked_list_model {
     ghost' = ghost.set(l, g2),
     issued' = issued.union(Set(made.h)),
     issueCount' = issueCount + 1,
+    reusedHandle' = (reusedHandle or issued.contains(made.h)),
     resultOk' = true,
   }
 
@@ -203,6 +196,7 @@ module double_linked_list_model {
     ghost' = ghost.set(l, g2),
     issued' = issued,
     issueCount' = issueCount,
+    reusedHandle' = reusedHandle,
     resultOk' = ok,
   }
 
@@ -214,6 +208,7 @@ module double_linked_list_model {
     ghost' = ghost,
     issued' = issued,
     issueCount' = issueCount,
+    reusedHandle' = reusedHandle,
     resultOk' = false,
   }
 
@@ -233,6 +228,27 @@ module double_linked_list_model {
       ghost.get(l).length() < MaxLen,
       commitNew(l, made, insertAfter(made.s, s.last, keyOf(made.h)), ghost.get(l).append({ h: made.h, v: v })),
     }
+  }
+
+  action lookupNode(l: int, h: Handle): bool = {
+    val s = lists.get(l)
+    val g = ghost.get(l)
+    commitSame(l, s, g, found(s, h) == holds(g, h))
+  }
+
+  // Allocate the first handle in each list, then look up list 1's handle in list 0.
+  // Singleton choices expose the arguments to the Rust driver in the trace.
+  action foreignHandleProbe = any {
+    {
+      nondet l = Set(issueCount).oneOf()
+      nondet v = Set(1 + l).oneOf()
+      all { issueCount < 2, appendValue(l, v) }
+    },
+    {
+      nondet l = Set(0).oneOf()
+      nondet h = Set({ list: 1, n: 0 }).oneOf()
+      all { issueCount == 2, lookupNode(l, h) }
+    },
   }
 
   // `remove(h)` returns the value of the node; it must be the ghost's value.
@@ -341,8 +357,13 @@ module double_linked_list_model {
       appendValue(l, v),
       getEndOrElseInsert(l, d, c, v),
       all {
+        issued != Set(),
+        nondet h = issued.oneOf()
+        lookupNode(l, h),
+      },
+      all {
         g.length() > 0,
-        nondet i = g.indices().oneOf()
+        nondet i = Positions.filter(i => i < g.length()).oneOf()
         any {
           removeNode(l, g[i].h),
           moveToFront(l, g[i].h),
@@ -358,7 +379,7 @@ module double_linked_list_model {
   // The ends are both empty or both set, exactly when the list has no nodes.
   val endsMatchEmptiness: bool = Lists.forall(l => {
     val s = lists.get(l)
-    (s.first == Nil) == (s.nodes.keys().size() == 0) and (s.last == Nil) == (s.nodes.keys().size() == 0)
+    (s.first == Nil) == (s.nodes.keys() == Set()) and (s.last == Nil) == (s.nodes.keys() == Set())
   })
 
   // `n.next == m` exactly when `m.prev == n`; only the first node has no
@@ -382,19 +403,20 @@ module double_linked_list_model {
 
   // Walking forward visits every node once and ends; walking backward is the
   // reverse; both are the ghost order, and the values met on the way are the
-  // ghost's values. The length is the node count.
+  // ghost's values. Every live node must appear in the walk.
   val walksAreTheGhostOrder: bool = Lists.forall(l => {
     val s = lists.get(l)
     val expected = keysOf(ghost.get(l))
-    val walked = walk(s, Forward)
+    val forward = walk(s, Forward)
+    val backward = walk(s, Backward)
     and {
-      walked == expected,
-      walked.foldl(List(), (acc, k) => acc.append(if (s.nodes.keys().contains(k)) s.nodes.get(k).value else -1))
+      forward.out == expected,
+      forward.out.foldl(List(), (acc, k) => acc.append(if (s.nodes.keys().contains(k)) s.nodes.get(k).value else -1))
         == valuesOf(ghost.get(l)),
-      walk(s, Backward) == reverse(expected),
-      remaining(s, Forward) == Nil,
-      remaining(s, Backward) == Nil,
-      s.nodes.keys().size() == ghost.get(l).length(),
+      backward.out == reverse(expected),
+      forward.cur == Nil,
+      backward.cur == Nil,
+      s.nodes.keys() == forward.out.foldl(Set(), (seen, k) => seen.union(Set(k))),
     }
   })
 
@@ -405,7 +427,7 @@ module double_linked_list_model {
     issued.forall(h => found(lists.get(l), h) == holds(ghost.get(l), h)))
 
   // No handle is returned for two new nodes.
-  val handlesAreNeverReused: bool = issued.size() == issueCount
+  val handlesAreNeverReused: bool = not(reusedHandle)
 
   // Every operation returned what the ghost semantics names (the node, and the
   // value for `remove`), and the links and the ghost never disagreed.
@@ -422,7 +444,7 @@ module double_linked_list_model {
 }
 
 module double_linked_list {
-  import double_linked_list_model(IgnoreList = false).*
+  import double_linked_list_model(IgnoreList = false, MaxLen = 5).*
 
   val invariant = inv
 
@@ -431,4 +453,10 @@ module double_linked_list {
       .then(appendValue(0, 1))
       .then(removeNode(0, { list: 0, n: 0 }))
       .expect(inv)
+}
+
+module double_linked_list_bounded {
+  import double_linked_list_model(IgnoreList = false, MaxLen = 2).*
+
+  val invariant = inv
 }

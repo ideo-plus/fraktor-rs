@@ -30,8 +30,11 @@ use crate::kernel::message::Message;
 pub(crate) struct FailedMessage {
   /// The sender of the failed message.
   pub(crate) sender: ActorRef,
-  /// The message whose handling failed.
-  pub(crate) message: Message,
+  /// The message whose handling failed, when retained for `pre_restart`.
+  pub(crate) message: Option<Message>,
+  /// The payload type name of the failed message, always recorded for
+  /// `PreRestartException` diagnostics even when `message` was not retained.
+  pub(crate) message_type: &'static str,
   /// Whether the retained envelope came from a child's system failure.
   pub(crate) is_child_failure: bool,
 }

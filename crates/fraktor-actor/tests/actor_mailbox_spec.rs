@@ -32,7 +32,7 @@ use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection};
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
-  CapacityLimit, DispatchSettings, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics,
+  CapacityLimit, DispatchSettings, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics, PushTimeout,
 };
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{
@@ -46,6 +46,9 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::sync::LockFactory;
 
+use fraktor_actor_kernel::kernel::actor::logging::LoggersSetup;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::mem;
 const DEFAULT: &str = "pekko.actor.default-mailbox";
 const BOUNDED: &str = "pekko.actor.mailbox.bounded-queue-based";
 const UNBOUNDED_DEQUE: &str = "pekko.actor.mailbox.unbounded-deque-based";
@@ -115,11 +118,7 @@ impl<N: QueueNeed> Actor for Recorder<N> {
     N::REQUIREMENT
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Control>() {
       self.received.lock().unwrap().push("control");
     } else if let Some(probe) = message.downcast_ref::<StashProbe>() {
@@ -141,7 +140,7 @@ impl<N: QueueNeed> Actor for Recorder<N> {
 fn fixture() -> DispatchSettings {
   let mut settings = DispatchSettings::new();
   settings
-    .define_mailbox(DEFAULT, MailboxDefinition::bounded(2, 0))
+    .define_mailbox(DEFAULT, MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO))
     .set_mailbox_kind(DEFAULT, MailboxKind::Unbounded)
     .set_dispatcher_mailbox_kind("unbounded", MailboxKind::Unbounded)
     .set_dispatcher_mailbox_kind("bounded-no-requirement", MailboxKind::Bounded)
@@ -152,7 +151,7 @@ fn fixture() -> DispatchSettings {
 
 fn system(settings: DispatchSettings, dispatchers: Dispatchers) -> ActorSystem {
   let setup = ActorSystemSetup::empty().with_setup(settings).with_setup(dispatchers).with_setup(
-    fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+    LoggersSetup::defaults()
       .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
   );
   let system = ActorSystem::with_setup("ActorMailboxSpec", Arc::new(ChannelBoundary::new()), setup);
@@ -182,7 +181,7 @@ fn deliver(system: &mut ActorSystem, actor: &ActorRef, received: &Mutex<Vec<&'st
   actor.tell(Control, actor.clone());
   actor.tell("last", actor.clone());
   system.run_until_idle();
-  std::mem::take(&mut *received.lock().unwrap())
+  mem::take(&mut *received.lock().unwrap())
 }
 
 fn first_dead_letter(system: &mut ActorSystem, actor: &ActorRef, attempts: usize) -> usize {
@@ -495,11 +494,11 @@ fn mailbox_kind(kind: &str) -> Option<MailboxKind> {
 impl SelectionInput {
   fn settings(&self, dispatcher: &str) -> DispatchSettings {
     let mut settings = DispatchSettings::new();
-    for (name, caps) in [("default", &self.default_caps), (self.mailbox.as_str(), &self.mailbox_caps)] {
-      let definition = caps.definition();
-      if definition != MailboxDefinition::default() {
-        settings.define_mailbox(mailbox_id(name), definition);
-      }
+    let default_def = self.default_caps.definition().with_push_timeout(PushTimeout::ZERO);
+    settings.define_mailbox(DEFAULT, default_def);
+    let mailbox_def = self.mailbox_caps.definition();
+    if mailbox_def != MailboxDefinition::default() {
+      settings.define_mailbox(mailbox_id(self.mailbox.as_str()), mailbox_def);
     }
     let definition = self.dispatcher_caps.definition();
     if definition != MailboxDefinition::default() {
@@ -705,7 +704,7 @@ fn mc_bounded() -> MailboxSemantics {
 fn spec_settings() -> DispatchSettings {
   let mut settings = DispatchSettings::new();
   settings
-    .define_mailbox(DEFAULT, MailboxDefinition::bounded(SPEC_CAPACITY, 0))
+    .define_mailbox(DEFAULT, MailboxDefinition::bounded(SPEC_CAPACITY, 0).with_push_timeout(PushTimeout::ZERO))
     .set_mailbox_kind(DEFAULT, MailboxKind::Unbounded);
   for (dispatcher, kind) in [
     ("unbounded-dispatcher", MailboxKind::Unbounded),

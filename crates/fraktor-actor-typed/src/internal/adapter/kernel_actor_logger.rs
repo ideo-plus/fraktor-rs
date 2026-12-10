@@ -23,8 +23,9 @@ use alloc::{
 
 use fraktor_actor_kernel::kernel::{
   actor::{
+    actor_system::WeakActorSystem,
     logging::{ActorLogClass, Debug, Error, Info, LogMarker, Mdc, MdcValue, Warning},
-    supervision::FailureCause,
+    supervision::{ActorError, FailureCause},
     ActorContext as ClassicActorContext,
   },
   event::EventStream,
@@ -44,9 +45,11 @@ const PEKKO_ADDRESS_KEY: &str = "pekkoAddress";
 /// carrying the actor path as `log_source` and `pekkoSource`,
 /// `sourceActorSystem` and `pekkoAddress` in MDC, the actor's
 /// [`ActorLogClass`], and any custom logger name set via
-/// `ActorContext::set_logger_name`.
+/// `ActorContext::set_logger_name`. Describes the panic payload of a failure
+/// through the system, as the system describes the failures it logs.
 pub(crate) struct KernelActorLogger {
   event_stream: Option<EventStream>,
+  system: WeakActorSystem,
   actor_log_class: Option<ActorLogClass>,
   log_source: String,
   system_name: String,
@@ -62,6 +65,7 @@ impl KernelActorLogger {
     let address = path.root().address();
     Self {
       event_stream: classic.event_stream(),
+      system: classic.system(),
       actor_log_class: classic.actor_log_class(),
       log_source: path.to_string(),
       system_name: address.system().to_owned(),
@@ -191,6 +195,10 @@ impl ActorLogger for KernelActorLogger {
       | LogLevel::Debug => self.publish_debug(stream, message, log_marker),
       | LogLevel::Trace => self.publish_trace(stream, message, cause, log_marker),
     }
+  }
+
+  fn describe_failure(&self, error: &ActorError) -> Option<ActorError> {
+    self.system.describe_failure(error)
   }
 
   fn is_enabled(&self, level: LogLevel) -> bool {

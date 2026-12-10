@@ -43,6 +43,10 @@ use crate::kernel::{
   sync::Arc,
 };
 
+use crate::kernel::actor::dispatch_settings::PushTimeout;
+use crate::kernel::actor::supervision::ActorError;
+use core::iter;
+use core::mem;
 const TRACES: &str = include_str!("../../../../fraktor-actor/tests/fixtures/router_mailbox_selection.json");
 const HEAD: &str = "head-dispatcher";
 const ROUTEE: &str = "routee-dispatcher";
@@ -64,11 +68,7 @@ impl<const NEEDS_CONTROL: bool> Actor for MailboxProbe<NEEDS_CONTROL> {
     NEEDS_CONTROL.then_some(MailboxRequirement::ControlAware)
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<GetRoutees>() {
       let sender = context.sender();
       context.tell(&sender, Routees::new(Vec::new()));
@@ -82,11 +82,7 @@ impl<const NEEDS_CONTROL: bool> Actor for MailboxProbe<NEEDS_CONTROL> {
 struct StoppingParent;
 
 impl Actor for StoppingParent {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -133,7 +129,7 @@ impl Input {
       .set_mailbox_kind("bounded-control", MailboxKind::BoundedControlAware)
       .define_mailbox("control-fallback", MailboxDefinition::new(shared_capacity.mailbox_capacity, None))
       .set_mailbox_kind("control-fallback", MailboxKind::BoundedControlAware)
-      .define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(2, 29))
+      .define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(2, 29).with_push_timeout(PushTimeout::ZERO))
       .set_mailbox_kind(DEFAULT_MAILBOX_ID, MailboxKind::BoundedControlAware)
       .set_mailbox_kind(THROWING, MailboxKind::Custom(Arc::new(ThrowingQueues), MailboxSemantics::Unbounded));
     if self.head_needs_control {
@@ -176,11 +172,7 @@ impl Input {
     if self.pool {
       props.with_router(RouterConfig::new(PoolKind::RoundRobin, self.instances).with_router_dispatcher(HEAD))
     } else {
-      props.with_group_router(GroupRouterConfig {
-        kind: GroupKind::RoundRobin,
-        paths: Vec::new(),
-        router_dispatcher: Some(HEAD.into()),
-      })
+      props.with_group_router(GroupRouterConfig::new(GroupKind::RoundRobin, Vec::new()).with_router_dispatcher(HEAD))
     }
   }
 
@@ -257,7 +249,7 @@ fn observe_mailboxes(system: &mut ActorSystem, head: &ActorRef) -> Vec<MailboxOb
       sink.lock().push(String::from(*reply.correlation_id().downcast_ref::<&'static str>().unwrap()));
     }
   });
-  core::iter::once(head.clone())
+  iter::once(head.clone())
     .chain(routees)
     .map(|actor| {
       let (capacity, stash) = Executor::lend(system.executor_for_test(), |executor| executor.capacities_of(&actor));
@@ -268,7 +260,7 @@ fn observe_mailboxes(system: &mut ActorSystem, head: &ActorRef) -> Vec<MailboxOb
       MailboxObservation {
         mailbox_capacity: capacity.bound().unwrap_or_default(),
         stash_capacity: stash.bound().unwrap_or_default(),
-        delivered: core::mem::take(&mut *delivered.lock()),
+        delivered: mem::take(&mut *delivered.lock()),
       }
     })
     .collect()

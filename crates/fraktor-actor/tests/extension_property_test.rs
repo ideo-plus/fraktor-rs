@@ -14,222 +14,205 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-// Property-based tests of the extension registry (the design of #193,
-// docs/design/issue-193-specs.md §5, P1 and P2).
-//
-// These are not ports of Pekko cases and are not counted in the ledger. The
-// inputs come from a fixed-seed SplitMix64, so a failure repeats; every
-// failure message names the seed. The counters travel inside the id
-// values, so trials and parallel tests do not contaminate each other.
+mod support {
+  mod extension_startup_probe;
+  mod split_mix64;
 
+  pub(super) use extension_startup_probe::StartupProbe;
+  pub(super) use split_mix64::SplitMix64;
+}
+
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::actor::extension::{Extension, ExtensionError, ExtensionId, ExtensionStartup};
-
-struct SplitMix64 {
-  state: u64,
-}
-
-impl SplitMix64 {
-  fn new(seed: u64) -> Self {
-    Self { state: seed }
-  }
-
-  fn next_u64(&mut self) -> u64 {
-    self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = self.state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-  }
-
-  fn below(&mut self, bound: usize) -> usize {
-    (self.next_u64() % bound as u64) as usize
-  }
-}
+use fraktor_actor_kernel::kernel::actor::extension::{Extension, ExtensionError, ExtensionId};
+use support::{SplitMix64, StartupProbe};
 
 #[derive(Debug)]
-struct CountingExtension;
+struct Instance;
 
-impl Extension for CountingExtension {}
+impl Extension for Instance {}
 
-/// A succeeding id. The const parameter keeps the id types distinct, so
-/// one system can hold several of them under different keys.
-#[derive(Clone)]
-struct CountingId<const N: usize> {
-  creations: Arc<AtomicUsize>,
+struct CountingId<const ID: u8> {
+  attempts: AtomicUsize,
+  fail_first: bool,
 }
 
-impl<const N: usize> CountingId<N> {
-  fn new() -> Self {
-    Self { creations: Arc::new(AtomicUsize::new(0)) }
-  }
+impl<const ID: u8> ExtensionId for CountingId<ID> {
+  type Ext = Instance;
 
-  fn creations(&self) -> usize {
-    self.creations.load(Ordering::SeqCst)
-  }
-}
-
-impl<const N: usize> ExtensionId for CountingId<N> {
-  type Ext = CountingExtension;
-
-  fn create_extension(&self, _system: &mut ActorSystem) -> Result<CountingExtension, ExtensionError> {
-    self.creations.fetch_add(1, Ordering::SeqCst);
-    Ok(CountingExtension)
+  fn create_extension(&self, _system: &mut ActorSystem) -> Result<Instance, ExtensionError> {
+    let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+    if self.fail_first && attempt == 0 {
+      Err(factory_failure(ID))
+    } else {
+      Ok(Instance)
+    }
   }
 }
 
-#[derive(Debug)]
-struct FailingExtension;
-
-impl Extension for FailingExtension {}
-
-/// A failing id: creation always returns the same error.
-#[derive(Clone)]
-struct FailingId {
-  creations: Arc<AtomicUsize>,
+fn factory_failure(id: u8) -> ExtensionError {
+  ExtensionError::new("PropertyFactoryFailed", id.to_string())
 }
 
-impl FailingId {
-  fn new() -> Self {
-    Self { creations: Arc::new(AtomicUsize::new(0)) }
+struct Slot<const ID: u8> {
+  id: CountingId<ID>,
+  expected: Cached,
+}
+
+enum Cached {
+  Unregistered,
+  Failed,
+  Ready(Arc<Instance>),
+}
+
+impl<const ID: u8> Slot<ID> {
+  fn new(fail_first: bool) -> Self {
+    Self { id: CountingId { attempts: AtomicUsize::new(0), fail_first }, expected: Cached::Unregistered }
   }
 
-  fn creations(&self) -> usize {
-    self.creations.load(Ordering::SeqCst)
+  fn register(&mut self, system: &mut ActorSystem, seed: u64, step: usize) {
+    let actual = system.register_extension(&self.id);
+    self.check_factory_count(true, seed, step);
+    match self.expected {
+      | Cached::Unregistered if self.id.fail_first => {
+        assert_eq!(actual.expect_err("first creation fails"), factory_failure(ID), "seed {seed:#x}, step {step}");
+        self.expected = Cached::Failed;
+      },
+      | Cached::Unregistered => self.expected = Cached::Ready(actual.expect("first creation succeeds")),
+      | Cached::Failed | Cached::Ready(_) => self.check_lookup(actual, seed, step),
+    }
+  }
+
+  fn check(&self, system: &ActorSystem, seed: u64, step: usize) {
+    assert_eq!(
+      system.has_extension(&self.id),
+      matches!(self.expected, Cached::Ready(_)),
+      "registry membership: seed {seed:#x}, step {step}, ID {ID}",
+    );
+    self.check_lookup(system.extension(&self.id), seed, step);
+    self.check_factory_count(!matches!(self.expected, Cached::Unregistered), seed, step);
+  }
+
+  fn check_factory_count(&self, registered: bool, seed: u64, step: usize) {
+    assert_eq!(
+      self.id.attempts.load(Ordering::SeqCst),
+      usize::from(registered),
+      "registry factory count: seed {seed:#x}, step {step}, ID {ID}",
+    );
+  }
+
+  fn check_lookup(&self, actual: Result<Arc<Instance>, ExtensionError>, seed: u64, step: usize) {
+    match (&self.expected, actual) {
+      | (Cached::Ready(first), Ok(actual)) => {
+        assert!(Arc::ptr_eq(first, &actual), "registry identity: seed {seed:#x}, step {step}, ID {ID}");
+      },
+      | (Cached::Failed, Err(error)) => {
+        assert_eq!(error, factory_failure(ID), "registry cached error: seed {seed:#x}, step {step}, ID {ID}");
+      },
+      | (Cached::Unregistered, Err(error)) => {
+        assert_eq!(error.cause_name(), "ExtensionNotRegistered", "seed {seed:#x}, step {step}, ID {ID}");
+      },
+      | (_, other) => panic!("registry result: seed {seed:#x}, step {step}, ID {ID}, returned {other:?}"),
+    }
   }
 }
 
-impl ExtensionId for FailingId {
-  type Ext = FailingExtension;
-
-  fn create_extension(&self, _system: &mut ActorSystem) -> Result<FailingExtension, ExtensionError> {
-    self.creations.fetch_add(1, Ordering::SeqCst);
-    Err(ExtensionError::new("PropertyFailure", "always fails"))
+fn registration_order(rng: &mut SplitMix64) -> Vec<u64> {
+  let mut registrations = vec![0, 1, 1, 2, 2, 3, 3];
+  registrations.extend((0..rng.below(26)).map(|_| rng.below(4)));
+  for index in (1..registrations.len()).rev() {
+    registrations.swap(index, rng.below((index + 1) as u64) as usize);
   }
+  registrations
 }
 
-fn boundary() -> Arc<ChannelBoundary> {
-  Arc::new(ChannelBoundary::new())
-}
-
-// P1: for any sequence of registrations and lookups mixing succeeding and
-// failing ids, each id is created at most once, a succeeding id always
-// returns the same `Arc`, and a failing id always returns an equal `Err`.
 #[test]
 fn mixed_requests_create_at_most_once_and_agree() {
-  for trial in 0..200u64 {
-    let seed = 0x193_0001 + trial;
+  for trial in 0..200 {
+    let seed = 0x1549_0000 + trial;
     let mut rng = SplitMix64::new(seed);
-    let first = CountingId::<1>::new();
-    let second = CountingId::<2>::new();
-    let failing = FailingId::new();
-    let mut system = ActorSystem::new("property-p1", boundary());
-    let mut first_instance: Option<Arc<CountingExtension>> = None;
-    let mut second_instance: Option<Arc<CountingExtension>> = None;
-    let mut failure: Option<ExtensionError> = None;
-
-    let steps = rng.below(33);
-    for _ in 0..steps {
-      match rng.below(6) {
-        | 0 => {
-          let got = system.register_extension(&first).expect("the first id succeeds");
-          match &first_instance {
-            | Some(kept) => assert!(Arc::ptr_eq(kept, &got), "seed {seed}: the first id changed instance"),
-            | None => first_instance = Some(got),
-          }
-        },
-        | 1 => {
-          let got = system.register_extension(&second).expect("the second id succeeds");
-          match &second_instance {
-            | Some(kept) => assert!(Arc::ptr_eq(kept, &got), "seed {seed}: the second id changed instance"),
-            | None => second_instance = Some(got),
-          }
-        },
-        | 2 => {
-          let error = system.register_extension(&failing).expect_err("the failing id fails");
-          match &failure {
-            | Some(kept) => assert_eq!(&error, kept, "seed {seed}: the failing id changed its error"),
-            | None => failure = Some(error),
-          }
-        },
-        | 3 => match (&first_instance, system.extension(&first)) {
-          | (Some(kept), Ok(got)) => assert!(Arc::ptr_eq(kept, &got), "seed {seed}: lookup disagrees"),
-          | (None, Err(_)) => {},
-          | _ => panic!("seed {seed}: lookup of the first id disagrees with registration"),
-        },
-        | 4 => match (&second_instance, system.extension(&second)) {
-          | (Some(kept), Ok(got)) => assert!(Arc::ptr_eq(kept, &got), "seed {seed}: lookup disagrees"),
-          | (None, Err(_)) => {},
-          | _ => panic!("seed {seed}: lookup of the second id disagrees with registration"),
-        },
-        | _ => match (&failure, system.extension(&failing)) {
-          | (Some(kept), Err(error)) => assert_eq!(&error, kept, "seed {seed}: lookup changed the failure"),
-          | (None, Err(_)) => {},
-          | _ => panic!("seed {seed}: lookup of the failing id disagrees with registration"),
-        },
+    let mut system = ActorSystem::new("extension-registry-property", Arc::new(ChannelBoundary::new()));
+    let mut first = Slot::<1>::new(false);
+    let mut second = Slot::<2>::new(true);
+    let mut third = Slot::<3>::new(rng.below(2) != 0);
+    first.check(&system, seed, 0);
+    second.check(&system, seed, 0);
+    third.check(&system, seed, 0);
+    for (index, id) in registration_order(&mut rng).into_iter().enumerate() {
+      let step = index + 1;
+      match id {
+        | 0 => (),
+        | 1 => first.register(&mut system, seed, step),
+        | 2 => second.register(&mut system, seed, step),
+        | 3 => third.register(&mut system, seed, step),
+        | _ => panic!("unknown generated extension ID {id}"),
       }
+      first.check(&system, seed, step);
+      second.check(&system, seed, step);
+      third.check(&system, seed, step);
     }
-
-    assert_eq!(first.creations(), usize::from(first_instance.is_some()), "seed {seed}: first creations");
-    assert_eq!(second.creations(), usize::from(second_instance.is_some()), "seed {seed}: second creations");
-    assert_eq!(failing.creations(), usize::from(failure.is_some()), "seed {seed}: failing creations");
-    assert_eq!(system.has_extension(&first), first_instance.is_some(), "seed {seed}");
-    assert_eq!(system.has_extension(&second), second_instance.is_some(), "seed {seed}");
-    assert!(!system.has_extension(&failing), "seed {seed}");
-
-    system.terminate();
   }
 }
 
-// P2: for any startup list of succeeding ids with any duplication, each
-// listed id is created exactly once, and `has_extension` is true exactly
-// for the ids that appeared in the list.
-#[test]
-fn startup_lists_create_each_listed_id_once() {
-  for trial in 0..200u64 {
-    let seed = 0x193_0002 + trial;
-    let mut rng = SplitMix64::new(seed);
-    let first = CountingId::<1>::new();
-    let second = CountingId::<2>::new();
-    let absent = CountingId::<3>::new();
+fn startup_columns(rng: &mut SplitMix64, trial: u64) -> (Vec<u8>, Vec<u8>) {
+  let mut column = || (0..rng.below(13)).map(|_| [1, 3, 4][rng.below(3) as usize]).collect::<Vec<_>>();
+  let (mut library, mut listed) = (column(), column());
+  if trial % 4 == 1 {
+    library.push(1);
+    listed.push(1);
+  }
+  let failing_column = match trial % 3 {
+    | 0 => return (library, listed),
+    | 1 => &mut library,
+    | _ => &mut listed,
+  };
+  let index = rng.below(failing_column.len() as u64 + 1) as usize;
+  failing_column.insert(index, 2);
+  (library, listed)
+}
 
-    let mut startup = ExtensionStartup::new();
-    let mut listed_first = false;
-    let mut listed_second = false;
-    let steps = rng.below(33);
-    for _ in 0..steps {
-      match rng.below(4) {
-        | 0 => {
-          startup = startup.extension(first.clone());
-          listed_first = true;
-        },
-        | 1 => {
-          startup = startup.extension(second.clone());
-          listed_second = true;
-        },
-        | 2 => {
-          startup = startup.library_extension(first.clone());
-          listed_first = true;
-        },
-        | _ => {
-          startup = startup.library_extension(second.clone());
-          listed_second = true;
-        },
-      }
+fn expected_startup(library: &[u8], listed: &[u8]) -> Vec<u8> {
+  let mut visiting = BTreeSet::new();
+  let mut attempted = Vec::new();
+  for &id in library.iter().chain(listed) {
+    if visiting.insert(id) {
+      attempted.push(id);
     }
+    if id == 2 {
+      break;
+    }
+  }
+  attempted
+}
 
-    let mut system = ActorSystem::with_extensions("property-p2", boundary(), startup).expect("startup succeeds");
-    assert_eq!(first.creations(), usize::from(listed_first), "seed {seed}: first creations");
-    assert_eq!(second.creations(), usize::from(listed_second), "seed {seed}: second creations");
-    assert_eq!(absent.creations(), 0, "seed {seed}: the absent id was created");
-    assert_eq!(system.has_extension(&first), listed_first, "seed {seed}");
-    assert_eq!(system.has_extension(&second), listed_second, "seed {seed}");
-    assert!(!system.has_extension(&absent), "seed {seed}");
-
-    system.terminate();
+#[test]
+fn startup_columns_deduplicate_and_stop_at_first_failure() {
+  for trial in 0..200 {
+    let seed = 0x1549_0100 + trial;
+    let mut rng = SplitMix64::new(seed);
+    let (library, listed) = startup_columns(&mut rng, trial);
+    let expected = expected_startup(&library, &listed);
+    let failed = expected.contains(&2);
+    let probe = StartupProbe::default();
+    let result = ActorSystem::with_extensions(
+      "extension-startup-property",
+      Arc::new(ChannelBoundary::new()),
+      probe.plan(&library, &listed),
+    );
+    assert_eq!(probe.attempts(), expected, "startup attempts: seed {seed:#x}, library {library:?}, listed {listed:?}");
+    assert_eq!(result.is_err(), failed, "startup result: seed {seed:#x}, library {library:?}, listed {listed:?}");
+    assert_eq!(
+      probe.terminated(),
+      failed,
+      "startup termination: seed {seed:#x}, library {library:?}, listed {listed:?}",
+    );
+    match result {
+      | Ok(system) => probe.assert_membership(&system, &expected),
+      | Err(error) => assert_eq!(error, StartupProbe::failure(), "seed {seed:#x}"),
+    }
   }
 }

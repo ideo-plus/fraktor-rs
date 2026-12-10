@@ -424,10 +424,9 @@ module async_island_boundary {
   action enqueueAndProcessShortCircuit: bool = all {
     phase == 1,
     not(actorStopped),
-    shortCircuitLen < 2,
-    currentLimit > 0,
-    val nextLimit = currentLimit - 1
-    val nextLen = shortCircuitLen + 1
+    shortCircuitLen < 4,
+    val nextLimit = if (currentLimit > 0) currentLimit - 1 else 0
+    val nextLen = if (currentLimit > 0) shortCircuitLen else shortCircuitLen + 1
     all {
       phase' = phase,
       globalOffset' = globalOffset,
@@ -445,7 +444,7 @@ module async_island_boundary {
       actorStopped' = actorStopped,
       abruptStop' = abruptStop,
       abortedShells' = abortedShells,
-      currentLimit' = if (nextLen == 0) 2 else nextLimit,
+      currentLimit' = nextLimit,
       shortCircuitLen' = nextLen,
       resumePending' = if (nextLimit == 0 and nextLen > 0) true else resumePending,
       batchBuffered' = batchBuffered,
@@ -487,7 +486,7 @@ module async_island_boundary {
       actorStopped' = actorStopped,
       abruptStop' = abruptStop,
       abortedShells' = abortedShells,
-      currentLimit' = if (nextLen == 0) 2 else nextLimit,
+      currentLimit' = nextLimit,
       shortCircuitLen' = nextLen,
       resumePending' = if (nextLimit == 0 and nextLen > 0) true else resumePending,
       batchBuffered' = batchBuffered,
@@ -524,9 +523,9 @@ module async_island_boundary {
     actorStopped' = actorStopped,
     abruptStop' = abruptStop,
     abortedShells' = abortedShells,
-    currentLimit' = 2,
-    shortCircuitLen' = if (shortCircuitLen > 0) shortCircuitLen - 1 else 0,
-    resumePending' = false,
+    currentLimit' = if (shortCircuitLen < 2) 2 - shortCircuitLen else 0,
+    shortCircuitLen' = if (shortCircuitLen < 2) 0 else shortCircuitLen - 2,
+    resumePending' = shortCircuitLen > 2,
     batchBuffered' = batchBuffered,
     batchDemand' = batchDemand,
     batchFailed' = batchFailed,
@@ -637,7 +636,7 @@ module async_island_boundary {
     shortCircuitLen' = shortCircuitLen,
     resumePending' = resumePending,
     batchBuffered' = 0,
-    batchDemand' = 0,
+    batchDemand' = batchDemand,
     batchFailed' = true,
     emittedAfterFail' = emittedAfterFail,
     overDelivered' = overDelivered,
@@ -670,8 +669,8 @@ module async_island_boundary {
     abruptStop' = true,
     abortedShells' = activeShells + newShells,
     currentLimit' = currentLimit,
-    shortCircuitLen' = shortCircuitLen,
-    resumePending' = resumePending,
+    shortCircuitLen' = 0,
+    resumePending' = false,
     batchBuffered' = batchBuffered,
     batchDemand' = batchDemand,
     batchFailed' = batchFailed,
@@ -965,17 +964,20 @@ module async_island_boundary {
 
   // --- Witness runs ---
 
+  action probeFailedBatch = all { phase == 1, batchFailed, idle }
+
   run islandNestingAndWiringLocalityTest =
     init
       .then(wireInSlot)
       .then(wireOutSameIsland)
       .then(enterIsland)
       .then(wireInSlot)
+      .then(wireOutSameIsland)
       .then(wireOutCrossIsland)
       .then(exitIsland)
       .then(wireInSlot)
       .then(startIslandActor)
-      .then(all { assert(invariant), assert(parentLocalSlots == 2), assert(parentSkipped == 1), assert(islandActorStarted), idle })
+      .expect(invariant and parentLocalSlots == 2 and parentSkipped == 1 and islandActorStarted)
 
   run subfusedShellShortCircuitAndBatchTest =
     init
@@ -984,26 +986,41 @@ module async_island_boundary {
       .then(finishShellReg)
       .then(enqueueAndProcessShortCircuit)
       .then(enqueueAndProcessShortCircuit)
-      .then(all { assert(invariant), assert(resumePending), handleResume })
-      .then(drainShortCircuitStep)
+      .then(enqueueAndProcessShortCircuit)
+      .then(enqueueAndProcessShortCircuit)
+      .then(enqueueAndProcessShortCircuit)
+      .expect(invariant and resumePending and shortCircuitLen == 3)
+      .then(handleResume)
+      .expect(invariant and resumePending and shortCircuitLen == 1)
+      .then(handleResume)
+      .expect(invariant and not(resumePending) and shortCircuitLen == 0 and currentLimit == 1)
+      .then(receiveAndDrainBatch)
       .then(receiveAndDrainBatch)
       .then(deliverFromBatch)
       .then(failBatchBoundary)
+      .then(probeFailedBatch)
       .then(completeShell)
-      .then(all { assert(invariant), assert(not(actorStopped)), completeShell })
-      .then(all { assert(invariant), assert(actorStopped), idle })
+      .expect(invariant and not(actorStopped))
+      .then(completeShell)
+      .expect(invariant and actorStopped)
 
   run abruptStopShutdownAndDetacherTest =
     init
       .then(detacherReceiveElem)
       .then(detacherUpstreamComplete)
-      .then(all { assert(invariant), assert(not(detacherCompleted)), detacherDownstreamPull })
-      .then(all { assert(invariant), assert(detacherCompleted), startIslandActor })
+      .expect(invariant and not(detacherCompleted))
+      .then(detacherDownstreamPull)
+      .expect(invariant and detacherCompleted)
+      .then(startIslandActor)
       .then(registerSubShell)
+      .then(enqueueAndProcessShortCircuit)
+      .then(enqueueAndProcessShortCircuit)
+      .then(enqueueAndProcessShortCircuit)
+      .expect(invariant and resumePending)
       .then(actorPostStop)
       .then(shutdownMaterializer)
       .then(attemptMaterializeAfterShutdown)
-      .then(all { assert(invariant), assert(abortedShells == 2), assert(matRejected), idle })
+      .expect(invariant and abortedShells == 2 and matRejected and shortCircuitLen == 0 and not(resumePending))
 
   // --- Negative control runs (mutants) ---
 

@@ -38,9 +38,29 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
+use crate::kernel::actor::actor_path::RootActorPath;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::actor_system::ActorSystem;
+use crate::kernel::actor::address::Address;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::logging::EventSink;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::logging::LogEvent;
+use crate::kernel::actor::supervision::ActorError;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::test_support::DeadLetterKind;
+use crate::kernel::actor::ActorContext;
 /// The kind of a system message, without the handles inside it, so the
 /// comparisons below do not need `SystemMessage: PartialEq` (which the enum
 /// does not derive).
+#[cfg(feature = "test-support")]
+use core::any::Any;
+#[cfg(feature = "test-support")]
+use std::sync::atomic::AtomicBool;
+#[cfg(feature = "test-support")]
+use std::sync::atomic::AtomicUsize;
+#[cfg(feature = "test-support")]
+use std::sync::atomic::Ordering;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
   Create,
@@ -96,18 +116,14 @@ fn read_report(message: &Message) -> Option<Routed> {
 struct Sink;
 
 impl Actor for Sink {
-  fn receive(
-    &mut self,
-    _context: &mut crate::kernel::actor::ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
 
 fn new_executor() -> Executor {
-  let address = crate::kernel::actor::address::Address::new("pekko", "DeadLettersSharedTest");
-  let root = crate::kernel::actor::actor_path::RootActorPath::new(address);
+  let address = Address::new("pekko", "DeadLettersSharedTest");
+  let root = RootActorPath::new(address);
   Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()))
 }
 
@@ -353,18 +369,18 @@ fn identify_is_not_suppressed_and_replies_none_across_dead_letter_routes() {
 #[cfg(feature = "test-support")]
 #[derive(Default)]
 struct CountingSink {
-  dead_letters: std::sync::atomic::AtomicUsize,
+  dead_letters: AtomicUsize,
 }
 
 #[cfg(feature = "test-support")]
-impl crate::kernel::actor::logging::EventSink for CountingSink {
-  fn publish(&self, _event: &dyn crate::kernel::actor::logging::LogEvent) {}
+impl EventSink for CountingSink {
+  fn publish(&self, _event: &dyn LogEvent) {}
 
-  fn publish_dead_letter(&self, _dead_letter: &DeadLetter, _kind: crate::kernel::actor::test_support::DeadLetterKind) {
-    self.dead_letters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+  fn publish_dead_letter(&self, _dead_letter: &DeadLetter, _kind: DeadLetterKind) {
+    self.dead_letters.fetch_add(1, Ordering::SeqCst);
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }
@@ -375,14 +391,14 @@ impl crate::kernel::actor::logging::EventSink for CountingSink {
 struct ReenteringSink {
   owner: Arc<DeadLettersShared>,
   dead_letters: ActorRef,
-  dropped: Arc<std::sync::atomic::AtomicBool>,
+  dropped: Arc<AtomicBool>,
 }
 
 #[cfg(feature = "test-support")]
-impl crate::kernel::actor::logging::EventSink for ReenteringSink {
-  fn publish(&self, _event: &dyn crate::kernel::actor::logging::LogEvent) {}
+impl EventSink for ReenteringSink {
+  fn publish(&self, _event: &dyn LogEvent) {}
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }
@@ -391,7 +407,7 @@ impl crate::kernel::actor::logging::EventSink for ReenteringSink {
 impl Drop for ReenteringSink {
   fn drop(&mut self) {
     self.owner.route_at_dead_letters(Message::new("from drop"), self.dead_letters.clone(), &self.dead_letters);
-    self.dropped.store(true, std::sync::atomic::Ordering::SeqCst);
+    self.dropped.store(true, Ordering::SeqCst);
   }
 }
 
@@ -404,7 +420,7 @@ fn replacing_the_event_sink_drops_the_old_one_outside_the_lock() {
   let mut executor = new_executor();
   let (shared, _bus, (dead_events, _suppressed_events)) = shared_with_dead_letter_buckets(&mut executor);
   let dead_letters = executor.dead_letters();
-  let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let dropped = Arc::new(AtomicBool::new(false));
   shared.set_event_sink(Arc::new(ReenteringSink {
     owner: shared.clone(),
     dead_letters: dead_letters.clone(),
@@ -429,8 +445,7 @@ fn replacing_the_event_sink_drops_the_old_one_outside_the_lock() {
 #[cfg(feature = "test-support")]
 #[test]
 fn dropping_the_system_and_its_handles_releases_the_event_sink() {
-  let system =
-    crate::kernel::actor::actor_system::ActorSystem::new("DeadLettersSinkLeakSpec", Arc::new(ChannelBoundary::new()));
+  let system = ActorSystem::new("DeadLettersSinkLeakSpec", Arc::new(ChannelBoundary::new()));
   let sink = Arc::new(CountingSink::default());
   let weak = Arc::downgrade(&sink);
   system.set_event_sink(sink.clone());

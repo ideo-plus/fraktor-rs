@@ -25,6 +25,7 @@ use fraktor_actor_port::dns::ResolvConf;
 ///
 /// Mirrors the original's `search-domains` key, which is either the string
 /// `"default"`, a single domain, or a list of domains.
+use alloc::vec;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SearchDomainsSetting {
   /// Use the search list from the host's `resolv.conf`.
@@ -48,7 +49,7 @@ impl SearchDomainsSetting {
   pub(crate) fn resolve(&self, resolv_conf: Option<&ResolvConf>) -> Vec<String> {
     match self {
       | Self::Default => resolv_conf.map_or_else(Vec::new, |conf| conf.search().to_vec()),
-      | Self::Single(text) => alloc::vec![text.clone()],
+      | Self::Single(text) => vec![text.clone()],
       | Self::List(texts) => texts.clone(),
     }
   }

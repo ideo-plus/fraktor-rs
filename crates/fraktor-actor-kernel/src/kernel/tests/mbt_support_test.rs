@@ -46,13 +46,20 @@ use quint_connect::{
 };
 use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 
+use core::fmt;
+use core::result;
+use std::collections::hash_map::RandomState;
+use std::env;
+use std::fs;
+use std::io;
+use std::path;
 fn fresh_random_seed() -> String {
-  let seed = (std::collections::hash_map::RandomState::new().hash_one(0_u64) & 0xffff_ffff) as u32;
+  let seed = (RandomState::new().hash_one(0_u64) & 0xffff_ffff) as u32;
   format!("0x{seed:x}")
 }
 
 fn resolve_seed(default_seed: &str) -> String {
-  match std::env::var("QUINT_SEED") {
+  match env::var("QUINT_SEED") {
     | Ok(value) if value.eq_ignore_ascii_case("random") => fresh_random_seed(),
     | Ok(value) if !value.is_empty() => value,
     | _ => default_seed.to_string(),
@@ -112,8 +119,7 @@ pub(crate) struct ModelEntry {
 impl ModelEntry {
   pub(crate) fn new(model: &str, main: &str, params: &str, mutation: Option<(&str, &str)>) -> Self {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let source =
-      std::fs::read_to_string(format!("../../crates/fraktor-actor/specs/{model}.qnt")).expect("read the model");
+    let source = fs::read_to_string(format!("../../crates/fraktor-actor/specs/{model}.qnt")).expect("read the model");
     let text = match mutation {
       | Some((from, to)) => {
         assert_eq!(source.matches(from).count(), 1, "the mutation names one place in {model}.qnt");
@@ -121,15 +127,15 @@ impl ModelEntry {
       },
       | None => source,
     };
-    let dir = std::env::temp_dir().join(format!(
+    let dir = env::temp_dir().join(format!(
       "fraktor-actor-mbt-{}-{model}-{}",
       std::process::id(),
       NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::create_dir_all(&dir).expect("create the model directory");
-    std::fs::write(dir.join(format!("{model}.qnt")), text).expect("copy the model");
+    fs::create_dir_all(&dir).expect("create the model directory");
+    fs::write(dir.join(format!("{model}.qnt")), text).expect("copy the model");
     let entry = dir.join("entry.qnt");
-    std::fs::write(&entry, format!("module {main} {{\n  import {model}_model({params}).* from \"./{model}\"\n}}\n"))
+    fs::write(&entry, format!("module {main} {{\n  import {model}_model({params}).* from \"./{model}\"\n}}\n"))
       .expect("write the entry module");
     let spec = entry.to_str().expect("a UTF-8 temporary path").to_string();
     Self { dir, spec }
@@ -142,7 +148,7 @@ impl ModelEntry {
 
 impl Drop for ModelEntry {
   fn drop(&mut self) {
-    let _ = std::fs::remove_dir_all(&self.dir);
+    let _ = fs::remove_dir_all(&self.dir);
   }
 }
 
@@ -172,24 +178,51 @@ pub(crate) fn assert_rejects_mutants<D: Driver>(
   mutants: &[TraceMutant<'_, D::State>],
   driver: impl Fn() -> D,
 ) {
+  let unfixed: Vec<_> = mutants.iter().map(|mutant| (mutant, None)).collect();
+  reject_each_mutant(test_name, spec, main, (seed, max_samples, max_steps), &unfixed, driver);
+}
+
+/// [`assert_rejects_mutants`] for a spec whose traces each mutant breaks at a
+/// known action: each mutant names, beside the difference, the action after
+/// which the replay first differs from the model.
+pub(crate) fn assert_rejects_mutants_at<D: Driver>(
+  test_name: &str,
+  spec: &str,
+  main: Option<&str>,
+  bounds: (&str, usize, usize),
+  mutants: &[(TraceMutant<'_, D::State>, &str)],
+  driver: impl Fn() -> D,
+) {
+  let fixed: Vec<_> = mutants.iter().map(|(mutant, at)| (mutant, Some(*at))).collect();
+  reject_each_mutant(test_name, spec, main, bounds, &fixed, driver);
+}
+
+fn reject_each_mutant<D: Driver>(
+  test_name: &str,
+  spec: &str,
+  main: Option<&str>,
+  (seed, max_samples, max_steps): (&str, usize, usize),
+  mutants: &[(&TraceMutant<'_, D::State>, Option<&str>)],
+  driver: impl Fn() -> D,
+) {
   static NEXT: AtomicUsize = AtomicUsize::new(0);
-  let source = std::fs::read_to_string(spec).expect("read the spec");
-  let file = std::path::Path::new(spec).file_name().expect("a spec file").to_owned();
-  assert_all_rejected(mutants.iter().map(|&TraceMutant { name, from, to, differs }| {
+  let source = fs::read_to_string(spec).expect("read the spec");
+  let file = path::Path::new(spec).file_name().expect("a spec file").to_owned();
+  assert_all_rejected(mutants.iter().map(|&(&TraceMutant { name, from, to, differs }, at)| {
     assert_eq!(source.matches(from).count(), 1, "the {name} mutation names one place in {spec}");
-    let dir = std::env::temp_dir().join(format!(
+    let dir = env::temp_dir().join(format!(
       "fraktor-actor-mutant-{}-{name}-{}",
       std::process::id(),
       NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::create_dir_all(&dir).expect("create the mutant directory");
+    fs::create_dir_all(&dir).expect("create the mutant directory");
     let path = dir.join(&file);
-    std::fs::write(&path, source.replacen(from, to, 1)).expect("write the mutant");
+    fs::write(&path, source.replacen(from, to, 1)).expect("write the mutant");
     let path = path.to_str().expect("a UTF-8 temporary path");
-    let verdict = rejected_as_named(&format!("{test_name} {name}"), driver(), None, differs, |observed| {
+    let verdict = rejected_as_named(&format!("{test_name} {name}"), driver(), at, differs, |observed| {
       replay_mbt(&format!("{test_name} {name}"), path, main, seed, max_samples, max_steps, observed)
     });
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     verdict
   }));
 }
@@ -278,13 +311,13 @@ pub(crate) struct ObservedState<D: Driver> {
 }
 
 impl<D: Driver> Debug for ObservedState<D> {
-  fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     self.state.fmt(f)
   }
 }
 
 impl<'de, D: Driver> Deserialize<'de> for ObservedState<D> {
-  fn deserialize<De: Deserializer<'de>>(deserializer: De) -> core::result::Result<Self, De::Error> {
+  fn deserialize<De: Deserializer<'de>>(deserializer: De) -> result::Result<Self, De::Error> {
     D::State::deserialize(deserializer).map(|state| Self { state, observation: None })
   }
 }
@@ -327,7 +360,7 @@ pub(crate) fn rejected_as_named<D: Driver>(
   at: Option<&str>,
   differs: fn(&D::State, &D::State) -> bool,
   replay: impl FnOnce(ObservedDriver<D>) -> Result,
-) -> core::result::Result<(), String> {
+) -> result::Result<(), String> {
   let observation = Rc::new(RefCell::new(Observation { action: String::new(), differs, divergence: None }));
   let result = replay(ObservedDriver { driver, observation: observation.clone() });
   let divergence = observation.borrow_mut().divergence.take();
@@ -350,8 +383,8 @@ pub(crate) fn rejected_as_named<D: Driver>(
 
 /// Asserts that each negative control was rejected as it names, listing every
 /// one that was not.
-pub(crate) fn assert_all_rejected(verdicts: impl IntoIterator<Item = core::result::Result<(), String>>) {
-  let failures: Vec<String> = verdicts.into_iter().filter_map(core::result::Result::err).collect();
+pub(crate) fn assert_all_rejected(verdicts: impl IntoIterator<Item = result::Result<(), String>>) {
+  let failures: Vec<String> = verdicts.into_iter().filter_map(result::Result::err).collect();
   assert!(failures.is_empty(), "the implementation does not reject these controls as named:\n{}", failures.join("\n"));
 }
 
@@ -367,18 +400,18 @@ pub(crate) fn assert_rejects_run_mutants<D: Driver>(
   driver: impl Fn() -> D,
 ) {
   static NEXT: AtomicUsize = AtomicUsize::new(0);
-  let source = std::fs::read_to_string(spec).expect("read the spec");
-  let file = std::path::Path::new(spec).file_name().expect("a spec file").to_owned();
+  let source = fs::read_to_string(spec).expect("read the spec");
+  let file = path::Path::new(spec).file_name().expect("a spec file").to_owned();
   assert_all_rejected(mutants.iter().map(|&RunMutant { name, from, to, run, at, differs }| {
     assert_eq!(source.matches(from).count(), 1, "the {name} mutation names one place in {spec}");
-    let dir = std::env::temp_dir().join(format!(
+    let dir = env::temp_dir().join(format!(
       "fraktor-actor-run-mutant-{}-{name}-{}",
       std::process::id(),
       NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::create_dir_all(&dir).expect("create the mutant directory");
+    fs::create_dir_all(&dir).expect("create the mutant directory");
     let path = dir.join(&file);
-    std::fs::write(&path, without_expects(&source.replacen(from, to, 1))).expect("write the mutant");
+    fs::write(&path, without_expects(&source.replacen(from, to, 1))).expect("write the mutant");
     let config = Config {
       test_name: format!("{run} {name}"),
       gen_config: TestConfig {
@@ -391,7 +424,7 @@ pub(crate) fn assert_rejects_run_mutants<D: Driver>(
     };
     let verdict =
       rejected_as_named(&format!("{run} {name}"), driver(), Some(at), differs, |observed| run_test(observed, config));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     verdict
   }));
 }
@@ -426,14 +459,12 @@ pub(crate) fn run_mbt_with_step<D: Driver>(
 }
 
 pub(crate) fn pick_i64(step: &Step, name: &str) -> Result<i64> {
-  let pick =
-    step.nondet_picks.get(name).ok_or_else(|| std::io::Error::other(format!("missing nondet pick `{name}`")))?;
+  let pick = step.nondet_picks.get(name).ok_or_else(|| io::Error::other(format!("missing nondet pick `{name}`")))?;
   Ok(i64::deserialize(pick.clone())?)
 }
 
 pub(crate) fn pick_bool(step: &Step, name: &str) -> Result<bool> {
-  let pick =
-    step.nondet_picks.get(name).ok_or_else(|| std::io::Error::other(format!("missing nondet pick `{name}`")))?;
+  let pick = step.nondet_picks.get(name).ok_or_else(|| io::Error::other(format!("missing nondet pick `{name}`")))?;
   Ok(bool::deserialize(pick.clone())?)
 }
 
@@ -442,7 +473,6 @@ pub(crate) fn pick_enum<T: DeserializeOwned>(step: &Step, name: &str) -> Result<
 }
 
 pub(crate) fn pick_value<T: DeserializeOwned>(step: &Step, name: &str) -> Result<T> {
-  let pick =
-    step.nondet_picks.get(name).ok_or_else(|| std::io::Error::other(format!("missing nondet pick `{name}`")))?;
+  let pick = step.nondet_picks.get(name).ok_or_else(|| io::Error::other(format!("missing nondet pick `{name}`")))?;
   Ok(T::deserialize(pick.clone())?)
 }

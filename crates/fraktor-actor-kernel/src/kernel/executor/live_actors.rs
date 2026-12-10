@@ -14,9 +14,10 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The actor tree of a system, keyed by path and parent path, for
+//! The actor tree of a system, walked from the root by element name, for
 //! thread-safe child lookups and sender-thread selection resolution.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
@@ -37,6 +38,7 @@ use fraktor_actor_port::sync::LockFactory;
 mod tests;
 
 /// The smallest size of the `/temp` table at which a registration sweeps it.
+use core::mem;
 #[cfg(feature = "blocking-api")]
 const TEMP_SWEEP_MIN: usize = 64;
 
@@ -177,10 +179,45 @@ impl ChildList {
   }
 }
 
+/// The records at one actor path.
+///
+/// Pekko keeps no table of every path: a lookup walks from the root through
+/// each cell's children by name (`ActorRefProvider.scala:636-663`, `ActorRef.scala:400-420`,
+/// `dungeon/ChildrenContainer.scala:120`). The tree walks the same way, one
+/// element name at a time, so that no record is found by the rendered path.
+#[derive(Default)]
+struct TreeNode {
+  /// The incarnation exact path lookup finds at this path.
+  live: Option<ActorRef>,
+  /// The children registered with this path as their parent.
+  list: Option<Box<ChildList>>,
+  /// The nodes one element below this one, by element name.
+  below: BTreeMap<String, TreeNode>,
+}
+
+impl TreeNode {
+  /// Returns the node one element below named `name`, adding it when it is
+  /// not there.
+  fn below_mut(&mut self, name: &str) -> &mut TreeNode {
+    if !self.below.contains_key(name) {
+      self.below.insert(name.to_string(), TreeNode::default());
+    }
+    self.below.get_mut(name).expect("the node below was just inserted")
+  }
+
+  fn list_mut(&mut self) -> &mut ChildList {
+    self.list.get_or_insert_with(Box::default)
+  }
+
+  fn is_empty(&self) -> bool {
+    self.live.is_none() && self.list.is_none() && self.below.is_empty()
+  }
+}
+
 #[derive(Default)]
 struct ActorTreeState {
-  by_path: BTreeMap<String, ActorRef>,
-  children: BTreeMap<String, ChildList>,
+  /// The root of each system the tree holds paths of, with the nodes below.
+  roots: Vec<(ActorPath, TreeNode)>,
   /// The temporary actors under `/temp`, by name, as the children of
   /// Pekko's `VirtualPathContainer` (`ActorRef.scala:735-805`). Held weakly:
   /// a reply address that no handle reaches any more can take no reply.
@@ -191,15 +228,92 @@ struct ActorTreeState {
 }
 
 impl ActorTreeState {
+  /// Returns the node at `path`, walking from its root by element name.
+  fn node(&self, path: &ActorPath) -> Option<&TreeNode> {
+    match path.parent_and_name() {
+      | None => self.roots.iter().find(|(root, _)| root == path).map(|(_, node)| node),
+      | Some((parent, name)) => self.node(parent)?.below.get(name),
+    }
+  }
+
+  /// Returns the node at `path`, adding it and the nodes above it when they
+  /// are not there.
+  fn node_mut(&mut self, path: &ActorPath) -> &mut TreeNode {
+    match path.parent_and_name() {
+      | None => {
+        let index = match self.roots.iter().position(|(root, _)| root == path) {
+          | Some(index) => index,
+          | None => {
+            self.roots.push((path.clone(), TreeNode::default()));
+            self.roots.len() - 1
+          },
+        };
+        &mut self.roots[index].1
+      },
+      | Some((parent, name)) => self.node_mut(parent).below_mut(name),
+    }
+  }
+
+  /// Applies `edit` to the node at `path`, if there is one, and then forgets
+  /// every node on the way that holds nothing any more.
+  fn edit(&mut self, path: &ActorPath, edit: &mut dyn FnMut(&mut TreeNode)) {
+    match path.parent_and_name() {
+      | None => {
+        if let Some(index) = self.roots.iter().position(|(root, _)| root == path) {
+          edit(&mut self.roots[index].1);
+          if self.roots[index].1.is_empty() {
+            self.roots.swap_remove(index);
+          }
+        }
+      },
+      | Some((parent, name)) => self.edit(parent, &mut |above| {
+        if let Some(node) = above.below.get_mut(name) {
+          edit(node);
+          if node.is_empty() {
+            above.below.remove(name);
+          }
+        }
+      }),
+    }
+  }
+
+  /// Returns the children registered under `parent_path`.
+  fn list(&self, parent_path: &ActorPath) -> Option<&ChildList> {
+    self.node(parent_path)?.list.as_deref()
+  }
+
+  /// Returns the incarnation exact path lookup finds at `path`.
+  fn live(&self, path: &ActorPath) -> Option<&ActorRef> {
+    self.node(path)?.live.as_ref()
+  }
+
+  /// Records `actor` in exact path lookup, returning the handle it replaces.
+  fn set_live(&mut self, actor: ActorRef) -> Option<ActorRef> {
+    let path = actor.path();
+    self.node_mut(&path).live.replace(actor)
+  }
+
+  /// Takes `actor` out of exact path lookup while it is the incarnation
+  /// recorded at its path.
+  fn take_live(&mut self, actor: &ActorRef) -> Option<ActorRef> {
+    let mut taken = None;
+    self.edit(&actor.path(), &mut |node| {
+      if node.live.as_ref() == Some(actor) {
+        taken = node.live.take();
+      }
+    });
+    taken
+  }
+
   /// Returns whether `actor` is the incarnation recorded at its path, either
   /// in exact path lookup or, once its mailbox closed while it terminates, in
   /// its parent's child list.
   fn is_current(&self, actor: &ActorRef) -> bool {
     let path = actor.path();
-    if self.by_path.get(&path.to_string()).is_some_and(|recorded| recorded == actor) {
+    if self.live(&path).is_some_and(|recorded| recorded == actor) {
       return true;
     }
-    self.children.get(&path.parent().to_string()).is_some_and(|list| list.contains(actor))
+    self.list(&path.parent()).is_some_and(|list| list.contains(actor))
   }
 
   /// Takes out the temporary actors that no handle reaches any more, once
@@ -218,13 +332,17 @@ impl ActorTreeState {
   }
 
   /// Takes out the first entry of `kind` whose handle is `actor` under
-  /// `parent_key`, and forgets the parent once it has no entry left.
-  fn remove_child(&mut self, parent_key: &str, kind: ChildKind, actor: &ActorRef) -> Option<TreeChild> {
-    let list = self.children.get_mut(parent_key)?;
-    let removed = list.remove(kind, actor);
-    if list.is_empty() {
-      self.children.remove(parent_key);
-    }
+  /// `parent_path`, and forgets the parent's list once it has no entry left.
+  fn remove_child(&mut self, parent_path: &ActorPath, kind: ChildKind, actor: &ActorRef) -> Option<TreeChild> {
+    let mut removed = None;
+    self.edit(parent_path, &mut |node| {
+      if let Some(list) = node.list.as_mut() {
+        removed = list.remove(kind, actor);
+        if list.is_empty() {
+          node.list = None;
+        }
+      }
+    });
     removed
   }
 }
@@ -249,16 +367,10 @@ impl ActorTree {
   /// and `name` are given, as a child entry under its parent so selection
   /// traversal can descend from the root guardian.
   pub(crate) fn insert_guardian(&self, parent_path: Option<&ActorPath>, name: Option<String>, guardian: ActorRef) {
-    let full_key = guardian.path().to_string();
-    let parent_entry = parent_path.zip(name).map(|(path, label)| (path.to_string(), label));
     let replaced = self.state.with(|state| {
-      let replaced = state.by_path.insert(full_key, guardian.clone());
-      if let Some((parent_key, label)) = parent_entry {
-        state.children.entry(parent_key).or_default().push(TreeChild {
-          name: label,
-          actor: guardian,
-          kind: ChildKind::Cell,
-        });
+      let replaced = state.set_live(guardian.clone());
+      if let Some((parent_path, label)) = parent_path.zip(name) {
+        state.node_mut(parent_path).list_mut().push(TreeChild { name: label, actor: guardian, kind: ChildKind::Cell });
       }
       replaced
     });
@@ -267,11 +379,9 @@ impl ActorTree {
 
   /// Records a cell-backed child under its path and under `parent_path`.
   pub(crate) fn insert_cell(&self, parent_path: &ActorPath, name: String, actor: ActorRef) {
-    let full_key = actor.path().to_string();
-    let parent_key = parent_path.to_string();
     let replaced = self.state.with(|state| {
-      let replaced = state.by_path.insert(full_key, actor.clone());
-      state.children.entry(parent_key).or_default().push(TreeChild { name, actor, kind: ChildKind::Cell });
+      let replaced = state.set_live(actor.clone());
+      state.node_mut(parent_path).list_mut().push(TreeChild { name, actor, kind: ChildKind::Cell });
       replaced
     });
     drop(replaced);
@@ -283,15 +393,12 @@ impl ActorTree {
   /// Returns `Err(actor)` without modifying the tree if a cell child with
   /// `name` already exists under `parent_path`.
   pub(crate) fn try_insert_cell(&self, parent_path: &ActorPath, name: String, actor: ActorRef) -> Result<(), ActorRef> {
-    let full_key = actor.path().to_string();
-    let parent_key = parent_path.to_string();
     let outcome = self.state.with(|state| {
-      let list = state.children.entry(parent_key).or_default();
-      if list.has_named(ChildKind::Cell, &name) {
+      if state.list(parent_path).is_some_and(|list| list.has_named(ChildKind::Cell, &name)) {
         return Err(actor);
       }
-      list.push(TreeChild { name, actor: actor.clone(), kind: ChildKind::Cell });
-      Ok(state.by_path.insert(full_key, actor))
+      state.node_mut(parent_path).list_mut().push(TreeChild { name, actor: actor.clone(), kind: ChildKind::Cell });
+      Ok(state.set_live(actor))
     });
     match outcome {
       | Ok(replaced) => {
@@ -346,25 +453,16 @@ impl ActorTree {
   /// Removes `actor` from exact path lookup when its mailbox closes, keeping
   /// its child name reserved until the parent handles its termination.
   pub(crate) fn remove_from_lookup(&self, actor: &ActorRef) {
-    let key = actor.path().to_string();
-    let removed = self.state.with(|state| match state.by_path.get(&key) {
-      | Some(recorded) if recorded == actor => state.by_path.remove(&key),
-      | _ => None,
-    });
+    let removed = self.state.with(|state| state.take_live(actor));
     drop(removed);
   }
 
   /// Removes a cell-backed child from both exact path lookup and its parent's
   /// child list.
   pub(crate) fn remove_cell(&self, parent_path: &ActorPath, actor: &ActorRef) {
-    let full_key = actor.path().to_string();
-    let parent_key = parent_path.to_string();
     let removed = self.state.with(|state| {
-      let removed_path = match state.by_path.get(&full_key) {
-        | Some(recorded) if recorded == actor => state.by_path.remove(&full_key),
-        | _ => None,
-      };
-      let removed_child = state.remove_child(&parent_key, ChildKind::Cell, actor);
+      let removed_path = state.take_live(actor);
+      let removed_child = state.remove_child(parent_path, ChildKind::Cell, actor);
       (removed_path, removed_child)
     });
     drop(removed);
@@ -372,16 +470,14 @@ impl ActorTree {
 
   /// Records a function reference under `parent_path`.
   pub(crate) fn insert_function_ref(&self, parent_path: &ActorPath, name: String, actor: ActorRef) {
-    let parent_key = parent_path.to_string();
     self.state.with(|state| {
-      state.children.entry(parent_key).or_default().push(TreeChild { name, actor, kind: ChildKind::FunctionRef });
+      state.node_mut(parent_path).list_mut().push(TreeChild { name, actor, kind: ChildKind::FunctionRef });
     });
   }
 
   /// Removes a function reference from `parent_path`.
   pub(crate) fn remove_function_ref(&self, parent_path: &ActorPath, actor: &ActorRef) {
-    let parent_key = parent_path.to_string();
-    let removed = self.state.with(|state| state.remove_child(&parent_key, ChildKind::FunctionRef, actor));
+    let removed = self.state.with(|state| state.remove_child(parent_path, ChildKind::FunctionRef, actor));
     drop(removed);
   }
 
@@ -398,15 +494,13 @@ impl ActorTree {
   /// is the incarnation the tree records.
   pub(crate) fn parent_of(&self, actor: &ActorRef) -> Option<ActorRef> {
     let parent_path = actor.path().parent();
-    let parent_key = parent_path.to_string();
-    let grandparent_key = parent_path.parent().to_string();
+    let grandparent_path = parent_path.parent();
     let parent_name = parent_path.name();
     self.state.with(|state| {
-      let parent = match state.by_path.get(&parent_key) {
+      let parent = match state.live(&parent_path) {
         | Some(parent) => Some(parent.clone()),
         | None => state
-          .children
-          .get(&grandparent_key)
+          .list(&grandparent_path)
           .and_then(|list| single_child(list, parent_name))
           .map(|entry| entry.actor.clone()),
       };
@@ -419,13 +513,8 @@ impl ActorTree {
 
   /// Returns the cell child of `parent_path` named `name`, if any.
   pub(crate) fn child_of(&self, parent_path: &ActorPath, name: &str) -> Option<ActorRef> {
-    let parent_key = parent_path.to_string();
     self.state.with(|state| {
-      state
-        .children
-        .get(&parent_key)
-        .and_then(|list| list.first_named(ChildKind::Cell, name))
-        .map(|entry| entry.actor.clone())
+      state.list(parent_path).and_then(|list| list.first_named(ChildKind::Cell, name)).map(|entry| entry.actor.clone())
     })
   }
 
@@ -440,7 +529,7 @@ impl ActorTree {
   pub(crate) fn get_single_child(&self, parent: &ActorRef, name: &str, requested: UidSelector) -> Option<ActorRef> {
     self.state.with(|state| {
       let parent_cell = ParentCell::from_current(state.is_current(parent));
-      let list = state.children.get(&parent.path().to_string());
+      let list = state.list(&parent.path());
       let cell = list.and_then(|list| list.first_named(ChildKind::Cell, name));
       let function_ref = list.and_then(|list| list.first_named(ChildKind::FunctionRef, name));
       let picked = SingleChild::pick_from(
@@ -465,43 +554,32 @@ impl ActorTree {
       if !ParentCell::from_current(state.is_current(parent)).sees_children() {
         return Vec::new();
       }
-      state
-        .children
-        .get(&parent.path().to_string())
-        .map(|list| list.cells().map(|entry| entry.actor.clone()).collect())
-        .unwrap_or_default()
+      state.list(&parent.path()).map(|list| list.cells().map(|entry| entry.actor.clone()).collect()).unwrap_or_default()
     })
   }
 
   /// Returns a snapshot of every cell child under `parent_path`, by name,
   /// excluding function references.
   pub(crate) fn children_of(&self, parent_path: &ActorPath) -> Vec<ActorRef> {
-    let parent_key = parent_path.to_string();
     self.state.with(|state| {
-      state
-        .children
-        .get(&parent_key)
-        .map(|list| list.cells().map(|entry| entry.actor.clone()).collect())
-        .unwrap_or_default()
+      state.list(parent_path).map(|list| list.cells().map(|entry| entry.actor.clone()).collect()).unwrap_or_default()
     })
   }
 
   /// Returns whether `parent_path` holds a cell child, without taking a
   /// snapshot of them.
   pub(crate) fn has_cell_children(&self, parent_path: &ActorPath) -> bool {
-    let parent_key = parent_path.to_string();
-    self.state.with(|state| state.children.get(&parent_key).is_some_and(ChildList::has_cells))
+    self.state.with(|state| state.list(parent_path).is_some_and(ChildList::has_cells))
   }
 
   /// Returns whether `parent_path` currently holds a cell child named `name`.
   pub(crate) fn has_child_name(&self, parent_path: &ActorPath, name: &str) -> bool {
-    let parent_key = parent_path.to_string();
-    self.state.with(|state| state.children.get(&parent_key).is_some_and(|list| list.has_named(ChildKind::Cell, name)))
+    self.state.with(|state| state.list(parent_path).is_some_and(|list| list.has_named(ChildKind::Cell, name)))
   }
 
   /// Forgets every actor and child record, for a system that terminates.
   pub(crate) fn clear(&self) {
-    let cleared = self.state.with(core::mem::take);
+    let cleared = self.state.with(mem::take);
     drop(cleared);
   }
 }

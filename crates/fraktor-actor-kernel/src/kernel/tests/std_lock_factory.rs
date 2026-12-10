@@ -28,6 +28,7 @@ use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::sync::RawLock;
 
 /// Makes locks on `std::sync::Mutex`, which put a waiting thread to sleep.
+use std::sync::TryLockError;
 pub(crate) struct StdLockFactory;
 
 impl LockFactory for StdLockFactory {
@@ -51,8 +52,8 @@ unsafe impl RawLock for StdRawLock {
   fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
     let _guard = match self.0.try_lock() {
       | Ok(guard) => guard,
-      | Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-      | Err(std::sync::TryLockError::WouldBlock) => return false,
+      | Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+      | Err(TryLockError::WouldBlock) => return false,
     };
     section();
     true

@@ -144,13 +144,16 @@ module graph_dsl_topology {
     timeoutAfterSubscribe' = timeoutAfterSubscribe,
   }
 
-  // Graph.scala:1711-1745, Flow.scala:514 — finalize succeeds iff all non-exposed ports are wired.
+  // Graph.scala:1711-1745, Flow.scala:514 — finalize succeeds iff all non-exposed ports are wired
+  // and every exposed port is still open.
   action finalizeGraph: bool = all {
     buildStatus == 0,
     in0Wired,
     out0Wired,
     in1Wired or in1Exposed,
     out1Wired or out1Exposed,
+    not(in1Wired and in1Exposed),
+    not(out1Wired and out1Exposed),
     in0Wired' = in0Wired,
     in1Wired' = in1Wired,
     out0Wired' = out0Wired,

@@ -65,6 +65,11 @@ use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::Clock;
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::logging::LogLevel;
+use fraktor_actor_kernel::kernel::actor::logging::LoggersSetup;
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::actor::LoggingSettings;
 const TICK: Duration = Duration::from_millis(10);
 /// The delay of every timer, a multiple of the tick.
 const DELAY: Duration = Duration::from_millis(200);
@@ -167,19 +172,12 @@ impl TimerActor {
 }
 
 impl Actor for TimerActor {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.observed.lock().unwrap().timers = Self::active(context);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(command) = message.downcast_ref::<Command>() {
       self.command(context, command);
     } else if message.is::<Marker>() {
@@ -201,9 +199,9 @@ impl Actor for TimerActor {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     let active = !Self::active(context).is_empty();
     // The failing message must reach `pre_restart` as the payload the timer
     // carried (or the command that threw); a timer message the actor did not
@@ -215,19 +213,12 @@ impl Actor for TimerActor {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.observed.lock().unwrap().timers = Self::active(context);
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let timers = Self::active(context);
     let mut observed = self.observed.lock().unwrap();
     observed.post_stop.push(!timers.is_empty());
@@ -337,12 +328,9 @@ impl World {
   fn new(mailbox: &str, marker: bool) -> Self {
     let setup = ActorSystemSetup::empty()
       .with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32))
+      .with_setup(LoggingSettings::defaults().with_stdout_log_level(LogLevel::Off))
       .with_setup(
-        fraktor_actor_kernel::kernel::actor::LoggingSettings::defaults()
-          .with_stdout_log_level(fraktor_actor_kernel::kernel::actor::logging::LogLevel::Off),
-      )
-      .with_setup(
-        fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+        LoggersSetup::defaults()
           .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
       );
     let mut system = ActorSystem::with_setup_and_failure_catcher(

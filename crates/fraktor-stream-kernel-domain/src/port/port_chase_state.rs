@@ -18,6 +18,10 @@
 
 use super::{PortChaseTransition, PortProtocolError, PortState};
 
+#[cfg(test)]
+#[path = "port_chase_state_test.rs"]
+mod tests;
+
 /// Combines [`PortState`] with whether the connection currently occupies `chasedPush` or
 /// `chasedPull` (`GraphInterpreter.scala:295-296,870-935`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

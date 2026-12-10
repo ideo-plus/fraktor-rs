@@ -70,6 +70,13 @@ use fraktor_testkit::{
   test_kit::{ReceiveWhile, TestLatch, TestProbe},
 };
 
+use core::any::Any;
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::collections::BTreeMap;
+use std::panic;
+use std::sync::Mutex;
+use std::thread;
 const SPEC_SYSTEM_NAME: &str = "ActorRefSpec";
 
 // Original `Actor.scala:502-504`: the text the constructor check throws. The
@@ -87,13 +94,13 @@ fn sender(spec: &FraktorSpec) -> ActorRef {
   spec.system().dead_letters()
 }
 
-fn reply_to(context: &mut ActorContext<'_>, message: impl core::any::Any + Send + Sync) {
+fn reply_to(context: &mut ActorContext<'_>, message: impl Any + Send + Sync) {
   let target = context.sender();
   context.tell(&target, message);
 }
 
 /// The text a panic payload carries, as `UnwindCatcher` reads it.
-fn panic_text(payload: &(dyn core::any::Any + Send)) -> String {
+fn panic_text(payload: &(dyn Any + Send)) -> String {
   if let Some(text) = payload.downcast_ref::<&'static str>() {
     return (*text).to_string();
   }
@@ -112,11 +119,7 @@ fn panic_text(payload: &(dyn core::any::Any + Send)) -> String {
 struct ReplyActor;
 
 impl Actor for ReplyActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       reply_to(context, *text);
     };
@@ -129,11 +132,7 @@ impl Actor for ReplyActor {
 struct InnerActor;
 
 impl Actor for InnerActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let self_ref = context.self_ref();
     if message == "innerself" {
       reply_to(context, self_ref);
@@ -185,11 +184,7 @@ struct OuterActor {
 }
 
 impl Actor for OuterActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if self.answers_with_inner {
       let inner = self.inner.clone();
       reply_to(context, inner);
@@ -222,15 +217,12 @@ impl Actor for OuterActor {
 // class is not public. The factory is the only way to create it.
 mod pigdog {
   use super::{reply_to, Actor, ActorContext, Message, Props};
+  use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 
   struct PigDog;
 
   impl Actor for PigDog {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         reply_to(context, *text);
       };
@@ -268,13 +260,9 @@ struct WorkerActor {
 }
 
 impl Actor for WorkerActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(job) = message.downcast_ref::<WorkerJob>() else { return Ok(()) };
-    std::thread::sleep(self.delay);
+    thread::sleep(self.delay);
     let own = context.self_ref();
     match job {
       | WorkerJob::Work => {
@@ -313,11 +301,7 @@ struct SenderActor {
 }
 
 impl Actor for SenderActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(text) = message.downcast_ref::<&'static str>() else { return Ok(()) };
     match *text {
       // `case "complex" => replyActor ! "complexRequest"` and its two siblings.
@@ -360,11 +344,7 @@ struct RoutingReplyActor {
 }
 
 impl Actor for RoutingReplyActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(text) = message.downcast_ref::<&'static str>() else { return Ok(()) };
     let request_sender = context.sender();
     match *text {
@@ -401,20 +381,13 @@ struct ParentWithChild {
 }
 
 impl Actor for ParentWithChild {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let child = context.actor_of(reply_actor_props(), "child").expect("the child name is free");
     self.child = Some(child);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(name) = message.downcast_ref::<&'static str>() {
       let found = context.child(name).is_some();
       reply_to(context, found);
@@ -440,27 +413,19 @@ impl Actor for RestartCountingChild {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.pre_restarts.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.post_restarts.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -479,10 +444,7 @@ impl Actor for OneForOneSupervisor {
     self.strategy.clone()
   }
 
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let pre_restarts = Arc::clone(&self.pre_restarts);
     let post_restarts = Arc::clone(&self.post_restarts);
     let child =
@@ -491,11 +453,7 @@ impl Actor for OneForOneSupervisor {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(child) = self.child.clone() else { return Ok(()) };
     if message.is::<GetChild>() {
       reply_to(context, child);
@@ -551,10 +509,10 @@ where
   F: FnOnce() -> A + Send + Sync + 'static,
   A: Actor + 'static,
 {
-  let make = std::sync::Mutex::new(Some(make));
+  let make = Mutex::new(Some(make));
   Props::new(move || {
     let make = make.lock().expect("the maker lock").take().expect("the maker runs once");
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)) {
+    match panic::catch_unwind(panic::AssertUnwindSafe(make)) {
       | Ok(actor) => {
         let _ = tx.send(String::new());
         InterceptedActor::Succeeded(Box::new(actor))
@@ -562,7 +520,7 @@ where
       | Err(payload) => {
         let text = panic_text(payload.as_ref());
         let _ = tx.send(text.clone());
-        std::panic::resume_unwind(payload)
+        panic::resume_unwind(payload)
       },
     }
   })
@@ -574,19 +532,12 @@ enum InterceptedActor {
 }
 
 impl Actor for InterceptedActor {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let Self::Succeeded(actor) = self;
     actor.pre_start(context)
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Self::Succeeded(actor) = self;
     actor.receive(context, message)
   }
@@ -615,11 +566,7 @@ fn promise_pair() -> (mpsc::Sender<String>, mpsc::Receiver<String>) {
 struct FailingActor;
 
 impl Actor for FailingActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -727,7 +674,7 @@ fn check_initialization_case(
   // the path they name. Pekko counts log events (ActorRefSpec.scala:195-223).
   // DeathWatch is an additional check in the port, so accept Error and
   // Terminated in either order and check which actors they identify below.
-  let mut failures_by_path: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+  let mut failures_by_path: BTreeMap<String, usize> = BTreeMap::new();
   let mut errors: Vec<Error> = Vec::new();
   let mut stopped: Vec<ActorRef> = Vec::new();
   while errors.len() < created.len() || stopped.len() < created.len() {
@@ -1187,11 +1134,7 @@ struct CountdownActor {
 }
 
 impl Actor for CountdownActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(number) = message.downcast_ref::<i32>() {
       if *number == 0 {
         reply_to(context, "null");

@@ -24,9 +24,13 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::kernel::actor::{PoolKind, RouterConfig};
 
+use crate::kernel::actor::actor_path::RootActorPath;
+use crate::kernel::actor::address::Address;
+use crate::kernel::actor::supervision::ActorError;
+use std::thread;
 fn executor() -> Executor {
-  let address = crate::kernel::actor::address::Address::new("pekko", "UnnamedChildNames");
-  let root = crate::kernel::actor::actor_path::RootActorPath::new(address);
+  let address = Address::new("pekko", "UnnamedChildNames");
+  let root = RootActorPath::new(address);
   Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()))
 }
 
@@ -90,11 +94,7 @@ fn a_pool_head_names_its_later_routees_after_its_first_ones() {
 struct Spawner(Arc<Mutex<Vec<String>>>);
 
 impl Actor for Spawner {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&'static str>() {
       | Some(&"spawn") => {
         let child = context.actor_of_with_strategy(Props::empty(), SupervisorStrategy::default_strategy());
@@ -136,7 +136,7 @@ fn unnamed_children_created_from_several_threads_never_share_a_name() {
   let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
   let shared = executor.self_shared().upgrade().expect("the executor is alive");
 
-  let names: Vec<String> = std::thread::scope(|scope| {
+  let names: Vec<String> = thread::scope(|scope| {
     let workers: Vec<_> = (0..THREADS)
       .map(|_| scope.spawn(|| (0..PER_THREAD).map(|_| unnamed_child(&shared, &parent)).collect::<Vec<_>>()))
       .collect();

@@ -21,6 +21,7 @@ use alloc::string::String;
 use core::fmt;
 
 /// Signals that a publisher did not receive a subscriber before its subscription timeout expired.
+use core::error;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubscriptionTimeoutError {
   message: String,
@@ -40,4 +41,4 @@ impl fmt::Display for SubscriptionTimeoutError {
   }
 }
 
-impl core::error::Error for SubscriptionTimeoutError {}
+impl error::Error for SubscriptionTimeoutError {}

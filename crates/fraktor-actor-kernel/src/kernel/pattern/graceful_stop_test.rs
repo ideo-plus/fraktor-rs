@@ -32,7 +32,13 @@ use crate::kernel::pattern::ask_protocol::{TimerCancel, TimerDecision};
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
-std::thread_local! {
+use crate::kernel::actor::supervision::ActorError;
+use core::mem;
+use std::thread_local;
+
+mod graceful_stop_mbt_test;
+
+thread_local! {
   static DECISIONS: RefCell<Vec<TimerDecision>> = const { RefCell::new(Vec::new()) };
   static CANCELLED: Cell<usize> = const { Cell::new(0) };
 }
@@ -51,7 +57,7 @@ fn cancelled() -> usize {
 
 /// Runs the captured decisions and their deliveries, as the timer would.
 fn run_the_timer() {
-  let decisions = DECISIONS.with(|decisions| core::mem::take(&mut *decisions.borrow_mut()));
+  let decisions = DECISIONS.with(|decisions| mem::take(&mut *decisions.borrow_mut()));
   assert!(!decisions.is_empty(), "the stop armed its deadline");
   for decide in decisions {
     if let Some(delivery) = decide() {
@@ -146,11 +152,7 @@ fn the_stop_message_reaches_the_target_from_dead_letters() {
   struct StopsOnRecord(Arc<Mutex<Vec<ActorRef>>>);
 
   impl Actor for StopsOnRecord {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       self.0.lock().unwrap().push(context.sender());
       let me = context.self_ref();
       context.stop(&me);

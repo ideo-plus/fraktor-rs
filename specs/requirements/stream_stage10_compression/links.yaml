@@ -1,0 +1,515 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: stream_stage10_compression
+domain_code: SCO
+quint:
+  spec: crates/fraktor-stream-kernel/specs/io_compression.qnt
+  invariant_root: invariant
+  step_action: step
+  model_internal:
+  - init
+  - step
+  - idle
+pekko:
+  ref: v2.0.0
+  commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
+ledger:
+  nodes:
+  - stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  - stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CompressionSpec.scala
+  - stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CompressionWithoutZstdSpec.scala
+  - stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/DeflateAutoFlushSpec.scala
+  - stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/DeflateSpec.scala
+  - stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipAutoFlushSpec.scala
+  - stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipSpec.scala
+  - stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipWithCustomCompressionLevelSpec.scala
+  - stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdAutoFlushSpec.scala
+  - stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+scenarios:
+  SCN-SCO-001:
+    quint_runs:
+    - compressFinishEmitsFinalBlockTest
+    quint_invariants:
+    - finalBlockBeforeCompletion
+    - noCompressAfterFinish
+    - stopReleasesNativeContext
+    quint_actions:
+    - encPush
+    - encUpstreamFinish
+    - encReentrantPull
+    - encEmitFinal
+    - encStop
+    mbt_replays:
+    - mbt-replays/stream-io-compression.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/CompressionUtils.scala:39-58
+  SCN-SCO-002:
+    quint_runs:
+    - cancelWithPendingFinalClosesOnceTest
+    - zstdSetupFailureClosesContextTest
+    quint_invariants:
+    - nativeContextClosedAtMostOnce
+    - stopReleasesNativeContext
+    quint_actions:
+    - encPush
+    - encUpstreamFinish
+    - encStop
+    - encSetupFails
+    mbt_replays:
+    - mbt-replays/stream-io-compression.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdCompressor.scala:53-114
+  SCN-SCO-003:
+    quint_runs:
+    - gzipConcatenatedMembersTest
+    - gzipTruncatedInputFailsTest
+    - deflateTruncationCompletesTest
+    quint_invariants:
+    - decoderCompletesOnMemberBoundary
+    - deflateTruncationCompletes
+    quint_actions:
+    - selectDeflate
+    - decHeaderOk
+    - decInflateChunk
+    - decInflateEnd
+    - decTrailerOk
+    - decUpstreamFinish
+    mbt_replays:
+    - mbt-replays/stream-io-compression.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/GzipDecompressor.scala:44-72
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/DeflateDecompressorBase.scala:42-58
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/DeflateDecompressor.scala:31-33
+  SCN-SCO-004:
+    quint_runs:
+    - corruptHeaderFailsEarlyTest
+    - corruptTrailerFailsTest
+    quint_invariants:
+    - corruptHeaderFailsEarly
+    quint_actions:
+    - decHeaderCorrupt
+    - decHeaderOk
+    - decInflateEnd
+    - decTrailerCorrupt
+    mbt_replays:
+    - mbt-replays/stream-io-compression.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/GzipDecompressor.scala:44-72
+  SCN-SCO-005:
+    quint_runs:
+    - compressFinishEmitsFinalBlockTest
+    - zstdSetupFailureClosesContextTest
+    quint_invariants:
+    - nativeContextClosedAtMostOnce
+    quint_actions:
+    - encSetupFails
+    mbt_replays:
+    - mbt-replays/stream-io-compression.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/ZstdCompressionSettings.scala:37-44
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdDictionaryImpl.scala:32-36
+negative_control_runs:
+  bugDoubleCloseContextTest:
+    ears_ids:
+    - EARS-SCO-003
+    - EARS-SCO-004
+    breaks:
+    - nativeContextClosedAtMostOnce
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugStopLeaksContextTest:
+    ears_ids:
+    - EARS-SCO-003
+    breaks:
+    - stopReleasesNativeContext
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugCompleteBeforeFinalBlockTest:
+    ears_ids:
+    - EARS-SCO-001
+    breaks:
+    - finalBlockBeforeCompletion
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugCompressOnReentrantPullTest:
+    ears_ids:
+    - EARS-SCO-002
+    breaks:
+    - noCompressAfterFinish
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugCompleteTruncatedMemberTest:
+    ears_ids:
+    - EARS-SCO-005
+    - EARS-SCO-007
+    breaks:
+    - decoderCompletesOnMemberBoundary
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugInflateBeforeHeaderCheckTest:
+    ears_ids:
+    - EARS-SCO-006
+    breaks:
+    - corruptHeaderFailsEarly
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugDeflateFailsOnTruncationTest:
+    ears_ids:
+    - EARS-SCO-009
+    breaks:
+    - deflateTruncationCompletes
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+source_cases:
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: produce valid data on immediate finish
+  scenarios:
+  - SCN-SCO-001
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: properly encode an empty string
+  scenarios:
+  - SCN-SCO-001
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: properly decode an empty string
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: properly round-trip encode/decode an empty string
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: properly encode a small string
+  scenarios:
+  - SCN-SCO-001
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: properly decode a small string
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: properly round-trip encode/decode a small string
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: properly encode a large string
+  scenarios:
+  - SCN-SCO-001
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: properly decode a large string
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: properly round-trip encode/decode a large string
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: throw an error on corrupt input
+  scenarios:
+  - SCN-SCO-004
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: not throw an error if a subsequent block is corrupt
+  scenarios:
+  - SCN-SCO-004
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: decompress in very small chunks
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: support chunked round-trip encoding/decoding
+  scenarios:
+  - SCN-SCO-001
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: works for any split in prefix + suffix
+  scenarios:
+  - SCN-SCO-001
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: works for chunked compressed data of sizes just above 1024
+  scenarios:
+  - SCN-SCO-001
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: shouldn't produce huge ByteStrings for some input
+  scenarios:
+  - SCN-SCO-001
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
+  case: be able to decode chunk-by-chunk (depending on input chunks)
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CompressionSpec.scala
+  case: be able to decompress a gzipped stream
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CompressionSpec.scala
+  case: be able to decompress a deflated stream
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CompressionSpec.scala
+  case: be able to decompress a zstd stream
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CompressionWithoutZstdSpec.scala
+  case: support gzip and deflate without zstd-jni on the classpath
+  scenarios:
+  - SCN-SCO-001
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/DeflateSpec.scala
+  case: throw early if header is corrupt
+  scenarios:
+  - SCN-SCO-004
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipSpec.scala
+  case: decode concatenated compressions
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipSpec.scala
+  case: provide a better compression ratio than the standard Gzip/Gunzip streams
+  scenarios:
+  - SCN-SCO-001
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipSpec.scala
+  case: throw an error on truncated input
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipSpec.scala
+  case: throw an error if compressed data is just missing the trailer at the end
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipSpec.scala
+  case: throw early if header is corrupt
+  scenarios:
+  - SCN-SCO-004
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipWithCustomCompressionLevelSpec.scala
+  case: decode concatenated compressions
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipWithCustomCompressionLevelSpec.scala
+  case: throw an error on truncated input
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipWithCustomCompressionLevelSpec.scala
+  case: throw an error if compressed data is just missing the trailer at the end
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipWithCustomCompressionLevelSpec.scala
+  case: throw early if header is corrupt
+  scenarios:
+  - SCN-SCO-004
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: decode concatenated compressions
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: throw an error on truncated input
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: throw an error if compressed data is just missing the end of the frame
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: decompress input whose size is an exact multiple of maxBytesPerChunk
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: compress and decompress multi-fragment ByteStrings
+  scenarios:
+  - SCN-SCO-003
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: define the same constants as zstd-jni
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: limit the compression window with windowLog
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: limit the decompression window with windowLogMax
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: validate the compression settings
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: validate the decompression settings
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: encode String dictionaries as UTF-8
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: give the Java dictionary value semantics
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: give the Scala dictionary value semantics
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: decompress with a dictionary
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: decompress with a dictionary slice
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: reject a decompression dictionary slice outside the dictionary
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: decompress with a copy of the dictionary
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: reject a decompression dictionary with only one of offset and length
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: close the compression context when the compressor setup fails
+  scenarios:
+  - SCN-SCO-002
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: close the compression dictionary with the compressor
+  scenarios:
+  - SCN-SCO-002
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: compress with a dictionary slice
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: compress with a dictionary slice without a level
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: reject a compression dictionary slice outside the dictionary
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
+  case: reject a compression dictionary with only one of offset and length
+  scenarios:
+  - SCN-SCO-005
+  gaps:
+  - GAP-SCO-001
+gaps:
+- id: GAP-SCO-001
+  kind: unported-stage10
+  issue: '#1900'
+  note: 段 10A は順方向仕様鎖と Quint のみ。Rust 実装と Spec 移植は段 10B 以降（#1900）で実施
+- id: GAP-SCO-002
+  kind: lean-pure-decision
+  issue: '#1900'
+  ears_ids:
+  - EARS-SCO-008
+  note: 設定と辞書範囲の検証は状態を持たない純粋な判定で、Quint では pure def の値だけを確かめる。負の対照は段 10B で fraktor-stream-kernel-domain に切り出した判定の Lean 4 証明と
+    Rust 試験で置く

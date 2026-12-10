@@ -18,10 +18,12 @@
 
 use alloc::format;
 use alloc::sync::Arc;
+use core::{error::Error, fmt, time::Duration};
 
 use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::actor_ref::next_actor_ref;
 use crate::kernel::actor::actor_ref::ActorRef;
+use crate::kernel::actor::supervision::ActorError;
 use crate::kernel::actor::supervision::Directive;
 use crate::kernel::actor::supervision::FailureCause;
 use crate::kernel::actor::supervision::FailureKind;
@@ -31,9 +33,8 @@ use crate::kernel::actor::supervision::SupervisorStrategy;
 use crate::kernel::tests::ChannelBoundary;
 use fraktor_actor_kernel_domain::supervision::RestartHistory;
 
-use core::time::Duration;
-
 /// Builds a handle the decider tests pass in place of a failing child.
+use core::hint;
 fn cause_of(kind: FailureKind) -> FailureCause {
   FailureCause::thrown(kind, None, None)
 }
@@ -260,7 +261,7 @@ fn dropping_a_strategy_releases_its_child_terminated_capture() {
   let weak = Arc::downgrade(&captured);
   {
     let _strategy = SupervisorStrategy::one_for_one(3).with_child_terminated(move |_, _, _| {
-      core::hint::black_box(&captured);
+      hint::black_box(&captured);
     });
     assert!(weak.upgrade().is_some(), "the hook must retain its capture while the strategy lives");
   }
@@ -274,7 +275,7 @@ fn a_cloned_strategy_retains_the_child_terminated_capture_until_the_last_drop() 
   {
     let _cloned = {
       let strategy = SupervisorStrategy::one_for_one(3).with_child_terminated(move |_, _, _| {
-        core::hint::black_box(&captured);
+        hint::black_box(&captured);
       });
       let cloned = strategy.clone();
       assert!(weak.upgrade().is_some(), "the strategies must retain the child-terminated capture");
@@ -607,4 +608,29 @@ fn with_logging_enabled_toggles_and_survives_clone_and_chaining() {
   let reenabled = disabled.with_logging_enabled(true);
   assert!(reenabled.is_logging_enabled());
   assert!(reenabled.clone().is_logging_enabled());
+}
+
+#[test]
+fn with_log_filter_suppresses_matching_causes_and_respects_logging_enabled() {
+  #[derive(Debug)]
+  struct Suppressed;
+
+  impl fmt::Display for Suppressed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      f.write_str("suppressed")
+    }
+  }
+
+  impl Error for Suppressed {}
+
+  let suppressed_cause = FailureCause::from_actor_error(ActorError::from(Suppressed));
+  let other_cause = FailureCause::thrown(FailureKind::MessageHandling, Some("other".into()), None);
+
+  let filtered = SupervisorStrategy::stopping_strategy().with_log_filter(|cause| !cause.is::<Suppressed>());
+  assert!(!filtered.should_log_failure(&suppressed_cause));
+  assert!(filtered.should_log_failure(&other_cause));
+  assert!(!filtered.clone().should_log_failure(&suppressed_cause));
+
+  let disabled = filtered.with_logging_enabled(false);
+  assert!(!disabled.should_log_failure(&other_cause));
 }

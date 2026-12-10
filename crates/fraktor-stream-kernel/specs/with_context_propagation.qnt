@@ -246,6 +246,22 @@ module with_context_propagation {
         alsoToCtxCount == 1,
       })
 
+  // Witness of the operators that need no side sink (alsoTo / wireTap wait for #1891):
+  // the run replayed on the kernel's FlowWithContext stage (#1893).
+  run withContextCoreOpsTest =
+    init
+      .then(mapOrFilterPreserveCtx)
+      .then(mapConcatDuplicateCtx)
+      .then(groupEmitPair)
+      .then(unsafeDataViaStep)
+      .expect(and {
+        invariant,
+        pairCount == 2,
+        mapConcatExpanded == 1,
+        groupedElemLen == 1,
+        groupedCtxLen == 1,
+      })
+
   // --- Negative-control runs ---
   run bugSwapCtxBetweenElementsTest =
     init

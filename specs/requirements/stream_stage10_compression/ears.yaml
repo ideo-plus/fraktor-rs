@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: stream_stage10_compression
+domain_code: SCO
+requirements:
+- id: EARS-SCO-001
+  parent: SRS-SCO-001
+  pattern: event_driven
+  text: 上流が完了したとき、圧縮ステージは finish の出力を放出してから完了しなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/CompressionUtils.scala:52-56
+- id: EARS-SCO-002
+  parent: SRS-SCO-001
+  pattern: state_driven
+  text: 最後のブロックを放出するまでの間、圧縮ステージは pull を受けても上流への pull だけを行い圧縮器を呼ばないようにしなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/CompressionUtils.scala:50-56
+- id: EARS-SCO-003
+  parent: SRS-SCO-001
+  pattern: event_driven
+  text: ステージが止まったとき、圧縮ステージは圧縮器の文脈と辞書をちょうど1回閉じなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/CompressionUtils.scala:58-58
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdCompressor.scala:112-114
+- id: EARS-SCO-004
+  parent: SRS-SCO-001
+  pattern: unwanted
+  text: もし zstd 圧縮器の準備が失敗した場合、圧縮器は開いた文脈と辞書を1回だけ閉じてから失敗しなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdCompressor.scala:53-62
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdCompressor.scala:92-100
+- id: EARS-SCO-005
+  parent: SRS-SCO-002
+  pattern: event_driven
+  text: 入力が member の途中で終わったとき、gzip の復号ステージは打ち切りとして失敗しなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/GzipDecompressor.scala:37-38
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:97-103
+- id: EARS-SCO-006
+  parent: SRS-SCO-002
+  pattern: unwanted
+  text: もし先頭のヘッダが壊れていた場合、復号ステージは本体を待たずに失敗しなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/GzipDecompressor.scala:44-58
+- id: EARS-SCO-007
+  parent: SRS-SCO-002
+  pattern: event_driven
+  text: trailer を読み終えたとき、gzip の復号ステージは次の member のヘッダを読んで連結した圧縮を続けて復号しなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/GzipDecompressor.scala:65-72
+- id: EARS-SCO-009
+  parent: SRS-SCO-002
+  pattern: event_driven
+  text: 入力が圧縮の途中で終わったとき、deflate の復号ステージは失敗せずに完了しなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/DeflateDecompressor.scala:31-33
+- id: EARS-SCO-008
+  parent: SRS-SCO-003
+  pattern: ubiquitous
+  text: zstd の設定は、常に level と windowLog と辞書の切り出し範囲を原典と同じ範囲で検証しなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/ZstdCompressionSettings.scala:37-44
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdDictionaryImpl.scala:32-36

@@ -16,6 +16,9 @@
 
 //! The delivering side of a typed actor reference.
 
+use alloc::boxed::Box;
+use core::any::Any;
+
 use fraktor_actor_kernel::kernel::{actor::actor_path::ActorPath, actor::actor_ref::ActorRef as ClassicActorRef};
 
 /// The side of a typed actor reference that delivers its messages.
@@ -30,6 +33,19 @@ pub trait ActorRefImpl<T>: Send + Sync {
   /// Delivers `message` to the actor.
   fn tell(&self, message: T);
 
+  /// Delivers a type-erased `message` to the actor.
+  ///
+  /// Used by [`ActorRef::unsafe_upcast`](crate::actor_ref::ActorRef::unsafe_upcast)
+  /// and heterogeneous interceptor context views so messages of another type
+  /// can reach nested behaviors without matching the outer type `T`.
+  ///
+  /// # Panics
+  ///
+  /// Panics on reference implementations that do not accept erased messages.
+  fn tell_any(&self, _message: Box<dyn Any + Send>) {
+    panic!("actor ref {} does not accept erased messages", self.path());
+  }
+
   /// Returns the path of the actor.
   fn path(&self) -> &ActorPath;
 
@@ -43,6 +59,19 @@ pub trait ActorRefImpl<T>: Send + Sync {
   /// wraps a classic one. The references of the synchronous test kit have
   /// no kernel actor behind them and keep the default `None`.
   fn classic_ref(&self) -> Option<ClassicActorRef> {
+    None
+  }
+
+  /// Returns the kernel's reference to the child this reference names and
+  /// the reference that stands for no sender, when a context returned this
+  /// reference for a child it spawned in a kernel system.
+  ///
+  /// `spawn` hands such a child out as a reference that puts each message
+  /// of the child's own type in the kernel's mailbox directly, as Pekko's
+  /// `ActorRefAdapter.tell` does. Every other reference keeps the default
+  /// `None`.
+  #[doc(hidden)]
+  fn spawned_classic_child(&self) -> Option<(ClassicActorRef, ClassicActorRef)> {
     None
   }
 }

@@ -25,6 +25,8 @@ use crate::kernel::actor::FsmView;
 use crate::kernel::message::Message;
 
 /// A state function, as a `whenUnhandled` replacement carried by a state.
+use alloc::vec::Vec;
+use core::any::Any;
 pub(crate) type UnhandledFunction<S, D> =
   Box<dyn FnMut(&mut ActorContext<'_>, &FsmView<S>, &Message, &D) -> Option<FsmState<S, D>> + Send>;
 
@@ -33,14 +35,8 @@ pub(crate) type UnhandledFunction<S, D> =
 /// The pieces [`FsmState::into_parts`] hands back: the target state,
 /// the replacement data, the replies, the per-transition timeout
 /// override, the stop reason, and the `whenUnhandled` change.
-pub(crate) type FsmStateParts<S, D> = (
-  Option<S>,
-  Option<D>,
-  alloc::vec::Vec<Message>,
-  Option<FsmTimeout>,
-  Option<FsmStopReason>,
-  Option<UnhandledChange<S, D>>,
-);
+pub(crate) type FsmStateParts<S, D> =
+  (Option<S>, Option<D>, Vec<Message>, Option<FsmTimeout>, Option<FsmStopReason>, Option<UnhandledChange<S, D>>);
 
 pub(crate) enum UnhandledChange<S, D> {
   /// Replace the unhandled function.
@@ -60,7 +56,7 @@ pub(crate) enum UnhandledChange<S, D> {
 pub struct FsmState<S, D> {
   target: Option<S>,
   data: Option<D>,
-  replies: alloc::vec::Vec<Message>,
+  replies: Vec<Message>,
   timeout: Option<FsmTimeout>,
   stop_reason: Option<FsmStopReason>,
   unhandled: Option<UnhandledChange<S, D>>,
@@ -72,14 +68,7 @@ impl<S, D> FsmState<S, D> {
   ///
   /// Mirrors `FSM.goto(nextStateName)`, whose state notifies the handlers.
   pub fn goto(state: S) -> Self {
-    Self {
-      target: Some(state),
-      data: None,
-      replies: alloc::vec::Vec::new(),
-      timeout: None,
-      stop_reason: None,
-      unhandled: None,
-    }
+    Self { target: Some(state), data: None, replies: Vec::new(), timeout: None, stop_reason: None, unhandled: None }
   }
 
   /// Keeps the current state without telling the transition handlers.
@@ -87,14 +76,7 @@ impl<S, D> FsmState<S, D> {
   /// Mirrors `FSM.stay()`, which is `goto(stateName)` with the notification
   /// switched off.
   pub fn stay() -> Self {
-    Self {
-      target: None,
-      data: None,
-      replies: alloc::vec::Vec::new(),
-      timeout: None,
-      stop_reason: None,
-      unhandled: None,
-    }
+    Self { target: None, data: None, replies: Vec::new(), timeout: None, stop_reason: None, unhandled: None }
   }
 
   /// Stops the machine with `Normal` as the reason, keeping the current
@@ -190,7 +172,7 @@ impl<S, D> FsmState<S, D> {
   /// recorded reply, in the order they were recorded. When the move
   /// names a state that does not exist, no reply is sent, as Pekko
   /// sends none when the transition does not happen.
-  pub fn replying<M: core::any::Any + Send + Sync>(mut self, message: M) -> Self {
+  pub fn replying<M: Any + Send + Sync>(mut self, message: M) -> Self {
     self.replies.push(Message::new(message));
     self
   }

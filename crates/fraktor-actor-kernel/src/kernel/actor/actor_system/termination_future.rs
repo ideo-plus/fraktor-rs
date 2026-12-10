@@ -41,6 +41,7 @@ mod tests;
 
 /// The outcome a terminated system reports: its root guardian, or the
 /// failure that ended it.
+use core::mem;
 pub(crate) type TerminationOutcome = Result<Terminated, TerminationFailure>;
 
 /// The state a [`TerminationFuture`] reads and the executor completes.
@@ -67,7 +68,7 @@ impl TerminationSlot {
       return Vec::new();
     }
     self.outcome = Some(outcome);
-    core::mem::take(&mut self.wakers)
+    mem::take(&mut self.wakers)
   }
 
   fn register(&mut self, waker: &Waker) -> Option<TerminationOutcome> {

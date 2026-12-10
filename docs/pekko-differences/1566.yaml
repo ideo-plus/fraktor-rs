@@ -1,7 +1,0 @@
-category: 一時的（原典どおりに戻す）
-topic: 既定の dispatcher を Pinned にする登録
-pekko_source: '`dispatch/Dispatchers.scala:270`（`PinnedDispatcherConfigurator` の選択は id を問わない）'
-current_behavior: 原典は既定の dispatcher の `type` に `PinnedDispatcher` を書ける。fraktor の `Dispatchers::with_pinned` は既定の dispatcher の id を panic で断る。系の内部のアクター（既定の dead letter listener など）の置き場所と `kind_of` が、まだ既定の dispatcher の Pinned を扱わないため（#256 段5a-2b）
-issue: '#1566'
-resolution_plan: '#1566'
-status: open

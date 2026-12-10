@@ -44,6 +44,11 @@ use crate::kernel::sync::SpinLockFactory;
 
 // A message: its number, and a class in 0..3 that is its priority or, for the
 // control-aware queue, a control message when it is 0.
+use core::any::Any;
+use std::string::String;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::vec;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Item {
   id: u32,
@@ -80,8 +85,8 @@ const ALPHABET: [Op; 4] = [Op::Enqueue(0), Op::Enqueue(1), Op::Enqueue(2), Op::D
 /// Every sequence over the alphabet up to `max` long: enqueues of every class,
 /// with repeats, mixed with dequeues.
 fn sequences(max: usize) -> Vec<Vec<Op>> {
-  let mut all = std::vec![Vec::new()];
-  let mut frontier: Vec<Vec<Op>> = std::vec![Vec::new()];
+  let mut all = vec![Vec::new()];
+  let mut frontier: Vec<Vec<Op>> = vec![Vec::new()];
   for _ in 0..max {
     let mut next = Vec::new();
     for sequence in &frontier {
@@ -242,6 +247,64 @@ fn unbounded_queue_is_first_in_first_out() {
   );
 }
 
+// The consumer takes a batch of the senders' envelopes at once (#2325):
+// envelopes put first, counted, and drained keep the order of arrival across
+// the envelopes already taken and the ones that came after.
+#[test]
+fn unbounded_queue_keeps_the_order_across_a_taken_batch() {
+  let item = |id| Item { id, class: 0 };
+  let ids = |envelopes: Vec<Envelope>| envelopes.iter().map(|e| item_of(e).id).collect::<Vec<_>>();
+  let queue = UnboundedQueue::new(&SpinLockFactory);
+  for id in 1..=3 {
+    assert!(queue.enqueue(envelope(item(id))).is_ok(), "an unbounded queue takes every envelope");
+  }
+  assert_eq!(queue.dequeue().map(|e| item_of(&e).id), Some(1), "the first envelope comes first");
+  assert!(queue.enqueue(envelope(item(4))).is_ok(), "an unbounded queue takes every envelope");
+  assert_eq!(queue.number_of_messages(), 3);
+  assert!(queue.has_messages());
+  assert!(
+    queue.enqueue_first(vec![envelope(item(10)), envelope(item(11))]).is_ok(),
+    "an unbounded queue puts envelopes first"
+  );
+  assert_eq!(queue.dequeue().map(|e| item_of(&e).id), Some(10), "an envelope put first comes before the rest");
+  assert_eq!(ids(queue.drain()), [11, 2, 3, 4], "the drain keeps the order across both buffers");
+  assert!(!queue.has_messages());
+  assert_eq!(queue.number_of_messages(), 0);
+  assert!(queue.dequeue().is_none());
+}
+
+// A queue that always holds an envelope never says it is empty, even while
+// the consumer takes from one buffer and a sender puts on the other (review
+// of PR #2366).
+#[test]
+fn unbounded_queue_never_looks_empty_while_it_holds_an_envelope() {
+  const ROUNDS: u32 = 200_000;
+  let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
+  assert!(queue.enqueue(envelope(Item { id: 0, class: 0 })).is_ok());
+  let done = Arc::new(AtomicBool::new(false));
+  let pump = {
+    let queue = Arc::clone(&queue);
+    let done = Arc::clone(&done);
+    thread::spawn(move || {
+      for id in 1..=ROUNDS {
+        assert!(queue.enqueue(envelope(Item { id, class: 0 })).is_ok());
+        assert!(queue.dequeue().is_some(), "the queue held an envelope before this one");
+      }
+      done.store(true, Ordering::Release);
+    })
+  };
+  let mut empty_reads = 0_u32;
+  // A pump that panics never sets `done`; its end stops the loop too, and
+  // the join below reports the panic.
+  while !done.load(Ordering::Acquire) && !pump.is_finished() {
+    if !queue.has_messages() {
+      empty_reads += 1;
+    }
+  }
+  pump.join().expect("the pump");
+  assert_eq!(empty_reads, 0, "has_messages said empty while an envelope was queued");
+}
+
 // Capacities 0 to 3, with sequences long enough to go two past each.
 #[test]
 fn bounded_queue_is_first_in_first_out_and_never_exceeds_its_capacity() {
@@ -296,22 +359,21 @@ fn bounded_control_aware_queue_delivers_control_messages_first_and_never_exceeds
     );
   }
   let queue = BoundedControlAwareQueue::new(2, |message| class_of(message) == 0, &SpinLockFactory);
-  let refused = queue
-    .enqueue_first(std::vec![envelope(Item { id: 1, class: 0 })])
-    .expect_err("control-aware queue is not deque-based");
+  let refused =
+    queue.enqueue_first(vec![envelope(Item { id: 1, class: 0 })]).expect_err("control-aware queue is not deque-based");
   assert_eq!(refused.len(), 1);
 }
 
 #[test]
 fn logger_queue_clean_up_emits_only_log_events_within_level() {
-  struct RecordingSink(spin::Mutex<Vec<(LogLevel, std::string::String)>>);
+  struct RecordingSink(spin::Mutex<Vec<(LogLevel, String)>>);
 
   impl EventSink for RecordingSink {
     fn publish(&self, event: &dyn LogEvent) {
-      self.0.lock().push((event.level(), std::string::String::from(event.message())));
+      self.0.lock().push((event.level(), String::from(event.message())));
     }
 
-    fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+    fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
       self
     }
   }
@@ -350,7 +412,7 @@ fn logger_queue_clean_up_emits_only_log_events_within_level() {
   assert!(off_sink.0.lock().is_empty());
 
   let refused =
-    queue.enqueue_first(std::vec![raw_envelope(Message::new("x"))]).expect_err("logger queue is not deque-based");
+    queue.enqueue_first(vec![raw_envelope(Message::new("x"))]).expect_err("logger queue is not deque-based");
   assert_eq!(refused.len(), 1);
 }
 
@@ -369,7 +431,7 @@ fn bounded_queue_enqueue_first_respects_capacity_and_returns_victims_newest_firs
   assert!(queue.enqueue(envelope(item(10))).is_ok());
   assert!(queue.enqueue(envelope(item(11))).is_ok());
   let victims = queue
-    .enqueue_first(std::vec![envelope(item(0)), envelope(item(1)), envelope(item(2))])
+    .enqueue_first(vec![envelope(item(0)), envelope(item(1)), envelope(item(2))])
     .expect_err("partial overflow must return rejected older envelopes");
   let victim_ids: Vec<u32> = victims.iter().map(|e| item_of(e).id).collect();
   assert_eq!(victim_ids, [1, 0], "overflow victims must be ordered newest victim first");
@@ -377,8 +439,7 @@ fn bounded_queue_enqueue_first_respects_capacity_and_returns_victims_newest_firs
   assert_eq!(drained, [2, 10, 11]);
 
   let zero = BoundedQueue::new(0, &SpinLockFactory);
-  let victims =
-    zero.enqueue_first(std::vec![envelope(item(0)), envelope(item(1))]).expect_err("zero capacity rejects all");
+  let victims = zero.enqueue_first(vec![envelope(item(0)), envelope(item(1))]).expect_err("zero capacity rejects all");
   let victim_ids: Vec<u32> = victims.iter().map(|e| item_of(e).id).collect();
   assert_eq!(victim_ids, [1, 0]);
   assert_eq!(zero.number_of_messages(), 0);

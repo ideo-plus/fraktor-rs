@@ -23,6 +23,7 @@ use std::collections::VecDeque;
 
 use fraktor_actor_port::{DeadLetterJob, DeadLetterTrampoline};
 
+use core::mem;
 thread_local! {
   static RUNNING: Cell<bool> = const { Cell::new(false) };
   static QUEUE: RefCell<VecDeque<DeadLetterJob>> = const { RefCell::new(VecDeque::new()) };
@@ -99,7 +100,7 @@ struct ThreadGuard;
 impl Drop for ThreadGuard {
   fn drop(&mut self) {
     if let Ok(()) = RUNNING.try_with(|running| running.set(false)) {}
-    let queued = QUEUE.try_with(|queue| core::mem::take(&mut *queue.borrow_mut())).ok();
+    let queued = QUEUE.try_with(|queue| mem::take(&mut *queue.borrow_mut())).ok();
     drop(queued);
   }
 }

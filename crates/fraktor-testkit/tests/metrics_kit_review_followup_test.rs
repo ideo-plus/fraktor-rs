@@ -33,6 +33,7 @@ use fraktor_testkit::metrics_kit::{
   MetricsReporterKind,
 };
 
+use std::mem;
 fn ok<T>(result: Result<T, MetricsError>) -> T {
   result.unwrap_or_else(|error| panic!("unexpected metrics error: {error}"))
 }
@@ -73,7 +74,7 @@ impl CapturedOutput {
   }
 
   fn take_text(&self) -> String {
-    let bytes = std::mem::take(&mut *self.bytes.lock().unwrap());
+    let bytes = mem::take(&mut *self.bytes.lock().unwrap());
     String::from_utf8(bytes).expect("metrics output is UTF-8")
   }
 }

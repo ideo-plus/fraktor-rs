@@ -38,6 +38,9 @@ mod tests;
 ///
 /// The range is never empty, and `start + len` never passes the end of
 /// `bytes`.
+use alloc::vec;
+use core::fmt;
+use core::iter;
 #[derive(Clone, Debug)]
 pub(crate) struct ByteChunk {
   bytes: Backing,
@@ -170,7 +173,7 @@ impl ByteString {
     if bytes.is_empty() {
       Self::empty()
     } else {
-      Self { chunks: alloc::vec![ByteChunk::full(Arc::from(bytes))] }
+      Self { chunks: vec![ByteChunk::full(Arc::from(bytes))] }
     }
   }
 
@@ -267,7 +270,7 @@ impl ByteString {
     if let ([left], [right]) = (self.chunks.as_slice(), other.chunks.as_slice()) {
       if left.bytes.ptr_eq(&right.bytes) && left.start + left.len == right.start {
         let merged = ByteChunk::over(left.bytes.clone(), left.start, left.len + right.len);
-        return Self { chunks: alloc::vec![merged] };
+        return Self { chunks: vec![merged] };
       }
     }
     let chunks = self.chunks.iter().chain(other.chunks.iter()).cloned().collect();
@@ -304,7 +307,7 @@ impl ByteString {
     if bytes.is_empty() {
       Self::empty()
     } else {
-      Self { chunks: alloc::vec![ByteChunk::full(bytes)] }
+      Self { chunks: vec![ByteChunk::full(bytes)] }
     }
   }
 
@@ -322,7 +325,7 @@ impl ByteString {
     if len == 0 {
       Self::empty()
     } else {
-      Self { chunks: alloc::vec![ByteChunk::new(bytes, start, len)] }
+      Self { chunks: vec![ByteChunk::new(bytes, start, len)] }
     }
   }
 
@@ -775,7 +778,7 @@ impl ByteString {
     assert!(size > 0, "size={size} must be positive");
     let source = self.clone();
     let mut offset = 0_usize;
-    core::iter::from_fn(move || {
+    iter::from_fn(move || {
       if offset >= source.len() {
         return None;
       }
@@ -952,11 +955,8 @@ impl ByteString {
   ///
   /// Corresponds to Pekko's `asByteBuffers`.
   pub fn as_byte_slices(&self) -> impl Iterator<Item = &[u8]> {
-    let slices: Vec<&[u8]> = if self.chunks.is_empty() {
-      alloc::vec![&[][..]]
-    } else {
-      self.chunks.iter().map(|chunk| chunk.as_slice()).collect()
-    };
+    let slices: Vec<&[u8]> =
+      if self.chunks.is_empty() { vec![&[][..]] } else { self.chunks.iter().map(|chunk| chunk.as_slice()).collect() };
     slices.into_iter()
   }
 
@@ -970,8 +970,8 @@ impl ByteString {
   }
 }
 
-impl core::fmt::Display for ByteString {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for ByteString {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str("ByteString(")?;
     let mut shown = 0_usize;
     for chunk in &self.chunks {
@@ -982,7 +982,7 @@ impl core::fmt::Display for ByteString {
         if shown > 0 {
           f.write_str(", ")?;
         }
-        core::fmt::Write::write_fmt(f, format_args!("{}", byte as i8))?;
+        fmt::Write::write_fmt(f, format_args!("{}", byte as i8))?;
         shown += 1;
       }
       if shown >= 100 {
@@ -992,7 +992,7 @@ impl core::fmt::Display for ByteString {
     f.write_str(")")?;
     let len = self.len();
     if len > 100 {
-      core::fmt::Write::write_fmt(f, format_args!("... and [{}] more", len - 100))?;
+      fmt::Write::write_fmt(f, format_args!("... and [{}] more", len - 100))?;
     }
     Ok(())
   }

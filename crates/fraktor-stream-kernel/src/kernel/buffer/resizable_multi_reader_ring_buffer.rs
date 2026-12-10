@@ -24,6 +24,7 @@ use super::RingCursor;
 use crate::kernel::error::StreamError;
 
 /// Power-of-two ring buffer supporting multiple independent cursors and doubling up to `max_size`.
+use core::mem;
 #[derive(Debug)]
 pub struct ResizableMultiReaderRingBuffer<T> {
   bounds: RingBufferBounds,
@@ -239,7 +240,7 @@ impl<T> ResizableMultiReaderRingBuffer<T> {
     for pos in self.cursors.values_mut() {
       *pos -= shift;
     }
-    let old_counts = core::mem::take(&mut self.pos_counts);
+    let old_counts = mem::take(&mut self.pos_counts);
     for (pos, count) in old_counts {
       self.pos_counts.insert(pos - shift, count);
     }

@@ -33,21 +33,28 @@
 //! `context.log.debug` lines only log, and are left out until the typed
 //! context has a log (#1336).
 //!
-//! "signal PostStop to the latest unstashed behavior on failure" expects the
-//! failure's error through `LoggingTestKit` (#1395); the `ActorTestKit`'s
-//! system gives the error of a `TestException` panic its text (#1796). The
-//! other eight cases wait for supervision (#1397).
+//! The failure cases expect the failure's error through `LoggingTestKit`
+//! (#1395); the `ActorTestKit`'s system gives the error of a `TestException`
+//! panic its text (#1796), and a supervisor names itself and that text, as
+//! Pekko's `AbstractSupervisor.log` does.
 
-use std::{panic::panic_any, sync::Mutex};
+use std::{
+  panic::panic_any,
+  sync::{Arc, Mutex},
+  thread,
+  time::Duration,
+};
 
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
-  behavior::{Behavior, Behaviors, ExtensibleBehavior, Signal},
+  behavior::{Behavior, Behaviors, ExtensibleBehavior, Signal, SupervisorStrategy},
   context::ActorContext,
   stash::StashBuffer,
 };
-use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, TestException};
+use fraktor_testkit_typed::{
+  actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, test_probe::TestProbe, TestException, TestKitSettings,
+};
 
 #[derive(Clone, Debug)]
 enum Command {
@@ -251,7 +258,7 @@ impl ExtensibleBehavior<Command> for MutableStash {
 fn mutable_stash() -> Behavior<Command> {
   Behaviors::with_stash(10, |buffer| {
     Behaviors::setup(move |_: &mut dyn ActorContext<Command>| {
-      Behavior::from_extensible(std::sync::Arc::new(MutableStash {
+      Behavior::from_extensible(Arc::new(MutableStash {
         buffer: buffer.clone(),
         state: Mutex::new(MutableState::default()),
       }))
@@ -370,6 +377,72 @@ fn unstashing_must_work_with_intermediate_behaviors_same() {
       })
     })
   }));
+
+  actor.tell(String::from("unstash"));
+  probe.expect_message(String::from("one"));
+  probe.expect_message(String::from("two"));
+  actor.tell(String::from("three"));
+  probe.expect_message(String::from("three"));
+}
+
+#[test]
+fn unstashing_must_work_with_supervised_initial_behaviors_same() {
+  let kit = ActorTestKit::new("StashSpec");
+  let probe = kit.create_test_probe::<String>();
+  let reply = probe.actor_ref().clone();
+  // Unstashing is inside setup.
+  let actor = kit.spawn(
+    Behaviors::supervise(Behaviors::receive_message_partial(move |message: String| {
+      if message == "unstash" {
+        Some(Behaviors::with_stash(10, |stash| {
+          Behaviors::setup(move |context| {
+            stash.stash(String::from("one"));
+            stash.unstash_all(context, Behaviors::same())
+          })
+        }))
+      } else {
+        reply.tell(message);
+        Some(Behaviors::same())
+      }
+    }))
+    .on_failure::<TestException>(SupervisorStrategy::stop()),
+  );
+
+  actor.tell(String::from("unstash"));
+  probe.expect_message(String::from("one"));
+  actor.tell(String::from("two"));
+  probe.expect_message(String::from("two"));
+}
+
+#[test]
+fn unstashing_must_work_with_supervised_intermediate_behaviors_same() {
+  let kit = ActorTestKit::new("StashSpec");
+  let probe = kit.create_test_probe::<String>();
+  let reply = probe.actor_ref().clone();
+  // Unstashing is inside setup.
+  let actor = kit.spawn(
+    Behaviors::supervise(Behaviors::receive_message_partial(move |message: String| {
+      let reply = reply.clone();
+      (message == "unstash").then(|| {
+        Behaviors::with_stash(10, move |stash| {
+          let reply = reply.clone();
+          Behaviors::setup(move |context| {
+            stash.stash(String::from("one"));
+            stash.stash(String::from("two"));
+            let reply = reply.clone();
+            stash.unstash_all(
+              context,
+              Behaviors::receive_message(move |message| {
+                reply.tell(message);
+                Behaviors::same()
+              }),
+            )
+          })
+        })
+      })
+    }))
+    .on_failure::<TestException>(SupervisorStrategy::stop()),
+  );
 
   actor.tell(String::from("unstash"));
   probe.expect_message(String::from("one"));
@@ -538,38 +611,55 @@ fn unstashing_counted(stash: StashBuffer<String>, probe: ActorRef<String>, n: us
   )
 }
 
-/// `UnstashingSpec.stashingBehavior`, without the slow stopping child that
-/// only the restart cases spawn.
-fn stashing_behavior(probe: ActorRef<String>) -> Behavior<String> {
-  Behaviors::with_stash(10, move |stash| {
+/// How long the slow stopping child takes over its `PostStop`, before the
+/// test kit's time factor dilates it.
+const SLOW_STOP: Duration = Duration::from_millis(200);
+
+/// `UnstashingSpec.slowStoppingChild`. Pekko holds the child on a latch the
+/// test releases; the test kit runs the system on the test's thread, so the
+/// child is slow for a fixed time instead, as in `timer_spec.rs`.
+fn slow_stopping_child() -> Behavior<String> {
+  Behaviors::receive_signal(|_, signal| {
+    if matches!(signal, Signal::PostStop) {
+      thread::sleep(TestKitSettings::new().dilated(SLOW_STOP));
+    }
+    Behaviors::same()
+  })
+}
+
+/// `UnstashingSpec.stashingBehavior`.
+fn stashing_behavior(probe: ActorRef<String>, with_slow_stopping_child: bool) -> Behavior<String> {
+  Behaviors::setup(move |context| {
+    if with_slow_stopping_child {
+      context.spawn_anonymous(slow_stopping_child());
+    }
     let probe = probe.clone();
-    Behaviors::receive(move |context, message: String| {
-      if message.starts_with("stash") {
-        stash.stash(message);
-        return Behaviors::same();
-      }
-      match message.as_str() {
-        | "unstash" => stash.unstash_all(context, unstashing_counted(stash.clone(), probe.clone(), 0)),
-        | "get-current" => {
-          probe.tell(String::from("current-00"));
-          Behaviors::same()
-        },
-        | "get-stash-size" => {
-          probe.tell(format!("stash-size-{}", stash.size()));
-          Behaviors::same()
-        },
-        | _ => Behaviors::unhandled(),
-      }
+    Behaviors::with_stash(10, move |stash| {
+      let probe = probe.clone();
+      Behaviors::receive(move |context, message: String| {
+        if message.starts_with("stash") {
+          stash.stash(message);
+          return Behaviors::same();
+        }
+        match message.as_str() {
+          | "unstash" => stash.unstash_all(context, unstashing_counted(stash.clone(), probe.clone(), 0)),
+          | "get-current" => {
+            probe.tell(String::from("current-00"));
+            Behaviors::same()
+          },
+          | "get-stash-size" => {
+            probe.tell(format!("stash-size-{}", stash.size()));
+            Behaviors::same()
+          },
+          | _ => Behaviors::unhandled(),
+        }
+      })
     })
   })
 }
 
 /// `UnstashingSpec.testPostStop`.
-fn test_post_stop(
-  kit: &ActorTestKit,
-  probe: &fraktor_testkit_typed::test_probe::TestProbe<String>,
-  actor: &ActorRef<String>,
-) {
+fn test_post_stop(kit: &ActorTestKit, probe: &TestProbe<String>, actor: &ActorRef<String>) {
   actor.tell(String::from("stash"));
   actor.tell(String::from("stash"));
   actor.tell(String::from("stash-fail"));
@@ -587,8 +677,146 @@ fn test_post_stop(
 fn unstashing_must_signal_post_stop_to_the_latest_unstashed_behavior_on_failure() {
   let kit = ActorTestKit::new("StashSpec");
   let probe = kit.create_test_probe::<String>();
-  let actor = kit.spawn(stashing_behavior(probe.actor_ref().clone()));
+  let actor = kit.spawn(stashing_behavior(probe.actor_ref().clone(), false));
   test_post_stop(&kit, &probe, &actor);
+}
+
+#[test]
+fn unstashing_must_signal_post_stop_to_the_latest_unstashed_behavior_on_failure_with_stop_supervision() {
+  let kit = ActorTestKit::new("StashSpec");
+  let probe = kit.create_test_probe::<String>();
+  let actor = kit.spawn(
+    Behaviors::supervise(stashing_behavior(probe.actor_ref().clone(), false))
+      .on_failure::<TestException>(SupervisorStrategy::stop()),
+  );
+  test_post_stop(&kit, &probe, &actor);
+}
+
+/// `UnstashingSpec.testPreRestart`.
+fn test_pre_restart(kit: &ActorTestKit, probe: &TestProbe<String>, actor: &ActorRef<String>) {
+  actor.tell(String::from("stash"));
+  actor.tell(String::from("stash"));
+  actor.tell(String::from("stash-fail"));
+  actor.tell(String::from("stash"));
+  LoggingTestKit::error_cause::<TestException>()
+    .with_message_regex("Supervisor RestartSupervisor saw failure.*: unstash-fail")
+    .expect(kit.system(), || {
+      actor.tell(String::from("unstash"));
+      // Pekko stashes this in the restart supervisor's own stash while the
+      // slow stopping child stops; either way the restarted behavior answers.
+      actor.tell(String::from("get-current"));
+
+      probe.expect_message(String::from("unstashing-0"));
+      probe.expect_message(String::from("unstashing-1"));
+      probe.expect_message(String::from("stash-fail-2"));
+      probe.expect_message(String::from("pre-restart-2"));
+
+      probe.expect_message(String::from("current-00"));
+
+      actor.tell(String::from("get-stash-size"));
+      probe.expect_message(String::from("stash-size-0"));
+    });
+}
+
+#[test]
+fn unstashing_must_signal_pre_restart_to_the_latest_unstashed_behavior_on_failure_with_restart_supervision() {
+  let kit = ActorTestKit::new("StashSpec");
+  let probe = kit.create_test_probe::<String>();
+  let actor = kit.spawn(
+    Behaviors::supervise(stashing_behavior(probe.actor_ref().clone(), false))
+      .on_failure::<TestException>(SupervisorStrategy::restart()),
+  );
+
+  test_pre_restart(&kit, &probe, &actor);
+  // One more time to ensure that the restart strategy is kept.
+  test_pre_restart(&kit, &probe, &actor);
+}
+
+#[test]
+fn unstashing_must_signal_pre_restart_to_the_latest_unstashed_behavior_on_failure_with_restart_supervision_and_slow_stopping_child(
+) {
+  let kit = ActorTestKit::new("StashSpec");
+  let probe = kit.create_test_probe::<String>();
+  let actor = kit.spawn(
+    Behaviors::supervise(stashing_behavior(probe.actor_ref().clone(), true))
+      .on_failure::<TestException>(SupervisorStrategy::restart()),
+  );
+
+  test_pre_restart(&kit, &probe, &actor);
+}
+
+fn backoff() -> SupervisorStrategy {
+  SupervisorStrategy::restart_with_backoff(Duration::from_millis(100), Duration::from_millis(100), 0.0).into()
+}
+
+#[test]
+fn unstashing_must_signal_pre_restart_to_the_latest_unstashed_behavior_on_failure_with_backoff_supervision() {
+  let kit = ActorTestKit::new("StashSpec");
+  let probe = kit.create_test_probe::<String>();
+  let actor = kit.spawn(
+    Behaviors::supervise(stashing_behavior(probe.actor_ref().clone(), false)).on_failure::<TestException>(backoff()),
+  );
+
+  test_pre_restart(&kit, &probe, &actor);
+  // One more time to ensure that the backoff strategy is kept.
+  test_pre_restart(&kit, &probe, &actor);
+}
+
+#[test]
+fn unstashing_must_signal_pre_restart_to_the_latest_unstashed_behavior_on_failure_with_backoff_supervision_and_slow_stopping_child(
+) {
+  let kit = ActorTestKit::new("StashSpec");
+  let probe = kit.create_test_probe::<String>();
+  let actor = kit.spawn(
+    Behaviors::supervise(stashing_behavior(probe.actor_ref().clone(), true)).on_failure::<TestException>(backoff()),
+  );
+
+  test_pre_restart(&kit, &probe, &actor);
+}
+
+#[test]
+fn unstashing_must_handle_resume_correctly_on_failure_unstashing() {
+  let kit = ActorTestKit::new("StashSpec");
+  let probe = kit.create_test_probe::<String>();
+  let actor = kit.spawn(
+    Behaviors::supervise(stashing_behavior(probe.actor_ref().clone(), false))
+      .on_failure::<TestException>(SupervisorStrategy::resume()),
+  );
+
+  for message in ["stash", "stash", "stash-fail", "stash", "stash", "stash", "stash-fail", "stash"] {
+    actor.tell(String::from(message));
+  }
+  LoggingTestKit::error_cause::<TestException>()
+    .with_message_contains("Supervisor ResumeSupervisor saw failure: unstash-fail")
+    .expect(kit.system(), || {
+      actor.tell(String::from("unstash"));
+      actor.tell(String::from("get-current"));
+
+      probe.expect_message(String::from("unstashing-0"));
+      probe.expect_message(String::from("unstashing-1"));
+      probe.expect_message(String::from("stash-fail-2"));
+      probe.expect_message(String::from("current-2"));
+      actor.tell(String::from("get-stash-size"));
+      probe.expect_message(String::from("stash-size-5"));
+    });
+
+  actor.tell(String::from("unstash"));
+  actor.tell(String::from("get-current"));
+  probe.expect_message(String::from("unstashing-2"));
+  probe.expect_message(String::from("unstashing-3"));
+  probe.expect_message(String::from("unstashing-4"));
+  probe.expect_message(String::from("stash-fail-5"));
+  probe.expect_message(String::from("current-5"));
+  actor.tell(String::from("get-stash-size"));
+  probe.expect_message(String::from("stash-size-1"));
+
+  actor.tell(String::from("unstash"));
+  actor.tell(String::from("get-current"));
+  probe.expect_message(String::from("unstashing-5"));
+  probe.expect_message(String::from("current-6"));
+
+  actor.tell(String::from("get-stash-size"));
+  probe.expect_message(String::from("stash-size-0"));
 }
 
 #[test]

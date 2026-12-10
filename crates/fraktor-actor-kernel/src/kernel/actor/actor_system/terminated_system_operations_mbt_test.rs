@@ -45,6 +45,8 @@ use crate::kernel::sync::Arc;
 use crate::kernel::tests::{assert_rejects_run_mutants, ChannelBoundary, RunMutant};
 use crate::kernel::timing::timeout::Timeout;
 
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
 const SPEC: &str = "../../crates/fraktor-actor/specs/terminated_system_operations.qnt";
 const SEED: &str = "0x1646";
 /// Every run of `terminated_system_operations.qnt`; the real system follows
@@ -70,11 +72,7 @@ const POSITIVE: Duration = Duration::from_secs(5);
 struct Counting(Arc<Mutex<usize>>);
 
 impl Actor for Counting {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if message.downcast_ref::<&str>().is_some_and(|text| MARKERS.contains(text)) {
       *self.0.lock() += 1;
     };

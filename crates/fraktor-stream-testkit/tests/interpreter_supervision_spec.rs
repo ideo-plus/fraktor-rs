@@ -28,6 +28,8 @@ use fraktor_stream_kernel::kernel::{
 };
 use fraktor_stream_testkit::testkit::{GraphInterpreterSpecKit, InterpreterTestEvent};
 
+use std::iter;
+use std::mem;
 struct SupervisedMapIn {
   func: Box<dyn Fn(i32) -> Result<i32, StreamError> + Send>,
   decider: SupervisionDecider,
@@ -94,7 +96,7 @@ impl InHandler for GroupedIn {
     let v = cx.grab::<i32>(InletId::new(0))?;
     self.buf.push(v);
     if self.buf.len() == self.n {
-      let batch = std::mem::take(&mut self.buf);
+      let batch = mem::take(&mut self.buf);
       cx.push(OutletId::new(0), batch).map_err(|_| StreamError::from_message("push failed"))
     } else {
       cx.pull(InletId::new(0)).map_err(|_| StreamError::from_message("pull failed"))
@@ -103,7 +105,7 @@ impl InHandler for GroupedIn {
 
   fn on_upstream_finish(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     if !self.buf.is_empty() {
-      let batch = std::mem::take(&mut self.buf);
+      let batch = mem::take(&mut self.buf);
       cx.emit(OutletId::new(0), batch).map_err(|_| StreamError::from_message("emit failed"))?;
     }
     cx.complete_stage();
@@ -389,7 +391,7 @@ fn fail_when_expand_seed_or_expander_throws() {
   //    still-active iterator (no failure on push 2 itself).
   let expander_fail = expand_stage(0, 1, |x| {
     if x == 2 {
-      Ok(Box::new(std::iter::once(Err(StreamError::from_message("TE-expand")))))
+      Ok(Box::new(iter::once(Err(StreamError::from_message("TE-expand")))))
     } else {
       Ok(Box::new(vec![Ok(x), Ok(x), Ok(x)].into_iter()))
     }

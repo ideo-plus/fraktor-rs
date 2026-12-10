@@ -31,29 +31,46 @@ use alloc::{
   vec::Vec,
 };
 
-use super::actor_cell::ActorCell;
-use super::executor_value::{
-  fallback_closed_system_message, Executor, ExecutorState, SharedTables, SpawnOrigin, ACTOR_LOG_CLASS,
-  DEFAULT_THROUGHPUT, MANUAL_THROUGHPUT,
+use fraktor_actor_kernel_domain::dispatch::{
+  DefaultDispatcherPolicy, DispatcherLookupVerdict, DispatcherRef, DispatcherSelection,
+};
+use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
+
+use super::{
+  actor_cell::ActorCell,
+  executor_value::{
+    fallback_closed_system_message, Executor, ExecutorState, SharedTables, SpawnOrigin, ACTOR_LOG_CLASS,
+    DEFAULT_THROUGHPUT, MANUAL_THROUGHPUT,
+  },
 };
 use crate::kernel::{
-  actor::actor_path::ActorPath,
-  actor::actor_ref::ActorRef,
-  actor::dispatch_settings::{
-    CapacityLimit, DispatchResolutionError, MailboxKind, MailboxRequirement, MailboxSemantics,
-    DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
+  actor::{
+    actor_path::ActorPath,
+    actor_ref::ActorRef,
+    deploy::classify_dispatcher_ref,
+    dispatch_settings::{
+      CapacityLimit, DispatchResolutionError, MailboxKind, MailboxRequirement, MailboxSemantics, PushTimeout,
+      DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
+    },
+    logging::Error,
+    supervision::ErrorCause,
+    ConfigurationException, Props,
   },
-  actor::logging::Error,
-  actor::supervision::ErrorCause,
-  actor::{ConfigurationException, Props},
   dispatch::{
-    BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind, DispatcherPool, Dispatchers,
-    ExecutionContextExecutor, LoggerQueue, Mailbox, MessageDispatcher, MessageQueue, RunLimits, SystemMessage,
-    Throughput, Ticket, UnboundedQueue, UnstartedQueue, DEFAULT_DISPATCHER_ID,
+    BlockingBoundedQueue, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind, DispatcherPool,
+    Dispatchers, ExecutionContextExecutor, LoggerQueue, Mailbox, MessageDispatcher, MessageQueue, RunLimits,
+    SystemMessage, Throughput, Ticket, UnboundedQueue, UnstartedQueue, DEFAULT_DISPATCHER_ID,
   },
   sync::{Arc, LockCell, SpinLockFactory},
 };
-use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
+
+use crate::kernel::actor::setup::ActorSystemSetup;
+use crate::kernel::actor::setup::BootstrapSetup;
+use crate::kernel::execution_host::catch_unwind;
+use alloc::format;
+use core::any::TypeId;
+use core::mem;
+type SelectedMailbox<'a> = (Cow<'a, MailboxKind>, (CapacityLimit, CapacityLimit), PushTimeout);
 
 /// Outcome of resolving a dispatcher name across `DispatchSettings` and
 /// `Dispatchers`.
@@ -94,28 +111,31 @@ impl SharedTables {
   ///
   /// # Panics
   ///
-  /// Panics when `setup` names a pinned dispatcher as the default or when
-  /// an alias of the default dispatcher leads to the empty name, which names
-  /// no dispatcher: Pekko's `defaultGlobalDispatcher` throws
+  /// Panics when an alias of the default dispatcher leads to the empty name,
+  /// which names no dispatcher: Pekko's `defaultGlobalDispatcher` throws
   /// `ConfigurationException` when the system starts.
-  pub(super) fn apply_dispatch_setup(&self, setup: &crate::kernel::actor::setup::ActorSystemSetup, waits: bool) {
+  pub(super) fn apply_dispatch_setup(&self, setup: &ActorSystemSetup, waits: bool) {
     let mut dispatchers = setup.get::<Dispatchers>().cloned().unwrap_or_default();
     let default = self.default_dispatcher_under(&dispatchers);
     assert!(!default.is_empty(), "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the empty dispatcher name");
-    let pinned =
+    let has_pinned =
       dispatchers.executor_registrations().iter().any(|registration| registration.pinned && registration.id == default);
-    assert!(!pinned, "the default dispatcher [{DEFAULT_DISPATCHER_ID}] leads to the pinned dispatcher [{default}]");
+    let has_shared = dispatchers
+      .executor_registrations()
+      .iter()
+      .any(|registration| !registration.pinned && registration.id == default);
     // The dispatcher an alias of the default one leads to keeps an executor
     // of its own, as Pekko gives the default execution context only to a
     // dispatcher whose executor is the `default-executor`
-    // (`DefaultExecutorServiceConfigurator`). The default id itself takes the
-    // context over what `Dispatchers` registers for it, as before.
-    let has_executor = default != DEFAULT_DISPATCHER_ID
-      && dispatchers.executor_registrations().iter().any(|registration| registration.id == default);
+    // (`DefaultExecutorServiceConfigurator`). A pinned default dispatcher
+    // likewise keeps its dedicated pinned factory rather than taking the
+    // bootstrap execution context (#1566).
+    let allow_bootstrap =
+      DefaultDispatcherPolicy::allows_bootstrap_override(default == DEFAULT_DISPATCHER_ID, has_shared, has_pinned);
     let context = setup
-      .get::<crate::kernel::actor::setup::BootstrapSetup>()
+      .get::<BootstrapSetup>()
       .and_then(|bootstrap| bootstrap.default_execution_context())
-      .filter(|_| !has_executor);
+      .filter(|_| allow_bootstrap);
     let prior_default_factory = dispatchers
       .executor_registrations()
       .iter()
@@ -153,6 +173,85 @@ impl SharedTables {
     })
   }
 
+  /// Returns the built-in default throughput for Pekko's built-in
+  /// `internal-dispatcher` (5) and `default-blocking-io-dispatcher` (1)
+  /// (`reference.conf:643-676`).
+  fn builtin_default_throughput(terminal: &str) -> Option<Throughput> {
+    match classify_dispatcher_ref(Some(terminal)) {
+      | d @ (DispatcherRef::Internal | DispatcherRef::BlockingIo) => match DispatcherLookupVerdict::verify(d, false) {
+        | DispatcherLookupVerdict::Configured(throughput) => Some(Throughput::new(throughput)),
+        | DispatcherLookupVerdict::NotConfigured => None,
+      },
+      | _ => None,
+    }
+  }
+
+  /// Resolves `..` (`DispatcherSameAsParent`) for a user-provided `/user`
+  /// guardian, matching `ActorRefProvider.scala:574`.
+  pub(super) fn resolve_guardian_props(props: Props) -> Props {
+    match DispatcherSelection::resolve_for_user_guardian(classify_dispatcher_ref(props.dispatcher())) {
+      | DispatcherSelection::UseDefault => props.with_dispatcher(DEFAULT_DISPATCHER_ID),
+      | _ => props,
+    }
+  }
+
+  /// Applies the deployment for `path` (when present) and resolves `..`
+  /// (`DispatcherSameAsParent`) against `parent`'s recorded dispatcher,
+  /// matching `ActorRefProvider.scala:686-709`.
+  pub(super) fn resolve_deployed_props(&self, props: Props, path: &ActorPath, parent: Option<&ActorRef>) -> Props {
+    let (deploy, parent_dispatcher) = self.inner.with(|s| {
+      let deploy = s.deployer.deployment_for(path);
+      let parent_dispatcher =
+        parent.and_then(|parent_ref| s.actors.get(&parent_ref.key()).and_then(|entry| entry.dispatcher_id.clone()));
+      (deploy, parent_dispatcher)
+    });
+    match deploy {
+      | Some(deploy) => deploy.applied_props_with_parent(props, parent_dispatcher.as_deref()),
+      | None => Self::apply_parent_inheritance(props, parent_dispatcher.as_deref()),
+    }
+  }
+
+  /// Applies the deployment for `path` (when present) and resolves `..`
+  /// (`DispatcherSameAsParent`) against an explicit `parent_dispatcher` when
+  /// the parent cell is not yet registered (such as pool routees prepared
+  /// before their router head is installed).
+  pub(super) fn resolve_deployed_props_with_parent_dispatcher(
+    &self,
+    props: Props,
+    path: &ActorPath,
+    parent_dispatcher: Option<&str>,
+  ) -> Props {
+    let deploy = self.inner.with(|s| s.deployer.deployment_for(path));
+    match deploy {
+      | Some(deploy) => deploy.applied_props_with_parent(props, parent_dispatcher),
+      | None => Self::apply_parent_inheritance(props, parent_dispatcher),
+    }
+  }
+
+  /// Resolves `..` (`DispatcherSameAsParent`) in `props` against `parent`'s
+  /// recorded dispatcher without looking up a deployment section.
+  #[cfg(feature = "test-support")]
+  pub(super) fn resolve_inherited_props(&self, props: Props, parent: Option<&ActorRef>) -> Props {
+    let parent_dispatcher = self.inner.with(|s| {
+      parent.and_then(|parent_ref| s.actors.get(&parent_ref.key()).and_then(|entry| entry.dispatcher_id.clone()))
+    });
+    Self::apply_parent_inheritance(props, parent_dispatcher.as_deref())
+  }
+
+  fn apply_parent_inheritance(props: Props, parent_dispatcher: Option<&str>) -> Props {
+    if props.has_router() {
+      return props;
+    }
+    match DispatcherSelection::resolve_for_actor(
+      false,
+      DispatcherRef::NotGiven,
+      classify_dispatcher_ref(props.dispatcher()),
+    ) {
+      | DispatcherSelection::FromParent => props.with_dispatcher(parent_dispatcher.unwrap_or(DEFAULT_DISPATCHER_ID)),
+      | _ => props,
+    }
+  }
+
   /// Returns the dispatcher `id` names, following aliases, with the
   /// throughput of its mailboxes (`Dispatchers.lookup`).
   pub(crate) fn lookup_dispatcher(&self, id: &str) -> Result<MessageDispatcher, String> {
@@ -170,6 +269,9 @@ impl SharedTables {
             .then(|| Throughput::new(u32::MAX))
           })
           .or_else(|| {
+            Self::inherits_default_executor(kind).then(|| Self::builtin_default_throughput(terminal)).flatten()
+          })
+          .or_else(|| {
             Self::inherits_default_executor(kind)
               .then(|| s.default_executor_factory.as_ref().map(|(_, throughput, _)| *throughput))
               .flatten()
@@ -177,7 +279,7 @@ impl SharedTables {
           .unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
         Ok(MessageDispatcher::new(terminal.to_string(), throughput))
       },
-      | DispatcherLookup::Undefined => Err(alloc::format!("Dispatcher [{id}] not configured")),
+      | DispatcherLookup::Undefined => Err(format!("Dispatcher [{id}] not configured")),
       | DispatcherLookup::Broken(error) => Err(error.to_string()),
     })
   }
@@ -191,14 +293,14 @@ impl SharedTables {
     waits: bool,
   ) {
     let pool = self.make_pool(&dispatchers, bootstrap_context, prior_default_factory, waits);
-    let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatchers, dispatchers));
+    let previous = self.inner.with(|s| mem::replace(&mut s.dispatchers, dispatchers));
     drop(previous);
     if let Some((pool, slots, pinned, default_fallback)) = pool {
       let previous = self.inner.with(|s| {
         (
-          core::mem::replace(&mut s.pool_slots, slots),
-          core::mem::replace(&mut s.pinned_factories, pinned),
-          core::mem::replace(&mut s.default_executor_factory, default_fallback),
+          mem::replace(&mut s.pool_slots, slots),
+          mem::replace(&mut s.pinned_factories, pinned),
+          mem::replace(&mut s.default_executor_factory, default_fallback),
         )
       });
       drop(previous);
@@ -226,7 +328,10 @@ impl SharedTables {
     waits: bool,
   ) -> Option<MadePool> {
     let registrations = dispatchers.executor_registrations();
-    if registrations.is_empty() {
+    let has_builtin_boundary_factory = waits
+      && (self.boundary.internal_dispatcher_executor_factory().is_some()
+        || self.boundary.blocking_io_dispatcher_executor_factory().is_some());
+    if registrations.is_empty() && !has_builtin_boundary_factory {
       return None;
     }
     let gate = self.self_handle.clone();
@@ -234,19 +339,46 @@ impl SharedTables {
     let system = self.root.root().address().system().to_string();
     let mut executors: Vec<Arc<dyn DispatcherExecutor>> = Vec::new();
     let mut slots = BTreeMap::new();
-    let pinned = registrations
+    let pinned: BTreeMap<String, Arc<dyn DispatcherExecutorFactory>> = registrations
       .iter()
       .filter(|registration| registration.pinned)
       .map(|registration| (registration.id.clone(), Arc::clone(&registration.factory)))
       .collect();
     for registration in registrations.iter().filter(|registration| !registration.pinned) {
       slots.insert(registration.id.clone(), (executors.len(), registration.throughput));
-      executors.push(Arc::from(registration.factory.create(&alloc::format!("{system}-{}", registration.id))));
+      executors.push(Arc::from(registration.factory.create(&format!("{system}-{}", registration.id))));
     }
     // The work of no mailbox, such as the user guardian's turns, runs where
-    // an actor that names no dispatcher runs (#1630).
+    // an actor that names no dispatcher runs (#1630). When that resolved
+    // default is a built-in dispatcher (`internal-dispatcher` or
+    // `default-blocking-io-dispatcher`) without an explicit registration,
+    // materialize its boundary executor so guardian `Supervise` tasks dispatch
+    // to it instead of waiting on the manual queue.
     let default_id = self.default_dispatcher_under(dispatchers);
-    let default_slot = slots.get(default_id.as_str()).map(|(slot, _)| *slot);
+    if !slots.contains_key(default_id.as_str())
+      && Self::inherits_default_executor(dispatchers.kind_of(default_id.as_str()))
+    {
+      let builtin_factory = match classify_dispatcher_ref(Some(default_id.as_str())) {
+        | DispatcherRef::Internal => self.boundary.internal_dispatcher_executor_factory(),
+        | DispatcherRef::BlockingIo => self.boundary.blocking_io_dispatcher_executor_factory(),
+        | _ => None,
+      };
+      if let Some(factory) = builtin_factory {
+        let throughput =
+          Self::builtin_default_throughput(default_id.as_str()).unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
+        slots.insert(default_id.clone(), (executors.len(), throughput));
+        executors.push(Arc::from(factory.create(&format!("{system}-{default_id}"))));
+      }
+    }
+    let default_slot = if let Some((slot, _)) = slots.get(default_id.as_str()) {
+      Some(*slot)
+    } else if let Some(factory) = pinned.get(default_id.as_str()) {
+      let slot = executors.len();
+      executors.push(Arc::from(factory.create_pinned(&format!("{system}-{default_id}"))));
+      Some(slot)
+    } else {
+      None
+    };
     let default_fallback = registrations
       .iter()
       .find(|registration| !registration.pinned && registration.id == default_id)
@@ -279,6 +411,9 @@ impl SharedTables {
   /// Runs the first runnable task of the executor `slot` of the pools, on a
   /// thread of that executor (#256).
   pub(super) fn run_ticket(&self, slot: usize) {
+    let Some(_in_run) = super::executor_value::InRunGuard::try_enter(self) else {
+      return;
+    };
     self.fire_due_timers();
     match self.manual.pop_for(slot) {
       | Some(task) => {
@@ -384,7 +519,7 @@ impl SharedTables {
       | _ => None,
     };
     match resolved {
-      | Some(DispatcherKind::CallingThread) => resolved,
+      | Some(DispatcherKind::CallingThread | DispatcherKind::Pinned) => resolved,
       | _ => state.dispatchers.kind_of(Self::effective_dispatcher(id)),
     }
   }
@@ -416,9 +551,7 @@ impl SharedTables {
     inner: String,
   ) -> ConfigurationException {
     ConfigurationException::with_source(
-      alloc::format!(
-        "configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]"
-      ),
+      format!("configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]"),
       ConfigurationException::new(inner),
     )
   }
@@ -428,9 +561,7 @@ impl SharedTables {
   pub(super) fn queue_problem(path: &ActorPath, props: &Props) -> String {
     let dispatcher = Self::effective_dispatcher(props.dispatcher());
     let mailbox = Self::effective_mailbox(props.mailbox());
-    alloc::format!(
-      "configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]"
-    )
+    format!("configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]")
   }
 
   /// Answers a queue factory that threw while creating an actor: the
@@ -460,7 +591,7 @@ impl SharedTables {
           | DispatcherLookup::Configured(_) => {},
           | DispatcherLookup::Undefined => {
             let target = if head.is_some() { "routees of" } else { "path" };
-            return Err(ConfigurationException::new(alloc::format!(
+            return Err(ConfigurationException::new(format!(
               "Dispatcher [{routee_name}] not configured for {target} {path}"
             )));
           },
@@ -478,7 +609,7 @@ impl SharedTables {
           path,
           Self::effective_dispatcher(routee),
           mailbox,
-          alloc::format!("Mailbox Type [{mailbox}] not configured"),
+          format!("Mailbox Type [{mailbox}] not configured"),
         ));
       }
       if let Some(head) = head {
@@ -528,60 +659,118 @@ impl SharedTables {
     deferred: bool,
     attached: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
-    let (capacities, kind, pool, pinned, fallback, calling_thread) = self.inner.with(|s| {
-      let (kind, capacities) =
-        Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
-      let (pool, pinned, fallback, calling_thread) = match Self::lookup_dispatcher_in(s, dispatcher) {
-        | DispatcherLookup::Configured(terminal) => {
-          let kind = s.dispatchers.kind_of(terminal);
-          let pool = s.pool_slots.get(terminal).copied();
-          let pinned = s
-            .pinned_factories
-            .get(terminal)
-            .cloned()
-            .or_else(|| {
-              (pool.is_none() && kind == Some(DispatcherKind::Pinned))
-                .then(|| {
-                  s.default_executor_factory
-                    .as_ref()
-                    .and_then(|(_, _, pinned_factory)| pinned_factory.as_ref().map(Arc::clone))
+    let (capacities, kind, push_timeout, pool, pinned, fallback, builtin_fallback, manual_throughput, calling_thread) =
+      self.inner.with(|s| {
+        let (kind, capacities, push_timeout) = Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement)
+          .unwrap_or_else(|error| panic!("{error}"));
+        let (pool, pinned, fallback, builtin_fallback, manual_throughput, calling_thread) =
+          match Self::lookup_dispatcher_in(s, dispatcher) {
+            | DispatcherLookup::Configured(terminal) => {
+              let kind = s.dispatchers.kind_of(terminal);
+              let pool = s.pool_slots.get(terminal).copied();
+              let pinned = s
+                .pinned_factories
+                .get(terminal)
+                .cloned()
+                .or_else(|| {
+                  (pool.is_none() && kind == Some(DispatcherKind::Pinned))
+                    .then(|| {
+                      s.default_executor_factory
+                        .as_ref()
+                        .and_then(|(_, _, pinned_factory)| pinned_factory.as_ref().map(Arc::clone))
+                    })
+                    .flatten()
                 })
-                .flatten()
-            })
-            .map(|factory| (terminal.to_string(), factory));
-          let fallback = if pool.is_none() && pinned.is_none() && Self::inherits_default_executor(kind) {
-            s.default_executor_factory
-              .as_ref()
-              .map(|(factory, throughput, _)| (terminal.to_string(), Arc::clone(factory), *throughput))
-          } else {
-            None
+                .map(|factory| (terminal.to_string(), factory));
+              let builtin_throughput =
+                Self::inherits_default_executor(kind).then(|| Self::builtin_default_throughput(terminal)).flatten();
+              let builtin_ref = classify_dispatcher_ref(Some(terminal));
+              let fallback = if pool.is_none() && pinned.is_none() && Self::inherits_default_executor(kind) {
+                s.default_executor_factory.as_ref().map(|(factory, throughput, _)| {
+                  (terminal.to_string(), Arc::clone(factory), builtin_throughput.unwrap_or(*throughput))
+                })
+              } else {
+                None
+              };
+              let builtin_fallback = if pool.is_none()
+                && pinned.is_none()
+                && Self::inherits_default_executor(kind)
+                && matches!(builtin_ref, DispatcherRef::Internal | DispatcherRef::BlockingIo)
+              {
+                Some((
+                  terminal.to_string(),
+                  builtin_ref,
+                  builtin_throughput.unwrap_or(Throughput::new(MANUAL_THROUGHPUT)),
+                ))
+              } else {
+                None
+              };
+              let manual_throughput = builtin_throughput.unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
+              let calling_thread = kind == Some(DispatcherKind::CallingThread);
+              (pool, pinned, fallback, builtin_fallback, manual_throughput, calling_thread)
+            },
+            | _ => (None, None, None, None, Throughput::new(MANUAL_THROUGHPUT), false),
           };
-          let calling_thread = kind == Some(DispatcherKind::CallingThread);
-          (pool, pinned, fallback, calling_thread)
-        },
-        | _ => (None, None, None, false),
-      };
-      (capacities, kind.into_owned(), pool, pinned, fallback, calling_thread)
-    });
+        (
+          capacities,
+          kind.into_owned(),
+          push_timeout,
+          pool,
+          pinned,
+          fallback,
+          builtin_fallback,
+          manual_throughput,
+          calling_thread,
+        )
+      });
     if let (Some((id, factory)), Some(pool)) = (pinned, self.manual.pool()) {
       let system = self.root.root().address().system().to_string();
-      let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&alloc::format!("{system}-{id}")));
+      let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&format!("{system}-{id}")));
       let slot = pool.add(executor);
       let place = Some((slot, Throughput::new(u32::MAX), true));
-      let built = self.build_mailbox_for(capacities, kind, deferred, attached, place, false);
+      let built = self.build_mailbox_with_timeout(
+        (capacities, push_timeout),
+        kind,
+        deferred,
+        attached,
+        place,
+        Throughput::new(MANUAL_THROUGHPUT),
+        false,
+      );
       if built.is_err() {
         pool.remove(slot);
       }
       return built;
     }
-    let place = match (pool, fallback, self.manual.pool()) {
+    let resolved_fallback = match (builtin_fallback, fallback) {
+      | (Some((id, DispatcherRef::Internal, throughput)), default_fb) => self
+        .boundary
+        .internal_dispatcher_executor_factory()
+        .or_else(|| default_fb.map(|(_, factory, _)| factory))
+        .map(|factory| (id, factory, throughput)),
+      | (Some((id, DispatcherRef::BlockingIo, throughput)), default_fb) => self
+        .boundary
+        .blocking_io_dispatcher_executor_factory()
+        .or_else(|| default_fb.map(|(_, factory, _)| factory))
+        .map(|factory| (id, factory, throughput)),
+      | (_, default_fb) => default_fb,
+    };
+    let place = match (pool, resolved_fallback, self.manual.pool()) {
       | (Some((slot, throughput)), _, _) => Some((slot, throughput, false)),
       | (None, Some((id, factory, throughput)), Some(dispatcher_pool)) => {
         Some(self.ensure_fallback_pool(dispatcher_pool, id, factory, throughput))
       },
       | _ => None,
     };
-    self.build_mailbox_for(capacities, kind, deferred, attached, place, calling_thread)
+    self.build_mailbox_with_timeout(
+      (capacities, push_timeout),
+      kind,
+      deferred,
+      attached,
+      place,
+      manual_throughput,
+      calling_thread,
+    )
   }
 
   /// Lazily creates and caches a shared executor for a configured dispatcher
@@ -594,7 +783,7 @@ impl SharedTables {
     throughput: Throughput,
   ) -> PoolPlace {
     let system = self.root.root().address().system().to_string();
-    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create(&alloc::format!("{system}-{id}")));
+    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create(&format!("{system}-{id}")));
     let slot = pool.add(executor);
     let (chosen, duplicate) = self.inner.with(|s| {
       if let Some(&existing) = s.pool_slots.get(&id) {
@@ -616,11 +805,33 @@ impl SharedTables {
   /// names none.
   pub(super) fn build_mailbox_for(
     &self,
-    mut capacities: (CapacityLimit, CapacityLimit),
+    capacities: (CapacityLimit, CapacityLimit),
     kind: MailboxKind,
     deferred: bool,
     attached: bool,
     pool: Option<PoolPlace>,
+    calling_thread: bool,
+  ) -> Result<BuiltMailbox, PanicPayload> {
+    self.build_mailbox_with_timeout(
+      (capacities, PushTimeout::DEFAULT),
+      kind,
+      deferred,
+      attached,
+      pool,
+      Throughput::new(MANUAL_THROUGHPUT),
+      calling_thread,
+    )
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn build_mailbox_with_timeout(
+    &self,
+    (mut capacities, push_timeout): ((CapacityLimit, CapacityLimit), PushTimeout),
+    kind: MailboxKind,
+    deferred: bool,
+    attached: bool,
+    pool: Option<PoolPlace>,
+    manual_throughput: Throughput,
     calling_thread: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
     let bounded_capacity = match capacities.0 {
@@ -647,17 +858,17 @@ impl SharedTables {
       MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::Custom(_, MailboxSemantics::BoundedDeque)
     );
     let control = Arc::clone(&self.control_messages);
-    let build = move || Self::new_queue(&kind, bounded_capacity, &control);
+    let build = move || Self::new_queue(&kind, bounded_capacity, push_timeout, &control);
     let (queue, unstarted) = if attached {
       let unstarted = Arc::new(UnstartedQueue::new(Box::new(build)));
       (Arc::clone(&unstarted) as Arc<dyn MessageQueue>, Some(unstarted))
     } else {
-      (crate::kernel::execution_host::catch_unwind(build)?, None)
+      (catch_unwind(build)?, None)
     };
     let limits = if calling_thread {
       RunLimits::calling_thread()
     } else {
-      RunLimits::new(pool.map_or(Throughput::new(MANUAL_THROUGHPUT), |(_, throughput, _)| throughput))
+      RunLimits::new(pool.map_or(manual_throughput, |(_, throughput, _)| throughput))
     };
     let mailbox =
       Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route());
@@ -677,12 +888,16 @@ impl SharedTables {
   fn new_queue(
     kind: &MailboxKind,
     bounded_capacity: usize,
-    control: &Arc<LockCell<BTreeSet<core::any::TypeId>>>,
+    push_timeout: PushTimeout,
+    control: &Arc<LockCell<BTreeSet<TypeId>>>,
   ) -> Arc<dyn MessageQueue> {
     match kind {
       | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
-      | MailboxKind::Bounded | MailboxKind::BoundedDeque => {
-        Arc::new(BoundedQueue::new(bounded_capacity, &SpinLockFactory))
+      | MailboxKind::Bounded | MailboxKind::BoundedDeque => match push_timeout {
+        | PushTimeout::Immediate => Arc::new(BoundedQueue::new(bounded_capacity, &SpinLockFactory)),
+        | PushTimeout::Finite(_) | PushTimeout::Infinite => {
+          Arc::new(BlockingBoundedQueue::with_push_timeout(bounded_capacity, push_timeout, &SpinLockFactory))
+        },
       },
       | MailboxKind::UnboundedControlAware => {
         let table = Arc::clone(control);
@@ -693,8 +908,9 @@ impl SharedTables {
       },
       | MailboxKind::BoundedControlAware => {
         let table = Arc::clone(control);
-        Arc::new(BoundedControlAwareQueue::new(
+        Arc::new(BoundedControlAwareQueue::with_push_timeout(
           bounded_capacity,
+          push_timeout,
           move |message| table.with(|table| table.contains(&message.payload_type_id())),
           &SpinLockFactory,
         ))
@@ -753,10 +969,15 @@ impl SharedTables {
     dispatcher: Option<&str>,
     mailbox_name: Option<&str>,
     actor_requirement: Option<&MailboxRequirement>,
-  ) -> Result<(Cow<'a, MailboxKind>, (CapacityLimit, CapacityLimit)), String> {
+  ) -> Result<SelectedMailbox<'a>, String> {
     let settings = &state.dispatch_settings;
     let (capacity, stash_capacity) = settings
       .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| {
+        Self::has_configured_dispatcher_in(state, target)
+      })
+      .map_err(|error| error.to_string())?;
+    let push_timeout = settings
+      .resolve_push_timeout_with_fallback(dispatcher, mailbox_name, |target| {
         Self::has_configured_dispatcher_in(state, target)
       })
       .map_err(|error| error.to_string())?;
@@ -771,8 +992,14 @@ impl SharedTables {
       )?,
       | _ => None,
     };
-    let (kind, capacity) =
-      settings.select_mailbox(mailbox_name, dispatcher_kind, actor_requirement, dispatcher_requirement, capacity)?;
-    Ok((kind, (capacity, stash_capacity)))
+    let (kind, capacity, push_timeout) = settings.select_mailbox(
+      mailbox_name,
+      dispatcher_kind,
+      actor_requirement,
+      dispatcher_requirement,
+      capacity,
+      push_timeout,
+    )?;
+    Ok((kind, (capacity, stash_capacity), push_timeout))
   }
 }

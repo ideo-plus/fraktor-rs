@@ -31,6 +31,8 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::{Arc, Weak};
 use crate::kernel::tests::ChannelBoundary;
 
+use crate::kernel::actor::supervision::ActorError;
+use core::mem;
 struct RecordingScheduler {
   scheduled: Mutex<Vec<Arc<TaskHolder>>>,
   repeating: Mutex<Vec<Arc<dyn SchedulerTask>>>,
@@ -55,7 +57,7 @@ impl RecordingScheduler {
   /// Runs one round of every repeating reservation and keeps only those whose
   /// round returned [`RepeatControl::Continue`]. Returns how many rounds ran.
   fn run_repeating_round(&self) -> usize {
-    let tasks: Vec<Arc<dyn SchedulerTask>> = core::mem::take(&mut *self.repeating.lock());
+    let tasks: Vec<Arc<dyn SchedulerTask>> = mem::take(&mut *self.repeating.lock());
     let ran = tasks.len();
     let continuing =
       tasks.into_iter().filter(|task| task.run_repeating() == RepeatControl::Continue).collect::<Vec<_>>();
@@ -213,11 +215,7 @@ fn repeating_message_helpers_do_not_form_arc_cycles_when_dropped_uncancelled() {
 struct NoopActor;
 
 impl Actor for NoopActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }

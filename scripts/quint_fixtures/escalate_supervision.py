@@ -4,13 +4,27 @@ from __future__ import annotations
 
 from quint_fixtures import Mutant, actor_fixture
 
-MUTANTS = {"escalationIsPublishedOnlyWhereItIsDecidedTest": ("publish_before_escalate", "PublishBeforeEscalate"),
-                    "anEscalatedFailureKeepsTheChildsCauseTest": ("wrap_escalated_cause", "WrapEscalatedCause"),
-                    "theUserHookRunsForEveryTopLevelEndTest": ("no_user_hook", "NoUserHook")}
+# run: (mutant, the helper's fixed body, its body before #631).
+MUTANTS = {
+    "escalationIsPublishedOnlyWhereItIsDecidedTest": (
+        "publish_before_escalate",
+        "pure def beforeEscalation(x: World, child: str, cause: str): World = x",
+        'pure def beforeEscalation(x: World, child: str, cause: str): World = publish(x, "error", child, cause)',
+    ),
+    "anEscalatedFailureKeepsTheChildsCauseTest": (
+        "wrap_escalated_cause",
+        "pure def escalatedCause(escalator: str, cause: str): str = cause",
+        'pure def escalatedCause(escalator: str, cause: str): str = if (escalator == "p") "pWrap" else "userWrap"',
+    ),
+    "theUserHookRunsForEveryTopLevelEndTest": (
+        "no_user_hook",
+        '{ ...ended, o: { ...ended.o, hooks: ended.o.hooks.append("p") } }',
+        "ended",
+    ),
+}
 
 
-FIXTURE = actor_fixture("escalate_supervision",  # Each mutant is the code before #631 for the bug its run names.
+FIXTURE = actor_fixture("escalate_supervision",
     runs=(*MUTANTS, "aThrowingUserDeciderStopsTheUserGuardianTest"), fields=("observed",),
-    mutants=tuple(Mutant(name, (("action init = initWith(Fixed)", f"action init = initWith({mode})"),), (run,))
-                  for run, (name, mode) in MUTANTS.items()),
+    mutants=tuple(Mutant(name, ((fixed, broken),), (run,)) for run, (name, fixed, broken) in MUTANTS.items()),
 )

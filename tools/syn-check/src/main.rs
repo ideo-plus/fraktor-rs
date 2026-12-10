@@ -2,6 +2,7 @@ use std::{env, path::PathBuf, process::ExitCode};
 
 use syn_check::{layout::Layout, metrics::MetricsOptions, options::Options};
 
+use syn_check::metrics;
 const USAGE: &str = "\
 usage:
   syn-check [options] <path>...
@@ -140,7 +141,7 @@ fn main() -> ExitCode {
         ExitCode::from(2)
       },
     },
-    | Ok(Command::Metrics { roots, options, format }) => match syn_check::metrics::run(&roots, &options) {
+    | Ok(Command::Metrics { roots, options, format }) => match metrics::run(&roots, &options) {
       | Ok(report) => {
         match format {
           | MetricsFormat::Json => println!("{}", report.to_json()),

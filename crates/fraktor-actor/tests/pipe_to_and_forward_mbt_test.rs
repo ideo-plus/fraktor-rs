@@ -84,6 +84,7 @@ use fraktor_actor_kernel::kernel::{
 };
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const NO_SENDER: i64 = 0;
 const ORIGIN_TELL: i64 = 1;
 const ORIGIN_ASK: i64 = 2;
@@ -178,11 +179,7 @@ impl Shared {
 struct Replier(Arc<Shared>);
 
 impl Actor for Replier {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Chain>() {
       let sender = context.sender();
       self.0.handle_chain(REPLIER, &sender);
@@ -203,11 +200,7 @@ impl Actor for Replier {
 struct Forwarder(i64, ActorRef, Arc<Shared>);
 
 impl Actor for Forwarder {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Chain>() {
       self.2.handle_chain(self.0, &context.sender());
     }
@@ -223,10 +216,7 @@ impl Actor for Forwarder {
 struct Chains(Arc<Shared>);
 
 impl Actor for Chains {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let replier = {
       let shared = Arc::clone(&self.0);
       context.actor_of(Props::new(move || Replier(Arc::clone(&shared))), "replier").expect("spawn the replier")
@@ -245,11 +235,7 @@ impl Actor for Chains {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -257,11 +243,7 @@ impl Actor for Chains {
 struct Origin(Arc<Shared>);
 
 impl Actor for Origin {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Chain>() {
       self.0.record(Kind::Value, &context.sender(), ORIGIN_TELL);
     };
@@ -272,11 +254,7 @@ impl Actor for Origin {
 struct DeadLetterCounter(Arc<Shared>);
 
 impl Actor for DeadLetterCounter {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(letter) = message.downcast_ref::<DeadLetter>() {
       let sender = self.0.sender_id(letter.sender());
       self.0.dead_letters.lock().unwrap().push(sender);

@@ -16,15 +16,24 @@
 
 //! The behavior of a typed actor and its interpreter.
 
-use alloc::sync::Arc;
-use core::fmt;
+use alloc::{boxed::Box, sync::Arc};
+use core::{
+  any::{Any, TypeId},
+  fmt,
+};
 
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_typed_domain::behavior::{BehaviorTag, CanonicalStep};
 
 use crate::{
-  behavior::{BehaviorInterceptor, DeathPactException, ExtensibleBehavior, Signal},
+  behavior::{
+    AnyBehaviorInterceptor, Behaviors, DeathPactException, ExtensibleBehavior, IntoMessageTransformer, Signal,
+  },
   context::ActorContext,
-  internal::{behavior::InterceptorBehavior, supervision::SupervisorSignal},
+  internal::{
+    behavior::{ErasedInterceptorBehavior, TransformMessagesInterceptor},
+    supervision::SupervisorSignal,
+  },
 };
 
 /// Builds the behavior a deferred behavior stands for.
@@ -45,7 +54,7 @@ pub struct Behavior<T: 'static> {
 /// The variants Pekko tells apart by `BehaviorTags`.
 enum Kind<T: 'static> {
   Extensible(Arc<dyn ExtensibleBehavior<T>>),
-  Intercepted(Arc<InterceptorBehavior<T>>),
+  Intercepted(Arc<dyn ErasedInterceptorBehavior<T>>),
   Deferred(Factory<T>),
   Empty,
   Ignore,
@@ -69,8 +78,8 @@ impl<T: 'static> Behavior<T> {
     Self { kind: Kind::Extensible(behavior) }
   }
 
-  pub(crate) fn intercepted(behavior: InterceptorBehavior<T>) -> Self {
-    Self { kind: Kind::Intercepted(Arc::new(behavior)) }
+  pub(crate) fn intercepted(behavior: Arc<dyn ErasedInterceptorBehavior<T>>) -> Self {
+    Self { kind: Kind::Intercepted(behavior) }
   }
 
   pub(crate) fn deferred(factory: Factory<T>) -> Self {
@@ -127,6 +136,23 @@ impl<T: 'static> Behavior<T> {
     matches!(self.kind, Kind::Same)
   }
 
+  /// Returns the kind of this behavior.
+  ///
+  /// Mirrors `Behavior._tag`.
+  pub(crate) fn tag(&self) -> BehaviorTag {
+    match &self.kind {
+      | Kind::Extensible(_) => BehaviorTag::Extensible,
+      | Kind::Intercepted(_) => BehaviorTag::Intercepted,
+      | Kind::Deferred(_) => BehaviorTag::Deferred,
+      | Kind::Empty => BehaviorTag::Empty,
+      | Kind::Ignore => BehaviorTag::Ignore,
+      | Kind::Unhandled => BehaviorTag::Unhandled,
+      | Kind::Same => BehaviorTag::Same,
+      | Kind::Stopped => BehaviorTag::Stopped,
+      | Kind::Failed(_) => BehaviorTag::Failed,
+    }
+  }
+
   /// Returns whether this behavior is built by a factory when it starts.
   ///
   /// Mirrors `Behavior.isDeferred`.
@@ -160,9 +186,9 @@ impl<T: 'static> Behavior<T> {
     let mut behavior = self;
     let mut current = current.clone();
     loop {
-      match &behavior.kind {
-        | Kind::Same | Kind::Unhandled => return Ok(current),
-        | Kind::Deferred(factory) => {
+      match (CanonicalStep::of(behavior.tag()), &behavior.kind) {
+        | (CanonicalStep::ReturnCurrent, _) => return Ok(current),
+        | (CanonicalStep::Expand, Kind::Deferred(factory)) => {
           let next = factory(ctx)?;
           current = behavior;
           behavior = next;
@@ -170,6 +196,23 @@ impl<T: 'static> Behavior<T> {
         | _ => return Ok(behavior),
       }
     }
+  }
+
+  /// Transforms incoming messages of type `O` into `T` using `matcher`,
+  /// leaving non-matching messages unhandled.
+  ///
+  /// Mirrors `Behavior.transformMessages`. Signals are not transformed.
+  /// Stacking the same [`MessageTransformer`](crate::behavior::MessageTransformer)
+  /// deduplicates to a single interceptor; stacking a different matcher panics.
+  #[track_caller]
+  pub fn transform_messages<O, F>(self, matcher: F) -> Behavior<O>
+  where
+    O: Send + 'static,
+    T: Send + 'static,
+    F: IntoMessageTransformer<O, T>,
+  {
+    let transformer = matcher.into_message_transformer();
+    Behaviors::intercept(move || TransformMessagesInterceptor::new(transformer.clone()), self)
   }
 
   /// Starts this behavior: builds a deferred behavior, including one nested
@@ -187,14 +230,9 @@ impl<T: 'static> Behavior<T> {
         let next = factory(ctx)?;
         next.start(ctx)
       },
-      | Kind::Intercepted(behavior) => {
-        let nested = behavior.nested();
-        let started = nested.clone().start(ctx)?;
-        if started.is_instance(nested) {
-          Ok(self)
-        } else {
-          Ok(Behavior::intercepted(behavior.replace_nested(started)))
-        }
+      | Kind::Intercepted(behavior) => match behavior.start_nested(ctx)? {
+        | Some(replaced) => Ok(replaced),
+        | None => Ok(self),
       },
       | _ => Ok(self),
     }
@@ -285,36 +323,86 @@ impl<T: 'static> Behavior<T> {
     }
   }
 
-  /// Returns whether `predicate` holds for this behavior or for one nested in
-  /// its interceptors.
+  /// Lets this behavior handle a type-erased `message`, routing through
+  /// interceptors whose outer type matches the message and bypassing others.
   ///
-  /// Mirrors `Behavior.existsInStack`.
+  /// Mirrors `InterceptorImpl.receive` (`InterceptorImpl.scala:90-99`).
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when the behavior or its interceptor returns an
+  /// error.
+  ///
+  /// # Panics
+  ///
+  /// Panics when this behavior is `same`, `unhandled`, or deferred, or when
+  /// an extensible behavior receives a message of an incompatible type.
+  #[doc(hidden)]
+  pub fn interpret_any_message(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    message: Box<dyn Any + Send>,
+  ) -> Result<Behavior<T>, ActorError>
+  where
+    T: Send + 'static,
+  {
+    match &self.kind {
+      | Kind::Same | Kind::Unhandled => panic!("cannot execute with [{self:?}] as behavior"),
+      | Kind::Deferred(_) => panic!("deferred [{self:?}] should not be passed to interpreter"),
+      | Kind::Ignore => Ok(Behavior::same()),
+      | Kind::Stopped | Kind::Failed(_) => Ok(self.clone()),
+      | Kind::Empty => Ok(Behavior::unhandled()),
+      | Kind::Extensible(behavior) => {
+        let typed = if TypeId::of::<T>() == TypeId::of::<Box<dyn Any + Send>>() {
+          let wrapped: Box<dyn Any + Send> = Box::new(message);
+          *wrapped.downcast::<T>().expect("T is Box<dyn Any + Send>")
+        } else {
+          match message.downcast::<T>() {
+            | Ok(typed) => *typed,
+            | Err(_) => panic!(
+              "a typed behavior expecting {} received a message of an incompatible type",
+              core::any::type_name::<T>(),
+            ),
+          }
+        };
+        let next = behavior.receive(ctx, typed)?;
+        next.start(ctx)
+      },
+      | Kind::Intercepted(behavior) => {
+        let next = behavior.receive_any(ctx, message)?;
+        next.start(ctx)
+      },
+    }
+  }
+
+  /// Returns whether `predicate` holds for any interceptor in this behavior
+  /// stack, traversing across heterogeneous outer/inner message types.
+  ///
+  /// Mirrors `Behavior.existsInStack` for `InterceptorImpl` deduplication.
   ///
   /// # Panics
   ///
   /// Panics when it reaches a deferred behavior, which must be started first.
-  pub(crate) fn exists_in_stack(&self, predicate: &dyn Fn(&Behavior<T>) -> bool) -> bool {
-    let mut behavior = self;
-    loop {
-      if predicate(behavior) {
-        return true;
-      }
-      match &behavior.kind {
-        | Kind::Intercepted(intercepted) => behavior = intercepted.nested(),
-        | Kind::Deferred(_) => panic!(
-          "Cannot verify behavior existence when there are deferred in the behavior stack, Behavior.start the stack \
-           first. This is probably a bug, please create an issue. {behavior:?}"
-        ),
-        | _ => return false,
-      }
+  pub(crate) fn exists_interceptor_in_stack(&self, predicate: &dyn Fn(&AnyBehaviorInterceptor<'_>) -> bool) -> bool {
+    match &self.kind {
+      | Kind::Intercepted(intercepted) => intercepted.exists_interceptor_in_stack(predicate),
+      | Kind::Deferred(_) => panic!(
+        "Cannot verify behavior existence when there are deferred in the behavior stack, Behavior.start the stack \
+         first. This is probably a bug, please create an issue. {self:?}"
+      ),
+      | _ => false,
     }
   }
 
-  /// Returns the interceptor of this behavior, when it is an intercepted one.
-  pub(crate) fn interceptor(&self) -> Option<&dyn BehaviorInterceptor<T>> {
-    match &self.kind {
-      | Kind::Intercepted(behavior) => Some(behavior.interceptor()),
-      | _ => None,
+  /// Converts a special (`same`, `unhandled`) or terminal (`stopped`, `failed`)
+  /// behavior to another message type `O` without unsafe casts.
+  pub(crate) fn into_special_or_terminal<O: 'static>(self) -> Behavior<O> {
+    match self.kind {
+      | Kind::Same => Behavior::same(),
+      | Kind::Unhandled => Behavior::unhandled(),
+      | Kind::Stopped => Behavior::stopped(),
+      | Kind::Failed(cause) => Behavior::failed(cause),
+      | _ => panic!("expected special or terminal behavior, found {self:?}"),
     }
   }
 
@@ -355,7 +443,7 @@ impl<T: 'static> fmt::Debug for Behavior<T> {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     match &self.kind {
       | Kind::Extensible(_) => formatter.write_str("Extensible"),
-      | Kind::Intercepted(behavior) => write!(formatter, "Interceptor({:?})", behavior.nested()),
+      | Kind::Intercepted(behavior) => behavior.fmt_debug(formatter),
       | Kind::Deferred(_) => formatter.write_str("Deferred"),
       | Kind::Empty => formatter.write_str("Empty"),
       | Kind::Ignore => formatter.write_str("Ignore"),

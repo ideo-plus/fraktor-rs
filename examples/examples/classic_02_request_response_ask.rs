@@ -35,6 +35,9 @@ use fraktor_actor_kernel::kernel::{
   timing::timeout::Timeout,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::pattern::AskFuture;
+use fraktor_examples::run_example;
 #[derive(Debug)]
 struct DivideByZero;
 
@@ -59,11 +62,7 @@ struct DivideStatusReply {
 struct EchoActor;
 
 impl Actor for EchoActor {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<String>() {
       ctx.sender().tell(format!("echo:{text}"), ctx.self_ref());
     };
@@ -76,11 +75,7 @@ struct ProxyActor {
 }
 
 impl Actor for ProxyActor {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.target.forward(message, ctx);
     Ok(())
   }
@@ -91,11 +86,7 @@ struct PipeActor {
 }
 
 impl Actor for PipeActor {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<String>() {
       let future = self.target.ask_with_timeout(text.clone(), Timeout::new(Duration::from_secs(5)));
       future.pipe_to(ctx.sender());
@@ -107,11 +98,7 @@ impl Actor for PipeActor {
 struct DividerActor;
 
 impl Actor for DividerActor {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(req) = message.downcast_ref::<DivideStatus>() {
       if req.denominator == 0 {
         ctx.sender().tell(Status::failure(DivideByZero), ctx.self_ref());
@@ -137,11 +124,7 @@ struct CollectorActor {
 }
 
 impl Actor for CollectorActor {
-  fn receive(
-    &mut self,
-    _ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let line = if let Some(text) = message.downcast_ref::<String>() {
       format!("collector received: {text}")
     } else if let Some(status) = message.downcast_ref::<Status>() {
@@ -159,10 +142,7 @@ impl Actor for CollectorActor {
   }
 }
 
-fn await_string(
-  system: &mut ActorSystem,
-  future: &fraktor_actor_kernel::kernel::pattern::AskFuture,
-) -> io::Result<String> {
+fn await_string(system: &mut ActorSystem, future: &AskFuture) -> io::Result<String> {
   system.run_until_idle();
   let msg =
     future.try_await_result(Duration::from_secs(5)).map_err(|err| io::Error::other(format!("ask failed: {err}")))?;
@@ -247,5 +227,5 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-  fraktor_examples::run_example(run)
+  run_example(run)
 }

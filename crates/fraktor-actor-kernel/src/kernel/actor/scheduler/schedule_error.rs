@@ -24,6 +24,7 @@ use core::fmt;
 /// Replaces the unchecked exceptions thrown by Pekko's `Scheduler` and
 /// `LightArrayRevolverScheduler` (`IllegalArgumentException` for invalid
 /// periods or excessive delays, and `IllegalStateException` after shutdown).
+use core::error;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ScheduleError {
   /// The repeat period is zero or otherwise invalid.
@@ -44,4 +45,4 @@ impl fmt::Display for ScheduleError {
   }
 }
 
-impl core::error::Error for ScheduleError {}
+impl error::Error for ScheduleError {}

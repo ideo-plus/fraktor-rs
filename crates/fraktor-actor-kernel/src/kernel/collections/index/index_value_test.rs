@@ -30,6 +30,8 @@ mod index_mbt_test;
 
 use super::Index;
 
+use core::cmp;
+use std::panic;
 #[test]
 fn membership_uses_the_comparator_not_eq() {
   // The comparator compares absolute values, so 1 and -1 are the same member.
@@ -99,7 +101,7 @@ fn removed_values_are_dropped_after_the_lock_is_released() {
   thread::spawn(move || {
     let index = Arc::new(Index::new(4, |a: &CallsBack, b: &CallsBack| {
       let _ = (a, b);
-      core::cmp::Ordering::Equal
+      cmp::Ordering::Equal
     }));
     let weak = Arc::downgrade(&index);
     index.put("k".into(), CallsBack { index: weak.clone() });
@@ -127,12 +129,12 @@ fn finishes(scenario: impl FnOnce() + Send + 'static) {
 
   let (sender, receiver) = channel();
   thread::spawn(move || {
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(scenario));
+    let outcome = panic::catch_unwind(panic::AssertUnwindSafe(scenario));
     let _ = sender.send(outcome);
   });
   match receiver.recv_timeout(Duration::from_secs(30)) {
     | Ok(Ok(())) => {},
-    | Ok(Err(payload)) => std::panic::resume_unwind(payload),
+    | Ok(Err(payload)) => panic::resume_unwind(payload),
     | Err(RecvTimeoutError::Timeout) => panic!("the index did not return within 30 seconds"),
     | Err(RecvTimeoutError::Disconnected) => panic!("the scenario thread ended without a result"),
   }
@@ -393,7 +395,7 @@ fn a_panicking_clone_leaves_the_key_in_place() {
   let index: Index<u8, Fragile> = Index::new(4, |a: &Fragile, b: &Fragile| a.id.cmp(&b.id));
   index.put(1, Fragile { id: 10, panics: Arc::clone(&panics) });
   panics.store(true, Ordering::SeqCst);
-  let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| index.remove_key(&1)));
+  let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| index.remove_key(&1)));
   assert!(outcome.is_err(), "the clone panicked");
   panics.store(false, Ordering::SeqCst);
   assert_eq!(

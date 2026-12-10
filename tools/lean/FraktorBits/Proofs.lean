@@ -8,13 +8,14 @@ namespace FraktorBits.Proofs
 open Aeneas Aeneas.Std Result fraktor_actor_kernel
 
 theorem lz_le (x : BitVec 32) : BitVec.leadingZeros x ≤ 32 := by
-  unfold BitVec.leadingZeros; split <;> scalar_tac
+  unfold BitVec.leadingZeros
+  split <;> agrind
 
 theorem lz_val (x : I32) : (core.num.I32.leading_zeros x).val = BitVec.leadingZeros x.bv := by
-  have := lz_le x.bv
-  unfold core.num.I32.leading_zeros
-  simp only [UScalar.val, BitVec.natCast_eq_ofNat, BitVec.toNat_ofNat, UScalarTy.numBits]
-  scalar_tac
+  -- The count fits in a u32, so conversion to the result bit vector preserves it.
+  change (BitVec.ofNat 32 (BitVec.leadingZeros x.bv)).toNat = _
+  rw [BitVec.toNat_ofNat]
+  exact Nat.mod_eq_of_lt (lt_of_le_of_lt (lz_le x.bv) (by decide))
 
 theorem exponent_spec (v : Std.I32) :
     kernel.collections.frequency_sketch.bits.Bits.power_of_two_exponent v ⦃ r =>
@@ -26,20 +27,21 @@ theorem exponent_spec (v : Std.I32) :
   have hc : (UScalar.hcast IScalarTy.I32 (core.num.I32.leading_zeros (core.num.I32.wrapping_sub v 1#i32))).val
       = (BitVec.leadingZeros (core.num.I32.wrapping_sub v 1#i32).bv : Int) := by
     rw [UScalar.hcast_val_eq, hv]
-    simp only [IScalarTy.numBits]
-    rw [Int.bmod_def]
-    split <;> scalar_tac
+    exact bmod_pow_numBits_eq_of_lt .I32 _ (by scalar_tac) (by scalar_tac)
   step*
 
 theorem sub_one_toNat (v : I32) (h1 : 1 ≤ v.val) :
     (core.num.I32.wrapping_sub v 1#i32).bv.toNat = (v.val - 1).toNat := by
-  have hb := I32.bv_toInt_eq v
-  simp only [core.num.I32.wrapping_sub_bv_eq]
-  rw [← hb] at h1 ⊢
-  have : (I32.bv 1#i32) = 1#32 := rfl
-  rw [this]
-  rw [BitVec.toInt_eq_toNat_cond] at h1 ⊢
-  split at h1 <;> simp_all [BitVec.toNat_sub] <;> scalar_tac
+  let diff := core.num.I32.wrapping_sub v 1#i32
+  have hval : diff.val = v.val - 1 := by
+    change (core.num.I32.wrapping_sub v 1#i32).val = _
+    rw [core.num.I32.wrapping_sub_val_eq]
+    exact bmod_pow_numBits_eq_of_lt .I32 _ (by scalar_tac) (by scalar_tac)
+  have hmsb : diff.bv.msb = false := by
+    rw [BitVec.msb_eq_toInt, I32.bv_toInt_eq, hval]
+    simp [show ¬ v.val - 1 < 0 by scalar_tac]
+  change diff.bv.toNat = _
+  rw [← BitVec.toNat_toInt_of_msb _ hmsb, I32.bv_toInt_eq, hval]
 
 theorem shl_one_val (s : U32) (hs : s.val % 32 ≤ 30) :
     (core.num.I32.wrapping_shl 1#i32 s).val = 2 ^ (s.val % 32) := by
@@ -79,20 +81,16 @@ theorem ceiling_spec (v : I32) (h1 : 1 ≤ v.val) (h2 : v.val ≤ 2 ^ 30) :
   have hlt : x.bv.toNat < 2 ^ 30 := by scalar_tac
   step*
   generalize hs : core.num.U32.wrapping_sub 0#u32 (core.num.I32.leading_zeros x) = s
-  have hb : (core.num.I32.leading_zeros x).bv.toNat = BitVec.leadingZeros x.bv := hv
   have hsv : s.val % 32 = (32 - BitVec.leadingZeros x.bv) % 32 := by
-    rw [← hs]
-    simp only [UScalar.val, core.num.U32.wrapping_sub_bv_eq, BitVec.toNat_sub, UScalarTy.numBits, hb]
-    have h0 : (U32.bv 0#u32).toNat = 0 := rfl
-    rw [h0]
+    rw [← hs, core.num.U32.wrapping_sub_val_eq, hv, UScalar.size_def]
     scalar_tac
   have hm : s.val % 32 = if x.bv.toNat = 0 then 0 else Nat.log 2 x.bv.toNat + 1 := by
-    rw [← shift_nat x.bv hlt]; scalar_tac
+    rw [← shift_nat x.bv hlt, hsv]
   by_cases h0 : x.bv.toNat = 0
-  · simp only [h0, ite_true] at hm
+  · rw [ite_eq_left h0] at hm
     rw [shl_one_val s (by scalar_tac), hm]
     refine ⟨⟨0, by simp⟩, ?_, ?_⟩ <;> simp <;> scalar_tac
-  · simp only [h0, ite_false] at hm
+  · rw [ite_eq_right h0] at hm
     have hlog : Nat.log 2 x.bv.toNat < 30 := Nat.log_lt_of_lt_pow h0 hlt
     rw [shl_one_val s (by scalar_tac), hm]
     have hlo : 2 ^ Nat.log 2 x.bv.toNat ≤ x.bv.toNat := Nat.pow_log_le_self 2 h0

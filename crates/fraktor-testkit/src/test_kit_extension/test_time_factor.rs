@@ -4,6 +4,7 @@ use core::time::Duration;
 
 // Stands in for the `pekko.test.timefactor` that a Pekko build raises through
 // a system property on a slow machine.
+use std::env;
 const TEST_TIME_FACTOR_ENV: &str = "FRAKTOR_TEST_TIME_FACTOR";
 
 /// A finite, positive multiplier for test-kit durations.
@@ -24,7 +25,7 @@ impl TestTimeFactor {
   /// Returns the factor that `FRAKTOR_TEST_TIME_FACTOR` names, or 1.0 when it
   /// is unset or is not a finite positive number.
   pub fn from_env() -> Self {
-    Self::from_env_value(std::env::var(TEST_TIME_FACTOR_ENV).ok().as_deref())
+    Self::from_env_value(env::var(TEST_TIME_FACTOR_ENV).ok().as_deref())
   }
 
   pub(crate) fn from_env_value(value: Option<&str>) -> Self {

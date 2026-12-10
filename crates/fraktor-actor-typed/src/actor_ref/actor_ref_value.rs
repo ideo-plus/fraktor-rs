@@ -28,7 +28,10 @@ use fraktor_actor_kernel::kernel::{
   actor::actor_path::ActorPath, actor::actor_ref::ActorRef as ClassicActorRef, actor::InvalidMessageException,
 };
 
-use crate::internal::actor_ref::{ActorRefImpl, AnyActorRef, NothingRef};
+use crate::internal::{
+  actor_ref::{ActorRefImpl, AnyActorRef, NothingRef, UpcastRef},
+  adapter::ClassicRef,
+};
 
 /// A handle that sends messages of type `T` to one actor.
 ///
@@ -102,6 +105,16 @@ impl<T: 'static> ActorRef<T> {
   pub fn to_nothing(&self) -> ActorRef<Infallible> {
     ActorRef::new(Arc::new(NothingRef::new(self.inner.clone())))
   }
+
+  /// Returns a reference to the same actor that accepts messages of type `U`.
+  ///
+  /// Mirrors `ActorRef.unsafeUpcast`. Messages sent through the returned
+  /// reference are delivered type-erased so outer interceptors whose outer
+  /// message type does not match `U` bypass them to nested behaviors.
+  #[must_use]
+  pub fn unsafe_upcast<U: Send + 'static>(&self) -> ActorRef<U> {
+    ActorRef::new(Arc::new(UpcastRef::new(self.inner.clone())))
+  }
 }
 
 impl ActorRef<Box<dyn Any + Send>> {
@@ -112,6 +125,20 @@ impl ActorRef<Box<dyn Any + Send>> {
   /// `spawn` gives it back typed with the child's message type.
   pub(crate) fn typed<U: Send + 'static>(&self) -> ActorRef<U> {
     ActorRef::new(Arc::new(AnyActorRef::new(self.inner.clone())))
+  }
+
+  /// Returns the reference to a child a context spawned for a behavior of
+  /// message type `U`, which accepts `U`.
+  ///
+  /// A child spawned in a kernel system is sent each `U` in one envelope
+  /// straight to its mailbox, as Pekko's `ActorRefAdapter.tell` is
+  /// `classicRef ! msg`; any other child, such as one of the synchronous
+  /// test kit, is reached as [`Self::typed`] reaches it.
+  pub(crate) fn typed_child<U: Send + 'static>(&self) -> ActorRef<U> {
+    match self.inner.spawned_classic_child() {
+      | Some((target, no_sender)) => ActorRef::new(Arc::new(ClassicRef::new(target, no_sender))),
+      | None => self.typed(),
+    }
   }
 }
 
