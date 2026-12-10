@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/kill_switch.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "kill_switch_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "kill_switch_runs_replay_on_interpreter",
+  "selection_tracking_issue": 1896
+}
