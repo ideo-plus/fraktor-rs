@@ -195,6 +195,7 @@ class SelectPrCiJobsCliTests(unittest.TestCase):
             with redirect_stdout(buf):
                 rc = mod.main([
                     "--event", "pull_request",
+                    "--base-ref", "main",
                     "--files", "docs/design/ci-pr-path-skip-design.md",
                     "--github-output", str(output_file),
                 ])
@@ -220,6 +221,7 @@ class SelectPrCiJobsCliTests(unittest.TestCase):
             with redirect_stdout(buf):
                 rc = mod.main([
                     "--event", "pull_request",
+                    "--base-ref", "main",
                     "--base", base_sha,
                     "--head", head_sha,
                     "--repo-root", str(repo),
@@ -233,12 +235,42 @@ class SelectPrCiJobsCliTests(unittest.TestCase):
                     with redirect_stdout(buf):
                         rc = mod.main([
                             "--event", "pull_request",
+                            "--base-ref", "main",
                             "--base", bad_base,
                             "--head", head_sha,
                             "--repo-root", str(repo),
                         ])
                     self.assertEqual(rc, 0)
                     self.assertEqual(json.loads(buf.getvalue()), ALL_TRUE)
+
+    def test_cli_git_diff_reads_mbt_replay_from_head_not_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            base_sha = _init_temp_repo(repo)
+            replays_dir = repo / "mbt-replays"
+            replays_dir.mkdir()
+            replay_file = replays_dir / "sample.json"
+            replay_file.write_text(json.dumps({"job": "kernel-no-std"}) + "\n", encoding="utf-8")
+            _run_git(repo, "add", "mbt-replays/sample.json")
+            _run_git(repo, "commit", "-q", "-m", "add kernel-no-std replay")
+            target_head = _run_git(repo, "rev-parse", "HEAD")
+
+            # Mutate working tree after target_head so a worktree read would misclassify.
+            replay_file.write_text(json.dumps({"job": "quint"}) + "\n", encoding="utf-8")
+            _run_git(repo, "add", "mbt-replays/sample.json")
+            _run_git(repo, "commit", "-q", "-m", "switch replay to quint")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = mod.main([
+                    "--event", "pull_request",
+                    "--base-ref", "main",
+                    "--base", base_sha,
+                    "--head", target_head,
+                    "--repo-root", str(repo),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(buf.getvalue()), _only("kernel-no-std"))
 
 
 if __name__ == "__main__":

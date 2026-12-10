@@ -229,6 +229,27 @@ def read_repo_file(repo_root: Path) -> Callable[[str], str | None]:
     return _reader
 
 
+def read_git_file(repo_root: Path, rev: str) -> Callable[[str], str | None]:
+    """Return a safe file reader that reads blobs from git revision `rev`."""
+    rev_clean = rev.strip()
+
+    def _reader(rel_path: str) -> str | None:
+        if not rev_clean:
+            return None
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(repo_root), "show", f"{rev_clean}:{rel_path}"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, UnicodeError, subprocess.CalledProcessError):
+            return None
+        return proc.stdout
+
+    return _reader
+
+
 def git_changed_files(base: str, head: str, repo_root: Path = ROOT) -> list[str] | None:
     """Return paths changed in `base..head`, or None on missing base or git error."""
     base_clean = base.strip()
@@ -298,11 +319,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         paths = git_changed_files(args.base, args.head, repo_root=args.repo_root)
 
+    reader = read_repo_file(args.repo_root) if args.files is not None else read_git_file(args.repo_root, args.head)
     selection = select_pr_ci_jobs(
         args.event,
         paths,
         base_ref=args.base_ref,
-        read_file=read_repo_file(args.repo_root),
+        read_file=reader,
     )
     print(json.dumps(selection, separators=(",", ":")))
     if args.github_output:
