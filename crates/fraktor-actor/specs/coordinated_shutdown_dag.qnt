@@ -27,7 +27,10 @@ module coordinated_shutdown_dag {
     nodes: Set[int],
     edges: Set[(int, int)],
     sortStatus: SortStatus,
-    // Rank map: node -> position in sorted output (0..n-1) when SortOk.
+    // Dependency depth map (0..2) when SortOk: each node maps to the length of
+    // its longest dependency chain (unadded nodes stay at 0). Independent phases
+    // share the same depth; any topological order satisfies rank(v) < rank(u)
+    // for every edge (u, v).
     rank: int -> int,
     defaultPhasesLoaded: bool,
     defaultPhaseCount: int,

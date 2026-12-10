@@ -532,18 +532,33 @@ fn coordinated_shutdown_watcher_replays_positive_runs() {
 fn coordinated_shutdown_watcher_rejects_negative_controls() {
   let traces: NegativeTraces =
     itf::from_str(include_str!("coordinated_shutdown_watcher_negative_traces.json")).unwrap();
-  let cases = [
-    ("runDuplicateTaskPhase", traces.deduplicate_by_name_breaks_invariant_test),
-    ("accessExtension", traces.fail_extension_after_termination_breaks_invariant_test),
-    ("runLatePhase", traces.always_send_stop_msg_breaks_invariant_test),
-    ("runLatePhase", traces.premature_watch_complete_breaks_invariant_test),
-    ("stopWatchedActor", traces.ignore_second_watch_breaks_invariant_test),
-    ("runLatePhase", traces.skip_early_phase_wait_breaks_invariant_test),
-  ];
-  for (expected_action, trace) in cases {
-    assert!(!trace.is_empty());
-    let diff = replay(&trace).expect_err("broken trace must diverge from implementation");
-    assert_eq!(diff.action, expected_action, "expected divergence at {expected_action}, got {diff:?}");
-    assert_ne!(diff.model, diff.actual);
-  }
+
+  let diff = replay(&traces.deduplicate_by_name_breaks_invariant_test).expect_err("deduplicate by name must diverge");
+  assert_eq!(diff.action, "runDuplicateTaskPhase");
+  assert_eq!(diff.model.duplicate_executions, 1);
+  assert_eq!(diff.actual.duplicate_executions, 2);
+
+  let diff = replay(&traces.fail_extension_after_termination_breaks_invariant_test)
+    .expect_err("extension access failure must diverge");
+  assert_eq!(diff.action, "accessExtension");
+  assert!(diff.model.extension_access_failed && !diff.actual.extension_access_failed);
+
+  let diff = replay(&traces.always_send_stop_msg_breaks_invariant_test).expect_err("unexpected stop msg must diverge");
+  assert_eq!(diff.action, "runLatePhase");
+  assert_eq!(diff.model.stop_messages_sent, 1);
+  assert_eq!(diff.actual.stop_messages_sent, 0);
+
+  let diff =
+    replay(&traces.premature_watch_complete_breaks_invariant_test).expect_err("premature watch complete must diverge");
+  assert_eq!(diff.action, "runLatePhase");
+  assert!(diff.model.w1.done && !diff.actual.w1.done);
+
+  let diff = replay(&traces.ignore_second_watch_breaks_invariant_test).expect_err("ignored second watch must diverge");
+  assert_eq!(diff.action, "stopWatchedActor");
+  assert!(!diff.model.w2.done && diff.actual.w2.done);
+
+  let diff =
+    replay(&traces.skip_early_phase_wait_breaks_invariant_test).expect_err("skipped early phase wait must diverge");
+  assert_eq!(diff.action, "runLatePhase");
+  assert!(diff.model.late_phase_ran && !diff.actual.late_phase_ran);
 }

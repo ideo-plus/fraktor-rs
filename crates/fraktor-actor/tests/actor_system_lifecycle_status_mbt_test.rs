@@ -398,17 +398,32 @@ fn actor_system_lifecycle_status_replays_positive_runs() {
 fn actor_system_lifecycle_status_rejects_negative_controls() {
   let traces: NegativeTraces =
     itf::from_str(include_str!("actor_system_lifecycle_status_negative_traces.json")).unwrap();
-  let cases = [
-    ("stopSelfActor", traces.null_context_on_stop_breaks_invariant_test),
-    ("initEarlyTerminated", traces.early_terminated_breaks_invariant_test),
-    ("initStatusMismatch", traces.status_mismatch_breaks_invariant_test),
-    ("terminateSystem", traces.wrong_terminated_payload_breaks_invariant_test),
-    ("renderSettingsToString", traces.unredacted_settings_breaks_invariant_test),
-  ];
-  for (expected_action, trace) in cases {
-    assert!(!trace.is_empty());
-    let diff = replay(&trace).expect_err("broken trace must diverge from implementation");
-    assert_eq!(diff.action, expected_action, "expected divergence at {expected_action}, got {diff:?}");
-    assert_ne!(diff.model, diff.actual);
-  }
+
+  let diff = replay(&traces.null_context_on_stop_breaks_invariant_test).expect_err("null context must diverge");
+  assert_eq!(diff.action, "stopSelfActor");
+  assert!(!diff.model.context_available && diff.actual.context_available);
+
+  let diff = replay(&traces.early_terminated_breaks_invariant_test).expect_err("early terminated must diverge");
+  assert_eq!(diff.action, "initEarlyTerminated");
+  assert!(diff.model.sys_terminated && !diff.actual.sys_terminated);
+  assert!(diff.model.when_terminated_completed && !diff.actual.when_terminated_completed);
+
+  let diff = replay(&traces.status_mismatch_breaks_invariant_test).expect_err("status mismatch must diverge");
+  assert_eq!(diff.action, "initStatusMismatch");
+  assert!(diff.model.sys_terminated && !diff.actual.sys_terminated);
+  assert!(!diff.model.when_terminated_completed && !diff.actual.when_terminated_completed);
+
+  let diff =
+    replay(&traces.wrong_terminated_payload_breaks_invariant_test).expect_err("wrong terminated payload must diverge");
+  assert_eq!(diff.action, "terminateSystem");
+  assert_eq!(diff.model.terminated_target, ModelTerminatedTarget::Other);
+  assert_eq!(diff.actual.terminated_target, ModelTerminatedTarget::RootGuardian);
+  assert!(!diff.model.address_terminated && diff.actual.address_terminated);
+  assert!(!diff.model.existence_confirmed && diff.actual.existence_confirmed);
+
+  let diff = replay(&traces.unredacted_settings_breaks_invariant_test).expect_err("unredacted settings must diverge");
+  assert_eq!(diff.action, "renderSettingsToString");
+  assert!(diff.model.contains_username && !diff.actual.contains_username);
+  assert!(diff.model.contains_user_home && !diff.actual.contains_user_home);
+  assert!(!diff.model.contains_redacted_placeholder && diff.actual.contains_redacted_placeholder);
 }

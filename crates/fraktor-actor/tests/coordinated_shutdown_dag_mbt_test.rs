@@ -233,11 +233,15 @@ impl DagHarness {
         | Ok(settings) => {
           self.sort_status = ModelSortStatus::Ok;
           let ordered = settings.ordered_phases();
-          self.topo_edges_respected = self.edges.iter().all(|(u, v)| {
+          let expected_nodes: BTreeSet<&str> = self.phases.keys().map(String::as_str).collect();
+          let ordered_set: BTreeSet<&str> = ordered.iter().map(String::as_str).collect();
+          let unique_and_complete = ordered.len() == expected_nodes.len() && ordered_set == expected_nodes;
+          let edges_in_order = self.edges.iter().all(|(u, v)| {
             let pos_u = ordered.iter().position(|n| n == node_name(*u));
             let pos_v = ordered.iter().position(|n| n == node_name(*v));
             matches!((pos_v, pos_u), (Some(pv), Some(pu)) if pv < pu)
           });
+          self.topo_edges_respected = unique_and_complete && edges_in_order;
         },
         | Err(CoordinatedShutdownSettingsError::PhaseCycle { .. }) => {
           self.sort_status = ModelSortStatus::CycleError;
@@ -283,6 +287,9 @@ impl DagHarness {
       let a = settings.phases().get("a").unwrap();
       let b = settings.phases().get("b").unwrap();
       let c = settings.phases().get("c").unwrap();
+      assert!(a.depends_on().is_empty(), "phase a must have no dependencies");
+      assert_eq!(b.depends_on(), &BTreeSet::from(["a".to_owned()]), "phase b must depend on a");
+      assert_eq!(c.depends_on(), &BTreeSet::from(["a".to_owned(), "b".to_owned()]), "phase c must depend on a and b");
       self.config_parsed = true;
       self.cfg_a_timeout = i64::try_from(a.timeout().as_secs()).unwrap();
       self.cfg_a_recover = a.recover();
@@ -389,17 +396,35 @@ fn coordinated_shutdown_dag_replays_positive_runs() {
 #[test]
 fn coordinated_shutdown_dag_rejects_negative_controls() {
   let traces: NegativeTraces = itf::from_str(include_str!("coordinated_shutdown_dag_negative_traces.json")).unwrap();
-  let cases = [
-    ("sortPhases", traces.allow_cycle_breaks_invariant_test),
-    ("sortPhases", traces.reverse_topo_order_breaks_invariant_test),
-    ("loadDefaultPhases", traces.missing_default_phase_breaks_invariant_test),
-    ("parseConfigPhases", traces.wrong_config_defaults_breaks_invariant_test),
-    ("resolveExitCode(ReasonClusterDowning)", traces.wrong_exit_code_breaks_invariant_test),
-  ];
-  for (expected_action, trace) in cases {
-    assert!(!trace.is_empty());
-    let diff = replay(&trace).expect_err("broken trace must diverge from implementation");
-    assert_eq!(diff.action, expected_action, "expected divergence at {expected_action}, got {diff:?}");
-    assert_ne!(diff.model, diff.actual);
-  }
+
+  let diff = replay(&traces.allow_cycle_breaks_invariant_test).expect_err("allow cycle must diverge");
+  assert_eq!(diff.action, "sortPhases");
+  assert_eq!(diff.model.sort_status, ModelSortStatus::Ok);
+  assert_eq!(diff.actual.sort_status, ModelSortStatus::CycleError);
+
+  let diff = replay(&traces.reverse_topo_order_breaks_invariant_test).expect_err("reverse topo order must diverge");
+  assert_eq!(diff.action, "sortPhases");
+  assert!(!diff.model.topo_edges_respected && diff.actual.topo_edges_respected);
+
+  let diff =
+    replay(&traces.missing_default_phase_breaks_invariant_test).expect_err("missing default phase must diverge");
+  assert_eq!(diff.action, "loadDefaultPhases");
+  assert_eq!(diff.model.default_phase_count, 11);
+  assert_eq!(diff.actual.default_phase_count, 12);
+  assert!(!diff.model.default_order_valid && diff.actual.default_order_valid);
+
+  let diff =
+    replay(&traces.wrong_config_defaults_breaks_invariant_test).expect_err("wrong config defaults must diverge");
+  assert_eq!(diff.action, "parseConfigPhases");
+  assert_eq!(diff.model.cfg_a_timeout, 5);
+  assert_eq!(diff.actual.cfg_a_timeout, 10);
+  assert!(!diff.model.cfg_a_recover && diff.actual.cfg_a_recover);
+  assert_eq!(diff.model.cfg_b_timeout, 10);
+  assert_eq!(diff.actual.cfg_b_timeout, 15);
+  assert!(diff.model.cfg_c_recover && !diff.actual.cfg_c_recover);
+
+  let diff = replay(&traces.wrong_exit_code_breaks_invariant_test).expect_err("wrong exit code must diverge");
+  assert_eq!(diff.action, "resolveExitCode(ReasonClusterDowning)");
+  assert_eq!(diff.model.exit_code, 0);
+  assert_eq!(diff.actual.exit_code, -1);
 }
