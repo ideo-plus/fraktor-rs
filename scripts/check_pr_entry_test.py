@@ -372,15 +372,17 @@ class CheckPrBuildOutputCleanupTest(unittest.TestCase):
         self.assert_removed()
         self.assertEqual([path for path in self.runs_dir().rglob("*") if path.is_file()], [])
         if not close_pipes:
-            logs = list((self.root / "logs").glob("*.log"))
-            self.assertEqual(len(logs), 1)
             log_deadline = time.monotonic() + 5
+            logs: list[Path] = []
             log_text = ""
             while time.monotonic() < log_deadline:
-                log_text = logs[0].read_text(encoding="utf-8")
-                if "check_pr: removed target/" in log_text:
-                    break
+                logs = list((self.root / "logs").glob("*.log"))
+                if len(logs) == 1:
+                    log_text = logs[0].read_text(encoding="utf-8")
+                    if "check_pr: removed target/" in log_text:
+                        break
                 time.sleep(0.05)
+            self.assertEqual(len(logs), 1)
             self.assertIn("check_pr: removed target/", log_text)
 
     def test_an_interrupted_run_removes_the_build_outputs(self) -> None:

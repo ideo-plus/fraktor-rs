@@ -349,6 +349,7 @@ log_file="$log_dir/$(date +%Y%m%d-%H%M%S)-$(basename "$repo_root")-$$.log"
 # calling `trap '' INT` inside `>(...)` (Bash 5.x resets SIGINT to SIG_DFL on
 # `trap '' INT` in an async subshell, #2307), and pass `-i` to `tee`.
 if $clean_build_outputs; then
+  trap '' PIPE
   trap '' INT TERM
   exec > >(exec tee -i -a "$log_file") 2>&1
   trap 'exit 130' INT
