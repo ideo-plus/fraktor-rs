@@ -20,10 +20,14 @@ module narrow {
   // Two values on distinct counters: the counts are exact until the maximum.
   run incrementCountersToMaxValue =
     init
-      .then(all {
-        place' = Set((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1))
-          .mapBy(k => if (k._1 == 0) 1 else 2),
-        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, ghost' = ghost, saturated' = saturated,
+      .then({
+        val p = Set((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1))
+          .mapBy(k => if (k._1 == 0) 1 else 2)
+        all {
+          place' = p,
+          cell' = cellsFromPlace(p),
+          counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, ghost' = ghost, saturated' = saturated,
+        }
       })
       .then(increment(0))
       .then(increment(0))
@@ -35,8 +39,8 @@ module narrow {
         assert(updatedSize == 3),
         assert(saturated == Set((0, 1), (1, 1))),
         assert(inv),
-        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, ghost' = ghost,
-        saturated' = saturated,
+        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, cell' = cell,
+        ghost' = ghost, saturated' = saturated,
       })
 
   // Ten updates on four counters, 3, 3, 3 and 1: the tenth halves them to 1,
@@ -44,10 +48,14 @@ module narrow {
   // (10 - 4) / 2 = 3.
   run resetHalvesAndAdjustsForOddCounters =
     init
-      .then(all {
-        place' = Set((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1))
-          .mapBy(k => if (k._1 == 3) 3 else k._1),
-        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, ghost' = ghost, saturated' = saturated,
+      .then({
+        val p = Set((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1))
+          .mapBy(k => if (k._1 == 3) 3 else k._1)
+        all {
+          place' = p,
+          cell' = cellsFromPlace(p),
+          counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, ghost' = ghost, saturated' = saturated,
+        }
       })
       .then(increment(0))
       .then(increment(0))
@@ -61,18 +69,18 @@ module narrow {
       .then(all {
         assert(updatedSize == 9),
         assert(saturated == Set()),
-        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, ghost' = ghost,
-        saturated' = saturated,
+        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, cell' = cell,
+        ghost' = ghost, saturated' = saturated,
       })
       .then(increment(3))
       .then(all {
         assert(updatedSize == 3),
-        assert(rowSizes == List(3, 3)),
+        assert(rowSizes == Map(0 -> 3, 1 -> 3)),
         assert(frequency(0) == 1),
         assert(frequency(3) == 0),
         assert(inv),
-        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, ghost' = ghost,
-        saturated' = saturated,
+        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, cell' = cell,
+        ghost' = ghost, saturated' = saturated,
       })
 }
 
@@ -139,10 +147,14 @@ module frequency_sketch_test {
 
   run incrementCountersToMaxValueTest =
     init
-      .then(all {
-        place' = Set((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1))
-          .mapBy(k => if (k._1 == 0) 1 else 2),
-        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, ghost' = ghost, saturated' = saturated,
+      .then({
+        val p = Set((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1))
+          .mapBy(k => if (k._1 == 0) 1 else 2)
+        all {
+          place' = p,
+          cell' = cellsFromPlace(p),
+          counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, ghost' = ghost, saturated' = saturated,
+        }
       })
       .then(increment(0))
       .then(increment(0))
@@ -154,16 +166,20 @@ module frequency_sketch_test {
         assert(updatedSize == 3),
         assert(saturated == Set((0, 1), (1, 1))),
         assert(inv),
-        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, ghost' = ghost,
-        saturated' = saturated,
+        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, cell' = cell,
+        ghost' = ghost, saturated' = saturated,
       })
 
   run resetHalvesAndAdjustsForOddCountersTest =
     init
-      .then(all {
-        place' = Set((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1))
-          .mapBy(k => if (k._1 == 3) 3 else k._1),
-        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, ghost' = ghost, saturated' = saturated,
+      .then({
+        val p = Set((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1))
+          .mapBy(k => if (k._1 == 3) 3 else k._1)
+        all {
+          place' = p,
+          cell' = cellsFromPlace(p),
+          counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, ghost' = ghost, saturated' = saturated,
+        }
       })
       .then(increment(0))
       .then(increment(0))
@@ -177,17 +193,17 @@ module frequency_sketch_test {
       .then(all {
         assert(updatedSize == 9),
         assert(saturated == Set()),
-        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, ghost' = ghost,
-        saturated' = saturated,
+        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, cell' = cell,
+        ghost' = ghost, saturated' = saturated,
       })
       .then(increment(3))
       .then(all {
         assert(updatedSize == 3),
-        assert(rowSizes == List(3, 3)),
+        assert(rowSizes == Map(0 -> 3, 1 -> 3)),
         assert(frequency(0) == 1),
         assert(frequency(3) == 0),
         assert(inv),
-        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, ghost' = ghost,
-        saturated' = saturated,
+        counters' = counters, rowSizes' = rowSizes, updatedSize' = updatedSize, place' = place, cell' = cell,
+        ghost' = ghost, saturated' = saturated,
       })
 }

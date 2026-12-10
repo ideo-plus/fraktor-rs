@@ -32,12 +32,15 @@ use crate::kernel::tests::{
 };
 
 use std::io;
+type CounterMap = BTreeMap<(i64, i64), i64>;
+type RowSizeMap = BTreeMap<i64, i64>;
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct NarrowState {
   #[serde(rename = "narrow::frequency_sketch_model::counters")]
-  counters: Vec<Vec<i64>>,
+  counters: CounterMap,
   #[serde(rename = "narrow::frequency_sketch_model::rowSizes")]
-  row_sizes: Vec<i64>,
+  row_sizes: RowSizeMap,
   #[serde(rename = "narrow::frequency_sketch_model::updatedSize")]
   updated_size: i64,
 }
@@ -45,9 +48,9 @@ struct NarrowState {
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct WideState {
   #[serde(rename = "wide::frequency_sketch_model::counters")]
-  counters: Vec<Vec<i64>>,
+  counters: CounterMap,
   #[serde(rename = "wide::frequency_sketch_model::rowSizes")]
-  row_sizes: Vec<i64>,
+  row_sizes: RowSizeMap,
   #[serde(rename = "wide::frequency_sketch_model::updatedSize")]
   updated_size: i64,
 }
@@ -94,7 +97,7 @@ impl CounterMatrixCore {
         self.place = place;
         Ok(())
       },
-      | "step" => {
+      | "step" | "stepNoReset" | "stepAndReset" => {
         let v = pick_i64(step, "v")?;
         let mut updated = false;
         for r in 0..self.matrix.depth() {
@@ -115,19 +118,17 @@ impl CounterMatrixCore {
     }
   }
 
-  fn snapshot(&self) -> (Vec<Vec<i64>>, Vec<i64>, i64) {
-    let mut counters = Vec::with_capacity(self.matrix.depth());
-    let mut row_sizes = Vec::with_capacity(self.matrix.depth());
+  fn snapshot(&self) -> (CounterMap, RowSizeMap, i64) {
+    let mut counters = BTreeMap::new();
+    let mut row_sizes = BTreeMap::new();
     for r in 0..self.matrix.depth() {
-      let mut row = Vec::with_capacity(self.shape.cells);
       let mut sum = 0_i64;
       for pos in 0..self.shape.cells {
         let c = i64::from(self.matrix.counter(r, pos as i32));
         sum += c;
-        row.push(c);
+        counters.insert((r as i64, pos as i64), c);
       }
-      counters.push(row);
-      row_sizes.push(sum);
+      row_sizes.insert(r as i64, sum);
     }
     (counters, row_sizes, i64::from(self.matrix.size()))
   }
