@@ -67,8 +67,7 @@ fn failure(child: &ActorRef, message: &str, payload: Option<ErrorCause>) -> Fail
 }
 
 fn drain_shutdown(executor: &Executor) {
-  let driver = GatedExecutor::new(Executor { shared: executor.shared.clone() });
-  Executor::lend(&driver, |executor| executor.run_until_idle());
+  Executor::lend(executor, |executor| executor.run_until_idle());
 }
 
 #[test]
@@ -185,7 +184,7 @@ fn non_user_guardian_failure_root_blocks_a_second_thread_during_notification() {
   assert_eq!(executor.termination_future().result().unwrap().unwrap_err().message(), Some("first root"));
 }
 
-fn post_restart_events(executor: &Executor, handle: &Arc<GatedExecutor>) -> Arc<Mutex<Vec<Error>>> {
+fn post_restart_events(executor: &Executor, handle: &Arc<Executor>) -> Arc<Mutex<Vec<Error>>> {
   let stream = EventStream::new(
     WeakActorSystem::new(
       "DeathWatch".to_string(),
@@ -212,7 +211,7 @@ fn post_restart_events(executor: &Executor, handle: &Arc<GatedExecutor>) -> Arc<
 #[test]
 fn non_user_guardian_failure_root_post_restart_retains_its_origin_and_value() {
   let executor = death_watch_executor();
-  let handle = Arc::new(GatedExecutor::new(Executor { shared: executor.shared.clone() }));
+  let handle = Arc::new(Executor { shared: executor.shared.clone() });
   let errors = post_restart_events(&executor, &handle);
   let guardian = &executor.root_guardian;
   let origin = guardian.path().with_child("failed-restart");
@@ -317,8 +316,7 @@ fn non_user_guardian_failure_escalation_stops_only_after_the_upper_notification(
     executor.set_event_sink(trace.clone());
     arm_observation(&executor);
     child.tell(Kill, executor.dead_letters());
-    let driver = GatedExecutor::new(Executor { shared: executor.shared.clone() });
-    Executor::lend(&driver, observed_drain);
+    Executor::lend(&executor, observed_drain);
     let sends = take_observation(&executor).unwrap();
     assert_eq!(
       *at_notice.lock().unwrap(),

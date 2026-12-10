@@ -55,7 +55,7 @@ impl ActorSystem {
   /// Returns the system's internal task executor for non-reentrant
   /// continuations such as `CoordinatedShutdown`.
   pub(crate) fn internal_task_executor(&self) -> Arc<dyn TaskExecutor> {
-    self.executor.executor().internal_task_executor()
+    self.executor.internal_task_executor()
   }
 
   /// Runs the executor with `run` until idle, draining queued internal tasks
@@ -76,29 +76,29 @@ impl ActorSystem {
       run(executor);
       executor.take_unsubscriber_debug()
     };
-    let holds_outer_permit = self.executor.holds_any_permit(self.executor.declared_context());
+    let in_own_run = self.executor.has_own_active_run();
     loop {
-      self.executor.executor().drain_internal_tasks();
-      let observed_epoch = self.executor.executor().pool_drain_epoch();
+      self.executor.drain_internal_tasks();
+      let observed_epoch = self.executor.pool_drain_epoch();
       let mut pending = Executor::lend(&self.executor, drain);
       while let Some(publication) = pending {
         if !publication.publish(Some(&self.executor)) {
-          self.executor.executor().drain_internal_tasks();
+          self.executor.drain_internal_tasks();
           return;
         }
-        pending = Executor::try_lend(&self.executor, drain).flatten();
+        pending = Executor::lend(&self.executor, drain);
       }
-      if wait_for_workers && !holds_outer_permit {
-        match self.executor.executor().pool_drain_decision(observed_epoch) {
+      if wait_for_workers && !in_own_run {
+        match self.executor.pool_drain_decision(observed_epoch) {
           | PoolDrainDecision::DrainQueued | PoolDrainDecision::Redrive => continue,
           | PoolDrainDecision::WaitForWorkers => {
-            self.executor.executor().wait_for_pool_workers(observed_epoch);
+            self.executor.wait_for_pool_workers(observed_epoch);
             continue;
           },
           | PoolDrainDecision::Idle => return,
         }
       }
-      if !self.executor.executor().has_internal_tasks() {
+      if !self.executor.has_internal_tasks() {
         return;
       }
     }

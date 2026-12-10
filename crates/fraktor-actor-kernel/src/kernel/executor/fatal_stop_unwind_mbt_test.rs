@@ -141,7 +141,7 @@ impl Actor for DroppedActor {
 
 /// A system with one idle actor whose cell waits in its mailbox.
 struct StopDriver {
-  gate: GatedExecutor,
+  executor: Executor,
   log: DropLog,
   future: TerminationFuture,
   // Whether the last drive unwound.
@@ -152,11 +152,7 @@ impl StopDriver {
   fn new(drop_panics: bool) -> Self {
     let log = DropLog::default();
     let root = ActorPath::from_root(RootActorPath::new(Address::new("pekko", "FatalStopUnwind")));
-    let gate = GatedExecutor::new(Executor::new(
-      root,
-      Arc::new(LoggingBoundary { channel: ChannelBoundary::new(), log: log.clone() }),
-    ));
-    let executor = gate.executor();
+    let executor = Executor::new(root, Arc::new(LoggingBoundary { channel: ChannelBoundary::new(), log: log.clone() }));
     let for_actor = log.clone();
     executor
       .try_spawn_user(Props::new(move || DroppedActor { log: for_actor.clone(), panics: drop_panics }), Some("held"))
@@ -164,7 +160,7 @@ impl StopDriver {
     executor.run_until_idle();
     let mut future = executor.shared_arc().termination_future();
     assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(Waker::noop())), Poll::Pending));
-    Self { gate, log, future, unwound: false }
+    Self { executor, log, future, unwound: false }
   }
 
   fn logged(&self, entry: &str) -> bool {
@@ -172,7 +168,7 @@ impl StopDriver {
   }
 
   fn observe(&self) -> Observed {
-    let shared = self.gate.executor().shared_arc();
+    let shared = self.executor.shared_arc();
     Observed {
       phase: Phase::Idle,
       fatal: shared.fatal.load(Ordering::Acquire),
@@ -186,10 +182,10 @@ impl StopDriver {
   /// Applies an action of the model; the steps inside a drive do nothing.
   fn apply(&mut self, action: &str) {
     match action {
-      | "failFatally" => self.gate.executor().shared_arc().mark_fatal(),
+      | "failFatally" => self.executor.shared_arc().mark_fatal(),
       | "drive" => {
-        let gate = &self.gate;
-        let result = catch_unwind(AssertUnwindSafe(|| Executor::with_permit(gate, gate.take_permit(), None, |_| ())));
+        let executor = &self.executor;
+        let result = catch_unwind(AssertUnwindSafe(|| Executor::lend(executor, |_| ())));
         self.unwound = result.is_err();
       },
       | "release" | "dropCell" | "unwind" | "closeBoundary" | "complete" => {},
