@@ -33,7 +33,7 @@
 //!   signalled with `ChildFailed` after a failure, as one watched through the
 //!   typed context is (`ActorAdapter.scala:272-277`).
 
-use std::panic::panic_any;
+use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -283,5 +283,38 @@ fn an_anonymous_adapted_typed_child_whose_message_adapter_fails_is_stopped() {
   adapter.tell(1);
   spec.system_mut().run_until_idle();
   assert!(is_terminated(&child), "a failure of the adapted child's message adapter stops the child");
+  spec.terminate();
+}
+
+#[test]
+fn a_watch_made_before_a_panicking_classic_callback_is_still_recorded() {
+  let mut spec = FraktorSpec::new("AdapterClassicWatchUnwind");
+  let mut probe = TestProbe::new(spec.system_mut());
+  let reports = probe.ref_handle().to_typed::<&'static str>();
+  let parent = Behaviors::receive_with_signal(
+    |context, _: ()| {
+      let props = ClassicProps::new(|| -> FailsToStart { panic_any(TestException::new("no start")) });
+      let child = context.actor_of(props).expect("a kernel actor runs the behavior");
+      let unwound = catch_unwind(AssertUnwindSafe(|| {
+        context.to_classic(|classic| {
+          classic.watch(&child);
+          panic_any(TestException::new("callback fails after watching"));
+        })
+      }));
+      assert!(unwound.is_err(), "the callback panicked");
+      Behaviors::same()
+    },
+    move |_context, signal| {
+      match signal {
+        | Signal::ChildFailed(_) => reports.tell("child_failed"),
+        | Signal::Terminated(_) => reports.tell("terminated"),
+        | _ => return Behaviors::unhandled(),
+      }
+      Behaviors::same()
+    },
+  );
+  let parent_ref = spec.system_mut().spawn_anonymous(parent, &Props::empty());
+  parent_ref.tell(());
+  probe.expect_msg("child_failed");
   spec.terminate();
 }

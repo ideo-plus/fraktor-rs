@@ -213,9 +213,13 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   /// context is signalled as one watched through this context is, with
   /// `ChildFailed` after a failure (`ActorAdapter.scala:272-277` asks the
   /// cell whether it watches the child).
+  ///
+  /// The records are made by a guard when it is dropped, so a callback that
+  /// watches a child and then unwinds leaves them in step with the kernel.
   fn lend_classic(&mut self, use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
-    use_classic(self.classic);
-    self.sync_watched_children();
+    let guard = WatchSync { adapter: self };
+    use_classic(guard.adapter.classic);
+    drop(guard);
     true
   }
 
@@ -705,5 +709,17 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
 
   fn restart_stash_capacity(&self) -> usize {
     ActorContext::restart_stash_capacity(self)
+  }
+}
+
+/// Makes the watched children of an adapter's state those its kernel's
+/// context watches when it is dropped, also while unwinding.
+struct WatchSync<'g, 'a, 'k, T: Send + 'static> {
+  adapter: &'g mut ActorContextAdapter<'a, 'k, T>,
+}
+
+impl<T: Send + 'static> Drop for WatchSync<'_, '_, '_, T> {
+  fn drop(&mut self) {
+    self.adapter.sync_watched_children();
   }
 }
