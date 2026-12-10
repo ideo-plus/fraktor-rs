@@ -16,10 +16,6 @@
 
 //! Port of Pekko v2.0.0
 //! `actor-testkit-typed/.../testkit/typed/scaladsl/TestProbeSpec.scala`.
-//!
-//! Twelve of the 13 cases are ported here. "allow probing for actor stop when
-//! actor has not stopped yet" (L57) waits on `Behaviors.withTimers`, which the
-//! typed behaviors do not have yet.
 
 use std::{
   panic::{self, AssertUnwindSafe},
@@ -27,7 +23,7 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor_typed::behavior::Behaviors;
+use fraktor_actor_typed::{behavior::Behaviors, timer::TimerScheduler};
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe, FishingOutcome, TestKitSettings};
 
 /// TestProbeSpec.scala L27: `shortDuration`.
@@ -45,6 +41,23 @@ fn allows_probing_for_actor_stop_when_actor_already_stopped() {
   let probe = kit.create_test_probe::<()>();
   let actor_ref = kit.spawn(Behaviors::stopped::<()>());
   probe.expect_terminated(&actor_ref);
+}
+
+// TestProbeSpec.scala:57-69.
+#[test]
+fn allows_probing_for_actor_stop_when_actor_has_not_stopped_yet() {
+  let kit = ActorTestKit::new("TestProbeSpecNotStoppedYet");
+  let delay = kit.test_kit_settings().dilated(Duration::from_millis(40));
+  let probe = kit.create_test_probe::<()>();
+  let actor = kit.spawn(Behaviors::receive_message(move |()| {
+    Behaviors::with_timers(move |timers: TimerScheduler<()>| {
+      timers.start_single_timer("stop", (), delay);
+      Behaviors::receive_message(|()| Behaviors::stopped())
+    })
+  }));
+
+  actor.tell(());
+  probe.expect_terminated_within(&actor, Duration::from_millis(500));
 }
 
 // TestProbeSpec.scala L71-84: "allow fishing for message"

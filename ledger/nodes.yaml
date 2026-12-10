@@ -730,10 +730,10 @@ nodes:
     module: actor-testkit-typed
     class: TestProbeSpec
     test_cases_approx: 13
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典13件のうち12件を test_probe_spec.rs へ移植し、12件すべて通る（fishForMessage・fishForMessagePF・期限付き receiveMessages(n, max) は #1665）。残る1件 L57「allow probing for actor stop when actor has not stopped yet」は typed の Behaviors.withTimers を待つ。'
+    reason: null
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'fish-for-message', 'expect-message', 'receive-message', 'log-capturing']
     premise_flags: ['thread-sleep']
@@ -743,13 +743,14 @@ nodes:
     coverage: approx
   cases:
     total: 13
-    ported: 12
-    passing: 12
+    ported: 13
+    passing: 13
     excluded: []
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/test_probe_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/TestProbeTest.java
   name: actor-testkit-typed:TestProbeTest
   kind: test
@@ -9776,11 +9777,10 @@ nodes:
     module: actor-typed-tests
     class: TimerSpec
     test_cases_approx: 5
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典13件のうち9件を timer_spec.rs に移して実際の系で成功した（#1967）。再起動に関わる4件（discard timers from old incarnation after restart の alt 1・alt 2、discard TimerMsg on restart、discard TimerMsg when exception from withTimers block）は typed の Behaviors.supervise を待つ（#1397）。not leak timers when PostStop is used は、実際の系の typed context.log() が何も出さない（#2037）ので、ログの代わりに probe への知らせで停止を待つ。'
-
+    reason: null
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'fish-for-message', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: ['thread-sleep']
@@ -9789,13 +9789,14 @@ nodes:
     coverage: approx
   cases:
     total: 13
-    ported: 9
-    passing: 9
+    ported: 13
+    passing: 13
     excluded: []
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/timer_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TransformMessagesSpec.scala
   name: actor-typed-tests:TransformMessagesSpec
   kind: test
