@@ -244,3 +244,12 @@ requirements:
       - actor/src/main/scala/org/apache/pekko/util/SubclassifiedIndex.scala:1-231
       - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:221-263
       - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:281-301
+  - id: EARS-ES-031
+    parent: SRS-ES-005
+    pattern: event_driven
+    text: ManagedActorClassification のイベントバスに対して 1 引数 unsubscribe(subscriber) が呼ばれたとき、イベントバスは該当購読者を全分類子（および分類子としての自身の登録）から外し監視を解除しなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:332-364
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:412-414
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:157-159

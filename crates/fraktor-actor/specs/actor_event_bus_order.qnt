@@ -60,6 +60,15 @@
 // letter.
 //
 // Broken shape before #1810: each subscriber received the event from itself.
+//
+// 1-arg `unsubscribe(subscriber)` (Issue #1854, Pekko v2.0.0
+// event/EventBus.scala:332-364 and :412-414, EventBusSpec.scala:157) calls
+// `dissociate(subscriber)`: it drops `subscriber` from every classifier's set
+// and drops its set as a classifier when it is one, and unwatches it.
+//
+// Broken shapes of #1854: leaving `subscriber` in one classifier breaks
+// `dissociatedOnBothSides`, and leaving it watched breaks
+// `unsubscribeUnwatches`.
 module actor_event_bus_order {
   pure val CLASSIFIERS = Set(1, 2)
   pure val SUBSCRIBERS = Set(0, 1, 2, 3)
@@ -152,6 +161,44 @@ module actor_event_bus_order {
   // The broken shape of #1641: only the last pair of `s` unwatches it.
   action bugUnsubscribeKeepsWatch(s: int, c: int): bool = unsubscribeWith(s, c, true, "bugUnsubscribeKeepsWatch")
 
+  // 1-arg `unsubscribe(subscriber)` (Issue #1854, Pekko v2.0.0
+  // event/EventBus.scala:332-364 and :412-414): dissociates `s` from every
+  // classifier (and as a classifier) and stops watching `s`.
+  action unsubscribeAll(s: int): bool = all {
+    members' = dissociateMembers(members, s),
+    before' = dissociateBefore(before, s),
+    stopped' = stopped,
+    watched' = watched.exclude(Set(s)),
+    lastDissociated' = Set(s),
+    lastUnsubscribed' = Set(s),
+    lastSenders' = Set(),
+    lastAction' = "unsubscribeAll",
+  }
+
+  // Negative control of #1854: 1-arg `unsubscribe(s)` leaves `s` in `keepC`.
+  action bugUnsubscribeAllKeepsClassifier(s: int, keepC: int): bool = all {
+    members' = members.filter(p => p._2 != s or p._1 == keepC),
+    before' = before.filter(p => (p._2 != s and p._3 != s) or p._1 == keepC),
+    stopped' = stopped,
+    watched' = watched.exclude(Set(s)),
+    lastDissociated' = Set(s),
+    lastUnsubscribed' = Set(s),
+    lastSenders' = Set(),
+    lastAction' = "bugUnsubscribeAllKeepsClassifier",
+  }
+
+  // Negative control of #1854: 1-arg `unsubscribe(s)` drops pairs but keeps `s` watched.
+  action bugUnsubscribeAllKeepsWatch(s: int): bool = all {
+    members' = dissociateMembers(members, s),
+    before' = dissociateBefore(before, s),
+    stopped' = stopped,
+    watched' = watched,
+    lastDissociated' = Set(s),
+    lastUnsubscribed' = Set(s),
+    lastSenders' = Set(),
+    lastAction' = "bugUnsubscribeAllKeepsWatch",
+  }
+
   // `stop(s)`: a watched subscriber is dissociated on both sides; one that is
   // not watched leaves the table as it is.
   action stopWith(s: int, bothSides: bool, label: str): bool = all {
@@ -212,7 +259,21 @@ module actor_event_bus_order {
   action step = {
     nondet s = SUBSCRIBERS.oneOf()
     nondet c = CLASSIFIERS.oneOf()
+    any { subscribe(s, c), unsubscribe(s, c), unsubscribeAll(s), stop(s), publish(c) }
+  }
+
+  // Narrower step for `actor_event_bus_order_mbt_test.rs` until Rust
+  // `ActorEventBus` exposes 1-arg `unsubscribe(subscriber)`.
+  action stepMbt = {
+    nondet s = SUBSCRIBERS.oneOf()
+    nondet c = CLASSIFIERS.oneOf()
     any { subscribe(s, c), unsubscribe(s, c), stop(s), publish(c) }
+  }
+
+  action stepBugUnsubscribeAllKeepsClassifier = {
+    nondet s = SUBSCRIBERS.oneOf()
+    nondet c = CLASSIFIERS.oneOf()
+    any { subscribe(s, c), bugUnsubscribeAllKeepsClassifier(s, c) }
   }
 
   action stepBugPublishFromSubscriber = {
@@ -258,6 +319,7 @@ module actor_event_bus_order {
   // Reachability witnesses.
   val sawSubscribe = lastAction == "subscribe"
   val sawUnsubscribe = lastAction == "unsubscribe"
+  val sawUnsubscribeAll = lastAction == "unsubscribeAll"
   val sawTwoClassifiersInUse = CLASSIFIERS.forall(c => recipients(members, c).size() >= 2)
   val sawStop = lastAction == "stop"
   val sawDissociatedClassifier = lastDissociated.exists(s => classifiersOf(s).size() > 0)
@@ -380,4 +442,55 @@ module actor_event_bus_order {
       .then(subscribe(0, 1))
       .then(bugPublishFromSubscriber(1))
       .expect(lastSenders == Set((0, "subscriber")) and not(publishFromNoSender) and not(invariant))
+
+  // #1854: 1-arg `unsubscribe(s)` drops `s` from every classifier and unwatches it.
+  run unsubscribeAllDropsEveryClassifierAndUnwatchesTest =
+    init
+      .then(subscribe(0, 1))
+      .then(subscribe(0, 2))
+      .then(subscribe(2, 1))
+      .then(unsubscribeAll(0))
+      .expect(
+        members == Set((1, 2))
+          and before == Set()
+          and watched == Set(2)
+          and lastDissociated == Set(0)
+          and lastUnsubscribed == Set(0)
+          and invariant
+      )
+      .then(stop(0))
+      .expect(members == Set((1, 2)) and lastDissociated == Set() and invariant)
+
+  // #1854: when `s` is also a classifier (`SAME_ACTOR`), `unsubscribeAll(s)`
+  // dissociates both sides and leaves the classifier's other subscribers watched.
+  run unsubscribeAllDropsBothSidesWhenSubscriberIsClassifierTest =
+    init
+      .then(subscribe(0, 2))
+      .then(subscribe(3, 1))
+      .then(subscribe(2, 1))
+      .then(unsubscribeAll(3))
+      .expect(
+        members == Set((1, 2))
+          and before == Set()
+          and watched == Set(0, 2)
+          and lastDissociated == Set(3)
+          and lastUnsubscribed == Set(3)
+          and invariant
+      )
+
+  // Negative control of #1854: leaving `s` in one classifier breaks the invariant.
+  run bugUnsubscribeAllKeepsClassifierBreaksTheInvariantTest =
+    init
+      .then(subscribe(0, 1))
+      .then(subscribe(0, 2))
+      .then(bugUnsubscribeAllKeepsClassifier(0, 2))
+      .expect(members == Set((2, 0)) and not(dissociatedOnBothSides) and not(invariant))
+
+  // Negative control of #1854: keeping `s` watched after `unsubscribeAll` breaks the invariant.
+  run bugUnsubscribeAllKeepsWatchBreaksTheInvariantTest =
+    init
+      .then(subscribe(0, 1))
+      .then(subscribe(0, 2))
+      .then(bugUnsubscribeAllKeepsWatch(0))
+      .expect(members == Set() and watched == Set(0) and not(unsubscribeUnwatches) and not(invariant))
 }
