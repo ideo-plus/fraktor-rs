@@ -82,7 +82,7 @@ requirements:
 - id: EARS-SHB-010
   parent: SRS-SHB-003
   pattern: event_driven
-  text: PartitionHub の上流が失敗したとき、PartitionHub は登録中のすべての消費者を読み残しの要素を飛ばしてその例外で失敗させ、止まった後に
+  text: PartitionHub の上流が失敗したとき、PartitionHub は読み残しの要素を飛ばす場合があっても登録中のすべての消費者をその例外で失敗させ、止まった後に
     materialize された消費者も同じ終わり方で終わらせなければならない。
   status: reverse-draft
   sources:

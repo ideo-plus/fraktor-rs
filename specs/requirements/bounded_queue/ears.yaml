@@ -91,8 +91,8 @@ requirements:
 - id: EARS-SBQ-011
   parent: SRS-SBQ-002
   pattern: event_driven
-  text: complete が呼ばれた後に Source.queue のステージが offer を処理したとき、Source.queue はその offer
-    を Dropped で解決しなければならない。
+  text: ステージが Completion を処理して終了処理中（terminating）になった後に offer を処理したとき、Source.queue
+    はその offer を Dropped で解決しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/QueueSource.scala:128-129

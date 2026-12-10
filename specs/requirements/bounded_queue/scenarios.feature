@@ -46,7 +46,7 @@
     ならば 保留は QueueClosed、未処理は StreamDetachedException で解決され、watchCompletion は Done になる
 
   @SCN-SBQ-008 @EARS-SBQ-011 @status:reverse-draft
-  シナリオ: complete の後に届いた offer は Dropped で解決される
+  シナリオ: 終了処理中に処理した offer は Dropped で解決される
     前提 Source.queue の buffer に要素が1つあり、下流の需要が無い
-    もし complete を呼んでから offer し、その後に下流が pull する
+    もし ステージが Completion を処理して終了処理中になった後に offer を処理し、その後に下流が pull する
     ならば 後の offer は Dropped で解決され、buffer の要素が届いてから完了する
