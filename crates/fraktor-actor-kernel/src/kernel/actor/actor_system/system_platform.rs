@@ -29,6 +29,7 @@ use fraktor_actor_port::ThreadFactory;
 /// `ActorSystemImpl` fixes when it is created (`ActorSystem.scala:571`,
 /// `926-927`). The port has no wall clock, so the start is a reading of the
 /// boundary's monotonic time.
+#[derive(Clone)]
 pub(crate) struct SystemPlatform {
   started_at: Option<Duration>,
   thread_factory: Option<Arc<dyn ThreadFactory>>,

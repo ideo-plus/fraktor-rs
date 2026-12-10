@@ -476,7 +476,7 @@ fn coordinated_shutdown_task_calling_terminate_does_not_spin_on_itself() {
   let task_called = Arc::clone(&called_terminate);
   let (tx, rx) = mpsc::channel();
   co.add_task("service-stop", "reentrant-terminate", move || {
-    let mut sys = task_slot.lock().unwrap().take().expect("system is available inside shutdown task");
+    let sys = task_slot.lock().unwrap().take().expect("system is available inside shutdown task");
     drop(sys.terminate());
     task_called.store(true, Ordering::SeqCst);
     *task_slot.lock().unwrap() = Some(sys);
@@ -519,7 +519,7 @@ fn coordinated_shutdown_terminate_in_receive_does_not_deadlock_with_active_pool_
       if let Some(rx) = self.task_stopped_rx.take() {
         rx.recv_timeout(Duration::from_secs(5)).expect("shutdown task ran stop on pool concurrently");
       }
-      let mut sys = self.slot.lock().unwrap().take().expect("system is available inside receive");
+      let sys = self.slot.lock().unwrap().take().expect("system is available inside receive");
       drop(sys.terminate());
       *self.slot.lock().unwrap() = Some(sys);
       if let Some(tx) = self.done_tx.take() {

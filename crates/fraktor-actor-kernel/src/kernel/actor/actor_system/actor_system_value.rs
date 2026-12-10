@@ -22,11 +22,8 @@
 
 //! An actor system and its lifecycle.
 
-use alloc::{
-  collections::BTreeMap,
-  string::{String, ToString},
-};
-use core::{any::TypeId, fmt, time::Duration};
+use alloc::string::{String, ToString};
+use core::{fmt, time::Duration};
 #[cfg(feature = "test-support")]
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::{supervision::FailureCatcher, DeadLetterTrampoline};
@@ -37,13 +34,14 @@ use crate::kernel::{
     actor_ref::ActorRef,
     actor_system::{
       actor_name_arg::ActorNameArg,
-      coordinated_shutdown::{ActorSystemTerminateReason, CoordinatedShutdownId, CoordinatedShutdownSettings},
+      actor_system_extensions::ExtensionAccess,
+      coordinated_shutdown::{ActorSystemTerminateReason, CoordinatedShutdownSettings},
       termination_future::TerminationFuture,
       weak_actor_system::WeakActorSystem,
       FatalErrorSettings, InvalidActorSystemNameException, RejectedExecutionException, SystemPlatform,
     },
     address::Address,
-    extension::{ExtensionEntry, LibraryExtension},
+    extension::LibraryExtension,
     logging::LoggersSetup,
     scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
     setup::ActorSystemSetup,
@@ -86,9 +84,8 @@ const LOCAL_PROTOCOL: &str = "pekko";
 /// later goals.
 ///
 /// The executor sits behind an `Arc` so that a [`WeakActorSystem`] can
-/// reach it after the guardian is gone. A `Weak` is the only shared pointer
-/// here; the executor stays singly owned by the system while the system is
-/// alive.
+/// reach it after the guardian is gone. The system's typed adapter shares
+/// that executor, and the original system owns shutdown on drop.
 ///
 /// The system is `Send + Sync` from stage 1 of #234. A call takes the
 /// system's execution permit for its duration. A call made from inside
@@ -114,7 +111,7 @@ pub struct ActorSystem {
   execution_context: Arc<dyn TaskExecutor>,
   event_stream: EventStream,
   setup: ActorSystemSetup,
-  pub(super) extensions: BTreeMap<TypeId, ExtensionEntry>,
+  pub(super) extensions: ExtensionAccess,
   pub(super) platform: SystemPlatform,
 }
 
@@ -303,7 +300,7 @@ impl ActorSystem {
       execution_context,
       event_stream,
       setup,
-      extensions: BTreeMap::new(),
+      extensions: ExtensionAccess::owned(),
     };
     // Pekko ActorSystemImpl._start (ActorSystem.scala:1093-1110) calls
     // provider.init(this), which invokes eventStream.startDefaultLoggers(this)
@@ -668,6 +665,23 @@ impl ActorSystem {
     )
   }
 
+  pub(super) fn adapter_view(&self, extensions: ExtensionAccess) -> Self {
+    Self {
+      name: self.name.clone(),
+      executor: Arc::clone(&self.executor),
+      when_terminated: self.when_terminated.clone(),
+      boundary: self.boundary.clone(),
+      dead_letters: self.dead_letters.clone(),
+      scheduler: Arc::clone(&self.scheduler),
+      default_task_executor: Arc::clone(&self.default_task_executor),
+      execution_context: Arc::clone(&self.execution_context),
+      event_stream: self.event_stream.clone(),
+      setup: self.setup.clone(),
+      extensions,
+      platform: self.platform.clone(),
+    }
+  }
+
   /// Returns the scheduler of the system.
   ///
   /// Mirrors `ActorSystem.scheduler`.
@@ -873,13 +887,13 @@ impl ActorSystem {
   /// system. Otherwise, or when the shutdown's phases leave out
   /// `actor-system-terminate`, the call starts the end directly. Calling it
   /// again answers the same handle, as in Pekko.
-  pub fn terminate(&mut self) -> TerminationFuture {
+  pub fn terminate(&self) -> TerminationFuture {
     if !self.is_terminated() {
       let run_by_terminate = self
         .setup
         .get::<CoordinatedShutdownSettings>()
         .is_none_or(CoordinatedShutdownSettings::run_by_actor_system_terminate);
-      let coordinated = if run_by_terminate { self.register_extension(&CoordinatedShutdownId).ok() } else { None };
+      let coordinated = if run_by_terminate { self.coordinated_shutdown() } else { None };
       match coordinated.filter(|coordinated| coordinated.terminates_system()) {
         | Some(coordinated) => {
           let (_future, started) = coordinated.run_from_reporting_start(ActorSystemTerminateReason, None);
@@ -945,6 +959,9 @@ impl ActorSystem {
 
 impl Drop for ActorSystem {
   fn drop(&mut self) {
+    if matches!(self.extensions, ExtensionAccess::Adapter { .. }) {
+      return;
+    }
     // A dropped system gets no later call, so when its end unwinds, the drop
     // drives it once more after the unwinding has ended. The termination
     // callbacks the end has taken run then, as the next drive would run them.

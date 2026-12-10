@@ -404,7 +404,7 @@ fn a_guardian_on_a_mailbox_that_is_not_configured_is_refused() {
 #[test]
 fn a_guardian_on_a_configured_mailbox_is_created() {
   for mailbox in ["bounded-capacity:5", "pekko.actor.mailbox.bounded-queue-based"] {
-    let mut system = guardian_on_mailbox(mailbox).unwrap_or_else(|_| panic!("[{mailbox}] was refused"));
+    let system = guardian_on_mailbox(mailbox).unwrap_or_else(|_| panic!("[{mailbox}] was refused"));
     let _terminated = system.terminate();
   }
 }
@@ -415,7 +415,7 @@ fn a_guardian_on_a_configured_mailbox_is_created() {
 #[test]
 fn a_guardian_on_router_props_is_created() {
   let props = Props::new(|| Idle).with_from_config(FromConfig::default());
-  let mut system = ActorSystem::with_guardian(
+  let system = ActorSystem::with_guardian(
     "GuardianRouterProps",
     Arc::new(ChannelBoundary::new()),
     ActorSystemSetup::empty(),

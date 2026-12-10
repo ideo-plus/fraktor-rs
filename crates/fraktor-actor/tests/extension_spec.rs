@@ -287,7 +287,7 @@ fn fails_the_actor_system_if_a_listed_extension_fails_to_start() {
 fn allows_auto_loading_of_library_extensions() {
   // The user hands the system nothing: the extension a library registered
   // is created when the system starts.
-  let mut system = ActorSystem::new("auto-loading", boundary());
+  let system = ActorSystem::new("auto-loading", boundary());
 
   assert_eq!(InstanceCountingExtensionId::creations_in("auto-loading"), 1);
   assert!(system.has_extension(&InstanceCountingExtensionId));
@@ -303,8 +303,7 @@ fn does_not_create_duplicate_instances_when_auto_loading_library_extensions() {
   // column of the startup value, plus the listed column on top.
   let startup =
     ExtensionStartup::new().library_extension(InstanceCountingExtensionId).extension(InstanceCountingExtensionId);
-  let mut system =
-    ActorSystem::with_extensions("auto-loading-duplicates", boundary(), startup).expect("startup succeeds");
+  let system = ActorSystem::with_extensions("auto-loading-duplicates", boundary(), startup).expect("startup succeeds");
 
   assert_eq!(InstanceCountingExtensionId::creations_in("auto-loading-duplicates"), 1);
   assert!(system.has_extension(&InstanceCountingExtensionId));

@@ -38,7 +38,7 @@ fn system() -> ActorSystem {
 #[test]
 fn test_get_when_terminated() {
   const LIMIT: Duration = Duration::from_secs(2);
-  let mut system = system();
+  let system = system();
   attach_wait_driver(&system);
   let terminated = system.when_terminated();
   let started = Instant::now();

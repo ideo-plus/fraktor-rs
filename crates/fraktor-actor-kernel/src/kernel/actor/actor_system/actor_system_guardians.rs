@@ -66,9 +66,9 @@ impl ActorSystem {
   ///
   /// Mirrors `ExtendedActorSystem.guardian` (`ActorSystem.scala:764`). For
   /// a system created by [`with_guardian`](Self::with_guardian), this is the
-  /// guardian it was given.
+  /// guardian it was given. The handle is installed before startup returns.
   pub fn guardian(&self) -> ActorRef {
-    Executor::lend(&self.executor, |executor| executor.user_guardian().clone())
+    self.executor.user_guardian().clone()
   }
 
   /// Returns the handle of the `/system` guardian, which supervises the

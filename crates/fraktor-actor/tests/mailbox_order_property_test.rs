@@ -225,7 +225,7 @@ impl World {
     self.terminate();
   }
 
-  fn terminate(mut self) {
+  fn terminate(self) {
     self.shared.actors.lock().unwrap().clear();
     self.system.terminate();
   }

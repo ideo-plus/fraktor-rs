@@ -191,7 +191,7 @@ fn ready_waits_for_the_dilated_max() {
 
 #[test]
 fn ready_returns_on_a_terminated_system_when_the_latch_is_open() {
-  let mut system = system();
+  let system = system();
   let latch = latch(1, &system);
   system.terminate();
   latch.count_down();

@@ -17,13 +17,9 @@
 //! Port of Pekko v2.0.0
 //! `actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/adapter/AdapterSpec.scala`.
 //!
-//! Seventeen of the 18 cases run. `only happen once for a given actor system`
-//! needs `ClassicActorSystemOps::to_typed` (#2271).
-//!
 //! The original runs on a classic system and checks logs with
-//! `LoggingTestKit` on `system.toTyped`. Without `toTyped` the port checks
-//! the same log events with the classic `EventFilter` of the system's
-//! `FraktorSpec`, which is the classic `TestKit` the original mixes in.
+//! `LoggingTestKit` on `system.toTyped`. The port checks the same log
+//! events with the classic `EventFilter` of the system's `FraktorSpec`.
 //! `allow seamless access to untyped extensions` reads an extension of the
 //! kernel through `to_classic`, since the port has no
 //! `SerializationExtension`; the coordinator chose that reading.
@@ -286,11 +282,13 @@ impl ExtensionId for SeamlessExtensionId {
 library_extension!(SeamlessExtensionId);
 
 // "ActorSystem adaption" must "only happen once for a given actor system"
-// (`AdapterSpec.scala:211-216`)
+// (`AdapterSpec.scala:203-208`)
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/2271"]
 fn actor_system_adaption_only_happens_once_for_a_given_actor_system() {
-  panic!("ClassicActorSystemOps::to_typed is not ported yet; see #2271");
+  let spec = new_spec();
+  let first = spec.system().to_typed();
+  let second = spec.system().to_typed();
+  assert!(Arc::ptr_eq(&first, &second));
 }
 
 // "not crash if guardian is stopped" (`AdapterSpec.scala:218-228`)
@@ -316,7 +314,7 @@ fn actor_system_adaption_does_not_crash_if_guardian_is_stopped_very_quickly() {
   #[derive(Clone, Copy)]
   struct Done;
   for _ in 0..=10 {
-    let mut system_n: ActorSystem<Done> = ActorSystem::new(
+    let system_n: ActorSystem<Done> = ActorSystem::new(
       Behaviors::receive(|context, Done| {
         context.self_ref().tell(Done);
         Behaviors::stopped()
@@ -342,13 +340,14 @@ fn actor_system_adaption_converts_scheduler() {
   spec.terminate();
 }
 
-// "allow seamless access to untyped extensions" (`AdapterSpec.scala:253-255`)
+// "allow seamless access to untyped extensions" (`AdapterSpec.scala:243-245`)
 #[test]
 fn actor_system_adaption_allows_seamless_access_to_untyped_extensions() {
-  let mut typed_system: ActorSystem<Infallible> =
-    ActorSystem::new(Behaviors::empty(), "AdapterSpec-extensions", Arc::new(ChannelBoundary::new()));
-  assert!(typed_system.to_classic().extension(&SeamlessExtensionId).is_ok());
-  typed_system.terminate();
+  let spec = new_spec();
+  let classic = spec.system();
+  let extension = classic.extension(&SeamlessExtensionId).expect("the library extension is loaded at startup");
+  let adapted = classic.to_typed().to_classic().extension(&SeamlessExtensionId).expect("the same registry is visible");
+  assert!(Arc::ptr_eq(&extension, &adapted));
 }
 
 // "Adapted actors" must "send message from typed to classic" (`AdapterSpec.scala:260-266`)

@@ -17,14 +17,16 @@
 //! The operations a classic actor system gains from the adapter.
 
 use alloc::sync::Arc;
+use core::convert::Infallible;
 
 use fraktor_actor_kernel::kernel::actor::{actor_system::ActorSystem as ClassicActorSystem, ActorCreationError};
 
 use crate::{
-  actor_ref::ActorRef, adapter::PropsAdapter, behavior::Behavior, internal::adapter::ClassicRef, props::Props,
+  actor_ref::ActorRef, actor_system::ActorSystem, adapter::PropsAdapter, behavior::Behavior,
+  internal::adapter::ClassicRef, props::Props,
 };
 
-/// Spawns typed actors in a classic actor system.
+/// Adapts a classic actor system and spawns typed actors in it.
 ///
 /// Mirrors `ClassicActorSystemOps` of Pekko's adapter package
 /// (`package.scala:48-82`). A typed actor started this way is a child of
@@ -33,11 +35,15 @@ use crate::{
 /// it, and it takes a message of type `T` that a classic actor sends it as
 /// it is, which is why `T` must be `Clone + Sync` (see
 /// [`PropsAdapter::props`]).
-///
-/// Pekko's `toTyped`, which returns the typed view of the classic system,
-/// is not provided yet: the typed system owns its classic system, so one
-/// cannot be made for a classic system without changing who owns it (#2271).
 pub trait ClassicActorSystemOps {
+  /// Returns the same typed actor system on every call for this classic system.
+  ///
+  /// Mirrors `ClassicActorSystemOps.toTyped` and Pekko's `ActorSystem[Nothing]`.
+  /// The adapter shares the classic system's lifecycle. Dropping the classic
+  /// owner terminates the system, and calling [`ActorSystem::terminate`] on
+  /// the adapter requests termination of that same system.
+  fn to_typed(&self) -> Arc<ActorSystem<Infallible>>;
+
   /// Spawns `behavior` as a child of the user guardian, under a name the
   /// system generates.
   ///
@@ -67,6 +73,10 @@ pub trait ClassicActorSystemOps {
 }
 
 impl ClassicActorSystemOps for ClassicActorSystem {
+  fn to_typed(&self) -> Arc<ActorSystem<Infallible>> {
+    self.cached_adapter(ActorSystem::from_classic)
+  }
+
   fn spawn_anonymous<T: Clone + Send + Sync + 'static>(&mut self, behavior: Behavior<T>, props: &Props) -> ActorRef<T> {
     let child = self.actor_of(PropsAdapter::props(behavior, props));
     let no_sender = child.no_sender();

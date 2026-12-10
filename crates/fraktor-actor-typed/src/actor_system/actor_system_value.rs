@@ -40,7 +40,8 @@ use crate::{
   scheduler::Scheduler,
 };
 
-/// An actor system whose user guardian runs a typed behavior.
+/// A typed actor system built around a typed guardian or adapted from a
+/// classic actor system.
 ///
 /// Mirrors `org.apache.pekko.actor.typed.ActorSystem` as
 /// `ActorSystemAdapter` implements it: a kernel system created around the
@@ -127,7 +128,10 @@ impl<T: Send + 'static> ActorSystem<T> {
     guardian_props: impl Into<Props>,
   ) -> Self {
     let guardian = ActorAdapter::props_with(guardian_behavior, &guardian_props.into());
-    let classic = ClassicActorSystem::with_guardian(name, boundary, setup, guardian);
+    Self::from_classic(ClassicActorSystem::with_guardian(name, boundary, setup, guardian))
+  }
+
+  pub(crate) fn from_classic(classic: ClassicActorSystem) -> Self {
     let guardian = ActorRef::new(Arc::new(ClassicRef::new(classic.guardian(), classic.dead_letters())));
     let scheduler = classic.scheduler().to_typed();
     Self { classic, guardian, scheduler }
@@ -244,7 +248,7 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// once it has.
   ///
   /// Mirrors `ActorSystem.terminate`.
-  pub fn terminate(&mut self) -> TerminationFuture {
+  pub fn terminate(&self) -> TerminationFuture {
     self.classic.terminate()
   }
 

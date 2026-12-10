@@ -165,7 +165,7 @@ fn wait_for_start_times_out_within_default_timeout_when_pooled_factory_blocks() 
   entered_rx.recv_timeout(entered_timeout).expect("factory must start on pool worker");
   let result = done_rx.recv_timeout(done_timeout);
   let _ = release_tx.send(());
-  let mut system = handle.join().expect("starter thread must join after factory unblocks");
+  let system = handle.join().expect("starter thread must join after factory unblocks");
   system.terminate();
 
   let panic_message = result

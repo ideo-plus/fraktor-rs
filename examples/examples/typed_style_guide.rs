@@ -248,7 +248,7 @@ mod demo_guardian {
 fn run(out: &mut dyn Write) -> io::Result<()> {
   let transcript: Transcript = Arc::new(Mutex::new(Vec::new()));
   let setup = ActorSystemSetup::empty().and(LoggingSettings::defaults().with_log_level(LogLevel::Off));
-  let mut system = ActorSystem::with_setup(
+  let system = ActorSystem::with_setup(
     demo_guardian::behavior(Arc::clone(&transcript)),
     "style-guide",
     Arc::new(ChannelBoundary::new()),
