@@ -19,6 +19,8 @@
 use alloc::format;
 use alloc::string::String;
 
+use fraktor_actor_kernel_domain::dispatch::{DispatcherRef, DispatcherSelection};
+
 use super::deployed_router::DeployedRouter;
 use super::deployment_section::DeploymentSection;
 use super::scope::Scope;
@@ -27,7 +29,24 @@ use crate::kernel::actor::GroupRouterConfig;
 use crate::kernel::actor::PoolKind;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::RouterConfig;
+use crate::kernel::dispatch::{DEFAULT_BLOCKING_IO_DISPATCHER_ID, DEFAULT_DISPATCHER_ID, INTERNAL_DISPATCHER_ID};
 use crate::kernel::sync::Arc;
+
+/// Sentinel dispatcher id that instructs an actor to inherit its parent's
+/// dispatcher, mirroring `Deploy.DispatcherSameAsParent` (`Deployer.scala:36`).
+pub const DISPATCHER_SAME_AS_PARENT: &str = "..";
+
+/// Classifies a dispatcher id string into the domain [`DispatcherRef`].
+pub(crate) fn classify_dispatcher_ref(id: Option<&str>) -> DispatcherRef {
+  match id {
+    | None | Some("") => DispatcherRef::NotGiven,
+    | Some(DISPATCHER_SAME_AS_PARENT) => DispatcherRef::SameAsParent,
+    | Some(DEFAULT_DISPATCHER_ID) => DispatcherRef::Default,
+    | Some(INTERNAL_DISPATCHER_ID) => DispatcherRef::Internal,
+    | Some(DEFAULT_BLOCKING_IO_DISPATCHER_ID) => DispatcherRef::BlockingIo,
+    | Some(_) => DispatcherRef::Custom,
+  }
+}
 
 /// A deployment: the section that was read for a path, the router it
 /// was interpreted into, and the scope, dispatcher and mailbox it
@@ -54,20 +73,35 @@ pub struct Deploy {
 
 impl Deploy {
   /// Returns `props` with the dispatcher and mailbox this deployment
-  /// names, each kept from `props` when the deployment names none.
-  ///
-  /// Mirrors the table `LocalActorRefProvider.actorOf` applies to a
-  /// deployment found for a creation that is not a router: a
-  /// deployment's dispatcher and mailbox override the ones in `props`.
-  /// `DispatcherSameAsParent` (`..`) is passed through as a name, so the
-  /// creation is refused as an unknown dispatcher until the parent's
-  /// dispatcher can be inherited.
-  pub(crate) fn override_props(&self, props: Props) -> Props {
-    let props = if self.dispatcher.is_empty() { props } else { props.with_dispatcher(&self.dispatcher) };
+  /// names, resolving `..` (`DispatcherSameAsParent`) against
+  /// `parent_dispatcher` as `LocalActorRefProvider.actorOf` does
+  /// (`ActorRefProvider.scala:686-709`).
+  pub(crate) fn override_props_with_parent(&self, props: Props, parent_dispatcher: Option<&str>) -> Props {
+    let selection = DispatcherSelection::resolve_for_actor(
+      true,
+      classify_dispatcher_ref(Some(self.dispatcher.as_str())),
+      classify_dispatcher_ref(props.dispatcher()),
+    );
+    let props = match selection {
+      | DispatcherSelection::FromDeploy => props.with_dispatcher(&self.dispatcher),
+      | DispatcherSelection::FromParent => props.with_dispatcher(parent_dispatcher.unwrap_or(DEFAULT_DISPATCHER_ID)),
+      | DispatcherSelection::FromProps => props,
+      | DispatcherSelection::UseDefault => props.with_dispatcher(DEFAULT_DISPATCHER_ID),
+    };
     if self.mailbox.is_empty() {
       props
     } else {
       props.with_mailbox(&self.mailbox)
+    }
+  }
+
+  /// Returns `props` as this deployment overrides them, resolving `..` against
+  /// `parent_dispatcher` when `props` has no router.
+  pub(crate) fn applied_props_with_parent(&self, props: Props, parent_dispatcher: Option<&str>) -> Props {
+    if props.has_router() {
+      self.routed_props(props)
+    } else {
+      self.override_props_with_parent(props, parent_dispatcher)
     }
   }
 
@@ -118,17 +152,6 @@ impl Deploy {
         props.with_group_router(GroupRouterConfig { kind: *kind, paths: paths.clone(), router_dispatcher: None })
       },
       | DeployedRouter::Custom(config) => props.with_custom_router(Arc::clone(config)),
-    }
-  }
-
-  /// Returns `props` as this deployment overrides them: through the
-  /// router when `props` has one, through the dispatcher and mailbox
-  /// otherwise.
-  pub(crate) fn applied_props(&self, props: Props) -> Props {
-    if props.has_router() {
-      self.routed_props(props)
-    } else {
-      self.override_props(props)
     }
   }
 

@@ -1,0 +1,3 @@
+{
+"bugMissingBuiltinsTest":[{"action":"init","state":{"childDisp":"none","grandchildDisp":"none","guardianDisp":"default","lastAction":"init","lastConfigured":true,"lastResolved":"default","lastThroughput":{"#bigint":"5"},"parentDisp":"none"}},{"action":"bugMissingBuiltinsSpawn(\"internal\")","state":{"childDisp":"none","grandchildDisp":"none","guardianDisp":"default","lastAction":"spawnParent","lastConfigured":false,"lastResolved":"internal","lastThroughput":{"#bigint":"0"},"parentDisp":"none"}}]
+}

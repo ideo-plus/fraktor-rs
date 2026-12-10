@@ -19,8 +19,7 @@
 use crate::kernel::actor::actor_system::actor_system_value::ActorSystem;
 use crate::kernel::actor::scheduler::TaskExecutor;
 use crate::kernel::actor::ConfigurationException;
-use crate::kernel::dispatch::MessageDispatcher;
-use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
+use crate::kernel::dispatch::{MessageDispatcher, DEFAULT_DISPATCHER_ID, INTERNAL_DISPATCHER_ID};
 use crate::kernel::executor::Executor;
 use crate::kernel::sync::Arc;
 use fraktor_actor_kernel_domain::executor::PoolDrainDecision;
@@ -38,6 +37,18 @@ impl ActorSystem {
   /// (`Dispatchers.scala:129`, `Dispatchers.scala:149`).
   pub fn dispatcher(&self) -> MessageDispatcher {
     self.lookup_dispatcher(DEFAULT_DISPATCHER_ID).unwrap_or_else(|error| panic!("{error}"))
+  }
+
+  /// Returns the internal dispatcher of the system.
+  ///
+  /// Mirrors `Dispatchers.internalDispatcher` (`Dispatchers.scala:136`).
+  ///
+  /// # Panics
+  ///
+  /// Panics when `pekko.actor.internal-dispatcher` is an alias that leads
+  /// nowhere, as Pekko's `internalDispatcher` throws `ConfigurationException`.
+  pub fn internal_dispatcher(&self) -> MessageDispatcher {
+    self.lookup_dispatcher(INTERNAL_DISPATCHER_ID).unwrap_or_else(|error| panic!("{error}"))
   }
 
   /// Returns the dispatcher `id` names, following aliases.

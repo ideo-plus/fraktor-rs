@@ -242,10 +242,16 @@ fn fixture_dispatchers_are_unknown_in_an_unconfigured_system() {
 }
 
 #[test]
-fn unsupported_builtin_names_are_configuration_errors() {
+fn builtin_dispatcher_names_and_parent_inheritance_are_supported_while_unknown_mailbox_is_rejected() {
   let mut system = system();
-  for id in ["pekko.actor.internal-dispatcher", "pekko.actor.default-blocking-io-dispatcher", ".."] {
-    assert_configuration(system.actor_of_named(Props::empty().with_dispatcher(id), "candidate"), id);
+  for (idx, id) in
+    ["pekko.actor.internal-dispatcher", "pekko.actor.default-blocking-io-dispatcher", ".."].iter().enumerate()
+  {
+    let name = format!("builtin-{idx}");
+    assert!(
+      system.actor_of_named(Props::empty().with_dispatcher(id), &name).is_ok(),
+      "expected built-in dispatcher [{id}] to be accepted"
+    );
   }
   assert_configuration(system.actor_of_named(Props::empty().with_mailbox("bounded"), "candidate"), "bounded");
 }

@@ -376,6 +376,18 @@
       "extract": null
     },
     {
+      "name": "DispatcherResolution",
+      "lake_target": "DispatcherResolution",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/DispatcherResolution.lean",
+        "tools/lean/DispatcherResolution/*"
+      ],
+      "axioms_file": "DispatcherResolution/Axioms.lean",
+      "extract": null
+    },
+    {
       "name": "SynCheck",
       "lake_target": "SynCheck",
       "rust_paths": [
