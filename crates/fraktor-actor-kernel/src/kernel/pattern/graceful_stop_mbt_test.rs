@@ -22,7 +22,10 @@
 //! other messages to the temporary watcher come in the order of the run. The
 //! system logs its death watch (`DebugSettings::with_lifecycle`), and the
 //! target's `now watched by` and `no longer watched by` lines are the Watch
-//! and the Unwatch it handled. The deadline is on the manual ask timer, so
+//! that added the temporary watcher and the Unwatch that removed it. Right
+//! after `Start`, another reference watches the temporary watcher, so the
+//! watcher's `Terminated` shows when the stop settles even after the caller
+//! dropped it. The deadline is on the manual ask timer, so
 //! `Expire` moves the clock past it and runs the timer's decision, with
 //! nobody reading the stop. The state is read after the system has handled
 //! each step, the logs and the armed deadline before the result, because
@@ -47,6 +50,7 @@ use crate::kernel::actor::logging::{Debug, LogEvent};
 use crate::kernel::actor::setup::ActorSystemSetup;
 use crate::kernel::actor::supervision::ActorError;
 use crate::kernel::actor::{Actor, ActorContext, DebugSettings, IllegalStateException, PoisonPill, Props, Terminated};
+use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::pattern::graceful_stop::graceful_stop_on;
@@ -119,6 +123,8 @@ struct Fixture {
   watch_log: Arc<Mutex<WatchLog>>,
   stop: Option<GracefulStopFuture>,
   dropped: bool,
+  /// The `Terminated` of the temporary watcher that a watcher of it got.
+  ref_ends: Arc<Mutex<usize>>,
 }
 
 impl Fixture {
@@ -148,11 +154,27 @@ impl Fixture {
     });
     assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<Debug>()));
     system.run_until_idle();
-    Self { system, target, target_log, watch_log, stop: None, dropped: false }
+    Self { system, target, target_log, watch_log, stop: None, dropped: false, ref_ends: Arc::new(Mutex::new(0)) }
   }
 
   fn start(&mut self) {
     self.stop = Some(graceful_stop_on(&self.target, TIMEOUT, Message::new(Linger), MANUAL_ASK_TIMER));
+  }
+
+  /// Watches the temporary watcher from another reference, which gets the
+  /// watcher's `Terminated` once the stop has settled, read or not.
+  fn watch_the_watcher(&mut self) -> MbtResult {
+    self.system.run_until_idle();
+    let watcher = self.watcher()?;
+    let ends = self.ref_ends.clone();
+    let watched_path = watcher.path().to_string();
+    let probe = self.system.function_ref("refWatcher", move |_sender: Option<&ActorRef>, message: Message| {
+      if message.downcast_ref::<Terminated>().is_some_and(|ended| ended.target().path().to_string() == watched_path) {
+        *ends.lock() += 1;
+      }
+    });
+    drop(watcher.send_system_message(SystemMessage::Watch { watchee: watcher.clone(), watcher: probe }));
+    Ok(())
   }
 
   fn stop_target(&mut self) {
@@ -173,7 +195,10 @@ impl Fixture {
 
   fn step(&mut self, action: &str) -> MbtResult {
     match action {
-      | "Start" => self.start(),
+      | "Start" => {
+        self.start();
+        self.watch_the_watcher()?;
+      },
       | "StartStopped" => {
         self.stop_target();
         self.system.run_until_idle();
@@ -227,6 +252,7 @@ impl Fixture {
       unwatches,
       stop_messages,
       deadline_armed,
+      ref_ends: *self.ref_ends.lock(),
     })
   }
 }
@@ -250,6 +276,7 @@ struct StopState {
   unwatches: usize,
   stop_messages: usize,
   deadline_armed: bool,
+  ref_ends: usize,
 }
 
 #[derive(Default)]
@@ -308,12 +335,13 @@ fn a_graceful_stop_rejects_each_mutant_of_its_model() {
   let unwatches: fn(&StopState, &StopState) -> bool = |model, rust| model.unwatches != rust.unwatches;
   let armed: fn(&StopState, &StopState) -> bool = |model, rust| model.deadline_armed != rust.deadline_armed;
   let outcome: fn(&StopState, &StopState) -> bool = |model, rust| model.outcome != rust.outcome;
-  let mutants: [RunMutant<'_, StopState>; 7] = [
+  let ref_ends: fn(&StopState, &StopState) -> bool = |model, rust| model.ref_ends != rust.ref_ends;
+  let mutants: [RunMutant<'_, StopState>; 8] = [
     // A completed stop keeps its deadline armed.
     RunMutant {
       name: "settle-keeps-deadline",
-      from: "      deadlineArmed: false,\n    }",
-      to: "      deadlineArmed: r.deadlineArmed,\n    }",
+      from: "      deadlineArmed: false,\n      refEnds:",
+      to: "      deadlineArmed: r.deadlineArmed,\n      refEnds:",
       run: "otherReplyTest",
       at: "OtherReply",
       differs: armed,
@@ -373,6 +401,16 @@ fn a_graceful_stop_rejects_each_mutant_of_its_model() {
       run: "otherReplyTest",
       at: "OtherReply",
       differs: outcome,
+    },
+    // After the caller dropped the stop, the deadline decides the result of
+    // a ref the target's Terminated already completed, a second time.
+    RunMutant {
+      name: "expiry-after-drop-decides-again",
+      from: "transition(settle(s, settled, TimedOut), nextSettled(settled, TimedOut), Expire)",
+      to: "transition(if (settled != Pending) { ...s, refEnds: s.refEnds + 1 } else settle(s, settled, TimedOut), TimedOut, Expire)",
+      run: "unreadStopTest",
+      at: "Expire",
+      differs: ref_ends,
     },
   ];
   assert_rejects_run_mutants(SPEC, SEED, &mutants, StopDriver::default);

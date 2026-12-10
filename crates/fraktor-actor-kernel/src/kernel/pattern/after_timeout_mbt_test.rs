@@ -20,8 +20,9 @@
 //! The value and the wait are futures the replay completes by hand, and each
 //! counts how often it was started and records when it was dropped. Every
 //! step ends with one poll of the combined future, as the model's actions
-//! end with one look at it. `SelfWake` makes the value wake its own waker from
-//! inside its poll and stay pending.
+//! end with one look at it. `ElapseAndSucceed` makes the wait ready and the
+//! value ready before that one poll. `SelfWake` makes the value wake its own
+//! waker from inside its poll and stay pending.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -46,7 +47,7 @@ use crate::kernel::tests::{assert_rejects_run_mutants, RunMutant};
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/after_timeout.qnt";
 const SEED: &str = "0x1649";
-const RUNS: [&str; 10] = [
+const RUNS: [&str; 11] = [
   "afterSucceedsTest",
   "afterFailsTest",
   "afterZeroTest",
@@ -55,6 +56,7 @@ const RUNS: [&str; 10] = [
   "timeoutValueFirstTest",
   "timeoutValueFailsTest",
   "timeoutExpiresTest",
+  "timeoutSamePollTest",
   "timeoutReadyTest",
   "timeoutDroppedTest",
 ];
@@ -209,6 +211,14 @@ impl Fixture {
           self.probe.lock().value_result = Some(if action == "Succeed" { Ok(5) } else { Err("failed") });
         }
       },
+      | "ElapseAndSucceed" => {
+        let running = self.value_running();
+        let mut probe = self.probe.lock();
+        probe.elapsed = true;
+        if running {
+          probe.value_result = Some(Ok(5));
+        }
+      },
       | "SelfWake" => self.probe.lock().wake_self = true,
       | "DropFuture" => {
         self.race = None;
@@ -302,7 +312,7 @@ fn after_and_timeout_reject_each_mutant_of_their_model() {
   let value_starts: fn(&RaceState, &RaceState) -> bool = |model, rust| model.value_starts != rust.value_starts;
   let wait_starts: fn(&RaceState, &RaceState) -> bool = |model, rust| model.wait_starts != rust.wait_starts;
   let outcome: fn(&RaceState, &RaceState) -> bool = |model, rust| model.outcome != rust.outcome;
-  let mutants: [RunMutant<'_, RaceState>; 9] = [
+  let mutants: [RunMutant<'_, RaceState>; 10] = [
     // The value wins a timeout and leaves its wait running.
     RunMutant {
       name: "value-win-keeps-wait",
@@ -382,6 +392,16 @@ fn after_and_timeout_reject_each_mutant_of_their_model() {
       to: "transition(if (s.outcome == TimedOut) { ...s, outcome: outcome } else if (running(s) and valueRunning(s)) complete(s, outcome) else s, kind, label)",
       run: "timeoutExpiresTest",
       at: "Succeed",
+      differs: outcome,
+    },
+    // A timeout that looks at its wait before its value returns the timeout
+    // when both are done by the same look.
+    RunMutant {
+      name: "same-poll-wait-first",
+      from: "transition(complete(s, Succeeded), kind, ElapseAndSucceed)",
+      to: "transition(complete(s, TimedOut), kind, ElapseAndSucceed)",
+      run: "timeoutSamePollTest",
+      at: "ElapseAndSucceed",
       differs: outcome,
     },
   ];

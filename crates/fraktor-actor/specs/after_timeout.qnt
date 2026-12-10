@@ -1,7 +1,11 @@
 // One `after` or one `timeout` over a value that completes only when told
 // to, with a wait whose time passes only when told to. Every action ends with
-// one look at the combined future, so the wait passing and the value
-// completing never fall into the same look.
+// one look at the combined future. Only ElapseAndSucceed lets the wait pass and
+// the value complete before the same look: a future reports its completion
+// only when it is looked at, so for that look the order is not known. Pekko's
+// timeout leaves that race to whichever completes its promise first; the Rust
+// timeout looks at the value first and returns it (timeout.rs), and the model
+// states that choice.
 //
 // Pekko's after (FutureTimeoutSupport.scala L48-62) runs the value at once
 // for a duration under one unit, and otherwise schedules it with scheduleOnce
@@ -23,7 +27,7 @@ module after_timeout {
   type Outcome = Pending | Succeeded | Failed | TimedOut
   type Action =
     Init | StartAfter | StartAfterZero | StartTimeout | StartTimeoutReady
-    | Elapse | Succeed | Fail | SelfWake | DropFuture
+    | Elapse | Succeed | Fail | ElapseAndSucceed | SelfWake | DropFuture
   type RaceState = {
     outcome: Outcome,
     valueStarts: int,
@@ -123,6 +127,17 @@ module after_timeout {
   action succeedValue: bool = finish(Succeeded, Succeed)
   action failValue: bool = finish(Failed, Fail)
 
+  // The wait's duration passes and the value succeeds before the same look at
+  // a pending `timeout`: the value is returned, and both are dropped.
+  action elapseAndSucceed: bool = all {
+    started,
+    kind == TimeoutKind,
+    running(s),
+    valueRunning(s),
+    waitRunning(s),
+    transition(complete(s, Succeeded), kind, ElapseAndSucceed),
+  }
+
   // The value wakes its own waker from inside its poll and stays pending.
   action selfWake: bool = all {
     started,
@@ -146,6 +161,7 @@ module after_timeout {
     elapse,
     succeedValue,
     failValue,
+    elapseAndSucceed,
     selfWake,
     dropFuture,
   }
@@ -175,8 +191,13 @@ module after_timeout {
   // The result is decided once, and a decided result never changes.
   val completesOnce: bool = completions == (if (s.outcome == Pending) 0 else 1)
 
+  // When the wait and the value are both done by the same look, `timeout`
+  // returns the value.
+  val samePollPrefersValue: bool = lastAction == ElapseAndSucceed implies s.outcome == Succeeded
+
   val invariant: bool =
     startsOnce and afterValueWaits and afterNeverTimesOut and nothingLeftRunning and pendingRuns and completesOnce
+      and samePollPrefersValue
 
   // Broken transitions (not connected to `step`) for negative controls.
   action bugValueWinKeepsWait: bool = all {
@@ -226,6 +247,15 @@ module after_timeout {
   action bugStepDropKeepsWait: bool = any { startAfter, bugDropKeepsWait }
   action bugStepExpiryOverwritesValue: bool = any { startTimeout, succeedValue, bugExpiryOverwritesValue }
   action bugStepValueOverwritesExpiry: bool = any { startTimeout, elapse, bugValueOverwritesExpiry }
+  action bugSamePollTimesOut: bool = all {
+    started,
+    kind == TimeoutKind,
+    running(s),
+    valueRunning(s),
+    waitRunning(s),
+    transition(complete(s, TimedOut), kind, ElapseAndSucceed),
+  }
+  action bugStepSamePollTimesOut: bool = any { startTimeout, bugSamePollTimesOut }
 
   run afterSucceedsTest = init
     .then(startAfter).expect(s.waitStarts == 1 and s.valueStarts == 0 and s.outcome == Pending and invariant)
@@ -273,6 +303,11 @@ module after_timeout {
     .then(elapse).expect(s.outcome == TimedOut and s.valueDropped and s.waitDropped and invariant)
     .then(succeedValue).expect(s.outcome == TimedOut and invariant)
 
+  run timeoutSamePollTest = init
+    .then(startTimeout)
+    .then(elapseAndSucceed).expect(s.outcome == Succeeded and s.valueDropped and s.waitDropped and invariant)
+    .then(elapse).expect(s.outcome == Succeeded and invariant)
+
   run timeoutReadyTest = init
     .then(startTimeoutReady).expect(s.outcome == Succeeded and s.waitStarts == 0 and invariant)
     .then(elapse).expect(s.outcome == Succeeded and s.waitStarts == 0 and invariant)
@@ -312,4 +347,8 @@ module after_timeout {
     .then(startTimeout)
     .then(elapse).expect(s.outcome == TimedOut and invariant)
     .then(bugValueOverwritesExpiry).expect(s.outcome == Succeeded and completions == 2 and not(invariant))
+
+  run samePollTimesOutViolatesInvariantTest = init
+    .then(startTimeout)
+    .then(bugSamePollTimesOut).expect(s.outcome == TimedOut and not(invariant))
 }

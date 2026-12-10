@@ -20,9 +20,17 @@
 //
 // `s` is what an observer of the system sees: the future's result (Unread
 // once the caller has dropped it), whether the target lives and is watched by
-// the ref, how many Unwatch the target handled, how many stop messages it
-// received, and whether the deadline is still armed. `settled` is the result
-// the ref completed with, which outlives the caller's future.
+// the ref, how many times an Unwatch removed the ref from the target's
+// watchers, how many stop messages the target received, whether the deadline
+// is still armed, and how many Terminated of the ref a watcher of the ref got.
+// An Unwatch of a watcher the target no longer has changes nothing on the
+// target (DeathWatch.remWatcher removes and reports only a present watcher),
+// so an Unwatch sent twice is one removal; the replay of the exact messages
+// the target receives lives in the unit tests of graceful_stop. The watcher
+// of the ref watches it right after Start: a ref that ends stops, and its
+// watchers get its Terminated (PromiseActorRef.stop), so that watcher sees
+// the ref end even after the caller dropped its future. `settled` is the
+// result the ref completed with, and `settles` how many times it was decided.
 module graceful_stop {
   type Outcome = Pending | Stopped | NotStopped | TimedOut | Unread
   type Action = Init | Start | StartStopped | TargetStops | OtherReply | ForeignTerminated | Expire | DropFuture
@@ -33,6 +41,7 @@ module graceful_stop {
     unwatches: int,
     stopMessages: int,
     deadlineArmed: bool,
+    refEnds: int,
   }
 
   var s: StopState
@@ -49,6 +58,7 @@ module graceful_stop {
     unwatches: 0,
     stopMessages: 0,
     deadlineArmed: false,
+    refEnds: 0,
   }
 
   action init: bool = all {
@@ -80,8 +90,9 @@ module graceful_stop {
       ...r,
       outcome: shown(r, result),
       watched: if (result == Stopped) r.watched else false,
-      unwatches: if (result == Stopped) r.unwatches else r.unwatches + 1,
+      unwatches: if (result == Stopped or not(r.watched)) r.unwatches else r.unwatches + 1,
       deadlineArmed: false,
+      refEnds: if (r.stopMessages == 1) r.refEnds + 1 else r.refEnds,
     }
 
   pure def nextSettled(current: Outcome, result: Outcome): Outcome =
@@ -174,7 +185,13 @@ module graceful_stop {
   // The ref's result is decided once, and a decided result never changes.
   val settlesOnce: bool = settles == (if (settled == Pending) 0 else 1)
 
+  // The watcher placed on the ref after Start sees it end exactly once, when
+  // its result is decided, whether or not the caller still holds the future.
+  val refEndsOnce: bool =
+    s.refEnds == (if (s.stopMessages == 1 and settled != Pending) 1 else 0)
+
   val invariant: bool = unwatchOnce and deadlineEnds and watchEnds and resultShown and stopSentOnce and settlesOnce
+    and refEndsOnce
 
   // Broken transitions (not connected to `step`) for negative controls.
   action bugSettleKeepsDeadline: bool = all {
@@ -198,7 +215,7 @@ module graceful_stop {
   }
   action bugExpireAfterStop: bool = all {
     settled == Stopped,
-    transition({ ...s, outcome: shown(s, TimedOut), unwatches: s.unwatches + 1 }, TimedOut, Expire),
+    transition({ ...s, outcome: shown(s, TimedOut), refEnds: s.refEnds + 1 }, TimedOut, Expire),
   }
 
   action bugStepSettleKeepsDeadline: bool = any { start, bugSettleKeepsDeadline }
@@ -235,15 +252,15 @@ module graceful_stop {
 
   run unreadExpireTest = init
     .then(start)
-    .then(dropFuture).expect(s.outcome == Unread and s.watched and s.deadlineArmed and invariant)
-    .then(expire).expect(settled == TimedOut and not(s.watched) and s.unwatches == 1 and not(s.deadlineArmed) and invariant)
-    .then(targetStops).expect(not(s.targetAlive) and s.unwatches == 1 and invariant)
+    .then(dropFuture).expect(s.outcome == Unread and s.watched and s.deadlineArmed and s.refEnds == 0 and invariant)
+    .then(expire).expect(settled == TimedOut and not(s.watched) and s.unwatches == 1 and not(s.deadlineArmed) and s.refEnds == 1 and invariant)
+    .then(targetStops).expect(not(s.targetAlive) and s.unwatches == 1 and s.refEnds == 1 and invariant)
 
   run unreadStopTest = init
     .then(start)
     .then(dropFuture)
-    .then(targetStops).expect(settled == Stopped and s.unwatches == 0 and not(s.deadlineArmed) and invariant)
-    .then(expire).expect(s.unwatches == 0 and invariant)
+    .then(targetStops).expect(settled == Stopped and s.unwatches == 0 and not(s.deadlineArmed) and s.refEnds == 1 and invariant)
+    .then(expire).expect(s.unwatches == 0 and s.refEnds == 1 and invariant)
 
   // Negative controls: each broken transition violates `invariant`.
   run settleKeepsDeadlineViolatesInvariantTest = init
