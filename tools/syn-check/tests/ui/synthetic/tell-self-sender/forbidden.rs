@@ -27,3 +27,39 @@ fn flush_deferred_replies(cell: &mut ActorCell) {
 fn by_reference(target: &ActorRef) {
   target.tell("ping", target);
 }
+
+// A name a `for`, an arm, an `if let` or a closure binds shadows the alias
+// only inside its own body; after it, the alias is back (PR #2312 review).
+fn shadowed_inside_only(target: ActorRef, others: Vec<ActorRef>, maybe: Option<ActorRef>) {
+  let sender = target.clone();
+  for sender in others {
+    drop(sender);
+  }
+  match maybe.clone() {
+    | Some(sender) => drop(sender),
+    | None => {},
+  }
+  if let Some(sender) = maybe {
+    drop(sender);
+  }
+  let consume = |sender: ActorRef| drop(sender);
+  consume(target.clone());
+  target.tell("after the shadows", sender);
+}
+
+// A `let` name is not in scope in its own initializer.
+fn rebound_to_itself(target: ActorRef) {
+  let sender = target.clone();
+  let sender = sender;
+  target.tell("rebound to itself", sender);
+}
+
+// Parameters of one function do not leak into the next.
+fn takes_sender(sender: ActorRef) {
+  drop(sender);
+}
+
+fn after_another_function(target: ActorRef) {
+  let sender = target.clone();
+  target.tell("after another function", sender);
+}

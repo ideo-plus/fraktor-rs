@@ -23,8 +23,9 @@ fn rule_is_enabled_by_default() {
 fn the_sends_of_past_bugs_are_reported() {
   let violations = run_fixture("forbidden.rs");
   let lines: Vec<usize> = violations.iter().map(|violation| violation.position.line).collect();
-  // 5: #1810, 13: #1844, 23: #1927 through `let sender = reply_to.clone()`, 28: `&target`.
-  assert_eq!(lines, vec![5, 13, 23, 28]);
+  // 5: #1810, 13: #1844, 23: #1927 through `let sender = reply_to.clone()`, 28: `&target`,
+  // 47: after shadows that ended, 54: `let sender = sender;`, 64: after another function's parameter.
+  assert_eq!(lines, vec![5, 13, 23, 28, 47, 54, 64]);
   assert!(violations[0].message.contains("recipient.no_sender()"), "{}", violations[0].message);
   assert!(violations[2].message.contains("`send_message`"), "{}", violations[2].message);
 }

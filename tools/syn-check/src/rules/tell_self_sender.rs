@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use quote::ToTokens;
 use syn::{
-  Block, Expr, ExprMethodCall, Local, Pat, PatIdent,
+  Arm, Block, Expr, ExprClosure, ExprForLoop, ExprIf, ExprMethodCall, ExprWhile, ImplItemFn, ItemFn, Local, Pat,
+  PatIdent, TraitItemFn,
   visit::{self, Visit},
 };
 
@@ -81,23 +82,79 @@ impl Visitor<'_> {
   }
 }
 
+impl Visitor<'_> {
+  /// Runs `visit` in a scope of its own, so that the names a pattern binds
+  /// there shadow the outer aliases only until the scope closes.
+  fn scoped(&mut self, visit: impl FnOnce(&mut Self)) {
+    self.scopes.push(HashMap::new());
+    visit(self);
+    self.scopes.pop();
+  }
+}
+
 impl<'ast> Visit<'ast> for Visitor<'_> {
   fn visit_block(&mut self, block: &'ast Block) {
-    self.scopes.push(HashMap::new());
-    visit::visit_block(self, block);
-    self.scopes.pop();
+    self.scoped(|this| visit::visit_block(this, block));
+  }
+
+  fn visit_item_fn(&mut self, item: &'ast ItemFn) {
+    self.scoped(|this| visit::visit_item_fn(this, item));
+  }
+
+  fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
+    self.scoped(|this| visit::visit_impl_item_fn(this, item));
+  }
+
+  fn visit_trait_item_fn(&mut self, item: &'ast TraitItemFn) {
+    self.scoped(|this| visit::visit_trait_item_fn(this, item));
+  }
+
+  fn visit_expr_closure(&mut self, closure: &'ast ExprClosure) {
+    self.scoped(|this| visit::visit_expr_closure(this, closure));
+  }
+
+  fn visit_arm(&mut self, arm: &'ast Arm) {
+    self.scoped(|this| visit::visit_arm(this, arm));
+  }
+
+  fn visit_expr_for_loop(&mut self, for_loop: &'ast ExprForLoop) {
+    self.visit_expr(&for_loop.expr);
+    self.scoped(|this| {
+      this.visit_pat(&for_loop.pat);
+      this.visit_block(&for_loop.body);
+    });
+  }
+
+  fn visit_expr_if(&mut self, expr_if: &'ast ExprIf) {
+    // An `if let` binds its names in the condition and the then-branch only.
+    self.scoped(|this| {
+      this.visit_expr(&expr_if.cond);
+      this.visit_block(&expr_if.then_branch);
+    });
+    if let Some((_, else_branch)) = &expr_if.else_branch {
+      self.visit_expr(else_branch);
+    }
+  }
+
+  fn visit_expr_while(&mut self, expr_while: &'ast ExprWhile) {
+    self.scoped(|this| visit::visit_expr_while(this, expr_while));
   }
 
   fn visit_local(&mut self, local: &'ast Local) {
-    visit::visit_local(self, local);
-    let (Pat::Ident(name), Some(init)) = (&local.pat, &local.init) else {
-      return;
-    };
-    if !is_alias_source(&init.expr) {
-      return;
+    // A `let` name is not in scope in its own initializer, so the initializer
+    // is read, and its alias resolved, before the pattern binds anything.
+    let mut alias = None;
+    if let Some(init) = &local.init {
+      self.visit_expr(&init.expr);
+      if let Some((_, diverge)) = &init.diverge {
+        self.visit_expr(diverge);
+      }
+      if is_alias_source(&init.expr) {
+        alias = Some(self.resolve(&init.expr));
+      }
     }
-    let bound = self.resolve(&init.expr);
-    if let Some(scope) = self.scopes.last_mut() {
+    self.visit_pat(&local.pat);
+    if let (Pat::Ident(name), Some(bound), Some(scope)) = (&local.pat, alias, self.scopes.last_mut()) {
       scope.insert(name.ident.to_string(), bound);
     }
   }
